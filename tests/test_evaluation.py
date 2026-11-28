@@ -165,6 +165,9 @@ def test_one_reference_cannot_match_two_predicted_halves() -> None:
     assert metrics["recall"] == 1
     assert metrics["f1"] == pytest.approx(2 / 3)
     assert result["segment_macro_f1"] == pytest.approx(2 / 9)
+    agreement = result["interval_agreement"]
+    assert agreement["per_class"]["growth"] == pytest.approx(1 / 3)
+    assert agreement["macro"] == pytest.approx(1 / 9)
 
 
 def test_strict_interval_score_uses_the_same_predictions_and_includes_exact_threshold() -> None:
@@ -182,6 +185,11 @@ def test_strict_interval_score_uses_the_same_predictions_and_includes_exact_thre
     assert strict["per_class"]["growth"]["matched"] == 1  # 12/16
     assert strict["per_class"]["decline"]["matched"] == 0  # 10/16
     assert standard["per_class"]["decline"]["matched"] == 1
+    assert result["interval_agreement"] == {
+        "macro": pytest.approx((12 / 16 + 10 / 16) / 3),
+        "defined": True,
+        "per_class": {"growth": 12 / 16, "decline": 10 / 16, "sideways": 0},
+    }
     assert result["segment_macro_f1"] == evaluation.segment_macro_f1((ref,), (pred,)) == 2 / 3
     assert (
         strict["macro_f1"]
@@ -410,6 +418,8 @@ def test_point_uncertainty_distinguishes_no_labels_from_no_correct_predictions()
             assert missing == expected_undefined
         assert confidence["point_macro_f1_percentile_interval"] == (None if missing else [0, 0])
         assert report["point_metrics"]["defined"] is (expected_undefined != 100)
+        assert report["interval_agreement"]["defined"] is (expected_undefined != 100)
+        assert report["interval_agreement"]["macro"] == 0
 
 
 def test_duplicate_experiment_instrument_cannot_inflate_evaluation_support() -> None:

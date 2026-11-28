@@ -11,6 +11,8 @@ from pydantic import JsonValue
 
 from regimex.directions import DIRECTION_NAMES, DirectionSpan
 from regimex.features import DoubleArray, IntArray
+from regimex.interval_agreement import interval_iou as interval_iou
+from regimex.interval_agreement import matched_iou_sum
 from regimex.storage import json_bytes
 
 IOU_THRESHOLD = 0.5
@@ -144,12 +146,6 @@ def scores(labels: IntArray, predicted: IntArray) -> dict[str, JsonValue]:
     return _point_metrics(_point_table(labels, predicted))
 
 
-def interval_iou(expected: DirectionSpan, actual: DirectionSpan) -> float:
-    overlap = max(0, min(expected.stop, actual.stop) - max(expected.start, actual.start))
-    union = expected.stop - expected.start + actual.stop - actual.start - overlap
-    return overlap / union
-
-
 def matched_interval_indices(
     reference: Sequence[DirectionSpan],
     predicted: Sequence[DirectionSpan],
@@ -183,13 +179,41 @@ def _segment_counts(
     *,
     iou_threshold: float = IOU_THRESHOLD,
 ) -> IntArray:
-    result = np.zeros((len(DIRECTION_NAMES), 3), dtype=np.int64)
-    for index, name in enumerate(DIRECTION_NAMES):
-        expected = [item for item in reference if item.direction == name]
-        actual = [item for item in predicted if item.direction == name]
-        matched = len(matched_interval_indices(expected, actual, iou_threshold=iou_threshold))
-        result[index] = matched, len(actual) - matched, len(expected) - matched
-    return result
+    return np.asarray(
+        [
+            _direction_counts(expected, actual, iou_threshold)
+            for expected, actual in _intervals_by_direction(reference, predicted)
+        ],
+        dtype=np.int64,
+    )
+
+
+def _intervals_by_direction(
+    reference: Sequence[DirectionSpan], predicted: Sequence[DirectionSpan]
+) -> Iterator[tuple[list[DirectionSpan], list[DirectionSpan]]]:
+    for name in DIRECTION_NAMES:
+        yield (
+            [item for item in reference if item.direction == name],
+            [item for item in predicted if item.direction == name],
+        )
+
+
+def _direction_counts(
+    expected: Sequence[DirectionSpan], actual: Sequence[DirectionSpan], threshold: float
+) -> tuple[int, int, int]:
+    matched = len(matched_interval_indices(expected, actual, iou_threshold=threshold))
+    return matched, len(actual) - matched, len(expected) - matched
+
+
+def _interval_agreement(overlap: DoubleArray, counts: IntArray) -> dict[str, JsonValue]:
+    # Each matched interval appears once in the reference and once in the predictions.
+    totals = 2 * counts[:, 0] + counts[:, 1] + counts[:, 2]
+    scores = np.divide(2 * overlap, totals, out=np.zeros_like(overlap), where=totals > 0)
+    return {
+        "macro": float(scores.mean()),
+        "defined": bool(totals.any()),
+        "per_class": dict(zip(DIRECTION_NAMES, map(float, scores), strict=True)),
+    }
 
 
 def segment_macro_f1(
@@ -616,6 +640,7 @@ def report(
     sequence_indices: dict[str, list[int]] = {}
     segment_total = np.zeros((len(DIRECTION_NAMES), 3), dtype=np.int64)
     strict_segment_total = np.zeros_like(segment_total)
+    overlap = np.zeros(len(DIRECTION_NAMES), dtype=np.float64)
     point_total = np.zeros((len(DIRECTION_NAMES) + 1, len(DIRECTION_NAMES) + 1), dtype=np.int64)
     reference_lengths: list[int] = []
     predicted_lengths: list[int] = []
@@ -632,10 +657,15 @@ def report(
         if not np.array_equal(labels, sequences.labels[start:stop]):
             raise ValueError("evaluation references disagree with dense targets")
         predicted_labels = dense_labels(predicted, info.step_count)
-        segment_counts = _segment_counts(reference, predicted)
-        strict_segment_total += _segment_counts(
-            reference, predicted, iou_threshold=STRICT_IOU_THRESHOLD
-        )
+        segment_counts = np.zeros_like(segment_total)
+        for direction, (expected, actual) in enumerate(
+            _intervals_by_direction(reference, predicted)
+        ):
+            segment_counts[direction] = _direction_counts(expected, actual, IOU_THRESHOLD)
+            strict_segment_total[direction] += _direction_counts(
+                expected, actual, STRICT_IOU_THRESHOLD
+            )
+            overlap[direction] += matched_iou_sum(expected, actual)
         point_table = _point_table(labels, predicted_labels)
         point_total += point_table
         point_counts = _point_direction_counts(point_table)
@@ -700,6 +730,7 @@ def report(
         "point_macro_f1": point_metrics["macro_f1"],
         "primary_metric": "segment_macro_f1",
         "segment_metrics": segment_metrics,
+        "interval_agreement": _interval_agreement(overlap, segment_total),
         "strict_segment_metrics": {
             **_metrics(strict_segment_total),
             "iou_threshold": STRICT_IOU_THRESHOLD,

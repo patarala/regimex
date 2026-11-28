@@ -80,6 +80,17 @@ def test_comparison_preserves_downloads_and_escapes_embedded_script(tmp_path: Pa
     assert not list(target.glob("*.png"))
 
 
+def test_interval_agreement_must_credit_existing_threshold_matches(tmp_path: Path) -> None:
+    first, second = evaluation("baseline"), evaluation("tcn")
+    second["interval_agreement"] = {
+        "macro": 0.0,
+        "defined": True,
+        "per_class": dict.fromkeys(("sideways", "growth", "decline"), 0.0),
+    }
+    with pytest.raises(ValueError, match="below the overlap"):
+        render_model_comparison((first, second), tmp_path / "inconsistent")
+
+
 @pytest.mark.parametrize("scope", ["fixed_model_validation", "controlled_final_benchmark"])
 def test_displayed_selection_caveat_matches_evaluation_scope(tmp_path: Path, scope: str) -> None:
     node = shutil.which("node")
@@ -409,6 +420,7 @@ def test_comparison_supports_saved_evaluations(tmp_path: Path, version: str) -> 
     first, second = evaluation("baseline"), evaluation("tcn")
     for item in (first, second):
         item["evaluation_version"] = version
+        del item["interval_agreement"]
         confidence = cast(dict[str, JsonValue], item["confidence_intervals"])
         del confidence["point_macro_f1_undefined_draws"]
         if version == "2.3":

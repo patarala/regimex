@@ -49,9 +49,12 @@
       ? " The saved version 2.3 intervals count boundary-free draws as zero F1."
       : " A boundary interval requires a defined F1 in every bootstrap draw.";
   document.getElementById("metric-note").textContent = `Higher F1 is better. Interval IoU ≥ 0.50; boundary tolerance ${first.boundary_metrics.tolerance_steps} steps. Typed boundaries also require both directions to agree. ${intervalNote}${boundaryIntervalNote} Lag is prediction − reference among aligned typed transitions, without a distance cutoff; positive means later. Distant pairs can represent different events.`;
-  table("overview", ["Model", "Interval macro-F1 ↑", "Step macro-F1 ↑", "Boundary timing F1 ↑", "Typed boundary F1 ↑", "Median typed lag, steps"], evaluations.map(item => [
+  const showAgreement = evaluations.some(item => item.interval_agreement);
+  const agreementHeading = showAgreement ? ["Interval agreement ↑"] : [];
+  table("overview", ["Model", "Interval macro-F1 ↑", ...agreementHeading, "Step macro-F1 ↑", "Boundary timing F1 ↑", "Typed boundary F1 ↑", "Median typed lag, steps"], evaluations.map(item => [
     item.model_version_id,
     score(item.segment_macro_f1, item.confidence_intervals.segment_macro_f1_percentile_interval),
+    ...(showAgreement ? [number(item.interval_agreement?.defined ? item.interval_agreement.macro : null)] : []),
     score(item.coverage.reference_classified_step_count ? item.point_macro_f1 : null, item.confidence_intervals.point_macro_f1_percentile_interval),
     score(item.boundary_metrics.defined ? item.boundary_metrics.f1 : null, item.confidence_intervals.boundary_f1_percentile_interval),
     score(item.typed_boundary_metrics.defined ? item.typed_boundary_metrics.f1 : null, item.confidence_intervals.typed_boundary_f1_percentile_interval),

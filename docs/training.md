@@ -50,6 +50,11 @@ weights. For each repeat, the run shows why training ended and the epoch or
 update with its best validation score when the backend recorded it. Tied scores
 keep the earlier checkpoint for TCN and Segment MoE.
 
+Open the evaluation on the run page to see how closely the predicted periods
+follow the reference. **Interval agreement** gives partial credit as the
+predicted boundaries approach the reference. **Interval macro-F1** counts the
+periods that clear the displayed overlap threshold. [Metric definitions and examples](quality.md#read-the-metrics)
+
 To change a workspace run, choose **New run from this run**. The form opens
 with that run's data and settings. To compare two runs, choose **Select runs**
 in the history, select both runs, then choose **Compare**. The comparison

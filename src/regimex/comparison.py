@@ -72,6 +72,32 @@ class _DirectionScores(_Metric):
         return self
 
 
+class _IntervalAgreement(_Metric):
+    macro: Score
+    per_class: dict[DirectionName, Score]
+    defined: bool
+
+    def check_population(self, intervals: _DirectionScores) -> None:
+        if set(self.per_class) != set(DIRECTION_NAMES) or not math.isclose(
+            self.macro, sum(self.per_class.values()) / len(DIRECTION_NAMES), abs_tol=1e-12
+        ):
+            raise ValueError("interval agreement requires the mean of all three directions")
+        has_intervals = False
+        for name, counts in intervals.per_class.items():
+            total = counts.support + counts.predicted
+            has_intervals |= total > 0
+            maximum = 2 * min(counts.support, counts.predicted) / total if total else 0.0
+            if self.per_class[name] > maximum + 1e-12:
+                raise ValueError("interval agreement exceeds the available one-to-one pairs")
+            if intervals.iou_threshold is not None:
+                # Every match at this cutoff is also a valid pair for overlap credit.
+                minimum = intervals.iou_threshold * counts.f1
+                if self.per_class[name] < minimum - 1e-12:
+                    raise ValueError("interval agreement is below the overlap of known matches")
+        if self.defined != has_intervals:
+            raise ValueError("interval agreement availability disagrees with the interval counts")
+
+
 class _BoundaryScores(_Metric):
     precision: Score
     recall: Score
@@ -323,6 +349,7 @@ class _Evaluation(_Metric):
     segment_macro_f1: Score
     point_macro_f1: Score
     segment_metrics: _DirectionScores
+    interval_agreement: _IntervalAgreement | None = None
     point_metrics: _DirectionScores
     boundary_metrics: _BoundaryScores
     typed_boundary_metrics: _TypedBoundaryScores
@@ -356,6 +383,8 @@ class _Evaluation(_Metric):
             raise ValueError("evaluation requires an undefined draw count for per-step macro-F1")
         if self.segment_metrics.iou_threshold != 0.5:
             raise ValueError("unsupported interval matching IoU threshold")
+        if self.interval_agreement is not None:
+            self.interval_agreement.check_population(self.segment_metrics)
         reference_steps = sum(item.support for item in self.point_metrics.per_class.values())
         eligible_predicted_steps = sum(
             item.predicted for item in self.point_metrics.per_class.values()

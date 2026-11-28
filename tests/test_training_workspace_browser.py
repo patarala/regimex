@@ -1938,6 +1938,11 @@ def test_inspect_a_missed_validation_interval_on_its_price_grid(browser: Any) ->
     api.actions.append(completed_run(EVALUATION_ID, "evaluation"))
     report = evaluation_report()
     report["strict_segment_metrics"] = {"iou_threshold": 0.75, "macro_f1": 0.25}
+    report["interval_agreement"] = {
+        "defined": True,
+        "macro": 0.48,
+        "per_class": {"sideways": 0.25, "growth": 0.69, "decline": 0.50},
+    }
     report["validation_examples"] = {
         "sideways": {
             "experiment_id": "validation-003",
@@ -1965,10 +1970,20 @@ def test_inspect_a_missed_validation_interval_on_its_price_grid(browser: Any) ->
             [
                 "Interval macro-F1 · 50% overlap",
                 "Interval macro-F1 · 75% overlap",
+                "Interval agreement",
                 "Per-step macro-F1",
             ]
         )
-        expect(scores.locator("dd")).to_have_text(["0.6", "0.25", "0.8"])
+        expect(scores.locator("dd")).to_have_text(
+            [
+                "0.6",
+                "0.25",
+                "0.48Partial credit for overlap. Missed and extra intervals score zero.",
+                "0.8",
+            ]
+        )
+        overlap_row = page.get_by_role("row", name="Interval agreement 0.25 0.69 0.5")
+        expect(overlap_row).to_be_visible()
         button = page.get_by_role("button", name="Inspect a missed sideways interval (1 missed)")
         button.press("Enter")
         expect(button).to_have_attribute("aria-expanded", "true")

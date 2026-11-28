@@ -468,6 +468,9 @@ After the worker saves the candidate, reloads it and verifies its predictions:
    Download the completed metrics from `GET /evaluations/{id}/result`.
    `segment_metrics` uses the 0.50 overlap threshold. Reports that include
    `strict_segment_metrics` also give aggregate and per-direction F1 at 0.75.
+   When present, `interval_agreement` contains the threshold-free `macro` score
+   and `per_class` scores. Its `defined` flag is false if both the predictions and
+   the references contain no classified intervals. [Score definitions](quality.md#read-the-metrics)
    A validation report can include `validation_examples`, keyed by missed
    direction. Each example contains the original step bounds, last prices and
    both sets of intervals. These windows are private to the evaluation owner.

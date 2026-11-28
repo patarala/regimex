@@ -50,6 +50,14 @@ function showReport(content, report) {
   scores.append(scoreEntry(hasStrictScore ? intervalLabel(intervals.iou_threshold) : "Interval macro-F1",
     report.segment_macro_f1, uncertainty?.segment_macro_f1_percentile_interval, uncertainty?.confidence_level));
   if (hasStrictScore) scores.append(scoreEntry(intervalLabel(strict.iou_threshold), strict.macro_f1));
+  const agreement = report.interval_agreement;
+  if (Number.isFinite(agreement?.macro)) {
+    const entry = scoreEntry("Interval agreement", agreement.defined === false ? null : agreement.macro,
+      null, null, "No classified intervals");
+    entry.lastElementChild.append(element("small", "Partial credit for overlap. Missed and extra intervals score zero.",
+      "evaluation-score-interval"));
+    scores.append(entry);
+  }
   scores.append(scoreEntry("Per-step macro-F1", hasPointScore ? report.point_macro_f1 : null,
     uncertainty?.point_macro_f1_percentile_interval, uncertainty?.confidence_level,
     hasPointScore ? "Unavailable" : "No labeled steps"));
@@ -68,13 +76,20 @@ function showReport(content, report) {
     header.append(th);
   }
   const body = table.createTBody();
-  for (const [label, field] of [["F1", "f1"], ["Reference", "support"], ["Predicted", "predicted"], ["Matched", "matched"]]) {
+  const directionRows = [
+    ["F1", direction => intervals.per_class[direction]?.f1],
+    ...(agreement?.per_class ? [["Interval agreement", direction => agreement.per_class[direction]]] : []),
+    ["Reference", direction => intervals.per_class[direction]?.support],
+    ["Predicted", direction => intervals.per_class[direction]?.predicted],
+    ["Matched", direction => intervals.per_class[direction]?.matched],
+  ];
+  for (const [label, getValue] of directionRows) {
     const row = body.insertRow();
     const name = element("th", label);
     name.scope = "row";
     row.append(name);
     for (const direction of directions) {
-      row.insertCell().textContent = reading(intervals.per_class[direction]?.[field]);
+      row.insertCell().textContent = reading(getValue(direction));
     }
   }
   const wrapper = element("div", undefined, "training-values");

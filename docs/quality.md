@@ -39,9 +39,24 @@ an IoU of 98/102, about 0.96. For timing in steps, read the boundary F1 with
 its four-step tolerance and the reported early or late transition times.
 Training uses the 0.50 score for selection.
 
+**Interval agreement** gives partial credit for a boundary that lands near the
+reference. For each direction, the evaluator pairs intervals within the same
+instrument series to maximize their total IoU. Each interval can have one
+partner. The score is twice the sum of paired IoUs divided by the number of
+reference and predicted intervals combined. A missed or extra interval earns
+zero. The report averages the three direction scores equally, with zero for an
+absent direction. A score of 0.8 describes average overlap credit. The
+fraction of intervals recovered at a particular tolerance is available as
+recall in the per-direction F1 results.
+
+For example, two predictions can both clear the 0.50 threshold. An overlap
+of 0.90 earns more agreement credit than 0.55. Raising the threshold to 0.75
+can reverse the ranking of a model that finds most intervals approximately
+and one that finds fewer intervals precisely.
+
 **Point macro-F1** scores each step with a known reference direction. Leaving such
 a step unclassified counts as a miss. A model can score well by step and still miss
-a short interval. Both metrics give equal weight to all three directions. A class
+a short interval. The macro scores give equal weight to all three directions. A class
 with neither reference cases nor predictions contributes zero. A pooled score uses
 counts across the whole population. Some offline reports also give equal weight to
 each experiment length or observation condition and label this average separately.
