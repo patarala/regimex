@@ -124,6 +124,31 @@ Open `var/blind/index.html`. The reviewer's template is
 `content_sha256`, the digest of its canonical JSON content. Reference import
 uses that value to match the completed draft to its snapshot.
 
+### Offline synthetic drift teacher
+
+For experiments with alternative automatic labels, `synthetic-drift-teacher/1.0`
+fits 28 randomized trees to the known drift in 768 synthetic paths. Its training
+seeds start at 2,992,000,000 and path lengths cycle through 256, 512 and 1,024
+steps. On each available block the teacher estimates slopes over five window
+sizes, using elapsed time between executions. The shared profile 2.2 decoder
+turns the resulting probabilities into direction intervals on the original grid.
+
+From the checkout, fit the teacher into a new directory and apply it to one
+completed export. Replace `export.json` with the input file.
+
+```sh
+uv run --locked --extra ml python scripts/synthetic_label_teacher.py fit var/synthetic-teacher
+uv run --locked --extra ml python scripts/synthetic_label_teacher.py apply \
+  var/synthetic-teacher/teacher.npz export.json var/synthetic-teacher/labels.json
+```
+
+`fit.json` records the generator and recipe digests, class counts, estimator
+settings and library versions. Both commands verify the numeric arrays against
+the frozen fit. The output labels identify their source as
+`experimental_automatic` and record the policy, weights digest, export content
+digest, time grid and analysis profile. The service uses
+`retrospective-directions/3.1` for automatic references.
+
 ## Learned backends
 
 Each backend returns one probability for each of the three directions at every
