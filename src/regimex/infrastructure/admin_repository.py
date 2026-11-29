@@ -80,6 +80,7 @@ _CHART_FIELDS = {
     "stop_reason",
     "best_step",
     "validation_segment_macro_f1",
+    "validation_interval_agreement",
 }
 Connection = psycopg.Connection[tuple[object, ...]]
 _RUN_SELECT = (

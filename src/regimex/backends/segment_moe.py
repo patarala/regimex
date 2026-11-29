@@ -48,6 +48,7 @@ from regimex.model_contracts import (
     SelectionEvaluator,
     TrainingInputs,
     require_observation_inputs,
+    score_checkpoint,
 )
 from regimex.model_registry import (
     SEGMENT_MOE_ID,
@@ -321,10 +322,9 @@ def _select_checkpoint(
                 if epoch in (1, policy.epochs) or epoch % policy.validation_interval == 0:
                     check_budget()
                     model.eval()
-                    score = evaluator(validation.predict(model, 128))
-                    if not 0 <= score <= 1:
-                        raise ValueError("validation score must be interval macro-F1 in [0, 1]")
-                    row["validation_segment_macro_f1"] = score
+                    measurements = score_checkpoint(evaluator, validation.predict(model, 128))
+                    row.update(measurements.model_dump())
+                    score = measurements.validation_segment_macro_f1
                     if best is None or score > best.score:
                         best = _Checkpoint(copy.deepcopy(model), seed, epoch, score)
                     checkpoints.observe(epoch, score)

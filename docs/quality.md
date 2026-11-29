@@ -49,6 +49,11 @@ absent direction. A score of 0.8 describes average overlap credit. The
 fraction of intervals recovered at a particular tolerance is available as
 recall in the per-direction F1 results.
 
+The Training view plots interval agreement alongside interval macro-F1 when
+the fit records both at validation checkpoints. A rise in agreement between
+two checkpoints with equal F1 can show closer interval boundaries. When F1
+selects the checkpoint, the first checkpoint with the highest F1 wins.
+
 For example, two predictions can both clear the 0.50 threshold. An overlap
 of 0.90 earns more agreement credit than 0.55. Raising the threshold to 0.75
 can reverse the ranking of a model that finds most intervals approximately

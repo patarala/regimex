@@ -28,6 +28,7 @@ from regimex.features import (
 from regimex.model_bundles import (
     BundleMember,
     BundleRole,
+    CheckpointScores,
     ModelBundle,
     read_bundle_json,
     verify_model_bundle,
@@ -104,9 +105,8 @@ class ValidationRecord(StrictModel):
     regularization: float = Field(gt=0)
 
 
-class CandidateRecord(StrictModel):
+class CandidateRecord(CheckpointScores):
     regularization: float = Field(gt=0)
-    validation_segment_macro_f1: float = Field(ge=0, le=1)
 
 
 class HistoryRecord(StrictModel):
@@ -329,12 +329,6 @@ class BaselineBackend:
             if time.monotonic() - started >= runtime.time_budget_seconds:
                 raise ResourceBudgetExceeded("baseline exceeded the training time budget")
 
-        def evaluate(probabilities: DoubleArray) -> float:
-            score = evaluator(probabilities)
-            if not np.isfinite(score) or not 0 <= score <= 1:
-                raise ValueError("baseline validation score must be segment macro F1 in [0, 1]")
-            return score
-
         raw_training = _feature_inputs(training.observations, check_budget=check_budget)
         raw_validation = _feature_inputs(validation, check_budget=check_budget)
         preprocessor = Preprocessor.fit(raw_training.values)
@@ -355,7 +349,7 @@ class BaselineBackend:
             threads=runtime.threads,
             context_sizes=parameters.context_sizes,
             summaries=parameters.summaries,
-            scorer=evaluate,
+            scorer=evaluator,
             check_budget=check_budget,
             on_history=training.on_history,
         )

@@ -27,8 +27,8 @@ from regimex.backends.tcn_layout import (
 )
 from regimex.directions import DIRECTION_NAMES
 from regimex.features import FEATURE_NAMES, DoubleArray, FloatArray, IntArray, Preprocessor
-from regimex.model_bundles import RepeatOutcome
-from regimex.model_contracts import HistoryCallback
+from regimex.model_bundles import CheckpointScores, RepeatOutcome
+from regimex.model_contracts import HistoryCallback, SelectionEvaluator, score_checkpoint
 from regimex.model_registry import TCNParameters, TrainingPolicy, TrainingRuntime
 from regimex.prediction_inputs import (
     PredictionInputs,
@@ -37,7 +37,7 @@ from regimex.prediction_inputs import (
     require_raw_inputs,
 )
 
-Scorer = Callable[[DoubleArray], float]
+Scorer = SelectionEvaluator
 
 logger = logging.getLogger(__name__)
 SELECTION_BATCH_SIZE: Literal[16] = 16
@@ -327,6 +327,23 @@ def predict_tcn(
     return result
 
 
+def score_temporal_checkpoint(
+    model: nn.Module,
+    validation: PreparedPredictionInputs,
+    scorer: Scorer,
+    check_budget: Callable[[], None] | None,
+) -> CheckpointScores:
+    if check_budget is not None:
+        check_budget()
+    probabilities = predict_tcn(model, validation, batch_size=SELECTION_BATCH_SIZE)
+    if check_budget is not None:
+        check_budget()
+    scores = score_checkpoint(scorer, probabilities)
+    if check_budget is not None:
+        check_budget()
+    return scores
+
+
 def _interval_weights(targets: IntArray, offsets: IntArray, power: float) -> FloatArray:
     weights = np.ones(len(targets), dtype=np.float32)
     if power:
@@ -512,14 +529,9 @@ def fit_tcn(
                 epoch == 1 or epoch % policy.validation_interval == 0 or epoch == policy.epochs
             )
             if validate:
-                if check_budget is not None:
-                    check_budget()
-                score = scorer(predict_tcn(model, validation, batch_size=SELECTION_BATCH_SIZE))
-                if check_budget is not None:
-                    check_budget()
-                if not np.isfinite(score) or not 0 <= score <= 1:
-                    raise ValueError("TCN validation score must be segment macro F1 in [0, 1]")
-                entry["validation_segment_macro_f1"] = score
+                measurements = score_temporal_checkpoint(model, validation, scorer, check_budget)
+                entry.update(measurements.model_dump())
+                score = measurements.validation_segment_macro_f1
                 logger.info(
                     "TCN seed=%s epoch=%s loss=%.4f validation_segment_macro_f1=%.4f",
                     seed,

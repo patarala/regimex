@@ -2709,7 +2709,13 @@ def test_adaptive_single_validation_is_visible_while_running_and_after_completio
     api.run["job"].update(state="running", stage="training", attempt=1)
     api.progress_kind = "fits"
     api.progress_rows = [
-        {"seed": 173, "trees": 40, "max_depth": 12, "validation_segment_macro_f1": 0.75}
+        {
+            "seed": 173,
+            "trees": 40,
+            "max_depth": 12,
+            "validation_segment_macro_f1": 0.75,
+            "validation_interval_agreement": 0.61,
+        }
     ]
     api.metrics.update(
         selected_seed=173, validation_segment_macro_f1=0.75, history={"fits": api.progress_rows}
@@ -2719,12 +2725,15 @@ def test_adaptive_single_validation_is_visible_while_running_and_after_completio
     try:
         page.goto(f"{ORIGIN}/training/{RUN_ID}")
         score = page.locator("#training-score")
-        expect(score).to_have_text("0.75 validation interval macro-F1 · 40 trees")
+        expected = (
+            "0.75 validation interval macro-F1 · 40 trees · 0.61 validation interval agreement"
+        )
+        expect(score).to_have_text(expected)
         expect(page.locator("#training-charts")).to_be_empty()
         api.run["job"]["state"] = "succeeded"
         page.get_by_role("button", name="Refresh", exact=True).click()
         expect(page.locator("#training-state")).to_have_text("Complete")
-        expect(score).to_have_text("0.75 validation interval macro-F1 · 40 trees")
+        expect(score).to_have_text(expected)
         expect(page.locator("#training-charts")).to_be_empty()
     finally:
         page.close()

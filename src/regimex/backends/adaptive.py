@@ -30,6 +30,7 @@ from regimex.features import DoubleArray
 from regimex.model_bundles import (
     BundleMember,
     BundleRole,
+    CheckpointScores,
     ModelBundle,
     read_bundle_json,
     verify_model_bundle,
@@ -41,6 +42,7 @@ from regimex.model_contracts import (
     SelectionEvaluator,
     TrainingInputs,
     require_observation_inputs,
+    score_checkpoint,
 )
 from regimex.model_registry import (
     AdaptiveParameters,
@@ -119,11 +121,10 @@ class PreprocessingRecord(StrictModel):
     feature_names: tuple[str, ...]
 
 
-class FitRecord(StrictModel):
+class FitRecord(CheckpointScores):
     seed: Seed
     trees: TreeCount
     max_depth: TreeDepth
-    validation_segment_macro_f1: float = Field(ge=0, le=1)
 
 
 class ValidationRecord(StrictModel):
@@ -134,6 +135,17 @@ class ValidationRecord(StrictModel):
 
 class HistoryRecord(StrictModel):
     fits: tuple[FitRecord, ...] = Field(min_length=1, max_length=128)
+
+    def matches_full_fit(
+        self, configuration: AdaptiveConfiguration, validation: ValidationRecord
+    ) -> bool:
+        full = self.fits[-1]
+        return (
+            full.trees == configuration.parameters.trees
+            and full.max_depth == configuration.parameters.max_depth
+            and full.seed == validation.selected_seed == configuration.training_policy.seeds[0]
+            and full.validation_segment_macro_f1 == validation.score
+        )
 
     @model_validator(mode="after")
     def one_forest(self) -> Self:
@@ -244,12 +256,14 @@ class AdaptivePredictor:
             yield count, matrix
 
 
-def _record(configuration: AdaptiveConfiguration, trees: int, score: float) -> FitRecord:
+def _record(
+    configuration: AdaptiveConfiguration, trees: int, scores: CheckpointScores
+) -> FitRecord:
     return FitRecord(
         seed=configuration.training_policy.seeds[0],
         trees=trees,
         max_depth=configuration.parameters.max_depth,
-        validation_segment_macro_f1=score,
+        **scores.model_dump(),
     )
 
 
@@ -281,7 +295,13 @@ def fit_result_from_forest(
         )
     return _fit_result(
         AdaptivePredictor(model, config, feature_version=feature_version),
-        [_record(config, parameters.trees, validation_score)],
+        [
+            _record(
+                config,
+                parameters.trees,
+                CheckpointScores(validation_segment_macro_f1=validation_score),
+            )
+        ],
     )
 
 
@@ -393,7 +413,7 @@ class AdaptiveBackend:
         for count, predictions in predictor.validation_predictions(
             validation, memory_budget_bytes=runtime.memory_budget_bytes, check_time=check_time
         ):
-            row = _record(config, count, evaluator(predictions))
+            row = _record(config, count, score_checkpoint(evaluator, predictions))
             check_time()
             history.append(row)
             if training.on_history is not None:
@@ -425,13 +445,10 @@ class AdaptiveBackend:
             or provenance.training.validation_segment_macro_f1 != validation.score
         ):
             raise ValueError("adaptive bundle provenance differs from the fitted configuration")
-        expected = _record(config, config.parameters.trees, validation.score)
         history = HistoryRecord.model_validate({"fits": result.history})
-        if (
-            history.fits[-1] != expected
-            or expected.seed != validation.selected_seed
-            or result.selected_settings != config.parameters.model_dump(mode="json")
-        ):
+        if not history.matches_full_fit(
+            config, validation
+        ) or result.selected_settings != config.parameters.model_dump(mode="json"):
             raise ValueError("adaptive validation, history and selected settings disagree")
         predictor.model.validate(
             trees=config.parameters.trees, max_depth=config.parameters.max_depth
@@ -518,8 +535,7 @@ class AdaptiveBackend:
             or bundle.training.seeds != config.training_policy.seeds
             or bundle.training.selected_seed != validation.selected_seed
             or bundle.training.validation_segment_macro_f1 != validation.score
-            or validation.selected_seed != config.training_policy.seeds[0]
-            or history.fits[-1] != _record(config, config.parameters.trees, validation.score)
+            or not history.matches_full_fit(config, validation)
         ):
             raise ValueError("adaptive preprocessing, scientific provenance or selection disagree")
         model = DirectionContextModel.load(

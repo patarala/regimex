@@ -430,6 +430,11 @@ validation scores in `history.fits` for increasing numbers of trees from the
 same fit. The final row scores the complete forest. A single row is valid.
 The baseline records regularization candidates. Segment MoE records
 epochs, and the TCN records epochs or optimizer updates according to its budget.
+Scored checkpoints can include `validation_interval_agreement` in live progress
+and saved history. It gives partial credit for the overlap of one-to-one
+matched intervals of the same direction. Older histories and evaluators that
+only return the selection score omit this field. Checkpoint selection uses
+`validation_segment_macro_f1` at IoU 0.50.
 An empty `history` means there are no new samples. Read the next page immediately
 when `has_more` is true. If the attempt changes, replace your local history
 with the new attempt's points. A successful run serves its saved history from

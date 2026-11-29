@@ -13,6 +13,7 @@ from regimex.directions import DIRECTION_NAMES, DirectionSpan
 from regimex.features import DoubleArray, IntArray
 from regimex.interval_agreement import interval_iou as interval_iou
 from regimex.interval_agreement import matched_iou_sum
+from regimex.model_bundles import CheckpointScores
 from regimex.storage import json_bytes
 
 IOU_THRESHOLD = 0.5
@@ -178,14 +179,18 @@ def _segment_counts(
     predicted: tuple[DirectionSpan, ...],
     *,
     iou_threshold: float = IOU_THRESHOLD,
+    overlap: DoubleArray | None = None,
+    strict_counts: IntArray | None = None,
 ) -> IntArray:
-    return np.asarray(
-        [
-            _direction_counts(expected, actual, iou_threshold)
-            for expected, actual in _intervals_by_direction(reference, predicted)
-        ],
-        dtype=np.int64,
-    )
+    """Count this sequence's matches and add requested diagnostics to the pooled totals."""
+    counts = np.empty((len(DIRECTION_NAMES), 3), dtype=np.int64)
+    for direction, (expected, actual) in enumerate(_intervals_by_direction(reference, predicted)):
+        counts[direction] = _direction_counts(expected, actual, iou_threshold)
+        if overlap is not None:
+            overlap[direction] += matched_iou_sum(expected, actual)
+        if strict_counts is not None:
+            strict_counts[direction] += _direction_counts(expected, actual, STRICT_IOU_THRESHOLD)
+    return counts
 
 
 def _intervals_by_direction(
@@ -227,6 +232,24 @@ def segment_macro_f1(
     for reference, predicted in zip(references, predictions, strict=True):
         counts += _segment_counts(reference, predicted, iou_threshold=iou_threshold)
     return cast(float, _metrics(counts)["macro_f1"])
+
+
+def segment_checkpoint_scores(
+    references: tuple[tuple[DirectionSpan, ...], ...],
+    predictions: tuple[tuple[DirectionSpan, ...], ...],
+) -> CheckpointScores:
+    """Pool decoded intervals across the validation set for both checkpoint measurements."""
+    counts = np.zeros((len(DIRECTION_NAMES), 3), dtype=np.int64)
+    overlap = np.zeros(len(DIRECTION_NAMES), dtype=np.float64)
+    for reference, predicted in zip(references, predictions, strict=True):
+        counts += _segment_counts(reference, predicted, overlap=overlap)
+    agreement = _interval_agreement(overlap, counts)
+    return CheckpointScores(
+        validation_segment_macro_f1=cast(float, _metrics(counts)["macro_f1"]),
+        validation_interval_agreement=cast(float, agreement["macro"])
+        if agreement["defined"]
+        else None,
+    )
 
 
 def _boundaries(intervals: tuple[DirectionSpan, ...]) -> list[int]:
@@ -657,15 +680,9 @@ def report(
         if not np.array_equal(labels, sequences.labels[start:stop]):
             raise ValueError("evaluation references disagree with dense targets")
         predicted_labels = dense_labels(predicted, info.step_count)
-        segment_counts = np.zeros_like(segment_total)
-        for direction, (expected, actual) in enumerate(
-            _intervals_by_direction(reference, predicted)
-        ):
-            segment_counts[direction] = _direction_counts(expected, actual, IOU_THRESHOLD)
-            strict_segment_total[direction] += _direction_counts(
-                expected, actual, STRICT_IOU_THRESHOLD
-            )
-            overlap[direction] += matched_iou_sum(expected, actual)
+        segment_counts = _segment_counts(
+            reference, predicted, overlap=overlap, strict_counts=strict_segment_total
+        )
         point_table = _point_table(labels, predicted_labels)
         point_total += point_table
         point_counts = _point_direction_counts(point_table)

@@ -6,8 +6,14 @@ import pytest
 from pydantic import JsonValue
 from test_model_bundles import bundle
 
-from regimex.admin_contracts import ImportedTrainingSpec, TrainingSpec, legacy_repeat_outcomes
+from regimex.admin_contracts import (
+    EpochProgress,
+    ImportedTrainingSpec,
+    TrainingSpec,
+    legacy_repeat_outcomes,
+)
 from regimex.application.training_metrics import build_training_metrics
+from regimex.backends.epoch_history import EpochRecord
 from regimex.contracts import MAX_INPUT_BYTES
 from regimex.infrastructure.object_store import ObjectIntegrityError
 from regimex.model_bundles import BundleMember, ModelBundle, RepeatOutcome
@@ -18,6 +24,26 @@ from regimex.model_registry import (
     TrainingRuntime,
 )
 from regimex.storage import json_bytes
+
+
+@pytest.mark.parametrize("schema", [EpochRecord, EpochProgress])
+def test_checkpoint_agreement_requires_a_scored_epoch(
+    schema: type[EpochRecord | EpochProgress],
+) -> None:
+    loss_only = {"seed": 1, "epoch": 2, "training_loss": 0.3}
+    scored = {**loss_only, "validation_segment_macro_f1": 0.0}
+    for row in (loss_only, scored):
+        assert "validation_interval_agreement" not in schema.model_validate(row).model_dump()
+    with pytest.raises(ValueError, match="scored validation checkpoint"):
+        schema.model_validate({**loss_only, "validation_interval_agreement": 0.0})
+    with pytest.raises(ValueError, match="validation_interval_agreement"):
+        schema.model_validate({**scored, "validation_interval_agreement": 1.01})
+    assert (
+        schema.model_validate({**scored, "validation_interval_agreement": 0.0}).model_dump()[
+            "validation_interval_agreement"
+        ]
+        == 0.0
+    )
 
 
 @pytest.fixture

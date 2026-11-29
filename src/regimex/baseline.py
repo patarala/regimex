@@ -12,12 +12,12 @@ from pydantic import JsonValue
 
 from regimex.directions import DIRECTION_NAMES
 from regimex.features import DoubleArray, FloatArray, IntArray
-from regimex.model_contracts import HistoryCallback
+from regimex.model_contracts import HistoryCallback, SelectionEvaluator, score_checkpoint
 from regimex.model_registry import SummaryMode
 from regimex.prediction_inputs import PreparedPredictionInputs, require_prepared_inputs
 
 logger = logging.getLogger(__name__)
-Scorer = Callable[[DoubleArray], float]
+Scorer = SelectionEvaluator
 AccumulationDtype = type[np.float32] | type[np.float64]
 _BASELINE_BATCH_ROWS = 8192
 # Bound work arrays for masked reductions and variance to a batch of windows.
@@ -297,12 +297,11 @@ def fit_baseline(
                 if not np.allclose(expected, probabilities[start:stop], atol=1e-10, rtol=1e-10):
                     raise ValueError("restored baseline probabilities differ from scikit-learn")
             check_budget()
-            score = scorer(probabilities)
-        if not np.isfinite(score):
-            raise ValueError("nonfinite baseline validation score")
+            measurements = score_checkpoint(scorer, probabilities)
+        score = measurements.validation_segment_macro_f1
         entry: dict[str, JsonValue] = {
             "regularization": regularization,
-            "validation_segment_macro_f1": score,
+            **measurements.model_dump(),
         }
         history.append(entry)
         if on_history is not None:

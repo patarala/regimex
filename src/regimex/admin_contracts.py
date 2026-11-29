@@ -28,7 +28,13 @@ from regimex.external_latency import ExternalLatencyEvidence
 from regimex.history_contracts import DisplayName
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.market_config import GeneratorVersion, MarketConfig
-from regimex.model_bundles import BundleMember, RepeatOutcome, TrainingEvidence
+from regimex.model_bundles import (
+    BundleMember,
+    CheckpointMetrics,
+    CheckpointScores,
+    RepeatOutcome,
+    TrainingEvidence,
+)
 from regimex.model_registry import (
     SEGMENT_MOE_ID,
     ArchitectureId,
@@ -477,21 +483,19 @@ MAX_PROGRESS_POINTS = 64_000
 type HistorySeries = Literal["candidates", "epochs", "updates", "fits"]
 
 
-class CandidateProgress(StrictModel):
+class CandidateProgress(CheckpointScores):
     series: ClassVar[HistorySeries] = "candidates"
     regularization: Annotated[float, Field(gt=0)]
-    validation_segment_macro_f1: Annotated[float, Field(ge=0, le=1)]
 
 
-class ForestFitProgress(StrictModel):
+class ForestFitProgress(CheckpointScores):
     series: ClassVar[HistorySeries] = "fits"
     seed: Seed
     trees: TreeCount
     max_depth: TreeDepth
-    validation_segment_macro_f1: Annotated[float, Field(ge=0, le=1)]
 
 
-class TemporalProgress(StrictModel):
+class TemporalProgress(CheckpointMetrics):
     seed: Seed
     best_step: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
     training_loss: Annotated[float, Field(ge=0)]

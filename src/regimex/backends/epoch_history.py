@@ -7,15 +7,14 @@ from pydantic import Field
 
 from regimex.backends.checkpoints import ValidationCheckpoints
 from regimex.contracts import Seed, StrictModel
-from regimex.model_bundles import RepeatOutcome
+from regimex.model_bundles import CheckpointMetrics, RepeatOutcome
 from regimex.model_registry import TrainingPolicy
 
 
-class EpochRecord(StrictModel):
+class EpochRecord(CheckpointMetrics):
     seed: Seed
     epoch: int = Field(ge=1, le=1000)
     training_loss: float = Field(ge=0)
-    validation_segment_macro_f1: float | None = Field(default=None, ge=0, le=1)
 
 
 class HistoryRecord(StrictModel):

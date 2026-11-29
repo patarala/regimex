@@ -15,6 +15,8 @@ def test_workspace_fit_records_epochs_and_restores_identical_probabilities(tmp_p
     from regimex.backends.segment_moe_features import SegmentFeatureVersion
     from regimex.backends.segment_moe_network import SegmentMoE
     from regimex.directions import AnalysisConfig
+    from regimex.features import DoubleArray
+    from regimex.model_bundles import CheckpointScores
     from regimex.model_contracts import TrainingInputs
     from regimex.model_registry import (
         InferenceRuntime,
@@ -38,6 +40,19 @@ def test_workspace_fit_records_epochs_and_restores_identical_probabilities(tmp_p
     backend = SegmentMoEBackend()
     progress: list[dict[str, JsonValue]] = []
     settings = policy().model_copy(update={"patience": 1})
+
+    class Plateau:
+        calls = 0
+
+        def __call__(self, probabilities: DoubleArray) -> float:
+            pytest.fail("a scored checkpoint must reuse the decode from checkpoint_scores")
+
+        def checkpoint_scores(self, probabilities: DoubleArray) -> CheckpointScores:
+            self.calls += 1
+            return CheckpointScores(
+                validation_segment_macro_f1=0.6, validation_interval_agreement=(3 + self.calls) / 10
+            )
+
     fitted = backend.fit(
         TrainingInputs(train, targets, on_history=progress.append),
         validation,
@@ -45,7 +60,7 @@ def test_workspace_fit_records_epochs_and_restores_identical_probabilities(tmp_p
         analysis=AnalysisConfig(min_duration=4),
         policy=settings,
         runtime=TrainingRuntime(threads=1),
-        evaluator=lambda _: 0.6,
+        evaluator=Plateau(),
     )
     assert len(progress) == 4 and progress[1]["stop_reason"] == "early_stopping"
     assert [row.model_dump() for row in fitted.repeat_outcomes] == [
@@ -53,6 +68,8 @@ def test_workspace_fit_records_epochs_and_restores_identical_probabilities(tmp_p
         for seed in settings.seeds
     ]
     assert [r["seed"] for r in fitted.history] == [11, 11, 23, 23]
+    assert [r["validation_interval_agreement"] for r in progress] == [0.4, 0.5, 0.6, 0.7]
+    assert [r["validation_interval_agreement"] for r in fitted.history] == [0.4, 0.5, 0.6, 0.7]
     assert fitted.selected_seed == 11 and fitted.selected_settings == {"epoch": 1}
     assert all(isinstance(r["training_loss"], float) for r in fitted.history)
     preprocessor = SegmentTable.prepare(train, fitted.predictor.analysis)

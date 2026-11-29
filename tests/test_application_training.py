@@ -4,6 +4,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
+from unittest.mock import patch
 
 import pytest
 
@@ -268,6 +269,11 @@ def test_training_uses_generic_registry_shared_selection_and_independent_referen
         inputs, (data.validation[0].annotations.intervals,), PROFILE, "human"
     )
     assert evaluator(probabilities) == result.validation_segment_macro_f1
+    selected = max(history, key=lambda row: row["validation_segment_macro_f1"])
+    report = evaluator.evaluate(probabilities)
+    agreement = report["interval_agreement"]
+    assert isinstance(agreement, dict)
+    assert selected["validation_interval_agreement"] == agreement["macro"]
     assert not hasattr(inputs, "labels") and not hasattr(inputs.info[0], "seed")
 
 
@@ -421,12 +427,25 @@ def test_checkpoint_score_matches_pooled_report_without_boundary_diagnostics(
         "regimex.segmentation.summarize_interval",
         lambda *_: pytest.fail("evaluation recalculated interval statistics"),
     )
-    assert evaluator.evaluate(flat)["segment_macro_f1"] == expected
+    report = evaluator.evaluate(flat)
+    assert report["segment_macro_f1"] == expected
+    agreement = report["interval_agreement"]
+    assert isinstance(agreement, dict)
     monkeypatch.setattr(
         "regimex.evaluation._typed_boundary_counts",
         lambda *_: pytest.fail("unused boundary diagnostics"),
     )
     assert evaluator(flat) == expected
+    with patch.object(
+        SharedSelectionEvaluator,
+        "_decode",
+        autospec=True,
+        side_effect=SharedSelectionEvaluator._decode,
+    ) as decode:
+        measured = evaluator.checkpoint_scores(flat)
+        decode.assert_called_once()
+    assert measured.validation_segment_macro_f1 == expected
+    assert measured.validation_interval_agreement == agreement["macro"]
     # A reused grid still checks newly supplied scores, even on an unavailable step.
     flat[-1, 0] = np.nan
     with pytest.raises(ValueError, match="invalid class scores"):

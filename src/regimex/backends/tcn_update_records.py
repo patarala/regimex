@@ -6,11 +6,11 @@ from pydantic import Field, model_validator
 
 from regimex.backends.checkpoints import ValidationCheckpoints
 from regimex.contracts import MAX_STEPS, Seed, StrictModel
-from regimex.model_bundles import RepeatOutcome
+from regimex.model_bundles import CheckpointMetrics, RepeatOutcome
 from regimex.model_registry import FixedUpdatePolicy
 
 
-class UpdateRecord(StrictModel):
+class UpdateRecord(CheckpointMetrics):
     seed: Seed
     update: Annotated[int, Field(ge=1, le=32_000)]
     pass_index: Annotated[int, Field(ge=1)]
@@ -20,7 +20,6 @@ class UpdateRecord(StrictModel):
     real_rows: Annotated[int, Field(ge=1)]
     padding_rows: Annotated[int, Field(ge=0)]
     eligible_rows: Annotated[int, Field(ge=1)]
-    validation_segment_macro_f1: float | None = Field(default=None, ge=0, le=1)
 
     @model_validator(mode="after")
     def coherent_rows(self) -> UpdateRecord:

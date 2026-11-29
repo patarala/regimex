@@ -128,6 +128,7 @@ def test_fixed_policy_candidate_uses_shared_training_and_exact_bundle_restore(
     ]
     assert history == [{k: v for k, v in row.items() if v is not None} for row in saved]
     assert [row["update"] for row in history if "validation_segment_macro_f1" in row] == [2, 4]
+    assert [row["update"] for row in history if "validation_interval_agreement" in row] == [2, 4]
     restored = TCNBackend().load_bundle(
         tmp_path / "bundle",
         manifest_sha256=result.manifest_sha256,

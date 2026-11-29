@@ -108,6 +108,28 @@ class ParentModelEvidence(StrictModel):
         )
 
 
+class CheckpointMetrics(StrictModel):
+    """Decoded validation measurements in training histories and live progress."""
+
+    validation_segment_macro_f1: float | None = Field(default=None, ge=0, le=1)
+    validation_interval_agreement: float | None = Field(
+        default=None, ge=0, le=1, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def agreement_requires_scoring(self) -> Self:
+        if (
+            self.validation_interval_agreement is not None
+            and self.validation_segment_macro_f1 is None
+        ):
+            raise ValueError("interval agreement requires a scored validation checkpoint")
+        return self
+
+
+class CheckpointScores(CheckpointMetrics):
+    validation_segment_macro_f1: float = Field(ge=0, le=1)
+
+
 type RepeatStopReason = Literal["early_stopping", "epoch_limit", "update_limit"]
 
 

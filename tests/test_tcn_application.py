@@ -99,6 +99,7 @@ def test_tcn_uses_unchanged_shared_training_and_decoded_selection(tmp_path: Path
     assert history == [{k: v for k, v in row.items() if v is not None} for row in saved]
     assert [row["seed"] for row in history] == [11] * 3 + [23] * 3
     assert all(("validation_segment_macro_f1" in row) == (row["epoch"] != 2) for row in history)
+    assert all(("validation_interval_agreement" in row) == (row["epoch"] != 2) for row in history)
     assert result.architecture_id == "tcn" and result.quality_status == "validation_only"
     assert result.training_runtime.threads == 4 and result.verification_runtime.threads == 2
     predictor = TCNBackend().load_bundle(
@@ -183,6 +184,8 @@ def test_tcn_candidate_runs_through_real_persistent_queue_without_retraining(
                 )
 
         asyncio.run(drain())
+        operation = service.get_analysis(owner, queued.analysis_id).operation
+        assert operation.state == "succeeded", operation.failure
         result = service.get_result(owner, queued.analysis_id)
         assert result["architecture_id"] == "tcn"
         assert result["source"] == source(9000).export.source.model_dump(mode="json")

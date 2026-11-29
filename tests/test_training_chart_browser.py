@@ -57,19 +57,27 @@ def test_hover_snaps_to_measured_updates_and_marks_first_best_and_last(browser: 
     expect = pytest.importorskip("playwright.sync_api").expect
     history = {
         "updates": [
-            {"update": step, "training_loss": loss, "validation_segment_macro_f1": score}
-            for step, loss, score in (
-                (1, 0.95, 0.2),
-                (8, 0.83, 0.8),
-                (21, 0.72, None),
-                (75, 0.65, 0.8),
-                (100, 0.54, 0.45),
+            {
+                "update": step,
+                "training_loss": loss,
+                "validation_segment_macro_f1": score,
+                "validation_interval_agreement": agreement,
+            }
+            for step, loss, score, agreement in (
+                (1, 0.95, 0.2, 0.3),
+                (8, 0.83, 0.8, 0.6),
+                (21, 0.72, None, None),
+                (75, 0.65, 0.8, 0.7),
+                (100, 0.54, 0.45, 0.5),
             )
         ]
     }
     with metric_page(browser, history) as page:
         loss = chart_figure(page, "Training loss by update")
         score = chart_figure(page, "Validation interval macro-F1 by update")
+        agreement = chart_figure(page, "Validation interval agreement by update")
+        expect(agreement.locator("[data-last] title")).to_have_text("Update 100: 0.5")
+        expect(agreement.locator("[data-best]")).to_have_count(0)
         expect(loss.locator("circle.training-point")).to_have_count(1)
         expect(loss.locator("[data-last] title")).to_have_text("Update 100: 0.54")
         expect(score.locator("circle.training-point")).to_have_count(2)

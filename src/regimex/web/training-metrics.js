@@ -24,6 +24,7 @@ const histories = [
 const metricsToPlot = [
   {field: "training_loss", label: "Training loss", style: "training-loss"},
   {field: "validation_segment_macro_f1", label: "Validation interval macro-F1", style: "training-f1"},
+  {field: "validation_interval_agreement", label: "Validation interval agreement", style: "training-agreement"},
 ];
 
 // Retain local minima and maxima when thousands of updates share a few hundred pixels.
@@ -347,7 +348,7 @@ function chartSeries(history, selected, fromSavedWeights) {
         : "Each point adds trees from the same fitted forest.";
     }
     const ticks = [floor, (floor + ceiling) / 2, ceiling].map(value => ({value, label: format(value)}));
-    if (metric.field === "validation_segment_macro_f1" && points.length < selected.length &&
+    if (metric.field !== "training_loss" && points.length < selected.length &&
         (history.field === "epoch" || history.field === "update")) {
       sampling = points.length + " of " + selected.length + " " + history.field + "s evaluated";
     }
@@ -460,6 +461,9 @@ export function createTrainingMetrics() {
       if (history?.rows === "fits" && Number.isInteger(rows.at(-1)?.trees)) selection = treeCount(rows.at(-1).trees);
       score.replaceChildren(element("strong", format(validated.validation_segment_macro_f1)),
         " validation interval macro-F1 ", element("span", "· " + selection));
+      if (historyData?.fits?.length === 1 && Number.isFinite(fit?.validation_interval_agreement)) {
+        score.append(" · " + format(fit.validation_interval_agreement) + " validation interval agreement");
+      }
     }
     const outcomes = result?.repeat_outcomes || [];
     const seeds = outcomes.length ? outcomes.map(row => row.seed) :

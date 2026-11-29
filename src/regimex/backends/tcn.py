@@ -491,13 +491,6 @@ class TCNBackend:
             if time.monotonic() - started >= runtime.time_budget_seconds:
                 raise ResourceBudgetExceeded("TCN exceeded the training time budget")
 
-        def evaluate(probabilities: DoubleArray) -> float:
-            check_budget()
-            score = evaluator(probabilities)
-            if not np.isfinite(score) or not 0 <= score <= 1:
-                raise ValueError("TCN validation score must be segment macro F1 in [0, 1]")
-            return score
-
         preprocessing, prepared_training = fit_preprocessing(
             training.observations,
             side_slopes=parameters.side_slopes,
@@ -518,7 +511,7 @@ class TCNBackend:
                 parameters=parameters,
                 policy=policy,
                 runtime=runtime,
-                scorer=evaluate,
+                scorer=evaluator,
                 check_budget=check_budget,
                 on_history=training.on_history,
                 on_repeat_end=outcomes.append,
@@ -531,7 +524,7 @@ class TCNBackend:
                 parameters=parameters,
                 policy=policy,
                 runtime=runtime,
-                scorer=evaluate,
+                scorer=evaluator,
                 check_budget=check_budget,
                 on_history=training.on_history,
                 on_repeat_end=outcomes.append,

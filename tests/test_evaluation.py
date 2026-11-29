@@ -420,6 +420,10 @@ def test_point_uncertainty_distinguishes_no_labels_from_no_correct_predictions()
         assert report["point_metrics"]["defined"] is (expected_undefined != 100)
         assert report["interval_agreement"]["defined"] is (expected_undefined != 100)
         assert report["interval_agreement"]["macro"] == 0
+        checkpoint = evaluation.segment_checkpoint_scores(references, (empty, empty))
+        assert checkpoint.validation_interval_agreement == (
+            None if expected_undefined == 100 else 0
+        )
 
 
 def test_duplicate_experiment_instrument_cannot_inflate_evaluation_support() -> None:

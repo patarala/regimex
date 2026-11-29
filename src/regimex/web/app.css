@@ -1711,11 +1711,15 @@ iframe {
   stroke: var(--border);
 }
 .training-f1,
+.training-agreement,
 .training-loss {
   fill: none;
   stroke: light-dark(#286755, #8bcbb3);
   stroke-width: 2;
   vector-effect: non-scaling-stroke;
+}
+.training-agreement {
+  stroke: light-dark(#744586, #d5a6e2);
 }
 .training-loss {
   stroke: light-dark(#565a6b, #a7b2d0);
@@ -1849,7 +1853,7 @@ iframe {
   .training-point[data-best] {
     stroke: Highlight;
   }
-  .training-f1, .training-loss {
+  .training-f1, .training-agreement, .training-loss {
     stroke: CanvasText;
   }
   .training-grid {

@@ -14,12 +14,11 @@ from regimex.model_contracts import HistoryCallback
 from regimex.model_registry import FixedUpdatePolicy, TCNParameters, TrainingRuntime
 from regimex.prediction_inputs import PreparedPredictionInputs, require_prepared_inputs
 from regimex.temporal import (
-    SELECTION_BATCH_SIZE,
     Scorer,
     TCNClassifier,
     _boundary_weights,
     _interval_weights,
-    predict_tcn,
+    score_temporal_checkpoint,
     supervised_batch,
     train_batch,
 )
@@ -136,14 +135,11 @@ def fit_temporal_updates[Network: nn.Module](
                     "eligible_rows": eligible,
                 }
                 if update in policy.validation_updates:
-                    if check_budget is not None:
-                        check_budget()
-                    score = scorer(predict_tcn(model, validation, batch_size=SELECTION_BATCH_SIZE))
-                    if check_budget is not None:
-                        check_budget()
-                    if not np.isfinite(score) or not 0 <= score <= 1:
-                        raise ValueError("nonfinite or invalid TCN validation score")
-                    entry["validation_segment_macro_f1"] = score
+                    measurements = score_temporal_checkpoint(
+                        model, validation, scorer, check_budget
+                    )
+                    entry.update(measurements.model_dump())
+                    score = measurements.validation_segment_macro_f1
                     checkpoints.observe(update, score)
                     if score > best_score:
                         best_score, best_seed = score, seed

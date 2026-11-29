@@ -29,11 +29,12 @@ from regimex.evaluation import (
     dense_labels,
     probabilities_valid,
     report,
+    segment_checkpoint_scores,
     segment_macro_f1,
     validate_interval_grid,
 )
 from regimex.features import DoubleArray, IntArray
-from regimex.model_bundles import TrainingEvidence, verify_model_bundle
+from regimex.model_bundles import CheckpointScores, TrainingEvidence, verify_model_bundle
 from regimex.model_contracts import (
     BundleProvenance,
     HistoryCallback,
@@ -183,11 +184,19 @@ class SharedSelectionEvaluator:
             )
         return metrics
 
-    def __call__(self, probabilities: DoubleArray) -> float:
+    def _checkpoint_spans(
+        self, probabilities: DoubleArray
+    ) -> tuple[tuple[DirectionSpan, ...], ...]:
         _, predicted = self._decode(probabilities, with_statistics=False)
         for info, intervals in zip(self.inputs.info, predicted, strict=True):
             validate_interval_grid(intervals, info.instrument_id, info.step_count)
-        return segment_macro_f1(self.references, predicted)
+        return predicted
+
+    def checkpoint_scores(self, probabilities: DoubleArray) -> CheckpointScores:
+        return segment_checkpoint_scores(self.references, self._checkpoint_spans(probabilities))
+
+    def __call__(self, probabilities: DoubleArray) -> float:
+        return segment_macro_f1(self.references, self._checkpoint_spans(probabilities))
 
 
 def _validate_predictor(

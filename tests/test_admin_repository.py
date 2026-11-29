@@ -1107,6 +1107,7 @@ def test_training_progress_pages_are_attempt_scoped_and_released(
         {"regularization": i + 1.0, "validation_segment_macro_f1": 0.0}
         for i in range(MAX_PROGRESS_BATCH + 1)
     ]
+    points[-1]["validation_interval_agreement"] = 0.17
     repository.append_training_progress(run_id, first, 1, points[:-1])
     repository.append_training_progress(run_id, first, 1, points[:-1])
     repository.append_training_progress(run_id, first, MAX_PROGRESS_BATCH + 1, points[-1:])

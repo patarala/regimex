@@ -18,13 +18,31 @@ from regimex.exports import (
     ModelTimeGrid,
 )
 from regimex.features import DoubleArray, IntArray
-from regimex.model_bundles import RepeatOutcome, TrainingEvidence
+from regimex.model_bundles import CheckpointScores, RepeatOutcome, TrainingEvidence
 from regimex.model_registry import InferenceRuntime, TrainingPolicySpec, TrainingRuntime
 from regimex.operations import Sha256
 from regimex.prediction_inputs import PredictionSequenceInfo
 
-SelectionEvaluator = Callable[[DoubleArray], float]
 HistoryCallback = Callable[[dict[str, JsonValue]], None]
+
+
+class SelectionEvaluator(Protocol):
+    def __call__(self, probabilities: DoubleArray, /) -> float: ...
+
+
+@runtime_checkable
+class _CheckpointEvaluator(SelectionEvaluator, Protocol):
+    def checkpoint_scores(self, probabilities: DoubleArray) -> CheckpointScores: ...
+
+
+def score_checkpoint(evaluator: SelectionEvaluator, probabilities: DoubleArray) -> CheckpointScores:
+    """Use richer checkpoint measurements when the validation evaluator provides them."""
+    if isinstance(evaluator, _CheckpointEvaluator):
+        return evaluator.checkpoint_scores(probabilities)
+    score = evaluator(probabilities)
+    if not 0 <= score <= 1:
+        raise ValueError("validation score must be interval macro-F1 in [0, 1]")
+    return CheckpointScores(validation_segment_macro_f1=score)
 
 
 @dataclass(frozen=True, slots=True)

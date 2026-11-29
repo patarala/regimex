@@ -373,6 +373,17 @@ def test_registered_backend_fits_scores_and_restores_a_candidate(
     evaluator = SharedSelectionEvaluator(
         valid, (data.validation[0].annotations.intervals,), data.analysis_profile, "human"
     )
+    assert isinstance(predictor, AdaptivePredictor)
+    for row, (_, probabilities) in zip(
+        events,
+        predictor.validation_predictions(
+            valid, memory_budget_bytes=intake.training_runtime.memory_budget_bytes
+        ),
+        strict=True,
+    ):
+        scores = evaluator.checkpoint_scores(probabilities)
+        assert row["validation_interval_agreement"] == scores.validation_interval_agreement
+        assert row["validation_segment_macro_f1"] == scores.validation_segment_macro_f1
     assert (
         evaluator(predictor.predict(valid, runtime=intake.verification_runtime))
         == result.validation_segment_macro_f1
@@ -392,6 +403,7 @@ def test_validation_prefix_scores_use_original_grid_and_full_forest_selection() 
         )
         np.testing.assert_array_equal(probabilities, expected)
         assert row["validation_segment_macro_f1"] == float(expected[:, 0].mean())
+        assert "validation_interval_agreement" not in row
     assert result.validation_score == result.history[-1]["validation_segment_macro_f1"]
 
     feature_bytes = (
