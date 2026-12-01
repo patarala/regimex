@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -821,9 +822,13 @@ def test_exhausted_recovery_is_terminal_and_queued_cancel_never_starts(
     assert repository.claim_operation(another.analysis_id) is None
 
 
+@pytest.mark.parametrize("clock_offset", [timedelta(days=-1), timedelta(days=1)])
 def test_transient_failure_requeues_atomically_and_heartbeats_are_fenced(
-    repository: DatabaseRepository,
+    repository: DatabaseRepository, monkeypatch: pytest.MonkeyPatch, clock_offset: timedelta
 ) -> None:
+    from procrastinate import utils as queue_clock
+
+    monkeypatch.setattr(queue_clock, "utcnow", lambda: datetime.now(UTC) + clock_offset)
     operation_id = _submit(repository)
     operation = repository.claim_operation(operation_id)
     assert operation is not None and operation.attempt_token is not None
@@ -840,8 +845,9 @@ def test_transient_failure_requeues_atomically_and_heartbeats_are_fenced(
     assert retried.state == "queued" and _counts(repository) == (1, 2)
     with repository.connection() as connection:
         row = connection.execute(
-            "SELECT scheduled_at > clock_timestamp() FROM procrastinate_jobs "
-            "ORDER BY id DESC LIMIT 1"
+            "SELECT scheduled_at BETWEEN %s AND clock_timestamp() + interval '2 seconds' "
+            "FROM procrastinate_jobs ORDER BY id DESC LIMIT 1",
+            (retried.updated_at + timedelta(seconds=2),),
         ).fetchone()
         assert row == (True,)
     with pytest.raises(StaleAttempt):
@@ -986,6 +992,88 @@ def test_failed_delivery_before_claim_is_repaired_with_a_bounded_budget(
         assert repository.recover_queued_deliveries() == ()
     assert _counts(repository) == (1, 3)
     assert repository.claim_operation(operation_id) is None
+
+
+@pytest.mark.parametrize(
+    ("offset_days", "previous_attempts", "clock_available"),
+    [
+        (-1, 0, True),
+        (1, 1, True),
+        (1, 3, True),
+        (1, 0, False),
+    ],
+    ids=["worker-behind", "worker-ahead", "exhausted", "clock-unavailable"],
+)
+def test_worker_retries_a_transient_delivery_before_claim_on_database_time(
+    repository: DatabaseRepository,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    offset_days: int,
+    previous_attempts: int,
+    clock_available: bool,
+) -> None:
+    import psycopg
+    from procrastinate import utils as queue_clock
+
+    from regimex.service_bootstrap import create_service
+    from regimex.service_worker import create_worker_app
+
+    settings = ServiceSettings(
+        database_dsn=SecretStr(repository._dsn),
+        database_schema=repository.schema,
+        object_root=tmp_path / "objects",
+        work_root=tmp_path / "work",
+    )
+    service = create_service(settings)
+    operation_id = _submit(repository)
+    app = create_worker_app(settings, service)
+
+    def disconnect(*_args: object) -> None:
+        raise psycopg.OperationalError("brief loss of the claim connection")
+
+    monkeypatch.setattr(service.repository, "claim_operation", disconnect)
+    monkeypatch.setattr(
+        queue_clock, "utcnow", lambda: datetime.now(UTC) + timedelta(days=offset_days)
+    )
+    if not clock_available:
+        monkeypatch.setattr(service.repository, "delivery_failure_time", disconnect)
+
+    async def drain() -> None:
+        async with app.open_async():
+            await asyncio.wait_for(
+                app.run_worker_async(
+                    queues=["analysis"],
+                    concurrency=1,
+                    wait=False,
+                    listen_notify=False,
+                    install_signal_handlers=False,
+                ),
+                timeout=15,
+            )
+
+    with repository.connection() as connection:
+        before = connection.execute(
+            "UPDATE procrastinate_jobs SET attempts=%s RETURNING clock_timestamp()",
+            (previous_attempts,),
+        ).fetchone()
+    assert before is not None
+    asyncio.run(drain())
+    with repository.connection() as connection:
+        delay = timedelta(seconds=2 ** (previous_attempts + 1))
+        rows = connection.execute(
+            "SELECT j.status,j.attempts,j.scheduled_at BETWEEN %s AND clock_timestamp() "
+            "+ %s FROM regimex_deliveries d JOIN procrastinate_jobs j "
+            "ON d.job_id=j.id WHERE d.operation_id=%s",
+            (cast(datetime, before[0]) + delay, delay, operation_id),
+        ).fetchall()
+    assert repository.get_operation_internal(operation_id).attempt == 0
+    if clock_available and previous_attempts < 3:
+        assert rows == [("todo", previous_attempts + 1, True)]
+        assert repository.recover_queued_deliveries() == ()
+    else:
+        assert rows == [("failed", previous_attempts + 1, None)]
+        (repaired,) = repository.recover_queued_deliveries()
+        assert (repaired.state, repaired.attempt) == ("queued", 1)
 
 
 @pytest.mark.parametrize("running", [False, True])

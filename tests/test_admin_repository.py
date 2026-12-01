@@ -1027,6 +1027,57 @@ def test_cancelled_generation_cannot_expose_snapshots_or_dataset(
     assert repository.database.list_snapshots(principal()) == ()
 
 
+def test_preparation_recovery_advances_known_operation_versions(
+    repository: AdminRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from regimex.infrastructure.preparation_repository import PreparationRepository
+    from regimex.preparation import PreparationRequest
+
+    preparations = PreparationRepository(repository)
+    with monkeypatch.context() as old_worker:
+        # A previous release published the dataset without advancing the preparation.
+        old_worker.setattr(PreparationRepository, "advance", lambda *_: None)
+        views = []
+        for owner in ("future", "current"):
+            view = preparations.start(
+                principal(owner),
+                uuid4(),
+                PreparationRequest(development=3, final=3, steps=64),
+                launch_source=None,
+                max_experiments=3,
+                max_pending=1,
+            )
+            run = repository.get_run_internal(view.operation_id)
+            assert isinstance(run.spec, GenerationSpec)
+            record, snapshots, bindings = dataset_records(
+                run.spec.dataset_id, owner=owner, generation=run.spec
+            )
+            repository.complete_generation(
+                run.run_id,
+                claim(repository, run.run_id),
+                dataset=record,
+                snapshots=snapshots,
+                bindings=bindings,
+            )
+            views.append(view)
+    future, current = views
+    with repository.database.connection() as connection:
+        connection.execute(
+            """UPDATE regimex_operations SET document=jsonb_set(document,'{version}','"future"')
+               WHERE operation_id=%s""",
+            (future.operation_id,),
+        )
+    assert preparations.recover(1) == 1
+    assert preparations.recover(1) == 0
+    assert preparations.get(principal("current"), current.preparation_id).stage == "final"
+    with repository.database.connection() as connection:
+        assert connection.execute(
+            "SELECT operation_id,stage,outputs FROM regimex_training_preparations "
+            "WHERE preparation_id=%s",
+            (future.preparation_id,),
+        ).fetchone() == (future.operation_id, "development", {})
+
+
 def test_recovered_generation_fences_old_attempt_and_commits_all_effects_once(
     repository: AdminRepository,
 ) -> None:

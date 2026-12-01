@@ -673,13 +673,16 @@ class DatabaseRepository:
     def _enqueue(
         self, connection: psycopg.Connection[tuple[object, ...]], operation: Operation
     ) -> None:
+        scheduled_at = None
+        if operation.attempt:
+            # PostgreSQL decides when deliveries become due, including across worker hosts.
+            delay = timedelta(seconds=min(2**operation.attempt, 60))
+            scheduled_at = self._now(connection) + delay
         job_id = self.queue_app.configure_task(
             name="regimex.analysis" if operation.kind == "analysis" else "regimex.admin",
             queue="analysis" if operation.kind == "analysis" else "admin",
             connection=connection,
-            schedule_in=None
-            if operation.attempt == 0
-            else {"seconds": min(2**operation.attempt, 60)},
+            schedule_at=scheduled_at,
         ).defer(operation_id=str(operation.operation_id))
         connection.execute(
             "INSERT INTO regimex_deliveries (operation_id,job_id) VALUES (%s,%s)",
@@ -1057,6 +1060,11 @@ class DatabaseRepository:
         assert row is not None
         now = cast(datetime, row[0])
         return max(now, operation.updated_at) if operation is not None else now
+
+    def delivery_failure_time(self) -> datetime:
+        """Read the database clock on a bounded connection after a delivery failure."""
+        with self.connection(heartbeat=True) as connection:
+            return self._now(connection)
 
     def get_operation(self, principal: Principal, operation_id: UUID) -> Operation:
         with self.connection() as connection:

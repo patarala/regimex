@@ -15,7 +15,7 @@ from regimex.admin_contracts import (
 from regimex.infrastructure.admin_repository import AdminRepository, Connection
 from regimex.infrastructure.database import _read_operation
 from regimex.infrastructure.intake_repository import IntakeRequest
-from regimex.operations import LaunchSource, Operation
+from regimex.operations import OPERATION_VERSION, LaunchSource, Operation
 from regimex.preparation import (
     STAGES,
     PreparationPage,
@@ -279,11 +279,12 @@ class PreparationRepository:
                 "SELECT p.owner_id,p.operation_id FROM regimex_training_preparations p "
                 "JOIN regimex_operations o USING (operation_id) "
                 "WHERE NOT (p.outputs ? p.stage) AND o.state='succeeded' "
+                "AND o.document->'version'=%s "
                 "AND (p.stage='test' OR (SELECT count(*) FROM regimex_operations busy "
                 "WHERE busy.owner_id=p.owner_id AND busy.state IN "
                 "('queued','running','cancel_requested')) < %s) "
                 "ORDER BY p.created_at,p.preparation_id LIMIT 100",
-                (max_pending,),
+                (Jsonb(OPERATION_VERSION), max_pending),
             ).fetchall()
         recovered = 0
         for owner, operation_id in missed:

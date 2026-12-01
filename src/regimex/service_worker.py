@@ -1,19 +1,49 @@
 """Queue entry points; operations, rather than deliveries, own result state."""
 
 import asyncio
-from datetime import timedelta
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
 import procrastinate
 import psycopg
+from procrastinate.jobs import Job
 
 from regimex.application.service import AnalysisService
+from regimex.infrastructure.database import DatabaseRepository
 from regimex.service_settings import ServiceSettings
 
 if TYPE_CHECKING:
     from regimex.analysis_process import AnalysisProcess
     from regimex.application.admin_service import AdminService
+
+
+class _DeliveryFailure(RuntimeError):
+    def __init__(self, failed_at: datetime) -> None:
+        super().__init__("The worker could not finish the queue delivery.")
+        self.failed_at = failed_at
+
+
+class _DeliveryRetries(procrastinate.RetryStrategy):
+    def get_retry_decision(
+        self, *, exception: BaseException, job: Job
+    ) -> procrastinate.RetryDecision | None:
+        if not isinstance(exception, _DeliveryFailure) or job.attempts >= 3:
+            return None
+        delay = timedelta(seconds=2 ** (job.attempts + 1))
+        return procrastinate.RetryDecision(retry_at=exception.failed_at + delay)
+
+
+@contextmanager
+def _date_delivery_failure(repository: DatabaseRepository) -> Iterator[None]:
+    try:
+        yield
+    except (OSError, psycopg.InterfaceError, psycopg.OperationalError) as exc:
+        # Read the clock on the worker thread. If PostgreSQL is still down,
+        # maintenance will repair the failed or abandoned delivery.
+        raise _DeliveryFailure(repository.delivery_failure_time()) from exc
 
 
 def create_worker_app(
@@ -53,40 +83,22 @@ def create_worker_app(
     @app.task(
         name="regimex.analysis",
         queue="analysis",
-        retry=procrastinate.RetryStrategy(
-            max_attempts=3,
-            exponential_wait=2,
-            retry_exceptions=(
-                psycopg.OperationalError,
-                psycopg.InterfaceError,
-                psycopg.errors.SerializationFailure,
-                psycopg.errors.DeadlockDetected,
-                OSError,
-            ),
-        ),
+        retry=_DeliveryRetries(),
     )
     def analyze(operation_id: str) -> None:
-        service.run_analysis(UUID(operation_id), process=analysis_process)
+        with _date_delivery_failure(service.repository):
+            service.run_analysis(UUID(operation_id), process=analysis_process)
 
     if admin_service is not None:
 
         @app.task(
             name="regimex.admin",
             queue="admin",
-            retry=procrastinate.RetryStrategy(
-                max_attempts=3,
-                exponential_wait=2,
-                retry_exceptions=(
-                    psycopg.OperationalError,
-                    psycopg.InterfaceError,
-                    psycopg.errors.SerializationFailure,
-                    psycopg.errors.DeadlockDetected,
-                    OSError,
-                ),
-            ),
+            retry=_DeliveryRetries(),
         )
         def administer(operation_id: str) -> None:
-            admin_service.run_admin(UUID(operation_id))
+            with _date_delivery_failure(service.repository):
+                admin_service.run_admin(UUID(operation_id))
 
     @app.periodic(cron="* * * * *")
     @app.task(name="regimex.recover", queue="maintenance")

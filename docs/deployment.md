@@ -440,7 +440,9 @@ an abrupt shutdown. A busy worker can pass diagnostics while every slot is in us
 When upgrading a cluster whose hosts had different clocks, drain the workers
 first if possible. A running attempt stamped in the future by an older worker
 becomes eligible for recovery once PostgreSQL reaches its last recorded
-heartbeat plus `REGIMEX_STALE_SECONDS`.
+heartbeat plus `REGIMEX_STALE_SECONDS`. Deliveries already scheduled by an
+older worker keep their recorded due times. New workers use the PostgreSQL
+clock for both operation retries and transient queue delivery failures.
 
 Logs are bounded JSON with route templates, status and elapsed time; credentials,
 request bodies and arbitrary query strings are excluded. Docker rotates its local
