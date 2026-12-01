@@ -28,7 +28,7 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
         "job": {
             "created_at": created,
             "state": "succeeded",
-            "model": {"model_version_id": PREVIOUS},
+            "model": {"model_version_id": "new-default"},
             "launch_source": {"channel": "web"},
         },
         "result_available": True,
@@ -58,7 +58,7 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
         runs.append(analysis)
         assert route.request.headers["x-csrf-token"] == "test"
         assert route.request.headers["idempotency-key"]
-        route.fulfill(status=202, json={"analysis_id": analysis_id})
+        route.fulfill(status=202, json=analysis)
 
     page = browser.new_page(viewport={"width": width, "height": 720})
     page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
@@ -85,7 +85,8 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
         expect(page).to_have_url(f"{ORIGIN}/?analysis={analysis_id}")
         page.get_by_text("Details", exact=True).click()
         expect(page.locator("#analysis-identity")).to_contain_text("Launch source: Web interface")
-        assert posts == [{"snapshot_id": snapshot_id, "model_version_id": PREVIOUS}]
+        expect(page.locator("#analysis-identity")).to_contain_text("Model new-default")
+        assert posts == [{"snapshot_id": snapshot_id, "model_version_id": "active"}]
         latest = page.get_by_role("button", name="Open latest analysis of Morning market")
         expect(latest).to_be_visible()
         page.go_back()
