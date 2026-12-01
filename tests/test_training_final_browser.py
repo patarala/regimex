@@ -20,7 +20,7 @@ BENCHMARK = "market/held out + 1"
 FINAL_ID = str(UUID(int=191))
 
 
-def test_freeze_open_evaluate_and_publish_held_out_result(browser: Any) -> None:
+def test_freeze_open_evaluate_and_publish_with_validation_evidence(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
     api.run["training"]["benchmark_selection_id"] = BENCHMARK
@@ -139,8 +139,26 @@ def test_freeze_open_evaluate_and_publish_held_out_result(browser: Any) -> None:
         page.once("dialog", lambda dialog: dialog.accept())
         page.get_by_role("button", name="Use as default").click()
         expect(page.get_by_text("New analyses use this model by default.")).to_be_visible()
-        assert api.posts[-1][1]["evaluation_run_id"] == FINAL_ID
+        assert api.posts[-1][1]["evaluation_run_id"] == EVALUATION_ID
         assert mutations == ["freeze", "open", "evaluations"]
+    finally:
+        page.close()
+
+
+def test_final_result_alone_does_not_enable_publication(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    final = completed_run(FINAL_ID, "evaluation")
+    final["final_benchmark_id"] = api.run["training"]["benchmark_selection_id"]
+    api.actions = [final]
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route(f"**/evaluations/{FINAL_ID}/result", lambda r: r.fulfill(json=evaluation_report()))
+    try:
+        page.goto(f"{ORIGIN}/training/{RUN_ID}")
+        expect(page.locator("#training-final")).to_contain_text("Interval macro-F1")
+        expect(page.get_by_role("button", name="Use as default")).to_be_hidden()
+        expect(page.get_by_role("button", name="Evaluate model")).to_be_enabled()
     finally:
         page.close()
 

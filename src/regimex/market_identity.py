@@ -1,5 +1,6 @@
 """Identify related native simulations when their exports enter a dataset."""
 
+from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import ConfigDict
@@ -7,6 +8,10 @@ from pydantic import ConfigDict
 from regimex.contracts import Identifier, Seed, StrictModel
 from regimex.exports import ExportV2
 from regimex.storage import content_hash
+
+DRIFT_SOURCE_ID = "regimex-controlled-drift"
+type DriftVersion = Literal["1.0"]
+DRIFT_VERSION: DriftVersion = "1.0"
 
 
 class SplitGroup(StrictModel):
@@ -26,6 +31,33 @@ class SplitGroup(StrictModel):
 def market_seed_group(seed: int) -> SplitGroup:
     # Asset names changed in generator 4.0. The same stochastic seeds still belong together.
     return SplitGroup(namespace="regimex-exchange-seed/3.0", group_id=f"seed:{seed}", seed=seed)
+
+
+def drift_seed_group(seed: int) -> SplitGroup:
+    return SplitGroup(
+        namespace="regimex-controlled-drift-seed/1.0", group_id=f"seed:{seed}", seed=seed
+    )
+
+
+def drift_configuration(seed: int, steps: int) -> str:
+    return content_hash(
+        {"source": DRIFT_SOURCE_ID, "version": DRIFT_VERSION, "seed": seed, "steps": steps}
+    )
+
+
+def drift_run_id(seed: int, steps: int) -> str:
+    return f"drift:{seed}:{uuid5(NAMESPACE_URL, drift_configuration(seed, steps))}"
+
+
+def drift_seed(run_id: str, steps: int) -> int:
+    try:
+        prefix, seed_text, _ = run_id.split(":")
+        seed = int(seed_text)
+    except ValueError as exc:
+        raise ValueError("Invalid native controlled-drift run identity.") from exc
+    if prefix != "drift" or not 0 <= seed < 2**32 or run_id != drift_run_id(seed, steps):
+        raise ValueError("Invalid native controlled-drift run identity.")
+    return seed
 
 
 def sampled_configuration(version: str, seed: int, steps: int, instruments: int) -> str:
@@ -60,6 +92,22 @@ def native_seed_group(run_id: str, declared: SplitGroup | None) -> SplitGroup:
 
 def imported_seed_group(export: ExportV2, declared: SplitGroup | None) -> SplitGroup | None:
     source = export.source
+    if source.source_id == DRIFT_SOURCE_ID:
+        steps = export.time_grid.step_count
+        path_seed = drift_seed(source.run_id, steps)
+        group = drift_seed_group(path_seed)
+        if (
+            source.source_version != DRIFT_VERSION
+            or source.snapshot_id != source.run_id
+            or source.configuration_id != drift_configuration(path_seed, steps)
+            or export.producer.name != DRIFT_SOURCE_ID
+            or export.producer.version != DRIFT_VERSION
+            or (declared is not None and declared != group)
+        ):
+            raise ValueError(
+                "Controlled-drift run, generator or seed differs from the native recipe."
+            )
+        return group
     if source.source_id != "regimex-exchange":
         return declared
     group = native_seed_group(source.run_id, declared)

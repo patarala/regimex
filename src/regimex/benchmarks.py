@@ -173,23 +173,21 @@ class BenchmarkReservation(Record):
 
     @model_validator(mode="after")
     def ordered_events(self) -> Self:
+        namespaces = set(self.inventory_attestation.source_namespaces)
         if (
             self.inventory_attestation.history_sha256 != self.history_sha256
             or self.inventory_attestation.at > self.reserved_at
-            or any(
-                member.source_namespace not in self.inventory_attestation.source_namespaces
-                for member in self.members
-            )
+            or any(member.source_namespace not in namespaces for member in self.members)
         ):
             raise ValueError("reservation requires a prior complete-history attestation")
-        for index, member in enumerate(self.members):
-            for previous in self.members[:index]:
-                same_id = (previous.source_namespace, previous.experiment_id) == (
-                    member.source_namespace,
-                    member.experiment_id,
-                )
-                if same_id or set(previous.observation_hashes) & set(member.observation_hashes):
-                    raise ValueError("benchmark contains duplicate experiments or observations")
+        experiments: set[tuple[str, str]] = set()
+        observations: set[str] = set()
+        for member in self.members:
+            experiment = (member.source_namespace, member.experiment_id)
+            if experiment in experiments or not observations.isdisjoint(member.observation_hashes):
+                raise ValueError("benchmark contains duplicate experiments or observations")
+            experiments.add(experiment)
+            observations.update(member.observation_hashes)
         if self.selection_started_at is not None and self.selection_started_at <= self.reserved_at:
             raise ValueError("selection must start after benchmark reservation")
         if self.freeze is not None:
@@ -315,9 +313,8 @@ def reserve_benchmark(
 ) -> BenchmarkRegistry:
     """Reserve metadata before selection, without loading observations or references."""
     attestation = _require_attestation(registry)
-    if at < attestation.at or any(
-        member.source_namespace not in attestation.source_namespaces for member in members
-    ):
+    namespaces = set(attestation.source_namespaces)
+    if at < attestation.at or any(member.source_namespace not in namespaces for member in members):
         raise ValueError("reservation requires a prior attestation covering its source namespaces")
     reservation = BenchmarkReservation(
         benchmark_id=benchmark_id,

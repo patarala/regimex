@@ -1,0 +1,188 @@
+"""Native mixed datasets retain the oracle, its provenance and partition isolation."""
+
+from collections import Counter
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import UUID
+
+import pytest
+from pydantic import JsonValue
+
+pytest.importorskip("numpy")
+
+from regimex.admin_contracts import (
+    DatasetRecord,
+    GenerationSpec,
+    ReferenceGenerationSpec,
+    SplitPolicy,
+)
+from regimex.application.admin_computation import compute
+from regimex.controlled_drift import _simulate, drift_annotations, drift_export
+from regimex.data_catalog import (
+    DatasetManifest,
+    ReferenceSet,
+    SnapshotGrid,
+    validate_reference_membership,
+)
+from regimex.directions import (
+    DIRECTION_POLICY,
+    MIXED_DIRECTION_POLICY,
+    AnalysisConfig,
+    DirectionAnnotations,
+)
+from regimex.exports import ExportPayloadV2, ExportV2, seal_export
+from regimex.market_identity import DRIFT_SOURCE_ID, drift_seed_group, imported_seed_group
+from regimex.preparation import PreparationPlan, PreparationRequest
+from regimex.segmentation import annotate
+from regimex.storage import json_bytes
+
+
+@pytest.mark.parametrize("steps", [64, 95, 96, 257])
+def test_controlled_directions_match_latent_signs_on_eligible_rows(steps: int) -> None:
+    seen = set()
+    masked = False
+    config = AnalysisConfig()
+    for seed in range(10):
+        export, signs = _simulate(seed, steps)
+        references = drift_annotations(export, config)
+        references.validate_for(SnapshotGrid.from_export(export))
+        assert references.policy == MIXED_DIRECTION_POLICY
+        for interval in references.intervals:
+            if interval.direction is None:
+                masked = True
+                assert all(
+                    row.last_price is None
+                    for row in export.observations[interval.start : interval.stop]
+                )
+                continue
+            seen.add(interval.direction.value)
+            expected = {"growth": 1, "sideways": 0, "decline": -1}[interval.direction.value]
+            assert (signs[interval.start : interval.stop] == expected).all()
+    assert seen == {"growth", "decline", "sideways"}
+    assert masked
+
+
+def test_version_one_reproduces_its_saved_export() -> None:
+    # Existing catalogs reproduce their oracle from the pinned generator and seed.
+    export = drift_export(3, 257)
+    assert (
+        export.content_sha256 == "e1238b1895497d8fdf339942204ddac5b9c659bf047314122b73ce66e0a3cb21"
+    )
+    assert [
+        (span.start, span.stop, span.direction)
+        for span in drift_annotations(export, AnalysisConfig()).intervals
+    ] == [(0, 64, "decline"), (64, 96, None), (96, 128, "sideways"), (128, 257, "growth")]
+
+
+def test_native_drift_seed_and_oracle_are_reproducible_after_import() -> None:
+    export = drift_export(734, 128)
+    assert drift_export(734, 128) == export
+    assert drift_export(735, 128).source.run_id != export.source.run_id
+    assert imported_seed_group(export, None) == drift_seed_group(734)
+    with pytest.raises(ValueError, match="seed differs"):
+        imported_seed_group(export, drift_seed_group(735))
+    payload = ExportPayloadV2.model_validate(export.model_dump(exclude={"content_sha256"}))
+    changed = seal_export(
+        payload.model_copy(
+            update={"producer": export.producer.model_copy(update={"version": "2.0"})}
+        )
+    )
+    with pytest.raises(ValueError, match="differs from its declared"):
+        drift_annotations(changed, AnalysisConfig())
+
+
+def test_mixed_preparation_seals_balanced_populations_and_reproducible_references(
+    tmp_path: Path,
+) -> None:
+    request = PreparationRequest(
+        development=12, final=12, steps=96, population="exchange_and_drift"
+    )
+    plan = PreparationPlan(
+        request=request,
+        development_seed=42,
+        final_seed=85,
+        development_split=SplitPolicy(train_fraction=0.5, validation_fraction=0.25),
+    )
+    job = plan.next_job("development", {})
+    assert isinstance(job, GenerationSpec)
+    assert job.plan.population == "exchange_and_drift"
+    assert job.drift_generator_version == "1.0"
+    assert plan.policy == MIXED_DIRECTION_POLICY
+    final = plan.next_job("test", {"final": "final"})
+    assert isinstance(final, ReferenceGenerationSpec) and final.policy == MIXED_DIRECTION_POLICY
+    legacy = PreparationRequest(development=12, final=12, steps=96, population="exchange")
+    assert legacy.model_dump(mode="json") == {"development": 12, "final": 12, "steps": 96}
+    assert "population" not in job.plan.model_copy(update={"population": "exchange"}).model_dump(
+        mode="json"
+    )
+
+    generated = tmp_path / "generation"
+    generated.mkdir()
+    result = compute({"owner_id": "owner", "spec": job.model_dump(mode="json")}, generated)
+    manifest = DatasetManifest.model_validate_json(json_bytes(result["manifest"]))
+    snapshots = result["snapshots"]
+    assert isinstance(snapshots, list)
+    ids = []
+    for item in snapshots:
+        assert isinstance(item, dict) and isinstance(item["snapshot_id"], str)
+        ids.append(UUID(item["snapshot_id"]))
+    dataset = DatasetRecord(
+        dataset_id=job.dataset_id,
+        owner_id="owner",
+        manifest=manifest,
+        snapshot_ids=tuple(ids),
+        created_at=datetime.now(UTC),
+    )
+    manifest.require_native_seed_groups()
+    assert len({member.split_group.seed for member in manifest.members}) == 12
+    populations = Counter(member.source_id for member in manifest.members)
+    assert populations == {DRIFT_SOURCE_ID: 6, "regimex-exchange": 6}
+    for partition in ("train", "validation", "test"):
+        counts = Counter(
+            member.source_id for member in manifest.members if member.partition == partition
+        )
+        assert abs(counts[DRIFT_SOURCE_ID] - counts["regimex-exchange"]) <= 1
+    reference = plan.next_job("train", {"development": job.dataset_id})
+    assert isinstance(reference, ReferenceGenerationSpec)
+    # The input paths point into generation's output. A reference attempt writes its own output/.
+    inputs: list[JsonValue] = []
+    exports = {}
+    for member, item in zip(manifest.members, snapshots, strict=True):
+        assert isinstance(item, dict) and isinstance(item["path"], str)
+        path = Path("generation") / item["path"]
+        export = ExportV2.model_validate_json((tmp_path / path).read_bytes())
+        exports[export.source.snapshot_id] = export
+        inputs.append({**item, "path": str(path)})
+        if member.partition != "train":
+            # Unselected exports must never be opened, even if a caller materialized extras.
+            (tmp_path / path).write_text("unselected")
+    marked = compute(
+        {
+            "owner_id": "owner",
+            "spec": reference.model_dump(mode="json"),
+            "inputs": {"dataset": dataset.model_dump(mode="json"), "snapshots": inputs},
+        },
+        tmp_path,
+    )
+    references = ReferenceSet.model_validate_json(json_bytes(marked["references"]))
+    validate_reference_membership(manifest, references)
+    assert references.policy == MIXED_DIRECTION_POLICY
+    annotations = marked["annotations"]
+    assert isinstance(annotations, list)
+    for item in annotations:
+        assert (
+            isinstance(item, dict)
+            and isinstance(item["path"], str)
+            and isinstance(item["snapshot_id"], str)
+        )
+        export = exports[item["snapshot_id"]]
+        actual = DirectionAnnotations.model_validate_json((tmp_path / item["path"]).read_bytes())
+        expected = (
+            drift_annotations(export, reference.analysis)
+            if export.source.source_id == DRIFT_SOURCE_ID
+            else annotate(
+                SnapshotGrid.from_export(export), reference.analysis, policy=DIRECTION_POLICY
+            )
+        )
+        assert actual.intervals == expected.intervals
+        assert actual.policy == MIXED_DIRECTION_POLICY

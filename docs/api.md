@@ -219,6 +219,12 @@ The admin worker submits each next stage when it commits the previous result.
 preparation is ready for inventory review. Confirm the reservation separately
 using `/training-options/selection` as described below.
 
+The default simulation population is `exchange`. Add
+`"population":"exchange_and_drift"` to the preparation request to mix
+exchange experiments with controlled-drift paths in each partition.
+This choice is recorded in the saved preparation. When generating a dataset
+directly through `POST /datasets`, set the same field inside `plan`.
+
 `GET /training-preparations?limit=25&offset=0` lists the administrator's
 preparations, newest first. For a failed or cancelled stage send its
 `operation_id` in the JSON body of `POST /training-preparations/{uuid}/retry`.
@@ -263,7 +269,10 @@ Create separate training and validation references with `POST /reference-sets`:
 ```
 
 Repeat with `partition: "validation"`. New reference sets use the current
-`direction-32/2.2` profile. New automatic labels use `retrospective-directions/3.1`.
+`direction-32/2.2` profile. The automatic policy for exchange-only data is
+`retrospective-directions/3.1`. When the dataset includes controlled-drift
+experiments, `exchange-and-drift/1.0` uses known directions for verified
+drift paths and retrospective labels for the other experiments.
 Automatic generation returns `202` with the queued run. To import human
 references, provide one annotation document per snapshot and identify the
 reviewer who attests to independence. A successful import returns `201` with
@@ -336,7 +345,7 @@ direction. The built-in architectures run on CPU. Set `training_runtime` and
 `inference_runtime` to override their default thread counts or budgets.
 Read `GET /architectures` for parameter schemas, default policies and
 supported budgets. Each entry reports how many seeds the architecture accepts
-in one run on this deployment (`max_training_seeds`). The TCN and Segment MoE
+in one run on this deployment (`max_training_seeds`). Neural architectures
 accept up to 32 seeds each, and the administrator can set a lower limit.
 The per-seed limits for epochs and optimizer updates are reported in
 `max_training_epochs` and `max_training_updates`. A null epoch or
@@ -347,10 +356,16 @@ scores progressively larger subsets of the fitted trees on validation data.
 For its policy, send `{"optimizer":"extra_trees"}`. Set `trees` and `max_depth`
 under `parameters` to change the [forest settings](models.md#adaptive-direction-forest).
 
-The TCN (`tcn`) and Segment MoE (`segment-moe`) accept epoch-based training
-with up to 32 seeds within the deployment limit. Send a policy with `"optimizer":"adamw"`
-and an optional `epochs` count. Omit the `budget` field for this policy. For a
-fixed number of optimizer updates, set `architecture_id` to `tcn` and use
+The TCN (`tcn`), Segment MoE (`segment-moe`) and their routed combination
+(`routed-experts`) accept epoch-based training. Send a policy with
+`"optimizer":"adamw"` and an optional `epochs` count. Omit the `budget` field
+for this policy. For `routed-experts`, the default `parameters` are
+`{"trees":96,"max_depth":8,"min_samples_leaf":8}`. These configure the
+forest that combines the neural predictions. Training must contain a labeled
+calibration group separate from the groups covering all three directions
+used to fit the neural branches. [Routed architecture](models.md#routed-tcn--segment-moe)
+
+For a fixed number of optimizer updates, set `architecture_id` to `tcn` and use
 the following policy. The last validation checkpoint must equal `updates`,
 and all seeds together can use at most 32,000 updates.
 
@@ -428,8 +443,9 @@ and `cursor` as `?attempt=ATTEMPT&after=CURSOR` on the next request. Each page
 contains up to 512 new measurements in `history`. A forest reports decoded
 validation scores in `history.fits` for increasing numbers of trees from the
 same fit. The final row scores the complete forest. A single row is valid.
-The baseline records regularization candidates. Segment MoE records
-epochs, and the TCN records epochs or optimizer updates according to its budget.
+The baseline records regularization candidates. Segment MoE and the routed
+model record epochs. The TCN records epochs or optimizer updates according to
+its budget.
 Scored checkpoints can include `validation_interval_agreement` in live progress
 and saved history. It gives partial credit for the overlap of one-to-one
 matched intervals of the same direction. Older histories and evaluators that
@@ -453,7 +469,9 @@ When an administrator attaches a direction quality report, the same endpoint
 returns `direction_quality` with the metric, bundle, protocol and report
 digests. Each row identifies its reference and split, group count, interval
 macro-F1, and digests of the cohort, reference and per-group measurements.
-Clients can omit the table when the field is absent. [Direction quality reports](models.md#direction-quality-reports)
+For a model selected on the mean of two separately scored references, the
+report sets `validation_aggregation` to `equal_reference_weight` and includes
+both validation rows. [Direction quality reports](models.md#direction-quality-reports)
 
 The optional `display_name` accepts up to 120 Unicode characters after trimming
 and NFC normalization. To rename a run later, send
@@ -480,7 +498,9 @@ After the worker saves the candidate, reloads it and verifies its predictions:
    direction. Each example contains the original step bounds, last prices and
    both sets of intervals. These windows are private to the evaluation owner.
 2. To activate the candidate, submit `POST /models/publish?model_version_id=ID`
-   with `evaluation_run_id` and `expected_previous`. The single-segment form
+   with the successful validation `evaluation_run_id` and `expected_previous`.
+   The held-out test evaluation remains a separate record.
+   The single-segment form
    `POST /models/{model_version_id}/publish` shares the same idempotency key.
    Read the current `active_model_version_id` from `GET /models`. Use `null`
    for the first publication. The worker verifies the package and changes the active model
@@ -490,6 +510,14 @@ After the worker saves the candidate, reloads it and verifies its predictions:
 Publication makes the candidate available for analysis. A candidate
 evaluated on the development validation set has quality status
 `validation_only`. For held-out metrics, use the final evaluation below.
+
+An administrator can also activate weights from a verified imported run they
+own. Send the same publication request with `imported_training_run_id` in
+place of `evaluation_run_id`, for example
+`{"imported_training_run_id":"IMPORTED_RUN_UUID","expected_previous":null}`
+for a first publication. The run must be a successful import of the exact
+model version. This activates the supplied weights with their recorded
+evidence. Service validation and final benchmarking are separate operations.
 
 ### 4. Freeze and evaluate final data
 

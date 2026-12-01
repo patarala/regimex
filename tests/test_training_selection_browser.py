@@ -65,8 +65,10 @@ def test_bulk_actions_keep_their_place_from_empty_selection_to_limit(
                 else:
                     expect(button).to_be_hidden()
             empty = toolbar_layout(page)
+            checkbox = first.element_handle()
             first.press("Space")
             expect(first).to_be_checked()
+            assert checkbox.evaluate("input => input === document.activeElement")
             expect(archive if filter_value == "active" else restore).to_be_enabled()
             if filter_value == "all":
                 expect(archive).to_be_disabled()
@@ -83,7 +85,7 @@ def test_bulk_actions_keep_their_place_from_empty_selection_to_limit(
         expect(restore).to_have_accessible_name("Restore selected (1 run)")
         assert toolbar_layout(page) == empty
 
-        # Check the same visible controls as a user, reacquiring each after the row rerenders.
+        # Select every visible checkbox across pages until the selection limit is reached.
         history = page.locator("#training-runs")
         for offset in range(0, 100, 12):
             if offset:

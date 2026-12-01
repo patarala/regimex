@@ -281,6 +281,11 @@ def test_openapi_matches_intake_modes_and_delegated_operations(
     monkeypatch.setenv("REGIMEX_WORK_ROOT", str(tmp_path / "work"))
     schema = configured_app().openapi()
     paths = schema["paths"]
+    publication = schema["components"]["schemas"]["PublicationRequest"]
+    assert {tuple(choice["required"]) for choice in publication["oneOf"]} == {
+        ("evaluation_run_id",),
+        ("imported_training_run_id",),
+    }
     for resource, imported in (("datasets", "DatasetView"), ("reference-sets", "ReferenceView")):
         responses = paths[f"/api/v1/{resource}"]["post"]["responses"]
         assert "200" not in responses
@@ -1319,3 +1324,104 @@ def test_http_lifecycle_trains_evaluates_publishes_and_analyzes(
     assert actions[0]["run_id"] == str(final_evaluation.run_id)
     assert actions[0]["final_benchmark_id"] == benchmark_id
     assert actions[1:] == rows
+
+
+@pytest.mark.parametrize("administrative_api", ["local"], indirect=True)
+def test_mixed_preparation_trains_and_publishes_routed_experts(
+    administrative_api: AdministrativeAPI,
+) -> None:
+    if any(importlib.util.find_spec(module) is None for module in ("torch", "numpy", "sklearn")):
+        pytest.skip("routed expert training requires the ML extra")
+    api = administrative_api
+    preparation_path = f"/api/v1/training-preparations/{uuid4()}"
+    queued = api.client.put(
+        preparation_path,
+        headers=api.headers,
+        json={
+            "development": 24,
+            "final": 8,
+            "steps": 128,
+            "population": "exchange_and_drift",
+            "browser_seeds": {"development": 42, "final": 85},
+        },
+    )
+    assert queued.status_code == 202, queued.text
+
+    def finish(run_id: str) -> None:
+        run = api.service.run_admin(UUID(run_id))
+        assert run is not None and run.operation.state == "succeeded", run
+
+    for stage in ("development", "final", "train", "validation", "test"):
+        job = api.client.get(preparation_path, headers=api.headers).json()
+        assert job["stage"] == stage and job["state"] == "queued"
+        finish(job["operation_id"])
+    outputs = api.client.get(preparation_path, headers=api.headers).json()["outputs"]
+    datasets = {"dataset_id": outputs["development"], "final_dataset_id": outputs["final"]}
+    inventory = api.client.get(
+        "/api/v1/training-options/inventory", params=datasets, headers=api.headers
+    )
+    assert inventory.status_code == 200, inventory.text
+    selection = api.client.post(
+        "/api/v1/training-options/selection",
+        headers=api.headers,
+        json={
+            **datasets,
+            "final_reference_set_id": outputs["test"],
+            "expected_registry_revision": inventory.json()["revision"],
+            "inventory_statement": "All snapshots in this disposable workspace are registered.",
+        },
+    )
+    assert selection.status_code == 200, selection.text
+    training = api.client.post(
+        "/api/v1/training-runs",
+        headers=api.headers,
+        json={
+            "architecture_id": "routed-experts",
+            "dataset_id": outputs["development"],
+            "labels_reference_set_id": outputs["train"],
+            "validation_reference_set_id": outputs["validation"],
+            "benchmark_selection_id": selection.json()["benchmark_id"],
+            "parameters": {"trees": 3, "max_depth": 2, "min_samples_leaf": 1},
+            "policy": {
+                "optimizer": "adamw",
+                "seeds": [11],
+                "epochs": 1,
+                "batch_size": 4,
+                "validation_interval": 1,
+            },
+            "training_runtime": {"threads": 1, "time_budget_seconds": 90},
+            "inference_runtime": {"threads": 1},
+        },
+    )
+    assert training.status_code == 202, training.text
+    candidate = AdminRunView.model_validate_json(training.content)
+    assert candidate.training is not None
+    finish(str(candidate.run_id))
+    model_id = candidate.training.model_version_id
+    evaluation = api.client.post(
+        "/api/v1/evaluations",
+        headers=api.headers,
+        json={
+            "model_version_id": model_id,
+            "dataset_id": outputs["development"],
+            "reference_set_id": outputs["validation"],
+        },
+    )
+    assert evaluation.status_code == 202, evaluation.text
+    evaluation_id = evaluation.json()["run_id"]
+    finish(evaluation_id)
+    report = api.client.get(f"/api/v1/evaluations/{evaluation_id}/result", headers=api.headers)
+    assert report.status_code == 200, report.text
+    metrics = report.json()
+    assert metrics["reference_policy"] == "exchange-and-drift/1.0"
+    assert metrics["confidence_intervals"]["experiment_count"] == 6
+    assert 0.0 <= metrics["segment_macro_f1"] <= 1.0
+    publication = api.client.post(
+        f"/api/v1/models/{model_id}/publish",
+        headers=api.headers,
+        json={"evaluation_run_id": evaluation_id},
+    )
+    assert publication.status_code == 202, publication.text
+    finish(publication.json()["run_id"])
+    active = api.analysis.repository.get_active_model()
+    assert active is not None and active.bundle_sha256 == metrics["bundle_sha256"]

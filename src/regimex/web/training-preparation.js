@@ -15,6 +15,7 @@ export function createDataPreparation({session, navigate, onUse}) {
   const action = $("preparation-action"), status = $("preparation-status"), check = $("preparation-attest");
   const recent = $("preparation-recent");
   const legacy = $("preparation-resume");
+  const population = $("preparation-population");
   const sizes = [$("preparation-development"), $("preparation-final")];
   const defaults = sizes.map(input => input.valueAsNumber);
   const schemaLimit = Number(sizes[0].max);
@@ -23,10 +24,16 @@ export function createDataPreparation({session, navigate, onUse}) {
   const active = stamp => stamp === revision && session.value?.principal.role === "admin";
 
   function fields() {
-    return Object.fromEntries(["development", "final", "steps"].map(name =>
+    const request = Object.fromEntries(["development", "final", "steps"].map(name =>
       [name, $("preparation-" + name).valueAsNumber]));
+    if (population.value === "exchange_and_drift") request.population = population.value;
+    return request;
   }
   function counts() {
+    const hint = $("preparation-population-hint");
+    hint.hidden = population.value !== "exchange_and_drift";
+    if (hint.hidden) population.removeAttribute("aria-describedby");
+    else population.setAttribute("aria-describedby", hint.id);
     const {development, final} = fields();
     const train = Math.min(development - 2, Math.max(1, Math.floor(development * 0.7)));
     const validation = Math.min(development - train - 1, Math.max(1, Math.floor(development * 0.25)));
@@ -70,6 +77,7 @@ export function createDataPreparation({session, navigate, onUse}) {
       const next = await session.json(api + "/" + id);
       if (!active(stamp)) return;
       record = next;
+      population.value = record.request.population ?? "exchange";
       for (const field of ["development", "final", "steps"]) $("preparation-" + field).value = record.request[field];
       counts();
       if (record.outputs.test && !record.benchmark_id) {

@@ -101,7 +101,9 @@ export function createRunArchive({session, apply, compare, renderRows}) {
       if (input.disabled || saving() || stale || !selecting) return;
       if (input.checked) selected.set(row.run_id, archiveState(row));
       else selected.delete(row.run_id);
-      renderRows();
+      controls();
+      for (const box of $("training-runs").querySelectorAll("input[data-select-run]"))
+        box.disabled = !box.checked && selected.size >= selectionLimit;
     });
     const target = document.createElement("label");
     target.className = "training-run-select";

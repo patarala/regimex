@@ -152,7 +152,7 @@ class SegmentTable:
         return replace(self, blocks=scale.transform(self.blocks))
 
     @torch.inference_mode()
-    def predict(self, network: SegmentMoE, batch_size: int) -> DoubleArray:
+    def predict(self, network: nn.Module, batch_size: int) -> DoubleArray:
         # The decoder determines availability. Uniform scores keep every original step aligned.
         result = np.full((self.row_count, 3), 1 / 3, dtype=np.float64)
         device = next(network.parameters()).device
@@ -253,7 +253,7 @@ class TrainingSegments:
 
 
 def _train_epoch(
-    model: SegmentMoE,
+    model: nn.Module,
     optimizer: torch.optim.Optimizer,
     segments: TrainingSegments,
     rng: np.random.Generator,

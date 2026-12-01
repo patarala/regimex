@@ -420,6 +420,8 @@ export function createTrainingMetrics() {
     if (quality.dataset.report === report?.report_sha256) return;
     if (report) {
       quality.replaceChildren(directionQualityTable(report.rows));
+      if (report.validation_aggregation === "equal_reference_weight")
+        quality.append(element("p", "The validation score weights the two references equally.", "hint"));
       quality.dataset.report = report.report_sha256;
     } else {
       quality.replaceChildren();

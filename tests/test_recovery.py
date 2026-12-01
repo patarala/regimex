@@ -431,6 +431,7 @@ def test_restore_object_larger_than_compose_tmpfs(
         "0014_external_training",
         "0015_terminal_activity",
         "0016_s3_coordination",
+        "0017_training_preparations",
     ],
 )
 def test_previous_schema_backup_can_be_restored_then_migrated(
@@ -442,7 +443,12 @@ def test_previous_schema_backup_can_be_restored_then_migrated(
     revision: str,
 ) -> None:
     with minimal.source.connection() as connection:
-        connection.execute("DROP TABLE regimex_training_preparations")
+        connection.execute(
+            "ALTER TABLE regimex_publication_requests DROP CONSTRAINT publication_has_one_source, "
+            "DROP COLUMN imported_training_run_id, ALTER COLUMN evaluation_run_id SET NOT NULL"
+        )
+        if revision < "0017_training_preparations":
+            connection.execute("DROP TABLE regimex_training_preparations")
         if revision < "0016_s3_coordination":
             connection.execute("DROP TABLE regimex_s3_pending_writes,regimex_s3_namespaces")
         if revision < "0015_terminal_activity":

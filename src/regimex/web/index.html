@@ -292,10 +292,18 @@
                 <fieldset id="preparation-size">
                   <legend>Generate two independent datasets</legend>
                   <div class="training-form-grid">
+                    <div class="training-wide">
+                      <label for="preparation-population">Simulation data</label>
+                      <select id="preparation-population">
+                        <option value="exchange">Exchange simulations</option>
+                        <option value="exchange_and_drift">Exchange and controlled drift</option>
+                      </select>
+                    </div>
                     <label>Development experiments<input id="preparation-development" type="number" min="3" max="1000" value="48" required></label>
                     <label>Final dataset experiments<input id="preparation-final" type="number" min="3" max="1000" value="24" required></label>
                     <label>Steps per experiment<input id="preparation-steps" type="number" min="64" max="4096" value="256" required></label>
                   </div>
+                  <p class="hint" id="preparation-population-hint" hidden>About half of each partition consists of price paths with a known direction. Exchange simulations use retrospective price labels.</p>
                   <p class="hint" id="preparation-counts"></p>
                 </fieldset>
                 <p id="preparation-status" role="status"></p>
@@ -422,9 +430,11 @@
             </section>
             <section id="training-downstream" class="training-section" aria-labelledby="training-actions-title" hidden>
               <h3 id="training-actions-title">Model evaluation</h3>
-              <h4>Validation</h4>
-              <ul id="training-actions" class="training-actions"></ul>
-              <button id="training-evaluate" type="button" class="quiet">Evaluate model</button>
+              <div id="training-validation-results">
+                <h4>Validation</h4>
+                <ul id="training-actions" class="training-actions"></ul>
+                <button id="training-evaluate" type="button" class="quiet">Evaluate model</button>
+              </div>
               <section id="training-final" aria-labelledby="training-final-title" hidden>
                 <h4 id="training-final-title">Final benchmark</h4>
                 <p id="training-final-status" class="hint" role="status"></p>

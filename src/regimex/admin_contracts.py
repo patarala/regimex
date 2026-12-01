@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import (
     AfterValidator,
     AwareDatetime,
+    ConfigDict,
     Field,
     JsonValue,
     RootModel,
@@ -20,14 +21,15 @@ from regimex.directions import (
     DEFAULT_ANALYSIS_PROFILE,
     PREVIOUS_DIRECTION_POLICY,
     AnalysisConfig,
-    AutomaticPolicy,
     DirectionAnnotations,
+    ReferencePolicy,
 )
 from regimex.external_evaluations import ExternalEvaluation
 from regimex.external_latency import ExternalLatencyEvidence
 from regimex.history_contracts import DisplayName
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.market_config import GeneratorVersion, MarketConfig
+from regimex.market_identity import DriftVersion
 from regimex.model_bundles import (
     BundleMember,
     CheckpointMetrics,
@@ -79,6 +81,9 @@ class RequestFingerprint(StrictModel):
 type RequestDigest = Sha256 | RequestFingerprint
 
 
+type GenerationPopulation = Literal["exchange", "exchange_and_drift"]
+
+
 class RawGenerationPlan(StrictModel):
     """Raw market generation has no annotation or model configuration."""
 
@@ -86,6 +91,9 @@ class RawGenerationPlan(StrictModel):
     experiment_count: Annotated[int, Field(ge=3, le=1000)]
     step_count: Annotated[int, Field(ge=64, le=MAX_STEPS)]
     market: MarketConfig | None = None
+    population: GenerationPopulation = Field(
+        default="exchange", exclude_if=lambda value: value == "exchange"
+    )
 
 
 class SplitPolicy(StrictModel):
@@ -108,6 +116,19 @@ class GenerationSpec(StrictModel):
     generator_version: GeneratorVersion | None = Field(
         default=None, exclude_if=lambda version: version is None
     )
+
+    drift_generator_version: DriftVersion | None = Field(
+        default=None, exclude_if=lambda version: version is None
+    )
+
+    @model_validator(mode="after")
+    def drift_version_requires_mixed_population(self) -> Self:
+        if (
+            self.drift_generator_version is not None
+            and self.plan.population != "exchange_and_drift"
+        ):
+            raise ValueError("A controlled-drift generator version requires a mixed dataset.")
+        return self
 
     @property
     def saved_generator_version(self) -> GeneratorVersion:
@@ -209,10 +230,10 @@ class ReferenceGenerationSpec(StrictModel):
     partition: Partition
     analysis: AnalysisConfig = Field(default_factory=AnalysisConfig)
     analysis_profile_id: Identifier = DEFAULT_ANALYSIS_PROFILE
-    policy: AutomaticPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
+    policy: ReferencePolicy | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @property
-    def saved_policy(self) -> AutomaticPolicy:
+    def saved_policy(self) -> ReferencePolicy:
         return self.policy or PREVIOUS_DIRECTION_POLICY
 
 
@@ -324,11 +345,33 @@ class ImportedTrainingSpec(StrictModel):
         return policy if policy.seeds == self.evidence.seeds else None
 
 
-class PublicationSpec(StrictModel):
+class PublicationRequest(StrictModel):
+    """Activate a model using its workspace validation or its verified import receipt."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "oneOf": [
+                {"required": [source], "properties": {source: {"type": "string"}}}
+                for source in ("evaluation_run_id", "imported_training_run_id")
+            ]
+        }
+    )
+    evaluation_run_id: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
+    imported_training_run_id: UUID | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    expected_previous: RegistryIdentifier | None = None
+
+    @model_validator(mode="after")
+    def single_source(self) -> Self:
+        if (self.evaluation_run_id is None) == (self.imported_training_run_id is None):
+            raise ValueError("Choose one validation evaluation or one verified imported run.")
+        return self
+
+
+class PublicationSpec(PublicationRequest):
     kind: Literal["publication"] = "publication"
     model_version_id: ImmutableModelVersion
-    evaluation_run_id: UUID
-    expected_previous: Identifier | None = None
 
 
 AdminSpec = Annotated[
@@ -452,8 +495,7 @@ class ForestValidationCurve(StrictModel):
             spec.architecture_id == "adaptive"
             and (spec.configuration or {}).get("codec_version") == "adaptive-forest/1.0"
             and self.bundle_sha256 == bundle_sha256
-            and self.dataset_sha256
-            == (evidence.validation_dataset_sha256 or evidence.dataset_sha256)
+            and self.dataset_sha256 == evidence.validation_population_sha256
             and self.validation_reference_sha256 == evidence.validation_references.content_sha256
             and fits[0].get("trees") == last.trees
             and fits[0].get("seed") == evidence.selected_seed

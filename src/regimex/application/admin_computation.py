@@ -1,7 +1,8 @@
 """Scientific administrative tasks executed only in an isolated child process."""
 
+import hashlib
 import platform
-from dataclasses import dataclass
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 from uuid import NAMESPACE_URL, uuid5
@@ -30,11 +31,13 @@ from regimex.application.training_progress import record_training_progress
 from regimex.benchmark_contracts import FinalEvaluationGrant
 from regimex.benchmarks import DirectionSemantics
 from regimex.contracts import StrictModel
+from regimex.controlled_drift import drift_annotations, drift_export
 from regimex.data_catalog import (
     Partition,
     ReferenceMember,
     ReferencePayload,
     ReferenceSet,
+    SnapshotGrid,
     SnapshotMember,
     SourceSnapshot,
     TrainingCatalog,
@@ -47,10 +50,15 @@ from regimex.data_catalog import (
     seal_reference_set,
     validate_reference_membership,
 )
-from regimex.directions import DirectionAnnotations
-from regimex.exports import ExportInstrument, ExportObservation, ExportV2
+from regimex.directions import DIRECTION_POLICY, MIXED_DIRECTION_POLICY, DirectionAnnotations
+from regimex.exports import ExportV2
 from regimex.market_export import simulate_export
-from regimex.market_identity import market_seed_group
+from regimex.market_identity import (
+    DRIFT_SOURCE_ID,
+    DRIFT_VERSION,
+    drift_seed_group,
+    market_seed_group,
+)
 from regimex.market_sampling import sample_market
 from regimex.model_bundles import ModelBundle
 from regimex.model_contracts import LoadedPredictor
@@ -92,42 +100,36 @@ def _path(root: Path, value: JsonValue) -> Path:
     return path
 
 
-@dataclass(frozen=True)
-class _Grid:
-    export: ExportV2
-
-    @property
-    def experiment_id(self) -> str:
-        return self.export.source.snapshot_id
-
-    @property
-    def step_count(self) -> int:
-        return self.export.time_grid.step_count
-
-    @property
-    def instruments(self) -> tuple[ExportInstrument, ...]:
-        return self.export.instruments
-
-    @property
-    def observations(self) -> tuple[ExportObservation, ...]:
-        return self.export.observations
-
-
-def _raw_sources(
-    context: dict[str, JsonValue], root: Path
-) -> dict[tuple[str, str], SourceSnapshot]:
-    result = {}
+def _snapshot_reader(
+    dataset: DatasetRecord, context: dict[str, JsonValue], root: Path
+) -> Callable[[SnapshotMember], SourceSnapshot]:
+    # References can be generated one snapshot at a time even for the largest datasets.
+    members = dict(zip(dataset.snapshot_ids, dataset.manifest.members, strict=True))
+    files: dict[tuple[str, str], Path] = {}
     for raw in _items(context["snapshots"]):
         item = _object(raw)
         binding = _parse(item["binding"], CatalogBinding)
-        export = ExportV2.model_validate_json(_path(root, item["path"]).read_bytes())
-        source = SourceSnapshot(
-            source_namespace=binding.source_namespace,
-            split_group=binding.split_group,
-            export=export,
+        member = members.get(binding.snapshot_id)
+        if member is None or (binding.source_namespace, binding.split_group) != (
+            member.source_namespace,
+            member.split_group,
+        ):
+            raise ValueError("Materialized snapshot binding differs from its dataset member.")
+        key = (member.source_namespace, member.snapshot_id)
+        if key in files:
+            raise ValueError("Duplicate materialized dataset snapshot.")
+        files[key] = _path(root, item["path"])
+
+    def read(member: SnapshotMember) -> SourceSnapshot:
+        path = files[(member.source_namespace, member.snapshot_id)]
+        export = ExportV2.model_validate_json(path.read_bytes())
+        if export.content_sha256 != member.export_sha256:
+            raise ValueError("Materialized export differs from the sealed dataset member.")
+        return SourceSnapshot(
+            source_namespace=member.source_namespace, split_group=member.split_group, export=export
         )
-        result[(binding.source_namespace, export.source.snapshot_id)] = source
-    return result
+
+    return read
 
 
 def _generation(spec: GenerationSpec, root: Path, owner: str) -> dict[str, JsonValue]:
@@ -139,11 +141,28 @@ def _generation(spec: GenerationSpec, root: Path, owner: str) -> dict[str, JsonV
     version = spec.saved_generator_version
     if version != "4.0":
         recipe.update(version="service-exchange/2.1", generator_version=version)
+    if spec.plan.population == "exchange_and_drift":
+        if spec.drift_generator_version != DRIFT_VERSION:
+            raise ValueError("Unsupported controlled-drift generator version.")
+        recipe.update(
+            version="service-exchange-and-drift/1.0",
+            generator_version=version,
+            drift_generator_version=DRIFT_VERSION,
+        )
     identity = content_hash(recipe)
     seeds = [
         int(np.random.SeedSequence([spec.plan.seed, index]).generate_state(1)[0])
         for index in range(spec.plan.experiment_count)
     ]
+    if spec.plan.population == "exchange_and_drift":
+        # Drift runs are identified by their seed and grid. Resolve rare 32-bit collisions
+        # before assigning populations so every requested experiment has its own identity.
+        used: set[int] = set()
+        for index, seed in enumerate(seeds):
+            while seed in used:
+                seed = (seed + 1) % 2**32
+            seeds[index] = seed
+            used.add(seed)
     # Assign seed groups before simulation. No annotation outcome can influence
     # membership, random seeds, market configuration or experiment retention.
     groups = sorted(set(seeds))
@@ -162,27 +181,45 @@ def _generation(spec: GenerationSpec, root: Path, owner: str) -> dict[str, JsonV
         else "test"
         for index, seed in enumerate(ordering)
     }
+    # Partitions are contiguous in this shuffled order. Alternating whole seed groups keeps
+    # both the complete cohort and each partition within one experiment of equal representation.
+    drift_seeds = set(ordering[1::2]) if spec.plan.population == "exchange_and_drift" else set()
     sources = []
     records: list[JsonValue] = []
     provenance = []
     (root / "output").mkdir()
     for index, seed in enumerate(seeds):
-        market = spec.plan.market or sample_market(seed, 1 + index % 2)
-        external_id = str(uuid5(NAMESPACE_URL, f"regimex:{identity}:{index}"))
+        detail: dict[str, JsonValue]
+        if seed in drift_seeds:
+            export = drift_export(seed, spec.plan.step_count)
+            group = drift_seed_group(seed)
+            detail = {
+                "source_id": DRIFT_SOURCE_ID,
+                "configuration_id": export.source.configuration_id,
+            }
+        else:
+            market = spec.plan.market or sample_market(seed, 1 + index % 2)
+            external_id = str(uuid5(NAMESPACE_URL, f"regimex:{identity}:{index}"))
+            export, audit = simulate_export(
+                market,
+                seed=seed,
+                steps=spec.plan.step_count,
+                configuration_id=identity,
+                run_id=external_id,
+                generator_version=version,
+            )
+            group = market_seed_group(seed)
+            detail = {
+                "market": market.model_dump(mode="json"),
+                "audit": audit.model_dump(mode="json"),
+            }
+        external_id = export.source.run_id
         snapshot_id = uuid5(NAMESPACE_URL, f"regimex-snapshot:{owner}:{external_id}")
-        namespace = content_hash([owner, "regimex-exchange", external_id])
-        export, audit = simulate_export(
-            market,
-            seed=seed,
-            steps=spec.plan.step_count,
-            configuration_id=identity,
-            run_id=external_id,
-            generator_version=version,
-        )
+        namespace = content_hash([owner, export.source.source_id, external_id])
         binding = CatalogBinding(
             snapshot_id=snapshot_id,
             source_namespace=namespace,
-            split_group=market_seed_group(seed),
+            split_group=group,
         )
         source = SourceSnapshot(
             source_namespace=namespace, split_group=binding.split_group, export=export
@@ -201,8 +238,7 @@ def _generation(spec: GenerationSpec, root: Path, owner: str) -> dict[str, JsonV
             {
                 "snapshot_id": str(snapshot_id),
                 "seed": seed,
-                "market": market.model_dump(mode="json"),
-                "audit": audit.model_dump(mode="json"),
+                **detail,
             }
         )
     manifest = seal_dataset(spec.dataset_id, tuple(sources))
@@ -248,17 +284,26 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
     context = _object(payload["inputs"])
     if isinstance(spec, ReferenceGenerationSpec):
         dataset = _parse(context["dataset"], DatasetRecord)
-        sources = _raw_sources(context, root)
+        snapshot_reader = _snapshot_reader(dataset, context, root)
         members = []
         documents: list[JsonValue] = []
         (root / "output").mkdir()
         for member in dataset.manifest.members:
             if member.partition != spec.partition:
                 continue
-            source = sources[(member.source_namespace, member.snapshot_id)]
-            # annotate's required view is observations and grid only. It does not
-            # receive or reconstruct an experiment seed or generator state.
-            annotations = annotate(_Grid(source.export), spec.analysis, policy=spec.saved_policy)
+            source = snapshot_reader(member)
+            policy = spec.saved_policy
+            grid = SnapshotGrid.from_export(source.export)
+            if policy == MIXED_DIRECTION_POLICY:
+                if source.export.source.source_id == DRIFT_SOURCE_ID:
+                    annotations = drift_annotations(source.export, spec.analysis)
+                    annotations.validate_for(grid)
+                else:
+                    annotations = annotate(grid, spec.analysis, policy=DIRECTION_POLICY).model_copy(
+                        update={"policy": policy}
+                    )
+            else:
+                annotations = annotate(grid, spec.analysis, policy=policy)
             members.append(create_reference_member(member, annotations))
             name = f"output/annotation-{len(documents)}.json"
             (root / name).write_bytes(json_bytes(annotations.model_dump(mode="json")))
@@ -287,27 +332,21 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
         return {"references": references.model_dump(mode="json"), "annotations": documents}
     if isinstance(spec, (TrainingSpec, EvaluationSpec)):
         dataset = _parse(context["dataset"], DatasetRecord)
-        sources = _raw_sources(context, root)
+        snapshot_reader = _snapshot_reader(dataset, context, root)
         sets = [_parse(item, ReferenceSetRecord) for item in _items(context["reference_sets"])]
-        annotation_documents: dict[tuple[str, str], DirectionAnnotations] = {}
+        annotation_paths: dict[tuple[str, str], Path] = {}
         for raw in _items(context["annotations"]):
             item = _object(raw)
             namespace, snapshot_id = item["source_namespace"], item["snapshot_id"]
             if not isinstance(namespace, str) or not isinstance(snapshot_id, str):
                 raise ValueError("annotation input requires namespace and snapshot identity")
-            annotation_documents[(namespace, snapshot_id)] = (
-                DirectionAnnotations.model_validate_json(_path(root, item["path"]).read_bytes())
-            )
-
-        def snapshot_reader(member: SnapshotMember) -> SourceSnapshot:
-            # The catalog loader verifies and copies each member once. Release the
-            # source as it is consumed to avoid retaining a second set of exports.
-            return sources.pop((member.source_namespace, member.snapshot_id))
+            annotation_paths[(namespace, snapshot_id)] = _path(root, item["path"])
 
         def reference_reader(
             references: ReferenceSet, member: ReferenceMember
         ) -> DirectionAnnotations:
-            return annotation_documents[(member.source_namespace, member.snapshot_id)]
+            path = annotation_paths[(member.source_namespace, member.snapshot_id)]
+            return DirectionAnnotations.model_validate_json(path.read_bytes())
 
         if isinstance(spec, TrainingSpec):
             by_id = {item.references.reference_set_id: item.references for item in sets}
@@ -356,7 +395,8 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
         if (
             (
                 spec.partition == "validation"
-                and manifest.training.dataset_sha256 != dataset.manifest.content_sha256
+                and manifest.training.validation_population_sha256
+                != dataset.manifest.content_sha256
             )
             or manifest.analysis_profile_sha256 != reference_set.semantics.profile_sha256
             or manifest.decoder_version != reference_set.semantics.decoder_version
@@ -437,6 +477,9 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
             del metrics["validation_examples"]
             encoded = json_bytes(metrics)
         (root / "output/evaluation.json").write_bytes(encoded)
-        return {"metrics": metrics, "report_path": "output/evaluation.json"}
+        return {
+            "report_sha256": hashlib.sha256(encoded).hexdigest(),
+            "report_path": "output/evaluation.json",
+        }
     _predictor(context, root)
     return {"verified": True}

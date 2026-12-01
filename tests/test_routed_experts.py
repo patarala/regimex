@@ -1,0 +1,135 @@
+# ruff: noqa: E402
+"""Fit, restore and validate the mixture forest without sharing calibration seed groups."""
+
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+np = pytest.importorskip("numpy")
+pytest.importorskip("torch")
+pytest.importorskip("sklearn")
+
+from test_tcn_backend import inputs, policy, provenance
+
+from regimex.backends.routed_experts import RoutedExpertsBackend
+from regimex.backends.routed_forest import UtilityForest
+from regimex.backends.routed_training import calibration_split
+from regimex.directions import AnalysisConfig
+from regimex.features import DoubleArray
+from regimex.model_contracts import TrainingInputs
+from regimex.model_registry import InferenceRuntime, RoutedExpertsParameters, TrainingRuntime
+from regimex.resource_limits import ResourceBudgetExceeded
+
+
+def sample() -> TrainingInputs:
+    rows = inputs("expert", (48,) * 8)
+    labels = np.tile(np.repeat(np.arange(3, dtype=np.int64), 16), 8)
+    return TrainingInputs(rows, labels, group_ids=tuple(f"group-{i // 2}" for i in range(8)))
+
+
+def test_router_calibration_is_disjoint_by_whole_group() -> None:
+    data = sample()
+    experts, heldout = calibration_split(data)
+    assert experts.group_ids and heldout.group_ids
+    assert set(experts.group_ids).isdisjoint(heldout.group_ids)
+    assert len(heldout.group_ids) == 2
+    assert experts.observations.row_count + heldout.observations.row_count == len(data.targets)
+    with pytest.raises(ValueError, match="calibration group"):
+        calibration_split(replace(data, group_ids=("same",) * 8))
+    with pytest.raises(ValueError, match="align"):
+        replace(data, group_ids=("one",))
+
+
+def test_unlabeled_groups_do_not_enlarge_calibration_split() -> None:
+    data = inputs("partial", (48,) * 12)
+    targets = np.tile(np.repeat(np.arange(3, dtype=np.int64), 16), 12)
+    targets[48 * 5 :] = -1
+    expert, heldout = calibration_split(TrainingInputs(data, targets))
+    assert len(heldout.observations.info) == 1
+    assert (heldout.targets >= 0).all()
+    assert np.sum(expert.targets >= 0) == 4 * 48
+
+
+def test_router_utility_and_checkpoint_reload(tmp_path: Path) -> None:
+    from regimex.backends.tcn import fit_preprocessing
+
+    data = sample()
+    validation = inputs("validation", (48, 57))
+    runtime = InferenceRuntime(threads=1)
+    params = RoutedExpertsParameters(trees=3, max_depth=2, min_samples_leaf=1)
+    backend = RoutedExpertsBackend()
+    evaluated = []
+
+    def evaluate(probabilities: DoubleArray) -> float:
+        evaluated.append(probabilities.copy())
+        return float(probabilities[:, 0].mean())
+
+    fit = backend.fit(
+        data,
+        validation,
+        parameters=params,
+        policy=policy().model_copy(update={"epochs": 1}),
+        analysis=AnalysisConfig(min_duration=4),
+        runtime=TrainingRuntime(threads=1),
+        evaluator=evaluate,
+    )
+    fit_provenance = provenance(fit)
+    fit_provenance = fit_provenance.model_copy(
+        update={
+            "training": fit_provenance.training.model_copy(
+                update={"repeat_outcomes": fit.repeat_outcomes}
+            )
+        }
+    )
+    digest = backend.write_bundle(
+        fit, tmp_path / "bundle", provenance=fit_provenance, analysis=fit.predictor.analysis
+    )
+    restored = backend.load_bundle(tmp_path / "bundle", manifest_sha256=digest, runtime=runtime)
+    expected = fit.predictor.predict(validation, runtime=runtime)
+    assert any(np.array_equal(scores, expected) for scores in evaluated)
+    np.testing.assert_array_equal(restored.predict(validation, runtime=runtime), expected)
+    train, _ = calibration_split(data)
+    preprocessing, _ = fit_preprocessing(train.observations)
+    np.testing.assert_array_equal(restored.preprocessing.temporal.mean, preprocessing.mean)
+    assert expected.shape == (105, 3)
+    with pytest.raises(ResourceBudgetExceeded, match="cache budget"):
+        backend.load_bundle(
+            tmp_path / "bundle",
+            manifest_sha256=digest,
+            runtime=runtime.model_copy(update={"model_cache_budget_bytes": 20}),
+        )
+
+
+def test_forest_route_and_depth_validation() -> None:
+    params = RoutedExpertsParameters(trees=1, max_depth=2, min_samples_leaf=1)
+    # Both leaves return equal utilities, which must select the 50/50 mixture.
+    model = UtilityForest(
+        np.array([0, 3]),
+        np.array([1, -1, -1]),
+        np.array([2, -1, -1]),
+        np.array([2, -2, -2]),
+        np.zeros(3),
+        np.zeros((3, 5)),
+    )
+    model.validate(params)
+    assert model.weight(np.zeros(36)) == 0.5
+    with pytest.raises(ValueError, match="topology"):
+        replace(model, left=np.array([0, -1, -1])).validate(params)
+
+
+def test_numeric_weights_check_directory_and_array_layout() -> None:
+    from io import BytesIO
+
+    from regimex.backends.routed_codec import ArrayLayout, _arrays
+
+    data = BytesIO()
+    np.savez(data, scores=np.array([1.0, 0.0], dtype=np.float64))
+    spec = {"scores": ArrayLayout((2,), np.dtype("float64"))}
+    assert _arrays(data.getvalue(), spec, 128)["scores"].tolist() == [1, 0]
+    with pytest.raises(ValueError, match="directory"):
+        _arrays(data.getvalue(), {**spec, "other": spec["scores"]}, 128)
+    with pytest.raises(ValueError, match="layout"):
+        _arrays(data.getvalue(), {"scores": ArrayLayout((3,), np.dtype("float64"))}, 128)
+    with pytest.raises(ResourceBudgetExceeded):
+        _arrays(data.getvalue(), spec, 15)

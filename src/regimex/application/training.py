@@ -54,6 +54,7 @@ from regimex.model_registry import (
 )
 from regimex.operations import Sha256
 from regimex.prediction_inputs import PredictionSequenceInfo
+from regimex.resource_limits import ResourceBudgetExceeded
 from regimex.segmentation import DECODER_VERSION, DecoderGrid
 from regimex.storage import output_directory
 from regimex.training_statistics import TrainingFitStatistics
@@ -276,7 +277,21 @@ def train_candidate(
         data.analysis_profile,
         data.validation_references.kind,
     )
-    training_inputs = TrainingInputs(training, targets, on_history=on_history)
+    groups = data.training_groups
+    if request.architecture_id == "routed-experts" and groups is None:
+        raise ValueError("Routed expert calibration requires catalogued training groups.")
+    training_inputs = TrainingInputs(
+        training,
+        targets,
+        on_history=on_history,
+        group_ids=tuple(
+            group
+            for snapshot, group in zip(data.train, groups, strict=True)
+            for _ in snapshot.export.instruments
+        )
+        if groups is not None
+        else None,
+    )
     fit_started = time.perf_counter()
     fitted = backend.fit(
         training_inputs,
@@ -331,6 +346,11 @@ def train_candidate(
             architecture_id=descriptor.architecture_id,
             implementation_version=descriptor.implementation_version,
         )
+        bundle_bytes = (root / "manifest.json").stat().st_size + sum(
+            member.size_bytes for member in bundle.members
+        )
+        if bundle_bytes > request.verification_runtime.model_cache_budget_bytes:
+            raise ResourceBudgetExceeded("Model bundle exceeds the inference cache budget.")
         if (
             bundle.training != evidence
             or bundle.architecture_id != descriptor.architecture_id

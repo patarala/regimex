@@ -22,8 +22,14 @@ from regimex.directions import (
     DirectionInterval,
 )
 from regimex.exports import SHA256, ExportInstrument, ExportObservation, ExportV2
+from regimex.market_identity import (
+    DRIFT_SOURCE_ID,
+    drift_seed,
+    drift_seed_group,
+    imported_seed_group,
+    native_seed_group,
+)
 from regimex.market_identity import SplitGroup as SplitGroup
-from regimex.market_identity import imported_seed_group, native_seed_group
 from regimex.model_bundles import ReferenceIdentity
 from regimex.storage import content_hash as content_hash
 from regimex.storage import json_bytes
@@ -135,6 +141,7 @@ def _member_from_validated_snapshot(
         require_seed
         or snapshot.split_group.seed is not None
         or export.source.run_id.startswith("sample:")
+        or export.source.source_id == DRIFT_SOURCE_ID
     ):
         imported_seed_group(export, snapshot.split_group)
     return SnapshotMember(
@@ -209,6 +216,14 @@ class DatasetManifest(DatasetPayload):
 
     def require_native_seed_groups(self) -> None:
         for member in self.members:
+            if member.source_id == DRIFT_SOURCE_ID:
+                seed = drift_seed(member.run_id, member.step_count)
+                if member.snapshot_id != member.run_id or member.split_group != drift_seed_group(
+                    seed
+                ):
+                    raise ValueError(
+                        "Controlled-drift dataset membership requires the original simulation seed."
+                    )
             if member.source_id == "regimex-exchange":
                 if member.split_group.seed is None:
                     raise ValueError(
@@ -370,9 +385,12 @@ class RawTrainingData(CatalogRecord):
     analysis_profile: AnalysisConfig
     train: Annotated[tuple[LabeledSnapshot, ...], Field(min_length=1)]
     validation: Annotated[tuple[LabeledSnapshot, ...], Field(min_length=1)]
+    training_groups: tuple[SHA256, ...] | None = Field(default=None, exclude_if=lambda g: g is None)
 
     @model_validator(mode="after")
     def consistent_supervision_and_isolation(self) -> Self:
+        if self.training_groups is not None and len(self.training_groups) != len(self.train):
+            raise ValueError("training groups must align with training snapshots")
         profile = AnalysisConfig.model_validate_json(self.analysis_profile.model_dump_json())
         semantics = DirectionSemantics.model_validate_json(self.semantics.model_dump_json())
         if semantics.profile_sha256 != analysis_profile_hash(profile):
@@ -549,6 +567,30 @@ class TrainingCatalog:
         )
 
 
+def _training_groups(dataset: DatasetManifest) -> tuple[str, ...]:
+    """Keep connected runs, seeds and duplicate series together during expert calibration."""
+    members = [member for member in dataset.members if member.partition == "train"]
+    identities = [content_hash([member.source_namespace, member.snapshot_id]) for member in members]
+    parents = list(range(len(members)))
+    first: dict[tuple[str, ...], int] = {}
+
+    def root(index: int) -> int:
+        while parents[index] != index:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
+
+    for index, member in enumerate(members):
+        keys = member.run_and_group_keys() | {("observation", h) for h in member.observation_hashes}
+        for key in keys:
+            current, previous = root(index), root(first.setdefault(key, index))
+            if identities[current] < identities[previous]:
+                parents[previous] = current
+            else:
+                parents[current] = previous
+    return tuple(identities[root(index)] for index in range(len(members)))
+
+
 def load_training_data(
     dataset: DatasetManifest,
     labels: ReferenceSet,
@@ -575,6 +617,7 @@ def load_training_data(
     if labels.semantics != validation_references.semantics:
         raise ValueError("training labels and validation references have incompatible semantics")
     return RawTrainingData(
+        training_groups=_training_groups(dataset),
         dataset_sha256=dataset.content_sha256,
         split_manifest_sha256=dataset.split_manifest_sha256,
         labels=labels.identity(),

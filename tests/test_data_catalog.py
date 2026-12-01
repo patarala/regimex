@@ -19,6 +19,7 @@ from regimex.data_catalog import (
     SnapshotMember,
     SourceSnapshot,
     SplitGroup,
+    _training_groups,
     analysis_profile_hash,
     content_hash,
     create_reference_member,
@@ -194,6 +195,26 @@ def test_membership_identity_binds_order_partitions_groups_and_raw_content() -> 
     )
     updated = (create_snapshot_member(changed, "train"), *manifest.members[1:])
     assert seal_dataset(manifest.dataset_id, updated).content_sha256 != manifest.content_sha256
+
+
+def test_expert_calibration_keeps_transitive_training_groups_together() -> None:
+    manifest, _ = dataset()
+    members = [create_snapshot_member(snapshot(i), "train") for i in range(10, 14)]
+    # One shared seed and one duplicated instrument connect three distinct uploads.
+    members[1] = members[1].model_copy(update={"split_group": members[0].split_group})
+    members[2] = members[2].model_copy(update={"observation_hashes": members[1].observation_hashes})
+
+    def groups(ordered: list[SnapshotMember]) -> dict[str, str]:
+        dataset = seal_dataset("calibration", (*ordered, *manifest.members[1:]))
+        return dict(
+            zip((member.snapshot_id for member in ordered), _training_groups(dataset), strict=True)
+        )
+
+    assigned = groups(members)
+    assert assigned == groups(list(reversed(members)))
+    first, second, third, independent = assigned.values()
+    assert first == second == third
+    assert independent != first
 
 
 @pytest.mark.parametrize("kind", ["run", "group", "seed", "observation", "snapshot"])

@@ -138,6 +138,27 @@ class SegmentMoEParameters(StrictModel):
     )
 
 
+class RoutedExpertsParameters(StrictModel):
+    trees: Annotated[int, Field(ge=1, le=96)] = Field(
+        default=96,
+        title="Router trees",
+        description="Each tree estimates how well five expert mixtures fit an instrument.",
+    )
+    max_depth: Annotated[int, Field(ge=1, le=8)] = Field(
+        default=8,
+        title="Maximum router tree depth",
+        description="Limits how many splits each tree can use to choose the expert mixture.",
+    )
+    min_samples_leaf: Annotated[int, Field(ge=1, le=256)] = Field(
+        default=8,
+        title="Minimum instruments per leaf",
+        description=(
+            "A split needs twice this many labeled calibration instruments. If the router learns "
+            "one blend, try more development experiments or a smaller leaf size."
+        ),
+    )
+
+
 class TCNParameters(StrictModel):
     side_slopes: bool = False
     channels: Annotated[int, Field(ge=4, le=256)] = 32
@@ -742,4 +763,28 @@ def segment_moe_descriptor() -> ArchitectureDescriptor:
         dependency_modules=("numpy", "torch"),
         backend_factory="regimex.backends.segment_moe:create_backend",
         worker_probe="regimex.backends.segment_moe:probe_runtime",
+    )
+
+
+def routed_experts_descriptor() -> ArchitectureDescriptor:
+    return ArchitectureDescriptor(
+        architecture_id="routed-experts",
+        implementation_version="0.1.0",
+        parameters_model=RoutedExpertsParameters,
+        default_training_policy=TrainingPolicy(
+            optimizer="adamw",
+            seeds=(11,),
+            epochs=24,
+            batch_size=16,
+            learning_rate=0.001,
+            validation_interval=2,
+            patience=5,
+        ),
+        max_training_seeds=MAX_NEURAL_TRAINING_SEEDS,
+        supported_optimizers=("adamw",),
+        supported_training_budgets=("epochs",),
+        required_observation_fields=("last_price",),
+        dependency_modules=("numpy", "torch", "sklearn", "threadpoolctl"),
+        backend_factory="regimex.backends.routed_experts:create_backend",
+        worker_probe="regimex.backends.routed_experts:probe_runtime",
     )

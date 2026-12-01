@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 from pydantic import AwareDatetime, Field, model_validator
 
 from regimex.admin_contracts import (
+    GenerationPopulation,
     GenerationSpec,
     RawGenerationPlan,
     ReferenceGenerationSpec,
@@ -17,10 +18,12 @@ from regimex.data_catalog import content_hash
 from regimex.directions import (
     DEFAULT_ANALYSIS_PROFILE,
     DIRECTION_POLICY,
+    MIXED_DIRECTION_POLICY,
     AnalysisConfig,
-    AutomaticPolicy,
+    ReferencePolicy,
 )
 from regimex.market_config import GENERATOR_VERSION, GeneratorVersion
+from regimex.market_identity import DRIFT_VERSION, DriftVersion
 from regimex.operations import OperationState
 
 Stage = Literal["development", "final", "train", "validation", "test"]
@@ -42,6 +45,9 @@ class PreparationRequest(StrictModel):
     development: Annotated[int, Field(ge=3, le=1000)]
     final: Annotated[int, Field(ge=3, le=1000)]
     steps: Annotated[int, Field(ge=64, le=MAX_STEPS)]
+    population: GenerationPopulation = Field(
+        default="exchange", exclude_if=lambda value: value == "exchange"
+    )
     browser_seeds: PreparationSeeds | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -54,7 +60,19 @@ class PreparationPlan(StrictModel):
     generator_version: GeneratorVersion = GENERATOR_VERSION
     analysis: AnalysisConfig = Field(default_factory=AnalysisConfig)
     analysis_profile_id: Identifier = DEFAULT_ANALYSIS_PROFILE
-    policy: AutomaticPolicy = DIRECTION_POLICY
+    policy: ReferencePolicy = Field(
+        default_factory=lambda fields: (
+            MIXED_DIRECTION_POLICY
+            if fields["request"].population == "exchange_and_drift"
+            else DIRECTION_POLICY
+        )
+    )
+    drift_generator_version: DriftVersion | None = Field(
+        default_factory=lambda fields: (
+            DRIFT_VERSION if fields["request"].population == "exchange_and_drift" else None
+        ),
+        exclude_if=lambda version: version is None,
+    )
     development_split: SplitPolicy = Field(
         default_factory=lambda: SplitPolicy(validation_fraction=0.25)
     )
@@ -85,12 +103,14 @@ class PreparationPlan(StrictModel):
                 dataset_id="dataset-" + uuid4().hex,
                 plan=RawGenerationPlan(
                     seed=self.development_seed if development else self.final_seed,
+                    population=self.request.population,
                     experiment_count=self.request.development
                     if development
                     else self.request.final,
                     step_count=self.request.steps,
                 ),
                 generator_version=self.generator_version,
+                drift_generator_version=self.drift_generator_version,
                 splits=self.development_split if development else self.final_split,
             )
         return ReferenceGenerationSpec(

@@ -344,6 +344,26 @@ def test_failed_restoration_never_exposes_a_candidate(
     assert not list(tmp_path.glob(".candidate-*"))
 
 
+def test_candidate_must_fit_the_inference_cache_including_metadata(tmp_path: Path) -> None:
+    from regimex.resource_limits import ResourceBudgetExceeded
+
+    dataset, _ = prepared_data()
+    registry = ArchitectureRegistry((baseline_descriptor(),))
+    spec = request()
+    reference = tmp_path / "reference"
+    train_candidate(dataset, spec, reference, registry=registry, worker_id="test")
+    total = sum(path.stat().st_size for path in reference.rglob("*") if path.is_file())
+    limited = spec.model_copy(
+        update={
+            "verification_runtime": InferenceRuntime(threads=1, model_cache_budget_bytes=total - 1)
+        }
+    )
+    output = tmp_path / "too-large"
+    with pytest.raises(ResourceBudgetExceeded, match="inference cache budget"):
+        train_candidate(dataset, limited, output, registry=registry, worker_id="test")
+    assert not output.exists()
+
+
 def test_unverified_backend_score_is_rejected_before_writing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -450,3 +470,112 @@ def test_checkpoint_score_matches_pooled_report_without_boundary_diagnostics(
     flat[-1, 0] = np.nan
     with pytest.raises(ValueError, match="invalid class scores"):
         evaluator(flat)
+
+
+def test_worker_evaluates_a_separate_pinned_validation_population(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+    from unittest.mock import Mock
+    from uuid import uuid4
+
+    from test_model_bundles import bundle
+
+    from regimex.admin_contracts import (
+        AnnotationObject,
+        CatalogBinding,
+        DatasetRecord,
+        EvaluationSpec,
+        ReferenceSetRecord,
+    )
+    from regimex.application.admin_computation import compute
+    from regimex.infrastructure.object_store import ObjectInfo
+    from regimex.storage import digest
+
+    catalog = training_catalog()
+    ids = tuple(uuid4() for _ in catalog.dataset.members)
+    dataset = DatasetRecord(
+        dataset_id=catalog.dataset.dataset_id,
+        owner_id="owner",
+        manifest=catalog.dataset,
+        snapshot_ids=ids,
+        created_at=datetime.now(UTC),
+    )
+    member = dataset.manifest.members[1]
+    source = catalog.snapshot_reader(member)
+    (tmp_path / "snapshot.json").write_text(source.export.model_dump_json())
+    binding = CatalogBinding(
+        snapshot_id=ids[1], source_namespace=member.source_namespace, split_group=member.split_group
+    )
+    references = catalog.validation_references
+    reference_member = references.members[0]
+    document = catalog.reference_reader(references, reference_member)
+    (tmp_path / "annotation.json").write_text(document.model_dump_json())
+    annotation = AnnotationObject(
+        source_namespace=member.source_namespace,
+        snapshot_id=member.snapshot_id,
+        object=ObjectInfo(
+            key="annotation.json",
+            size_bytes=(tmp_path / "annotation.json").stat().st_size,
+            sha256=reference_member.annotations_sha256,
+            version_id="one",
+        ),
+    )
+    registered = ReferenceSetRecord(
+        dataset_id=dataset.dataset_id,
+        owner_id="owner",
+        references=references,
+        annotations=(annotation,),
+        created_at=dataset.created_at,
+    )
+    manifest = bundle(tmp_path / "model")
+    manifest = manifest.model_copy(
+        update={
+            "analysis_profile_sha256": references.semantics.profile_sha256,
+            "decoder_version": references.semantics.decoder_version,
+            "training": manifest.training.model_copy(
+                update={"validation_dataset_sha256": dataset.manifest.content_sha256}
+            ),
+        }
+    )
+    assert manifest.training.dataset_sha256 != dataset.manifest.content_sha256
+    model = Mock(
+        model_version_id=manifest.model_version_id,
+        bundle_sha256="a" * 64,
+        inference_runtime=InferenceRuntime(threads=1),
+        architecture_id="baseline",
+    )
+    predictor = Mock(analysis=references.analysis_profile)
+    predictor.predict.return_value = np.tile([1.0, 0.0, 0.0], (member.step_count, 1))
+    spec = EvaluationSpec(
+        dataset_id=dataset.dataset_id,
+        reference_set_id=references.reference_set_id,
+        model_version_id=model.model_version_id,
+        partition="validation",
+    )
+    with patch(
+        "regimex.application.admin_computation._predictor",
+        return_value=(predictor, manifest, model),
+    ):
+        result = compute(
+            {
+                "owner_id": "owner",
+                "spec": spec.model_dump(mode="json"),
+                "inputs": {
+                    "dataset": dataset.model_dump(mode="json"),
+                    "reference_sets": [registered.model_dump(mode="json")],
+                    "snapshots": [
+                        {"path": "snapshot.json", "binding": binding.model_dump(mode="json")}
+                    ],
+                    "annotations": [
+                        {
+                            "path": "annotation.json",
+                            "snapshot_id": member.snapshot_id,
+                            "source_namespace": member.source_namespace,
+                        }
+                    ],
+                },
+            },
+            tmp_path,
+        )
+    path = tmp_path / "output/evaluation.json"
+    assert result == {"report_path": "output/evaluation.json", "report_sha256": digest(path)}
+    assert json.loads(path.read_bytes())["dataset_sha256"] == dataset.manifest.content_sha256

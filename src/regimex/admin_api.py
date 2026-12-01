@@ -33,6 +33,7 @@ from regimex.admin_contracts import (
     HumanAnnotations,
     ImmutableModelVersion,
     ImportedTrainingSpec,
+    PublicationRequest,
     PublicationSpec,
     RawGenerationPlan,
     ReferenceGenerationSpec,
@@ -363,11 +364,6 @@ class TrainingRunRequest(StrictModel):
                 *original.previous_hashes,
             ),
         )
-
-
-class PublicationRequest(StrictModel):
-    evaluation_run_id: UUID
-    expected_previous: RegistryIdentifier | None = None
 
 
 class EvaluationRequest(StrictModel):

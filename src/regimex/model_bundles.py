@@ -172,6 +172,11 @@ class TrainingEvidence(StrictModel):
         default=(), exclude_if=lambda models: not models
     )
 
+    @property
+    def validation_population_sha256(self) -> str:
+        """Imported fits can validate on a separately registered dataset."""
+        return self.validation_dataset_sha256 or self.dataset_sha256
+
     def iter_parent_models(self) -> Iterator[ParentModelEvidence]:
         pending = list(reversed(self.parent_models))
         while pending:

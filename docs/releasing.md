@@ -40,6 +40,26 @@ Git checkout.
 Saved models, reports and measurements describe the versions that produced
 them. Rebuild the relevant assets separately if their inputs or behavior change.
 
+### Register the routed model from a release archive
+
+If the archive includes `models/routed-experts-20261129` under `release/`,
+verify the archive and its contents, then run this command from the unpacked
+project with the service database and object store configured. Supply an
+administrator token for the workspace that should own the run.
+
+```sh
+uv run --locked --extra service --extra ml regimex service register-model \
+  --bundle release/models/routed-experts-20261129 \
+  --manifest-sha256 4ff9332da08f8218ba5ba95cd82fd690399ca7e94110b08439dad941b62913f3 \
+  --direction-quality release/evaluation/routed-experts-20261129/direction-quality.json \
+  --threads 1 --name "Routed TCN + Segment MoE · November calibration" \
+  --token-file var/credentials/admin.token
+```
+
+Open the training run printed by the command to inspect its independent scores.
+To use it for new analyses, choose **Use as default** in that run.
+To fit the architecture on another population, [start a training run](training.md).
+
 ## Preview and verify
 
 To package the current tracked changes locally, run:

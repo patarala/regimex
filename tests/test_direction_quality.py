@@ -15,7 +15,7 @@ from regimex.direction_quality import (
 )
 from regimex.directions import DIRECTION_POLICY, PREVIOUS_DIRECTION_POLICY, AutomaticPolicy
 from regimex.model_bundles import ReferenceIdentity, TrainingEvidence
-from regimex.storage import json_bytes
+from regimex.storage import content_hash, json_bytes
 
 
 def cohort() -> MeasuredCohort:
@@ -94,7 +94,7 @@ def test_cli_report_rejects_noninteger_and_out_of_range_counts(tmp_path: Path) -
             read_direction_quality(path)
 
 
-def test_evidence_binds_bundle_training_selection_and_reference_origin() -> None:
+def training_evidence() -> TrainingEvidence:
     labels = ReferenceIdentity(
         reference_set_id="train",
         kind="automatic",
@@ -102,7 +102,7 @@ def test_evidence_binds_bundle_training_selection_and_reference_origin() -> None
         content_sha256="1" * 64,
         direction_semantics_sha256="2" * 64,
     )
-    training = TrainingEvidence(
+    return TrainingEvidence(
         run_id="fitted",
         dataset_sha256="3" * 64,
         split_manifest_sha256="4" * 64,
@@ -113,6 +113,10 @@ def test_evidence_binds_bundle_training_selection_and_reference_origin() -> None
         selection_metric="decoded_segment_macro_f1/iou-0.50",
         validation_segment_macro_f1=0.5,
     )
+
+
+def test_evidence_binds_bundle_training_selection_and_reference_origin() -> None:
+    training = training_evidence()
     row = cohort()
     evidence = report(row).summarize("3" * 64)
     evidence.validate_for("0" * 64, training)
@@ -129,6 +133,82 @@ def test_evidence_binds_bundle_training_selection_and_reference_origin() -> None
             report(row.model_copy(update=change)).summarize("3" * 64).validate_for(
                 "0" * 64, training
             )
+
+
+def test_equal_reference_weights_bind_both_validation_rows_and_their_mean() -> None:
+    seed = training_evidence()
+    exchange = MeasuredCohort(
+        reference="simulator",
+        split="validation",
+        reference_sha256="6" * 64,
+        groups=(GroupCounts(group_sha256="a" * 64, counts=((1, 0, 0),) * 3),),
+    )
+    drift = MeasuredCohort(
+        reference="known_direction",
+        split="validation",
+        reference_sha256="7" * 64,
+        groups=(GroupCounts(group_sha256="b" * 64, counts=((1, 1, 1),) * 3),),
+    )
+    identity = seed.validation_references.model_copy(
+        update={
+            "content_sha256": content_hash([exchange.reference_sha256, drift.reference_sha256]),
+            "policy": "simulator-and-known-direction",
+        }
+    )
+    training = seed.model_copy(
+        update={"validation_references": identity, "validation_segment_macro_f1": 0.75}
+    )
+
+    def check(*rows: MeasuredCohort, provenance: TrainingEvidence = training) -> None:
+        measured = report(*rows).model_copy(
+            update={"validation_aggregation": "equal_reference_weight"}
+        )
+        summary = measured.summarize("3" * 64)
+        assert summary.validation_aggregation == "equal_reference_weight"
+        summary.validate_for("0" * 64, provenance)
+
+    check(drift, exchange)
+    with pytest.raises(ValueError, match="both declared selection"):
+        check(exchange)
+    with pytest.raises(ValueError, match="selection manifest"):
+        check(drift.model_copy(update={"reference_sha256": "8" * 64}), exchange)
+    with pytest.raises(ValueError, match="selection manifest"):
+        check(
+            drift.model_copy(update={"reference": "simulator"}),
+            exchange.model_copy(update={"reference": "known_direction"}),
+        )
+    with pytest.raises(ValueError, match="selection score"):
+        check(
+            drift,
+            exchange,
+            provenance=training.model_copy(update={"validation_segment_macro_f1": 0.76}),
+        )
+    with pytest.raises(ValueError, match="both declared selection"):
+        human = identity.model_copy(update={"kind": "human"})
+        check(
+            drift, exchange, provenance=training.model_copy(update={"validation_references": human})
+        )
+    with pytest.raises(ValueError, match="overlaps training"):
+        fitted = seed.labels.model_copy(update={"content_sha256": drift.reference_sha256})
+        check(drift, exchange, provenance=training.model_copy(update={"labels": fitted}))
+    with pytest.raises(ValueError, match="Independent scores refer"):
+        distinct = drift.groups[0].model_copy(update={"group_sha256": "c" * 64})
+        check(
+            drift,
+            exchange,
+            drift.model_copy(update={"split": "independent", "groups": (distinct,)}),
+        )
+    with pytest.raises(ValueError, match="overlapping groups"):
+        check(
+            drift,
+            exchange,
+            drift.model_copy(update={"split": "independent", "reference_sha256": "9" * 64}),
+        )
+    with pytest.raises(ValueError, match="model selection references"):
+        report(drift, exchange).summarize("3" * 64).validate_for("0" * 64, training)
+    with pytest.raises(ValueError, match="Independent scores refer"):
+        independent = [row.model_copy(update={"split": "independent"}) for row in (exchange, drift)]
+        report(*independent).summarize("3" * 64).validate_for("0" * 64, training)
 
 
 @pytest.mark.parametrize("shared_source", [False, True], ids=["single-export", "multiple-exports"])

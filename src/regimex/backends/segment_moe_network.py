@@ -89,10 +89,10 @@ class BlockGate(nn.Module):
 class ContextExpert(nn.Module):
     """Average the logits of a window and its direction-reflected counterpart."""
 
-    def __init__(self, width: int) -> None:
+    def __init__(self, width: int, *, context_length: int = CONTEXT_LENGTH) -> None:
         super().__init__()
         self.layers = nn.Sequential(
-            nn.Linear(CONTEXT_LENGTH * SEGMENT_FEATURE_COUNT, width),
+            nn.Linear(context_length * SEGMENT_FEATURE_COUNT, width),
             nn.SiLU(),
             nn.Linear(width, CLASS_COUNT),
         )

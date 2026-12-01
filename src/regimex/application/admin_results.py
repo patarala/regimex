@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from pydantic import JsonValue
+from pydantic import JsonValue, TypeAdapter
 
 from regimex.admin_contracts import (
     AdminRunRecord,
@@ -33,11 +33,14 @@ from regimex.data_catalog import (
 from regimex.directions import DirectionAnnotations
 from regimex.exports import ExportV2
 from regimex.infrastructure.object_store import ObjectInfo
+from regimex.market_identity import DRIFT_SOURCE_ID
 from regimex.model_bundles import verify_model_bundle
 from regimex.model_registry import configured_parameter_count
 from regimex.report_contracts import MAX_REPORT_BYTES
 from regimex.service_contracts import CapacityExceeded, ModelRecord, Principal, SnapshotRecord
 from regimex.storage import digest, json_bytes
+
+_METRICS = TypeAdapter(dict[str, JsonValue])
 
 if TYPE_CHECKING:
     from regimex.infrastructure.admin_repository import AdminRepository
@@ -136,9 +139,18 @@ class AdminResultCommitter:
             binding = _model(item["binding"], CatalogBinding)
             path = _result_path(self.root, item["path"])
             export = ExportV2.model_validate_json(path.read_bytes())
+            expected_version: str | None = spec.saved_generator_version
             if (
-                export.source.source_version != spec.saved_generator_version
-                or export.producer.version != spec.saved_generator_version
+                export.source.source_id == DRIFT_SOURCE_ID
+                and spec.plan.population == "exchange_and_drift"
+            ):
+                expected_version = spec.drift_generator_version
+            elif export.source.source_id != "regimex-exchange":
+                raise ValueError("Generated snapshot uses an unexpected source generator.")
+            if (
+                export.source.source_version != expected_version
+                or export.producer.version != expected_version
+                or export.producer.name != export.source.source_id
             ):
                 raise ValueError("generated snapshot differs from its pinned generator version")
             member = manifest.members[index]
@@ -318,16 +330,24 @@ class AdminResultCommitter:
         evaluation_refs = self.repository.get_reference_set(
             self.principal, spec.reference_set_id, allow_test=spec.partition == "test"
         )
-        metrics = _dict(result["metrics"])
+        report_path = _result_path(self.root, result["report_path"])
+        with report_path.open("rb") as stream:
+            data = stream.read(MAX_REPORT_BYTES + 1)
+        if len(data) > MAX_REPORT_BYTES:
+            raise CapacityExceeded(f"Evaluation report must not exceed {MAX_REPORT_BYTES} bytes.")
+        expected = result["report_sha256"]
+        if not isinstance(expected, str):
+            raise ValueError("Missing evaluation report digest.")
+        metrics = _METRICS.validate_json(data, strict=True)
+        del data
+        if content_hash(metrics) != expected:
+            raise ValueError("Evaluation report differs from the computed metrics.")
         if spec.partition != "validation" and "validation_examples" in metrics:
             raise ValueError("only validation reports can contain missed interval examples")
-        report_path = _result_path(self.root, result["report_path"])
-        if report_path.stat().st_size > MAX_REPORT_BYTES:
-            raise CapacityExceeded(f"Evaluation report must not exceed {MAX_REPORT_BYTES} bytes.")
         info = self.analysis_service.store.put(
             f"{self._prefix}/evaluation.json",
             report_path,
-            expected_sha256=content_hash(metrics),
+            expected_sha256=expected,
             checkpoint=self.heartbeat,
         )
         # Published models expose summary metrics to other users. Price windows and

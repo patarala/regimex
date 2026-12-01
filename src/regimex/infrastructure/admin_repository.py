@@ -958,7 +958,17 @@ class AdminRepository:
                     raise Conflict(
                         "The evaluation dataset differs from the model's training artifact."
                     )
+        elif spec.imported_training_run_id is not None:
+            owned_import = connection.execute(
+                "SELECT 1 FROM regimex_training_runs t JOIN regimex_operations o "
+                "ON t.operation_id=o.operation_id WHERE t.operation_id=%s AND o.owner_id=%s "
+                "AND t.external AND o.state='succeeded' AND t.committed_model_version_id=%s",
+                (spec.imported_training_run_id, owner_id, model.model_version_id),
+            ).fetchone()
+            if owned_import is None:
+                raise NotFound("Verified imported run for this model was not found.")
         else:
+            assert spec.evaluation_run_id is not None
             evaluation = self._evaluation(connection, owner_id, spec.evaluation_run_id)
             if evaluation.partition != "validation":
                 raise Conflict("Publication requires validation evidence, never final-test tuning.")
@@ -1117,9 +1127,14 @@ class AdminRepository:
         else:
             row = connection.execute(
                 "INSERT INTO regimex_publication_requests "
-                "(operation_id,model_version_id,evaluation_run_id) "
-                "VALUES (%s,%s,%s) RETURNING operation_id",
-                (operation.operation_id, spec.model_version_id, spec.evaluation_run_id),
+                "(operation_id,model_version_id,evaluation_run_id,imported_training_run_id) "
+                "VALUES (%s,%s,%s,%s) RETURNING operation_id",
+                (
+                    operation.operation_id,
+                    spec.model_version_id,
+                    spec.evaluation_run_id,
+                    spec.imported_training_run_id,
+                ),
             ).fetchone()
         if row is None:
             raise Conflict(
@@ -1325,7 +1340,7 @@ class AdminRepository:
             query += "AND d.content_sha256=%s AND r.content_sha256=%s "
             parameters.extend(
                 (
-                    evidence.validation_dataset_sha256 or evidence.dataset_sha256,
+                    evidence.validation_population_sha256,
                     evidence.validation_references.content_sha256,
                 )
             )

@@ -1,0 +1,228 @@
+"""Combine temporal and segment neural predictions using per-instrument utilities."""
+
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+import numpy as np
+import torch
+from pydantic import JsonValue
+from torch import Tensor, nn
+
+from regimex.backends.routed_forest import UtilityForest, router_features
+from regimex.backends.segment_moe import BlockScale, SegmentTable
+from regimex.backends.segment_moe_features import segment_features
+from regimex.backends.segment_moe_layout import BLOCK_FEATURE_COUNT, GATE_WIDTH, NEIGHBOR_RADIUS
+from regimex.backends.segment_moe_network import AccumulationExpert, ContextExpert
+from regimex.backends.tcn import prepare_observations
+from regimex.backends.tcn_layout import DEFAULT_DILATIONS, TEMPORAL_NAMES
+from regimex.contracts import StrictModel
+from regimex.directions import DIRECTION_NAMES, AnalysisConfig
+from regimex.evaluation import probabilities_valid
+from regimex.exports import ExportObservation
+from regimex.features import DoubleArray
+from regimex.model_contracts import (
+    BundleProvenance,
+    FitResult,
+    ObservationInputs,
+    SelectionEvaluator,
+    TrainingInputs,
+    require_observation_inputs,
+)
+from regimex.model_registry import (
+    InferenceRuntime,
+    RoutedExpertsParameters,
+    TrainingPolicy,
+    TrainingPolicySpec,
+    TrainingRuntime,
+)
+from regimex.prediction_inputs import PreparedPredictionInputs
+from regimex.resource_limits import ResourceBudgetExceeded
+from regimex.temporal import TCNClassifier, TemporalPreprocessor, predict_tcn
+
+ARCHITECTURE_ID: Final = "routed-experts"
+VERSION: Final = "0.1.0"
+
+
+class SegmentExperts(nn.Module):
+    """Mix accumulation, neighboring-piece context and current-piece context."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.accumulation = AccumulationExpert()
+        self.context = nn.ModuleList([ContextExpert(16), ContextExpert(16, context_length=1)])
+        self.router = nn.Sequential(
+            nn.Linear(BLOCK_FEATURE_COUNT, GATE_WIDTH), nn.Tanh(), nn.Linear(GATE_WIDTH, 2)
+        )
+
+    def forward(self, segments: Tensor, block: Tensor) -> Tensor:
+        current = segments[:, NEIGHBOR_RADIUS : NEIGHBOR_RADIUS + 1]
+        components = torch.stack(
+            (self.accumulation(segments), self.context[0](segments), self.context[1](current)),
+            dim=1,
+        )
+        odds = self.router(block)
+        gates = torch.cat((odds[:, :1], torch.zeros_like(odds[:, :1]), odds[:, 1:]), dim=1).softmax(
+            dim=1
+        )
+        # Each component is normalized. A float32 weighted sum at one may round up.
+        return (components * gates[:, :, None]).sum(dim=1).clamp_max(1.0)
+
+
+def temporal_network() -> TCNClassifier:
+    return TCNClassifier(len(TEMPORAL_NAMES), 32, 0.15, DEFAULT_DILATIONS)
+
+
+@dataclass(frozen=True)
+class InstrumentFeatures:
+    rows: tuple[ExportObservation, ...]
+    segments: SegmentTable
+    temporal: PreparedPredictionInputs
+
+    @torch.inference_mode()
+    def probabilities(
+        self, model: SegmentExperts, tcn: TCNClassifier, batch_size: int
+    ) -> tuple[DoubleArray, DoubleArray]:
+        return self.segments.predict(model, min(batch_size, 128)), predict_tcn(
+            tcn, self.temporal, batch_size=1
+        )
+
+
+@dataclass(frozen=True)
+class ExpertPreprocessing:
+    segment: BlockScale
+    temporal: TemporalPreprocessor
+
+    def instruments(
+        self,
+        inputs: ObservationInputs,
+        analysis: AnalysisConfig,
+        check_budget: Callable[[], None] | None = None,
+    ) -> Iterator[InstrumentFeatures]:
+        require_observation_inputs(inputs)
+        for index, rows in enumerate(inputs.observations):
+            if check_budget is not None:
+                check_budget()
+            spans, contexts, blocks = segment_features(rows, analysis)
+            table = SegmentTable(
+                spans, torch.from_numpy(contexts), torch.from_numpy(blocks), len(rows)
+            )
+            temporal = prepare_observations(
+                inputs, self.temporal, selection=slice(index, index + 1)
+            )
+            yield InstrumentFeatures(rows, table.standardized(self.segment), temporal)
+
+
+class WorkspaceSettings(StrictModel):
+    parameters: RoutedExpertsParameters
+    training_policy: TrainingPolicy
+    training_runtime: TrainingRuntime
+    analysis: AnalysisConfig
+    environment: dict[str, JsonValue]
+
+
+@dataclass(frozen=True)
+class RoutedPredictor:
+    segment: SegmentExperts
+    temporal: TCNClassifier
+    preprocessing: ExpertPreprocessing
+    forest: UtilityForest
+    analysis: AnalysisConfig
+    workspace: WorkspaceSettings | None = None
+    architecture_id = ARCHITECTURE_ID
+    implementation_version = VERSION
+    class_names = DIRECTION_NAMES
+
+    def check_cache(self, runtime: InferenceRuntime) -> None:
+        tensors = (*self.segment.state_dict().values(), *self.temporal.state_dict().values())
+        used = sum(t.numel() * t.element_size() for t in tensors)
+        used += sum(a.nbytes for a in self.forest.arrays().values())
+        used += 8 * (3 * len(TEMPORAL_NAMES) + 2 * BLOCK_FEATURE_COUNT)
+        if used > runtime.model_cache_budget_bytes:
+            raise ResourceBudgetExceeded("Routed experts exceed the inference model cache budget")
+
+    def predictions(
+        self,
+        features: Iterable[InstrumentFeatures],
+        batch_size: int,
+        check_budget: Callable[[], None] | None = None,
+    ) -> DoubleArray:
+        result = []
+        for instrument in features:
+            if check_budget is not None:
+                check_budget()
+            segment, temporal = instrument.probabilities(self.segment, self.temporal, batch_size)
+            weight = self.forest.weight(router_features(instrument.rows, segment, temporal))
+            result.append((1 - weight) * segment + weight * temporal)
+        probabilities = np.concatenate(result)
+        probabilities_valid(probabilities, len(probabilities))
+        return probabilities
+
+    def predict(self, inputs: ObservationInputs, *, runtime: InferenceRuntime) -> DoubleArray:
+        runtime = InferenceRuntime.model_validate(runtime.model_dump())
+        self.check_cache(runtime)
+        torch.set_num_threads(runtime.threads)
+        return self.predictions(
+            self.preprocessing.instruments(inputs, self.analysis), runtime.max_batch_size
+        )
+
+
+class RoutedExpertsBackend:
+    architecture_id = ARCHITECTURE_ID
+    implementation_version = VERSION
+
+    def fit(
+        self,
+        training: TrainingInputs,
+        validation: ObservationInputs,
+        *,
+        parameters: StrictModel,
+        policy: TrainingPolicySpec,
+        analysis: AnalysisConfig,
+        runtime: TrainingRuntime,
+        evaluator: SelectionEvaluator,
+    ) -> FitResult:
+        from regimex.backends.routed_training import fit
+
+        return fit(
+            training,
+            validation,
+            parameters=parameters,
+            policy=policy,
+            analysis=analysis,
+            runtime=runtime,
+            evaluator=evaluator,
+        )
+
+    def write_bundle(
+        self,
+        result: FitResult,
+        root: Path,
+        *,
+        provenance: BundleProvenance,
+        analysis: AnalysisConfig,
+    ) -> str:
+        from regimex.backends.routed_codec import write_fit
+
+        return write_fit(result, root, provenance, analysis)
+
+    def load_bundle(
+        self, root: Path, *, manifest_sha256: str, runtime: InferenceRuntime
+    ) -> RoutedPredictor:
+        from regimex.backends.routed_codec import load
+
+        return load(root, manifest_sha256, runtime)
+
+
+def create_backend() -> RoutedExpertsBackend:
+    return RoutedExpertsBackend()
+
+
+def probe_runtime(device: str) -> None:
+    from sklearn.ensemble import ExtraTreesRegressor  # type: ignore[import-untyped]
+
+    from regimex.backends.tcn import probe_runtime as probe_tcn
+
+    probe_tcn(device)
+    ExtraTreesRegressor(n_estimators=1, n_jobs=1)

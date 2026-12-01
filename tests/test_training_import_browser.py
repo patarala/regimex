@@ -6,7 +6,14 @@ from uuid import UUID
 
 import pytest
 from test_offline_report_browser import browser as browser
-from test_training_workspace_browser import ORIGIN, RUN_ID, TrainingAPI
+from test_training_workspace_browser import (
+    ORIGIN,
+    PREVIOUS,
+    PUBLICATION_ID,
+    RUN_ID,
+    TrainingAPI,
+    completed_run,
+)
 
 IMPORTED = str(UUID(int=40))
 
@@ -102,7 +109,7 @@ def test_imported_model_keeps_its_evidence_and_existing_run_controls(browser: An
             "#training-copy-run",
             "#training-timing",
             "#training-cancel",
-            "#training-downstream",
+            "#training-validation-results",
             "#training-charts figure",
         ):
             expect(page.locator(selector)).to_be_hidden()
@@ -126,7 +133,9 @@ def test_imported_model_keeps_its_evidence_and_existing_run_controls(browser: An
         )
         expect(page.locator("#training-settings")).to_contain_text("9007199254740993")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        assert not any(path.startswith(f"training-runs/{IMPORTED}/actions") for path in api.pages)
+        expect(page.get_by_role("button", name="Use as default")).to_be_enabled()
+        expect(page.get_by_role("button", name="Delete model weights")).to_be_visible()
+        assert any(path == f"training-runs/{IMPORTED}/actions" for path in api.pages)
         page.get_by_role("button", name="Archive run", exact=True).click()
         expect(page.get_by_role("button", name="Restore run")).to_be_enabled()
         page.get_by_role("button", name="Run history", exact=True).click()
@@ -155,6 +164,55 @@ def test_imported_model_keeps_its_evidence_and_existing_run_controls(browser: An
         page.evaluate("window.dispatchEvent(new Event('focus'))")
         expect(page.locator("#training-runs")).to_contain_text("Another terminal fit")
         expect(page.locator("#training-detail-title")).to_contain_text("forest-v1")
+    finally:
+        page.close()
+
+
+def test_set_imported_model_as_default_requires_confirmation_and_tracks_publication(
+    browser: Any,
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    candidate = imported_run()
+    api.runs = [candidate]
+    actions: list[dict[str, Any]] = []
+    requests: list[dict[str, Any]] = []
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route(f"**/training-runs/{IMPORTED}/metrics", lambda r: r.fulfill(json=api.metrics))
+    page.route(
+        f"**/training-runs/{IMPORTED}/actions?*", lambda r: r.fulfill(json={"items": actions})
+    )
+
+    def publish(route: Any) -> None:
+        assert route.request.headers["x-csrf-token"] == "test"
+        assert UUID(route.request.headers["idempotency-key"]).version == 4
+        requests.append(route.request.post_data_json)
+        operation = completed_run(PUBLICATION_ID, "publication")
+        operation["job"]["state"] = "queued"
+        actions.append(operation)
+        route.fulfill(status=202, json=operation)
+
+    page.route("**/models/publish?model_version_id=forest-v1", publish)
+    try:
+        page.goto(f"{ORIGIN}/training/{IMPORTED}")
+        button = page.get_by_role("button", name="Use as default")
+        expect(button).to_be_enabled()
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        button.click()
+        expect(button).to_be_enabled()
+        assert not requests
+        page.once("dialog", lambda dialog: dialog.accept())
+        button.click()
+        expect(page.locator("#training-publications")).to_contain_text("Queued")
+        expect(button).to_be_disabled()
+        assert requests == [{"imported_training_run_id": IMPORTED, "expected_previous": PREVIOUS}]
+        api.active_model = "forest-v1"
+        actions[0]["job"]["state"] = "succeeded"
+        page.get_by_role("button", name="Refresh", exact=True).click()
+        expect(page.get_by_text("New analyses use this model by default.")).to_be_visible()
+        expect(button).to_be_hidden()
+        expect(page.get_by_role("button", name="Delete model weights")).to_be_hidden()
     finally:
         page.close()
 
@@ -215,7 +273,7 @@ def test_direction_scores_follow_the_run_and_show_only_measured_splits(browser: 
             "measurement_sha256": {"train": "5", "validation": "6", "independent": "7"}[split] * 64,
         }
 
-    report = {
+    report: dict[str, Any] = {
         "bundle_sha256": "9" * 64,
         "protocol_sha256": "4" * 64,
         "report_sha256": "a" * 64,
@@ -246,6 +304,15 @@ def test_direction_scores_follow_the_run_and_show_only_measured_splits(browser: 
         expect(known.get_by_role("cell").nth(2)).to_have_accessible_name("0 1 group")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
+        report["validation_aggregation"] = "equal_reference_weight"
+        report["report_sha256"] = "c" * 64
+        report["rows"].append(measurement("known_direction", "validation", 0.63, 24))
+        page.reload()
+        expect(known.get_by_role("cell").nth(1)).to_have_accessible_name("0.63 24 groups")
+        expect(
+            page.get_by_text("The validation score weights the two references equally.")
+        ).to_be_visible()
+
         page.get_by_role("button", name="Run history", exact=True).click()
         page.locator(f'button[data-run-id="{RUN_ID}"]').click()
         expect(page.get_by_role("img", name="Training loss by epoch")).to_be_visible()
@@ -254,6 +321,7 @@ def test_direction_scores_follow_the_run_and_show_only_measured_splits(browser: 
         api.metrics["direction_quality"] = {
             **report,
             "report_sha256": "b" * 64,
+            "validation_aggregation": None,
             "rows": [measurement("known_direction", "independent", 0.62, 32)],
         }
         page.evaluate("window.dispatchEvent(new Event('focus'))")

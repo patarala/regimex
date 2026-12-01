@@ -16,6 +16,8 @@ type Reference = Literal["simulator", "known_direction"]
 type Split = Literal["train", "validation", "independent"]
 type IntervalMetric = Literal["decoded_segment_macro_f1/iou-0.50"]
 type IntervalCounts = tuple[Count, Count, Count]
+type ValidationAggregation = Literal["equal_reference_weight"]
+COMPOSITE_REFERENCE_POLICY = "simulator-and-known-direction"
 
 
 class GroupCounts(StrictModel):
@@ -46,7 +48,32 @@ class DirectionQualityEvidence(StrictModel):
     bundle_sha256: Sha256
     protocol_sha256: Sha256
     report_sha256: Sha256
+    validation_aggregation: ValidationAggregation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     rows: Annotated[tuple[DirectionScore, ...], Field(min_length=1, max_length=6)]
+
+    def _selection_components(self, training: TrainingEvidence) -> set[str]:
+        if self.validation_aggregation is None:
+            return set()
+        identity = training.validation_references
+        rows = [row for row in self.rows if row.split == "validation"]
+        pair = {row.reference: row for row in rows}
+        if (
+            identity.kind != "automatic"
+            or identity.policy != COMPOSITE_REFERENCE_POLICY
+            or len(rows) != 2
+            or pair.keys() != {"simulator", "known_direction"}
+        ):
+            raise ValueError("Equal-weight validation requires both declared selection references.")
+        # The selection manifest commits to these roles in this order, independent of report order.
+        digests = [pair["simulator"].reference_sha256, pair["known_direction"].reference_sha256]
+        if len(set(digests)) != 2 or content_hash(digests) != identity.content_sha256:
+            raise ValueError("The validation reference pair differs from the selection manifest.")
+        mean = sum(row.interval_macro_f1 for row in rows) / 2
+        if not math.isclose(mean, training.validation_segment_macro_f1, rel_tol=0, abs_tol=1e-12):
+            raise ValueError("Equal-weight validation must reproduce the bundle's selection score.")
+        return set(digests)
 
     def validate_for(self, bundle_sha256: str, training: TrainingEvidence) -> None:
         if self.bundle_sha256 != bundle_sha256:
@@ -65,6 +92,25 @@ class DirectionQualityEvidence(StrictModel):
         catalogued = {r.content_sha256: r.kind for r in (*train_labels, *validation_labels)}
         train.update(r.content_sha256 for r in train_labels)
         validation = {r.content_sha256 for r in validation_labels}
+        components = self._selection_components(training)
+        if components & train:
+            raise ValueError("The validation reference pair overlaps training labels.")
+        validation.update(components)
+        exposed = train | validation
+        # A report can reveal a parent's composite reference even when its rows claim
+        # to be independent. Recognize such commitments without admitting selection scores.
+        commitments = {
+            identity.content_sha256
+            for identity in (*train_labels, *validation_labels)
+            if identity.policy == COMPOSITE_REFERENCE_POLICY
+        }
+        if commitments:
+            simulator = {r.reference_sha256 for r in self.rows if r.reference == "simulator"}
+            drift = {r.reference_sha256 for r in self.rows if r.reference == "known_direction"}
+            for exchange_digest in simulator:
+                for drift_digest in drift:
+                    if content_hash([exchange_digest, drift_digest]) in commitments:
+                        exposed.update((exchange_digest, drift_digest))
         for row in self.rows:
             if row.split == "train" and row.reference_sha256 not in train:
                 raise ValueError("Training scores must identify references used to fit the model.")
@@ -84,7 +130,7 @@ class DirectionQualityEvidence(StrictModel):
                     "Full validation scores must reproduce the bundle's selection score."
                 )
             if row.split == "independent":
-                if row.reference_sha256 in train or row.reference_sha256 in validation:
+                if row.reference_sha256 in exposed:
                     raise ValueError("Independent scores refer to training or validation labels.")
                 if not complete_lineage:
                     raise ValueError(
@@ -100,6 +146,9 @@ class DirectionQualityReport(StrictModel):
     class_names: tuple[Literal["sideways"], Literal["growth"], Literal["decline"]]
     bundle_sha256: Sha256
     protocol_sha256: Sha256
+    validation_aggregation: ValidationAggregation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     rows: Annotated[tuple[MeasuredCohort, ...], Field(min_length=1, max_length=6)]
 
     def summarize(self, report_sha256: str) -> DirectionQualityEvidence:
@@ -147,6 +196,7 @@ class DirectionQualityReport(StrictModel):
             bundle_sha256=self.bundle_sha256,
             protocol_sha256=self.protocol_sha256,
             report_sha256=report_sha256,
+            validation_aggregation=self.validation_aggregation,
             rows=tuple(scores),
         )
 

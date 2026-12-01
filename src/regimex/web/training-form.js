@@ -112,6 +112,7 @@ export function createTrainingForm({session, eachPage, navigate}) {
     $("training-parameters").value = saved?.parameters ?? "{}";
     sizePicker.selectArchitecture(architecture);
     $("training-parameters").removeAttribute("aria-invalid");
+    updateSubmit();
   }
   const dependent = ["training-labels", "training-validation", "training-benchmark"];
   function restoreChoice(id, saved) {

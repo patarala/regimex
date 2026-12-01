@@ -7,6 +7,12 @@
   has weights but no recorded evaluation, choose **Evaluate model** to score it
   on the run’s validation data.
   [Evaluate a training run](training.md#evaluate-and-publish)
+- **An imported run.** Find **Interval macro-F1 by reference** on the run page.
+  If the operator registered independent direction scores with the weights, the table has one row
+  for agreement with simulator labels and another for known price direction.
+  The **Independent** column gives the number of seed groups behind each score.
+  Choosing this model as the default uses the verified weights and preserves the
+  original measurement. A new workspace fit has its own validation and held-out results.
 - **A published model.** Read `active_model_version_id` from
   `GET /api/v1/models?published_only=true`
   to find the installation’s default. For a completed analysis, use
@@ -65,6 +71,12 @@ a short interval. The macro scores give equal weight to all three directions. A 
 with neither reference cases nor predictions contributes zero. A pooled score uses
 counts across the whole population. Some offline reports also give equal weight to
 each experiment length or observation condition and label this average separately.
+
+For the fitted `routed-experts-20261129` model, the reported two-source average
+gives equal weight to the exchange and controlled-drift scores. Exchange labels
+come from the retrospective price analysis. Drift labels come from the simulated
+price process before execution sampling and gaps. Compare each source separately
+when deciding which errors matter for your experiments.
 
 Confidence intervals resample whole experiments, keeping their instruments
 together. If a draw contains no labeled steps, per-step F1 is undefined.

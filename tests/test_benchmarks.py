@@ -412,3 +412,17 @@ def test_model_copy_cannot_bypass_validation_at_persistence_boundary() -> None:
     broken = frozen().model_copy(update={"history": ()})
     with pytest.raises(ValueError, match=r"attestation|history identity"):
         BenchmarkRegistry.model_validate(broken)
+
+
+@pytest.mark.parametrize("repeat_field", ["experiment_id", "observation_hashes"])
+def test_reservation_rejects_repeated_members_within_the_same_benchmark(repeat_field: str) -> None:
+    first, second = member("one", 31), member("two", 32)
+    second = second.model_copy(update={repeat_field: getattr(first, repeat_field)})
+    with pytest.raises(ValueError, match="duplicate experiments or observations"):
+        reserve_benchmark(
+            registry(),
+            benchmark_id="new",
+            members=(first, second),
+            reference=reference(),
+            at=at(10),
+        )

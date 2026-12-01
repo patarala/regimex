@@ -331,6 +331,7 @@ def test_parent_model_provenance_includes_all_exposed_datasets(tmp_path: Path) -
 
     model = bundle(tmp_path / "parent")
     parent = ParentModelEvidence.from_bundle(model, "a" * 64)
+    assert model.training.validation_population_sha256 == model.training.dataset_sha256
     assert parent.dataset_sha256 == model.training.dataset_sha256
     assert parent.labels == model.training.labels
     other = parent.model_copy(
@@ -348,6 +349,7 @@ def test_parent_model_provenance_includes_all_exposed_datasets(tmp_path: Path) -
             "validation_dataset_sha256": "e" * 64,
         }
     )
+    assert training.validation_population_sha256 == "e" * 64
     assert training.training_dataset_hashes == (
         model.training.dataset_sha256,
         "e" * 64,

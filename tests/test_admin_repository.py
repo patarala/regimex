@@ -1509,6 +1509,16 @@ def test_publication_requires_matching_evaluation_and_cancelled_job_cannot_publi
     repository: AdminRepository,
 ) -> None:
     dataset, model = trained(repository)
+    native = repository.get_training_run_for_model(principal(), model.model_version_id)
+    assert native is not None
+    with pytest.raises(NotFound, match="Verified imported run"):
+        repository.submit(
+            principal(),
+            PublicationSpec(
+                model_version_id=model.model_version_id, imported_training_run_id=native.run_id
+            ),
+            idempotency_key="native-run-without-validation",
+        )
     with pytest.raises(NotFound):
         repository.submit(
             principal(),

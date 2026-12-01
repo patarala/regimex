@@ -1118,9 +1118,30 @@ def test_verified_external_fit_is_visible_in_training_and_replays_without_upload
         assert metrics["validation_segment_macro_f1"] == fit.validation_score
         assert metrics["history"] and metrics["selected_seed"] == fit.selected_seed
     if already_registered:
-        assert (
-            service.activate_model(admin, model.model_version_id, expected_previous=None) == model
+        from regimex.admin_contracts import PublicationSpec
+
+        spec = PublicationSpec(
+            model_version_id=model.model_version_id, imported_training_run_id=run.run_id
         )
+        with pytest.raises(NotFound):
+            runs.submit_publication(other, spec, idempotency_key="publish-other-import")
+        with TestClient(create_app(service, admin_service=runs)) as client:
+            path = f"/api/v1/models/{model.model_version_id}/publish"
+            headers["Idempotency-Key"] = "publish-verified-import"
+            body = {"imported_training_run_id": str(run.run_id), "expected_previous": None}
+            for ambiguous in ({}, {**body, "evaluation_run_id": str(uuid4())}):
+                assert client.post(path, headers=headers, json=ambiguous).status_code == 422
+            queued = client.post(path, headers=headers, json=body)
+            assert queued.status_code == 202
+            assert client.post(path, headers=headers, json=body).json() == queued.json()
+        publication = runs.submit_publication(
+            admin, spec, idempotency_key="publish-verified-import"
+        )
+        assert database.get_active_model() is None
+        finished = runs.run_admin(publication.run_id)
+        assert finished and finished.operation.state == "succeeded"
+        assert database.get_active_model() == model
+        assert admin_repository.get_publication_evaluation(model.model_version_id) is None
         assert any(
             b.code == "published_model"
             for b in runs.preview_weight_deletion(admin, run.run_id).blockers

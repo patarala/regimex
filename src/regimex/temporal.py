@@ -453,6 +453,49 @@ def train_batch(
     return float(loss.detach())
 
 
+def temporal_loss_weights(
+    targets: IntArray, offsets: IntArray, power: float
+) -> tuple[Tensor, FloatArray]:
+    labels = targets[targets >= 0]
+    counts = np.bincount(labels, minlength=len(DIRECTION_NAMES))
+    if (counts == 0).any():
+        raise ValueError("TCN requires all three training directions")
+    class_weights = torch.tensor(len(labels) / (len(DIRECTION_NAMES) * counts), dtype=torch.float32)
+    interval_weights = _interval_weights(targets, offsets, power)
+    interval_weights *= _boundary_weights(targets, offsets)
+    return class_weights, interval_weights
+
+
+def train_tcn_epoch(
+    model: nn.Module,
+    optimizer: torch.optim.Optimizer,
+    training: PreparedPredictionInputs,
+    targets: IntArray,
+    class_weights: Tensor,
+    interval_weights: FloatArray,
+    *,
+    rng: np.random.Generator,
+    batch_size: int,
+    smoothing: float,
+    check_budget: Callable[[], None] | None = None,
+) -> float:
+    ordering = rng.permutation(len(training.info)).astype(np.int64)
+    total_loss = 0.0
+    total_labeled = 0
+    for first in range(0, len(ordering), batch_size):
+        if check_budget is not None:
+            check_budget()
+        selected: IntArray = ordering[first : first + batch_size]
+        batch = supervised_batch(training, targets, interval_weights, selected)
+        count = batch.eligible_rows
+        if not count:
+            continue
+        loss = train_batch(model, optimizer, batch, class_weights, smoothing)
+        total_loss += loss * count
+        total_labeled += count
+    return total_loss / total_labeled
+
+
 @torch.random.fork_rng(devices=[])
 def fit_tcn(
     training: PreparedPredictionInputs,
@@ -480,15 +523,9 @@ def fit_tcn(
         raise ValueError("TCN requires aligned direction targets, features and AdamW policy")
     torch.set_num_threads(runtime.threads)
     torch.use_deterministic_algorithms(True)
-    labels = targets[targets >= 0]
-    counts = np.bincount(labels, minlength=len(DIRECTION_NAMES))
-    if (counts == 0).any():
-        raise ValueError("TCN requires all three training directions")
-    class_weights = torch.tensor(len(labels) / (len(DIRECTION_NAMES) * counts), dtype=torch.float32)
-    interval_weights = _interval_weights(
+    class_weights, interval_weights = temporal_loss_weights(
         targets, training.offsets, parameters.interval_weight_power
     )
-    interval_weights *= _boundary_weights(targets, training.offsets)
     best_state: dict[str, Tensor] | None = None
     best_score = -1.0
     best_seed = policy.seeds[0]
@@ -506,24 +543,22 @@ def fit_tcn(
         )
         checkpoints = ValidationCheckpoints()
         for epoch in range(1, policy.epochs + 1):
-            ordering = rng.permutation(len(training.info)).astype(np.int64)
-            total_loss = 0.0
-            total_labeled = 0
-            for first in range(0, len(ordering), policy.batch_size):
-                if check_budget is not None:
-                    check_budget()
-                selected: IntArray = ordering[first : first + policy.batch_size]
-                batch = supervised_batch(training, targets, interval_weights, selected)
-                count = batch.eligible_rows
-                if not count:
-                    continue
-                loss = train_batch(model, optimizer, batch, class_weights, parameters.smoothing)
-                total_loss += loss * count
-                total_labeled += count
+            loss = train_tcn_epoch(
+                model,
+                optimizer,
+                training,
+                targets,
+                class_weights,
+                interval_weights,
+                rng=rng,
+                batch_size=policy.batch_size,
+                smoothing=parameters.smoothing,
+                check_budget=check_budget,
+            )
             entry: dict[str, JsonValue] = {
                 "seed": seed,
                 "epoch": epoch,
-                "training_loss": total_loss / total_labeled,
+                "training_loss": loss,
             }
             validate = (
                 epoch == 1 or epoch % policy.validation_interval == 0 or epoch == policy.epochs
@@ -536,7 +571,7 @@ def fit_tcn(
                     "TCN seed=%s epoch=%s loss=%.4f validation_segment_macro_f1=%.4f",
                     seed,
                     epoch,
-                    total_loss / total_labeled,
+                    loss,
                     score,
                 )
                 if score > best_score:

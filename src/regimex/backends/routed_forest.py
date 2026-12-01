@@ -1,0 +1,199 @@
+"""Estimate the interval agreement of five possible temporal/segment mixtures."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from itertools import pairwise
+from typing import Self
+
+import numpy as np
+
+from regimex.directions import DIRECTION_NAMES, DirectionSpan
+from regimex.exports import ExportObservation
+from regimex.features import DoubleArray, IntArray
+from regimex.interval_agreement import matched_iou_sum
+from regimex.model_registry import RoutedExpertsParameters
+from regimex.segmentation import DecoderGrid
+
+MIXTURE_WEIGHTS = np.array([0.0, 0.25, 0.5, 0.75, 1.0])
+# Equal estimated agreement favors a mixture of both experts.
+_TIE_PRIORITY = np.array([2, 1, 3, 0, 4])
+_RETURN_LAGS = (1, 4, 16, 64)
+FEATURE_COUNT = 7 * len(_RETURN_LAGS) + 2 * 3 + 2
+_ZERO_MOVE = 1e-12
+
+
+def router_features(
+    rows: tuple[ExportObservation, ...], segment: DoubleArray, temporal: DoubleArray
+) -> DoubleArray:
+    prices = np.log(np.array([r.last_price for r in rows], dtype=np.float64))
+    values: list[float] = []
+    for lag in _RETURN_LAGS:
+        changes = prices[lag:] - prices[:-lag]
+        changes = changes[np.isfinite(changes)]
+        if len(changes) < 2:
+            values.extend([0.0] * 7)
+            continue
+        magnitude = np.abs(changes)
+        moving = magnitude > _ZERO_MOVE
+        signs = np.sign(changes[moving])
+        values.append(float(moving.mean()))
+        values.extend(np.log1p(1000 * np.quantile(magnitude, [0.25, 0.5, 0.9, 0.99])).tolist())
+        values.extend(
+            (
+                float(abs(changes.sum()) / (magnitude.sum() + _ZERO_MOVE)),
+                float(np.mean(signs[1:] * signs[:-1])) if len(signs) > 1 else 0.0,
+            )
+        )
+    for probabilities in (segment, temporal):
+        sideways = probabilities[:, 0]
+        values.extend(
+            (
+                float(probabilities.max(axis=1).mean()),
+                float(sideways.mean()),
+                float(np.abs(np.diff(sideways)).mean()) if len(sideways) > 1 else 0.0,
+            )
+        )
+    values.extend(
+        (
+            float(np.abs(segment - temporal).mean()),
+            float(np.mean(segment.argmax(axis=1) == temporal.argmax(axis=1))),
+        )
+    )
+    return np.asarray(values, dtype=np.float64)
+
+
+def action_utilities(
+    reference: tuple[DirectionSpan, ...],
+    decoder: DecoderGrid,
+    segment: DoubleArray,
+    temporal: DoubleArray,
+) -> DoubleArray:
+    """Continuous matched interval overlap, pooled across supported directions."""
+    expected = [[s for s in reference if s.direction == name] for name in DIRECTION_NAMES]
+    utilities = []
+    for weight in MIXTURE_WEIGHTS:
+        spans = decoder.spans_from_validated((1 - weight) * segment + weight * temporal)
+        observed = [[s for s in spans if s.direction == name] for name in DIRECTION_NAMES]
+        support = sum(map(len, expected)) + sum(map(len, observed))
+        total = sum(matched_iou_sum(a, b) for a, b in zip(expected, observed, strict=True))
+        utilities.append(2 * total / support if support else 0.0)
+    result = np.asarray(utilities)
+    return result - result.mean()
+
+
+@dataclass(frozen=True)
+class UtilityForest:
+    offsets: IntArray
+    left: IntArray
+    right: IntArray
+    feature: IntArray
+    threshold: DoubleArray
+    value: DoubleArray
+
+    def arrays(self) -> Mapping[str, IntArray | DoubleArray]:
+        return {
+            "offsets": self.offsets,
+            "left": self.left,
+            "right": self.right,
+            "feature": self.feature,
+            "threshold": self.threshold,
+            "value": self.value,
+        }
+
+    def validate(self, parameters: RoutedExpertsParameters) -> None:
+        count = len(self.left)
+        if (
+            self.offsets.shape != (parameters.trees + 1,)
+            or self.offsets[0] != 0
+            or self.offsets[-1] != count
+            or np.any(np.diff(self.offsets) <= 0)
+            or any(
+                a.shape != (count,) for a in (self.left, self.right, self.feature, self.threshold)
+            )
+            or self.value.shape != (count, len(MIXTURE_WEIGHTS))
+            or any(a.dtype != np.int64 for a in (self.offsets, self.left, self.right, self.feature))
+            or any(
+                a.dtype != np.float64 or not np.isfinite(a).all()
+                for a in (self.threshold, self.value)
+            )
+        ):
+            raise ValueError("Invalid utility forest arrays")
+        for first, stop in pairwise(self.offsets):
+            if stop - first > (1 << (parameters.max_depth + 1)) - 1:
+                raise ValueError("Utility forest exceeds its configured depth")
+            indices = np.arange(first, stop)
+            leaves = self.feature[indices] == -2
+            branches = indices[~leaves]
+            children = np.r_[self.left[branches], self.right[branches]]
+            if (
+                np.any(self.left[indices[leaves]] != -1)
+                or np.any(self.right[indices[leaves]] != -1)
+                or np.any(self.feature[branches] < 0)
+                or np.any(self.feature[branches] >= FEATURE_COUNT)
+                or np.any(self.left[branches] <= branches)
+                or np.any(self.right[branches] <= branches)
+                or not np.array_equal(np.sort(children), indices[1:])
+            ):
+                raise ValueError("Invalid utility forest tree topology")
+            depths = np.zeros(stop - first, dtype=np.int64)
+            for node in branches:
+                depths[self.left[node] - first] = depths[self.right[node] - first] = (
+                    depths[node - first] + 1
+                )
+            if depths.max() > parameters.max_depth:
+                raise ValueError("Utility forest paths exceed maximum depth")
+
+    def weight(self, features: DoubleArray) -> np.float64:
+        # The fitted sklearn estimator compares float32 inputs with float64 thresholds.
+        row = features.astype(np.float32)
+        nodes = self.offsets[:-1].copy()
+        while (moving := self.left[nodes] != -1).any():
+            current = nodes[moving]
+            goes_left = row[self.feature[current]] <= self.threshold[current]
+            nodes[moving] = np.where(goes_left, self.left[current], self.right[current])
+        values = np.add.accumulate(self.value[nodes], axis=0)[-1] / len(nodes)
+        return np.float64(MIXTURE_WEIGHTS[_TIE_PRIORITY[values[_TIE_PRIORITY].argmax()]])
+
+    @classmethod
+    def fit(
+        cls,
+        x: DoubleArray,
+        y: DoubleArray,
+        weights: DoubleArray,
+        parameters: RoutedExpertsParameters,
+        seed: int,
+    ) -> Self:
+        from sklearn.ensemble import ExtraTreesRegressor  # type: ignore[import-untyped]
+
+        model = ExtraTreesRegressor(
+            n_estimators=parameters.trees,
+            max_depth=parameters.max_depth,
+            min_samples_leaf=parameters.min_samples_leaf,
+            max_features=1.0,
+            random_state=seed % 2**32,
+            n_jobs=1,
+        ).fit(x, y, sample_weight=weights)
+        offsets = [0]
+        left: list[IntArray] = []
+        right: list[IntArray] = []
+        feature: list[IntArray] = []
+        thresholds: list[DoubleArray] = []
+        values: list[DoubleArray] = []
+        for estimator in model.estimators_:
+            tree = estimator.tree_
+            for arrays, children in ((left, tree.children_left), (right, tree.children_right)):
+                arrays.append(np.where(children < 0, -1, children + offsets[-1]))
+            feature.append(tree.feature)
+            thresholds.append(tree.threshold)
+            values.append(tree.value[:, :, 0])
+            offsets.append(offsets[-1] + tree.node_count)
+        forest = cls(
+            np.array(offsets, dtype=np.int64),
+            np.concatenate(left),
+            np.concatenate(right),
+            np.concatenate(feature),
+            np.concatenate(thresholds),
+            np.concatenate(values),
+        )
+        forest.validate(parameters)
+        return forest

@@ -1,7 +1,6 @@
 """A probability mixture of two independently verified, already fitted direction forests."""
 
 import shutil
-import struct
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -21,6 +20,7 @@ from regimex.backends.adaptive import (
     AdaptivePredictor,
     forest_feature_set,
 )
+from regimex.backends.weight_archives import check_zip_directory
 from regimex.contracts import StrictModel
 from regimex.directions import DECODER_VERSION, DIRECTION_NAMES, AnalysisConfig
 from regimex.evaluation import probabilities_valid
@@ -58,7 +58,6 @@ _PARENT_FILES = (
     "validation.json",
     "history.json",
 )
-_END = struct.Struct("<4s4H2IH")
 
 
 class BlendConfiguration(StrictModel):
@@ -123,32 +122,7 @@ class BlendedAdaptivePredictor:
 def _open_forests(archive: Path) -> Iterator[zipfile.ZipFile]:
     expected = {f"{source}/{name}" for source in _SOURCES for name in _PARENT_FILES}
     with archive.open("rb") as stream:
-        size = stream.seek(0, 2)
-        if size < _END.size:
-            raise ValueError("incomplete adaptive blend archive")
-        # zipfile reads the entire central directory when it opens the archive. A fixed
-        # member count alone would not bound that first allocation on an untrusted file.
-        stream.seek(size - _END.size)
-        signature, disk, directory_disk, entries, total, length, offset, comment = _END.unpack(
-            stream.read(_END.size)
-        )
-        if (
-            signature != b"PK\x05\x06"
-            or disk
-            or directory_disk
-            or comment
-            or total != len(expected)
-            or entries != total
-            or length > 4096
-            or offset + length + _END.size != size
-        ):
-            raise ValueError("invalid directory of adaptive blend archive")
-        # ZIP64 records are unnecessary for 12 members and could override the bounds above.
-        if size >= _END.size + 20:
-            stream.seek(size - _END.size - 20)
-            if stream.read(4) == b"PK\x06\x07":
-                raise ValueError("adaptive blend archives do not use ZIP64")
-        stream.seek(0)
+        check_zip_directory(stream, len(expected), 4096)
         try:
             with zipfile.ZipFile(stream) as packed:
                 entries_info = packed.infolist()

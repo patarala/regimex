@@ -172,6 +172,12 @@ class TrainingAPI:
         if path.endswith("/validation-comparison"):
             route.fulfill(json={"status": "missing_evaluation"})
             return
+        if path.endswith("/actions") and any(
+            path == f"training-runs/{row['run_id']}/actions" and row["run_id"] != RUN_ID
+            for row in self.runs
+        ):
+            route.fulfill(json={"items": []})
+            return
         if path == "training-options/benchmarks":
             dataset = parse_qs(url.query)["dataset_id"][0]
             route.fulfill(json={"benchmark_ids": self.benchmarks[dataset]})
@@ -1060,6 +1066,53 @@ def test_old_segment_moe_run_opens_and_copies_under_its_current_architecture(
         page.get_by_role("button", name="Start training").click()
         expect(page.locator("#training-detail")).to_be_visible()
         assert api.posts[0][1] == saved
+    finally:
+        page.close()
+
+
+def test_routed_experts_exposes_router_settings_alongside_epoch_training(browser: Any) -> None:
+    from regimex.model_registry import routed_experts_descriptor
+
+    expect = pytest.importorskip("playwright.sync_api").expect
+    descriptor = routed_experts_descriptor().describe().model_dump(mode="json")
+    api = TrainingAPI()
+    page = browser.new_page(viewport={"width": 375, "height": 780})
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route(
+        ORIGIN + "/api/v1/architectures*", lambda r: r.fulfill(json={"items": [TCN, descriptor]})
+    )
+    try:
+        page.goto(ORIGIN + "/training/new")
+        architecture = page.get_by_label("Architecture", exact=True)
+        architecture.select_option(label="Routed TCN + Segment MoE")
+        for key, default in (("trees", "96"), ("max_depth", "8"), ("min_samples_leaf", "8")):
+            title = descriptor["parameter_schema"]["properties"][key]["title"]
+            expect(page.get_by_label(title, exact=True)).to_have_value(default)
+        page.get_by_role("button", name="Help for Minimum instruments per leaf").click()
+        expect(page.get_by_role("tooltip")).to_contain_text("calibration instruments")
+        expect(page.get_by_role("tooltip")).to_contain_text("development experiments")
+        trees = page.locator("#training-parameter-trees")
+        trees.fill("32")
+        architecture.select_option("tcn")
+        expect(trees).to_have_count(0)
+        architecture.select_option("routed-experts")
+        expect(trees).to_have_value("32")
+        page.get_by_text("Training policy", exact=True).click()
+        epochs = page.get_by_label("Maximum epochs", exact=True)
+        epochs.fill("3")
+        page.get_by_role("button", name="Edit JSON").click()
+        editor = page.get_by_label("Run configuration (JSON)")
+        request = json.loads(editor.input_value())
+        assert request["parameters"] == {"trees": 32}
+        assert request["policy"]["epochs"] == 3 and request["policy"]["optimizer"] == "adamw"
+        request["parameters"]["max_depth"] = 4
+        editor.fill(json.dumps(request))
+        page.get_by_role("button", name="Use form").click()
+        expect(page.locator("#training-parameter-max_depth")).to_have_value("4")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.get_by_role("button", name="Start training").click()
+        expect(page.locator("#training-detail")).to_be_visible()
+        assert api.posts[0][:2] == ("training-runs", request)
     finally:
         page.close()
 

@@ -6,9 +6,10 @@ export function parameterCountLabel(count) {
 }
 
 function editableFields(architecture) {
-  if (architecture?.default_training_policy?.budget !== "fit") return [];
-  return Object.entries(architecture.parameter_schema?.properties ?? {}).filter(([, field]) =>
-    field.type === "integer" || (field.type === "string" && Array.isArray(field.enum)));
+  const presetKeys = new Set(architecture?.sizes?.flatMap(size => Object.keys(size.parameters)));
+  return Object.entries(architecture?.parameter_schema?.properties ?? {}).filter(([key, field]) =>
+    !presetKeys.has(key) && Object.hasOwn(field, "default") &&
+    (field.type === "integer" || (field.type === "string" && Array.isArray(field.enum))));
 }
 
 export function validateModelFields(architecture, text) {
@@ -115,8 +116,8 @@ export function createSizePicker() {
           }
         } else {
           input.type = "number";
-          input.min = field.minimum;
-          input.max = field.maximum;
+          if (field.minimum != null) input.min = field.minimum;
+          if (field.maximum != null) input.max = field.maximum;
         }
         input.id = "training-parameter-" + key;
         input.required = true;

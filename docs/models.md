@@ -85,6 +85,14 @@ zero count and volume and carries forward the last price (initially the starting
 price). The sampler draws inactive (5%), one-sided (5%), fixed-price (10%) and
 mixed participant configurations (80%). Price directions emerge from the trades.
 
+With **Exchange and controlled drift**, generation alternates exchange
+experiments with single-instrument price paths in the shuffled seed order.
+The two sources differ by at most one experiment in each partition. A drift
+path can follow a steady trend, reverse, pause before a reversal, or shift
+to a new price level while staying sideways. Tick rounding, intermittent
+executions, price noise and occasional gaps obscure the underlying direction.
+These paths expose prices and execution counts. They have no order book.
+
 ## Automatic reference labels
 
 The policy `retrospective-directions/3.1` supplies reproducible labels for
@@ -111,6 +119,14 @@ rise of `1e-10` can therefore receive a growth label when the movement
 threshold is `1e-11`. Saved references from policy 3.0 retain their original
 labels. That version assigned R² = 0 for within-piece variance sums of at
 most `1e-18`, regardless of the movement threshold.
+
+Mixed preparations use the reference policy `exchange-and-drift/1.0`.
+Exchange experiments receive the retrospective labels above. For controlled
+drift, the service reproduces the path from its seed, checks the export digest
+and decodes the generator's underlying directions on the available time grid.
+A score on the exchange paths measures agreement with the retrospective
+labeling rule. A score on controlled drift measures recovery of a known
+synthetic direction.
 
 To prepare an independent review with predictions hidden, run the following
 from the checkout with a new output directory.
@@ -146,8 +162,7 @@ uv run --locked --extra ml python scripts/synthetic_label_teacher.py apply \
 settings and library versions. Both commands verify the numeric arrays against
 the frozen fit. The output labels identify their source as
 `experimental_automatic` and record the policy, weights digest, export content
-digest, time grid and analysis profile. The service uses
-`retrospective-directions/3.1` for automatic references.
+digest, time grid and analysis profile.
 
 ## Learned backends
 
@@ -160,6 +175,7 @@ also computes the price, trading and coverage statistics displayed for each inte
 | Backend | How it scores a step |
 | --- | --- |
 | Segment MoE | Mixes two predictions for each price segment. One expert follows sustained movement and the other compares patterns in neighboring slopes. |
+| Routed TCN + Segment MoE | Chooses one blend of temporal and segment predictions per instrument using its price changes and the agreement between both branches. |
 | Adaptive direction forest | Fits trends over price-dependent spans, then averages tree probabilities using the span and its neighboring trends. Fits each side of a sustained availability gap independently. |
 | Logistic baseline | Applies fitted linear weights to summaries of price, trades, orders, spread and missingness. [Window settings and gap behavior](baseline-context.md) |
 | Temporal convolutional network (TCN) | Learns price patterns from centered windows and whole-instrument statistics using dilated convolutions. [Inputs, network and training](tcn.md) |
@@ -222,6 +238,34 @@ The [offline Segment MoE comparison](evaluations/neural-direction.md#segment-moe
 used a separately fitted exchange expert and a pretrained drift expert.
 Its benchmark scores apply to the named offline bundle. A workspace fit
 records its own scores.
+
+### Routed TCN + Segment MoE
+
+The `routed-experts` backend combines a 32-channel temporal convolutional
+network with a segment-based mixture of experts. Its segment branch blends
+three estimates based on sustained movement, neighboring segments and the
+current segment. Both branches return probabilities for sideways, growth
+and decline on the same step grid.
+
+The worker sets aside roughly one fifth of the training groups for
+calibration, keeping every direction in the groups used to fit the neural
+weights and preprocessing. Both neural branches train with AdamW. At each
+validation check, the worker tries temporal weights of 0%, 25%, 50%, 75%
+and 100% on each calibration instrument. The segment branch supplies the
+remaining weight. It decodes each blend and measures the overlap of matched
+intervals with the same direction. A randomized regression forest learns to
+predict those scores from price changes and the two branches' confidence and
+disagreement. Each calibration group contributes equal total weight.
+
+At inference, the forest chooses the highest-scoring blend from observations
+and branch predictions alone. The shared decoder then produces the intervals.
+The default router uses 96 trees, maximum depth 8 and a minimum leaf size
+of 8 calibration instruments for splits. With little calibration data, a
+tree may choose the same mixture for every instrument. The worker selects
+the combined checkpoint on separate validation experiments using decoded
+interval macro-F1. A new workspace fit pools its validation experiments
+for this score. The frozen model's offline two-source average weights
+exchange and controlled drift equally. [How to compare the scores](quality.md#read-the-metrics)
 
 ### Adaptive direction forest
 
@@ -311,7 +355,12 @@ label hashes can still run inference. To record an independent score, repack
 the ensemble from its original parent bundles so those hashes can be verified.
 
 The row for the model's original validation reference set must reproduce the
-selection score recorded in the bundle. The service sums each class's counts
+selection score recorded in the bundle. For a selection that weights simulator
+agreement and known direction equally, supply both validation rows and set
+`validation_aggregation` to `equal_reference_weight`. Their reference digests
+must hash to the bundle's composite reference in the order `simulator`, then
+`known_direction`, and their mean must reproduce the selected score.
+Within each row the service sums each class's counts
 across all groups, computes its F1 and
 averages the three classes. An absent class contributes zero. A row with
 no reference intervals cannot be scored. When extending a report, include

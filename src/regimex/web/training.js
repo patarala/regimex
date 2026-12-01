@@ -469,8 +469,10 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     const spec = run.training;
     const stats = run.statistics;
     showTitle();
-    if (run.weights_deletion_id) showRemovedWeights();
     const imported = isImported(run);
+    setText($("training-actions-title"), imported ? "Default model" : "Model evaluation");
+    $("training-validation-results").hidden = imported;
+    if (run.weights_deletion_id) showRemovedWeights();
     setText($("training-state"), imported ? "Imported" : analysisStateLabel(run.job.state));
     $("training-state").dataset.state = imported ? "imported" : run.job.state;
     $("training-copy-run").hidden = imported;
@@ -524,8 +526,9 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   }
 
   async function downstream(valid) {
+    const imported = isImported(run);
     const [rows, models] = await Promise.all([
-      eachPage(route(run.run_id) + "/actions?include_final=true", valid),
+      eachPage(route(run.run_id) + "/actions" + (imported ? "" : "?include_final=true"), valid),
       run.weights_deletion_id ? null : session.json(api + "models?published_only=true&limit=1"),
     ]);
     if (!valid()) return false;
@@ -534,8 +537,8 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     const final = currentEvaluation(attempts.filter(row => row.final_benchmark_id &&
       row.final_benchmark_id === run.training.benchmark_selection_id));
     const publications = rows.filter(row => row.job.kind === "publication");
-    evaluation = [final, validation].find(row => row?.job.state === "succeeded");
-    showTrainingActions($("training-actions"), validation ? [validation] : [], session);
+    evaluation = validation?.job.state === "succeeded" ? validation : null;
+    showTrainingActions($("training-actions"), validation && !imported ? [validation] : [], session);
     showTrainingActions($("training-publications"), publications, session);
     $("training-downstream").hidden = false;
     const finalView = benchmark.show(run, final, valid);
@@ -553,7 +556,8 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     evaluate.hidden = Boolean(validation && (validation.job.state === "succeeded" || inProgress(validation.job)));
     evaluate.textContent = validation ? "Retry evaluation" : "Evaluate model";
     evaluate.disabled = busy || pendingDownstream;
-    $("training-publish").hidden = !evaluation || activeModel === run.training.model_version_id;
+    const eligible = imported ? run.training.weights && run.output?.bundle_sha256 : evaluation;
+    $("training-publish").hidden = !eligible || activeModel === run.training.model_version_id || activeModel === undefined;
     $("training-publish").disabled = busy || pendingDownstream;
     $("training-delete-weights").hidden = activeModel === run.training.model_version_id ||
       rows.some(row => inProgress(row.job) || (row.job.kind === "publication" && row.job.state === "succeeded"));
@@ -561,7 +565,8 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     $("training-deletion-receipt").hidden = true;
     let nextStep = "";
     if (activeModel === run.training.model_version_id) nextStep = "New analyses use this model by default.";
-    else if (!validation && !final) nextStep = "Evaluate the saved model before making it the default for new analyses.";
+    else if (imported) nextStep = "Use the weights registered with this run for new analyses.";
+    else if (!validation) nextStep = "Evaluate the saved model before making it the default for new analyses.";
     $("training-publication").textContent = nextStep;
     $("training-publication").hidden = !nextStep;
     await finalView;
@@ -618,7 +623,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
         if (run.job.state !== "succeeded") metrics.clear();
       }
       if (run.job.state === "succeeded") {
-        const [charts, actions] = await Promise.allSettled([completedMetrics(valid), isImported(run) ? false : downstream(valid)]);
+        const [charts, actions] = await Promise.allSettled([completedMetrics(valid), downstream(valid)]);
         if (!valid()) return;
         if (actions.status === "rejected") throw actions.reason;
         waiting = actions.value;
@@ -811,20 +816,22 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     }
   }));
   $("training-evaluate").addEventListener("click", () => action(async stamp => {
-    if (run.weights_deletion_id) return;
+    if (!run || isImported(run) || run.weights_deletion_id) return;
     const spec = run.training;
     await post(api + "evaluations", {model_version_id: spec.model_version_id, dataset_id: spec.dataset_id,
       reference_set_id: spec.validation_reference_set_id, partition: "validation"});
     if (selected(stamp)) pendingDownstream = true;
   }));
   $("training-publish").addEventListener("click", () => action(async (stamp) => {
-    const id = run.training.model_version_id;
-    if (run.weights_deletion_id || !evaluation || activeModel === undefined) return;
-    const confirmation = "Use " + id + " as the default for new analyses?" +
+    if (!run || run.weights_deletion_id || activeModel === undefined || pendingDownstream) return;
+    const imported = isImported(run), id = run.training.model_version_id;
+    if (imported ? !run.training.weights || !run.output?.bundle_sha256 : !evaluation) return;
+    const confirmation = "Use " + (imported ? "imported model " : "") + id + " as the default for new analyses?" +
       (activeModel ? "\nThis replaces " + activeModel + "." : "");
     if (!window.confirm(confirmation)) return;
+    const evidence = imported ? {imported_training_run_id: run.run_id} : {evaluation_run_id: evaluation.run_id};
     await post(api + "models/publish?" + new URLSearchParams({model_version_id: id}),
-      {evaluation_run_id: evaluation.run_id, expected_previous: activeModel});
+      {...evidence, expected_previous: activeModel});
     if (selected(stamp)) {
       pendingDownstream = true;
       message("Publication queued.");

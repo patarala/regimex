@@ -66,6 +66,51 @@ def test_late_catalog_updates_only_untouched_preparation_sizes(
         page.close()
 
 
+@pytest.mark.parametrize("mixed", [False, True], ids=["exchange", "exchange-and-drift"])
+def test_preparation_restores_simulation_data_after_reload(browser: Any, mixed: bool) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    requests: list[dict[str, Any]] = []
+
+    def preparation(route: Any) -> None:
+        preparation_id = urlsplit(route.request.url).path.split("/")[-1]
+        if route.request.method == "PUT":
+            requests.append(route.request.post_data_json)
+        route.fulfill(
+            status=202 if route.request.method == "PUT" else 200,
+            json={
+                "workspace_url": "/training/new?preparation=" + preparation_id,
+                "request": requests[-1],
+                "outputs": {},
+                "stage": "development",
+                "state": "queued",
+            },
+        )
+
+    page.route(ORIGIN + "/api/v1/training-preparations/*", preparation)
+    try:
+        page.goto(ORIGIN + "/training/new")
+        page.get_by_text("Prepare training data", exact=True).click()
+        population = page.get_by_label("Simulation data", exact=True)
+        expect(population).to_have_value("exchange")
+        hint = page.locator("#preparation-population-hint")
+        expect(hint).to_be_hidden()
+        expected: dict[str, int | str] = {"development": 48, "final": 24, "steps": 256}
+        if mixed:
+            population.select_option(label="Exchange and controlled drift")
+            expect(hint).to_be_visible()
+            expected["population"] = "exchange_and_drift"
+        page.get_by_role("button", name="Generate datasets").click()
+        expect(page).to_have_url(re.compile(r"/training/new\?preparation="))
+        page.reload()
+        expect(population).to_be_disabled()
+        expect(population).to_have_value("exchange_and_drift" if mixed else "exchange")
+        assert requests == [expected]
+    finally:
+        page.close()
+
+
 def test_resumable_preparation_generates_and_reserves_data_without_starting_training(
     administrative_api: AdministrativeAPI, browser: Any
 ) -> None:
@@ -99,6 +144,7 @@ def test_resumable_preparation_generates_and_reserves_data_without_starting_trai
             login(page, server.origin + "/training/new")
             page.get_by_text("Prepare training data", exact=True).click()
             expect(page.get_by_label("Development experiments")).to_have_attribute("max", "12")
+            page.get_by_label("Simulation data", exact=True).select_option("exchange_and_drift")
             page.get_by_label("Development experiments").fill("9")
             page.get_by_label("Final dataset experiments").fill("5")
             page.get_by_label("Steps per experiment").fill("128")
@@ -131,6 +177,9 @@ def test_resumable_preparation_generates_and_reserves_data_without_starting_trai
             page.get_by_text("Saved preparations", exact=True).click()
             page.get_by_role("link", name=re.compile("Ready for review")).click()
             expect(page).to_have_url(permalink)
+            expect(page.get_by_label("Simulation data", exact=True)).to_have_value(
+                "exchange_and_drift"
+            )
             check = page.get_by_role("checkbox", name="I confirm")
             expect(check).to_be_visible()
             expect(check).not_to_be_checked()

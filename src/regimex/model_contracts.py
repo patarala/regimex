@@ -168,9 +168,21 @@ class TrainingInputs:
     observations: ObservationInputs
     targets: IntArray
     on_history: HistoryCallback | None = field(default=None, repr=False, compare=False)
+    group_ids: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         require_observation_inputs(self.observations)
+        if self.group_ids is not None:
+            if (
+                type(self.group_ids) is not tuple
+                or len(self.group_ids) != len(self.observations.info)
+                or any(type(group) is not str or not group for group in self.group_ids)
+            ):
+                raise ValueError("training groups must align with the observed sequences")
+            assigned: dict[str, str] = {}
+            for info, group in zip(self.observations.info, self.group_ids, strict=True):
+                if assigned.setdefault(info.experiment_id, group) != group:
+                    raise ValueError("instruments from one experiment must share a training group")
         if (
             not isinstance(self.targets, np.ndarray)
             or self.targets.dtype != np.int64

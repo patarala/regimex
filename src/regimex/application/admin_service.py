@@ -77,6 +77,7 @@ from regimex.directions import (
     DECODER_VERSION,
     DEFAULT_ANALYSIS_PROFILE,
     DIRECTION_POLICY,
+    MIXED_DIRECTION_POLICY,
     AnalysisConfig,
     DirectionAnnotations,
 )
@@ -91,7 +92,7 @@ from regimex.infrastructure.object_store import (
 )
 from regimex.infrastructure.preparation_repository import PreparationRepository
 from regimex.market_config import GENERATOR_VERSION
-from regimex.market_identity import imported_seed_group
+from regimex.market_identity import DRIFT_SOURCE_ID, DRIFT_VERSION, imported_seed_group
 from regimex.model_bundles import BundleMember, ModelBundle
 from regimex.model_registry import (
     LEGACY_SEGMENT_MOE_ID,
@@ -204,11 +205,21 @@ class AdminService:
                     )
                 if spec.generator_version is None:
                     spec = spec.model_copy(update={"generator_version": GENERATOR_VERSION})
+                if (
+                    spec.plan.population == "exchange_and_drift"
+                    and spec.drift_generator_version is None
+                ):
+                    spec = spec.model_copy(update={"drift_generator_version": DRIFT_VERSION})
             elif isinstance(spec, ReferenceGenerationSpec):
-                if spec.policy is None:
-                    spec = spec.model_copy(update={"policy": DIRECTION_POLICY})
                 self._profile(spec.analysis, spec.analysis_profile_id)
-                self.repository.get_dataset(principal, spec.dataset_id)
+                dataset = self.repository.get_dataset(principal, spec.dataset_id)
+                if spec.policy is None:
+                    has_drift = any(
+                        member.source_id == DRIFT_SOURCE_ID for member in dataset.manifest.members
+                    )
+                    spec = spec.model_copy(
+                        update={"policy": MIXED_DIRECTION_POLICY if has_drift else DIRECTION_POLICY}
+                    )
             elif isinstance(spec, TrainingSpec):
                 self._check_training(principal, spec)
             elif isinstance(spec, EvaluationSpec):
@@ -312,6 +323,14 @@ class AdminService:
 
     def _check_publication(self, principal: Principal, spec: PublicationSpec) -> None:
         model = self.analysis_service.get_model(principal, spec.model_version_id)
+        if spec.imported_training_run_id is not None:
+            run = self.repository.get_run(principal, spec.imported_training_run_id)
+            if not isinstance(run.spec, ImportedTrainingSpec) or (
+                run.spec.model_version_id != model.model_version_id
+            ):
+                raise Conflict("Publication requires this model's verified imported run.")
+            return
+        assert spec.evaluation_run_id is not None
         evaluation = self.repository.get_evaluation(principal, spec.evaluation_run_id)
         if (model.model_version_id, model.bundle_sha256, model.inference_policy_sha256) != (
             evaluation.model_version_id,

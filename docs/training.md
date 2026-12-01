@@ -6,9 +6,12 @@ link printed by the command. [Terminal workflows](cli.md#find-a-run-started-in-t
 
 ## Prepare the data
 
-1. Choose **Prepare training data**, set the experiment counts and length,
-   and select **Generate datasets**. The service creates observations and
-   automatic direction labels in the background. You can close the tab and
+1. Choose **Prepare training data** and set the experiment counts and length.
+   Under **Simulation data**, **Exchange simulations** uses directions inferred
+   from the simulated trades. **Exchange and controlled drift** replaces about
+   half of the experiments in each partition with simulated price paths whose
+   underlying direction is known. Choose this option to train and evaluate on
+   both sources. Select **Generate datasets**. You can close the tab and
    open its URL on another device, or find it under **Saved preparations**.
    **Retry stage** resumes a failed or cancelled job using the completed
    stages. To continue a setup saved by an earlier browser version, select
@@ -38,6 +41,15 @@ return to your previous settings. **Start training** submits from either view.
 | Logistic baseline | One validation score per regularization setting. [Logistic baseline](baseline-context.md) |
 | Temporal convolutional network (TCN) | Loss by epoch or optimizer update and validation scores at scheduled checks. [TCN settings and checkpoints](tcn.md) |
 | Segment MoE | Training loss for the mixture of experts and decoded validation interval macro-F1 by epoch. [Experts, gate and model settings](models.md#segment-moe) |
+| Routed TCN + Segment MoE | Each check scores the combined model after it learns how to weight its two branches. The loss curve averages their training losses. [Calibration and settings](models.md#routed-tcn--segment-moe) |
+
+For **Routed TCN + Segment MoE**, prepare enough whole training groups to
+reserve a labeled group for calibration while keeping growth, decline and
+sideways in the remaining groups. At the default **Minimum instruments per
+leaf** of 8, the router needs at least 16 labeled calibration instruments to
+split them into two sets. With fewer instruments it learns one blend for
+the whole dataset. Increase the development experiment count for a larger
+calibration set.
 
 ## Read a run
 
@@ -94,9 +106,17 @@ The report identifies the reference source used for the held-out experiments.
 Further model selection requires a fresh benchmark.
 [Final evaluation](api.md#4-freeze-and-evaluate-final-data) · [How scores are measured](quality.md)
 
-**Use as default** publishes the model for new analyses after confirmation.
-Publication records its completed final evaluation when available, otherwise
-its validation evaluation. Accepted analyses retain their original model version.
+After a successful **Validation** evaluation, **Use as default** publishes
+the workspace model for new analyses. Its publication records that validation
+evaluation, including when a final benchmark report is also available.
+Accepted analyses retain their original model version.
+
+For a model trained outside the service, open its **Imported** run. Review
+its saved settings and any attached offline measurements, then choose
+**Default model → Use as default** and confirm the model version. This
+activates the registered weights and preserves the evidence supplied at
+registration. To obtain fresh training curves and a service benchmark, start
+a workspace run. [Register a terminal fit](cli.md#find-a-run-started-in-the-terminal)
 
 ## Manage saved runs
 

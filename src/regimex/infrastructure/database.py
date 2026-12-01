@@ -60,7 +60,7 @@ from regimex.service_contracts import (
 from regimex.storage import json_bytes
 
 _RESULT = TypeAdapter(dict[str, JsonValue])
-_REVISION = "0017_training_preparations"
+_REVISION = "0018_imported_publication"
 
 
 def _read_operation(document: object) -> Operation:

@@ -15,7 +15,9 @@ from regimex.observation_availability import known_no_executions
 type AutomaticPolicy = Literal["retrospective-directions/3.0", "retrospective-directions/3.1"]
 PREVIOUS_DIRECTION_POLICY: Literal["retrospective-directions/3.0"] = "retrospective-directions/3.0"
 DIRECTION_POLICY: Literal["retrospective-directions/3.1"] = "retrospective-directions/3.1"
-SAVED_DIRECTION_POLICIES = (PREVIOUS_DIRECTION_POLICY, DIRECTION_POLICY)
+MIXED_DIRECTION_POLICY: Literal["exchange-and-drift/1.0"] = "exchange-and-drift/1.0"
+type ReferencePolicy = AutomaticPolicy | Literal["exchange-and-drift/1.0"]
+SAVED_DIRECTION_POLICIES = (PREVIOUS_DIRECTION_POLICY, DIRECTION_POLICY, MIXED_DIRECTION_POLICY)
 DEFAULT_ANALYSIS_PROFILE = "direction-32/2.2"
 DECODER_VERSION = "duration-viterbi/1.0"
 
