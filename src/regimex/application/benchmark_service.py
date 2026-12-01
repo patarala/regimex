@@ -49,11 +49,6 @@ from regimex.infrastructure.object_store import ObjectIntegrityError, ObjectStor
 from regimex.model_bundles import MAX_BUNDLE_MANIFEST_BYTES, ModelBundle
 from regimex.preparation import selection_id
 from regimex.service_contracts import Conflict, Forbidden, NotFound, Principal, ServiceError
-from regimex.storage import json_bytes
-
-
-def _keys(dataset: DatasetRecord) -> set[tuple[str, ...]]:
-    return dataset_identity_keys(dataset.manifest.members)
 
 
 def _reference(record: ReferenceSetRecord) -> ReferenceProvenance:
@@ -119,18 +114,6 @@ class BenchmarkService:
     def selection_benchmarks(self, principal: Principal, dataset_id: str) -> tuple[str, ...]:
         return self.repository.selection_benchmarks(principal, dataset_id)
 
-    @staticmethod
-    def _reserved_dataset_keys(connection: Connection) -> set[tuple[str, ...]]:
-        rows = connection.execute(
-            "SELECT d.document FROM regimex_datasets d JOIN regimex_benchmark_bindings b "
-            "ON b.dataset_id=d.dataset_id"
-        )
-        return {
-            key
-            for row in rows
-            for key in _keys(DatasetRecord.model_validate_json(json_bytes(row[0])))
-        }
-
     def _record_dataset_history(
         self,
         connection: Connection,
@@ -146,7 +129,8 @@ class BenchmarkService:
         ).fetchone()
         if existing == (dataset.manifest.content_sha256,):
             return state
-        if _keys(dataset) & self._reserved_dataset_keys(connection):
+        keys = dataset_identity_keys(dataset.manifest.members)
+        if self.repository.overlaps_registered_datasets(connection, keys, "reserved"):
             raise Conflict("Development history overlaps a reserved benchmark dataset.")
         history = DatasetHistory(
             dataset_id=dataset_id,
@@ -231,16 +215,13 @@ class BenchmarkService:
                 "A benchmark requires the chosen dataset's complete test reference set."
             )
         validate_reference_membership(dataset.manifest, references.references)
-        if _keys(dataset) & self._reserved_dataset_keys(connection):
+        keys = dataset_identity_keys(dataset.manifest.members)
+        if self.repository.overlaps_registered_datasets(connection, keys, "reserved"):
             raise Conflict("A fresh benchmark dataset overlaps an earlier reserved dataset.")
         # Check source-run overlap in addition to content fingerprints so
         # partial exports from the same run cannot cross partitions.
-        for row in connection.execute(
-            "SELECT d.document FROM regimex_datasets d "
-            "JOIN regimex_benchmark_history_datasets h ON h.dataset_id=d.dataset_id"
-        ):
-            if _keys(dataset) & _keys(DatasetRecord.model_validate_json(json_bytes(row[0]))):
-                raise Conflict("The benchmark dataset overlaps a prior raw dataset partition.")
+        if self.repository.overlaps_registered_datasets(connection, keys, "history"):
+            raise Conflict("The benchmark dataset overlaps a prior raw dataset partition.")
         at = _event_time(state.registry)
         reference = _reference(references)
         # Check all of B against all historical partitions, even though only

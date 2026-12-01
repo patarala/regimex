@@ -1,9 +1,10 @@
 """Serialized benchmark revisions and transaction-bound scientific access checks."""
 
 from collections.abc import Callable
-from typing import cast
+from typing import Literal, cast
 
 import psycopg
+from psycopg import sql
 
 from regimex.admin_contracts import DatasetRecord, EvaluationSpec, ReferenceSetRecord, TrainingSpec
 from regimex.benchmark_contracts import (
@@ -46,6 +47,31 @@ class BenchmarkRepository:
 
     load = staticmethod(load_registry)
     append = staticmethod(append_registry)
+
+    @staticmethod
+    def overlaps_registered_datasets(
+        connection: Connection,
+        keys: set[tuple[str, ...]],
+        inventory: Literal["reserved", "history"],
+    ) -> bool:
+        catalog = (
+            "regimex_benchmark_bindings"
+            if inventory == "reserved"
+            else "regimex_benchmark_history_datasets"
+        )
+        # A manifest can describe 10,000 snapshots. Fetch the next only after checking this one.
+        with connection.cursor(name="regimex_dataset_overlap") as rows:
+            rows.itersize = 1
+            rows.execute(
+                sql.SQL(
+                    "SELECT d.document::text FROM {} c JOIN regimex_datasets d USING(dataset_id)"
+                ).format(sql.Identifier(catalog))
+            )
+            for (document,) in rows:
+                previous = DatasetRecord.model_validate_json(cast(str, document))
+                if not keys.isdisjoint(dataset_identity_keys(previous.manifest.members)):
+                    return True
+        return False
 
     def get_registry(self, principal: Principal) -> RegistryState:
         self.database._admin(principal)
@@ -245,17 +271,12 @@ class BenchmarkRepository:
             raise Forbidden(
                 "Final references require a dataset independent of all exposure history."
             )
-        rows = connection.execute(
-            "SELECT d.document FROM regimex_datasets d WHERE EXISTS ("
-            "SELECT 1 FROM regimex_benchmark_history_datasets h WHERE h.dataset_id=d.dataset_id) "
-            "OR EXISTS (SELECT 1 FROM regimex_benchmark_bindings b WHERE b.dataset_id=d.dataset_id)"
-        )
-        for row in rows:
-            previous = DatasetRecord.model_validate_json(json_bytes(row[0]))
-            if keys & dataset_identity_keys(previous.manifest.members):
-                raise Forbidden(
-                    "Final references cannot rewrite a reserved or previously exposed dataset."
-                )
+        if cls.overlaps_registered_datasets(
+            connection, keys, "reserved"
+        ) or cls.overlaps_registered_datasets(connection, keys, "history"):
+            raise Forbidden(
+                "Final references cannot rewrite a reserved or previously exposed dataset."
+            )
 
     @classmethod
     def validate_final_evaluation(
