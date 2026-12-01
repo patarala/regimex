@@ -166,6 +166,37 @@ def test_model_comparison_tables_follow_system_theme_offline(browser: Any, tmp_p
         page.close()
 
 
+def test_analysis_keeps_long_units_exact_counts_and_instrument_links(
+    browser: Any, tmp_path: Path
+) -> None:
+    from test_analysis_report import digest
+
+    from regimex.application.report import render_analysis_report
+
+    raw = _export(steps=8).model_dump(mode="json", exclude={"content_sha256"})
+    raw["instruments"][0]["base_asset"] = "&" * 60
+    raw["instruments"][1]["instrument_id"] = "B\rQ"
+    for row in raw["observations"]:
+        row["trade_count"] = 1_000_001
+        if row["instrument_id"] == "B/Q":
+            row["instrument_id"] = "B\rQ"
+    export = seal_export(ExportPayloadV2.model_validate_json(json.dumps(raw)))
+    result = prediction_for(export)
+    path = tmp_path / "long-units.html"
+    path.write_bytes(render_analysis_report(export, result, result_sha256=digest(result)).html)
+    page = browser.new_page(viewport={"width": 390, "height": 800}, offline=True)
+    try:
+        page.goto(path.as_uri())
+        assert page.locator("#price .ytitle").text_content() == "Q / " + "&" * 32 + "…"
+        assert page.evaluate("document.documentElement.scrollWidth") == 390
+        assert page.locator("#intervals tr").first.locator("td").nth(5).inner_text() == "8000008"
+        page.locator("#intervals tr").last.get_by_role("button").click()
+        assert page.locator("#instrument").input_value() == "B\rQ"
+        assert page.locator("#plot-error").is_hidden()
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize("width", [1280, 390])
 def test_offline_download_preserves_original_export(
     browser: Any, tmp_path: Path, width: int
@@ -190,6 +221,12 @@ def test_offline_download_preserves_original_export(
         )
         assert json_bytes(saved["export"]) == json_bytes(export.model_dump(mode="json"))
         page.locator("#coverage .main-svg").first.wait_for()
+        assert page.evaluate("""() => {
+            const plots = [...document.querySelectorAll(".plot")];
+            const axes = plots.map(node => node._fullLayout.xaxis);
+            return axes.every(axis => axis._offset === axes[0]._offset &&
+                axis._length === axes[0]._length);
+        }""")
         page.evaluate("() => Plotly.relayout('price', {'xaxis.range': [103, 108]})")
         page.wait_for_function(
             "document.getElementById('probability').layout.xaxis.range[0] === 103"
@@ -561,6 +598,54 @@ def test_cli_pause_selection_keeps_zoom_on_instrument_change(browser: Any, tmp_p
         page.close()
 
 
+def test_single_instrument_timeline_tracks_plot_after_zoom_pan_and_resize(
+    browser: Any, tmp_path: Path
+) -> None:
+    from test_inspection import source
+
+    from regimex.visualization import render_snapshot_report
+
+    snapshot = source(1, active=True)
+    raw = snapshot.export.model_dump(mode="json", exclude={"content_sha256"})
+    raw["observations"][1].update(trade_count=0, trade_volume=0.0, price_state="carried")
+    export = seal_export(ExportPayloadV2.model_validate_json(json.dumps(raw)))
+    snapshot = snapshot.model_copy(update={"export": export})
+    result = _with_intervals(
+        prediction_for(export), export, ((0, 4, Direction.GROWTH), (4, 8, Direction.DECLINE))
+    )
+    target = tmp_path / "single"
+    render_snapshot_report((snapshot,), target, results=(result,))
+    page = browser.new_page(viewport={"width": 1200, "height": 800}, offline=True)
+    try:
+        page.goto((target / "index.html").as_uri())
+        page.locator("#explorer .main-svg").first.wait_for()
+        page.evaluate("Plotly.Fx.hover('explorer', [{curveNumber: 0, pointNumber: 1}])")
+        assert "carried" in page.locator("#explorer .hoverlayer").text_content()
+        page.set_viewport_size({"width": 390, "height": 800})
+        page.wait_for_function(
+            "document.querySelector('#explorer').layout.annotations[0].text"
+            ".includes('last, bid, ask')"
+        )
+        buttons = page.locator("#timeline button")
+        buttons.first.click()
+        assert page.locator("#focus-summary").is_visible()
+        assert buttons.last.is_hidden()
+        assert page.locator("#timeline").evaluate("""node => {
+            const axis = document.querySelector('#explorer')._fullLayout.xaxis;
+            return Math.abs(node.offsetWidth - axis._length) < 1 &&
+                Math.abs(node.firstElementChild.offsetWidth - axis._length) < 1 &&
+                Math.abs(parseFloat(node.style.marginLeft) - axis._offset) < 1;
+        }""")
+        page.evaluate("Plotly.relayout('explorer', {'xaxis.range': [3.5, 7.5]})")
+        assert page.locator("#focus-summary").is_hidden()
+        assert buttons.first.is_hidden()
+        assert buttons.last.is_visible()
+        page.get_by_role("button", name="Reset zoom").click()
+        assert buttons.first.is_visible() and buttons.last.is_visible()
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize("width", [1280, 390])
 def test_cli_report_switches_lanes_within_the_zoomed_experiment(
     browser: Any, tmp_path: Path, width: int
@@ -795,6 +880,15 @@ def test_difference_zoom_and_partial_terminal_bin(browser: Any, tmp_path: Path, 
             return [float(tick) - export.time_grid.origin for tick in ticks]
 
         assert tick_offsets() == [0, 18.25, 36.5, 54.75, 73]
+        center = 82 + (976 - 82) * 5 / 73
+        assert float(page.locator("#chart circle").first.get_attribute("cx")) == pytest.approx(
+            center
+        )
+        assert float(page.locator("#chart .cursor").get_attribute("x1")) == pytest.approx(center)
+        page.get_by_label("Inspect step").fill("7")
+        assert float(page.locator("#chart .cursor").get_attribute("x1")) == pytest.approx(
+            82 + (976 - 82) * 71.5 / 73
+        )
         band = page.locator('#chart rect:has(title:text("direction difference"))')
         # Four changed bins occupy 33 of the 73 time units on the original grid.
         assert float(band.get_attribute("width")) == pytest.approx((976 - 82) * 33 / 73)

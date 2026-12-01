@@ -125,6 +125,8 @@
   let panelCount = 4;
   let current;
   let renderGeneration = 0;
+  let compact;
+  let focusedInterval;
   function zoomRange(interval) {
     const update = {};
     for (let i = 0; i < panelCount; i++)
@@ -132,6 +134,7 @@
     Plotly.relayout("explorer", update);
   }
   function zoom(interval) {
+    focusedInterval = interval;
     zoomRange(interval);
     const stats = interval.statistics;
     const price = priceChange(stats) + (stats.price_change_percent == null ? "" : "%");
@@ -151,6 +154,33 @@
     renderTrendPauseList(enabled ? current.trend_pauses : [], enabled, current.instrument_id, (pause) => {
       zoomRange(pause);
       $("focus-summary").hidden = true;
+    });
+  }
+  function alignTimeline() {
+    const timeline = $("timeline");
+    if (timeline.hidden && !focusedInterval) return;
+    const axis = $("explorer")._fullLayout.xaxis;
+    const [start, stop] = axis.range;
+    if (focusedInterval &&
+        (start !== focusedInterval.start - 0.5 || stop !== focusedInterval.stop - 0.5)) {
+      focusedInterval = null;
+      $("focus-summary").hidden = true;
+    }
+    if (timeline.hidden) return;
+    timeline.style.marginLeft = axis._offset + "px";
+    timeline.style.width = axis._length + "px";
+    current.intervals.forEach((interval, index) => {
+      const a = (interval.start - 0.5 - start) / (stop - start);
+      const b = (interval.stop - 0.5 - start) / (stop - start);
+      const left = Math.max(0, Math.min(a, b));
+      const right = Math.min(1, Math.max(a, b));
+      const button = timeline.children[index];
+      button.hidden = right <= left;
+      if (!button.hidden) {
+        button.style.left = 100 * left + "%";
+        button.style.width = 100 * (right - left) + "%";
+        button.textContent = right - left >= 0.09 ? label(interval) : "";
+      }
     });
   }
   function renderDetails(steps, intervals, paired) {
@@ -204,14 +234,12 @@
     $("interval-wrap").hidden = blind;
     $("focus-summary").textContent = "";
     $("focus-summary").hidden = true;
+    focusedInterval = null;
     intervals.forEach((interval) => {
       const description = "[" + interval.start + ", " + interval.stop + ") " + label(interval);
       if (!paired) {
         const button = document.createElement("button");
-        const fraction = (interval.stop - interval.start) / steps.length;
-        button.style.width = 100 * fraction + "%";
         button.style.borderTopColor = "var(--direction-" + (interval.direction || "unclassified") + ")";
-        button.textContent = fraction >= 0.09 ? label(interval) : "";
         button.title = description;
         button.setAttribute("aria-label", description);
         button.onclick = () => zoom(interval);
@@ -250,7 +278,7 @@
     const overlay = trendPauseOverlay(pauses, steps.length, (step) => step - 0.5, colors.sideways);
     const group = experiments.get(current.experiment_id);
     const paired = predicted && group.length > 1;
-    const compact = $("explorer").clientWidth < 600;
+    compact = $("explorer").clientWidth < 600;
     const missingFields = Object.keys(observations).filter(
       (field) => observations[field].some((value) => value === null),
     );
@@ -296,10 +324,12 @@
         ...extras,
       });
     }
-    line("Last transaction price", observations.last_price, 0, colors.price, overlay.notes ? {
+    line("Last transaction price", observations.last_price, 0, colors.price, {
+      customdata: current.availability.price_state,
       text: overlay.notes,
-      hovertemplate: "Step %{x}<br>%{y:.6g}%{text}<extra>Last transaction price</extra>",
-    } : {});
+      hovertemplate: "Step %{x}<br>%{y:.6g} · %{customdata}" +
+        (overlay.notes ? "%{text}" : "") + "<extra>Last transaction price</extra>",
+    });
     line("Best bid", observations.best_bid, 0, colors.growth, {
       line: { color: colors.growth, dash: "dot", width: 0.8 },
       visible: $("quotes").checked,
@@ -445,13 +475,19 @@
         }),
     );
     $("explorer").removeAllListeners?.("plotly_click");
+    $("explorer").removeListener?.("plotly_afterplot", alignTimeline);
     $("explorer").style.height = layout.height + "px";
     await Plotly.react("explorer", traces, layout, {
       responsive: true,
       displaylogo: false,
       modeBarButtonsToRemove: ["toImage"],
     });
-    if (paired && generation === renderGeneration) {
+    if (generation !== renderGeneration) return;
+    if (predicted) {
+      $("explorer").on("plotly_afterplot", alignTimeline);
+      alignTimeline();
+    }
+    if (paired) {
       $("explorer").on("plotly_click", (event) => {
         const index = group[instrumentLanePoint(event)?.y];
         if (index !== undefined && $("sample").value !== String(index)) {
@@ -497,4 +533,8 @@
     update(true, true);
   });
   update();
+  new ResizeObserver(([entry]) => {
+    if (entry.contentRect.width > 0 && (entry.contentRect.width < 600) !== compact)
+      update(true, true);
+  }).observe($("chart-region"));
 })();

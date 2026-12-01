@@ -38,6 +38,7 @@
   const sequences = input.instruments.map((instrument) =>
     result.sequences.find((sequence) => sequence.instrument_id === instrument.instrument_id));
   const paired = sequences.length > 1;
+  let leftMargin;
   if (paired) $("price").before($("timeline"));
   let activeNodes = [];
   let synchronizing = false;
@@ -49,23 +50,27 @@
     selector.append(option);
   }
 
+  function axisLabel(value, limit) {
+    const characters = Array.from(value);
+    return plotLabel(characters.length > limit ? characters.slice(0, limit).join("") + "…" : value);
+  }
   function layout(colors, title, unit, height) {
     const plotHeight = height - 75;
     return {
       title: { text: title.replace(/(.{26,40})\s/g, "$1<br>"), font: { size: 14 } },
       height: height + 110,
-      margin: { l: paired ? 84 : 65, r: 20, t: 45, b: 140 },
+      margin: { l: leftMargin, r: 20, t: 45, b: 140 },
       paper_bgcolor: colors.paper, plot_bgcolor: colors.plot,
       modebar: {color: colors.no_trades, activecolor: colors.ink, bgcolor: colors.paper},
       hoverlabel: {bgcolor: colors.paper, font: {color: colors.ink}},
       font: { family: "system-ui, sans-serif", color: colors.ink },
       xaxis: {
-        title: { text: plotLabel(timeUnit.length > 24 ? timeUnit.slice(0, 24) + "…" : timeUnit) },
+        title: { text: axisLabel(timeUnit, 24) },
         // Plotly mutates axis ranges during interactive zoom.
         range: [...visibleRange], showgrid: true, gridcolor: colors.grid,
       },
       yaxis: {
-        title: { text: unit.length > 36 ? unit.slice(0, 36) + "…" : unit },
+        title: { text: axisLabel(unit, 36) },
         fixedrange: false, gridcolor: colors.grid,
       },
       // Leave room below the axis title for legends that wrap on narrow screens.
@@ -114,7 +119,7 @@
 
   function priceChart(colors, instrument, rows) {
     const pauses = pauseToggle.checked ? data.report.trend_pauses[selector.selectedIndex] : [];
-    const unit = plotLabel(instrument.quote_asset) + " / " + plotLabel(instrument.base_asset);
+    const unit = instrument.quote_asset + " / " + instrument.base_asset;
     const settings = layout(colors, "Execution price and historical quotes", unit, 290);
     const {shapes, notes} = trendPauseOverlay(pauses, rows.length, coordinate, colors.sideways);
     settings.shapes = shapes;
@@ -131,7 +136,11 @@
     const instrument = input.instruments[selector.selectedIndex];
     const sequence = sequences[selector.selectedIndex];
     const rows = selectedRows();
-    const volumeUnit = plotLabel(instrument.base_asset);
+    const volumeUnit = instrument.base_asset;
+    const fields = ["last_price", "trade_count", "trade_volume", "buy_order_count", "sell_order_count", "buy_order_volume", "sell_order_volume", "best_bid", "best_ask"]
+      .filter((field) => rows.some((row) => row[field] === null));
+    // Each panel must map a bin to the same horizontal pixel, including unavailable fields.
+    leftMargin = Math.max(paired ? 84 : 65, ...fields.map(field => field.length * 7 + 14));
     $("units").textContent =
       "Time: " + grid.unit + " · bin width: " + grid.bin_width + " · price: " +
       instrument.quote_asset + " / " + instrument.base_asset + " · volume: " +
@@ -151,10 +160,7 @@
       ...observationTraces(rows, "buy_order_volume", "Accepted buy volume", colors.growth),
       ...observationTraces(rows, "sell_order_volume", "Accepted sell volume", colors.decline),
     ];
-    const fields = ["last_price", "trade_count", "trade_volume", "buy_order_count", "sell_order_count", "buy_order_volume", "sell_order_volume", "best_bid", "best_ask"]
-      .filter((field) => rows.some((row) => row[field] === null));
     const availability = layout(colors, "Unavailable observations · striped absence · solid unknown", "", 230);
-    availability.margin.l = 135;
     availability.barmode = "overlay";
     availability.hovermode = "closest";
     availability.yaxis = {
@@ -270,7 +276,7 @@
     }
   }
   for (const row of $("intervals").rows) {
-    const instrument = row.cells[0].textContent;
+    const instrument = input.instruments[Number(row.dataset.instrument)].instrument_id;
     const bounds = row.cells[1];
     const button = document.createElement("button");
     button.type = "button";

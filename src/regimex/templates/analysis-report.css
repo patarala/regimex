@@ -54,6 +54,9 @@ header p {
 .dataset-counts {
   font-size: 12px;
 }
+#units {
+  overflow-wrap: anywhere;
+}
 .controls {
   display: flex;
   flex-wrap: wrap;

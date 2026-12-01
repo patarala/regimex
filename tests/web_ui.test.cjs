@@ -1906,7 +1906,8 @@ test("offline chart rendering removes the PNG export control", async () => {
   get("report-data").textContent = JSON.stringify({
     kind: "reference", experiment_hash: "a".repeat(64), analysis_config: {},
     samples: [{experiment_id: "one", instrument_id: "BTC/USD", base_asset: "BTC", quote_asset: "USD",
-      steps: [0], intervals: [], observations, source: {source_id: "fixture", source_version: "1",
+      steps: [0], intervals: [], observations, availability: {price_state: ["observed"]},
+      source: {source_id: "fixture", source_version: "1",
         snapshot_id: "one", run_id: "one"}, time_grid: {origin: 0, bin_width: 1, completed_horizon: 1, unit: "step"}}],
   });
   get("experiment").value = "one";
@@ -1914,6 +1915,7 @@ test("offline chart rendering removes the PNG export control", async () => {
   const configurations = [];
   vm.runInNewContext(reportScript("direction-report.js"), {
     ...reportEnvironment(get),
+    ResizeObserver: class { observe() {} },
     Plotly: {react: async (_node, _traces, _layout, config) => configurations.push(config)},
     history: {replaceState() {}}, location: {hash: ""}, URLSearchParams,
   });

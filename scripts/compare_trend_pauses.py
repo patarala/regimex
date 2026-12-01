@@ -56,6 +56,7 @@ def protocol():
         "src/regimex/directions.py",
         "src/regimex/evaluation.py",
         "src/regimex/exports.py",
+        "src/regimex/features.py",
         "src/regimex/market.py",
         "src/regimex/market_config.py",
         "src/regimex/segmentation.py",

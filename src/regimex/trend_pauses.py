@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 from regimex.contracts import Observation
 from regimex.directions import AnalysisConfig, Direction, DirectionInterval
 from regimex.evaluation import validate_interval_grid
+from regimex.features import log_price_changes
 
 Floats = NDArray[np.float64]
 Indexes = NDArray[np.int64]
@@ -100,11 +101,11 @@ def _candidates(
     starts, ends = np.r_[0, steps + 1], np.r_[steps, size]
     long_gaps = ends - starts >= flank
     gap_starts, gap_ends = np.r_[starts[long_gaps], size], ends[long_gaps]
-    log_price = np.zeros(size)
-    log_price[executed] = np.log(prices[executed])
-    origin = log_price[steps[0]]
+    first_price = float(prices[steps[0]])
+    origin = math.log(first_price)
     sign = 1 if direction == Direction.GROWTH else -1
-    y = np.where(executed, sign * (log_price - origin), 0)
+    y = np.zeros(size)
+    y[executed] = sign * log_price_changes(prices[executed], first_price)
     x = np.arange(size, dtype=np.float64) * executed
     moments = np.column_stack((executed, x, y, x * x, x * y, y * y))
     prefix = np.vstack((np.zeros(6), np.cumsum(moments, axis=0)))
@@ -134,8 +135,8 @@ def _candidates(
                 & (first > 0)
                 & (first < region.n)
                 & (
-                    available[stop] - available[start]
-                    >= config.minimum_price_coverage * (stop - start)
+                    (available[stop] - available[start]) / (stop - start)
+                    >= config.minimum_price_coverage
                 )
             )
 
@@ -251,7 +252,7 @@ class PauseScan:
                 prices = [
                     p for row in self.rows[start:stop] if (p := _execution_price(row)) is not None
                 ]
-                change = 100 * (prices[-1] / prices[0] - 1)
+                change = 100 * ((prices[-1] - prices[0]) / prices[0])
                 pauses.append(
                     TrendPause(start, stop, direction, change if math.isfinite(change) else None)
                 )

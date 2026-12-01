@@ -130,6 +130,39 @@ def test_parent_grid_gaps_and_direction_constrain_every_pause() -> None:
         find_trend_pauses(rows, parents, config, tick_size=math.nan)
 
 
+def test_price_coverage_is_inclusive_for_both_flanks_and_plateau() -> None:
+    prices = path(300, [(100, 200)])
+    rows = experiment([p if i % 20 < 11 else None for i, p in enumerate(prices)]).observations
+    parent = _interval(rows, 0, len(rows), Direction.GROWTH, "observed")
+    config = AnalysisConfig(min_duration=100, minimum_price_coverage=0.55)
+    assert [(p.start, p.stop) for p in find_trend_pauses(rows, (parent,), config)] == [(100, 200)]
+    stricter = config.model_copy(update={"minimum_price_coverage": math.nextafter(0.55, 1.0)})
+    assert find_trend_pauses(rows, (parent,), stricter) == ()
+
+
+def test_pause_boundaries_and_confirmation_preserve_relative_price_movements() -> None:
+    from regimex.pause_shape_confirmation import confirm_pauses
+
+    config = AnalysisConfig(minimum_relative_change=5e-15, noise_floor=1e-16)
+    relative = [1 + math.ulp(1) * (i - max(0, min(i - 72, 32))) for i in range(192)]
+    for scale in (1, 2**40):
+        rows = experiment([scale * price for price in relative]).observations
+        parent = _interval(rows, 0, len(rows), Direction.GROWTH, "observed")
+        scan = scan_trend_pauses(rows, (parent,), config)
+        assert [(p.start, p.stop) for p in scan.select()] == [(72, 104)]
+        assert confirm_pauses(scan, "shape-4") == scan.select()
+
+
+def test_pause_price_change_preserves_a_single_observed_tick() -> None:
+    prices = path(192, [(72, 104)])
+    for i in range(73, 104):
+        prices[i] = math.nextafter(prices[i], math.inf)
+    rows = experiment(prices).observations
+    (pause,) = scan(rows).select()
+    assert (pause.start, pause.stop) == (72, 104)
+    assert pause.price_change_percent == 100 * ((prices[103] - prices[72]) / prices[72])
+
+
 @pytest.mark.parametrize("noise_floor", [sys.float_info.max, math.ulp(0.0)])
 def test_extreme_positive_noise_floors_preserve_a_steady_trend(noise_floor: float) -> None:
     rows = experiment(path(192, [])).observations

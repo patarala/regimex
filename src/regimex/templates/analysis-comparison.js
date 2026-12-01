@@ -35,6 +35,9 @@
     if (step === start) return left;
     return left + (step - start) / visibleDuration() * (right - left);
   }
+  function center(step) {
+    return (x(step) + x(step + 1)) / 2;
+  }
   const stateLabel = (state) => `${states[state].symbol} ${states[state].label}`;
 
   function element(tag, attributes = {}, text = null) {
@@ -114,10 +117,11 @@
         previous = null;
         continue;
       }
-      const point = `${x(step)} ${y(price)}`;
+      const position = center(step);
+      const point = `${position} ${y(price)}`;
       const state = series.price_states[step] === "carried" ? "carried" : "observed";
       if (previous !== null) paths[state].push(`M${previous} L${point}`);
-      else svg.append(element("circle", {cx: x(step), cy: y(price), r: 2.5, fill: "var(--ink)"}));
+      else svg.append(element("circle", {cx: position, cy: y(price), r: 2.5, fill: "var(--ink)"}));
       previous = point;
     }
     for (const [state, segments] of Object.entries(paths)) {
@@ -190,8 +194,8 @@
       `Step ${step} · ${interval} · Price ${priceText}` +
       ` · A: ${labels[0]} · B: ${labels[1]}`;
     if (cursor) {
-      cursor.setAttribute("x1", x(step));
-      cursor.setAttribute("x2", x(step));
+      cursor.setAttribute("x1", center(step));
+      cursor.setAttribute("x2", center(step));
     }
   }
   function render() {

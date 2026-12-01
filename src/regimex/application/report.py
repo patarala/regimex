@@ -62,12 +62,14 @@ def report_trend_pauses(
 def _number(value: float | int | None, *, percent: bool = False, out_of_range: bool = False) -> str:
     if value is None:
         return "out of range" if out_of_range else "unknown"
+    if isinstance(value, int) and not percent:
+        return str(value)
     return f"{value * 100 if percent else value:.6g}"
 
 
 def _interval_table(result: AnalysisResult) -> str:
     rows = []
-    for sequence in result.sequences:
+    for instrument, sequence in enumerate(result.sequences):
         for interval in sequence.intervals:
             stats = interval.statistics
             values = (
@@ -88,7 +90,8 @@ def _interval_table(result: AnalysisResult) -> str:
                 str(stats.longest_no_trade_run),
             )
             rows.append(
-                f'<tr data-start="{interval.start}" data-stop="{interval.stop}">'
+                f'<tr data-instrument="{instrument}" data-start="{interval.start}" '
+                f'data-stop="{interval.stop}">'
                 + "".join(f"<td>{html.escape(str(value))}</td>" for value in values)
                 + "</tr>"
             )

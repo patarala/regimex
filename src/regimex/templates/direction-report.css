@@ -50,11 +50,11 @@ p {
   margin-top: 22px;
 }
 .timeline {
-  display: flex;
-  gap: 0;
-  margin: 0 25px 0 140px;
+  position: relative;
 }
 .timeline button {
+  position: absolute;
+  inset-block: 0;
   box-sizing: border-box;
   border-left: 0;
   border-right: 0;
@@ -86,7 +86,8 @@ input:focus-visible {
   outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
-#sample-meta {
+#sample-meta,
+#time-guide {
   overflow-wrap: anywhere;
 }
 .toolbar {

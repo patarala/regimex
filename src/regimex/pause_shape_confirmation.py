@@ -9,6 +9,7 @@ from numpy.typing import NDArray
 
 from regimex.contracts import Observation
 from regimex.directions import DirectionInterval
+from regimex.features import log_price_changes
 from regimex.trend_pauses import PauseScan, TrendPause, _execution_price
 
 FloatArray = NDArray[np.float64]
@@ -61,7 +62,8 @@ def _fits(
     prices = np.array([_execution_price(row) for row in rows[start:stop]], dtype=np.float64)
     executed = np.isfinite(prices)
     x = np.flatnonzero(executed).astype(np.float64)
-    y = np.log(prices[executed])
+    observed_prices = prices[executed]
+    y = log_price_changes(observed_prices, float(observed_prices[0]))
     y -= y.mean()
 
     stride = max(1, scale // 8)
