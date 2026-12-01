@@ -3,6 +3,7 @@
 import hashlib
 import os
 import stat
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier, Event, current_thread
@@ -103,6 +104,8 @@ def test_readers_progress_together_while_deletion_waits(
             deletion = concurrent.submit(objects.delete, info)
             with pytest.raises(TimeoutError):
                 deletion.result(timeout=0.1)
+            other = concurrent.submit(objects.put, "other", upload, expected_sha256=info.sha256)
+            assert other.result(timeout=2).key == "other"
         finally:
             release.set()
         assert pending.result(timeout=5) == info
@@ -680,3 +683,111 @@ def test_restart_recovers_capacity_after_namespace_change_before_quota_commit(
         restarted.delete(restarted.stat("new"))
     restarted.put("another", upload, expected_sha256=digest)
     assert restarted.reconcile_usage() == (1, 4)
+
+
+@pytest.mark.parametrize("operation", ["duplicate", "stat", "materialize", "delete"])
+def test_slow_payload_verification_allows_an_independent_commit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+) -> None:
+    objects = store(tmp_path / "objects")
+    upload = source(tmp_path)
+    known = objects.put("slow", upload, expected_sha256=checksum(b"payload"))
+    inode = (objects.root / "slow").stat()
+    hashing, release = Event(), Event()
+    read = os.read
+
+    def slow_payload(fd: int, count: int) -> bytes:
+        if current_thread().name.startswith("slow-verify") and os.path.samestat(
+            inode, os.fstat(fd)
+        ):
+            hashing.set()
+            assert release.wait(5)
+        return read(fd, count)
+
+    def verify() -> None:
+        if operation == "duplicate":
+            assert objects.put(known.key, upload, expected_sha256=known.sha256) == known
+        elif operation == "stat":
+            assert objects.stat(known.key) == known
+        elif operation == "delete":
+            objects.delete(known)
+        else:
+            assert (
+                objects.materialize(
+                    known.key,
+                    tmp_path / "download",
+                    expected_sha256=known.sha256,
+                    expected_size_bytes=known.size_bytes,
+                )
+                == known
+            )
+
+    monkeypatch.setattr(os, "read", slow_payload)
+    with (
+        ThreadPoolExecutor(max_workers=1, thread_name_prefix="slow-verify") as slow,
+        ThreadPoolExecutor(max_workers=1) as other,
+    ):
+        verification = slow.submit(verify)
+        try:
+            assert hashing.wait(5)
+            committed = other.submit(objects.put, "fast", upload, expected_sha256=known.sha256)
+            assert committed.result(timeout=2).key == "fast"
+        finally:
+            release.set()
+        verification.result(timeout=5)
+
+
+@pytest.mark.parametrize("replacement", ["identical", "different", "full"])
+def test_duplicate_rechecks_its_open_generation_after_concurrent_deletion(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    replacement: str,
+) -> None:
+    objects = store(tmp_path / "objects", object_limit=7, total_limit=7)
+    upload = source(tmp_path)
+    original = objects.put("raced", upload, expected_sha256=checksum(b"payload"))
+    opened, release = Event(), Event()
+    pin = object_store._pin_current
+
+    def pause_before_pin(
+        parent: int,
+        name: str,
+        fd: int,
+        *,
+        shared: bool,
+        deadline: float,
+        checkpoint: Callable[[], None] | None = None,
+    ) -> bool:
+        if current_thread().name.startswith("verify-duplicate") and not opened.is_set():
+            opened.set()
+            assert release.wait(5)
+        return pin(parent, name, fd, shared=shared, deadline=deadline, checkpoint=checkpoint)
+
+    monkeypatch.setattr(object_store, "_pin_current", pause_before_pin)
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="verify-duplicate") as worker:
+        result = worker.submit(objects.put, "raced", upload, expected_sha256=original.sha256)
+        try:
+            assert opened.wait(5)
+            objects.delete(original)
+            source_file = (
+                source(tmp_path, "replacement", b"changed")
+                if replacement == "different"
+                else upload
+            )
+            current = objects.put(
+                "full" if replacement == "full" else "raced",
+                source_file,
+                expected_sha256=checksum(source_file.read_bytes()),
+            )
+        finally:
+            release.set()
+        if replacement == "identical":
+            assert current.version_id != original.version_id and result.result(timeout=5) == current
+        else:
+            expected = ObjectCapacityError if replacement == "full" else ObjectConflictError
+            with pytest.raises(expected):
+                result.result(timeout=5)
+        assert [item.key for item in objects.inventory()] == [current.key]
+        assert objects.stat(current.key) == current

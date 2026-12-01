@@ -1,7 +1,7 @@
 """Checked immutable objects on a local filesystem, with no application ownership.
 
-The root must be dedicated to this backend. Process-shared locks allow concurrent
-reads and serialize mutations, including deletion and committed-byte accounting.
+The root must be dedicated to this backend. A root lock serializes namespace
+changes and capacity accounting. File locks pin the generation being transferred.
 Filesystem access outside this adapter is not an authorized way to mutate stored
 objects. Callers must authorize deletion and establish that an object is unused.
 """
@@ -486,6 +486,54 @@ def _read_usage(root: int) -> tuple[int, int]:
     raise ObjectIntegrityError("invalid local capacity record; run storage-reconcile-local")
 
 
+def _wait_for_lock(
+    descriptor: int,
+    *,
+    shared: bool,
+    deadline: float,
+    checkpoint: Callable[[], None] | None = None,
+) -> None:
+    mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+    while True:
+        if checkpoint is not None:
+            checkpoint()
+        try:
+            fcntl.flock(descriptor, mode | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("local object-store coordination timed out") from None
+            time.sleep(0.02)
+
+
+def _is_current(parent: int, name: str, descriptor: int) -> bool:
+    try:
+        current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    # The open descriptor keeps its inode alive even if another writer unlinks it.
+    return os.path.samestat(current, os.fstat(descriptor))
+
+
+def _pin_current(
+    parent: int,
+    name: str,
+    descriptor: int,
+    *,
+    shared: bool,
+    deadline: float,
+    checkpoint: Callable[[], None] | None = None,
+) -> bool:
+    # Never wait for a payload lock while holding the namespace lock. A deleter
+    # holding the payload lock may need the namespace lock to finish its commit.
+    _wait_for_lock(descriptor, shared=shared, deadline=deadline, checkpoint=checkpoint)
+    if _is_current(parent, name, descriptor):
+        return True
+    if time.monotonic() >= deadline:
+        raise TimeoutError("local object generation changed repeatedly")
+    return False
+
+
 class LocalObjectStore:
     """Immutable local objects; byte limits count payloads, excluding temporary copies.
 
@@ -538,25 +586,42 @@ class LocalObjectStore:
                 try:
                     if not stat.S_ISREG(os.fstat(lock).st_mode):
                         raise ValueError("object-store lock must be a regular file")
-                    deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
-                    while True:
-                        if checkpoint is not None:
-                            checkpoint()
-                        try:
-                            mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
-                            fcntl.flock(lock, mode | fcntl.LOCK_NB)
-                            break
-                        except BlockingIOError:
-                            if time.monotonic() >= deadline:
-                                raise TimeoutError(
-                                    "local object-store coordination timed out"
-                                ) from None
-                            time.sleep(0.02)
+                    _wait_for_lock(
+                        lock,
+                        shared=shared,
+                        deadline=time.monotonic() + _LOCK_TIMEOUT_SECONDS,
+                        checkpoint=checkpoint,
+                    )
                     yield root
                 finally:
                     os.close(lock)
         finally:
             os.close(anchor)
+
+    @contextmanager
+    def _pinned_object(
+        self,
+        parts: tuple[str, ...],
+        *,
+        shared: bool,
+        checkpoint: Callable[[], None] | None = None,
+    ) -> Iterator[tuple[int, int]]:
+        deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
+        while True:
+            with ExitStack() as opened:
+                with self._locked_root(shared=True, checkpoint=checkpoint) as root:
+                    parent = opened.enter_context(_child_directory(root, parts[:-1], create=False))
+                    source = opened.enter_context(_regular_file(parent, parts[-1]))
+                if _pin_current(
+                    parent,
+                    parts[-1],
+                    source,
+                    shared=shared,
+                    deadline=deadline,
+                    checkpoint=checkpoint,
+                ):
+                    yield parent, source
+                    return
 
     def put(
         self,
@@ -589,36 +654,65 @@ class LocalObjectStore:
             os.fchmod(temporary, 0o444)
             os.fsync(temporary)
 
-            with self._locked_root(checkpoint=checkpoint) as root:
-                try:
-                    with _regular_file(parent, parts[-1]) as existing:
-                        info = _info(
-                            key, existing, limit=self.max_object_bytes, checkpoint=checkpoint
-                        )
-                except FileNotFoundError:
-                    info = None
-                if info is not None:
-                    if (info.sha256, info.size_bytes) != (checksum, size):
-                        raise ObjectConflictError("immutable object key already has other content")
-                    _read_usage(root)
-                    os.fsync(parent)
-                    return info
-                count, committed_bytes = _read_usage(root)
-                if count >= _MAX_COMMITTED_ENTRIES:
-                    raise ObjectCapacityError("local inventory has reached its entry limit")
-                if committed_bytes + size > self.max_total_bytes:
-                    raise ObjectCapacityError("object store exceeds committed-payload capacity")
-                if checkpoint is not None:
-                    checkpoint()
-                # Persist the intent before publishing. Any interruption leaves
-                # either an exact count or a marker requiring an inventory.
-                _set_usage(root, b"pending")
-                os.rename(temporary_name, parts[-1], src_dir_fd=parent, dst_dir_fd=parent)
-                os.fsync(parent)
-                _save_usage(root, count + 1, committed_bytes + size)
-                return ObjectInfo(
-                    key=key, size_bytes=size, sha256=checksum, version_id=_stored_version(temporary)
-                )
+            deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
+            while True:
+                with ExitStack() as opened:
+                    with self._locked_root(checkpoint=checkpoint) as root:
+                        try:
+                            existing = opened.enter_context(_regular_file(parent, parts[-1]))
+                        except FileNotFoundError:
+                            self._publish(root, parent, parts[-1], temporary_name, size, checkpoint)
+                            return ObjectInfo(
+                                key=key,
+                                size_bytes=size,
+                                sha256=checksum,
+                                version_id=_stored_version(temporary),
+                            )
+                    if not _pin_current(
+                        parent,
+                        parts[-1],
+                        existing,
+                        shared=True,
+                        deadline=deadline,
+                        checkpoint=checkpoint,
+                    ):
+                        continue
+                    info = _info(key, existing, limit=self.max_object_bytes, checkpoint=checkpoint)
+                    with self._locked_root(checkpoint=checkpoint) as root:
+                        if not _is_current(parent, parts[-1], existing) or (
+                            _stored_version(existing) != info.version_id
+                        ):
+                            continue
+                        if (info.sha256, info.size_bytes) != (checksum, size):
+                            raise ObjectConflictError(
+                                "immutable object key already has other content"
+                            )
+                        _read_usage(root)
+                        os.fsync(parent)
+                        return info
+
+    def _publish(
+        self,
+        root: int,
+        parent: int,
+        name: str,
+        staged_name: str,
+        size: int,
+        checkpoint: Callable[[], None] | None,
+    ) -> None:
+        """Publish an absent key while the caller owns the root lock."""
+        count, committed_bytes = _read_usage(root)
+        if count >= _MAX_COMMITTED_ENTRIES:
+            raise ObjectCapacityError("local inventory has reached its entry limit")
+        if committed_bytes + size > self.max_total_bytes:
+            raise ObjectCapacityError("object store exceeds committed-payload capacity")
+        if checkpoint is not None:
+            checkpoint()
+        # Persist the intent before publishing so interruption forces a recount.
+        _set_usage(root, b"pending")
+        os.rename(staged_name, name, src_dir_fd=parent, dst_dir_fd=parent)
+        os.fsync(parent)
+        _save_usage(root, count + 1, committed_bytes + size)
 
     def reconcile_usage(self) -> tuple[int, int]:
         """Recount the committed files and replace the persisted local quota."""
@@ -627,11 +721,7 @@ class LocalObjectStore:
 
     def stat(self, key: str, *, checkpoint: Callable[[], None] | None = None) -> ObjectInfo:
         parts = _key_parts(key)
-        with (
-            self._locked_root(shared=True, checkpoint=checkpoint) as root,
-            _child_directory(root, parts[:-1], create=False) as parent,
-            _regular_file(parent, parts[-1]) as source,
-        ):
+        with self._pinned_object(parts, shared=True, checkpoint=checkpoint) as (_, source):
             return _info(key, source, limit=self.max_object_bytes, checkpoint=checkpoint)
 
     def materialize(
@@ -653,11 +743,7 @@ class LocalObjectStore:
         _absolute_parts(destination)
         if destination.absolute().is_relative_to(self.root):
             raise ValueError("materialization destination must be outside the object-store root")
-        with (
-            self._locked_root(shared=True, checkpoint=checkpoint) as root,
-            _child_directory(root, parts[:-1], create=False) as parent,
-            _regular_file(parent, parts[-1]) as source,
-        ):
+        with self._pinned_object(parts, shared=True, checkpoint=checkpoint) as (_, source):
             version = _stored_version(source)
             with _local_parent(destination, create=True) as (target_parent, target_name):
                 try:
@@ -704,22 +790,26 @@ class LocalObjectStore:
     def delete(self, expected: ObjectInfo) -> None:
         expected = ObjectInfo.model_validate_json(expected.model_dump_json())
         parts = _key_parts(expected.key)
-        with (
-            self._locked_root() as root,
-            _child_directory(root, parts[:-1], create=False) as parent,
-            _regular_file(parent, parts[-1]) as source,
-        ):
+        with self._pinned_object(parts, shared=False) as (parent, source):
             if _info(expected.key, source, limit=self.max_object_bytes) != expected:
                 raise ObjectConflictError("conditional deletion received stale object information")
-            count, committed_bytes = _read_usage(root)
-            if count < 1 or committed_bytes < expected.size_bytes:
-                raise ObjectIntegrityError(
-                    "inconsistent local capacity; run storage-reconcile-local"
-                )
-            _set_usage(root, b"pending")
-            os.unlink(parts[-1], dir_fd=parent)
-            os.fsync(parent)
-            _save_usage(root, count - 1, committed_bytes - expected.size_bytes)
+            with self._locked_root() as root:
+                if (
+                    not _is_current(parent, parts[-1], source)
+                    or _stored_version(source) != expected.version_id
+                ):
+                    raise ObjectConflictError(
+                        "conditional deletion received stale object information"
+                    )
+                count, committed_bytes = _read_usage(root)
+                if count < 1 or committed_bytes < expected.size_bytes:
+                    raise ObjectIntegrityError(
+                        "inconsistent local capacity; run storage-reconcile-local"
+                    )
+                _set_usage(root, b"pending")
+                os.unlink(parts[-1], dir_fd=parent)
+                os.fsync(parent)
+                _save_usage(root, count - 1, committed_bytes - expected.size_bytes)
 
     def inventory(self) -> tuple[StoredVersion, ...]:
         """List bounded immutable generations, preserving unverified private files."""

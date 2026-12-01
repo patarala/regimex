@@ -71,9 +71,11 @@ file and directory fsync, and user extended attributes. Keep temporary work file
 and the model cache elsewhere. Uploading the same bytes under the same key
 reuses the file. A different payload under that key is rejected.
 
-Uploads copy and verify their source in private staging files. Other uploads and
-readers can continue during this transfer. Publication and deletion serialize
-under the store lock. Regimex counts committed payload bytes and admits up to
+Uploads copy and verify their source in private staging files. Readers pin the
+requested generation while hashing or copying it. Deletion waits for readers
+of that generation. Uploads and reads of other keys can continue, including
+while a duplicate upload verifies existing bytes. Publication, unlink and quota
+updates use the store lock. Regimex counts committed payload bytes and admits up to
 100,000 committed files. Temporary copies also need free disk space.
 
 The first mutation after upgrading counts the existing files. Each subsequent
