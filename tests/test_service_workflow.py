@@ -43,7 +43,7 @@ from regimex.application import model_cache
 from regimex.application.analysis_computation import snapshot_inputs
 from regimex.application.deletion import DeletionService
 from regimex.application.service import AnalysisService
-from regimex.computation_worker import supervise_child
+from regimex.computation_worker import ComputationFailure, supervise_child
 from regimex.exports import ExportPayloadV2, seal_export
 from regimex.infrastructure.analysis_timings import queue_activity
 from regimex.infrastructure.database import DatabaseRepository
@@ -61,6 +61,7 @@ from regimex.service_contracts import (
 )
 from regimex.service_settings import ServiceSettings
 from regimex.storage import json_bytes
+from regimex.storage_contracts import StorageBusy
 
 
 @pytest.fixture
@@ -689,6 +690,36 @@ def test_corrupt_cached_model_fails_without_a_committed_result(
     assert failed is not None and failed.state == "failed" and failed.failure is not None
     assert failed.failure.code == "incompatible_artifact"
     assert service.get_analysis(owner, queued.analysis_id).result is None
+    retry = service.submit_analysis(owner, snapshot.snapshot_id, idempotency_key="after-repair")
+    completed = service.run_analysis(retry.analysis_id)
+    assert completed is not None and completed.state == "succeeded"
+    assert hashlib.sha256(weights.read_bytes()).hexdigest() == record.members[weights.name].sha256
+
+
+def test_incompatible_backend_keeps_a_healthy_cached_copy(
+    service: AnalysisService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    published_model(service, tmp_path)
+    model = service.repository.get_model("active")
+
+    def forbid_refetch(*args: object, **kwargs: object) -> Never:
+        pytest.fail("an incompatible backend must not evict healthy weights")
+
+    monkeypatch.setattr(model_cache, "materialize_bundle", forbid_refetch)
+    descriptor = baseline_descriptor().model_copy(update={"implementation_version": "9.0"})
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "registry", ArchitectureRegistry((descriptor,)))
+        with pytest.raises(ValueError, match="implementation is incompatible"):
+            analysis_worker.load_registered_predictor(service, model, worker_id="incompatible")
+
+    # A child reports the same public error when a codec cannot read a nested archive.
+    with pytest.raises(ComputationFailure), model_cache.pinned_bundle(service, model):
+        raise ComputationFailure(
+            OperationFailure(code="incompatible_artifact", message="Invalid nested model.")
+        )
+
+    _, manifest = analysis_worker.load_registered_predictor(service, model, worker_id="compatible")
+    assert manifest.model_version_id == model.model_version_id
 
 
 def test_resident_analysis_reuses_only_verified_weights_and_isolates_each_result(
@@ -711,23 +742,38 @@ def test_resident_analysis_reuses_only_verified_weights_and_isolates_each_result
                 assert result["snapshot_id"] == str(snapshot.snapshot_id)
                 predictions.append(json_bytes(result["sequences"]))
             assert predictions[0] == predictions[1]
-            assert process.session is not None
-            pids.append(process.session.process.pid)
+            session = process.session
+            assert session is not None
+            pids.append(session.process.pid)
         assert pids[0] == pids[1]
-        assert process.session is not None and process.session.completed == 2
+        assert session is not None and session.completed == 2
 
         model = service.repository.get_model("active")
         with model_cache.pinned_bundle(service, model) as directory:
             weights = next(directory.glob("*.npz"))
             weights.chmod(0o600)
-            weights.write_bytes(b"damaged")
-        queued = service.submit_analysis(
-            owner, snapshot.snapshot_id, idempotency_key="damaged-warm"
+            with weights.open("r+b") as stream:
+                # Preserve the size so only the child's digest check detects the damage.
+                stream.write(b"BAD")
+            queued = service.submit_analysis(
+                owner, snapshot.snapshot_id, idempotency_key="damaged-warm"
+            )
+            completed = service.run_analysis(queued.analysis_id, process=process)
+            assert completed is not None and completed.failure is not None
+            assert completed.failure.code == "incompatible_artifact"
+            assert process.session is None
+            with pytest.raises(StorageBusy), model_cache.pinned_bundle(service, model):
+                pytest.fail("repair must wait for existing readers")
+            assert weights.read_bytes().startswith(b"BAD")
+        restored = service.submit_analysis(
+            owner, snapshot.snapshot_id, idempotency_key="restored-warm"
         )
-        completed = service.run_analysis(queued.analysis_id, process=process)
-        assert completed is not None and completed.failure is not None
-        assert completed.failure.code == "incompatible_artifact"
-        assert process.session is None
+        completed = service.run_analysis(restored.analysis_id, process=process)
+        assert completed is not None and completed.state == "succeeded"
+        assert (
+            json_bytes(service.get_result(owner, restored.analysis_id)["sequences"])
+            == predictions[0]
+        )
 
 
 def test_bundle_eviction_respects_reader_pins_and_can_fetch_a_removed_version(
@@ -1366,7 +1412,10 @@ def test_child_process_death_is_fenced_before_real_queue_redelivery(
 
 
 def test_cancellation_after_report_upload_cannot_publish_result_or_report(
-    service: AnalysisService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    service: AnalysisService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    process: AnalysisProcess | None,
 ) -> None:
     published_model(service, tmp_path)
     owner = principal(service.repository)
@@ -1388,13 +1437,15 @@ def test_cancellation_after_report_upload_cannot_publish_result_or_report(
             key, source_path, expected_sha256=expected_sha256, checkpoint=checkpoint
         )
         if key.startswith("reports/"):
+            assert process is None or process.session is not None
             uploaded.append(info)
             service.cancel_operation(owner, queued.operation.operation_id)
         return info
 
     monkeypatch.setattr(service.store, "put", put)
-    completed = service.run_analysis(queued.operation.operation_id)
+    completed = service.run_analysis(queued.operation.operation_id, process=process)
     assert completed is not None and completed.state == "cancelled"
+    assert process is None or process.session is None
     summary = service.get_analysis_summary(owner, queued.analysis_id)
     assert not summary.result_available and not summary.report_available
     assert service.get_analysis(owner, queued.analysis_id).result is None

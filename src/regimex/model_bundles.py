@@ -5,6 +5,7 @@ establish that weights, preprocessing, or settings form a usable model; every
 backend must validate its codec and scientific invariants before inference.
 """
 
+import errno
 import hashlib
 import os
 import stat
@@ -24,6 +25,10 @@ from regimex.operations import Sha256
 BundleRole = Literal["configuration", "preprocessing", "weights", "validation", "history"]
 REQUIRED_ROLES = frozenset({"configuration", "preprocessing", "weights", "validation", "history"})
 MAX_BUNDLE_MANIFEST_BYTES = 256 * 1024
+
+
+class BundleIntegrityError(ValueError):
+    """The materialized files differ from their committed bytes or layout."""
 
 
 class BundleMember(StrictModel):
@@ -301,9 +306,14 @@ def verify_model_bundle(
     try:
         with _directory(root) as root_descriptor:
             with _regular_file(root_descriptor, "manifest.json") as manifest_descriptor:
-                manifest_bytes = _read_json_bytes(manifest_descriptor, MAX_BUNDLE_MANIFEST_BYTES)
+                try:
+                    manifest_bytes = _read_json_bytes(
+                        manifest_descriptor, MAX_BUNDLE_MANIFEST_BYTES
+                    )
+                except ValueError as exc:
+                    raise BundleIntegrityError(str(exc)) from exc
             if hashlib.sha256(manifest_bytes).hexdigest() != manifest_sha256:
-                raise ValueError("bundle manifest differs from its committed digest")
+                raise BundleIntegrityError("bundle manifest differs from its committed digest")
             bundle = ModelBundle.model_validate_json(manifest_bytes)
             if (
                 canonical_architecture_id(bundle.architecture_id)
@@ -316,25 +326,29 @@ def verify_model_bundle(
             for member in bundle.members:
                 with _regular_file(root_descriptor, member.path) as descriptor:
                     if os.fstat(descriptor).st_size != member.size_bytes:
-                        raise ValueError(f"bundle member size differs: {member.path}")
+                        raise BundleIntegrityError(f"bundle member size differs: {member.path}")
                     checksum = hashlib.sha256()
                     remaining = member.size_bytes
                     with os.fdopen(os.dup(descriptor), "rb") as stream:
                         while remaining:
                             block = stream.read(min(remaining, 1024 * 1024))
                             if not block:
-                                raise ValueError(f"bundle member size differs: {member.path}")
+                                raise BundleIntegrityError(
+                                    f"bundle member size differs: {member.path}"
+                                )
                             remaining -= len(block)
                             checksum.update(block)
                         if stream.read(1):
-                            raise ValueError(f"bundle member size differs: {member.path}")
+                            raise BundleIntegrityError(f"bundle member size differs: {member.path}")
                     if checksum.hexdigest() != member.sha256:
-                        raise ValueError(f"bundle member checksum differs: {member.path}")
+                        raise BundleIntegrityError(f"bundle member checksum differs: {member.path}")
             return bundle
     except OSError as exc:
-        raise ValueError(
-            "bundle must contain readable regular files without symbolic links"
-        ) from exc
+        if exc.errno in {errno.ENOENT, errno.ENOTDIR, errno.ELOOP}:
+            raise BundleIntegrityError(
+                "bundle must contain readable regular files without symbolic links"
+            ) from exc
+        raise
 
 
 @contextmanager
@@ -359,7 +373,7 @@ def _regular_file(root_descriptor: int, path: str) -> Iterator[int]:
         descriptor = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         try:
             if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-                raise ValueError("bundle members must be regular files")
+                raise BundleIntegrityError("bundle members must be regular files")
             yield descriptor
         finally:
             os.close(descriptor)
@@ -381,15 +395,15 @@ def _verify_entries(root_descriptor: int, expected: set[str]) -> None:
             for entry in entries:
                 name = prefix + entry.name
                 if entry.is_symlink():
-                    raise ValueError("bundle cannot contain symbolic links")
+                    raise BundleIntegrityError("bundle cannot contain symbolic links")
                 if entry.is_dir(follow_symlinks=False) and name in directories:
                     with _directory(entry.name, parent=descriptor) as child:
                         visit(child, name + "/")
                 elif entry.is_file(follow_symlinks=False) and name in expected:
                     actual.add(name)
                 else:
-                    raise ValueError("bundle files differ from its manifest")
+                    raise BundleIntegrityError("bundle files differ from its manifest")
 
     visit(root_descriptor, "")
     if actual != expected:
-        raise ValueError("bundle files differ from its manifest")
+        raise BundleIntegrityError("bundle files differ from its manifest")

@@ -170,17 +170,30 @@ class ChildLimits:
 
 def _scratch_size(root: Path) -> int:
     total = 0
-    for path in root.rglob("*"):
+    directories = [root]
+    while directories:
+        directory = directories.pop()
         try:
-            info = path.lstat()
+            paths = list(directory.iterdir())
         except FileNotFoundError:
-            # The child publishes temporary outputs by atomic rename. Entries
-            # can disappear during a live scan; the post-exit scan is complete.
+            if directory == root:
+                raise
+            # The child can rename an output directory after we measure it.
             continue
-        if stat.S_ISREG(info.st_mode):
-            total += info.st_size
-        elif not stat.S_ISDIR(info.st_mode):
-            raise ValueError("computation scratch may contain only regular files and directories")
+        for path in paths:
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                # Individual outputs can also disappear during a live scan.
+                continue
+            if stat.S_ISREG(info.st_mode):
+                total += info.st_size
+            elif stat.S_ISDIR(info.st_mode):
+                directories.append(path)
+            else:
+                raise ValueError(
+                    "computation scratch may contain only regular files and directories"
+                )
     return total
 
 

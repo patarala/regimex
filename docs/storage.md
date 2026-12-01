@@ -103,6 +103,12 @@ If the bundle exceeds the budget or all suitable entries are pinned, the
 attempt reports a capacity error. Eviction affects only the local copy. The
 worker fetches and verifies the registered objects again on demand.
 
+If a cached file is missing or fails a digest check, the analysis fails with
+`incompatible_artifact`. The worker marks that copy as damaged. Once existing
+readers release it, the next request for the model fetches the registered object
+generations and verifies them before prediction. A backend or codec compatibility
+error leaves the verified files available for other workers sharing the cache.
+
 ## S3 storage
 
 Regimex tests against SeaweedFS 4.48 with versioning enabled, conditional

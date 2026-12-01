@@ -1,14 +1,17 @@
 """Reject corrupt/incompatible artifacts before invoking a backend or loading weights."""
 
+import errno
 import json
 import os
 from pathlib import Path
+from typing import Never
 
 import pytest
 from pydantic import RootModel, ValidationError
 
 from regimex.model_bundles import (
     MAX_BUNDLE_MANIFEST_BYTES,
+    BundleIntegrityError,
     BundleMember,
     ModelBundle,
     ReferenceIdentity,
@@ -176,7 +179,7 @@ def test_corrupt_members_are_rejected(tmp_path: Path, change: str) -> None:
         external = tmp_path / "external"
         weights.rename(external)
         weights.symlink_to(external)
-    with pytest.raises(ValueError, match="bundle"):
+    with pytest.raises(BundleIntegrityError, match="bundle"):
         verify(root)
 
 
@@ -187,13 +190,29 @@ def test_commit_digest_and_architecture_are_verified(tmp_path: Path) -> None:
         verify_model_bundle(
             root, manifest_sha256="0" * 64, architecture_id="baseline", implementation_version="1.0"
         )
-    with pytest.raises(ValueError, match="incompatible"):
+    with pytest.raises(ValueError, match="incompatible") as incompatible:
         verify_model_bundle(
             root,
             manifest_sha256=digest(root / "manifest.json"),
             architecture_id="tcn",
             implementation_version="1.0",
         )
+    assert not isinstance(incompatible.value, BundleIntegrityError)
+
+
+def test_bundle_verification_propagates_storage_io_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "bundle"
+    bundle(root)
+
+    def unreadable_directory(descriptor: int) -> Never:
+        raise OSError(errno.EIO, "cannot read bundle directory")
+
+    monkeypatch.setattr(os, "scandir", unreadable_directory)
+    with pytest.raises(OSError, match="cannot read bundle directory") as failed:
+        verify(root)
+    assert failed.value.errno == errno.EIO
 
 
 @pytest.mark.parametrize(

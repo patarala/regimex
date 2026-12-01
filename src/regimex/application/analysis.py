@@ -232,8 +232,12 @@ def run_analysis(
                 )
 
     except StaleAttempt:
+        if process is not None:
+            process.close()
         return service.repository.get_operation_internal(operation_id)
     except Exception as exc:
+        if process is not None:
+            process.close()
         # Error text can include paths, SQL or provider credentials. Persist only
         # stable public messages; operators can inspect the failed stage and code.
         if isinstance(exc, ComputationFailure):

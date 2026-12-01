@@ -7,13 +7,18 @@ import shutil
 import stat
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from regimex.application.service import AnalysisService, materialize_bundle
+from regimex.computation_worker import ComputationFailure
 from regimex.infrastructure.object_store import ObjectCapacityError
-from regimex.model_bundles import verify_model_bundle
+from regimex.model_bundles import BundleIntegrityError, verify_model_bundle
 from regimex.service_contracts import ModelRecord
+from regimex.storage_contracts import StorageBusy
+
+_ENTRY_NAME = re.compile(r"[0-9a-f]{64}-[0-9a-f]{64}")
+_DAMAGED = ".damaged-"
 
 
 def _cached_bundle_bytes(root: Path) -> int:
@@ -29,7 +34,9 @@ def _cached_bundle_bytes(root: Path) -> int:
                 elif stat.S_ISREG(info.st_mode):
                     total += info.st_size
                 else:
-                    raise ValueError("model cache must contain regular files and directories")
+                    raise BundleIntegrityError(
+                        "model cache must contain regular files and directories"
+                    )
     return total
 
 
@@ -54,19 +61,40 @@ def _publish_cached_bundle(incoming: Path, destination: Path) -> None:
     incoming.rename(destination)
 
 
+def _mark_damaged(path: Path) -> None:
+    # A reader still holds its pin here (or admission holds the writer lock), so
+    # the marker always belongs to this copy and cannot invalidate a replacement.
+    with suppress(FileExistsError):
+        path.with_name(_DAMAGED + path.name).touch(mode=0o600, exist_ok=False)
+
+
+def _can_retire(path: Path) -> bool:
+    # Callers hold the writer lock, so no new reader can pin the entry before rename.
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def _retire(path: Path) -> None:
+    # An interrupted removal is cleaned as an incoming directory on the next admission.
+    retired = path.with_name(".incoming-retired")
+    path.rename(retired)
+    _discard_incoming_bundle(retired)
+    path.with_name(_DAMAGED + path.name).unlink(missing_ok=True)
+
+
 def _make_cache_space(entries: list[tuple[int, Path, int]], shortage: int) -> None:
     if shortage <= 0:
         return
     victims = []
     for _, path, size in sorted(entries):
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+        if not _can_retire(path):
             continue
-        finally:
-            os.close(fd)
-        # New readers cannot pin a victim until this admission releases the cache-wide lock.
         victims.append(path)
         shortage -= size
         if shortage <= 0:
@@ -74,10 +102,52 @@ def _make_cache_space(entries: list[tuple[int, Path, int]], shortage: int) -> No
     if shortage > 0:
         raise ObjectCapacityError("model cache capacity is exhausted")
     for path in victims:
-        # An interrupted removal is cleaned as an incoming directory on the next admission.
-        retired = path.with_name(".incoming-retired")
-        path.rename(retired)
-        _discard_incoming_bundle(retired)
+        _retire(path)
+
+
+def _cache_directories(cache: Path, destination: Path) -> set[Path]:
+    entries = set()
+    damage_markers = []
+    for path in cache.iterdir():
+        if path.name == ".lock":
+            continue
+        if path.name.startswith(".incoming-") and path.is_dir() and not path.is_symlink():
+            # No other writer can own an incoming entry under this lock.
+            _discard_incoming_bundle(path)
+        elif path.name.startswith(_DAMAGED):
+            if _ENTRY_NAME.fullmatch(path.name.removeprefix(_DAMAGED)) is None or not stat.S_ISREG(
+                path.lstat().st_mode
+            ):
+                raise ValueError("model cache contains an unexpected damage marker")
+            damage_markers.append(path)
+        elif _ENTRY_NAME.fullmatch(path.name) is None:
+            raise ValueError("model cache contains an unexpected entry")
+        elif not path.is_dir() or path.is_symlink():
+            raise ValueError("model cache entries must be regular directories")
+        else:
+            entries.add(path)
+
+    # Finish interrupted retirements before reusing the retirement directory.
+    for marker in damage_markers:
+        damaged = cache / marker.name.removeprefix(_DAMAGED)
+        if damaged not in entries:
+            marker.unlink()
+        elif _can_retire(damaged):
+            _retire(damaged)
+            entries.remove(damaged)
+        elif damaged == destination:
+            raise StorageBusy()
+    return entries
+
+
+def _verify_cache_files(service: AnalysisService, model: ModelRecord, path: Path) -> None:
+    descriptor = service.registry.get(model.architecture_id)
+    verify_model_bundle(
+        path,
+        manifest_sha256=model.bundle_sha256,
+        architecture_id=descriptor.architecture_id,
+        implementation_version=descriptor.implementation_version,
+    )
 
 
 def _acquire_bundle(
@@ -101,27 +171,32 @@ def _acquire_bundle(
                 if heartbeat is not None:
                     heartbeat()
                 time.sleep(0.05)
-        exists = destination.exists() or destination.is_symlink()
-        used = 0
-        entries = []
-        for entry in cache.iterdir():
-            if entry.name == ".lock":
-                continue
-            if entry.name.startswith(".incoming-") and entry.is_dir() and not entry.is_symlink():
-                # No other writer can own an incoming entry under this lock.
-                _discard_incoming_bundle(entry)
-                continue
-            if re.fullmatch(r"[0-9a-f]{64}-[0-9a-f]{64}", entry.name) is None:
-                raise ValueError("model cache contains an unexpected entry")
-            if not entry.is_dir() or entry.is_symlink():
-                raise ValueError("model cache entries must be regular directories")
-            size = _cached_bundle_bytes(entry)
-            used += size
-            if entry != destination:
-                entries.append((entry.stat().st_mtime_ns, entry, size))
         required = model.manifest.size_bytes + sum(
             info.size_bytes for info in model.members.values()
         )
+        exists = False
+        used = 0
+        entries = []
+        for entry in _cache_directories(cache, destination):
+            try:
+                size = _cached_bundle_bytes(entry)
+                if entry == destination and size != required:
+                    _verify_cache_files(service, model, entry)
+                    raise ValueError("registered model size differs from its verified bundle")
+            except BundleIntegrityError as exc:
+                _mark_damaged(entry)
+                if entry == destination:
+                    raise
+                # An unrelated damaged entry can be cleared now, unless another reader owns it.
+                if not _can_retire(entry):
+                    raise StorageBusy() from exc
+                _retire(entry)
+                continue
+            used += size
+            if entry == destination:
+                exists = True
+            else:
+                entries.append((entry.stat().st_mtime_ns, entry, size))
         if required > service.cache_budget_bytes:
             raise ObjectCapacityError("model cache capacity is exhausted")
         _make_cache_space(entries, used + (0 if exists else required) - service.cache_budget_bytes)
@@ -136,13 +211,7 @@ def _acquire_bundle(
                     before_copy=None if heartbeat is None else lambda _: heartbeat(),
                     checkpoint=heartbeat,
                 )
-                descriptor = service.registry.get(model.architecture_id)
-                verify_model_bundle(
-                    incoming,
-                    manifest_sha256=model.bundle_sha256,
-                    architecture_id=descriptor.architecture_id,
-                    implementation_version=descriptor.implementation_version,
-                )
+                _verify_cache_files(service, model, incoming)
                 _publish_cached_bundle(incoming, destination)
             finally:
                 if incoming.exists():
@@ -166,5 +235,16 @@ def pinned_bundle(
     path, pin = _acquire_bundle(service, model, heartbeat)
     try:
         yield path
+    except (ValueError, ComputationFailure) as error:
+        if isinstance(error, ValueError) or error.failure.code == "incompatible_artifact":
+            # A codec can fail on data inside a valid archive. Check the registered
+            # envelope while this reader still pins the exact copy that failed.
+            try:
+                _verify_cache_files(service, model, path)
+            except BundleIntegrityError:
+                _mark_damaged(path)
+            except ValueError, OSError:
+                pass
+        raise
     finally:
         os.close(pin)

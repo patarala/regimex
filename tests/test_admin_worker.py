@@ -304,6 +304,24 @@ sys.exit(code)
     assert "private" not in error.value.failure.message
 
 
+def test_scratch_check_propagates_directory_read_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    nested = tmp_path / "weights"
+    nested.mkdir()
+    (nested / "data").write_bytes(b"x" * 256)
+    scan = os.scandir
+
+    def fail_read(path: str | Path) -> Any:
+        if Path(path) == nested:
+            raise OSError(errno.EIO, "cannot read scratch directory")
+        return scan(path)
+
+    monkeypatch.setattr(os, "scandir", fail_read)
+    with pytest.raises(OSError, match="cannot read scratch directory"):
+        computation_worker.check_child_limits(tmp_path, ChildLimits(10, 1024**3, 32, 1), 0)
+
+
 @pytest.mark.parametrize("output_kind", ["file", "directory"])
 def test_child_output_can_be_renamed_during_a_live_scratch_scan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output_kind: str
