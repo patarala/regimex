@@ -3,7 +3,7 @@ import {createExperimentHistory} from "./experiment-history.js";
 
 const HISTORY_PAGE_SIZE = 20;
 export function createHistory({session, getSelection, openAnalysis, chooseExperiment, compareAnalyses, deleteExperiment}) {
-  let historyGeneration = 0;
+  let pageRequest = null;
   let historyOffset = 0;
   let historyHasMore = false;
   let historyQuery = "";
@@ -12,7 +12,8 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
   let historyPendingOffset = null;
   let records = new Map();
   function reset() {
-    historyGeneration++;
+    pageRequest?.abort();
+    pageRequest = null;
     historyOffset = 0;
     historyHasMore = false;
     historyQuery = historyState = "";
@@ -34,8 +35,11 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
 
   async function history(offset = historyPendingOffset ?? historyOffset,
     fallback = Math.max(0, offset - HISTORY_PAGE_SIZE)) {
-    const generation = ++historyGeneration;
+    pageRequest?.abort();
+    const request = new AbortController();
+    pageRequest = request;
     const workspace = session.epoch;
+    const current = () => !request.signal.aborted && workspace === session.epoch && session.value;
     historyPendingOffset = offset;
     $("history-previous").disabled = $("history-next").disabled = true;
     $("history-loading").hidden = false;
@@ -46,8 +50,8 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
       const query = new URLSearchParams({limit: HISTORY_PAGE_SIZE + 1, offset});
       if (historyQuery) query.set("q", historyQuery);
       if (historyState) query.set("state", historyState);
-      const data = await session.json(`/api/v1/experiments?${query}`);
-      if (generation !== historyGeneration || workspace !== session.epoch || !session.value) return;
+      const data = await session.json(`/api/v1/experiments?${query}`, {signal: request.signal});
+      if (!current()) return;
       const items = data.items.slice(0, HISTORY_PAGE_SIZE);
       // Removing the final item can empty a page. Try its neighbor, then the first page.
       if (!items.length && offset > 0) return history(fallback, 0);
@@ -63,12 +67,13 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
       historyItems = items;
       renderHistory();
     } catch (error) {
-      if (generation !== historyGeneration || workspace !== session.epoch) return;
+      if (!current()) return;
       $("history-error").textContent = error.message;
       $("history-error").hidden = false;
       throw error;
     } finally {
-      if (generation === historyGeneration && workspace === session.epoch) {
+      if (current()) {
+        pageRequest = null;
         historyPendingOffset = null;
         $("history-loading").hidden = true;
         $("history-list").setAttribute("aria-busy", "false");
@@ -102,10 +107,13 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
       next.set(item.snapshot_id, record);
     }
     records = next;
-    $("history-list").replaceChildren(...[...records.values()].map((record) => record.node));
-    $("history-list").scrollTop = scrollTop;
-    if (focused && [...records.values()].some((record) => record.node.contains(focused)))
-      focused.focus({preventScroll: true});
+    const list = $("history-list");
+    const nodes = [...records.values()].map(record => record.node);
+    if (nodes.length !== list.children.length || nodes.some((node, i) => node !== list.children[i])) {
+      list.replaceChildren(...nodes);
+      list.scrollTop = scrollTop;
+      if (focused && list.contains(focused)) focused.focus({preventScroll: true});
+    }
   }
   function applyHistoryFilters(event) {
     event?.preventDefault();
@@ -125,10 +133,9 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
   }
 
   function updateHistory(value, changed) {
-    for (const [snapshotId, record] of records) {
-      record.observe(value);
-      if (changed && snapshotId === value.snapshot_id) void record.refreshRuns();
-    }
+    const record = records.get(value.snapshot_id);
+    record?.observe(value);
+    if (changed) void record?.refreshRuns();
     // Refetch after a state transition so an older list response cannot undo it.
     if (changed && (historyState || historyPendingOffset !== null)) void load();
   }

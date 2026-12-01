@@ -24,6 +24,9 @@ export function createIntegrations({session, navigate}) {
   let mutation = 0;
   let busy = false;
   let detailLoading = false;
+  let returnRead = null;
+  let returnError = false;
+  const connectionLinks = new Map();
   const pages = {
     connections: {
       prefix: "connections", list: "connection-list", label: "connections", empty: "No connections yet.",
@@ -41,6 +44,7 @@ export function createIntegrations({session, navigate}) {
   for (const page of Object.values(pages)) page.request = page.offset = 0;
 
   function message(text = "", error = false) {
+    returnError = false;
     $("connection-notice").textContent = text;
     $("connection-notice").hidden = !text;
     $("connection-notice").classList.toggle("error", error);
@@ -84,12 +88,14 @@ export function createIntegrations({session, navigate}) {
     for (const button of $("connection-keys").querySelectorAll("button")) button.disabled = busy || detailLoading;
   }
 
-  function reset() {
+  function reset({keepList = false} = {}) {
     opened = false;
+    connectionLinks.get(selectedId)?.removeAttribute("aria-current");
     selectedId = null;
     selection = null;
     generation++;
     mutation++;
+    returnRead = null;
     busy = detailLoading = false;
     clearSecret();
     clearStorage("connection-storage");
@@ -105,14 +111,16 @@ export function createIntegrations({session, navigate}) {
     $("connection-key-days").value = "30";
     for (const scope of scopes) $(`connection-scope-${scope}`).checked = scope !== "delete";
     for (const page of Object.values(pages)) {
+      if (page === pages.connections && keepList) continue;
       page.offset = 0;
-      page.hasMore = page.loading = false;
+      page.hasMore = page.loading = page.loaded = false;
       page.request++;
       $(page.list).replaceChildren();
       $(page.list).setAttribute("aria-busy", "false");
       $(`${page.prefix}-status`).hidden = true;
       $(`${page.prefix}-range`).textContent = "";
     }
+    if (!keepList) connectionLinks.clear();
   }
 
   function renderSelection(next, {nameSaved = false} = {}) {
@@ -120,6 +128,11 @@ export function createIntegrations({session, navigate}) {
     const hasDraft = selection && name.value !== selection.display_name;
     const renamed = selection && selection.display_name !== next.display_name;
     selection = next;
+    const link = connectionLinks.get(next.integration_id);
+    if (link) {
+      link.children[0].textContent = next.display_name;
+      link.children[1].textContent = next.enabled ? "Active" : "Paused";
+    }
     $("connection-detail").hidden = false;
     $("connection-title").textContent = selection.display_name;
     if (!hasDraft || nameSaved) name.value = selection.display_name;
@@ -153,7 +166,9 @@ export function createIntegrations({session, navigate}) {
       const data = await session.json(`${page.url()}?limit=${PAGE_SIZE + 1}&offset=${offset}`);
       if (!active()) return;
       const items = data.items.slice(0, PAGE_SIZE);
+      if (name === "connections") connectionLinks.clear();
       $(page.list).replaceChildren(...items.map(page.render));
+      page.loaded = true;
       page.offset = offset;
       page.hasMore = data.items.length > PAGE_SIZE;
       $(`${page.prefix}-range`).textContent = items.length ? `${offset + 1}–${offset + items.length}` : "";
@@ -161,6 +176,7 @@ export function createIntegrations({session, navigate}) {
       status.hidden = items.length !== 0;
     } catch (error) {
       if (!active()) return;
+      page.loaded = false;
       status.textContent = `Could not load ${page.label}. ${error.message}`;
       status.classList.toggle("error", true);
     } finally {
@@ -178,6 +194,7 @@ export function createIntegrations({session, navigate}) {
     link.href = "/connections/" + encodeURIComponent(item.integration_id);
     link.setAttribute("data-workspace-link", "");
     if (item.integration_id === selectedId) link.setAttribute("aria-current", "page");
+    connectionLinks.set(item.integration_id, link);
     link.append(element("strong", item.display_name), element("span", item.enabled ? "Active" : "Paused", "hint"),
       element("small", `${item.owner_id} / ${item.source_namespace}`));
     row.append(link);
@@ -223,12 +240,13 @@ export function createIntegrations({session, navigate}) {
 
   async function loadDetails(id, focus) {
     if (detailLoading) return;
+    returnRead = null;
     const stamp = mark();
     detailLoading = true;
     controls();
     message("Loading connection…");
     try {
-      if (!await readSelection(id, stamp)) return;
+      if (!await readSelection(id, () => current(stamp))) return;
       message();
       if (focus && document.activeElement === $("connections-title")) $("connection-title").focus();
     } catch (error) {
@@ -243,9 +261,9 @@ export function createIntegrations({session, navigate}) {
     await Promise.all([loadPage("keys"), loadPage("events"), loadStorage()]);
   }
 
-  async function readSelection(id, stamp) {
+  async function readSelection(id, active) {
     const saved = await session.json(`${ROOT}/${encodeURIComponent(id)}`);
-    if (!current(stamp)) return false;
+    if (!active()) return false;
     renderSelection(saved);
     return true;
   }
@@ -283,14 +301,42 @@ export function createIntegrations({session, navigate}) {
 
   async function show(id = null) {
     if (session.value?.principal.role !== "admin") return;
+    const keepList = opened && pages.connections.loaded && !pages.connections.loading && !busy;
     const offset = pages.connections.offset;
-    reset();
+    reset({keepList});
     pages.connections.offset = offset;
     opened = true;
     selectedId = id;
+    connectionLinks.get(id)?.setAttribute("aria-current", "page");
     $("connections").hidden = false;
     $("connections-title").focus();
-    await Promise.all([loadPage("connections"), id && loadDetails(id, true)]);
+    await Promise.all([!keepList && loadPage("connections"), id && loadDetails(id, true)]);
+  }
+
+  async function refreshAfterReturn() {
+    if (!opened || busy || detailLoading || returnRead) return;
+    if (!selectedId) {
+      if (!pages.connections.loading) await loadPage("connections");
+      return;
+    }
+    if (!selection) return loadDetails(selectedId, false);
+
+    const stamp = mark(), edit = mutation;
+    returnRead = stamp;
+    const active = () => current(stamp) && returnRead === stamp && mutation === edit;
+    try {
+      if (!await readSelection(selectedId, active)) return;
+      if (returnError) message();
+      await Promise.all([!pages.keys.loading && loadPage("keys"),
+        !pages.events.loading && loadPage("events"), loadStorage()]);
+    } catch (error) {
+      if (active()) {
+        message(`Could not refresh this connection. ${error.message}`, true);
+        returnError = true;
+      }
+    } finally {
+      if (returnRead === stamp) returnRead = null;
+    }
   }
 
   $("connections-refresh").addEventListener("click", () => {
@@ -335,7 +381,7 @@ export function createIntegrations({session, navigate}) {
       if (!current(stamp) || error.status !== 409) throw error;
       clearSecret();
       try {
-        if (!await readSelection(id, stamp)) return;
+        if (!await readSelection(id, () => current(stamp))) return;
       } catch (readError) {
         if (current(stamp)) {
           editStatus();
@@ -357,7 +403,7 @@ export function createIntegrations({session, navigate}) {
     clearSecret();
     editStatus();
     renderSelection(result, {nameSaved: fields.display_name !== undefined});
-    await Promise.all([loadPage("connections"), loadPage("keys"), loadPage("events", 0)]);
+    await Promise.all([loadPage("connections"), fields.enabled !== undefined && loadPage("keys"), loadPage("events", 0)]);
   }
   $("connection-edit").addEventListener("submit", (event) => {
     event.preventDefault();
@@ -462,5 +508,5 @@ export function createIntegrations({session, navigate}) {
     generation++;
     clearSecret();
   });
-  return {reset, show};
+  return {reset, show, refreshAfterReturn};
 }

@@ -445,6 +445,7 @@ def test_hovered_training_help_floats_without_moving_fields(browser: Any) -> Non
         page.goto(ORIGIN + "/training/new")
         button = page.get_by_role("button", name="Help for Reserved benchmark")
         field = page.get_by_label("Reserved benchmark", exact=True)
+        expect(button).to_be_visible()
         note = page.locator("#" + str(field.get_attribute("aria-describedby")))
         submit = page.get_by_role("button", name="Start training")
         expect(submit).to_be_enabled()
@@ -483,7 +484,9 @@ def test_training_help_opens_on_keyboard_focus_and_survives_form_updates(browser
     page.route(ORIGIN + "/**", api.dispatch)
     try:
         page.goto(ORIGIN + "/training/new")
-        page.get_by_text("Training policy", exact=True).press("Enter")
+        policy = page.get_by_text("Training policy", exact=True)
+        expect(policy).to_be_visible()
+        policy.press("Enter")
         field = page.get_by_label("Checks without improvement", exact=True)
         button = page.get_by_role("button", name="Help for Checks without improvement")
         before = field.input_value()
@@ -537,6 +540,7 @@ def test_training_help_on_phone_stays_onscreen_and_dismisses_on_tap(browser: Any
         page.goto(ORIGIN + "/training/new")
         button = page.get_by_role("button", name="Help for Reserved benchmark")
         field = page.get_by_label("Reserved benchmark", exact=True)
+        expect(button).to_be_visible()
         note = page.locator("#" + str(field.get_attribute("aria-describedby")))
         button.evaluate(
             "el => scrollTo(0, scrollY + el.getBoundingClientRect().bottom - innerHeight + 6)"
@@ -576,6 +580,7 @@ def test_epoch_policy_uses_catalog_defaults_and_focuses_the_invalid_field(browse
     try:
         page.goto(ORIGIN + "/training/new")
         policy = page.get_by_text("Training policy", exact=True)
+        expect(policy).to_be_visible()
         policy.press("Enter")
         budget = page.get_by_label("Training budget")
         expect(budget).to_have_value("epochs")
@@ -818,7 +823,9 @@ def test_update_budget_submits_only_update_settings(browser: Any, custom: bool) 
     page.route(ORIGIN + "/**", api.dispatch)
     try:
         page.goto(ORIGIN + "/training/new")
-        page.get_by_text("Training policy", exact=True).press("Enter")
+        policy = page.get_by_text("Training policy", exact=True)
+        expect(policy).to_be_visible()
+        policy.press("Enter")
         page.get_by_label("Training budget").select_option("updates")
         for label in (
             "Maximum epochs",
@@ -1382,6 +1389,27 @@ def test_resuming_previous_request_leaves_an_edited_draft_independent(browser: A
         page.close()
 
 
+def test_training_entry_uses_newest_list_record_and_rechecks_later_selections(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.runs.append(api.run)
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    try:
+        page.goto(ORIGIN + "/training")
+        expect(page).to_have_url(f"{ORIGIN}/training/{RUN_ID}")
+        expect(page.get_by_role("button", name="Evaluate model")).to_be_enabled()
+        assert api.pages.count(f"training-runs/{RUN_ID}") == 0
+
+        page.get_by_role("button", name="New run", exact=True).click()
+        api.run.update(display_name="Updated in another tab", name_revision=1)
+        page.locator(f'[data-run-id="{RUN_ID}"]').click()
+        expect(page.locator("#training-detail-title")).to_have_text("Updated in another tab")
+        assert api.pages.count(f"training-runs/{RUN_ID}") == 1
+    finally:
+        page.close()
+
+
 def test_failed_fit_displays_recorded_attempts_and_failure_reason(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
@@ -1495,12 +1523,10 @@ def test_phone_run_history_collapses_on_selection_and_preserves_keyboard_access(
         expect(page.get_by_role("heading", name="New training run")).to_be_in_viewport()
         expect(toggle).to_have_attribute("aria-expanded", "false")
         expect(page.locator("#training-history")).to_be_hidden()
-        expect(new).to_be_in_viewport()
+        expect(new).to_be_hidden()
         toggle.press("Space")
         expect(rows).to_have_count(12)
         expect(toggle).to_have_attribute("aria-expanded", "true")
-        page.keyboard.press("Tab")
-        expect(new).to_be_focused()
         page.keyboard.press("Tab")
         expect(page.get_by_role("combobox", name="Run history view")).to_be_focused()
         page.keyboard.press("Tab")
@@ -2437,9 +2463,11 @@ def test_live_updates_preserve_the_selected_repeat_and_open_table(browser: Any) 
         expect(previous).to_be_focused()
         table = page.get_by_role("table", name="Training loss by update")
         expect(table.get_by_role("rowheader")).to_have_text(["21"])
+        existing_value = table.get_by_role("rowheader").first.element_handle()
 
         api.progress_rows.append(point(11, 22))
         expect(table.get_by_role("rowheader")).to_have_text(["21", "22"], timeout=7000)
+        assert existing_value and existing_value.evaluate("node => node.isConnected")
         expect(previous).to_be_focused()
         expect(
             page.get_by_role("img", name="Validation interval macro-F1 by update").locator(

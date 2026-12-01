@@ -66,6 +66,12 @@ export function createTrainingForm({session, eachPage, navigate}) {
   const sizePicker = createSizePicker();
   const preparation = createDataPreparation({session, navigate, onUse: usePreparedData});
   const hint = $("training-prerequisite");
+  const firstDataset = $("training-prepare-first");
+  firstDataset.addEventListener("click", () => {
+    const panel = $("data-preparation");
+    panel.open = true;
+    panel.querySelector("summary").focus();
+  });
   function architectureFor(id) {
     return architectures.get(canonicalArchitectureId(id));
   }
@@ -144,11 +150,9 @@ export function createTrainingForm({session, eachPage, navigate}) {
     loading = Boolean(id);
     feedback();
     for (const key of dependent) choices(key, [], id ? "Loading…" : "Choose a dataset first");
+    firstDataset.hidden = Boolean(id) || !$("training-dataset").disabled;
     updateSubmit();
-    if (!id) {
-      feedback("Choose Prepare training data to generate your first development dataset.");
-      return;
-    }
+    if (!id) return;
     try {
       const options = await datasetOptions(id, valid);
       if (!valid()) return;
@@ -188,6 +192,7 @@ export function createTrainingForm({session, eachPage, navigate}) {
     }
     picker.disabled = false;
     picker.value = dataset.dataset_id;
+    firstDataset.hidden = true;
     setDatasetOptions(options);
     for (const id of dependent) $(id).value = selected[id];
     loading = false;
@@ -210,6 +215,7 @@ export function createTrainingForm({session, eachPage, navigate}) {
     }
     $("training-config").hidden = false;
     preparation.open(preparationId);
+    firstDataset.hidden = true;
     loading = true;
     feedback();
     for (const id of selectors) choices(id, [], "Loading…");

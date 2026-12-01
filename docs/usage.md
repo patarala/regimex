@@ -16,7 +16,9 @@ export](../src/regimex/web/mixed-market.json) or
    probabilities and statistics.
 
 The worker continues if you leave the page. Find the result in **Experiments**
-or return to its URL. If the connection drops during submission, use **Retry
+or return to its URL. On a phone, the **Experiments** button above the upload
+form takes you to the history. From a result, **New analysis** returns to the
+upload form. If the connection drops during submission, use **Retry
 request**. After a reload, open **Analyses** in the same tab and account and
 choose **Resume analysis** under **New analysis**. When tab storage is
 available, this resends the original request for the saved experiment. If the

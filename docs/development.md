@@ -19,7 +19,9 @@ maps each part of the service to its source files.
 
 When [running from source](development.md#start-locally), edit the workspace HTML,
 JavaScript or CSS under `src/regimex/web/` and reload the browser. The API
-reads these files on request, including newly added top-level modules. Changes
+reads these files on request, including newly added top-level modules. The
+browser loads each workspace section on its first visit. On reload it rechecks
+cached JavaScript and CSS with the server and downloads changed files. Changes
 to Python handlers take effect when you restart the API process. In a packaged
 Compose deployment, use the [component update procedure](deployment.md#update-individual-components)
 to deploy the corresponding image.

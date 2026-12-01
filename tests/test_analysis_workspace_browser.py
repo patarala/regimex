@@ -36,6 +36,7 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
     }
     posts: list[dict[str, str]] = []
     runs: list[dict[str, Any]] = []
+    status_reads: list[str] = []
 
     def history(route: Any) -> None:
         count = len(runs)
@@ -48,7 +49,16 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
                         "successful_analysis_count": count,
                         "matching_analysis_count": count,
                         "latest_analysis": runs[0] if count else None,
-                    }
+                    },
+                    {
+                        **experiment,
+                        "snapshot_id": str(UUID(int=14)),
+                        "display_name": "Evening market",
+                        "analysis_count": 0,
+                        "successful_analysis_count": 0,
+                        "matching_analysis_count": 0,
+                        "latest_analysis": None,
+                    },
                 ]
             }
         )
@@ -60,12 +70,16 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
         assert route.request.headers["idempotency-key"]
         route.fulfill(status=202, json=analysis)
 
+    def status(route: Any) -> None:
+        status_reads.append(route.request.method)
+        route.fulfill(json=analysis)
+
     page = browser.new_page(viewport={"width": width, "height": 720})
     page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
     page.route("**/api/v1/experiments?*", history)
     page.route("**/api/v1/analyses", start)
     page.route("**/api/v1/analyses?*", lambda route: route.fulfill(json={"items": runs}))
-    page.route(f"**/api/v1/analyses/{analysis_id}", lambda route: route.fulfill(json=analysis))
+    page.route(f"**/api/v1/analyses/{analysis_id}", status)
     try:
         page.goto(ORIGIN)
         setup = page.get_by_role("button", name="Set up analysis of Morning market")
@@ -77,6 +91,8 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
         expect(page.locator("#file-summary")).to_have_text(
             "Saved experiment · morning · 12 steps · ETH/USD"
         )
+        expect(page.locator("#upload-model option:checked")).to_have_text("Default · " + PREVIOUS)
+        expect(page.locator("#upload-model")).to_have_value("active")
         assert not posts
         page.get_by_role("button", name="Analyze", exact=True).click()
         title = page.get_by_role("heading", name="ETH/USD")
@@ -87,6 +103,7 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
         expect(page.locator("#analysis-identity")).to_contain_text("Launch source: Web interface")
         expect(page.locator("#analysis-identity")).to_contain_text("Model new-default")
         assert posts == [{"snapshot_id": snapshot_id, "model_version_id": "active"}]
+        assert status_reads == []
         latest = page.get_by_role("button", name="Open latest analysis of Morning market")
         expect(latest).to_be_visible()
         page.go_back()
@@ -95,6 +112,7 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
         latest.press("Enter")
         expect(title).to_be_focused()
         expect(title).to_be_in_viewport()
+        assert status_reads == ["GET"]
         page.get_by_role("button", name="Show 1 analysis").click()
         selected = page.locator(f'.experiment-run button[data-analysis-id="{analysis_id}"]')
         selected.focus()
@@ -104,6 +122,14 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
         expect(page.get_by_role("button", name="Hide 2 analyses")).to_be_visible()
         expect(page.locator(f'.experiment-run button[data-analysis-id="{other}"]')).to_be_visible()
         expect(selected).to_be_focused()
+        expect(page).to_have_url(f"{ORIGIN}/?analysis={analysis_id}")
+        page.get_by_role("button", name="Set up analysis of Evening market").click()
+        expect(page).to_have_url(ORIGIN + "/")
+        expect(chosen).to_have_text("Evening market")
+        expect(chosen).to_be_focused()
+        expect(page.locator("#analysis-panel")).to_be_hidden()
+        page.go_back()
+        expect(title).to_be_visible()
         expect(page).to_have_url(f"{ORIGIN}/?analysis={analysis_id}")
     finally:
         page.close()

@@ -58,17 +58,30 @@ async function loadWorkspace(context, entryFile = "app.js") {
   const directory = path.join(root, "src/regimex/web");
   const sandbox = vm.createContext(context);
   const modules = new Map();
+  const imports = new Map();
+  const link = (specifier, parent) => load(path.resolve(path.dirname(parent.identifier), specifier));
+  function importModuleDynamically(specifier, parent) {
+    const module = link(specifier, parent);
+    if (!imports.has(module)) {
+      imports.set(module, (async () => {
+        if (module.status === "unlinked") await module.link(link);
+        await module.evaluate();
+        return module;
+      })());
+    }
+    return imports.get(module);
+  }
   function load(filename) {
     assert.equal(path.dirname(filename), directory, "Workspace imports stay within bundled assets");
     if (!modules.has(filename)) {
       modules.set(filename, new vm.SourceTextModule(fs.readFileSync(filename, "utf8"), {
-        context: sandbox, identifier: filename,
+        context: sandbox, identifier: filename, importModuleDynamically,
       }));
     }
     return modules.get(filename);
   }
   const entry = load(path.join(directory, entryFile));
-  await entry.link((specifier, parent) => load(path.resolve(path.dirname(parent.identifier), specifier)));
+  await entry.link(link);
   await entry.evaluate();
   return entry.namespace;
 }
@@ -771,6 +784,7 @@ test("late history pages cannot replace a newer refresh", async () => {
   void ui.get("refresh-history").click();
   const fresh = ui.calls.at(-1);
   assert.equal(stale.url, fresh.url);
+  assert.equal(stale.options.signal.aborted, true);
   fresh.reply({items: ui.groups(ui.items.slice(20, 23))});
   await flush();
   stale.reply({items: []});
@@ -898,6 +912,9 @@ test("an older invalid-file response cannot replace the selected valid file", as
   const old = ui.pending("/api/v1/validate");
   void ui.get("export-file").emit("change", {target: {files: [batchFile("new.json")]}});
   await flush();
+  assert.equal(old.options.signal.aborted, true);
+  assert.equal(ui.get("file-summary").textContent, "Checking export…");
+  assert.equal(ui.get("classify").disabled, true);
   const latest = ui.calls.filter((call) => call.url === "/api/v1/validate").at(-1);
   latest.reply({source_id: "test", run_id: "new", step_count: 1, instrument_ids: ["BTC/USD"]});
   await flush();
@@ -2027,14 +2044,17 @@ test("batch bounds active jobs, keeps the selected model and retries only failed
   assert.equal(rows[2].children[1].textContent, "Ready");
   const uploads = () => ui.calls.filter(call => call.url === "/api/v1/snapshots").length;
   assert.equal(uploads(), 2);
-  ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata(id(1), "succeeded"));
-  await flush();
+  const firstStatus = ui.pending(`/api/v1/analyses/${id(1)}`);
+  const secondStatus = ui.pending(`/api/v1/analyses/${id(2)}`);
+  assert.equal(firstStatus.options.signal, secondStatus.options.signal);
   const failed = metadata(id(2), "failed");
   failed.job.failure = {message: "Worker unavailable."};
-  ui.pending(`/api/v1/analyses/${id(2)}`).reply(failed);
+  secondStatus.reply(failed);
+  await flush();
+  assert.match(rows[1].children[1].textContent, /Failed.*Worker unavailable/);
+  firstStatus.reply(metadata(id(1), "succeeded"));
   await flush();
   assert.equal(ui.get("history-range").textContent, "21–40");
-  assert.match(rows[1].children[1].textContent, /Failed.*Worker unavailable/);
   void ui.timers.values().next().value();
   await flush();
   await acceptBatchFile(ui, 3);

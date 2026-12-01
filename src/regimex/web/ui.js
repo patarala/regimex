@@ -19,8 +19,12 @@ export function launchSourceLabel(source) {
   }
 }
 
+let dateFormatter;
 export function shortDate(value) {
-  return new Date(value).toLocaleString(undefined, {dateStyle: "medium", timeStyle: "short"});
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return date.toString();
+  dateFormatter ??= new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "short"});
+  return dateFormatter.format(date);
 }
 
 export function notice(message = "", error = false) {

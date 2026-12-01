@@ -143,6 +143,7 @@ def test_compare_two_finished_runs_from_history_and_bookmark(browser: Any, match
             ["Segment MoE", "Segment MoE"]
         )
         expect(results.get_by_role("row", name="Model fit time")).to_contain_text("1 min 20 s")
+        expect(results.get_by_role("rowheader", name="In queue", exact=True)).to_have_count(0)
         diff = page.get_by_role("table", name="Settings that differ")
         expect(diff.get_by_role("row", name="architecture_id")).to_have_count(0)
         expect(diff.get_by_role("row", name="parameters.hash").get_by_role("cell")).to_have_text(
@@ -150,9 +151,12 @@ def test_compare_two_finished_runs_from_history_and_bookmark(browser: Any, match
         )
         note = page.locator("#training-comparison-status")
         if matched:
-            expect(note).to_contain_text("+0.1200")
+            expect(note).to_contain_text("B · Candidate scores higher than A · Control (+0.1200)")
             expect(note).to_contain_text(
                 "95% paired interval [-0.0120, +0.2180] across 24 experiments"
+            )
+            expect(results.get_by_role("rowheader").first).to_have_text(
+                "Validation interval macro-F1"
             )
             expect(results.get_by_role("row", name="Validation interval macro-F1")).to_contain_text(
                 "0.7450"
@@ -172,6 +176,40 @@ def test_compare_two_finished_runs_from_history_and_bookmark(browser: Any, match
         page.reload()
         expect(diff).to_be_visible()
         assert not api.posts
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize(
+    ("delta", "difference"),
+    [(0, "equal for both runs"), (-0.000001, "scores lower than A · First (-0.0000010)")],
+)
+def test_comparison_explains_ties_and_small_differences(
+    browser: Any, delta: float, difference: str
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.run["display_name"] = "First"
+    other = deepcopy(api.run)
+    other.update(run_id=OTHER_ID, display_name="Second")
+    api.runs = [api.run, other]
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route(
+        "**/validation-comparison?*",
+        lambda r: r.fulfill(
+            json={
+                "status": "available",
+                "scores": [0.8, 0.8 + delta],
+                "delta": delta,
+                "experiment_count": 1,
+                "percentile_interval": None,
+            }
+        ),
+    )
+    try:
+        page.goto(f"{ORIGIN}/training/compare?left={RUN_ID}&right={OTHER_ID}")
+        expect(page.locator("#training-comparison-status")).to_contain_text(difference)
     finally:
         page.close()
 

@@ -25,7 +25,7 @@ const failureActions = {
 const POLL_MS = 1500;
 
 export function createAnalysis({session, models, history, comparison, onStorageChange,
-  onSelectionChange, onResultReady, rememberAnalysis, deleteAnalysis}) {
+  onSelectionChange, onResultReady, rememberAnalysis, showSetup, deleteAnalysis}) {
   let exportText = null;
   let snapshot = null;
   let current = null;
@@ -35,7 +35,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   let visible = true;
   let retryAction = null;
   let busy = false;
-  let fileEpoch = 0;
+  let validation = null;
   const submissions = createAnalysisSubmissions({session, resume: submitRequest, isBusy: () => busy,
     onForget(key) {
       if (current?.submission?.key === key) clearSelection();
@@ -69,7 +69,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   }
   function reset() {
     onSelectionChange();
-    fileEpoch++;
+    validation?.abort();
     stopPolling();
     clearReport();
     clearCancellation();
@@ -107,7 +107,12 @@ export function createAnalysis({session, models, history, comparison, onStorageC
         : "Wait for the current request to be accepted before choosing another experiment.", true);
       return false;
     }
-    fileEpoch++;
+    if (current) {
+      onSelectionChange();
+      clearSelection();
+      showSetup();
+    }
+    validation?.abort();
     exportText = snapshot = null;
     batch.clear();
     $("file-details").hidden = true;
@@ -133,32 +138,43 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     $("file-name").focus();
   }
 
-  async function validateInput(name, contents, selection) {
+  async function validateInput(name, readContents) {
+    const request = new AbortController();
+    validation = request;
+    const {signal} = request;
+    showInput(name, ["Checking export…"]);
     try {
-      const text = await contents;
-      if (selection !== fileEpoch || !session.value) return;
-      const validated = await session.json("/api/v1/validate", { method: "POST", body: text });
-      if (selection !== fileEpoch || !session.value) return;
+      const text = await readContents(signal);
+      if (signal.aborted) return;
+      const validated = await session.json("/api/v1/validate", {method: "POST", body: text, signal});
+      if (signal.aborted) return;
       exportText = text;
       showInput(name, [validated.run_id, `${validated.step_count.toLocaleString()} steps`,
         validated.instrument_ids.join(", ")]);
     } catch (error) {
-      if (selection === fileEpoch && session.value) throw error;
+      if (signal.aborted) return;
+      $("file-details").hidden = true;
+      $("export-file").value = "";
+      throw error;
+    } finally {
+      if (validation === request) validation = null;
     }
   }
 
   async function chooseFiles(files) {
-    if (!prepareInput()) return;
+    if (!files.length || !prepareInput()) return;
     const selected = Array.from(files);
     if (selected.length > 1) batch.choose(selected);
-    else if (selected.length) await validateInput(selected[0].name, readExport(selected[0]), fileEpoch);
+    else if (selected.length) await validateInput(selected[0].name, () => readExport(selected[0]));
   }
 
   async function chooseExample() {
     if (!prepareInput()) return;
     $("export-file").value = "";
-    const contents = session.request("/examples/mixed-market.json").then(response => response.text());
-    await validateInput("Mixed market · ADA/USD", contents, fileEpoch);
+    await validateInput("Mixed market · ADA/USD", async signal => {
+      const response = await session.request("/examples/mixed-market.json", {signal});
+      return response.text();
+    });
   }
 
   function retry(action) {
@@ -231,7 +247,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       if (workspace !== session.epoch) return;
       const analysis = await submissions.request(submission);
       historyChanged = true;
-      if (current === selection) await openAnalysis(analysis.analysis_id, {focus: false});
+      if (current === selection) await openAnalysis(analysis.analysis_id, {focus: false, accepted: analysis});
     } catch (error) {
       if (current !== selection || workspace !== session.epoch) return;
       const recoverable = isTransientRequestError(error);
@@ -255,7 +271,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     }
   }
 
-  async function openAnalysis(id, {restore = false, focus = !restore} = {}) {
+  async function openAnalysis(id, {restore = false, focus = !restore, accepted = null} = {}) {
     onSelectionChange();
     $("delete-analysis").hidden = true;
     stopPolling();
@@ -280,13 +296,13 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     if (focus) $("analysis-title").focus();
     notice();
     if (!restore) rememberAnalysis(id);
-    selection.loading = poll(selection);
+    selection.loading = poll(selection, accepted);
     await selection.loading;
     selection.loading = null;
     return selection;
   }
 
-  async function poll(selection) {
+  async function poll(selection, accepted = null) {
     if (current !== selection || !session.value || !visible) return;
     stopPolling();
     const controller = new AbortController();
@@ -295,7 +311,8 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     const id = selection.id;
     const active = () => current === selection && !controller.signal.aborted;
     try {
-      const value = await session.json(`/api/v1/analyses/${id}`, {signal: controller.signal});
+      const value = accepted?.job ? accepted
+        : await session.json(`/api/v1/analyses/${id}`, {signal: controller.signal});
       if (!active()) return;
       const job = value.job;
       if (!selection.metadata && models.ready)

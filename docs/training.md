@@ -6,7 +6,9 @@ link printed by the command. [Terminal workflows](cli.md#find-a-run-started-in-t
 
 ## Prepare the data
 
-1. Choose **Prepare training data** and set the experiment counts and length.
+1. Open **Prepare training data**. On a new installation, **Create a dataset**
+   beside the empty **Development dataset** field opens the same form.
+   Set the experiment counts and length.
    Under **Simulation data**, **Exchange simulations** uses directions inferred
    from the simulated trades. **Exchange and controlled drift** replaces about
    half of the experiments in each partition with simulated price paths whose
@@ -99,6 +101,8 @@ the score difference appears when both used the same development dataset,
 validation labels and analysis profile. Imported runs can use different training
 datasets and still be compared when their validation dataset, validation
 partition, labels and analysis profile match.
+Choose either run's name at the top of the comparison table to inspect its
+checkpoints or freeze the model you selected.
 
 Once both models have saved validation evaluations, the comparison also shows
 the change in interval macro-F1 with a paired 95% interval. Each draw samples

@@ -25,6 +25,7 @@ class Element {
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
   setAttribute(name, value) { this[name] = value; }
+  removeAttribute(name) { delete this[name]; }
   querySelectorAll() { return []; }
   addEventListener(name, callback) { this.events.set(name, callback); }
   fire(name) { return this.events.get(name)?.({preventDefault() {}}); }
@@ -42,7 +43,7 @@ async function workspace(role = "admin") {
   const copied = [];
   const events = new Map();
   const state = {
-    connections: [connection("one"), connection("two")], delayList: false, delayIssue: false,
+    connections: [connection("one"), connection("two")], delayList: false, delayDetail: false, delayIssue: false,
     delayStorage: false, denyCopy: false,
   };
   const session = {
@@ -63,7 +64,7 @@ async function workspace(role = "admin") {
           const offset = Number(query.get("offset")), limit = Number(query.get("limit"));
           if (!state.delayList) resolve({items: state.connections.slice(offset, offset + limit)});
         } else if (state.connections.some(item => url.endsWith("/" + item.integration_id))) {
-          resolve(state.connections.find(item => url.endsWith("/" + item.integration_id)));
+          if (!state.delayDetail) resolve(state.connections.find(item => url.endsWith("/" + item.integration_id)));
         }
         else reject(new Error(`Unexpected request ${url}`));
       });
@@ -123,6 +124,62 @@ test("ordinary users cannot open connection administration or send management re
   await flush();
   assert.equal(page.calls.length, 0);
   assert.deepEqual(page.routes, []);
+});
+
+test("switching between connections preserves the loaded list until a refresh or logout", async () => {
+  const page = await workspace();
+  await page.controller.show();
+  const list = page.get("connection-list");
+  const [first, second] = list.children.map(row => row.children[0]);
+  const listReads = () => page.calls.filter(call => call.url.includes("integrations?")).length;
+  await page.follow(0);
+  assert.equal(first["aria-current"], "page");
+  page.state.connections[1].display_name = "Renamed elsewhere";
+  await page.follow(1);
+  assert.equal(listReads(), 1);
+  assert.equal(first["aria-current"], undefined);
+  assert.equal(second["aria-current"], "page");
+  assert.equal(second.children[0].textContent, "Renamed elsewhere");
+  assert.equal(list.children[1].children[0], second);
+  await page.controller.show();
+  assert.equal(second["aria-current"], undefined);
+  assert.equal(listReads(), 1);
+  page.get("connections-refresh").fire("click");
+  await flush();
+  assert.equal(listReads(), 2);
+  page.controller.reset();
+  assert.equal(list.children.length, 0);
+  await page.controller.show("two");
+  assert.equal(listReads(), 3);
+});
+
+test("returning to a connection refreshes access without losing a draft or an issued key", async () => {
+  const page = await workspace();
+  await page.open();
+  page.issue();
+  await flush();
+  page.state.delayDetail = true;
+  page.get("connection-name").value = "Local draft";
+  const interrupted = page.controller.refreshAfterReturn();
+  page.calls.at(-1).reject(new Error("Service unavailable."));
+  await interrupted;
+  assert.match(page.get("connection-notice").textContent, /Could not refresh/);
+  const start = page.calls.length;
+  const pending = page.controller.refreshAfterReturn();
+  await page.controller.refreshAfterReturn();
+  assert.equal(page.calls.length, start + 1);
+  page.calls[start].resolve({...page.state.connections[0], display_name: "Remote name", enabled: false});
+  await pending;
+  assert.equal(page.get("connection-notice").hidden, true);
+  assert.equal(page.get("connection-state").textContent, "Paused");
+  assert.equal(page.get("connection-title").textContent, "Remote name");
+  assert.equal(page.get("connection-name").value, "Local draft");
+  assert.equal(page.get("connection-secret-value").value, "rgx_once-only-secret");
+  assert.deepEqual(page.calls.slice(start + 1).map(call => call.url), [
+    "/api/v1/admin/integrations/one/keys?limit=21&offset=0",
+    "/api/v1/admin/integrations/one/events?limit=21&offset=0",
+    "/api/v1/admin/integrations/one/storage",
+  ]);
 });
 
 test("issued secret can be copied and is cleared when leaving connections", async () => {

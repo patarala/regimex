@@ -62,6 +62,14 @@ def test_late_catalog_updates_only_untouched_preparation_sizes(
             response["max_generation_experiments"] = limit
         catalog[0].fulfill(json=response)
         expect(action).to_be_enabled()
+        create = page.get_by_role("button", name="Create a dataset")
+        expect(create).to_be_visible()
+        panel = page.locator("#data-preparation > summary")
+        panel.click()
+        create.focus()
+        create.press("Enter")
+        expect(panel).to_be_focused()
+        expect(action).to_be_visible()
         for field, value in zip(sizes, expected, strict=True):
             expect(field).to_have_value(value)
             expect(field).to_have_attribute("max", str(limit or 1000))
@@ -133,7 +141,12 @@ def test_preparation_restores_simulation_data_after_reload(
             str(expected["development"])
         )
         assert requests == [expected]
-        page.get_by_role("link", name="New preparation").click()
+        if custom is None:
+            page.get_by_role("link", name="New preparation").click()
+        else:
+            page.get_by_role("button", name="New run", exact=True).click()
+            expect(page.get_by_role("heading", name="New training run")).to_be_focused()
+            expect(page.get_by_role("button", name="New run", exact=True)).to_be_hidden()
         expect(population).to_have_value("exchange")
         expect(page.get_by_label("Development experiments")).to_have_value("48")
     finally:

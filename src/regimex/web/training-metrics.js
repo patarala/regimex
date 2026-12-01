@@ -33,9 +33,13 @@ function envelope(points, buckets = 160) {
   if (step <= 2) return points;
   const reduced = [points[0]];
   for (let i = 0; i < points.length; i += step) {
-    const chunk = points.slice(i, i + step);
-    const low = chunk.reduce((a, b) => a[1] <= b[1] ? a : b);
-    const high = chunk.reduce((a, b) => a[1] >= b[1] ? a : b);
+    let low = points[i], high = low;
+    const stop = Math.min(points.length, i + step);
+    for (let j = i + 1; j < stop; j++) {
+      const point = points[j];
+      if (point[1] < low[1]) low = point;
+      if (point[1] > high[1]) high = point;
+    }
     reduced.push(...(low[0] < high[0] ? [low, high] : [high, low]));
   }
   reduced.push(points.at(-1));
@@ -43,17 +47,20 @@ function envelope(points, buckets = 160) {
 }
 
 function horizontalAxis(history, records) {
-  const values = records.map(row => row[history.field]).sort((a, b) => a - b);
+  const values = records.map(row => row[history.field]);
+  // Epochs and updates arrive in order. Regularization candidates can be evaluated in any order.
+  const ordered = values.every((value, i) => !i || values[i - 1] <= value);
+  if (!ordered) values.sort((a, b) => a - b);
   const first = values[0], last = values.at(-1);
   const useLog = history.field === "regularization" && first > 0 && last / first >= 100;
   const scale = useLog ? Math.log : value => value;
   const start = scale(first), span = scale(last) - start;
   const percent = value => span ? 100 * (scale(value) - start) / span : 50;
-  const middle = values.reduce((a, b) => Math.abs(percent(a) - 50) <= Math.abs(percent(b) - 50) ? a : b);
+  const middle = values[nearestIndex(values.length, i => percent(values[i]), 50)];
   const ticks = first === last ? [first] : [first, last];
   if (first !== last && percent(middle) >= 35 && percent(middle) <= 65) ticks.splice(1, 0, middle);
   const reading = history.field === "trees" ? treeCount : value => history.label + " " + format(value);
-  return {dimension: history.label, label: history.label + (useLog ? " (log scale)" : ""), reading, percent, ticks};
+  return {dimension: history.label, label: history.label + (useLog ? " (log scale)" : ""), reading, percent, ticks, ordered};
 }
 
 function treeCount(value) {
@@ -123,14 +130,14 @@ function plot(metric, axis, gutter) {
 }
 
 // Snap in screen coordinates so log-spaced candidates and unsampled intervals remain truthful.
-function nearestPoint(points, percent, at) {
-  let low = 0, high = points.length - 1;
+function nearestIndex(length, position, at) {
+  let low = 0, high = length - 1;
   while (low < high) {
     const mid = Math.floor((low + high) / 2);
-    if (percent(points[mid][0]) < at) low = mid + 1;
+    if (position(mid) < at) low = mid + 1;
     else high = mid;
   }
-  if (low && at - percent(points[low - 1][0]) <= percent(points[low][0]) - at) return low - 1;
+  if (low && at - position(low - 1) <= position(low) - at) return low - 1;
   return low;
 }
 
@@ -227,7 +234,8 @@ function chartInspector() {
   function locate(event) {
     const rect = control.getBoundingClientRect();
     const percent = 100 * (event.clientX - rect.left - gutter) / Math.max(1, rect.width - gutter - plotRight);
-    inspect(nearestPoint(metric.points, axis.percent, percent), event.pointerType === "touch" ? "touch" : "mouse");
+    const nearest = nearestIndex(metric.points.length, i => axis.percent(metric.points[i][0]), percent);
+    inspect(nearest, event.pointerType === "touch" ? "touch" : "mouse");
   }
   control.addEventListener("pointermove", locate);
   control.addEventListener("pointerenter", event => { if (event.pointerType !== "touch") locate(event); });
@@ -258,7 +266,7 @@ function chartInspector() {
     axis = nextAxis;
     gutter = nextGutter;
     const points = metric.points;
-    index = previousMode && !reset ? nearestPoint(points, axis.percent, axis.percent(previousX)) : metric.latestIndex;
+    index = previousMode && !reset ? nearestIndex(points.length, i => axis.percent(points[i][0]), axis.percent(previousX)) : metric.latestIndex;
     control.setAttribute("aria-label", "Inspect " + metric.label.toLowerCase() + " by " + axis.dimension.toLowerCase());
     control.setAttribute("aria-valuemin", points[0][0]);
     control.setAttribute("aria-valuemax", points.at(-1)[0]);
@@ -269,7 +277,7 @@ function chartInspector() {
 }
 
 function valuesTable(history, metric) {
-  let points = [], offset = 0;
+  let points = [], displayed = [], offset = 0;
   const details = element("details");
   details.className = "training-observations";
   details.dataset.metric = metric.field;
@@ -294,14 +302,22 @@ function valuesTable(history, metric) {
   const range = element("span");
   range.setAttribute("role", "status");
   function render() {
-    body.replaceChildren();
-    for (const [x, value] of points.slice(offset, offset + perPage)) {
-      const row = body.insertRow();
-      const index = element("th", format(x));
-      index.scope = "row";
-      row.append(index);
-      row.insertCell().textContent = format(value);
+    const page = points.slice(offset, offset + perPage);
+    for (const [i, [x, value]] of page.entries()) {
+      if (displayed[i]?.[0] === x && displayed[i][1] === value) continue;
+      let row = body.rows[i];
+      if (!row) {
+        row = body.insertRow();
+        const index = element("th");
+        index.scope = "row";
+        row.append(index);
+        row.insertCell();
+      }
+      row.cells[0].textContent = format(x);
+      row.cells[1].textContent = format(value);
     }
+    while (body.rows.length > page.length) body.deleteRow(-1);
+    displayed = page;
     const limit = Math.min(offset + perPage, points.length);
     previous.disabled = offset === 0;
     next.disabled = limit === points.length;
@@ -321,20 +337,24 @@ function valuesTable(history, metric) {
   }
   nav.append(previous, range, next);
   details.append(nav);
+  details.addEventListener("toggle", () => { if (details.open) render(); });
   function update(values, resetPage) {
     points = values;
     if (resetPage || offset >= points.length) offset = 0;
     nav.hidden = points.length <= perPage;
-    render();
+    if (details.open) render();
   }
   return {details, update};
 }
 
-function chartSeries(history, selected, fromSavedWeights, sampled) {
+function chartSeries(history, selected, fromSavedWeights, sampled, ordered) {
   const series = [];
   for (const metric of metricsToPlot) {
-    const points = selected.filter(row => Number.isFinite(row[metric.field]))
-      .map(row => [row[history.field], row[metric.field], row]);
+    const points = [];
+    for (const row of selected) {
+      const value = row[metric.field];
+      if (Number.isFinite(value)) points.push([row[history.field], value, row]);
+    }
     if (!points.length) continue;
     const forest = history.field === "trees";
     let floor = 0, ceiling = metric.field === "training_loss" ? lossCeiling(points) : 1;
@@ -357,8 +377,9 @@ function chartSeries(history, selected, fromSavedWeights, sampled) {
     const latest = points.at(-1);
     const best = metric.field === "validation_segment_macro_f1" && !forest && !sampled ?
       points.reduce((first, point) => point[1] > first[1] ? point : first) : null;
-    points.sort((a, b) => a[0] - b[0]);
-    series.push({...metric, points, floor, ceiling, ticks, sampling, best, latestIndex: points.indexOf(latest)});
+    if (!ordered) points.sort((a, b) => a[0] - b[0]);
+    const latestIndex = ordered ? points.length - 1 : points.indexOf(latest);
+    series.push({...metric, points, floor, ceiling, ticks, sampling, best, latestIndex});
   }
   return series;
 }
@@ -535,8 +556,8 @@ export function createTrainingMetrics() {
       if (drawn?.rows === rows && drawn.seed === seed.value && drawn.count === selected.length) return;
       const resetPage = drawn?.seed !== seed.value;
       drawn = {rows, seed: seed.value, count: selected.length};
-      const series = chartSeries(history, selected, fromSavedWeights, sampled);
       const axis = horizontalAxis(history, selected);
+      const series = chartSeries(history, selected, fromSavedWeights, sampled, axis.ordered);
       for (const [key, view] of figures) {
         if (!series.some(metric => metric.field === key)) {
           view.inspector.hide();

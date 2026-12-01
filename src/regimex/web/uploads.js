@@ -166,16 +166,16 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
     return changed;
   }
   async function pollAccepted(batch) {
+    if (current !== batch || !needsPolling(batch)) return false;
+    const controller = new AbortController();
+    read = controller;
     let changed = false;
     let unavailable = false;
-    for (const row of batch.rows.filter(row => row.phase === "active")) {
-      if (current !== batch || !needsPolling(batch)) return changed;
-      const controller = new AbortController();
-      read = controller;
+    const active = batch.rows.filter(row => row.phase === "active");
+    await Promise.all(active.map(async row => {
       try {
         const {job} = await session.json(`/api/v1/analyses/${row.analysisId}`, {signal: controller.signal});
-        if (controller.signal.aborted) return changed;
-        if (current !== batch || row.phase !== "active") continue;
+        if (current !== batch || controller.signal.aborted || row.phase !== "active") return;
         row.detail.textContent = job.failure?.message
           ? `${analysisStateLabel(job.state)} · ${job.failure.message}` : analysisStateLabel(job.state);
         if (["succeeded", "failed", "cancelled"].includes(job.state)) {
@@ -187,7 +187,7 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
           }
         }
       } catch (error) {
-        if (current !== batch || controller.signal.aborted) return changed;
+        if (current !== batch || controller.signal.aborted) return;
         row.detail.textContent = error.message;
         if (isTransientRequestError(error)) {
           row.detail.textContent += " Retrying automatically…";
@@ -196,11 +196,11 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
           row.phase = "unavailable";
           row.open.hidden = true;
         }
-      } finally {
-        if (read === controller) read = null;
       }
-    }
-    batch.readDelay = unavailable ? Math.min(Math.max(POLL_MS, batch.readDelay * 2), 30000) : 0;
+    }));
+    if (read === controller) read = null;
+    if (!controller.signal.aborted)
+      batch.readDelay = unavailable ? Math.min(Math.max(POLL_MS, batch.readDelay * 2), 30000) : 0;
     return changed;
   }
   async function advance(batch) {

@@ -151,8 +151,14 @@ def test_hover_reads_an_observation_omitted_from_a_long_polyline(browser: Any) -
         drawn = loss.locator("polyline").evaluate("line => Array.from(line.points, p => p.x)")
         fraction = (323 - 1) / (641 - 1)
         assert len(drawn) < 641 and all(abs(x - fraction * 100) > 0.001 for x in drawn)
+        details = loss.locator(".training-observations")
+        assert details.locator("tbody tr").count() == 0
         page.mouse.move(*plot_position(loss, fraction))
         expect_readout(loss, "Update 323", "Training loss", "0.577")
+        details.locator("summary").click()
+        expect = pytest.importorskip("playwright.sync_api").expect
+        expect(details.get_by_role("rowheader")).to_have_count(20)
+        expect(details.get_by_role("rowheader").first).to_have_text("1")
 
 
 def test_new_epochs_preserve_the_keyboard_inspection_point(browser: Any) -> None:

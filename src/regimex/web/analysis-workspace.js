@@ -1,0 +1,99 @@
+import {createModels} from "./models.js";
+import {createHistory} from "./history.js";
+import {createComparison} from "./comparison.js";
+import {createAnalysis} from "./analysis.js";
+import {createStorage} from "./storage.js";
+
+export function createAnalysisWorkspace({session, deletion, navigate, rememberAnalysis, rememberComparison, isOpen, uuid}) {
+  let opened = false, refreshOnOpen = false;
+  const getSelection = () => analysis.current;
+  const models = createModels({session, getSelection,
+    getBusy: () => analysis.busy, getUploadReady: () => analysis.uploadReady,
+    getBatchLocked: () => analysis.batchLocked});
+  const history = createHistory({session, getSelection, openAnalysis: (id) => analysis.open(id),
+    chooseExperiment: experiment => analysis.chooseExperiment(experiment),
+    deleteExperiment: (id, title) => deletion.open("experiment", id, title),
+    compareAnalyses: async (first, second) => {
+      const selection = await analysis.open(first.analysis_id);
+      comparison.show(selection, second);
+    }});
+  const comparison = createComparison({session, getSelection, rememberComparison});
+  const storage = createStorage({session});
+  const analysis = createAnalysis({session, models, history, comparison, showSetup: () => navigate("/"),
+    onStorageChange: () => { void storage.load(); },
+    onSelectionChange: () => deletion.close(),
+    onResultReady: () => restoreComparison(new URL(location.href)),
+    rememberAnalysis,
+    deleteAnalysis: (id, title) => deletion.open("analysis", id, title)});
+
+  function restoreComparison(url) {
+    const active = () => session.value && isOpen() && !document.hidden && location.href === url.href &&
+      analysis.current?.id === url.searchParams.get("analysis");
+    const other = url.searchParams.get("compare");
+    const id = other && uuid.test(other) ? other : null;
+    if (active()) return comparison.restore(id, active);
+  }
+
+  async function restoreAnalysis(url, resumed) {
+    const analysisId = url.searchParams.get("analysis");
+    if (analysisId && uuid.test(analysisId)) {
+      if (analysis.current?.id !== analysisId) return analysis.open(analysisId, {restore: true});
+      if (resumed) await resumed;
+      else if (analysis.current.loading) await analysis.current.loading;
+      if (analysis.current?.metadata) await restoreComparison(url);
+    } else if (analysis.current) {
+      deletion.close();
+      analysis.clearSelection();
+    }
+  }
+
+  function setVisible(visible, id = analysis.current?.id) {
+    const resumed = analysis.setVisible(visible, id);
+    if (!visible) comparison.cancelRestore();
+    return resumed;
+  }
+
+  return {
+    async show(url) {
+      const resumed = setVisible(!document.hidden, url.searchParams.get("analysis"));
+      let initialHistory;
+      if (!opened) {
+        opened = true;
+        void storage.load();
+        void deletion.load();
+        void models.load();
+        initialHistory = history.load();
+      } else if (refreshOnOpen) {
+        refreshOnOpen = false;
+        initialHistory = history.refresh();
+      }
+      await Promise.all([initialHistory, restoreAnalysis(url, resumed)]);
+    },
+    close() { setVisible(false); },
+    visibilityChanged() {
+      const visible = isOpen() && !document.hidden;
+      const resumed = setVisible(visible);
+      if (visible && !resumed && analysis.current?.metadata?.result_available)
+        void restoreComparison(new URL(location.href));
+    },
+    refreshAfterReturn() {
+      if (isOpen()) void history.refresh();
+      else refreshOnOpen = opened;
+    },
+    refreshModels: () => models.load(),
+    deleted(target) {
+      if (target.kind !== "model_weights") {
+        analysis.forgetDeleted(target);
+        void history.refreshAfterDeletion();
+      }
+      void storage.load();
+    },
+    reset() {
+      opened = refreshOnOpen = false;
+      storage.reset();
+      history.reset();
+      models.reset();
+      analysis.reset();
+    },
+  };
+}

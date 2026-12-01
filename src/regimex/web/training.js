@@ -57,12 +57,17 @@ function runContext(row) {
     isImported(row) ? row.training.model_version_id : datasetName(row.training.dataset_id)].filter(Boolean).join(" · ");
 }
 
+const historyDateFormatters = new Map();
 function historyDate(value) {
   const date = new Date(value);
-  return date.toLocaleString(undefined, {
-    month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-    year: date.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
-  });
+  if (!Number.isFinite(date.getTime())) return date.toString();
+  const includeYear = date.getFullYear() !== new Date().getFullYear();
+  if (!historyDateFormatters.has(includeYear))
+    historyDateFormatters.set(includeYear, new Intl.DateTimeFormat(undefined, {
+      month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+      year: includeYear ? "numeric" : undefined,
+    }));
+  return historyDateFormatters.get(includeYear).format(date);
 }
 
 function historyEntry(row, view) {
@@ -145,7 +150,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   const submissions = createTrainingSubmissions();
   const inFlight = new Set();
   let view = "active", listedView = null, listedOffset = 0, renderedRows = null;
-  let listed = new Map();
+  let listed = new Map(), preselectedRun = null;
   const form = createTrainingForm({session, eachPage, navigate});
   let preparationId = null;
   const names = createRunNameEditor({session, getRun: () => run, applyName});
@@ -239,6 +244,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     opened = false;
     target = null;
     listed.clear();
+    preselectedRun = null;
     listedView = renderedRows = null;
     archive.reset();
     busy = false;
@@ -357,8 +363,12 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     prev.disabled = next.disabled = false;
     prev.hidden = offset === 0;
     next.hidden = page.items.length <= pageSize;
-    if (preselect && target === null && rows.length && document.activeElement === $("training-title"))
-      navigate(runPath(rows[0].run_id), true);
+    if (preselect && target === null && rows.length && document.activeElement === $("training-title")) {
+      // The list already returned the full record for the run it opens on entry.
+      preselectedRun = rows[0];
+      try { await navigate(runPath(rows[0].run_id), true); }
+      finally { if (preselectedRun === rows[0]) preselectedRun = null; }
+    }
   }
 
   // A network error can arrive after the server committed. Reuse that exact request's key.
@@ -680,6 +690,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     const viewChanged = filter !== view;
     const preparationChanged = id === "new" && preparation !== preparationId;
     preparationId = preparation;
+    $("training-new").hidden = id === "new" && !preparationId;
     if (!entering && id === target && preparationChanged) form.selectPreparation(preparation);
     const pairChanged = id === "compare" && ids.join() !== comparedIds.join();
     comparedIds = id === "compare" ? ids : [];
@@ -733,7 +744,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       $("training-sync").hidden = true;
       retryDelay = 2500;
       run = withSavedChanges(row, listed.get(id));
-      const recheckRun = Boolean(cached && finished(row.job));
+      const recheckRun = Boolean(cached && cached !== preselectedRun && finished(row.job));
       if (recheckRun) facts();
       void refresh(stamp, recheckRun);
       if (focus && document.activeElement === previousFocus) $("training-detail-title").focus();
@@ -786,6 +797,10 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   $("training-new").addEventListener("click", () => {
     if (target !== "new" && submittingDraft === draftRevision) discardDraft();
     acceptedDraftRun = null;
+    if (target === "new" && preparationId) {
+      $("training-config-title").focus();
+      return navigate(runPath("new"));
+    }
     chooseFromHistory("new");
   });
   $("training-copy-run").addEventListener("click", () => {

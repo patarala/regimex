@@ -101,7 +101,13 @@ def test_keyboard_key_handoff_and_backend_setup(browser: Any, width: int) -> Non
         expect(page).to_have_url(ORIGIN + "/connections")
         link.press("Enter")
         expect(page).to_have_url(f"{ORIGIN}/connections/{connection_id}")
-        expect(link).to_have_attribute("aria-current", "page")
+        if width == 320:
+            expect(link).to_be_hidden()
+            page.get_by_role("link", name="All connections").press("Enter")
+            expect(page).to_have_url(ORIGIN + "/connections")
+            link.press("Enter")
+        else:
+            expect(link).to_have_attribute("aria-current", "page")
         page.get_by_text("Backend setup", exact=True).press("Enter")
         expect(page.locator("#connection-verify-url")).to_have_text(ORIGIN + "/api/v1/connection")
         expect(page.locator("#connection-id")).to_have_text(connection_id)
@@ -215,6 +221,12 @@ def test_concurrent_edits_keep_the_name_and_require_a_fresh_decision(browser: An
         first.once("dialog", lambda dialog: dialog.accept())
         pause.click()
         expect(first.get_by_role("button", name="Resume connection")).to_be_visible()
+        draft.fill("Unsaved connection name")
+        second.bring_to_front()
+        second.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(second.get_by_role("button", name="Resume connection")).to_be_visible()
+        expect(second.locator("#connection-key-details")).to_be_hidden()
+        expect(draft).to_have_value("Unsaved connection name")
         assert [req["expected_revision"] for req in requests] == [0, 0, 1, 1, 2]
     finally:
         context.close()

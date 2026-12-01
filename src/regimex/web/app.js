@@ -1,65 +1,32 @@
 import {$, notice} from "./ui.js";
 import {createSession} from "./session.js";
-import {createModels} from "./models.js";
-import {createHistory} from "./history.js";
-import {createComparison} from "./comparison.js";
-import {createAnalysis} from "./analysis.js";
-import {createIntegrations} from "./integrations.js";
-import {createStorage} from "./storage.js";
 import {createDeletion} from "./deletion.js";
-import {createTraining} from "./training.js";
 
 const session = createSession({
   onActivate: restoreLocation,
   onReset: () => {
-    analysesOpened = false;
-    refreshHistoryOnOpen = false;
+    navigationRevision++;
     screen = null;
     lastLocation = null;
     $("open-analyses").href = "/";
-    integrations.reset();
-    training.reset();
-    storage.reset();
+    integrations?.reset();
+    training?.reset();
+    $("workspace-loading").hidden = $("workspace-load-error").hidden = true;
     deletion.reset();
-    history.reset();
-    models.reset();
-    analysis.reset();
+    analyses?.reset();
   },
 });
-const getSelection = () => analysis.current;
-const models = createModels({session, getSelection,
-  getBusy: () => analysis.busy, getUploadReady: () => analysis.uploadReady,
-  getBatchLocked: () => analysis.batchLocked});
-const history = createHistory({session, getSelection, openAnalysis: (id) => analysis.open(id),
-  chooseExperiment: experiment => analysis.chooseExperiment(experiment),
-  deleteExperiment: (id, title) => deletion.open("experiment", id, title),
-  compareAnalyses: async (first, second) => {
-    const selection = await analysis.open(first.analysis_id);
-    comparison.show(selection, second);
-  }});
-const comparison = createComparison({session, getSelection, rememberComparison});
-const storage = createStorage({session});
-const analysis = createAnalysis({session, models, history, comparison,
-  onStorageChange: () => { void storage.load(); },
-  onSelectionChange: () => deletion.close(),
-  onResultReady: () => restoreComparison(new URL(location.href)),
-  rememberAnalysis,
-  deleteAnalysis: (id, title) => deletion.open("analysis", id, title)});
 const deletion = createDeletion({session, onApplied: (target, receipt) => {
   if (target.kind === "model_weights") {
-    training.weightsRemoved(target.id, receipt.deletion_id);
-  } else {
-    analysis.forgetDeleted(target);
-    void history.refreshAfterDeletion();
+    training?.weightsRemoved(target.id, receipt.deletion_id);
   }
-  void storage.load();
+  analyses?.deleted(target);
 }});
-const integrations = createIntegrations({session, navigate});
-const training = createTraining({session, navigate, deletion, onPublication: () => models.load()});
+let analyses, integrations, training;
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-let screen = null, lastLocation = null, analysesOpened = false;
-let refreshHistoryOnOpen = false;
+let screen = null, lastLocation = null;
+let navigationRevision = 0;
 
 function navigate(path, replace = false) {
   const url = new URL(path, location.href);
@@ -117,14 +84,6 @@ function rememberComparison(id, replace = false) {
   saveReportLocation(url, replace);
 }
 
-function restoreComparison(url) {
-  const active = () => session.value && screen === "analyses" && !document.hidden && location.href === url.href &&
-    analysis.current?.id === url.searchParams.get("analysis");
-  const other = url.searchParams.get("compare");
-  const id = other && uuid.test(other) ? other : null;
-  if (active()) return comparison.restore(id, active);
-}
-
 async function restoreLocation() {
   let url = restoreBookmark(new URL(location.href));
   if (!session.value || lastLocation === url.href) return;
@@ -149,56 +108,63 @@ async function restoreLocation() {
   const previous = screen;
   if (previous !== section) {
     if (previous === "analyses" || previous === "training") deletion.close();
-    if (previous === "analyses") comparison.cancelRestore();
-    if (previous === "training") training.close();
-    if (previous === "connections") integrations.reset();
+    if (previous === "analyses") analyses?.close();
+    if (previous === "training") training?.close();
+    if (previous === "connections") integrations?.reset();
   }
   screen = section;
-  const resumed = analysis.setVisible(section === "analyses" && !document.hidden, url.searchParams.get("analysis"));
+  $("workspace-loading").hidden = $("workspace-load-error").hidden = true;
   const heading = $(section + "-title");
   document.title = heading.textContent + " · Regimex";
-  $("workspace").hidden = section !== "analyses";
+  $("workspace").hidden = section !== "analyses" || !analyses;
   for (const name of ["analyses", "training", "connections"]) {
     const link = $("open-" + name);
     link.hidden = name !== "analyses" && !admin;
     if (section === name) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
-  if (section === "training" || section === "connections") {
-    if (section === "connections") return integrations.show(id);
+  const revision = ++navigationRevision;
+  const epoch = session.epoch;
+  const current = () => revision === navigationRevision && epoch === session.epoch && lastLocation === url.href;
+  const controllers = {analyses, connections: integrations, training};
+  if (!controllers[section]) {
+    const loading = $("workspace-loading");
+    loading.textContent = "Opening " + heading.textContent.toLowerCase() + "…";
+    loading.hidden = false;
+    try {
+      if (section === "training") {
+        const {createTraining} = await import("./training.js");
+        if (!current()) return;
+        training ??= createTraining({session, navigate, deletion, onPublication: () => analyses?.refreshModels()});
+      } else if (section === "connections") {
+        const {createIntegrations} = await import("./integrations.js");
+        if (!current()) return;
+        integrations ??= createIntegrations({session, navigate});
+      } else {
+        const {createAnalysisWorkspace} = await import("./analysis-workspace.js");
+        if (!current()) return;
+        analyses ??= createAnalysisWorkspace({session, deletion, navigate, rememberAnalysis, rememberComparison,
+          isOpen: () => screen === "analyses", uuid});
+      }
+    } catch {
+      if (current()) $("workspace-load-error").hidden = false;
+      return;
+    } finally {
+      if (current()) loading.hidden = true;
+    }
+  }
+  if (section === "connections") return integrations.show(id);
+  if (section === "training") {
     const view = url.searchParams.get("view");
     const pair = ["left", "right"].map(key => url.searchParams.get(key)).filter(id => uuid.test(id));
     const preparation = url.searchParams.get("preparation");
     return training.show(id, ["archived", "all"].includes(view) ? view : "active", pair,
       id === "new" && uuid.test(preparation) ? preparation : null);
   }
-  let initialHistory;
-  if (!analysesOpened) {
-    analysesOpened = true;
-    void storage.load();
-    void deletion.load();
-    void models.load();
-    initialHistory = history.load();
-  } else if (refreshHistoryOnOpen) {
-    refreshHistoryOnOpen = false;
-    initialHistory = history.refresh();
-  }
   $("open-analyses").href = url.href;
+  $("workspace").hidden = false;
   if (previous && previous !== section) heading.focus();
-  await Promise.all([initialHistory, restoreAnalysis(url, resumed)]);
-}
-
-async function restoreAnalysis(url, resumed) {
-  const analysisId = url.searchParams.get("analysis");
-  if (analysisId && uuid.test(analysisId)) {
-    if (analysis.current?.id !== analysisId) return analysis.open(analysisId, {restore: true});
-    if (resumed) await resumed;
-    else if (analysis.current.loading) await analysis.current.loading;
-    if (analysis.current?.metadata) await restoreComparison(url);
-  } else if (analysis.current) {
-    deletion.close();
-    analysis.clearSelection();
-  }
+  await analyses.show(url);
 }
 
 window.addEventListener("click", event => {
@@ -210,24 +176,35 @@ window.addEventListener("click", event => {
 });
 window.addEventListener("popstate", restoreLocation);
 window.addEventListener("hashchange", restoreLocation);
+// Headings receive focus on route changes. Mark them visually when navigating by keyboard.
+window.addEventListener("keydown", event => {
+  if (event.key === "Tab") document.documentElement.setAttribute("data-keyboard-navigation", "");
+});
+window.addEventListener("pointerdown", () => document.documentElement.removeAttribute("data-keyboard-navigation"));
 // Returning from a terminal can focus an already-visible window or reveal a hidden tab.
 let returnTimer;
 function refreshOnReturn() {
   clearTimeout(returnTimer);
   if (document.hidden || !screen) return;
   returnTimer = setTimeout(() => {
-    if (screen === "analyses") void history.refresh();
-    else refreshHistoryOnOpen = analysesOpened;
-    if (screen === "training") training.refreshAfterReturn();
+    analyses?.refreshAfterReturn();
+    if (screen === "training") training?.refreshAfterReturn();
+    if (screen === "connections") integrations?.refreshAfterReturn();
   }, 80);
 }
 window.addEventListener("focus", refreshOnReturn);
 document.addEventListener("visibilitychange", () => {
   refreshOnReturn();
-  const visible = screen === "analyses" && !document.hidden;
-  const resumed = analysis.setVisible(visible);
-  if (!visible) comparison.cancelRestore();
-  else if (!resumed && analysis.current?.metadata?.result_available) void restoreComparison(new URL(location.href));
+  analyses?.visibilityChanged();
 });
 restoreBookmark(new URL(location.href));
+$("skip-link").addEventListener("click", event => {
+  event.preventDefault();
+  $("main-content").focus();
+});
+$("analysis-history-jump").addEventListener("click", () => $("history-title").focus());
+$("analysis-new").addEventListener("click", async () => {
+  await navigate("/");
+  if (screen === "analyses") $("upload-title").focus();
+});
 void session.start();

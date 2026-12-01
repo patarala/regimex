@@ -75,3 +75,105 @@ def test_reload_recovers_a_deep_link_after_a_module_fails(browser: Any) -> None:
         assert page.url == url
     finally:
         page.close()
+
+
+def test_workspace_loads_only_the_section_being_used(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page()
+    requests: list[str] = []
+    page.on("request", lambda request: requests.append(request.url))
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    page.route("**/api/v1/admin/integrations?*", lambda route: route.fulfill(json={"items": []}))
+    try:
+        page.goto(ORIGIN + "/connections")
+        expect(page.get_by_text("No connections yet.")).to_be_visible()
+        assert ORIGIN + "/assets/analysis.js" not in requests
+        assert ORIGIN + "/assets/training.js" not in requests
+
+        page.get_by_role("link", name="Analyses", exact=True).click()
+        expect(page.locator("#upload-model")).to_be_enabled()
+        assert ORIGIN + "/assets/analysis.js" in requests
+        assert ORIGIN + "/assets/training.js" not in requests
+
+        page.get_by_role("link", name="Training", exact=True).click()
+        expect(page.get_by_role("button", name="New run", exact=True)).to_be_visible()
+        assert requests.count(ORIGIN + "/assets/training.js") == 1
+        page.go_back()
+        expect(page.locator("#upload-model")).to_be_enabled()
+        assert requests.count(ORIGIN + "/assets/analysis.js") == 1
+    finally:
+        page.close()
+
+
+def test_section_load_error_keeps_other_sections_usable(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    page.route("**/assets/training.js", lambda route: route.fulfill(status=503))
+    try:
+        page.goto(ORIGIN + "/training/new")
+        retry = page.get_by_role("alert").get_by_role("link", name="Reload page")
+        expect(retry).to_be_visible()
+        page.get_by_role("link", name="Analyses", exact=True).click()
+        expect(page.locator("#upload-model")).to_be_enabled()
+        expect(retry).to_be_hidden()
+        page.go_back()
+        expect(retry).to_be_visible()
+        page.unroute("**/assets/training.js")
+        retry.click()
+        expect(page.locator("#training-architecture")).to_be_enabled()
+        expect(page).to_have_url(ORIGIN + "/training/new")
+    finally:
+        page.close()
+
+
+def test_returning_to_a_still_loading_section_opens_it_once(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page()
+    api = TrainingAPI()
+    pending: list[Any] = []
+    list_requests: list[str] = []
+
+    def connections(route: Any) -> None:
+        list_requests.append(route.request.url)
+        route.fulfill(json={"items": []})
+
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route("**/assets/integrations.js", lambda route: pending.append(route))
+    page.route("**/api/v1/admin/integrations?*", connections)
+    try:
+        page.goto(ORIGIN + "/")
+        expect(page.locator("#upload-model")).to_be_enabled()
+        with page.expect_request("**/assets/integrations.js"):
+            page.get_by_role("link", name="Connections", exact=True).click()
+        expect(page.locator("#workspace-loading")).to_be_visible()
+        page.go_back()
+        expect(page.locator("#workspace-loading")).to_be_hidden()
+        page.go_forward()
+        expect(page.locator("#workspace-loading")).to_be_visible()
+        api.dispatch(pending.pop())
+        expect(page.get_by_text("No connections yet.", exact=True)).to_be_visible()
+        assert len(list_requests) == 1
+    finally:
+        page.close()
+
+
+def test_skip_navigation_preserves_a_connection_draft(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    page.route("**/api/v1/admin/integrations?*", lambda route: route.fulfill(json={"items": []}))
+    try:
+        page.goto(ORIGIN + "/connections")
+        page.locator("#connection-create-details > summary").click()
+        name = page.locator("#connection-new-name")
+        name.fill("Market feed")
+        skip = page.get_by_role("link", name="Skip to content")
+        skip.focus()
+        skip.press("Enter")
+        expect(page.locator("main")).to_be_focused()
+        expect(page).to_have_url(ORIGIN + "/connections")
+        expect(name).to_be_visible()
+        expect(name).to_have_value("Market feed")
+    finally:
+        page.close()
