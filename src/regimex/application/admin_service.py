@@ -82,7 +82,7 @@ from regimex.directions import (
     AnalysisConfig,
     DirectionAnnotations,
 )
-from regimex.exports import ExportV2
+from regimex.exports import ExportV2, SnapshotGrid
 from regimex.history_contracts import DisplayNameUpdate, validate_display_name
 from regimex.infrastructure.deletion_repository import DeletionRepository
 from regimex.infrastructure.intake_repository import IntakeRequest
@@ -1004,14 +1004,9 @@ class AdminService:
 
     @staticmethod
     def _validate_annotations(export: ExportV2, annotations: DirectionAnnotations) -> None:
-        # A structural view preserves original IDs and grid without inventing a seed.
-        class Grid:
-            experiment_id = export.source.snapshot_id
-            step_count = export.time_grid.step_count
-            instruments = export.instruments
-            observations = export.observations
-
-        annotations.validate_for(Grid(), export_sha256=export.content_sha256)
+        annotations.validate_for(
+            SnapshotGrid.from_export(export), export_sha256=export.content_sha256
+        )
 
     def get_reference_annotations(
         self, principal: Principal, reference_set_id: str

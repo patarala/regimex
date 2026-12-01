@@ -11,7 +11,7 @@ from importlib.metadata import version
 from regimex.analysis_result import AnalysisResult
 from regimex.contracts import MAX_INPUT_BYTES, Observation
 from regimex.directions import AnalysisConfig, DirectionAnnotations, DirectionInterval
-from regimex.exports import ExportInstrument, ExportObservation, ExportV2, parse_export_v2
+from regimex.exports import ExportObservation, ExportV2, SnapshotGrid, parse_export_v2
 from regimex.infrastructure.object_store import ObjectCapacityError, ObjectIntegrityError
 from regimex.model_registry import RegistryError
 from regimex.report_assets import report_assets
@@ -25,24 +25,6 @@ class RenderedReport:
     html: bytes
     renderer_version: str
     plotly_version: str
-
-
-@dataclass(frozen=True, slots=True)
-class _Grid:
-    experiment_id: str
-    export: ExportV2
-
-    @property
-    def step_count(self) -> int:
-        return self.export.time_grid.step_count
-
-    @property
-    def instruments(self) -> tuple[ExportInstrument, ...]:
-        return self.export.instruments
-
-    @property
-    def observations(self) -> tuple[Observation, ...]:
-        return self.export.observations
 
 
 def _script_json(data: bytes) -> str:
@@ -165,7 +147,7 @@ def validate_analysis_result(
         intervals=tuple(
             interval for sequence in result.sequences for interval in sequence.intervals
         ),
-    ).validate_for(_Grid(export.content_sha256, export))
+    ).validate_for(SnapshotGrid.from_export(export, experiment_id=export.content_sha256))
     return export, result
 
 

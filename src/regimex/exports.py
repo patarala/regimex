@@ -7,6 +7,7 @@ enforced by the application. Its digest covers canonical content, not JSON layou
 
 import hashlib
 import json
+from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -310,6 +311,25 @@ class ExportV2(ExportPayloadV2):
         if self.content_sha256 != _content_digest(self):
             raise ValueError("export content SHA-256 mismatch")
         return self
+
+
+@dataclass(frozen=True)
+class SnapshotGrid:
+    """Observation grid for interval validation and decoding, without generator metadata."""
+
+    experiment_id: str
+    step_count: int
+    instruments: tuple[ExportInstrument, ...]
+    observations: tuple[ExportObservation, ...]
+
+    @classmethod
+    def from_export(cls, export: ExportV2, *, experiment_id: str | None = None) -> SnapshotGrid:
+        return cls(
+            experiment_id=export.source.snapshot_id if experiment_id is None else experiment_id,
+            step_count=export.time_grid.step_count,
+            instruments=export.instruments,
+            observations=export.observations,
+        )
 
 
 def seal_export(payload: ExportPayloadV2) -> ExportV2:

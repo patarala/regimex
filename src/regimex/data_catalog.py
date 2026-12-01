@@ -21,7 +21,8 @@ from regimex.directions import (
     DirectionAnnotations,
     DirectionInterval,
 )
-from regimex.exports import SHA256, ExportInstrument, ExportObservation, ExportV2
+from regimex.exports import SHA256, ExportV2
+from regimex.exports import SnapshotGrid as SnapshotGrid
 from regimex.market_identity import (
     DRIFT_SOURCE_ID,
     drift_seed,
@@ -426,12 +427,7 @@ class RawTrainingData(CatalogRecord):
                         "training annotations differ from reference provenance or profile"
                     )
                 annotation.validate_for(
-                    SnapshotGrid(
-                        experiment_id=sample.snapshot_id,
-                        step_count=export.time_grid.step_count,
-                        instruments=export.instruments,
-                        observations=export.observations,
-                    ),
+                    SnapshotGrid.from_export(export),
                     export_sha256=export.content_sha256,
                 )
                 snapshot_identity = (sample.source_namespace, sample.snapshot_id)
@@ -451,23 +447,6 @@ class RawTrainingData(CatalogRecord):
                 partition_by_run[run] = partition
                 _record_observations(partition_by_digest, partition, observation_hashes(export))
         return self
-
-
-@dataclass(frozen=True)
-class SnapshotGrid:
-    experiment_id: str
-    step_count: int
-    instruments: tuple[ExportInstrument, ...]
-    observations: tuple[ExportObservation, ...]
-
-    @classmethod
-    def from_export(cls, export: ExportV2) -> SnapshotGrid:
-        return cls(
-            experiment_id=export.source.snapshot_id,
-            step_count=export.time_grid.step_count,
-            instruments=export.instruments,
-            observations=export.observations,
-        )
 
 
 def _require_independent_evaluation_members(members: tuple[SnapshotMember, ...]) -> None:
@@ -530,12 +509,7 @@ def _load_partition(
         ):
             raise ValueError("loaded annotations differ from their reference provenance or profile")
         annotations.validate_for(
-            SnapshotGrid(
-                experiment_id=export.source.snapshot_id,
-                step_count=export.time_grid.step_count,
-                instruments=export.instruments,
-                observations=export.observations,
-            ),
+            SnapshotGrid.from_export(export),
             export_sha256=export.content_sha256,
         )
         result.append(

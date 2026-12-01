@@ -2,17 +2,15 @@
 
 import hashlib
 import time
-from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 from pydantic import JsonValue
 
 from regimex.analysis_result import AnalysisResult, PredictionSequence
-from regimex.contracts import Observation
 from regimex.directions import DIRECTION_NAMES, DirectionAnnotations
 from regimex.evaluation import probabilities_valid
-from regimex.exports import ExportInstrument, ExportV2, parse_export_v2
+from regimex.exports import ExportV2, SnapshotGrid, parse_export_v2
 from regimex.model_bundles import ModelBundle, verify_model_bundle
 from regimex.model_contracts import LoadedPredictor, ModelBackend, ObservationInputs
 from regimex.model_registry import ArchitectureRegistry, InferenceRuntime, RegistryError
@@ -86,26 +84,6 @@ def snapshot_inputs(export: ExportV2) -> ObservationInputs:
     return ObservationInputs.from_exports(((export.content_sha256, export),))
 
 
-@dataclass(frozen=True, slots=True)
-class _AnnotationGrid:
-    """Reuse interval validation without constructing generator metadata."""
-
-    experiment_id: str
-    export: ExportV2
-
-    @property
-    def step_count(self) -> int:
-        return self.export.time_grid.step_count
-
-    @property
-    def instruments(self) -> tuple[ExportInstrument, ...]:
-        return self.export.instruments
-
-    @property
-    def observations(self) -> tuple[Observation, ...]:
-        return self.export.observations
-
-
 def _predict_analysis(
     export: ExportV2,
     snapshot: SnapshotRecord,
@@ -141,7 +119,7 @@ def _predict_analysis(
         experiment_id=export.content_sha256,
         policy_config=predictor.analysis.model_dump(mode="json"),
         intervals=tuple(item for sequence in sequences for item in sequence.intervals),
-    ).validate_for(_AnnotationGrid(export.content_sha256, export))
+    ).validate_for(SnapshotGrid.from_export(export, experiment_id=export.content_sha256))
     assert analysis.operation.model is not None
     result = AnalysisResult(
         analysis_id=analysis.analysis_id,
