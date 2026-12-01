@@ -82,28 +82,43 @@ class HistoryRepository:
             if principal.run_scope is not None:
                 scope += " AND s.run_id=%s"
                 scope_parameters.append(principal.run_scope)
-        # Count all authorized runs before filtering; choose one matching run per
-        # snapshot before pagination so a large experiment cannot split a page.
-        query = (
-            "WITH candidates AS (SELECT a.analysis_id,s.snapshot_id,o.document AS operation,"
-            "a.result IS NOT NULL AS result_available,"
-            "EXISTS(SELECT 1 FROM regimex_analysis_reports r WHERE r.analysis_id=a.analysis_id) "
-            "AS report_available,s.document AS snapshot,s.display_name,s.name_revision,"
-            "COALESCE(o.document->>'created_at',s.document->>'created_at')::timestamptz "
-            "AS created_at,o.state='succeeded' "
-            f"AS successful,({predicate}) AS matches {scope}), "
-            "counted AS (SELECT *,count(analysis_id) OVER snapshot_group AS analysis_count,"
-            "count(*) FILTER (WHERE successful) OVER snapshot_group AS successful_count,"
-            "count(analysis_id) FILTER (WHERE matches) OVER snapshot_group AS matching_count "
-            "FROM candidates WINDOW snapshot_group AS (PARTITION BY snapshot_id)), "
-            "matching AS (SELECT *,row_number() OVER (PARTITION BY snapshot_id "
-            "ORDER BY created_at DESC,analysis_id DESC) AS rank FROM counted WHERE matches) "
-            "SELECT analysis_id,snapshot_id,operation,result_available,report_available,"
-            "snapshot,display_name,name_revision,analysis_count,successful_count,matching_count "
-            "FROM matching WHERE rank=1 "
-            "ORDER BY created_at DESC,analysis_id DESC NULLS LAST,snapshot_id DESC "
-            "LIMIT %s OFFSET %s"
-        )
+        # Rank matches first, but count the whole snapshot before dropping nonmatches.
+        # Fetch the full documents only after choosing and paginating the latest runs.
+        query = f"""
+            WITH candidates AS (
+                SELECT s.snapshot_id, a.analysis_id,
+                       COALESCE(o.document->>'created_at', s.document->>'created_at')::timestamptz
+                           AS created_at,
+                       o.state='succeeded' AS successful, ({predicate}) AS matches
+                {scope}
+            ), latest AS (
+                SELECT DISTINCT ON (snapshot_id) snapshot_id, analysis_id, created_at, matches,
+                       count(analysis_id) OVER snapshot_group AS analysis_count,
+                       count(*) FILTER (WHERE successful) OVER snapshot_group AS successful_count,
+                       count(analysis_id) FILTER (WHERE matches) OVER snapshot_group
+                           AS matching_count
+                FROM candidates
+                WINDOW snapshot_group AS (
+                    PARTITION BY snapshot_id
+                    ORDER BY matches DESC NULLS LAST, created_at DESC, analysis_id DESC
+                    ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+                )
+                ORDER BY snapshot_id, matches DESC NULLS LAST, created_at DESC, analysis_id DESC
+            ), page AS (
+                SELECT * FROM latest WHERE matches
+                ORDER BY created_at DESC, analysis_id DESC NULLS LAST, snapshot_id DESC
+                LIMIT %s OFFSET %s
+            )
+            SELECT p.analysis_id, p.snapshot_id, o.document, a.result IS NOT NULL,
+                   EXISTS(SELECT 1 FROM regimex_analysis_reports r
+                          WHERE r.analysis_id=p.analysis_id),
+                   s.document, s.display_name, s.name_revision,
+                   p.analysis_count, p.successful_count, p.matching_count
+            FROM page p JOIN regimex_snapshots s ON s.snapshot_id=p.snapshot_id
+            LEFT JOIN regimex_analyses a ON a.analysis_id=p.analysis_id
+            LEFT JOIN regimex_operations o ON o.operation_id=a.operation_id
+            ORDER BY p.created_at DESC, p.analysis_id DESC NULLS LAST, p.snapshot_id DESC
+        """
         with self.database.connection() as connection:
             rows = connection.execute(
                 query, [*filter_parameters, *scope_parameters, limit, offset]

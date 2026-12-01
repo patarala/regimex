@@ -2,6 +2,7 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Barrier
 from typing import Any
@@ -138,6 +139,26 @@ def test_group_pages_do_not_split_experiments_or_merge_distinct_snapshots(
     ).json()["items"]
     assert len(children) == 23
     assert all(item["snapshot_id"] == str(second) for item in children)
+
+
+def test_group_pagination_breaks_tied_timestamps_by_latest_matching_analysis(
+    persistent_api: PersistentAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = persistent_api
+    _publish(api, "group-baseline")
+    snapshots = [upload(api, suffix=f"-tied-{index}") for index in range(2)]
+    timestamp = datetime.now(UTC)
+    monkeypatch.setattr(api.repository, "_now", lambda *_: timestamp)
+    expected = []
+    for snapshot in snapshots:
+        runs = [_submit(api, snapshot, f"{snapshot}-{index}") for index in range(2)]
+        expected.append((max(run.analysis_id for run in runs), snapshot))
+
+    for offset, (analysis_id, snapshot) in enumerate(sorted(expected, reverse=True)):
+        (group,) = _groups(api, limit=1, offset=offset)
+        assert group["snapshot_id"] == str(snapshot)
+        assert group["latest_analysis"]["analysis_id"] == str(analysis_id)
+        assert group["matching_analysis_count"] == 2
 
 
 def test_group_filters_count_all_runs_but_select_latest_matching_run(
