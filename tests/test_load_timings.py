@@ -52,7 +52,12 @@ def test_retried_and_missing_events_are_reported_separately(
     }
     log = tmp_path / "worker.log"
     unrelated = {**child, "operation_id": str(job), "prediction_ms": 0}
-    log.write_text("worker started\n" + json.dumps(unrelated) + "\n" + json.dumps(child))
+    log.write_bytes(
+        b"worker started\n\xff\n"
+        + b"\n".join(
+            json.dumps(item).encode() for item in ({**child, "operation_id": []}, unrelated, child)
+        )
+    )
     jobs = tmp_path / "jobs.jsonl"
     jobs.write_text(json.dumps({"analysis_id": str(job), "phase": "serial"}) + "\n")
     monkeypatch.setattr(

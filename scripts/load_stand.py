@@ -240,6 +240,10 @@ def private_scratch(out, group):
         yield scratch
 
 
+def phase_timeout(name, duration_seconds):
+    return (duration_seconds if name == "sustained" else 300) + 300
+
+
 def phase(config, cell, env, name):
     from load_acceptances import collect_acceptances
 
@@ -274,7 +278,7 @@ def phase(config, cell, env, name):
             ],
             env,
             cell / f"{name}-k6.log",
-            timeout=(config["duration_seconds"] if name == "sustained" else 300) + 300,
+            timeout=phase_timeout(name, config["duration_seconds"]),
         )
 
 
@@ -826,7 +830,16 @@ def report(out, rows, total):
 def supervise_cell(config_file, scratch, scratch_id, group_name, fd, steps, workers, name):
     """Stay outside the measured process tree so either supervisor can release its resources."""
     config = json.loads(config_file.read_bytes())
-    runtime = (config["duration_seconds"] if name == "sustained" else 300) + 600
+    if name.startswith("journey-"):
+        from load_journeys import JOURNEY_TIMEOUT_SECONDS
+
+        measured_seconds = JOURNEY_TIMEOUT_SECONDS
+    else:
+        measured_seconds = phase_timeout("warmup", 0) + phase_timeout(
+            name, config["duration_seconds"]
+        )
+    # The supervisor also owns database startup, fixture preparation and evidence collection.
+    runtime = measured_seconds + 600
     group = Path(f"/proc/self/fd/{fd}")
     with (
         finish_with(lambda: remove_group(group_name, fd)),

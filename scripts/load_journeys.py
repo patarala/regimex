@@ -14,6 +14,7 @@ from regimex.storage import write_json
 
 ROOT = Path(__file__).resolve().parents[1]
 JOURNEYS = ("contention", "burst", "replay", "browse", "cancel", "uploads")
+JOURNEY_TIMEOUT_SECONDS = 1000
 
 
 def journey_summary(metrics):
@@ -38,24 +39,36 @@ def journey_summary(metrics):
 def collect_journey_evidence(out: Path, *, interrupted: bool = False):
     seen = set()
     console = out / "console.log"
+    marker_error = None
     if console.is_file():
         with console.open("rb") as lines, (out / "verified.jsonl").open("x") as stream:
-            for line in lines:
+            for number, line in enumerate(lines, start=1):
                 if not line.startswith(b"REGIMEX_VERIFIED "):
                     continue
-                # A killed k6 process may have written only part of its final record.
-                if interrupted and not line.endswith(b"\n"):
-                    break
-                job = json.loads(line.removeprefix(b"REGIMEX_VERIFIED "))
-                identity = UUID(job["analysis_id"])
+                try:
+                    job = json.loads(line.removeprefix(b"REGIMEX_VERIFIED "))
+                    if not isinstance(job, dict) or not isinstance(job.get("analysis_id"), str):
+                        raise ValueError("Expected a verified analysis ID")
+                    identity = UUID(job["analysis_id"])
+                    if not isinstance(job.get("phase"), str) or not job["phase"].strip():
+                        raise ValueError("Expected a named journey phase")
+                except ValueError, RecursionError:
+                    if not (interrupted and not line.endswith(b"\n")):
+                        marker_error = (
+                            marker_error or f"Invalid verification marker on line {number}"
+                        )
+                    continue
                 if identity in seen:
-                    raise ValueError("Duplicate verified analysis in k6 output")
+                    marker_error = marker_error or f"Duplicate verified analysis on line {number}"
+                    continue
                 seen.add(identity)
                 stream.write(json.dumps(job) + "\n")
     summary = out / "summary.json"
     metrics = json.loads(summary.read_bytes())["metrics"] if summary.exists() else {}
     results = journey_summary(metrics)
     write_json(out / "journey.json", results)
+    if marker_error:
+        raise ValueError(marker_error)
     return len(seen), results
 
 
@@ -109,7 +122,7 @@ def run_journey(
                 env=limits,
                 stdout=log,
                 stderr=log,
-                timeout=1000,
+                timeout=JOURNEY_TIMEOUT_SECONDS,
                 check=False,
             )
         if result.returncode:

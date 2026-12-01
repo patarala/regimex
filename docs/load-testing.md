@@ -196,7 +196,9 @@ service-level tests.
 
 For a single owner, use a dedicated idle test account with a published model
 and an analysis worker. The default command runs one warm-up, four serial
-analyses and four parallel analyses. These jobs persist in the installation.
+analyses and four parallel analyses. Each analysis has three minutes from submission
+through result download. The serial phase allows this time for each job in turn.
+These jobs persist in the installation.
 Supply the concrete version from **Training** or the imported bundle manifest.
 
 ```sh

@@ -79,6 +79,34 @@ test("the client requires an explicit immutable model before setup", async () =>
   }
 });
 
+test("the serial executor allows every scheduled job its result deadline", async () => {
+  const parameters = {REGIMEX_LOAD_PHASE: "serial", REGIMEX_LOAD_JOBS: "4", REGIMEX_LOAD_CLIENTS: "1"};
+  const {client} = await loadClient(parameters);
+  const serial = client.options.scenarios.analyses;
+  assert.equal(serial.vus, 1);
+  assert.match(serial.maxDuration, /^\d+s$/);
+  assert.ok(parseInt(serial.maxDuration) >= 4 * 180);
+  await assert.rejects(loadClient({...parameters, REGIMEX_LOAD_CLIENTS: "5"}), /REGIMEX_LOAD_CLIENTS/);
+});
+
+test("a terminal status received after the deadline does not start a download", async () => {
+  const {client, http, clock} = await loadClient();
+  const hash = "ab".repeat(32), snapshot = {id: "snapshot", digest: hash};
+  const job = {kind: "analysis", resource_id: "analysis", operation_id: "job", state: "queued",
+    model: {model_version_id: "fixture-model", bundle_sha256: hash, inference_policy_sha256: hash},
+    created_at: "2026-01-01T00:00:00Z", launch_source: {channel: "api", command: null}};
+  const view = {analysis_id: "analysis", snapshot_id: snapshot.id, snapshot_sha256: hash, job};
+  let now = 0;
+  clock.now = () => now;
+  http.request = (method, url) => {
+    if (method === "POST") return {status: 202, json: () => view};
+    assert.ok(!url.endsWith("/result"), "the download must not begin outside its deadline");
+    now = 180000;
+    return {status: 200, json: () => ({...view, result_available: true, job: {...job, state: "succeeded"}})};
+  };
+  assert.throws(() => client.default([snapshot]), /timed out/);
+});
+
 test("sustained queue thresholds require completed polls in both intake halves and after drain", async () => {
   const { client, http, clock, metrics } = await loadClient();
   let time = 0;
@@ -132,7 +160,7 @@ test("a verified result needs the resolved model and a complete classification o
     http.request = (method, url) => {
       if (url.endsWith("/result")) return { status: 200, json: () => result };
       const intake = method === "POST";
-      const job = { operation_id: "job", model: { ...result.model }, created_at: "2026-01-01T00:00:00Z",
+      const job = { kind: "analysis", resource_id: "analysis", operation_id: "job", model: { ...result.model }, created_at: "2026-01-01T00:00:00Z",
         state: intake ? "queued" : "succeeded", launch_source: intake ? intakeSource : pollSource };
       const view = { analysis_id: "analysis", snapshot_id: snapshot.id, snapshot_sha256: snapshot.digest,
         result_available: !intake, job };
@@ -193,6 +221,8 @@ test("a verified result needs the resolved model and a complete classification o
     assert.throws(() => verify(valid, apiSource, source), /launch source/);
   }
   const changes = [
+    (view, intake) => { if (intake) view.job.resource_id = "another-analysis"; },
+    (view, intake) => { if (!intake) view.job.kind = "training"; },
     (view, intake) => { if (intake) view.snapshot_sha256 = "ff".repeat(32); },
     (view, intake) => { if (intake) delete view.job.operation_id; },
     (view, intake) => { if (!intake) view.job.operation_id = "another-job"; },
@@ -253,7 +283,7 @@ test("burst records refusals and checks admitted jobs after submission and polli
     const snapshot = state[request.params.tags.owner].anchor;
     const id = "job-" + index;
     const view = {analysis_id: id, snapshot_id: snapshot.id, snapshot_sha256: snapshot.digest,
-      job: {operation_id: id, state: "queued", model, launch_source: {channel: "api", command: null}}};
+      job: {kind: "analysis", resource_id: id, operation_id: id, state: "queued", model, launch_source: {channel: "api", command: null}}};
     admitted.set(id, view);
     return {status: 202, json: () => view};
   });
@@ -293,7 +323,7 @@ test("journey deadlines include the terminal poll and the result download", asyn
       const id = "job-" + owner;
       const snapshot = "snapshot-" + owner;
       const view = {analysis_id: id, snapshot_id: snapshot, snapshot_sha256: digest,
-        job: {operation_id: id, model, launch_source: {channel: "api", command: null}}};
+        job: {kind: "analysis", resource_id: id, operation_id: id, model, launch_source: {channel: "api", command: null}}};
       switch (name) {
         case "active analyses":
           return {status: 200, json: () => []};
@@ -341,7 +371,7 @@ test("browse setup verifies the first owner's job after the second submission fa
   const digest = "ab".repeat(32);
   const model = {model_version_id: "fixture-model", bundle_sha256: digest, inference_policy_sha256: digest};
   const view = {analysis_id: "analysis-1", snapshot_id: "first", snapshot_sha256: digest,
-    job: {operation_id: "op-1", model, state: "queued", launch_source: {channel: "api", command: null}}};
+    job: {kind: "analysis", resource_id: "analysis-1", operation_id: "op-1", model, state: "queued", launch_source: {channel: "api", command: null}}};
   http.request = (_method, _url, _body, {tags: {name, owner}}) => {
     switch (name) {
       case "active analyses": return {status: 200, json: () => []};
@@ -384,7 +414,7 @@ test("a retry must return the original analysis and operation even with two HTTP
     assert.equal(requests[0].params.headers["Idempotency-Key"], requests[1].params.headers["Idempotency-Key"]);
     return requests.map((_, index) => ({ status: 202, json: () => ({
       analysis_id: "same", snapshot_id: snap.id, snapshot_sha256: snap.digest,
-      job: { operation_id: String(index), launch_source: { channel: "api", command: null },
+      job: { kind: "analysis", resource_id: "same", operation_id: String(index), launch_source: { channel: "api", command: null },
         model: {model_version_id:"fixture-model",bundle_sha256:"cd".repeat(32),inference_policy_sha256:"ef".repeat(32)} },
     }) }));
   };

@@ -11,6 +11,19 @@ import pytest
 from regimex.exports import ExportV2
 
 
+def test_corrupt_marker_preserves_later_verifications(tmp_path: Path) -> None:
+    collect = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_journeys.py"))[
+        "collect_journey_evidence"
+    ]
+    valid = {"phase": "burst", "analysis_id": str(UUID(int=2))}
+    (tmp_path / "console.log").write_bytes(
+        b"REGIMEX_VERIFIED {}\nREGIMEX_VERIFIED " + json.dumps(valid).encode()
+    )
+    with pytest.raises(ValueError, match="line 1"):
+        collect(tmp_path, interrupted=True)
+    assert json.loads((tmp_path / "verified.jsonl").read_bytes()) == valid
+
+
 @pytest.mark.parametrize("broken_summary", [False, True])
 def test_timeout_preserves_verified_jobs_and_original_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken_summary: bool

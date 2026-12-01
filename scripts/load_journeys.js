@@ -2,7 +2,7 @@ import { fail, sleep } from "k6";
 import exec from "k6/execution";
 import http from "k6/http";
 import { Counter, Trend } from "k6/metrics";
-import { checkLaunchSource, checkResult, checkStatus, integer, loadTarget, rejectionCode, validDigest } from "./load_checks.js";
+import { checkAnalysisJob, checkResult, checkStatus, integer, loadTarget, rejectionCode, validDigest } from "./load_checks.js";
 
 const api = loadTarget();
 const model = __ENV.REGIMEX_LOAD_MODEL;
@@ -114,7 +114,7 @@ function jobFrom(response, snapshot, start) {
   if (response.status !== 202) fail(`Analysis for ${snapshot.owner} returned HTTP ${response.status}`);
   const view = response.json();
   const pinned = view.job?.model;
-  checkLaunchSource(view.job);
+  checkAnalysisJob(view.job, view.analysis_id);
   if (!view.analysis_id || !view.job.operation_id || view.snapshot_id !== snapshot.id || view.snapshot_sha256 !== snapshot.digest ||
       pinned?.model_version_id !== model || !validDigest(pinned.bundle_sha256) || !validDigest(pinned.inference_policy_sha256) ||
       (__ENV.REGIMEX_LOAD_EXPECTED_BUNDLE_SHA256 && pinned.bundle_sha256 !== __ENV.REGIMEX_LOAD_EXPECTED_BUNDLE_SHA256) ||

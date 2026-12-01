@@ -96,7 +96,8 @@ export function rejectionCode(response) {
   return "unknown";
 }
 
-export function checkLaunchSource(job) {
+export function checkAnalysisJob(job, id) {
+  if (job?.kind !== "analysis" || job.resource_id !== id) fail("Status has a job for a different resource");
   if (job?.launch_source?.channel !== "api" || job.launch_source.command !== null) {
     fail("Direct API submission has an unexpected launch source");
   }
@@ -108,5 +109,5 @@ export function checkStatus(view, { id, operation, snapshot, pinned }) {
       !sameMetadata(pinned, view.job.model)) {
     fail("Status differs from the accepted analysis, operation, snapshot or model");
   }
-  checkLaunchSource(view.job);
+  checkAnalysisJob(view.job, id);
 }

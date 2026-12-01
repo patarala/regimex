@@ -58,16 +58,17 @@ def child_records(
     ids = {str(operation_id) for operation_id in operation_ids}
     records: dict[str, list[dict[str, object]]] = defaultdict(list)
     for path in paths:
-        with path.open() as stream:
+        with path.open("rb") as stream:
             for line in stream:
                 try:
                     record = json.loads(line)
-                except json.JSONDecodeError:
+                except ValueError, RecursionError:
                     continue
                 if (
                     isinstance(record, dict)
                     and record.get("logger") == "regimex.analysis"
                     and record.get("action") == "analysis_child_finished"
+                    and isinstance(record.get("operation_id"), str)
                     and record.get("operation_id") in ids
                 ):
                     records[record["operation_id"]].append(record)

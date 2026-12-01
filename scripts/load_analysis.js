@@ -3,7 +3,7 @@ import exec from "k6/execution";
 import http from "k6/http";
 import { Counter, Trend } from "k6/metrics";
 
-import { checkLaunchSource, checkResult, checkStatus, integer, loadTarget, rejectionCode, validDigest } from "./load_checks.js";
+import { checkAnalysisJob, checkResult, checkStatus, integer, loadTarget, rejectionCode, validDigest } from "./load_checks.js";
 
 const api = loadTarget();
 const model = __ENV.REGIMEX_LOAD_MODEL;
@@ -21,7 +21,8 @@ const resultTimeoutMs = 180_000;
 const drainTime = "3m30s";
 const rate = sustained && integer("REGIMEX_LOAD_RATE_PER_MINUTE", 6, 120);
 const seconds = sustained && integer("REGIMEX_LOAD_DURATION_SECONDS", 120, 600, 2);
-const jobs = sustained ? rate * seconds / 60 : Number(__ENV.REGIMEX_LOAD_JOBS);
+const jobs = sustained ? rate * seconds / 60 : integer("REGIMEX_LOAD_JOBS", 1, Number.MAX_SAFE_INTEGER);
+const clients = !sustained && integer("REGIMEX_LOAD_CLIENTS", 1, jobs);
 if (sustained && (!Number.isInteger(jobs) || jobs < 1 || jobs > 100)) {
   throw new Error("Sustained rate × seconds / 60 must request 1 to 100 whole arrivals");
 }
@@ -78,8 +79,8 @@ const scenarios = sustained ? {
   },
 } : {
   analyses: {
-    executor: "shared-iterations", vus: Number(__ENV.REGIMEX_LOAD_CLIENTS),
-    iterations: jobs, maxDuration: "5m",
+    executor: "shared-iterations", vus: clients, iterations: jobs,
+    maxDuration: `${Math.ceil(jobs / clients) * (resultTimeoutMs / 1000 + 1)}s`,
   },
 };
 
@@ -192,7 +193,7 @@ function submitAndVerify(snapshot) {
   const id = analysis.analysis_id;
   if (!id) fail("Accepted analysis has no ID");
   console.log(`REGIMEX_ACCEPTED ${JSON.stringify({ phase, analysis_id: id })}`);
-  checkLaunchSource(analysis.job);
+  checkAnalysisJob(analysis.job, id);
   const operation = analysis.job.operation_id;
   const resolved = analysis.job.model;
   if (!operation || analysis.snapshot_id !== snapshot.id || analysis.snapshot_sha256 !== snapshot.digest ||
@@ -219,6 +220,7 @@ function submitAndVerify(snapshot) {
     checkStatus(analysis, { id, operation, snapshot, pinned: resolved });
   }
   if (!analysis.result_available) fail("Successful analysis has no result");
+  if (Date.now() - start >= resultTimeoutMs) fail(`Analysis ${id} timed out`);
   const result = request("download result", path + "/result", 200);
   const elapsed = Date.now() - start;
   if (elapsed >= resultTimeoutMs) fail(`Analysis ${id} timed out`);

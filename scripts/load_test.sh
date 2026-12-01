@@ -11,9 +11,11 @@ case "${1:-}" in
         shift
         exec uv run --locked --extra ml python scripts/load_journeys.py "$@"
         ;;
-    --sustained|"") ;;
-    *) echo "Usage: sh scripts/load_test.sh [--stand [OPTIONS] | --journeys [PROFILE] | --sustained]" >&2; exit 2 ;;
 esac
+if [ "$#" -gt 0 ] && { [ "$#" -ne 1 ] || [ "$1" != --sustained ]; }; then
+    echo "Usage: sh scripts/load_test.sh [--stand [OPTIONS] | --journeys [PROFILE] | --sustained]" >&2
+    exit 2
+fi
 case "${REGIMEX_LOAD_MODEL:-}" in
     ""|active) echo "Set REGIMEX_LOAD_MODEL to an immutable model version." >&2; exit 2 ;;
 esac
