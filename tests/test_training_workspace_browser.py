@@ -83,6 +83,7 @@ class TrainingAPI:
         self.cancellations: list[str] = []
         self.active_model = PREVIOUS
         self.pages: list[str] = []
+        self.attempts: list[dict[str, Any]] = []
         self.progress_rows: list[dict[str, Any]] = []
         self.progress_kind = "epochs"
         self.progress_page_size = 512
@@ -153,6 +154,9 @@ class TrainingAPI:
                 else next(r for r in self.runs if r["run_id"] == run_id)
             )
             route.fulfill(json=row)
+            return
+        if path == f"training-runs/{RUN_ID}/attempts":
+            route.fulfill(json=self.attempts)
             return
         if path == f"training-runs/{RUN_ID}/progress":
             params = parse_qs(url.query)
@@ -1266,6 +1270,93 @@ def test_training_acknowledgement_after_navigation(browser: Any, return_before_a
             expect(page.get_by_role("heading", name="Submitted draft")).to_be_visible()
             page.get_by_role("button", name="New run", exact=True).click()
             expect(name).to_have_value("")
+    finally:
+        page.close()
+
+
+def test_reload_recovers_exact_unconfirmed_training_request(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.drop_first_training_response = True
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    bodies: list[str] = []
+    page.on("request", lambda r: bodies.append(r.post_data) if r.method == "POST" else None)
+    try:
+        page.goto(ORIGIN + "/training/new")
+        page.locator("#training-name").fill("Interrupted fit")
+        page.locator("#training-advanced-settings > summary").click()
+        page.locator("#training-parameters").fill('{"coefficient":1.00}')
+        page.get_by_role("button", name="Start training").click()
+        expect(page.locator("#training-notice")).to_contain_text("Could not connect")
+        page.reload()
+        resume = page.get_by_role("button", name="Resume submission · Interrupted fit")
+        expect(resume).to_be_visible()
+        assert len(api.posts) == 1
+        resume.click()
+        expect(page).to_have_url(ORIGIN + "/training/" + RUN_ID)
+        assert len(api.runs) == 1 and api.posts[0] == api.posts[1]
+        assert len(bodies) == 2 and bodies[0] == bodies[1] and "1.00" in bodies[0]
+        page.goto(ORIGIN + "/training/new")
+        expect(resume).to_have_count(0)
+    finally:
+        page.close()
+
+
+def test_resuming_previous_request_leaves_an_edited_draft_independent(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.drop_first_training_response = True
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    try:
+        page.goto(ORIGIN + "/training/new")
+        name = page.locator("#training-name")
+        start = page.get_by_role("button", name="Start training")
+        name.fill("Original settings")
+        start.click()
+        expect(page.locator("#training-notice")).to_contain_text("Could not connect")
+        page.reload()
+        name.fill("Next draft")
+        page.get_by_role("button", name="Resume submission · Original settings").click()
+        expect(page).to_have_url(ORIGIN + "/training/" + RUN_ID)
+        page.get_by_role("button", name="New run", exact=True).click()
+        expect(name).to_have_value("Next draft")
+        name.fill("Original settings")
+        start.click()
+        expect(page).to_have_url(ORIGIN + "/training/" + RUN_ID)
+        assert len(api.posts) == 3 and api.posts[0] == api.posts[1]
+        assert api.posts[2][:2] == api.posts[0][:2] and api.posts[2][2] != api.posts[0][2]
+    finally:
+        page.close()
+
+
+def test_failed_fit_displays_recorded_attempts_and_failure_reason(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.run["job"].update(state="failed", attempt=2)
+    api.attempts = [
+        {
+            "attempt": attempt,
+            "outcome": outcome,
+            "ended_at": "2026-03-01T10:00:00Z",
+            "failure": {"message": reason},
+            "recorded_points": 2,
+            "history": api.metrics["history"],
+        }
+        for attempt, outcome, reason in [
+            (2, "failed", "Scratch limit reached."),
+            (1, "retry", "Worker unavailable."),
+        ]
+    ]
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    try:
+        page.goto(ORIGIN + "/training/" + RUN_ID)
+        expect(page.locator("#training-attempt-summary")).to_contain_text("Scratch limit reached")
+        expect(page.locator("#training-charts figure").first).to_be_visible()
+        page.get_by_label("Attempt history").select_option("1")
+        expect(page.locator("#training-attempt-summary")).to_contain_text("Worker unavailable")
     finally:
         page.close()
 

@@ -22,7 +22,9 @@ result page shows the cause and what to try next. Open **Details** for the analy
 
 To analyze several exports with one model, select the files together. The
 button shows the file count, for example **Analyze 3 files**. Select it and
-keep the batch open while files are waiting to be submitted. Use **Resume
+keep the batch open while files are waiting to be submitted. With **Active
+model**, the service pins the version when it accepts the first analysis.
+Every remaining file in the batch uses that version. Use **Resume
 batch** after an interruption or **Retry failed** for
 unsuccessful files. Accepted analyses appear in **Experiments**.
 

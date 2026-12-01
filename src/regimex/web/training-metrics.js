@@ -330,7 +330,7 @@ function valuesTable(history, metric) {
   return {details, update};
 }
 
-function chartSeries(history, selected, fromSavedWeights) {
+function chartSeries(history, selected, fromSavedWeights, sampled) {
   const series = [];
   for (const metric of metricsToPlot) {
     const points = selected.filter(row => Number.isFinite(row[metric.field]))
@@ -350,11 +350,12 @@ function chartSeries(history, selected, fromSavedWeights) {
     const ticks = [floor, (floor + ceiling) / 2, ceiling].map(value => ({value, label: format(value)}));
     if (metric.field !== "training_loss" && points.length < selected.length &&
         (history.field === "epoch" || history.field === "update")) {
-      sampling = points.length + " of " + selected.length + " " + history.field + "s evaluated";
+      sampling = sampled ? points.length + " of " + selected.length + " saved measurements include this score"
+        : points.length + " of " + selected.length + " " + history.field + "s evaluated";
     }
     // Candidates can be evaluated in a different order from their numeric x-axis.
     const latest = points.at(-1);
-    const best = metric.field === "validation_segment_macro_f1" && !forest ?
+    const best = metric.field === "validation_segment_macro_f1" && !forest && !sampled ?
       points.reduce((first, point) => point[1] > first[1] ? point : first) : null;
     points.sort((a, b) => a[0] - b[0]);
     series.push({...metric, points, floor, ceiling, ticks, sampling, best, latestIndex: points.indexOf(latest)});
@@ -458,7 +459,7 @@ export function createTrainingMetrics() {
     seed.onchange = null;
   }
 
-  function show(historyData, result, policy, architecture) {
+  function show(historyData, result, policy, architecture, sampled = false) {
     const measured = result?.forest_validation_curve?.points;
     const fromSavedWeights = Array.isArray(measured) && measured.length > 1 && !(historyData?.fits?.length > 1);
     const data = fromSavedWeights ? {fits: measured} : historyData;
@@ -522,7 +523,7 @@ export function createTrainingMetrics() {
       if (drawn?.rows === rows && drawn.seed === seed.value && drawn.count === selected.length) return;
       const resetPage = drawn?.seed !== seed.value;
       drawn = {rows, seed: seed.value, count: selected.length};
-      const series = chartSeries(history, selected, fromSavedWeights);
+      const series = chartSeries(history, selected, fromSavedWeights, sampled);
       const axis = horizontalAxis(history, selected);
       for (const [key, view] of figures) {
         if (!series.some(metric => metric.field === key)) {

@@ -37,6 +37,18 @@ applies your JSON edits to the controls. If a value cannot be shown in the
 form, you can correct it in the editor or choose **Discard JSON edits** to
 return to your previous settings. **Start training** submits from either view.
 
+If the connection drops before you see a run ID, return to **New run** in the
+same browser tab and account. **Resume submission** sends the original settings
+and request key again. A run the service already accepted opens under its
+original ID. This also works after reloading the page when tab storage is
+available.
+
+After a failed, cancelled or retried fit, **Attempt history** shows the end
+reason and the recorded measurements for each attempt. Long attempts show up
+to 256 samples across the curve. A successful fit retains its full saved
+history. Runs completed before attempt recording was introduced can have no
+diagnostics.
+
 | Architecture | What to look for during training |
 | --- | --- |
 | Adaptive direction forest | After fitting the trees, the worker scores forests of increasing size on validation data. The saved model uses all its trees. [Forest features and weights](models.md#adaptive-direction-forest) |

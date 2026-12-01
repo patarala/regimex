@@ -73,6 +73,31 @@ async function loadWorkspace(context, entryFile = "app.js") {
   return entry.namespace;
 }
 
+test("unconfirmed training requests survive reload and belong to the submitting account", async () => {
+  const values = new Map(), sessionStorage = {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: key => values.delete(key),
+  };
+  let id = 0;
+  async function reload() {
+    const {createTrainingSubmissions} = await loadWorkspace({
+      window: {sessionStorage}, crypto: {randomUUID: () => String(++id)},
+    }, "training-submission.js");
+    return createTrainingSubmissions();
+  }
+  const first = await reload(), inFlight = new Set();
+  const body = '{"architecture_id":"tcn","parameters":{"number":9007199254740993}}';
+  const original = first.begin("alice", body, null, inFlight);
+  const reopened = await reload();
+  assert.equal(reopened.entries("bob").length, 0);
+  assert.equal(reopened.begin("alice", body, null, inFlight).key, original.key);
+  const different = reopened.begin("alice", body.replace("993", "992"), null, inFlight);
+  assert.notEqual(different.key, original.key);
+  reopened.confirm("alice", original.key);
+  assert.equal((await reload()).entries("alice")[0].key, different.key);
+});
+
 test("replaying a lost preparation acknowledgement uses the same server resource", async () => {
   const elements = new Map();
   const get = id => {
@@ -1116,7 +1141,7 @@ test("a rejected analysis shows the reason and lets the user choose another mode
   assert.notEqual(corrected.options.headers["Idempotency-Key"], rejected.options.headers["Idempotency-Key"]);
 });
 
-test("the active model is captured as an immutable version before submission", async () => {
+test("the server resolves the active model and an ambiguous retry reuses the same request", async () => {
   const ui = await workspace();
   await flush();
   void ui.select(0);
@@ -1125,7 +1150,7 @@ test("the active model is captured as an immutable version before submission", a
   ui.get("rerun-model").value = "active";
   void ui.get("rerun").click();
   const submission = ui.pending("/api/v1/analyses");
-  assert.equal(JSON.parse(submission.options.body).model_version_id, "tcn-1");
+  assert.equal(JSON.parse(submission.options.body).model_version_id, "active");
   submission.reply({error: {message: "Response unavailable"}}, 503);
   await flush();
   ui.state.activeModelId = "baseline-1";
@@ -1919,7 +1944,7 @@ async function acceptBatchFile(ui, number) {
   ui.pending("/api/v1/snapshots").reply({snapshot_id: id(2000 + number)});
   await flush();
   const call = ui.pending("/api/v1/analyses");
-  call.reply({analysis_id: id(number)});
+  call.reply({analysis_id: id(number), job: {model: {model_version_id: "tcn-1"}}});
   await flush();
   return call;
 }
@@ -2013,11 +2038,13 @@ test("batch resumes an ambiguous admission with its original key, then waits for
   const retried = ui.pending("/api/v1/analyses");
   assert.equal(retried.options.headers["Idempotency-Key"], first.options.headers["Idempotency-Key"]);
   assert.equal(retried.options.body, first.options.body);
-  retried.reply({analysis_id: id(10)});
+  assert.equal(JSON.parse(first.options.body).model_version_id, "active");
+  retried.reply({analysis_id: id(10), job: {model: {model_version_id: "new-default"}}});
   await flush();
   ui.pending("/api/v1/snapshots").reply({snapshot_id: id(2200)});
   await flush();
   const denied = ui.pending("/api/v1/analyses");
+  assert.equal(JSON.parse(denied.options.body).model_version_id, "new-default");
   denied.reply({error: {message: "Pending operation quota is exhausted."}}, 429);
   await flush();
   ui.pending(`/api/v1/analyses/${id(10)}`).reply(metadata(id(10), "running"));

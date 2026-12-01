@@ -397,6 +397,7 @@ administrator:
 | `PATCH /training-runs/{id}/name` | Change the run name using the current revision |
 | `POST /jobs/{id}/cancel` | Request cancellation of a queued or running training job |
 | `GET /training-runs/{id}/progress` | New chart samples from the current training attempt |
+| `GET /training-runs/{id}/attempts` | Unsuccessful training attempts, newest first, with outcome, end time, failure reason, measurement count and sampled history. |
 | `GET /training-runs/{id}/metrics` | Selected seed, validation interval macro-F1 and the history saved by the backend. Returns `409` until the run succeeds. |
 | `GET /training-runs/{id}/validation-score` | Model version and verified validation interval macro-F1, without the training history. |
 | `GET /training-runs/{id}/validation-comparison?other_run_id=UUID` | Paired interval macro-F1 difference (other minus first) for the owner's saved validation evaluations. Returns a 95% percentile interval for matching populations with at least two experiments, or a reason it is unavailable. |

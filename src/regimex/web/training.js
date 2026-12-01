@@ -2,6 +2,8 @@ import {$, analysisStateLabel, bindTooltip, element, launchSourceLabel, shortDat
 import {showTrainingActions} from "./training-evaluation.js";
 import {createFinalBenchmark} from "./training-benchmark.js";
 import {createTrainingMetrics} from "./training-metrics.js";
+import {createTrainingAttempts} from "./training-attempts.js";
+import {createTrainingSubmissions} from "./training-submission.js";
 import {createTrainingProgress} from "./training-progress.js";
 import {createRunArchive, finished} from "./training-archive.js";
 import {architectureName} from "./training-architectures.js";
@@ -140,12 +142,14 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   let draftRevision = 0, submittingDraft = null, acceptedDraftRun = null;
   let editedDraft = false;
   let draftRequests = new Map();
+  const submissions = createTrainingSubmissions();
+  const inFlight = new Set();
   let view = "active", listedView = null, listedOffset = 0, renderedRows = null;
   let listed = new Map();
   const form = createTrainingForm({session, eachPage, navigate});
   let preparationId = null;
   const names = createRunNameEditor({session, getRun: () => run, applyName});
-  const metrics = createTrainingMetrics();
+  const metrics = createTrainingAttempts(session, createTrainingMetrics());
   const progress = createTrainingProgress(session, metrics);
   const benchmark = createFinalBenchmark({session, action, refresh: refreshDetail});
   let comparedIds = [];
@@ -207,7 +211,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     pendingDownstream = false;
     metricsLoaded = false;
     progress.stop();
-    metrics.clear();
+    metrics.reset();
     comparison.close();
     $("training-downstream").hidden = $("training-detail").hidden = true;
     for (const id of ["training-state", "training-stage", "training-settings",
@@ -358,15 +362,35 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   }
 
   // A network error can arrive after the server committed. Reuse that exact request's key.
-  async function post(path, body, requests = pending) {
+  async function post(path, body) {
     const request = JSON.stringify([path, trainingRequestKey(body)]);
-    const key = requests.get(request) || crypto.randomUUID();
-    requests.set(request, key);
-    const options = {method: "POST", body, headers: {"Idempotency-Key": key}};
-    const result = path === api + "training-runs" ? await readRecords(path, options) : await session.json(path, options);
-    // A draft can be edited while its request is in flight, then restored to the same settings.
-    if (requests === pending && requests.get(request) === key) requests.delete(request);
+    const key = pending.get(request) || crypto.randomUUID();
+    pending.set(request, key);
+    const result = await session.json(path, {method: "POST", body, headers: {"Idempotency-Key": key}});
+    if (pending.get(request) === key) pending.delete(request);
     return result;
+  }
+
+  function showUnconfirmed() {
+    const container = $("training-unconfirmed");
+    container.replaceChildren();
+    const owner = session.value.principal.owner_id;
+    const records = submissions.entries(owner).filter(item => !inFlight.has(item.key));
+    container.hidden = records.length === 0;
+    if (records.length) {
+      let hint = "A training request has no confirmation. Resume to open the run or submit it if the service never received it.";
+      if (!submissions.persistsOnReload(owner)) hint += " Tab storage is unavailable. Resume before reloading.";
+      container.append(element("p", hint));
+    }
+    for (const record of records) {
+      const request = JSON.parse(record.body);
+      const title = request.display_name || request.architecture_id;
+      const button = element("button", "Resume submission" + (title ? " · " + title : ""), "quiet");
+      button.type = "button";
+      button.disabled = busy;
+      button.addEventListener("click", () => submitDraft(record));
+      container.append(button);
+    }
   }
 
   async function eachPage(path, isCurrent, onFirstPage) {
@@ -615,6 +639,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       facts();
       if (run.job.state !== before) void list();
       let waiting = inProgress(run.job);
+      metrics.follow(route(run.run_id) + "/attempts", run.job, run.training.policy);
       if (["running", "cancel_requested"].includes(run.job.state)) {
         // A slow history page must not delay cancellation or completion updates.
         void progress.poll(route(run.run_id) + "/progress", run.job.attempt, run.training.policy);
@@ -687,6 +712,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       return;
     }
     if (id === "new") {
+      showUnconfirmed();
       void form.open(preparationId);
       $("training-config-title").focus();
       return;
@@ -726,6 +752,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     $("training-evaluate").disabled = $("training-publish").disabled =
       $("training-final-next").disabled = $("training-delete-weights").disabled = locked || pendingDownstream;
     form.setBusy(locked || submittingDraft === draftRevision);
+    if (opened && target === "new") showUnconfirmed();
   }
 
   async function action(work) {
@@ -775,29 +802,43 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   }
   $("training-form").addEventListener("input", draftEdited);
   $("training-form").addEventListener("change", draftEdited);
-  $("training-form").addEventListener("submit", event => {
-    event.preventDefault();
-    if ($("training-submit").disabled) return;
-    void action(async () => {
-      const body = form.payload(), revision = draftRevision;
+  function submitDraft(saved) {
+    return action(async () => {
+      const owner = session.value.principal.owner_id, revision = draftRevision;
+      const body = saved?.body ?? form.payload(), fingerprint = trainingRequestKey(body);
+      const submission = submissions.begin(owner, body, saved?.key ?? draftRequests.get(fingerprint), inFlight);
+      // Resuming an earlier request must not claim the key of the draft currently in the editor.
+      if (!saved) draftRequests.set(fingerprint, submission.key);
+      inFlight.add(submission.key);
       submittingDraft = revision;
       let record;
       try {
-        record = await post(api + "training-runs", body, draftRequests);
+        record = await readRecords(api + "training-runs", {
+          method: "POST", body: submission.body, headers: {"Idempotency-Key": submission.key},
+        });
+        if (!record?.run_id) throw new Error("The service did not confirm the training run.");
+        submissions.confirm(owner, submission.key);
+        if (saved && draftRequests.get(fingerprint) === submission.key) draftRequests.delete(fingerprint);
+      } catch (error) {
+        if (!isTransientRequestError(error) && error.status !== 401)
+          submissions.confirm(owner, submission.key);
+        throw error;
       } finally {
+        inFlight.delete(submission.key);
         if (submittingDraft === revision) {
           submittingDraft = null;
           form.setBusy(busy);
         }
+        if (opened && target === "new" && session.value?.principal.owner_id === owner) showUnconfirmed();
       }
       if (revision !== draftRevision) {
         if (opened) void list();
         return;
       }
-      discardDraft();
+      if (!saved || !editedDraft) discardDraft();
       if (!opened || target !== "new") {
         // Back to the submitted form should open the accepted run. A new draft starts separately.
-        acceptedDraftRun = record.run_id;
+        if (!saved || !editedDraft) acceptedDraftRun = record.run_id;
         if (opened) void list();
         return;
       }
@@ -806,6 +847,10 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       navigate(runPath(record.run_id, "active"), true);
       void list();
     });
+  }
+  $("training-form").addEventListener("submit", event => {
+    event.preventDefault();
+    if (!$("training-submit").disabled) void submitDraft();
   });
   $("training-cancel").addEventListener("click", () => action(async stamp => {
     const job = await session.json(api + "jobs/" + encodeURIComponent(run.run_id) + "/cancel", {method: "POST"});

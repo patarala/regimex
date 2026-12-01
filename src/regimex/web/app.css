@@ -1624,6 +1624,9 @@ iframe {
 #training-metrics {
   container-type: inline-size;
 }
+#training-metrics[data-attempt-preview] #training-metric-data {
+  display: none;
+}
 #training-score span {
   white-space: nowrap;
 }

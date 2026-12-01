@@ -29,7 +29,7 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
     // A previously selected published version remains selectable while browsing another page.
     if (selected && selected !== "active" && !choices.some(([id]) => id === selected))
       choices.unshift([selected, selected]);
-    if (activeModelId) choices.unshift(["active", `Active model · ${activeModelId}`]);
+    if (activeModelId) choices.unshift(["active", "Active model"]);
     const placeholder = choices.length ? "Choose a published model"
       : modelOffset ? "No models on this page" : "No published models";
     select.replaceChildren(option("", placeholder));
@@ -105,7 +105,7 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
   }
 
   function selectedModel(name) {
-    return $(name).value === "active" ? activeModelId : $(name).value;
+    return $(name).value;
   }
   $("upload-model").addEventListener("change", updateActions);
   $("rerun-model").addEventListener("change", updateActions);

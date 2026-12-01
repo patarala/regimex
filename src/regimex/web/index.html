@@ -328,6 +328,7 @@
                 </div>
               </details>
             </details>
+            <div id="training-unconfirmed" class="notice" hidden></div>
             <form id="training-form" class="training-form">
               <fieldset id="training-fields" aria-label="Training configuration">
                 <div class="training-form-grid">
@@ -415,6 +416,11 @@
             <p id="training-progress-notice" class="hint" role="status" hidden>Could not update the charts. Retrying…</p>
             <p id="training-metric-error" class="notice error" role="status" hidden></p>
             <button id="training-cancel" type="button" class="quiet" hidden>Cancel training</button>
+            <section id="training-attempts" class="training-section" hidden>
+              <label id="training-attempt-label">Attempt history <select id="training-attempt"></select></label>
+              <p id="training-attempt-summary" class="hint" role="status" hidden></p>
+              <button id="training-attempt-retry" type="button" class="quiet" hidden>Reload attempt history</button>
+            </section>
             <section id="training-metrics" class="training-section" aria-labelledby="training-metrics-title" hidden>
               <h3 id="training-metrics-title">Training metrics</h3>
               <p id="training-score"></p>

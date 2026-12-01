@@ -145,6 +145,12 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
     if (current !== batch) return;
     row.detail.textContent = "Submitting";
     const accepted = await requestAnalysis(session, row.snapshotId, batch.model, row.key);
+    if (!accepted?.analysis_id) throw new Error("The service did not confirm the analysis. Resume to check it.");
+    if (batch.model === "active") {
+      const version = accepted.job?.model?.model_version_id;
+      if (!version || version === "active") throw new Error("The service did not confirm the batch model. Resume to check the first analysis.");
+      batch.model = version;
+    }
     row.analysisId = accepted.analysis_id;
     row.phase = "active";
     row.detail.textContent = "Queued";
