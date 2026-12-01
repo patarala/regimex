@@ -18,7 +18,7 @@ from regimex.admin_contracts import (
     RequestDigest,
     RequestFingerprint,
 )
-from regimex.api import _json_dependency, _launch_source, _request_body
+from regimex.api_operations import submission_source
 from regimex.benchmark_contracts import (
     BenchmarkView,
     RegistryState,
@@ -28,6 +28,7 @@ from regimex.benchmark_contracts import (
 from regimex.benchmarks import DatasetHistory
 from regimex.contracts import Identifier, StrictModel
 from regimex.directions import DEFAULT_ANALYSIS_PROFILE, AnalysisConfig
+from regimex.http_json import json_body, json_body_schema
 from regimex.operations import LaunchSource
 from regimex.service_contracts import Principal, RegistryIdentifier
 from regimex.storage import json_bytes
@@ -140,15 +141,13 @@ def install_benchmark_routes(
 ) -> None:
     Identity = Annotated[Principal, Depends(authenticate)]
     Key = Annotated[Identifier, Header(alias="Idempotency-Key")]
-    DatasetBody = Annotated[DatasetHistoryRequest, Depends(_json_dependency(DatasetHistoryRequest))]
-    HistoryBody = Annotated[DatasetHistory, Depends(_json_dependency(DatasetHistory))]
-    InventoryBody = Annotated[InventoryRequest, Depends(_json_dependency(InventoryRequest))]
-    ReserveBody = Annotated[BenchmarkRequest, Depends(_json_dependency(BenchmarkRequest))]
-    PreparationBody = Annotated[TrainingPreparation, Depends(_json_dependency(TrainingPreparation))]
-    ModelBody = Annotated[FrozenModelRequest, Depends(_json_dependency(FrozenModelRequest))]
-    ReferenceBody = Annotated[
-        FinalReferenceRequest, Depends(_json_dependency(FinalReferenceRequest))
-    ]
+    DatasetBody = Annotated[DatasetHistoryRequest, Depends(json_body(DatasetHistoryRequest))]
+    HistoryBody = Annotated[DatasetHistory, Depends(json_body(DatasetHistory))]
+    InventoryBody = Annotated[InventoryRequest, Depends(json_body(InventoryRequest))]
+    ReserveBody = Annotated[BenchmarkRequest, Depends(json_body(BenchmarkRequest))]
+    PreparationBody = Annotated[TrainingPreparation, Depends(json_body(TrainingPreparation))]
+    ModelBody = Annotated[FrozenModelRequest, Depends(json_body(FrozenModelRequest))]
+    ReferenceBody = Annotated[FinalReferenceRequest, Depends(json_body(FinalReferenceRequest))]
     app.state.request_models += (
         DatasetHistoryRequest,
         DatasetHistory,
@@ -176,7 +175,7 @@ def install_benchmark_routes(
         return service.preparation_inventory(identity, dataset_id, final_dataset_id)
 
     @app.post(
-        "/api/v1/training-options/selection", openapi_extra=_request_body(TrainingPreparation)
+        "/api/v1/training-options/selection", openapi_extra=json_body_schema(TrainingPreparation)
     )
     def prepare_selection(identity: Identity, intake: PreparationBody) -> PreparedSelection:
         view = service.prepare_selection(identity, intake)
@@ -185,7 +184,7 @@ def install_benchmark_routes(
     @app.post(
         "/api/v1/benchmarks/reference-sets",
         status_code=201,
-        openapi_extra=_request_body(FinalReferenceRequest),
+        openapi_extra=json_body_schema(FinalReferenceRequest),
     )
     def import_final_references(
         identity: Identity,
@@ -212,20 +211,22 @@ def install_benchmark_routes(
         return _reference(record)
 
     @app.post(
-        "/api/v1/benchmarks/history/datasets", openapi_extra=_request_body(DatasetHistoryRequest)
+        "/api/v1/benchmarks/history/datasets", openapi_extra=json_body_schema(DatasetHistoryRequest)
     )
     def register_dataset(identity: Identity, intake: DatasetBody) -> RegistryState:
         return service.register_dataset_history(identity, intake.dataset_id)
 
-    @app.post("/api/v1/benchmarks/history/import", openapi_extra=_request_body(DatasetHistory))
+    @app.post("/api/v1/benchmarks/history/import", openapi_extra=json_body_schema(DatasetHistory))
     def import_history(identity: Identity, intake: HistoryBody) -> RegistryState:
         return service.import_history(identity, intake)
 
-    @app.post("/api/v1/benchmarks/attest", openapi_extra=_request_body(InventoryRequest))
+    @app.post("/api/v1/benchmarks/attest", openapi_extra=json_body_schema(InventoryRequest))
     def attest(identity: Identity, intake: InventoryBody) -> RegistryState:
         return service.attest(identity, intake.source_namespaces, intake.statement)
 
-    @app.post("/api/v1/benchmarks", status_code=201, openapi_extra=_request_body(BenchmarkRequest))
+    @app.post(
+        "/api/v1/benchmarks", status_code=201, openapi_extra=json_body_schema(BenchmarkRequest)
+    )
     def reserve(identity: Identity, intake: ReserveBody, response: Response) -> BenchmarkView:
         benchmark = service.reserve(
             identity, intake.benchmark_id, intake.dataset_id, intake.reference_set_id
@@ -244,9 +245,10 @@ def install_benchmark_routes(
     def selection_start(benchmark_id: RegistryIdentifier, identity: Identity) -> BenchmarkView:
         return service.start_selection(identity, benchmark_id)
 
-    @app.post("/api/v1/benchmarks/freeze", openapi_extra=_request_body(FrozenModelRequest))
+    @app.post("/api/v1/benchmarks/freeze", openapi_extra=json_body_schema(FrozenModelRequest))
     @app.post(
-        "/api/v1/benchmarks/{benchmark_id}/freeze", openapi_extra=_request_body(FrozenModelRequest)
+        "/api/v1/benchmarks/{benchmark_id}/freeze",
+        openapi_extra=json_body_schema(FrozenModelRequest),
     )
     def freeze(
         benchmark_id: RegistryIdentifier, identity: Identity, intake: ModelBody
@@ -261,12 +263,12 @@ def install_benchmark_routes(
     @app.post(
         "/api/v1/benchmarks/evaluations",
         status_code=202,
-        openapi_extra=_request_body(FrozenModelRequest),
+        openapi_extra=json_body_schema(FrozenModelRequest),
     )
     @app.post(
         "/api/v1/benchmarks/{benchmark_id}/evaluations",
         status_code=202,
-        openapi_extra=_request_body(FrozenModelRequest),
+        openapi_extra=json_body_schema(FrozenModelRequest),
     )
     def evaluate_final(
         benchmark_id: RegistryIdentifier,
@@ -281,7 +283,7 @@ def install_benchmark_routes(
             benchmark_id,
             intake.model_version_id,
             idempotency_key=idempotency_key,
-            launch_source=_launch_source(http_request, identity),
+            launch_source=submission_source(http_request, identity),
         )
         response.headers["Location"] = f"/api/v1/evaluations/{record.run_id}"
         return _run(record)

@@ -52,6 +52,7 @@ Paths below are relative to `src/regimex/`.
 | --- | --- | --- |
 | Browser | `web/` | Analysis, model training and integration connection management |
 | HTTP | `api.py`, `auth_api.py`, `admin_api.py`, `benchmark_api.py`, `integration_api.py`, `deletion_api.py` | Authenticate requests, validate inputs and call application workflows |
+| Shared HTTP contracts | `http_json.py`, `api_operations.py` | Parse strict JSON request bodies, describe them in OpenAPI and expose the same job representation across routes |
 | Workflows | `application/` | Check access, manage snapshots and jobs, train and publish model versions |
 | Persistence | `infrastructure/` | Database transactions, migrations, queue and object storage |
 | Workers | `service_worker.py`, `computation_worker.py` | Claim tasks, supervise child processes and recover unfinished work |

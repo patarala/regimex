@@ -50,7 +50,7 @@ from regimex.admin_contracts import (
     TrainingSpec,
     distinct_snapshot_selections,
 )
-from regimex.api import OperationView, _json_dependency, _launch_source, _operation, _request_body
+from regimex.api_operations import OperationView, submission_source
 from regimex.contracts import Identifier, StrictModel
 from regimex.data_catalog import (
     CURRENT_TRAINING_SEMANTICS,
@@ -67,6 +67,7 @@ from regimex.directions import (
 from regimex.external_evaluations import ExternalEvaluation
 from regimex.external_latency import ExternalLatencyEvidence
 from regimex.history_contracts import DisplayName, DisplayNameUpdate
+from regimex.http_json import json_body, json_body_schema
 from regimex.mixed_scores import MixedSelectionProtocol
 from regimex.model_registry import (
     LEGACY_SEGMENT_MOE_ID,
@@ -514,7 +515,7 @@ def _run(record: AdminRunRecord, *, include_final: bool = False) -> AdminRunView
         )
     return AdminRunView(
         run_id=record.run_id,
-        job=_operation(record.operation),
+        job=OperationView.from_operation(record.operation),
         training=training,
         final_benchmark_id=record.spec.benchmark_id
         if include_final and isinstance(record.spec, EvaluationSpec)
@@ -581,15 +582,15 @@ def install_admin_routes(
     Key = Annotated[Identifier, Header(alias="Idempotency-Key")]
     Limit = Annotated[int, Query(ge=1, le=100)]
     Offset = Annotated[int, Query(ge=0, le=1_000_000)]
-    DatasetBody = Annotated[DatasetRequest, Depends(_json_dependency(DatasetRequest))]
-    ReferenceBody = Annotated[ReferenceRequest, Depends(_json_dependency(ReferenceRequest))]
-    TrainingBody = Annotated[TrainingRunRequest, Depends(_json_dependency(TrainingRunRequest))]
-    NameBody = Annotated[DisplayNameUpdate, Depends(_json_dependency(DisplayNameUpdate))]
-    ArchiveBody = Annotated[TrainingArchiveUpdate, Depends(_json_dependency(TrainingArchiveUpdate))]
-    EvaluationBody = Annotated[EvaluationRequest, Depends(_json_dependency(EvaluationRequest))]
-    PublicationBody = Annotated[PublicationRequest, Depends(_json_dependency(PublicationRequest))]
-    PreparationBody = Annotated[PreparationRequest, Depends(_json_dependency(PreparationRequest))]
-    RetryBody = Annotated[PreparationRetry, Depends(_json_dependency(PreparationRetry))]
+    DatasetBody = Annotated[DatasetRequest, Depends(json_body(DatasetRequest))]
+    ReferenceBody = Annotated[ReferenceRequest, Depends(json_body(ReferenceRequest))]
+    TrainingBody = Annotated[TrainingRunRequest, Depends(json_body(TrainingRunRequest))]
+    NameBody = Annotated[DisplayNameUpdate, Depends(json_body(DisplayNameUpdate))]
+    ArchiveBody = Annotated[TrainingArchiveUpdate, Depends(json_body(TrainingArchiveUpdate))]
+    EvaluationBody = Annotated[EvaluationRequest, Depends(json_body(EvaluationRequest))]
+    PublicationBody = Annotated[PublicationRequest, Depends(json_body(PublicationRequest))]
+    PreparationBody = Annotated[PreparationRequest, Depends(json_body(PreparationRequest))]
+    RetryBody = Annotated[PreparationRetry, Depends(json_body(PreparationRetry))]
     app.state.request_models += (
         PreparationRequest,
         PreparationRetry,
@@ -605,13 +606,13 @@ def install_admin_routes(
     @app.put(
         "/api/v1/training-preparations/{preparation_id}",
         status_code=202,
-        openapi_extra=_request_body(PreparationRequest),
+        openapi_extra=json_body_schema(PreparationRequest),
     )
     def prepare_data(
         preparation_id: UUID, identity: Identity, intake: PreparationBody, http_request: Request
     ) -> PreparationView:
         return service.start_preparation(
-            identity, preparation_id, intake, _launch_source(http_request, identity)
+            identity, preparation_id, intake, submission_source(http_request, identity)
         )
 
     @app.get("/api/v1/training-preparations/{preparation_id}")
@@ -624,7 +625,7 @@ def install_admin_routes(
 
     @app.post(
         "/api/v1/training-preparations/{preparation_id}/retry",
-        openapi_extra=_request_body(PreparationRetry),
+        openapi_extra=json_body_schema(PreparationRetry),
     )
     def retry_preparation(
         preparation_id: UUID, identity: Identity, retry: RetryBody
@@ -639,7 +640,7 @@ def install_admin_routes(
             201: {"model": DatasetView, "description": "Dataset created from snapshots"},
             202: {"model": AdminRunView, "description": "Dataset generation queued"},
         },
-        openapi_extra=_request_body(DatasetRequest),
+        openapi_extra=json_body_schema(DatasetRequest),
     )
     def create_dataset(
         identity: Identity,
@@ -657,7 +658,7 @@ def install_admin_routes(
                     dataset_id=f"dataset-{uuid4().hex}", plan=request.plan, splits=request.splits
                 ),
                 idempotency_key=idempotency_key,
-                launch_source=_launch_source(http_request, identity),
+                launch_source=submission_source(http_request, identity),
                 request_sha256=digest,
             )
             response.status_code = 202
@@ -710,7 +711,7 @@ def install_admin_routes(
             201: {"model": ReferenceView, "description": "Human references imported"},
             202: {"model": AdminRunView, "description": "Automatic reference generation queued"},
         },
-        openapi_extra=_request_body(ReferenceRequest),
+        openapi_extra=json_body_schema(ReferenceRequest),
     )
     def create_references(
         identity: Identity,
@@ -732,7 +733,7 @@ def install_admin_routes(
                     analysis_profile_id=request.analysis_profile_id,
                 ),
                 idempotency_key=idempotency_key,
-                launch_source=_launch_source(http_request, identity),
+                launch_source=submission_source(http_request, identity),
                 request_sha256=fingerprint,
             )
             response.status_code = 202
@@ -792,7 +793,7 @@ def install_admin_routes(
         return service.get_reference_annotations(identity, reference_set_id)
 
     @app.post(
-        "/api/v1/training-runs", status_code=202, openapi_extra=_request_body(TrainingRunRequest)
+        "/api/v1/training-runs", status_code=202, openapi_extra=json_body_schema(TrainingRunRequest)
     )
     def train(
         identity: Identity,
@@ -812,13 +813,15 @@ def install_admin_routes(
             idempotency_key=idempotency_key,
             request_sha256=fingerprint,
             display_name=intake.display_name,
-            launch_source=_launch_source(http_request, identity, command="regimex submit-training"),
+            launch_source=submission_source(
+                http_request, identity, command="regimex submit-training"
+            ),
         )
         response.headers["Location"] = f"/api/v1/training-runs/{record.run_id}"
         return _run(record)
 
     @app.post(
-        "/api/v1/evaluations", status_code=202, openapi_extra=_request_body(EvaluationRequest)
+        "/api/v1/evaluations", status_code=202, openapi_extra=json_body_schema(EvaluationRequest)
     )
     def evaluate(
         identity: Identity,
@@ -831,18 +834,20 @@ def install_admin_routes(
             identity,
             EvaluationSpec(**intake.model_dump()),
             idempotency_key=idempotency_key,
-            launch_source=_launch_source(http_request, identity),
+            launch_source=submission_source(http_request, identity),
         )
         response.headers["Location"] = f"/api/v1/evaluations/{record.run_id}"
         return _run(record)
 
     @app.post(
-        "/api/v1/models/publish", status_code=202, openapi_extra=_request_body(PublicationRequest)
+        "/api/v1/models/publish",
+        status_code=202,
+        openapi_extra=json_body_schema(PublicationRequest),
     )
     @app.post(
         "/api/v1/models/{model_version_id}/publish",
         status_code=202,
-        openapi_extra=_request_body(PublicationRequest),
+        openapi_extra=json_body_schema(PublicationRequest),
     )
     def publish(
         model_version_id: ImmutableModelVersion,
@@ -857,7 +862,7 @@ def install_admin_routes(
             identity,
             spec,
             idempotency_key=idempotency_key,
-            launch_source=_launch_source(http_request, identity),
+            launch_source=submission_source(http_request, identity),
         )
         response.headers["Location"] = f"/api/v1/admin-runs/{record.run_id}"
         return _run(record)
@@ -875,7 +880,7 @@ def install_admin_routes(
     @app.patch(
         "/api/v1/training-runs/archive",
         status_code=204,
-        openapi_extra=_request_body(TrainingArchiveUpdate),
+        openapi_extra=json_body_schema(TrainingArchiveUpdate),
     )
     def set_training_archive(identity: Identity, edit: ArchiveBody) -> Response:
         service.set_training_archive(identity, edit.run_ids, archived=edit.archived)
@@ -886,7 +891,7 @@ def install_admin_routes(
         return checked_run(identity, run_id, "training")
 
     @app.patch(
-        "/api/v1/training-runs/{run_id}/name", openapi_extra=_request_body(DisplayNameUpdate)
+        "/api/v1/training-runs/{run_id}/name", openapi_extra=json_body_schema(DisplayNameUpdate)
     )
     def rename_training_run(run_id: UUID, identity: Identity, edit: NameBody) -> TrainingRunName:
         return service.rename_training_run(identity, run_id, edit)

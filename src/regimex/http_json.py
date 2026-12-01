@@ -1,0 +1,39 @@
+"""FastAPI dependencies and OpenAPI declarations for strict JSON request bodies."""
+
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from fastapi import Request
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, ValidationError
+from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException
+
+
+def json_body[T: BaseModel](model: type[T]) -> Callable[[Request], Awaitable[T]]:
+    async def parse(request: Request) -> T:
+        content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if content_type != "application/json":
+            raise HTTPException(415, "Content-Type must be application/json.")
+        body = await request.body()
+        try:
+            # Strict tuples and UUIDs use JSON validation rules. Validating an
+            # already-decoded dict would reject their ordinary JSON representation.
+            return await run_in_threadpool(model.model_validate_json, body)
+        except ValidationError as exc:
+            raise RequestValidationError(
+                exc.errors(include_input=False, include_context=False, include_url=False), body=None
+            ) from exc
+
+    return parse
+
+
+def json_body_schema(model: type[BaseModel]) -> dict[str, Any]:
+    return {
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {"schema": {"$ref": f"#/components/schemas/{model.__name__}"}}
+            },
+        }
+    }

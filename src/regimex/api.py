@@ -5,7 +5,7 @@ backend, probe computation dependencies, fit a model, or accept local file paths
 """
 
 import asyncio
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Iterator
 from io import BytesIO
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NotRequired, Protocol, TypedDict
 from uuid import UUID
@@ -17,13 +17,13 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from psycopg import Error as DatabaseError
-from pydantic import AwareDatetime, BaseModel, JsonValue, TypeAdapter, ValidationError
-from starlette.concurrency import run_in_threadpool
+from pydantic import AwareDatetime, BaseModel, JsonValue, TypeAdapter
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from regimex.access_contracts import IntegrationConnectionView
 from regimex.analysis_result import AnalysisResult
+from regimex.api_operations import OperationView, submission_source
 from regimex.application.integration_access import authorize_request, required_scopes
 from regimex.auth_contracts import ExternalIdentifier
 from regimex.contracts import MAX_INPUT_BYTES, Identifier, StrictModel
@@ -35,15 +35,12 @@ from regimex.history_contracts import (
     ExperimentNameUpdate,
     ExperimentSummary,
 )
+from regimex.http_json import json_body, json_body_schema
 from regimex.infrastructure.object_store import ObjectIntegrityError
 from regimex.model_registry import ArchitectureInfo, canonical_architecture_id
 from regimex.operations import (
     LaunchSource,
     Operation,
-    OperationFailure,
-    OperationKind,
-    OperationState,
-    ResolvedModel,
     Sha256,
 )
 from regimex.service_contracts import (
@@ -180,23 +177,6 @@ class SnapshotView(StrictModel):
     content_sha256: str
     created_at: AwareDatetime
     export_url: str
-
-
-class OperationView(StrictModel):
-    operation_id: UUID
-    kind: OperationKind
-    launch_source: LaunchSource | None = None
-    resource_id: str
-    state: OperationState
-    stage: str
-    attempt: int
-    max_attempts: int
-    model: ResolvedModel | None
-    created_at: AwareDatetime
-    updated_at: AwareDatetime
-    heartbeat_at: AwareDatetime | None
-    failure: OperationFailure | None
-    polling_url: str
 
 
 class AnalysisView(StrictModel):
@@ -432,44 +412,6 @@ def _snapshot(record: SnapshotRecord, *, prefix: str = "/api/v1") -> SnapshotVie
     )
 
 
-def _launch_source(
-    request: Request,
-    identity: Principal,
-    *,
-    command: Literal["regimex analyze", "regimex submit-training"] | None = None,
-) -> LaunchSource:
-    """Label an authenticated submission. The optional client marker grants no permissions."""
-    if identity.role == "integration":
-        return LaunchSource(channel="integration")
-    if "authorization" not in request.headers:
-        return LaunchSource(channel="web")
-    if command and request.headers.getlist("x-regimex-command") == [
-        command.removeprefix("regimex ")
-    ]:
-        return LaunchSource(channel="cli", command=command)
-    return LaunchSource(channel="api")
-
-
-def _operation(operation: Operation, *, prefix: str = "/api/v1") -> OperationView:
-    # Fencing tokens and request/idempotency material remain internal to workers.
-    return OperationView(
-        operation_id=operation.operation_id,
-        kind=operation.kind,
-        resource_id=operation.resource_id,
-        state=operation.state,
-        stage=operation.stage,
-        attempt=operation.attempt,
-        max_attempts=operation.max_attempts,
-        model=operation.model,
-        created_at=operation.created_at,
-        updated_at=operation.updated_at,
-        heartbeat_at=operation.heartbeat_at,
-        failure=operation.failure,
-        polling_url=f"{prefix}/jobs/{operation.operation_id}",
-        launch_source=operation.launch_source,
-    )
-
-
 def _analysis(record: AnalysisSummary, *, prefix: str = "/api/v1") -> AnalysisView:
     return AnalysisView(
         analysis_id=record.analysis_id,
@@ -480,7 +422,7 @@ def _analysis(record: AnalysisSummary, *, prefix: str = "/api/v1") -> AnalysisVi
         source_snapshot_id=record.source_snapshot_id,
         instrument_ids=record.instrument_ids,
         step_count=record.step_count,
-        job=_operation(record.operation, prefix=prefix),
+        job=OperationView.from_operation(record.operation, prefix=prefix),
         result_url=f"{prefix}/analyses/{record.analysis_id}/result",
         result_available=record.result_available,
         report_url=f"{prefix}/analyses/{record.analysis_id}/report",
@@ -502,33 +444,6 @@ def _model(record: ModelRecord) -> ModelView:
 
 def _prefix(identity: Principal) -> str:
     return "/api/v1/integration" if identity.run_scope is not None else "/api/v1"
-
-
-def _json_dependency[T: BaseModel](model: type[T]) -> Callable[[Request], Awaitable[T]]:
-    async def parse(request: Request) -> T:
-        content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-        if content_type != "application/json":
-            raise HTTPException(415, "Content-Type must be application/json.")
-        body = await request.body()
-        try:
-            # Strict tuples and UUIDs use JSON validation rules. Validating an
-            # already-decoded dict would reject their ordinary JSON representation.
-            return await run_in_threadpool(model.model_validate_json, body)
-        except ValidationError as exc:
-            raise RequestValidationError(exc.errors(), body=None) from exc
-
-    return parse
-
-
-def _request_body(model: type[BaseModel]) -> dict[str, Any]:
-    return {
-        "requestBody": {
-            "required": True,
-            "content": {
-                "application/json": {"schema": {"$ref": f"#/components/schemas/{model.__name__}"}}
-            },
-        }
-    }
 
 
 class _API(FastAPI):
@@ -724,9 +639,9 @@ def create_app(
         return identity
 
     Identity = Annotated[Principal, Depends(principal)]
-    Export = Annotated[ExportV2, Depends(_json_dependency(ExportV2))]
-    Intake = Annotated[AnalysisRequest, Depends(_json_dependency(AnalysisRequest))]
-    NameUpdate = Annotated[ExperimentNameUpdate, Depends(_json_dependency(ExperimentNameUpdate))]
+    Export = Annotated[ExportV2, Depends(json_body(ExportV2))]
+    Intake = Annotated[AnalysisRequest, Depends(json_body(AnalysisRequest))]
+    NameUpdate = Annotated[ExperimentNameUpdate, Depends(json_body(ExperimentNameUpdate))]
     Limit = Annotated[int, Query(ge=1, le=100)]
     Offset = Annotated[int, Query(ge=0, le=1_000_000)]
 
@@ -760,7 +675,7 @@ def create_app(
             scopes=identity.integration_scopes,
         )
 
-    @app.post("/api/v1/validate", openapi_extra=_request_body(ExportV2))
+    @app.post("/api/v1/validate", openapi_extra=json_body_schema(ExportV2))
     def validate_export(identity: Identity, export: Export) -> ValidationResult:
         if identity.role == "integration" and export.source.source_id != identity.source_namespace:
             raise Forbidden("The export source is outside this integration credential's scope.")
@@ -776,7 +691,7 @@ def create_app(
             instrument_ids=tuple(item.instrument_id for item in export.instruments),
         )
 
-    @app.post("/api/v1/snapshots", status_code=201, openapi_extra=_request_body(ExportV2))
+    @app.post("/api/v1/snapshots", status_code=201, openapi_extra=json_body_schema(ExportV2))
     def create_snapshot(identity: Identity, export: Export, response: Response) -> SnapshotView:
         record = service.create_snapshot(identity, export)
         response.headers["Location"] = f"{_prefix(identity)}/snapshots/{record.snapshot_id}"
@@ -791,7 +706,7 @@ def create_app(
         response.headers["Content-Disposition"] = f'attachment; filename="{snapshot_id}.json"'
         return service.read_snapshot(identity, snapshot_id)
 
-    @app.post("/api/v1/analyses", status_code=202, openapi_extra=_request_body(AnalysisRequest))
+    @app.post("/api/v1/analyses", status_code=202, openapi_extra=json_body_schema(AnalysisRequest))
     def submit_analysis(
         identity: Identity,
         intake: Intake,
@@ -803,7 +718,7 @@ def create_app(
             identity,
             intake.snapshot_id,
             model_version_id=intake.model_version_id,
-            launch_source=_launch_source(request, identity, command="regimex analyze"),
+            launch_source=submission_source(request, identity, command="regimex analyze"),
             idempotency_key=idempotency_key,
         )
         request.state.operation_id = record.operation.operation_id
@@ -860,7 +775,8 @@ def create_app(
         )
 
     @app.patch(
-        "/api/v1/experiments/{snapshot_id}/name", openapi_extra=_request_body(ExperimentNameUpdate)
+        "/api/v1/experiments/{snapshot_id}/name",
+        openapi_extra=json_body_schema(ExperimentNameUpdate),
     )
     def rename_experiment(
         snapshot_id: UUID, payload: NameUpdate, identity: Identity
@@ -908,11 +824,13 @@ def create_app(
 
     @app.get("/api/v1/jobs/{operation_id}")
     def get_job(operation_id: UUID, identity: Identity) -> OperationView:
-        return _operation(service.get_operation(identity, operation_id), prefix=_prefix(identity))
+        return OperationView.from_operation(
+            service.get_operation(identity, operation_id), prefix=_prefix(identity)
+        )
 
     @app.post("/api/v1/jobs/{operation_id}/cancel")
     def cancel_job(operation_id: UUID, identity: Identity) -> OperationView:
-        return _operation(
+        return OperationView.from_operation(
             service.cancel_operation(identity, operation_id), prefix=_prefix(identity)
         )
 
@@ -995,7 +913,7 @@ def create_app(
         @app.post(
             "/api/v1/integration/analysis-intake",
             status_code=202,
-            openapi_extra=_request_body(ExportV2),
+            openapi_extra=json_body_schema(ExportV2),
             tags=["Integration backend"],
         )
         def integration_analysis_intake(
@@ -1012,7 +930,7 @@ def create_app(
                 snapshot.snapshot_id,
                 idempotency_key=idempotency_key,
                 retry_of=retry_of,
-                launch_source=_launch_source(request, identity),
+                launch_source=submission_source(request, identity),
             )
             request.state.operation_id = record.operation.operation_id
             prefix = _prefix(identity)

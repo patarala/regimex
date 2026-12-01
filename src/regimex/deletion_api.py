@@ -7,9 +7,9 @@ from uuid import UUID
 
 from fastapi import Depends, FastAPI, Query, Response
 
-from regimex.api import _json_dependency, _request_body
 from regimex.contracts import StrictModel
 from regimex.deletion_contracts import DeletionPreview, DeletionReceipt
+from regimex.http_json import json_body, json_body_schema
 from regimex.operations import Sha256
 from regimex.service_contracts import Principal
 
@@ -50,7 +50,7 @@ def install_deletion_routes(
     app: FastAPI, service: DeletionAPIService, *, authenticate: Callable[..., Principal]
 ) -> None:
     Identity = Annotated[Principal, Depends(authenticate)]
-    Confirmation = Annotated[DeletionConfirmation, Depends(_json_dependency(DeletionConfirmation))]
+    Confirmation = Annotated[DeletionConfirmation, Depends(json_body(DeletionConfirmation))]
     Limit = Annotated[int, Query(ge=1, le=100)]
     Offset = Annotated[int, Query(ge=0, le=1_000_000)]
     tags: list[str | Enum] = ["Resource deletion"]
@@ -68,7 +68,7 @@ def install_deletion_routes(
         "/api/v1/deletions/{plan_id}",
         tags=tags,
         responses={202: {"model": DeletionReceipt, "description": "Cleanup pending"}},
-        openapi_extra=_request_body(DeletionConfirmation),
+        openapi_extra=json_body_schema(DeletionConfirmation),
     )
     def confirm_deletion(
         plan_id: UUID, identity: Identity, confirmation: Confirmation, response: Response
