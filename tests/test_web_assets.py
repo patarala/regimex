@@ -64,15 +64,25 @@ def test_running_app_can_serve_a_new_browser_module(
     with TestClient(app) as client:
         route = "/assets/new-panel.js"
         assert client.get(route).status_code == 404
+        previous = '"unknown"'
         for version in (b"export const version = 1;", b"export const version = 2;"):
             module.write_bytes(version)
-            response = client.get(route)
+            response = client.get(route, headers={"If-None-Match": previous})
             assert response.status_code == 200
             assert response.content == version
             assert response.headers["etag"] == f'"{hashlib.sha256(version).hexdigest()}"'
-            assert response.headers["cache-control"] == "no-store"
+            previous = response.headers["etag"]
+            assert response.headers["cache-control"] == "no-cache"
+            assert (
+                client.get(route, headers={"If-None-Match": '"unrelated,*,opaque"'}).status_code
+                == 200
+            )
+            for validator in (previous, f'"older", W/{previous}', "*"):
+                unchanged = client.get(route, headers={"If-None-Match": validator})
+                assert unchanged.status_code == 304 and unchanged.content == b""
+                assert unchanged.headers["etag"] == previous
         module.unlink()
-        assert client.get(route).status_code == 404
+        assert client.get(route, headers={"If-None-Match": previous}).status_code == 404
 
 
 def test_only_direct_browser_resources_are_public(

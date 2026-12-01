@@ -5,7 +5,7 @@ import re
 from importlib.resources import files
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 
 from regimex.web.report_runtime import plot_runtime
@@ -71,7 +71,7 @@ def install_web_routes(app: FastAPI) -> None:
         app.add_api_route(path, standalone, methods=["GET"], include_in_schema=False)
 
     @app.get("/assets/{name}", include_in_schema=False)
-    def asset(name: str) -> Response:
+    def asset(name: str, request: Request) -> Response:
         match = _ASSET_NAME.fullmatch(name)
         if match is None:
             raise HTTPException(404, "Asset was not found.")
@@ -83,8 +83,11 @@ def install_web_routes(app: FastAPI) -> None:
         except FileNotFoundError, IsADirectoryError:
             # A release may replace the file between lookup and read.
             raise HTTPException(404, "Asset was not found.") from None
-        return Response(
-            body,
-            media_type=_MEDIA_TYPES[match[1]],
-            headers={**_HEADERS, "ETag": f'"{hashlib.sha256(body).hexdigest()}"'},
-        )
+        etag = f'"{hashlib.sha256(body).hexdigest()}"'
+        headers = {**_HEADERS, "Cache-Control": "no-cache", "ETag": etag}
+        for field in request.headers.getlist("if-none-match"):
+            if field.strip() == "*" or any(
+                tag.strip() in {etag, f"W/{etag}"} for tag in field.split(",")
+            ):
+                return Response(status_code=304, headers=headers)
+        return Response(body, media_type=_MEDIA_TYPES[match[1]], headers=headers)
