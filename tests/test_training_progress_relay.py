@@ -58,9 +58,10 @@ def test_short_attempt_relays_complete_rows_on_exit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(progress, "_POLL_SECONDS", 60)
+    monkeypatch.setattr(progress, "_BATCH_SIZE", 1)
     received = []
     with progress.relay_training_progress(
         tmp_path, uuid4(), lambda start, rows: received.append((start, rows))
     ):
-        (tmp_path / progress.PROGRESS_FILENAME).write_bytes(b'{"epoch":1}\n{"epoch":')
-    assert received == [(1, [{"epoch": 1}])]
+        (tmp_path / progress.PROGRESS_FILENAME).write_bytes(b'{"epoch":1}\n{"epoch":2}\n{"epoch":')
+    assert received == [(1, [{"epoch": 1}]), (2, [{"epoch": 2}])]

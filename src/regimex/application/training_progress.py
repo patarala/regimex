@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from threading import Event, Thread
+from time import monotonic
 from typing import BinaryIO
 from uuid import UUID
 
@@ -19,6 +20,7 @@ PROGRESS_FILENAME = "training-progress.jsonl"
 _ROW = TypeAdapter(dict[str, JsonValue])
 _POLL_SECONDS = 1.0
 _RETRY_SECONDS = 5.0
+_FINAL_DRAIN_SECONDS = 2.0
 _BATCH_SIZE = 256
 _MAX_LINE_BYTES = 4096
 _LOG = logging.getLogger("regimex.training")
@@ -90,10 +92,12 @@ def relay_training_progress(
         offset, end, next_cursor = 0, 0, 1
         rows: list[dict[str, JsonValue]] = []
         delay = _POLL_SECONDS
+        drain_until = None
         while True:
-            # A short failed fit can exit before the first poll. Give the last
-            # complete batch one delivery before the attempt is retired.
-            finishing = stop.wait(delay)
+            # A fast fit can leave several batches before its first poll. Flush complete
+            # rows, limiting how long a busy database can delay retiring the attempt.
+            if stop.wait(delay) and drain_until is None:
+                drain_until = monotonic() + _FINAL_DRAIN_SECONDS
             try:
                 if not rows:
                     rows, end = _read_batch(path, offset)
@@ -113,7 +117,7 @@ def relay_training_progress(
             except OSError, ValueError, psycopg.Error, ServiceError:
                 _LOG.warning("Stopped relaying live training metrics for run %s", run_id)
                 return
-            if finishing:
+            if drain_until is not None and (delay != 0 or monotonic() >= drain_until):
                 return
 
     thread = Thread(target=relay, name="regimex-training-progress", daemon=True)
