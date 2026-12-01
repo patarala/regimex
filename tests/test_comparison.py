@@ -404,8 +404,22 @@ def test_equal_source_validation_uses_same_score_for_checkpoint_report_and_paire
     assert first.pooled_macro_f1 > second.pooled_macro_f1
     assert first.equal_source_macro_f1 is not None and second.equal_source_macro_f1 is not None
     assert first.equal_source_macro_f1 < second.equal_source_macro_f1
-    render_model_comparison(tuple(results), tmp_path / "offline")
-    assert '"mixed_interval_scores"' in (tmp_path / "offline/index.html").read_text()
+    legacy = {key: value for key, value in results[0].items() if key != "equal_source_macro_f1"}
+    render_model_comparison((legacy, results[1]), tmp_path / "offline")
+    html = (tmp_path / "offline/index.html").read_text()
+    embedded = html.split('<script id="comparison-data" type="application/json">', 1)[1]
+    saved = json.loads(embedded.split("</script>", 1)[0])["evaluations"]
+    assert [item[item["primary_metric"]] for item in saved] == [
+        first.equal_source_macro_f1,
+        second.equal_source_macro_f1,
+    ]
+    for wrong_score in (None, 0.0):
+        inconsistent = {**results[1], "equal_source_macro_f1": wrong_score}
+        with pytest.raises(ValueError, match="Equal-source macro-F1 differs"):
+            render_model_comparison((results[0], inconsistent), tmp_path / "inconsistent")
+    missing = {key: value for key, value in legacy.items() if key != "mixed_interval_scores"}
+    with pytest.raises(ValueError, match="Equal-source evaluation requires source scores"):
+        render_model_comparison((missing, results[1]), tmp_path / "missing")
     paired = compare_interval_scores(*results)
     assert paired.status == "available" and paired.selection_protocol == first.protocol
     assert paired.scores == (first.equal_source_macro_f1, second.equal_source_macro_f1)

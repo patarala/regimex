@@ -354,6 +354,7 @@ class _Evaluation(_Metric):
     decoder_version: Identifier
     inference_runtime: dict[str, JsonValue]
     mixed_interval_scores: MixedIntervalScores | None = None
+    equal_source_macro_f1: Score | None = None
     primary_metric: Literal["segment_macro_f1", "equal_source_macro_f1"] = "segment_macro_f1"
     segment_macro_f1: Score
     point_macro_f1: Score
@@ -370,10 +371,16 @@ class _Evaluation(_Metric):
     experiment_statistics: list[_Experiment]
 
     def _validate_mixed_scores(self) -> None:
-        if self.primary_metric == "equal_source_macro_f1" and self.mixed_interval_scores is None:
+        summary = self.mixed_interval_scores
+        if self.primary_metric == "equal_source_macro_f1" and summary is None:
             raise ValueError("Equal-source evaluation requires source scores.")
-        if self.mixed_interval_scores is not None:
-            summary = self.mixed_interval_scores
+        expected = summary.equal_source_macro_f1 if summary is not None else None
+        if "equal_source_macro_f1" in self.model_fields_set:
+            if self.equal_source_macro_f1 != expected:
+                raise ValueError("Equal-source macro-F1 differs from its source scores.")
+        elif summary is not None:
+            self.equal_source_macro_f1 = expected
+        if summary is not None:
             if summary.pooled_macro_f1 != self.segment_macro_f1 or any(
                 row.reference_source is None for row in self.experiment_statistics
             ):
