@@ -110,6 +110,14 @@ function ownerCount(state) {
   return items.length;
 }
 
+function creationTime(timestamp) {
+  const millis = Date.parse(timestamp);
+  if (!Number.isFinite(millis)) fail("Analysis history has an invalid creation time");
+  // PostgreSQL keeps microseconds; Date.parse drops everything after milliseconds.
+  const remainder = /\.\d{3}(\d{1,3})/.exec(timestamp)?.[1] || "";
+  return { millis, micros: Number(remainder.padEnd(3, "0")) };
+}
+
 export function setup() {
   scheduled.add(jobs);
   for (const counter of [started, accepted, verified, quotaRefused, submitFailed, failed, accounted]) {
@@ -129,7 +137,9 @@ export function setup() {
     return {
       id: snapshot.snapshot_id, digest: input.content_sha256, grid: input.time_grid,
       source: input.source, instruments: input.instruments,
-      lastCreatedAt: history.items.length ? Date.parse(history.items[0].job.created_at) : null,
+      latest: history.items.length ? {
+        id: history.items[0].analysis_id, time: creationTime(history.items[0].job.created_at),
+      } : null,
     };
   });
 }
@@ -192,9 +202,11 @@ function submitAndVerify(snapshot) {
     (expectedPolicy !== undefined && resolved.inference_policy_sha256 !== expectedPolicy)) {
     fail("Accepted analysis differs from submission");
   }
-  const created = Date.parse(analysis.job.created_at);
-  if (!Number.isFinite(created) || (snapshot.lastCreatedAt !== null && created <= snapshot.lastCreatedAt)) {
-    fail("Submission returned an analysis that predates this phase");
+  const created = creationTime(analysis.job.created_at);
+  const latest = snapshot.latest;
+  if (latest && (id === latest.id || created.millis < latest.time.millis ||
+      (created.millis === latest.time.millis && created.micros < latest.time.micros))) {
+    fail("Submission returned an existing analysis or one that predates this phase");
   }
   const path = `/analyses/${encodeURIComponent(id)}`;
   while (analysis.job.state !== "succeeded") {

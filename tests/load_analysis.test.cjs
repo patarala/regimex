@@ -117,7 +117,7 @@ test("a verified result needs the resolved model and a complete classification o
   const snapshot = { id: "snapshot", digest: "ab".repeat(32), grid: { step_count: 2 },
     source: { source_id: "exchange", source_version: "1", configuration_id: "config", run_id: "run-1",
       snapshot_id: "close", state_revision: "1", run_status: "completed", consistency: "atomic_completed_snapshot" },
-    instruments: [instrument], lastCreatedAt: null };
+    instruments: [instrument], latest: null };
   const interval = { instrument_id: "ETH/USD", start: 0, stop: 2, status: "observed", direction: "sideways" };
   const valid = {
     result_version: "2.0", analysis_id: "analysis", snapshot_id: snapshot.id, snapshot_sha256: snapshot.digest,
@@ -208,6 +208,15 @@ test("a verified result needs the resolved model and a complete classification o
   assert.deepEqual(metrics.get("analyses_verified"), classifications.map(() => 1));
   assert.equal(metrics.get("analyses_failed").length,
     invalid.length + invalidClassifications.length + 2 * invalidSources.length + changes.length);
+  snapshot.latest = {id: "previous", time: {millis: Date.parse("2026-01-01T00:00:00Z"), micros: 123}};
+  const submittedAt = fraction => verify(valid, apiSource, apiSource, view => {
+    view.job.created_at = `2026-01-01T00:00:00.000${fraction}Z`;
+  });
+  submittedAt("124");
+  submittedAt("123");
+  assert.throws(() => submittedAt("122"), /predates/);
+  snapshot.latest.id = "analysis";
+  assert.throws(() => submittedAt("123"), /existing analysis/);
 });
 
 test("only HTTPS may carry a token to a named load balancer", async () => {
