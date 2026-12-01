@@ -314,7 +314,11 @@ def test_submit_training_explains_which_settings_to_fix(
                 "error": {
                     "code": "invalid_data",
                     "message": "Request validation failed.",
-                    "details": [detail],
+                    "details": [
+                        detail,
+                        {"location": ["policy", "seeds", "1"], "message": "Invalid\nseed."},
+                        *([detail] * 4),
+                    ],
                 }
             },
         ),
@@ -325,7 +329,26 @@ def test_submit_training_explains_which_settings_to_fix(
     assert result.exit_code == 1
     assert "HTTP 422" in result.output
     assert "training_runtime.threads: Input should be greater than or equal to 1" in result.output
+    assert "policy.seeds.1: Invalid seed." in result.output
+    assert "1 more validation error." in result.output
     assert "private-value" not in result.output
+
+
+@pytest.mark.parametrize("with_length", [True, False])
+def test_oversized_error_details_preserve_http_status(
+    command: list[str], monkeypatch: pytest.MonkeyPatch, with_length: bool
+) -> None:
+    def service(_request: httpx2.Request) -> httpx2.Response:
+        response = reply(422, {"error": {"message": "x" * (65 * 1024)}})
+        if not with_length:
+            del response.headers["Content-Length"]
+        return response
+
+    mock_http(monkeypatch, service)
+    result = CliRunner().invoke(app, [*command, "--analysis-id", ANALYSIS_ID])
+    assert result.exit_code == 1
+    assert "Service returned HTTP 422." in result.output
+    assert "65,536 bytes" in result.output
 
 
 @pytest.mark.parametrize(("resume", "recorded_grid"), [(False, True), (True, True), (True, False)])

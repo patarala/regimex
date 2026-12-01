@@ -81,7 +81,8 @@ def _service_error(body: bytes) -> str:
         field = display_text(".".join(location))[:200] or "Request"
         message += f"\n  {field}: {display_text(detail['message'])[:300]}"
     if len(details) > 5:
-        message += f"\n  {len(details) - 5} more validation errors."
+        remaining = len(details) - 5
+        message += f"\n  {remaining} more validation error{'s' if remaining != 1 else ''}."
     return message
 
 
@@ -89,14 +90,15 @@ async def _response_bytes(response: httpx2.Response, limit: int) -> bytes:
     if response.headers.get("content-encoding", "identity").lower() != "identity":
         raise ValueError("The service returned an unsupported content encoding.")
     length = response.headers.get("content-length")
-    if length is not None and (
-        not length.isascii() or not length.isdecimal() or int(length) > limit
-    ):
-        raise ValueError("The response has an invalid or oversized Content-Length.")
+    if length is not None and (not length.isascii() or not length.isdecimal()):
+        raise ValueError("The response has an invalid Content-Length.")
+    too_large = f"The service returned an oversized response (limit {limit:,} bytes)."
+    if length is not None and int(length) > limit:
+        raise ValueError(too_large)
     data = bytearray()
     async for chunk in response.aiter_raw():
         if len(data) + len(chunk) > limit:
-            raise ValueError("The response exceeded its size limit.")
+            raise ValueError(too_large)
         data.extend(chunk)
     if length is not None and len(data) != int(length):
         raise ValueError("The service returned an incomplete response.")
@@ -124,7 +126,11 @@ async def _checked_body(
     if response.status_code != expected_status:
         message = f"Service returned HTTP {response.status_code}."
         if actual_type == "application/json":
-            detail = _service_error(await _response_bytes(response, _JSON_LIMIT))
+            try:
+                body = await _response_bytes(response, _JSON_LIMIT)
+            except ValueError as error:
+                raise RuntimeError(f"{message} Could not read the error details. {error}") from None
+            detail = _service_error(body)
             if detail:
                 message += " " + detail
         raise RuntimeError(message)
