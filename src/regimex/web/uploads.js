@@ -27,14 +27,6 @@ export async function readExport(file) {
   return text;
 }
 
-export function requestAnalysis(session, snapshotId, model, key) {
-  return session.json("/api/v1/analyses", {
-    method: "POST",
-    body: {snapshot_id: snapshotId, model_version_id: model},
-    headers: {"Idempotency-Key": key},
-  });
-}
-
 function fileRow(file, openAnalysis, retryFailed) {
   const row = document.createElement("li");
   const name = document.createElement("strong");
@@ -62,7 +54,7 @@ function fileRow(file, openAnalysis, retryFailed) {
   return entry;
 }
 
-export function createBatch({session, openAnalysis, updateActions, refreshHistory}) {
+export function createBatch({session, openAnalysis, updateActions, refreshHistory, submissions}) {
   let current = null;
   let timer = null;
   let read = null;
@@ -95,6 +87,7 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
     $("classify").hidden = false;
     $("classify").textContent = "Analyze";
     updateActions();
+    submissions.render();
   }
   function choose(files) {
     current = {rows: files.map(file => fileRow(file, openAnalysis, retryFailed)), model: null, workspace: session.epoch,
@@ -144,13 +137,9 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
     }
     if (current !== batch) return;
     row.detail.textContent = "Submitting";
-    const accepted = await requestAnalysis(session, row.snapshotId, batch.model, row.key);
-    if (!accepted?.analysis_id) throw new Error("The service did not confirm the analysis. Resume to check it.");
-    if (batch.model === "active") {
-      const version = accepted.job?.model?.model_version_id;
-      if (!version || version === "active") throw new Error("The service did not confirm the batch model. Resume to check the first analysis.");
-      batch.model = version;
-    }
+    const accepted = await submissions.request({snapshotId: row.snapshotId, model: batch.model,
+      key: row.key, batch: true, label: row.file.name});
+    if (batch.model === "active") batch.model = accepted.job.model.model_version_id;
     row.analysisId = accepted.analysis_id;
     row.phase = "active";
     row.detail.textContent = "Queued";
@@ -281,7 +270,8 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
     }
     render(current);
   }
-  return {choose, clear, forgetDeleted, setVisible, start, get selected() { return Boolean(current); },
+  return {choose, clear, forgetDeleted, setVisible, start, ownsRequest: key => current?.rows.some(row => row.key === key),
+    get selected() { return Boolean(current); },
     get ready() { return Boolean(current && !current.model); },
     get locked() { return Boolean(current?.model); }};
 }

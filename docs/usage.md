@@ -17,16 +17,24 @@ export](../src/regimex/web/mixed-market.json) or
 
 The worker continues if you leave the page. Find the result in **Experiments**
 or return to its URL. If the connection drops during submission, use **Retry
-request** in the same tab to recover the request. If processing fails, the
-result page shows the cause and what to try next. Open **Details** for the analysis ID.
+request**. After a reload, open **Analyses** in the same tab and account and
+choose **Resume analysis** under **New analysis**. When tab storage is
+available, this resends the original request for the saved experiment. If the
+service already accepted it, you get the original analysis and model version.
+To start a separate analysis with the same settings, choose **Forget request**
+and submit again. If processing fails, the result page shows the cause and
+what to try next. Open **Details** for the analysis ID.
 
 To analyze several exports with one model, select the files together. The
 button shows the file count, for example **Analyze 3 files**. Select it and
 keep the batch open while files are waiting to be submitted. With **Active
 model**, the service pins the version when it accepts the first analysis.
 Every remaining file in the batch uses that version. Use **Resume
-batch** after an interruption or **Retry failed** for
-unsuccessful files. Accepted analyses appear in **Experiments**.
+batch** after an interruption or **Retry failed** for unsuccessful files.
+If you reload, **Resume analysis** recovers an individual batch request that
+was awaiting confirmation. Find confirmed files in **Experiments**. Select
+any remaining files again and choose the first analysis's model version to
+continue with the same model.
 
 ## Read a report
 

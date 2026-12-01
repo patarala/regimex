@@ -1,7 +1,8 @@
 import {$, analysisStateLabel, launchSourceLabel, notice, setPreview} from "./ui.js";
 import {createQueueStatus} from "./queue-status.js";
 import {isTransientRequestError} from "./session.js";
-import {createBatch, readExport, requestAnalysis} from "./uploads.js";
+import {createBatch, readExport} from "./uploads.js";
+import {createAnalysisSubmissions} from "./analysis-submissions.js";
 
 const stages = {
   queued: "Waiting to start.",
@@ -35,9 +36,13 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   let retryAction = null;
   let busy = false;
   let fileEpoch = 0;
-  const unconfirmedKeys = new Map();
+  const submissions = createAnalysisSubmissions({session, resume: submitRequest, isBusy: () => busy,
+    onForget(key) {
+      if (current?.submission?.key === key) clearSelection();
+    },
+    belongsToBatch: key => batch.ownsRequest(key)});
   const queue = createQueueStatus({session, getSelection: () => current});
-  const batch = createBatch({session, openAnalysis, updateActions: models.updateActions,
+  const batch = createBatch({session, openAnalysis, submissions, updateActions: models.updateActions,
     refreshHistory: () => { void history.load(); onStorageChange(); }});
 
   function stopPolling() {
@@ -47,6 +52,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   }
 
   function setVisible(next, id = current?.id) {
+    if (next) submissions.render();
     if (visible === next) return;
     visible = next;
     batch.setVisible(next);
@@ -69,7 +75,6 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     clearCancellation();
     clearFailure();
     queue.reset();
-    unconfirmedKeys.clear();
     current = snapshot = result = exportText = retryAction = null;
     batch.clear();
     busy = false;
@@ -170,6 +175,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       exportText,
       model: models.selected("upload-model"),
       key: crypto.randomUUID(),
+      label: $("file-name").textContent,
       workspace: session.epoch,
     });
   }
@@ -183,35 +189,19 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       exportText: null,
       model: models.selected("rerun-model"),
       key: crypto.randomUUID(),
+      label: saved.run_id || saved.snapshot_id,
       workspace: session.epoch,
     });
-  }
-
-  async function admitAnalysis({snapshotId, model, key}) {
-    // Analyze and Retry must recover the same job after a lost response, even after navigation.
-    const identity = `${snapshotId}/${model}`;
-    const requestKey = unconfirmedKeys.get(identity) ?? key;
-    unconfirmedKeys.set(identity, requestKey);
-    function releaseKey() {
-      if (unconfirmedKeys.get(identity) === requestKey) unconfirmedKeys.delete(identity);
-    }
-    try {
-      const accepted = await requestAnalysis(session, snapshotId, model, requestKey);
-      releaseKey();
-      return accepted;
-    } catch (error) {
-      if (!isTransientRequestError(error)) releaseKey();
-      throw error;
-    }
   }
 
   async function submitRequest(submission) {
     if (busy || !session.value || submission.workspace !== session.epoch) return;
     busy = true;
+    submissions.render();
     onSelectionChange();
     $("delete-analysis").hidden = true;
     const workspace = session.epoch;
-    const selection = { id: null, job: null, cancelling: false };
+    const selection = { id: null, job: null, cancelling: false, submission };
     current = selection;
     result = null;
     stopPolling();
@@ -239,7 +229,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
         if (workspace === session.epoch && exportText === submission.exportText) snapshot = uploaded;
       }
       if (workspace !== session.epoch) return;
-      const analysis = await admitAnalysis(submission);
+      const analysis = await submissions.request(submission);
       historyChanged = true;
       if (current === selection) await openAnalysis(analysis.analysis_id, {focus: false});
     } catch (error) {
@@ -259,6 +249,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
         if (historyChanged) void history.load();
         onStorageChange();
         busy = false;
+        submissions.render();
         models.updateActions();
       }
     }

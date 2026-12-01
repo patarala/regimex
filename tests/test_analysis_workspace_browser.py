@@ -109,6 +109,87 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
         page.close()
 
 
+def test_reload_recovers_only_the_owners_original_analysis(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    snapshot, previous, first, second = (str(UUID(int=n)) for n in range(31, 35))
+    owner = "desk-a"
+    api = TrainingAPI(role="user")
+    models = {previous: PREVIOUS}
+    posts: list[tuple[str, str]] = []
+    accepted: dict[str, str] = {}
+
+    def metadata(analysis_id: str) -> dict[str, Any]:
+        return {
+            "analysis_id": analysis_id,
+            "snapshot_id": snapshot,
+            "run_id": "Morning market",
+            "instrument_ids": ["ETH/USD"],
+            "job": {"state": "failed", "model": {"model_version_id": models[analysis_id]}},
+            "result_available": False,
+            "report_available": False,
+        }
+
+    def submit(route: Any) -> None:
+        key = route.request.headers["idempotency-key"]
+        assert route.request.post_data_json == {
+            "snapshot_id": snapshot,
+            "model_version_id": "active",
+        }
+        posts.append((key, route.request.post_data))
+        if key not in accepted:
+            analysis_id = first if not accepted else second
+            accepted[key] = analysis_id
+            models[analysis_id] = api.active_model
+        if len(posts) == 1:
+            route.abort()
+        else:
+            route.fulfill(status=202, json=metadata(accepted[key]))
+
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route(
+        "**/api/v1/session",
+        lambda r: r.fulfill(
+            json={"principal": {"owner_id": owner, "role": "user"}, "csrf_token": "test"}
+        ),
+    )
+    page.route("**/api/v1/analyses", submit)
+    for analysis_id in (previous, first, second):
+        page.route(
+            "**/api/v1/analyses/" + analysis_id,
+            lambda r: r.fulfill(json=metadata(r.request.url.rsplit("/", 1)[1])),
+        )
+    try:
+        page.goto(f"{ORIGIN}/?analysis={previous}")
+        rerun = page.get_by_role("button", name="Run again")
+        model = page.locator("#rerun-model")
+        model.select_option("active")
+        rerun.click()
+        resume = page.get_by_role("button", name="Resume analysis · Morning market · Active model")
+        expect(resume).to_be_visible()
+        owner = "desk-b"
+        api.active_model = "new-default"
+        page.goto(ORIGIN)
+        expect(page.locator("#owner")).to_have_text(owner)
+        expect(resume).to_have_count(0)
+        owner = "desk-a"
+        page.reload()
+        expect(resume).to_be_visible()
+        assert len(posts) == 1
+        resume.click()
+        expect(page).to_have_url(f"{ORIGIN}/?analysis={first}")
+        expect(model).to_have_value(PREVIOUS)
+        expect(resume).to_have_count(0)
+        assert posts[0] == posts[1] and len(accepted) == 1
+        model.select_option("active")
+        rerun.click()
+        expect(page).to_have_url(f"{ORIGIN}/?analysis={second}")
+        expect(model).to_have_value("new-default")
+        assert posts[2][0] != posts[0][0] and len(accepted) == 2
+    finally:
+        page.close()
+
+
 def test_status_resumes_after_leaving_analyses_during_a_temporary_error(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     analysis_id = str(UUID(int=41))

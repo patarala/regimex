@@ -131,7 +131,7 @@ test("replaying a lost preparation acknowledgement uses the same server resource
   assert.equal(visits[0], "/training/new?preparation=" + calls[0].url.split("/").pop());
 });
 
-async function workspace(count = 45, {href = "http://localhost/", holdHistory = false} = {}) {
+async function workspace(count = 45, {href = "http://localhost/", holdHistory = false, sessionStorage} = {}) {
   const elements = new Map();
   for (const tag of markup.matchAll(/<[^>]+\bid="([^"]+)"[^>]*>/g)) {
     const node = new Element();
@@ -193,12 +193,11 @@ async function workspace(count = 45, {href = "http://localhost/", holdHistory = 
     return [...grouped.values()];
   }
   let timerId = 0;
-  let requestId = 0;
   const context = {
     document: Object.assign(new Element(), {getElementById: get, createElement: () => new Element()}),
-    window: Object.assign(window, {history}), location, URL, URLSearchParams, AbortController, TextDecoder, console,
+    window: Object.assign(window, {history, sessionStorage}), location, URL, URLSearchParams, AbortController, TextDecoder, console,
     Date: class extends Date { static now() { return state.now; } },
-    crypto: {randomUUID: () => `request-key-${++requestId}`},
+    crypto: require("node:crypto"),
     setTimeout: (callback, delay) => { callback.delay = delay; timers.set(++timerId, callback); return timerId; },
     clearTimeout: (number) => timers.delete(number),
     fetch: (url, options) => {
@@ -1161,6 +1160,36 @@ test("the server resolves the active model and an ambiguous retry reuses the sam
   assert.equal(repeated.options.headers["Idempotency-Key"], submission.options.headers["Idempotency-Key"]);
 });
 
+test("forgetting an unanswered analysis allows a separate run with identical settings", async () => {
+  const ui = await workspace(1);
+  await flush();
+  void ui.select(0);
+  ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata("original-job", "failed"));
+  await flush();
+  void ui.get("rerun").click();
+  const first = ui.pending("/api/v1/analyses");
+  first.reply({}, 202);
+  await flush();
+  const panel = ui.get("analysis-unconfirmed");
+  assert.equal(panel.hidden, false);
+  assert.match(panel.children[0].textContent, /Tab storage is unavailable/);
+  assert.equal(ui.get("job-guidance").textContent, "The service did not confirm the analysis.");
+  assert.equal(ui.get("retry").hidden, false);
+  const forget = panel.children[1].children[1];
+  ui.window.confirm = () => true;
+  await forget.click();
+  assert.equal(panel.hidden, true);
+  assert.equal(ui.get("analysis-panel").hidden, true);
+  assert.equal(ui.calls.filter(call => call.url === "/api/v1/analyses").length, 1);
+  void ui.select(0);
+  ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata("original-job", "failed"));
+  await flush();
+  void ui.get("rerun").click();
+  const next = ui.pending("/api/v1/analyses");
+  assert.equal(next.options.body, first.options.body);
+  assert.notEqual(next.options.headers["Idempotency-Key"], first.options.headers["Idempotency-Key"]);
+});
+
 test("an old rerun response cannot replace another selected analysis", async () => {
   const ui = await workspace();
   await flush();
@@ -2077,6 +2106,39 @@ test("a batch can resume a submission after a request timeout", async () => {
   assert.equal(resumed.options.body, original.options.body);
   assert.equal(resumed.options.headers["Idempotency-Key"], original.options.headers["Idempotency-Key"]);
   assert.equal(ui.calls.filter(call => call.url === "/api/v1/snapshots").length, 1);
+});
+
+test("reloading during batch admission recovers that file without resending the others", async () => {
+  const values = new Map(), sessionStorage = {
+    getItem: key => values.get(key),
+    setItem: (key, value) => values.set(key, value),
+    removeItem: key => values.delete(key),
+  };
+  const ui = await workspace(1, {sessionStorage});
+  await flush();
+  await startBatch(ui, [batchFile("a.json"), batchFile("b.json"), batchFile("c.json")]);
+  await acceptBatchFile(ui, 1);
+  ui.pending("/api/v1/snapshots").reply({snapshot_id: id(2002)});
+  await flush();
+  const original = ui.pending("/api/v1/analyses");
+  assert.equal(JSON.parse(original.options.body).model_version_id, "tcn-1");
+
+  const reopened = await workspace(1, {sessionStorage});
+  await flush();
+  const panel = reopened.get("analysis-unconfirmed");
+  assert.equal(panel.hidden, false);
+  assert.equal(panel.children.length, 2);
+  const resume = panel.children[1].children[0];
+  assert.match(resume.textContent, /b\.json.*tcn-1/);
+  assert.equal(reopened.calls.some(call => call.options.method === "POST"), false);
+  void resume.click();
+  const repeated = reopened.pending("/api/v1/analyses");
+  assert.equal(repeated.options.headers["Idempotency-Key"], original.options.headers["Idempotency-Key"]);
+  assert.equal(repeated.options.body, original.options.body);
+  repeated.reply({analysis_id: id(8)});
+  await flush();
+  assert.equal(values.size, 0);
+  assert.equal(reopened.calls.some(call => call.url === "/api/v1/snapshots"), false);
 });
 
 test("retrying one failed file leaves the other failed analysis available", async () => {
