@@ -1,4 +1,4 @@
-import {$, element} from "./ui.js";
+import {$, element, isPlainLinkClick} from "./ui.js";
 import {isTransientRequestError} from "./session.js";
 
 const api = "/api/v1/training-preparations";
@@ -241,7 +241,7 @@ export function createDataPreparation({session, navigate, onUse}) {
   $("preparation-size").addEventListener("input", counts);
   check.addEventListener("change", () => show());
   $("preparation-new").addEventListener("click", async event => {
-    if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    if (!isPlainLinkClick(event)) return;
     event.preventDefault();
     await navigate("/training/new");
     panel.open = true;

@@ -8,6 +8,46 @@ from test_offline_report_browser import browser as browser
 from test_training_workspace_browser import ORIGIN, PREVIOUS, TrainingAPI
 
 
+def test_retry_validation_from_the_file_status(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page(viewport={"width": 320, "height": 720})
+    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
+    checks: list[Any] = []
+
+    def validate(route: Any) -> None:
+        checks.append(route)
+        if len(checks) == 1:
+            route.fulfill(status=503, json={"error": {"message": "Service restarting."}})
+
+    page.route(ORIGIN + "/api/v1/validate", validate)
+    try:
+        page.goto(ORIGIN)
+        expect(page.get_by_role("heading", name="New analysis")).to_be_visible()
+        file = page.locator("#export-file")
+        expect(file).to_be_enabled()
+        file.set_input_files(
+            {
+                "name": "market.json",
+                "mimeType": "application/json",
+                "buffer": b'{"schema_version":"2.1"}',
+            }
+        )
+        feedback = page.get_by_role("status").filter(has=page.locator("#file-summary"))
+        expect(feedback).to_contain_text("Service restarting.")
+        page.get_by_role("button", name="Retry validation").press("Enter")
+        expect(feedback).to_contain_text("Checking export…")
+        expect(page.locator("#file-name")).to_be_focused()
+        expect(page.locator("#classify")).to_be_disabled()
+        checks[1].fulfill(
+            json={"run_id": "morning", "step_count": 12, "instrument_ids": ["EUR/USD"]}
+        )
+        expect(feedback).to_contain_text("Ready · morning")
+        expect(page.locator("#classify")).to_be_enabled()
+        assert len(checks) == 2
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize("width", [320, 1280])
 def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
@@ -104,8 +144,9 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
         expect(page.locator("#analysis-identity")).to_contain_text("Model new-default")
         assert posts == [{"snapshot_id": snapshot_id, "model_version_id": "active"}]
         assert status_reads == []
-        latest = page.get_by_role("button", name="Open latest analysis of Morning market")
+        latest = page.get_by_role("link", name="Open latest analysis of Morning market")
         expect(latest).to_be_visible()
+        expect(latest).to_have_attribute("href", f"/?analysis={analysis_id}")
         page.go_back()
         expect(page.locator("#analysis-panel")).to_be_hidden()
         latest.focus()
@@ -114,13 +155,14 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
         expect(title).to_be_in_viewport()
         assert status_reads == ["GET"]
         page.get_by_role("button", name="Show 1 analysis").click()
-        selected = page.locator(f'.experiment-run button[data-analysis-id="{analysis_id}"]')
+        selected = page.locator(f'.experiment-run a[data-analysis-id="{analysis_id}"]')
+        expect(selected).to_have_attribute("href", f"/?analysis={analysis_id}")
         selected.focus()
         other = str(UUID(int=13))
         runs.insert(0, {**analysis, "analysis_id": other})
         page.evaluate("window.dispatchEvent(new Event('focus'))")
         expect(page.get_by_role("button", name="Hide 2 analyses")).to_be_visible()
-        expect(page.locator(f'.experiment-run button[data-analysis-id="{other}"]')).to_be_visible()
+        expect(page.locator(f'.experiment-run a[data-analysis-id="{other}"]')).to_be_visible()
         expect(selected).to_be_focused()
         expect(page).to_have_url(f"{ORIGIN}/?analysis={analysis_id}")
         page.get_by_role("button", name="Set up analysis of Evening market").click()

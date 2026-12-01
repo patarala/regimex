@@ -185,8 +185,8 @@ def test_training_chart_text_curves_and_markers_contrast_in_both_themes(browser:
                 assert_contrast(chart.locator("text").first, 4.5, "fill")
                 assert_contrast(chart.locator("polyline"), 3, "stroke")
                 assert_contrast(chart.locator("circle").first, 3, "fill")
-            assert_contrast(page.locator("#training-runs [aria-current=true] strong"), 4.5)
-            assert_contrast(page.locator("#training-runs [aria-current=true] time"), 4.5)
+            assert_contrast(page.locator("#training-runs [aria-current=page] strong"), 4.5)
+            assert_contrast(page.locator("#training-runs [aria-current=page] time"), 4.5)
     finally:
         page.close()
 

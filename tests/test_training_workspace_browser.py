@@ -331,12 +331,13 @@ def test_admin_trains_evaluates_and_publishes_with_keyboard(browser: Any, width:
             runtime.fill("[]")
             start.press("Enter")
             expect(runtime).to_be_focused()
-            expect(page.locator("#training-notice")).to_contain_text("Enter a JSON object")
+            expect(page.locator("#training-submit-status")).to_contain_text("Enter a JSON object")
             assert not api.posts
             runtime.fill('{"time_budget_seconds": 60}')
             expected_intake["training_runtime"] = {"time_budget_seconds": 60}
         start.press("Enter")
-        expect(page.locator("#training-notice")).to_contain_text("Could not connect")
+        expect(page.locator("#training-submit-status")).to_contain_text("Could not connect")
+        expect(page.locator("#training-submit-status")).to_be_in_viewport()
         if width == 1280:
             page.get_by_role("button", name="Edit JSON").press("Enter")
             expect(page.get_by_label("Run configuration (JSON)")).to_be_visible()
@@ -668,12 +669,12 @@ def test_workspace_limits_follow_the_selected_training_budget(browser: Any) -> N
         use_form.click()
         expect(page.locator("#training-prerequisite")).to_contain_text("7 epochs per repeat")
         start.click()
-        expect(page.locator("#training-notice")).to_contain_text("7 epochs per repeat")
+        expect(page.locator("#training-submit-status")).to_contain_text("7 epochs per repeat")
         # Raw and form submissions enforce the workspace's update count per repeat.
         fixed = {"updates": 4, "validation_updates": [4], "seeds": [5, 8]}
         editor.fill(json.dumps(fixed))
         start.click()
-        expect(page.locator("#training-notice")).to_contain_text("3 updates per repeat")
+        expect(page.locator("#training-submit-status")).to_contain_text("3 updates per repeat")
         expect(editor).to_have_value(json.dumps(fixed))
         assert not api.posts
         fixed.update(updates=3, validation_updates=[3])
@@ -743,7 +744,9 @@ def test_json_policy_requires_integer_tokens_in_both_editors(browser: Any) -> No
                 "JSON integer for " + field
             )
             start.click()
-            expect(page.locator("#training-notice")).to_contain_text("JSON integer for " + field)
+            expect(page.locator("#training-submit-status")).to_contain_text(
+                "JSON integer for " + field
+            )
         assert not api.posts
         editor.fill('{"optimizer":"adamw","epochs":2,"weight_decay":2.0}')
         use_form.click()
@@ -878,7 +881,7 @@ def test_pasting_a_policy_preserves_the_rest_of_the_run(browser: Any, submit_in_
         start = page.get_by_role("button", name="Start training")
         if not submit_in_json:
             start.click()
-            expect(page.locator("#training-notice")).to_contain_text("Could not connect")
+            expect(page.locator("#training-submit-status")).to_contain_text("Could not connect")
             page.get_by_role("button", name="Use form").click()
             expect(editor).to_be_hidden()
             page.get_by_text("Training policy", exact=True).click()
@@ -1302,12 +1305,17 @@ def test_training_acknowledgement_after_navigation(browser: Any, return_before_a
         name.fill("Submitted draft")
         with page.expect_request(lambda r: r.method == "POST"):
             page.get_by_role("button", name="Start training").click()
+        status = page.locator("#training-submit-status")
+        expect(status).to_have_text("Submitting training run…")
+        expect(page.get_by_role("button", name="Start training")).to_be_disabled()
         page.locator("#open-analyses").click()
         expect(page).to_have_url(ORIGIN + "/")
         if return_before_ack:
             page.go_back()
             expect(name).to_have_value("Submitted draft")
+            expect(status).to_be_visible()
             name.fill("Next draft")
+            expect(status).to_be_hidden()
         with page.expect_response(lambda r: r.request.method == "POST"):
             api.post(held.pop(), "training-runs")
         assert len(api.posts) == 1
@@ -1346,7 +1354,7 @@ def test_reload_recovers_exact_unconfirmed_training_request(browser: Any) -> Non
         page.locator("#training-advanced-settings > summary").click()
         page.locator("#training-parameters").fill('{"coefficient":1.00}')
         page.get_by_role("button", name="Start training").click()
-        expect(page.locator("#training-notice")).to_contain_text("Could not connect")
+        expect(page.locator("#training-submit-status")).to_contain_text("Could not connect")
         page.reload()
         resume = page.get_by_role("button", name="Resume submission · Interrupted fit")
         expect(resume).to_be_visible()
@@ -1373,7 +1381,7 @@ def test_resuming_previous_request_leaves_an_edited_draft_independent(browser: A
         start = page.get_by_role("button", name="Start training")
         name.fill("Original settings")
         start.click()
-        expect(page.locator("#training-notice")).to_contain_text("Could not connect")
+        expect(page.locator("#training-submit-status")).to_contain_text("Could not connect")
         page.reload()
         name.fill("Next draft")
         page.get_by_role("button", name="Resume submission · Original settings").click()
@@ -1408,6 +1416,49 @@ def test_training_entry_uses_newest_list_record_and_rechecks_later_selections(br
         assert api.pages.count(f"training-runs/{RUN_ID}") == 1
     finally:
         page.close()
+
+
+def test_history_links_keep_the_filter_and_support_native_browser_navigation(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.run["display_name"] = "Evening fit"
+    api.runs = [api.run]
+    context = browser.new_context()
+    context.route(ORIGIN + "/**", api.dispatch)
+    page = context.new_page()
+    try:
+        page.goto(ORIGIN + "/training/new")
+        link = page.get_by_role("link", name="Evening fit")
+        expect(link).to_have_attribute("href", f"/training/{RUN_ID}")
+        page.get_by_role("combobox", name="Run history view").select_option("all")
+        path = f"/training/{RUN_ID}?view=all"
+        expect(link).to_have_attribute("href", path)
+        form_url = ORIGIN + "/training/new?view=all"
+
+        with context.expect_page() as tab:
+            link.click(modifiers=["ControlOrMeta"])
+        expect(tab.value).to_have_url(ORIGIN + path)
+        tab.value.close()
+        expect(page).to_have_url(form_url)
+
+        page.evaluate("window.originalWorkspace = true")
+        link.press("Enter")
+        expect(page).to_have_url(ORIGIN + path)
+        expect(link).to_have_attribute("aria-current", "page")
+        expect(page.locator("#training-detail-title")).to_have_text("Evening fit")
+        with context.expect_page() as tab:
+            link.click(button="middle")
+        expect(tab.value).to_have_url(ORIGIN + path)
+        tab.value.close()
+
+        page.go_back()
+        expect(page).to_have_url(form_url)
+        page.go_forward()
+        expect(page.locator("#training-detail-title")).to_have_text("Evening fit")
+        assert page.evaluate("window.originalWorkspace")
+        assert not api.posts
+    finally:
+        context.close()
 
 
 def test_failed_fit_displays_recorded_attempts_and_failure_reason(browser: Any) -> None:
@@ -1517,7 +1568,7 @@ def test_phone_run_history_collapses_on_selection_and_preserves_keyboard_access(
     page.route(ORIGIN + "/**", api.dispatch)
     toggle = page.get_by_role("button", name="Run history", exact=True)
     new = page.get_by_role("button", name="New run", exact=True)
-    rows = page.locator("#training-runs button[data-run-id]")
+    rows = page.locator("#training-runs a[data-run-id]")
     try:
         page.goto(ORIGIN + "/training/new")
         expect(page.get_by_role("heading", name="New training run")).to_be_in_viewport()
@@ -1767,8 +1818,8 @@ def test_history_preview_exposes_full_metadata_on_hover_and_keyboard_focus(brows
     try:
         new_url = ORIGIN + "/training/new"
         page.goto(new_url)
-        named = page.locator(f'button[data-run-id="{RUN_ID}"]')
-        fallback = page.locator(f'button[data-run-id="{unnamed["run_id"]}"]')
+        named = page.locator(f'a[data-run-id="{RUN_ID}"]')
+        fallback = page.locator(f'a[data-run-id="{unnamed["run_id"]}"]')
         expect(named.locator("strong")).to_have_text("Morning session")
         expect(named.locator("time")).to_be_visible()
         expect(named.locator("[data-state]")).to_have_text("Complete")
@@ -1840,7 +1891,7 @@ def test_touch_history_preview_and_bulk_selection_leave_first_tap_navigation_int
         expect(checkbox).to_be_checked()
         assert not api.archive_requests
 
-        page.locator(f'button[data-run-id="{RUN_ID}"]').tap()
+        page.locator(f'a[data-run-id="{RUN_ID}"]').tap()
         expect(page.get_by_role("heading", name="Evening session")).to_be_focused()
         expect(page.locator("#training-history")).to_be_hidden()
         expect(page).to_have_url(f"{ORIGIN}/training/{RUN_ID}")
@@ -1862,7 +1913,7 @@ def test_long_run_names_fit_phone_history_and_detail(browser: Any, name: str) ->
         expect(title).to_be_visible()
         assert title.evaluate("el => el.clientWidth >= el.scrollWidth")
         page.get_by_role("button", name="Run history").click()
-        row = page.locator("#training-runs button[data-run-id]")
+        row = page.locator("#training-runs a[data-run-id]")
         expect(row.locator("strong")).to_have_text(name)
         assert row.evaluate("el => el.clientWidth >= el.scrollWidth")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -1906,7 +1957,7 @@ def test_run_names_survive_conflicts_and_older_list_responses(browser: Any) -> N
     try:
         page.goto(f"{ORIGIN}/training/{RUN_ID}")
         heading = page.locator("#training-detail-title")
-        row = page.locator("#training-runs button[data-run-id][aria-current=true]")
+        row = page.locator("#training-runs a[data-run-id][aria-current=page]")
         expect(heading).to_have_text(default_title)
         expect(row.locator("strong")).to_have_text(default_title)
         page.get_by_text("Run details and settings").click()
@@ -1979,7 +2030,7 @@ def test_training_history_only_offers_another_page_when_one_exists(
         if total == 13:
             older.click()
             expect(rows).to_have_count(1)
-            expect(rows.locator("button[data-run-id]")).to_have_attribute(
+            expect(rows.locator("a[data-run-id]")).to_have_attribute(
                 "data-run-id", api.runs[-1]["run_id"]
             )
             expect(older).to_be_hidden()

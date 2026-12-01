@@ -9,12 +9,13 @@ function requestError(data) {
   const message = error?.message || "The request could not be completed.";
   if (error?.code !== "invalid_data" || !Array.isArray(error.details)) return message;
   const details = error.details.slice(0, 5).map((item) => {
-    const path = Array.isArray(item.location)
-      ? item.location.filter((part) => part !== "body").join(".").slice(0, 200)
-      : "";
-    return `${path || "Export"}: ${String(item.message || "Invalid value").slice(0, 300)}`;
+    const location = Array.isArray(item.location) ? item.location : [];
+    const fields = location[0] === "body" ? location.slice(1) : location;
+    const path = fields.join(".").slice(0, 200);
+    return `${path || "Request"}: ${String(item.message || "Invalid value").slice(0, 300)}`;
   });
-  if (error.details.length > 5) details.push(`${error.details.length - 5} more validation errors.`);
+  const remaining = error.details.length - details.length;
+  if (remaining > 0) details.push(`${remaining} more validation error${remaining === 1 ? "" : "s"}.`);
   return [message, ...details].join("\n");
 }
 
@@ -23,11 +24,18 @@ export function createSession({onActivate, onReset}) {
   let value = null;
   let epoch = 0;
   let restoreTimer;
+  function clearLoginError() {
+    $("login-error").hidden = true;
+    $("login-error").textContent = "";
+    $("token").removeAttribute("aria-invalid");
+    $("token").setAttribute("aria-describedby", "token-hint");
+  }
   function reset() {
     clearTimeout(restoreTimer);
     const wasSignedIn = Boolean(value);
     epoch++;
     value = null;
+    clearLoginError();
     $("token").value = "";
     $("owner").textContent = $("owner").title = "";
     $("workspace").hidden = true;
@@ -101,17 +109,34 @@ export function createSession({onActivate, onReset}) {
     notice();
     await onActivate();
   }
+  $("token").addEventListener("input", clearLoginError);
   $("login-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    $("login-submit").disabled = true;
+    const submit = $("login-submit"), workspace = epoch;
+    if (submit.disabled) return;
+    submit.disabled = true;
+    submit.textContent = "Signing in…";
+    clearLoginError();
+    notice();
     const token = $("token").value.trim();
     $("token").value = "";
     try {
       await activate(await json("/api/v1/session", { method: "POST", body: { token } }));
     } catch (error) {
-      notice(error.message, true);
+      if (workspace !== epoch || value) return;
+      const description = $("login-error");
+      description.textContent = error.status === 401
+        ? "This token was not accepted. Enter a valid access token to sign in." : error.message;
+      description.hidden = false;
+      $("token").setAttribute("aria-describedby", "token-hint login-error");
+      if (error.status === 401) {
+        $("token").setAttribute("aria-invalid", "true");
+        if (document.activeElement === document.body || $("login-panel").contains(document.activeElement))
+          $("token").focus();
+      }
     } finally {
-      $("login-submit").disabled = false;
+      submit.disabled = false;
+      submit.textContent = "Sign in";
     }
   });
   $("logout").addEventListener("click", async () => {

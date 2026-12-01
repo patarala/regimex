@@ -1,4 +1,4 @@
-import {$, notice} from "./ui.js";
+import {$, isPlainLinkClick, notice} from "./ui.js";
 import {createSession} from "./session.js";
 import {createDeletion} from "./deletion.js";
 
@@ -9,6 +9,8 @@ const session = createSession({
     screen = null;
     lastLocation = null;
     $("open-analyses").href = "/";
+    $("open-training").href = "/training";
+    $("open-connections").href = "/connections";
     integrations?.reset();
     training?.reset();
     $("workspace-loading").hidden = $("workspace-load-error").hidden = true;
@@ -102,24 +104,33 @@ async function restoreLocation() {
       notice((match[1] === "training" ? "Training" : "Connections") + " is available to administrators.");
     }
   }
-  lastLocation = url.href;
   const section = admin && match ? match[1] : "analyses";
   const id = match?.[2] || null;
   const previous = screen;
+  const sameTrainingRun = previous === "training" && section === previous && uuid.test(id) &&
+    new URL(lastLocation).pathname === url.pathname;
   if (previous !== section) {
+    if (admin && (previous === "training" || previous === "connections")) {
+      const last = new URL(lastLocation);
+      $("open-" + previous).href = last.pathname + last.search;
+    }
     if (previous === "analyses" || previous === "training") deletion.close();
     if (previous === "analyses") analyses?.close();
     if (previous === "training") training?.close();
     if (previous === "connections") integrations?.reset();
   }
+  lastLocation = url.href;
   screen = section;
   $("workspace-loading").hidden = $("workspace-load-error").hidden = true;
   const heading = $(section + "-title");
-  document.title = heading.textContent + " · Regimex";
+  const subheading = section === "training" && (id === "new" || id === "compare")
+    ? $(id === "new" ? "training-config-title" : "training-comparison-title") : heading;
+  if (!sameTrainingRun) document.title = subheading.textContent + " · Regimex";
   $("workspace").hidden = section !== "analyses" || !analyses;
   for (const name of ["analyses", "training", "connections"]) {
     const link = $("open-" + name);
     link.hidden = name !== "analyses" && !admin;
+    if (section === name && name !== "analyses") link.href = "/" + name;
     if (section === name) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
@@ -168,7 +179,7 @@ async function restoreLocation() {
 }
 
 window.addEventListener("click", event => {
-  if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  if (!isPlainLinkClick(event)) return;
   const link = event.target.closest?.("a[data-workspace-link]");
   if (!link || !session.value || link.target || link.hasAttribute("download")) return;
   event.preventDefault();

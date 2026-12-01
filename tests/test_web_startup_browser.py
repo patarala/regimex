@@ -177,3 +177,77 @@ def test_skip_navigation_preserves_a_connection_draft(browser: Any) -> None:
         expect(name).to_have_value("Market feed")
     finally:
         page.close()
+
+
+def test_switching_sections_remembers_the_open_training_run_and_clears_it_on_logout(
+    browser: Any,
+) -> None:
+    from test_training_workspace_browser import RUN_ID
+
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.run["display_name"] = "Mixed prices"
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route("**/api/v1/admin/integrations?*", lambda r: r.fulfill(json={"items": []}))
+    page.route(
+        "**/api/v1/session",
+        lambda r: (
+            r.fulfill(status=204)
+            if r.request.method == "DELETE"
+            else r.fulfill(
+                json={"principal": {"owner_id": "operator", "role": "admin"}, "csrf_token": "test"}
+            )
+        ),
+    )
+    try:
+        run = f"/training/{RUN_ID}?view=all"
+        page.goto(ORIGIN + run)
+        expect(page).to_have_title("Mixed prices · Training · Regimex")
+        page.get_by_role("link", name="Connections", exact=True).click()
+        training = page.get_by_role("link", name="Training", exact=True)
+        expect(training).to_have_attribute("href", run)
+        training.click()
+        expect(page).to_have_url(ORIGIN + run)
+        expect(page).to_have_title("Mixed prices · Training · Regimex")
+        expect(training).to_have_attribute("href", "/training")
+        page.get_by_role("link", name="Connections", exact=True).click()
+        page.get_by_role("button", name="Sign out").click()
+        expect(page).to_have_title("Sign in · Regimex")
+        expect(page.locator("#open-training")).to_have_attribute("href", "/training")
+    finally:
+        page.close()
+
+
+def test_rejected_token_explains_the_error_at_the_field(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page()
+    pending: list[Any] = []
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+
+    def session(route: Any) -> None:
+        if route.request.method == "POST":
+            pending.append(route)
+        else:
+            route.fulfill(status=401, json={})
+
+    page.route("**/api/v1/session", session)
+    try:
+        page.goto(ORIGIN)
+        token = page.get_by_label("Access token")
+        token.fill("test-invalid")
+        with page.expect_request(lambda r: r.method == "POST"):
+            token.press("Enter")
+        expect(page.get_by_role("button", name="Signing in…")).to_be_disabled()
+        pending[0].fulfill(status=401, json={})
+        expect(token).to_be_focused()
+        expect(token).to_have_attribute("aria-invalid", "true")
+        expect(token).to_have_value("")
+        expect(page.get_by_role("alert")).to_have_text(
+            "This token was not accepted. Enter a valid access token to sign in."
+        )
+        token.fill("new-test-token")
+        expect(page.locator("#login-error")).to_be_hidden()
+        expect(token).not_to_have_attribute("aria-invalid", "true")
+    finally:
+        page.close()

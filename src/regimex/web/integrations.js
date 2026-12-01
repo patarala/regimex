@@ -135,6 +135,7 @@ export function createIntegrations({session, navigate}) {
     }
     $("connection-detail").hidden = false;
     $("connection-title").textContent = selection.display_name;
+    document.title = selection.display_name + " · Connections · Regimex";
     if (!hasDraft || nameSaved) name.value = selection.display_name;
     if (name.value === selection.display_name) editStatus();
     else if (renamed)
@@ -166,8 +167,15 @@ export function createIntegrations({session, navigate}) {
       const data = await session.json(`${page.url()}?limit=${PAGE_SIZE + 1}&offset=${offset}`);
       if (!active()) return;
       const items = data.items.slice(0, PAGE_SIZE);
+      const focusedLink = name === "connections"
+        && [...connectionLinks].find(([, link]) => link === document.activeElement);
       if (name === "connections") connectionLinks.clear();
       $(page.list).replaceChildren(...items.map(page.render));
+      if (focusedLink) {
+        const replacement = connectionLinks.get(focusedLink[0]);
+        if (replacement) replacement.focus({preventScroll: true});
+        else $("connections-refresh").focus();
+      }
       page.loaded = true;
       page.offset = offset;
       page.hasMore = data.items.length > PAGE_SIZE;
@@ -301,6 +309,7 @@ export function createIntegrations({session, navigate}) {
 
   async function show(id = null) {
     if (session.value?.principal.role !== "admin") return;
+    const returningTo = id ? null : selectedId;
     const keepList = opened && pages.connections.loaded && !pages.connections.loading && !busy;
     const offset = pages.connections.offset;
     reset({keepList});
@@ -309,8 +318,12 @@ export function createIntegrations({session, navigate}) {
     selectedId = id;
     connectionLinks.get(id)?.setAttribute("aria-current", "page");
     $("connections").hidden = false;
-    $("connections-title").focus();
+    const heading = $("connections-title"), previousLink = connectionLinks.get(returningTo);
+    (previousLink || heading).focus();
+    const stamp = mark();
     await Promise.all([!keepList && loadPage("connections"), id && loadDetails(id, true)]);
+    if (returningTo && !previousLink && current(stamp) && document.activeElement === heading)
+      connectionLinks.get(returningTo)?.focus();
   }
 
   async function refreshAfterReturn() {

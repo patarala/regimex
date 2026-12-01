@@ -56,6 +56,7 @@
             maxlength="1024"
           />
           <p id="token-hint" class="hint">Use the token from your administrator.</p>
+          <p id="login-error" class="hint error" role="alert" hidden></p>
           <button id="login-submit" type="submit">Sign in</button>
         </form>
       </section>
@@ -189,10 +190,13 @@
               />
             </label>
             <p id="file-limits" class="hint">Per file: up to 16 MiB · 4,096 steps · 2 instruments</p>
-            <div id="file-details" class="file-details" hidden>
-              <strong id="file-name" tabindex="-1" aria-describedby="file-summary"></strong>
-              <span id="file-summary"></span>
+            <div role="status" aria-atomic="true">
+              <div id="file-details" class="file-details" hidden>
+                <strong id="file-name" tabindex="-1" aria-describedby="file-summary"></strong>
+                <span id="file-summary"></span>
+              </div>
             </div>
+            <button id="retry-validation" class="quiet" type="button" hidden>Retry validation</button>
             <div class="model-picker">
               <label for="upload-model">Model</label>
               <select id="upload-model" aria-describedby="model-status" disabled></select>
@@ -405,6 +409,7 @@
                 <button id="training-discard-json" class="quiet" type="button" hidden>Discard JSON edits</button>
               </div>
               <div id="training-prerequisite" class="notice" role="status" hidden></div>
+              <p id="training-submit-status" class="notice" role="status" tabindex="-1" hidden></p>
               <button id="training-submit" type="submit" disabled>Start training</button>
             </form>
           </section>

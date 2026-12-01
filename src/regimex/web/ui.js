@@ -1,5 +1,10 @@
 export const $ = (id) => document.getElementById(id);
 
+export function isPlainLinkClick(event) {
+  return !event.defaultPrevented && !event.button &&
+    !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
+}
+
 const analysisStates = {
   queued: "Queued", running: "Running", cancel_requested: "Cancelling",
   cancelled: "Cancelled", succeeded: "Complete", failed: "Failed",

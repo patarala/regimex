@@ -68,6 +68,8 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
         initialHistory = history.refresh();
       }
       await Promise.all([initialHistory, restoreAnalysis(url, resumed)]);
+      if (isOpen() && analysis.current?.metadata && analysis.current.id === url.searchParams.get("analysis"))
+        analysis.updateTitle();
     },
     close() { setVisible(false); },
     visibilityChanged() {

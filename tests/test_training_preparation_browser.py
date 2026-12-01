@@ -80,6 +80,38 @@ def test_late_catalog_updates_only_untouched_preparation_sizes(
         page.close()
 
 
+def test_catalog_retry_keeps_dataset_preparation_and_run_name(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page()
+    api = TrainingAPI()
+    catalog: list[Any] = []
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route("**/api/v1/architectures?*", lambda route: catalog.append(route), times=1)
+    try:
+        with page.expect_request("**/api/v1/architectures?*"):
+            page.goto(ORIGIN + "/training/new")
+        page.get_by_text("Prepare training data", exact=True).click()
+        source = page.get_by_label("Simulation data", exact=True)
+        development = page.get_by_label("Development experiments")
+        final = page.get_by_label("Final dataset experiments")
+        name = page.get_by_label("Run name (optional)")
+        source.select_option("exchange_and_drift")
+        development.fill("93")
+        final.fill("31")
+        name.fill("Mixed training run")
+        catalog.pop().fulfill(status=503, json={"error": {"message": "Catalog unavailable."}})
+        page.get_by_role("button", name="Retry loading training options").click()
+        expect(page.get_by_role("button", name="Start training")).to_be_enabled()
+        expect(development).to_be_visible()
+        expect(source).to_have_value("exchange_and_drift")
+        expect(development).to_have_value("93")
+        expect(final).to_have_value("31")
+        expect(name).to_have_value("Mixed training run")
+        assert not api.posts
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize(
     ("mixed", "custom"),
     [(False, None), (True, None), (True, 48)],

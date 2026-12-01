@@ -597,6 +597,10 @@ p {
   color: var(--muted);
   font-size: 13px;
 }
+.file-details .error {
+  color: var(--danger);
+  white-space: pre-line;
+}
 .model-picker {
   display: grid;
   gap: 8px;
@@ -831,15 +835,11 @@ iframe {
   background: none;
   color: inherit;
   text-align: left;
+  text-decoration: none;
   font-size: 12px;
   font-weight: 500;
 }
-.history .history-entry:disabled {
-  opacity: 1;
-  color: var(--ink);
-  background: none;
-}
-.history .history-entry:where(:enabled):hover {
+.history .history-entry[href]:hover {
   background: var(--hover);
 }
 .history .history-entry:focus-visible {
@@ -1284,6 +1284,9 @@ iframe {
   font-weight: 400;
   overflow-wrap: anywhere;
 }
+.training-run-link:hover {
+  background: var(--hover);
+}
 .training-run-title {
   grid-column: 1;
   display: flex;
@@ -1360,7 +1363,7 @@ iframe {
   color: var(--danger);
 }
 /* Use the same selection treatment as the other resource lists. */
-.training-runs button[aria-current="true"],
+.training-run-link[aria-current="page"],
 .connection-list a[aria-current="page"],
 .history .history-entry[aria-current="true"] {
   background: var(--selected);

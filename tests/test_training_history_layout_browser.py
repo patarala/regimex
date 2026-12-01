@@ -45,7 +45,7 @@ def test_run_history_shows_full_labels_and_keeps_time_together(browser: Any, wid
                 return range.getClientRects().length === 1;
             }""")
             page.get_by_role("button", name="Run history", exact=True).click()
-        row = page.locator(f'#training-runs button[data-run-id="{RUN_ID}"]')
+        row = page.locator(f'#training-runs a[data-run-id="{RUN_ID}"]')
         expect(row.locator("strong")).to_have_text(name)
         expect(row.locator("strong")).to_have_css("direction", "rtl")
         expect(row.locator("[data-state]")).to_have_text("Cancelled")
@@ -84,7 +84,7 @@ def test_run_history_shows_full_labels_and_keeps_time_together(browser: Any, wid
             assert title["lines"] > 2
             assert timestamp["lines"] == state["lines"] == 1
             for run_id in (RUN_ID, short["run_id"]):
-                control = page.locator(f'button[data-run-id="{run_id}"]')
+                control = page.locator(f'a[data-run-id="{run_id}"]')
                 alignment = control.evaluate(
                     """button => {
                       const row = button.parentElement;
@@ -156,7 +156,7 @@ def test_unnamed_archived_baseline_keeps_its_dataset_id_with_its_name(
         assert word_bounds(heading, "Dataset")["top"] == word_bounds(heading, prefix)["top"]
         if width == 320:
             page.get_by_role("button", name="Run history", exact=True).click()
-        row = page.locator(f'button[data-run-id="{RUN_ID}"]')
+        row = page.locator(f'a[data-run-id="{RUN_ID}"]')
         info = page.locator(f'[data-run-info="{RUN_ID}"]')
         expect(row.locator("[data-state]")).to_have_text("Cancelled")
         for selecting in (False, True):

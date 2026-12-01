@@ -105,6 +105,7 @@ def test_keyboard_key_handoff_and_backend_setup(browser: Any, width: int) -> Non
             expect(link).to_be_hidden()
             page.get_by_role("link", name="All connections").press("Enter")
             expect(page).to_have_url(ORIGIN + "/connections")
+            expect(link).to_be_focused()
             link.press("Enter")
         else:
             expect(link).to_have_attribute("aria-current", "page")
@@ -143,6 +144,12 @@ def test_keyboard_key_handoff_and_backend_setup(browser: Any, width: int) -> Non
         page.get_by_role("button", name="Revoke").press("Enter")
         expect(page.locator("#connection-keys")).to_contain_text("Revoked")
         assert len(dialogs) == 1 and key_id in dialogs[0]
+        page.go_back()
+        expect(link).to_be_focused()
+        with page.expect_response(lambda response: response.url.startswith(ORIGIN + api + "?")):
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(page.locator("#connection-list")).to_have_attribute("aria-busy", "false")
+        expect(link).to_be_focused()
     finally:
         page.close()
 

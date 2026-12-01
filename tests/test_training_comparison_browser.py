@@ -358,7 +358,7 @@ def test_copy_keeps_an_edited_draft_when_replacement_is_dismissed(browser: Any) 
         name = page.get_by_role("textbox", name="Run name (optional)")
         expect(page.get_by_role("button", name="Start training")).to_be_enabled()
         name.fill("Keep this draft")
-        page.locator(f"button[data-run-id='{RUN_ID}']").click()
+        page.locator(f"a[data-run-id='{RUN_ID}']").click()
         seen: list[str] = []
 
         def dismiss(dialog: Any) -> None:

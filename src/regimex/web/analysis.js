@@ -36,6 +36,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   let retryAction = null;
   let busy = false;
   let validation = null;
+  let validationRetry = null;
   const submissions = createAnalysisSubmissions({session, resume: submitRequest, isBusy: () => busy,
     onForget(key) {
       if (current?.submission?.key === key) clearSelection();
@@ -69,7 +70,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   }
   function reset() {
     onSelectionChange();
-    validation?.abort();
+    clearValidation();
     stopPolling();
     clearReport();
     clearCancellation();
@@ -101,6 +102,13 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     $("cancel").disabled = true;
   }
 
+  function clearValidation() {
+    validation?.abort();
+    validation = null;
+    validationRetry = null;
+    $("retry-validation").hidden = true;
+  }
+
   function prepareInput() {
     if (busy || batch.locked) {
       notice(batch.locked ? "Close the current batch before choosing another experiment."
@@ -112,7 +120,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       clearSelection();
       showSetup();
     }
-    validation?.abort();
+    clearValidation();
     exportText = snapshot = null;
     batch.clear();
     $("file-details").hidden = true;
@@ -121,6 +129,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   }
 
   function showInput(name, details) {
+    $("file-summary").classList.remove("error");
     $("file-name").textContent = name;
     $("file-summary").textContent = details.filter(Boolean).join(" · ");
     $("file-details").hidden = false;
@@ -143,19 +152,24 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     validation = request;
     const {signal} = request;
     showInput(name, ["Checking export…"]);
+    let text;
     try {
-      const text = await readContents(signal);
+      text = await readContents(signal);
       if (signal.aborted) return;
       const validated = await session.json("/api/v1/validate", {method: "POST", body: text, signal});
       if (signal.aborted) return;
       exportText = text;
-      showInput(name, [validated.run_id, `${validated.step_count.toLocaleString()} steps`,
+      showInput(name, ["Ready", validated.run_id, `${validated.step_count.toLocaleString()} steps`,
         validated.instrument_ids.join(", ")]);
     } catch (error) {
       if (signal.aborted) return;
-      $("file-details").hidden = true;
+      showInput(name, [error.message]);
+      $("file-summary").classList.add("error");
       $("export-file").value = "";
-      throw error;
+      if (text !== undefined && isTransientRequestError(error)) {
+        validationRetry = {name, text};
+        $("retry-validation").hidden = false;
+      }
     } finally {
       if (validation === request) validation = null;
     }
@@ -321,6 +335,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       models.updateActions();
       $("analysis-title").textContent = value.instrument_ids?.length
         ? value.instrument_ids.join(", ") : "Analysis";
+      if (visible) updateTitle();
       $("analysis-identity").textContent =
         `${id} · Model ${job.model?.model_version_id || "pending"}` +
         (value.run_id ? ` · Run ${value.run_id}` : "") +
@@ -431,6 +446,12 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   $("try-example").addEventListener("click", () =>
     chooseExample().catch(error => notice(error.message, true)),
   );
+  $("retry-validation").addEventListener("click", () => {
+    const failed = validationRetry;
+    if (!failed || !prepareInput()) return;
+    void validateInput(failed.name, () => failed.text);
+    $("file-name").focus();
+  });
   ["dragenter", "dragover"].forEach((name) =>
     $("drop-zone").addEventListener(name, (event) => {
       event.preventDefault();
@@ -493,6 +514,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     queue.reset();
     current = result = retryAction = null;
     $("analysis-panel").hidden = true;
+    if (!$("workspace").hidden) document.title = "Analyses · Regimex";
     $("delete-analysis").hidden = true;
     $("result-summary").replaceChildren();
     $("analysis-identity").textContent = "";
@@ -514,7 +536,10 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       rememberAnalysis(null);
     } else if (target.kind === "analysis") comparison.forgetAnalysis(target.id);
   }
-  return {reset, open: openAnalysis, chooseExperiment, setVisible, clearSelection, forgetDeleted, get current() { return current; },
+  function updateTitle() {
+    document.title = (current?.metadata?.run_id || $("analysis-title").textContent) + " · Analyses · Regimex";
+  }
+  return {reset, open: openAnalysis, chooseExperiment, setVisible, clearSelection, forgetDeleted, updateTitle, get current() { return current; },
     get busy() { return busy; }, get uploadReady() { return Boolean(exportText || snapshot) || batch.ready; },
     get batchLocked() { return batch.locked; }};
 }

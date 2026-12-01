@@ -1,4 +1,4 @@
-import {$, analysisStateLabel, bindTooltip, element, launchSourceLabel, shortDate} from "./ui.js";
+import {$, analysisStateLabel, bindTooltip, element, isPlainLinkClick, launchSourceLabel, shortDate} from "./ui.js";
 import {showTrainingActions} from "./training-evaluation.js";
 import {createFinalBenchmark} from "./training-benchmark.js";
 import {createTrainingMetrics} from "./training-metrics.js";
@@ -18,6 +18,7 @@ import {importedFacts, isImported, showImportedResults} from "./training-import.
 
 const api = "/api/v1/";
 const pageSize = 12;
+const submittingMessage = "Submitting training run…";
 const inProgress = (job) => ["queued", "running", "cancel_requested"].includes(job.state);
 const route = (id) => api + "training-runs/" + encodeURIComponent(id);
 
@@ -102,7 +103,7 @@ function historyTitle(row) {
   return heading;
 }
 
-function appendRunInfo(item, button, row, label) {
+function appendRunInfo(item, link, row, label) {
   const info = element("button", "", "field-help-toggle training-run-info");
   info.type = "button";
   info.dataset.runInfo = row.id;
@@ -123,7 +124,7 @@ function appendRunInfo(item, button, row, label) {
   if (row.archivedAt) note.append(element("div", "Archived " + shortDate(row.archivedAt)));
   note.id = "run-info-" + row.id;
   item.append(info, note);
-  bindTooltip(info, note, {trigger: button});
+  bindTooltip(info, note, {trigger: link});
 }
 
 // Delayed list and detail responses can predate a rename or weight deletion.
@@ -186,22 +187,25 @@ export function createTraining({session, navigate, deletion, onPublication}) {
 
   function readRun(id, options) { return readRecords(route(id), options); }
 
-  function message(value = "", error = false) {
-    $("training-notice").textContent = value;
-    $("training-notice").classList.toggle("error", error);
-    $("training-notice").hidden = !value;
+  function message(value = "", error = false, panel = $("training-notice")) {
+    panel.textContent = value;
+    panel.classList.toggle("error", error);
+    panel.hidden = !value;
+  }
+
+  function submissionStatus(value = "", error = false) {
+    message(value, error, $("training-submit-status"));
   }
 
   function markCurrent(id) {
-    for (const item of $("training-runs").children) {
-      const button = item.querySelector("[data-run-id]");
-      button.setAttribute("aria-current", String(button.dataset.runId === id));
-    }
+    for (const link of $("training-runs").querySelectorAll("[data-run-id]"))
+      link.setAttribute("aria-current", link.dataset.runId === id ? "page" : "false");
   }
 
   function deselect() {
     selection++;
     clearTimeout(timer);
+    submissionStatus();
     form.close();
     names.close();
     retryDelay = 2500;
@@ -279,32 +283,37 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     renderedRows = content;
     $("training-runs").replaceChildren(...rows.map(row => {
       const item = document.createElement("li");
-      const button = element("button", "");
-      button.type = "button";
-      button.className = "quiet training-run-link";
-      button.dataset.runId = row.id;
-      button.setAttribute("aria-current", String(row.id === target));
+      const link = element("a", "", "button quiet training-run-link");
+      link.href = runPath(row.id);
+      link.dataset.workspaceLink = "";
+      link.dataset.runId = row.id;
+      link.setAttribute("aria-current", row.id === target ? "page" : "false");
       const time = element("time", row.date);
       time.dateTime = row.created;
       const sameLabel = rows.some(other => other !== row && other.name === row.name && other.date === row.date);
-      button.append(historyTitle(row));
+      link.append(historyTitle(row));
       const state = element("span", row.state === "imported" ? "Imported" : analysisStateLabel(row.state));
       state.dataset.state = row.state;
       const meta = element("span", "", "training-run-meta");
       meta.append(time, state);
       const suffix = sameLabel ? "#" + row.id.slice(-8) : "";
       if (suffix) meta.append(element("span", suffix, "training-run-id"));
-      button.append(meta);
-      button.addEventListener("click", () => chooseFromHistory(row.id));
+      link.append(meta);
+      link.addEventListener("click", event => {
+        if (row.id === target && isPlainLinkClick(event)) {
+          event.preventDefault();
+          chooseFromHistory(row.id);
+        }
+      });
       const label = suffix ? row.name + " " + suffix : row.name;
       const check = archive.checkbox(listed.get(row.id), label);
       if (check) item.append(check);
-      item.append(button);
-      appendRunInfo(item, button, row, label);
+      item.append(link);
+      appendRunInfo(item, link, row, label);
       return item;
     }));
     if (focused?.runId || focused?.selectRun || focused?.runInfo)
-      for (const control of $("training-runs").querySelectorAll("button, input"))
+      for (const control of $("training-runs").querySelectorAll("a, button, input"))
         if ((focused.runId && control.dataset.runId === focused.runId) ||
             (focused.selectRun && control.dataset.selectRun === focused.selectRun) ||
             (focused.runInfo && control.dataset.runInfo === focused.runInfo)) control.focus({preventScroll: true});
@@ -418,7 +427,9 @@ export function createTraining({session, navigate, deletion, onPublication}) {
 
   function showTitle() {
     const context = runContext(run);
-    setText($("training-detail-title"), run.display_name || context);
+    const title = run.display_name || context;
+    setText($("training-detail-title"), title);
+    if (opened && target === run.run_id) document.title = title + " · Training · Regimex";
     const caption = $("training-created");
     const prefix = run.display_name ? context : "";
     const date = (isImported(run) ? "Imported " : "Created ") + shortDate(run.job.created_at);
@@ -690,7 +701,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     const viewChanged = filter !== view;
     const preparationChanged = id === "new" && preparation !== preparationId;
     preparationId = preparation;
-    $("training-new").hidden = id === "new" && !preparationId;
+    $("training-new").hidden = id === "new" && !preparationId && submittingDraft !== draftRevision;
     if (!entering && id === target && preparationChanged) form.selectPreparation(preparation);
     const pairChanged = id === "compare" && ids.join() !== comparedIds.join();
     comparedIds = id === "compare" ? ids : [];
@@ -702,6 +713,9 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     } else if (id === target && !viewChanged && !pairChanged) return;
     if (entering || viewChanged) {
       view = filter;
+      // The same rows can remain mounted when switching between Current and All.
+      for (const link of $("training-runs").querySelectorAll("[data-run-id]"))
+        link.href = runPath(link.dataset.runId);
       $("training-history-view").value = view;
       offset = 0;
       archive.reset();
@@ -724,6 +738,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       return;
     }
     if (id === "new") {
+      if (submittingDraft === draftRevision) submissionStatus(submittingMessage);
       showUnconfirmed();
       void form.open(preparationId);
       $("training-config-title").focus();
@@ -767,13 +782,16 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     if (opened && target === "new") showUnconfirmed();
   }
 
-  async function action(work) {
+  async function action(work, onError) {
     if (!opened || busy) return;
     const stamp = selection;
     lock(true);
     message();
     try { await work(stamp); }
-    catch (error) { if (selected(stamp)) message(error.message, true); }
+    catch (error) {
+      if (onError) onError(error);
+      else if (selected(stamp)) message(error.message, true);
+    }
     finally { if (selected(stamp)) { lock(false); if (run) void refresh(selection); } }
   }
 
@@ -789,13 +807,21 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     void navigate(runPath(target, event.target.value));
   });
   function discardDraft() {
+    submissionStatus();
     draftRequests = new Map();
     draftRevision++;
     editedDraft = false;
     form.discard();
   }
   $("training-new").addEventListener("click", () => {
-    if (target !== "new" && submittingDraft === draftRevision) discardDraft();
+    if (submittingDraft === draftRevision) {
+      discardDraft();
+      if (target === "new") {
+        $("training-new").hidden = !preparationId;
+        form.setBusy(false);
+        void form.open();
+      }
+    }
     acceptedDraftRun = null;
     if (target === "new" && preparationId) {
       $("training-config-title").focus();
@@ -812,21 +838,26 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     chooseFromHistory("new");
   });
   function draftEdited() {
+    submissionStatus();
     draftRevision++;
+    if (target === "new" && !preparationId) $("training-new").hidden = true;
     editedDraft = true;
     form.setBusy(busy);
   }
   $("training-form").addEventListener("input", draftEdited);
   $("training-form").addEventListener("change", draftEdited);
   function submitDraft(saved) {
+    const revision = draftRevision;
+    const draftIsOpen = () => opened && target === "new" && draftRevision === revision;
     return action(async () => {
-      const owner = session.value.principal.owner_id, revision = draftRevision;
+      const owner = session.value.principal.owner_id;
       const body = saved?.body ?? form.payload(), fingerprint = trainingRequestKey(body);
       const submission = submissions.begin(owner, body, saved?.key ?? draftRequests.get(fingerprint), inFlight);
       // Resuming an earlier request must not claim the key of the draft currently in the editor.
       if (!saved) draftRequests.set(fingerprint, submission.key);
       inFlight.add(submission.key);
       submittingDraft = revision;
+      submissionStatus(submittingMessage);
       let record;
       try {
         record = await readRecords(api + "training-runs", {
@@ -841,9 +872,11 @@ export function createTraining({session, navigate, deletion, onPublication}) {
         throw error;
       } finally {
         inFlight.delete(submission.key);
+        if (draftIsOpen()) submissionStatus();
         if (submittingDraft === revision) {
           submittingDraft = null;
           form.setBusy(busy);
+          if (target === "new" && !preparationId) $("training-new").hidden = true;
         }
         if (opened && target === "new" && session.value?.principal.owner_id === owner) showUnconfirmed();
       }
@@ -862,6 +895,11 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       listed.set(record.run_id, record);
       navigate(runPath(record.run_id, "active"), true);
       void list();
+    }, error => {
+      if (!draftIsOpen()) return;
+      submissionStatus(error.message, true);
+      if ([document.body, $("training-submit")].includes(document.activeElement))
+        $("training-submit-status").focus();
     });
   }
   $("training-form").addEventListener("submit", event => {

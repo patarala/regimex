@@ -45,7 +45,7 @@ class Element {
     return Promise.all((this.listeners.get(name) || []).map((handler) => handler(event)));
   }
   click() {
-    return this.disabled || this.hidden ? Promise.resolve() : this.emit("click");
+    return this.disabled || this.hidden ? Promise.resolve() : this.emit("click", {preventDefault() {}});
   }
 }
 
@@ -455,7 +455,7 @@ test("empty experiments remain visible and can be renamed or deleted", async () 
   ui.pending("/api/v1/experiments?limit=21&offset=0").reply({items: [empty]});
   await flush();
   const card = ui.get("history-list").children[0];
-  assert.equal(card.children[0].disabled, true);
+  assert.equal(card.children[0].getAttribute("href"), null);
   assert.equal(byClass(card, "experiment-expand").hidden, true);
   assert.equal(byClass(card, "experiment-rename").hidden, false);
   assert.equal(byClass(card, "experiment-delete").hidden, false);
@@ -956,15 +956,46 @@ test("validation errors identify the rejected field with bounded readable detail
   await flush();
   ui.pending("/api/v1/validate").reply({error: {
     code: "invalid_data", message: "Request validation failed.",
-    details: Array.from({length: 7}, (_, index) => ({
-      location: ["body", "observations", index, "last_price"], message: "Input should be greater than 0",
+    details: Array.from({length: 6}, (_, index) => ({
+      location: ["body", "body", "observations", index, "last_price"], message: "Input should be greater than 0",
     })),
   }}, 422);
   await flush();
-  assert.match(ui.get("notice").textContent, /observations\.0\.last_price: Input should be greater than 0/);
-  assert.match(ui.get("notice").textContent, /2 more validation errors/);
-  assert.doesNotMatch(ui.get("notice").textContent, /observations\.5/);
+  assert.equal(ui.get("file-name").textContent, "bad.json");
+  assert.match(ui.get("file-summary").textContent, /body\.observations\.0\.last_price: Input should be greater than 0/);
+  assert.match(ui.get("file-summary").textContent, /1 more validation error\./);
+  assert.doesNotMatch(ui.get("file-summary").textContent, /observations\.5/);
+  assert.equal(ui.get("retry-validation").hidden, true);
   assert.equal(ui.get("classify").disabled, true);
+});
+
+test("a validation outage can be retried with the original export", async () => {
+  const ui = await workspace();
+  await flush();
+  const body = '{"schema_version":"2.1","price":1.2300}';
+  const file = batchFile("market.json", body);
+  let reads = 0;
+  const selected = {name: file.name, size: file.size, arrayBuffer() { reads++; return file.arrayBuffer(); }};
+  void ui.get("export-file").emit("change", {target: {files: [selected]}});
+  await flush();
+  ui.pending("/api/v1/validate").reply({error: {message: "Service restarting."}}, 503);
+  await flush();
+  assert.equal(ui.get("classify").disabled, true);
+  assert.equal(ui.get("file-summary").textContent, "Service restarting.");
+  assert.equal(ui.get("retry-validation").hidden, false);
+  await ui.get("retry-validation").click();
+  await ui.get("retry-validation").click();
+  await flush();
+  const retry = ui.pending("/api/v1/validate");
+  assert.equal(retry.options.body, body);
+  assert.equal(reads, 1);
+  assert.equal(ui.calls.filter(call => call.url === "/api/v1/validate").length, 2);
+  assert.equal(ui.get("file-summary").textContent, "Checking export…");
+  retry.reply({run_id: "morning", step_count: 12, instrument_ids: ["EUR/USD"]});
+  await flush();
+  assert.equal(ui.get("file-summary").textContent, "Ready · morning · 12 steps · EUR/USD");
+  assert.equal(ui.get("classify").disabled, false);
+  assert.equal(ui.calls.some(call => call.url === "/api/v1/snapshots"), false);
 });
 
 test("a history outage leaves the saved analysis open and refresh recovers the list", async () => {

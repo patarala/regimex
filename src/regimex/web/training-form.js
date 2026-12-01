@@ -206,7 +206,6 @@ export function createTrainingForm({session, eachPage, navigate}) {
       addFieldHelp(label, label.control, label.dataset.help);
       delete label.dataset.help;
     }
-    const stamp = ++generation, valid = () => generation === stamp;
     if ($("training-config").hidden) {
       $("training-name").value = draft?.["training-name"] || "";
       analysisProfile = draft?.analysisProfile;
@@ -215,6 +214,10 @@ export function createTrainingForm({session, eachPage, navigate}) {
     }
     $("training-config").hidden = false;
     preparation.open(preparationId);
+    await loadCatalog();
+  }
+  async function loadCatalog() {
+    const stamp = ++generation, valid = () => generation === stamp;
     firstDataset.hidden = true;
     loading = true;
     feedback();
@@ -266,7 +269,11 @@ export function createTrainingForm({session, eachPage, navigate}) {
       }
       await loadDataset();
     } catch (error) {
-      if (valid()) { loading = false; updateSubmit(); feedback(error.message, ["Retry", () => open(new URL(location.href).searchParams.get("preparation"))]); }
+      if (valid()) {
+        loading = false;
+        updateSubmit();
+        feedback(error.message, ["Retry loading training options", loadCatalog]);
+      }
     }
   }
   function close(remember = true) {
@@ -455,7 +462,7 @@ export function createTrainingForm({session, eachPage, navigate}) {
       if (architecture) validateTrainingLimits(architecture, request.policy);
       return body;
     } catch (error) {
-      markJsonError("training-notice");
+      markJsonError("training-submit-status");
       throw error;
     }
   }

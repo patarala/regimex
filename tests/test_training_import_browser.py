@@ -141,10 +141,10 @@ def test_imported_model_keeps_its_evidence_and_existing_run_controls(browser: An
         page.get_by_role("button", name="Run history", exact=True).click()
         view = page.get_by_role("combobox", name="Run history view")
         view.select_option("all")
-        row = page.locator(f'button[data-run-id="{IMPORTED}"]')
+        row = page.locator(f'a[data-run-id="{IMPORTED}"]')
         expect(row).to_contain_text("forest-v1")
         expect(row.locator("[data-state]")).to_have_text("Imported")
-        page.locator(f'button[data-run-id="{RUN_ID}"]').click()
+        page.locator(f'a[data-run-id="{RUN_ID}"]').click()
         expect(page.get_by_role("button", name="New run from this run")).to_be_visible()
         expect(results).to_be_hidden()
         api.run["external_evaluations"] = api.runs[0]["training"]["external_evaluations"]
@@ -329,7 +329,7 @@ def test_direction_scores_follow_the_run_and_show_only_measured_splits(browser: 
         ).to_be_visible()
 
         page.get_by_role("button", name="Run history", exact=True).click()
-        page.locator(f'button[data-run-id="{RUN_ID}"]').click()
+        page.locator(f'a[data-run-id="{RUN_ID}"]').click()
         expect(page.get_by_role("img", name="Training loss by epoch")).to_be_visible()
         expect(table).to_have_count(0)
 

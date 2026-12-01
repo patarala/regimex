@@ -1,4 +1,4 @@
-import {analysisStateLabel, notice, shortDate} from "./ui.js";
+import {analysisStateLabel, isPlainLinkClick, notice, shortDate} from "./ui.js";
 
 const PAGE_SIZE = 20;
 
@@ -28,7 +28,21 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   const selected = new Map();
   const node = element("li", "history-experiment");
   node.dataset.snapshotId = value.snapshot_id;
-  const latest = button("history-entry experiment-open", "");
+  function analysisLink(className) {
+    const link = element("a", className);
+    link.addEventListener("click", event => {
+      if (!link.dataset.analysisId || !isPlainLinkClick(event)) return;
+      event.preventDefault();
+      if (isActive()) return openAnalysis(link.dataset.analysisId);
+    });
+    return link;
+  }
+  function linkToAnalysis(link, id) {
+    link.dataset.analysisId = id || "";
+    if (id) link.href = "/?analysis=" + encodeURIComponent(id);
+    else link.removeAttribute("href");
+  }
+  const latest = analysisLink("history-entry experiment-open");
   const name = element("strong");
   name.setAttribute("dir", "auto");
   const model = element("span");
@@ -36,9 +50,6 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   const date = element("time");
   const state = element("span", "history-state");
   latest.append(name, model, instruments, date, state);
-  latest.addEventListener("click", () => {
-    if (isActive() && value.latest_analysis) return openAnalysis(value.latest_analysis.analysis_id);
-  });
 
   const tools = element("div", "experiment-tools");
   const expand = button("quiet experiment-expand", "");
@@ -121,8 +132,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     state.dataset.state = analysis?.job.state || "saved";
     state.hidden = !analysis;
     state.textContent = analysis ? analysisStateLabel(analysis.job.state) : "";
-    latest.dataset.analysisId = analysis?.analysis_id || "";
-    latest.disabled = !analysis;
+    linkToAnalysis(latest, analysis?.analysis_id);
     latest.title = analysis ? `Open latest analysis · ${value.run_id}` : value.run_id;
     latest.setAttribute("aria-label", analysis ? `Open latest analysis of ${title()}` : title());
     const count = value.matching_analysis_count === value.analysis_count
@@ -171,12 +181,11 @@ export function createExperimentHistory({session, experiment, filters, isActive,
         else selected.delete(item.analysis_id);
         updateComparison();
       });
-      const entry = button("history-entry", "");
-      entry.dataset.analysisId = item.analysis_id;
+      const entry = analysisLink("history-entry");
+      linkToAnalysis(entry, item.analysis_id);
       entry.append(element("strong", "", item.job.model?.model_version_id || "Model unavailable"),
         element("time", "", shortDate(item.job.created_at)),
         element("span", "history-state", analysisStateLabel(item.job.state)));
-      entry.addEventListener("click", () => openAnalysis(item.analysis_id));
       row.append(checkbox, entry);
       list.append(row);
       if (focused?.dataset.analysisId === item.analysis_id) {
