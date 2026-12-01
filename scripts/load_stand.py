@@ -561,6 +561,7 @@ def run_cell(config_file, scratch, group, steps, workers, name):
                     "workers": workers,
                     "median_stage_ms": {},
                     "stage_groups": {key: value["median_ms"] for key, value in phases.items()},
+                    "predictor_timings": predictor_timings(phases),
                     "cgroup_peak_bytes": envelope["peak_bytes"],
                 },
             )
@@ -578,8 +579,16 @@ def run_cell(config_file, scratch, group, steps, workers, name):
                 ),
             }
         timings = json.loads((cell / "timings.json").read_bytes())
-        row["median_stage_ms"] = timings["phases"][name]["median_ms"]
+        measured_phase = timings["phases"][name]
+        row["median_stage_ms"] = measured_phase["median_ms"]
+        row["predictor_timings"] = predictor_timings({name: measured_phase})
         save(cell / "result.json", row)
+
+
+def predictor_timings(phases):
+    return {
+        name: phase["by_predictor"] for name, phase in phases.items() if phase.get("by_predictor")
+    }
 
 
 def failed_cell(cell, planned_phase, steps, workers):
@@ -619,6 +628,7 @@ def failed_cell(cell, planned_phase, steps, workers):
     row["cgroup_peak_bytes"] = read_artifact("envelope.json").get("peak_bytes")
     phases = read_artifact("timings.json").get("phases", {})
     row["median_stage_ms"] = phases.get(phase, {}).get("median_ms", {})
+    row["predictor_timings"] = predictor_timings({phase: phases.get(phase, {})})
     points = cell / f"{phase}-points.jsonl"
     if planned_phase.startswith("journey-") and (cell / "k6.log").is_file():
         from load_journeys import journey_summary
@@ -628,6 +638,7 @@ def failed_cell(cell, planned_phase, steps, workers):
             phase=planned_phase,
             failure_stage="journey",
             stage_groups={key: value["median_ms"] for key, value in phases.items()},
+            predictor_timings=predictor_timings(phases),
         )
         points = cell / "points.jsonl"
     if unreadable:
@@ -740,6 +751,31 @@ def report(out, rows, total):
             lines.append(
                 f"| {phase_name} | {row['steps']} | {row['workers']} | " + " | ".join(values) + " |"
             )
+    if any(row.get("predictor_timings") for row in rows):
+        lines.extend(
+            [
+                "",
+                "## Cold and warm analyses",
+                "",
+                "| Phase | Steps | Workers | Predictor | Analyses | Median worker ms | "
+                "Median model load ms | Median backend predict ms |",
+                "|---|---:|---:|---|---:|---:|---:|---:|",
+            ]
+        )
+        for row in rows:
+            for phase_name, modes in row.get("predictor_timings", {}).items():
+                for mode, group in sorted(modes.items()):
+                    stages = group["median_ms"]
+                    values = [
+                        display(stages.get(k), digits=1)
+                        for k in ("worker_occupancy", "model_load", "backend_predict")
+                    ]
+                    lines.append(
+                        f"| {phase_name} | {row['steps']} | {row['workers']} | "
+                        f"{mode} | {group['complete']} | "
+                        + " | ".join(values)
+                        + " |"
+                    )
     for row in rows:
         if row.get("status") == "failed":
             fields = (

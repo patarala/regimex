@@ -67,6 +67,18 @@ def test_retried_and_missing_events_are_reported_separately(
     good = measure("serial", job, done, events)
     assert good.queue_wait_ms == 1000 and good.worker_occupancy_ms == 3000
     assert good.backend_predict_ms == 100
+    cold = measure("serial", job, done, [{**child, "predictor_reused": False}])
+    warm = measure("serial", job, done, [{**child, "predictor_reused": True, "model_load_ms": 3}])
+    invalid_flag = measure("serial", job, done, [{**child, "predictor_reused": 1}])
+    assert invalid_flag.issues == ["invalid_predictor_reuse_flag"]
+    modes = phase_summaries([cold, warm, good, invalid_flag])["serial"]["by_predictor"]
+    assert {name: group["complete"] for name, group in modes.items()} == {
+        "cold": 1,
+        "warm": 1,
+        "unknown": 1,
+    }
+    assert modes["warm"]["median_ms"]["model_load"] == 3
+    assert modes["cold"]["median_ms"]["model_load"] == 1000
     invalid = measure("serial", job, done, [{**child, "backend_predict_ms": 201}])
     assert invalid.backend_predict_ms is None and invalid.prediction_ms == 200
     assert invalid.issues == ["invalid_backend_predict_timing"]

@@ -29,8 +29,8 @@ matches that operation ID to the worker log.
 | --- | --- |
 | `queue_wait_ms` | PostgreSQL transaction timestamps of the Procrastinate `deferred` and `started` events, from the intake transaction to the worker fetching the delivery. |
 | `worker_occupancy_ms` | PostgreSQL transaction timestamps from `started` through the queue's `succeeded` acknowledgement, including result/report publication and task cleanup. |
-| `child_process_ms` | Parent monotonic clock around child supervision, including launch, imports, scratch I/O, checks, reap and manifest validation. |
-| `model_load_ms` | Child monotonic clock around bundle verification, backend resolution and restoration of the predictor from the local cache. |
+| `child_process_ms` | Parent monotonic clock around child supervision, including scratch I/O and manifest validation, plus process startup or teardown when required. |
+| `model_load_ms` | Child monotonic clock around predictor restoration on a cold request or bundle verification on a warm request. |
 | `prediction_ms` | Child monotonic clock from observation input preparation through prediction, interval decoding, result serialization and digest calculation. |
 | `backend_predict_ms` | Child monotonic clock around the loaded backend’s `predict` call. This includes feature preparation performed by the backend and returning the probability array to the caller. |
 | `report_ms` | Child monotonic clock around validation and rendering of the self-contained HTML report in memory. |
@@ -50,6 +50,13 @@ queue delivery and one matching child timing event. Retries, unfinished or
 missing events and inconsistent durations are flagged. Unavailable values
 are JSON `null`. The collector writes the report and exits with status 1
 when any submitted analysis has issues.
+
+Each phase also groups its complete measurements under `by_predictor`.
+`cold` means the worker restored the predictor for that analysis. `warm`
+means it verified the bundle and reused a predictor in memory. `unknown`
+covers older worker logs without the reuse flag. The stand's `comparison.md`
+shows the count and median worker, model-load and backend prediction times
+for each observed group.
 
 ## Reference workload
 

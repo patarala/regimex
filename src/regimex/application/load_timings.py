@@ -34,6 +34,7 @@ class AnalysisTiming:
     prediction_ms: float | None = None
     backend_predict_ms: float | None = None
     report_ms: float | None = None
+    predictor_reused: bool | None = None
 
 
 def submissions(path: Path) -> dict[UUID, str]:
@@ -123,6 +124,12 @@ def measure(
     ):
         record.issues.append("child_attempt_not_unique")
     else:
+        if "predictor_reused" in children[0]:
+            reused = children[0]["predictor_reused"]
+            if isinstance(reused, bool):
+                record.predictor_reused = reused
+            else:
+                record.issues.append("invalid_predictor_reuse_flag")
         child, model, prediction, report = [
             duration_ms(children[0].get(metric + "_ms")) for metric in CHILD_METRICS
         ]
@@ -145,10 +152,26 @@ def measure(
     return record
 
 
-class PhaseSummary(TypedDict):
-    submitted: int
+class TimingSummary(TypedDict):
     complete: int
     median_ms: dict[str, float | None]
+
+
+class PhaseSummary(TimingSummary):
+    submitted: int
+    by_predictor: dict[str, TimingSummary]
+
+
+def _summary(complete: list[AnalysisTiming]) -> TimingSummary:
+    return {
+        "complete": len(complete),
+        "median_ms": {
+            metric: statistics.median(getattr(record, metric + "_ms") for record in complete)
+            if complete
+            else None
+            for metric in METRICS
+        },
+    }
 
 
 def phase_summaries(records: list[AnalysisTiming]) -> dict[str, PhaseSummary]:
@@ -158,16 +181,14 @@ def phase_summaries(records: list[AnalysisTiming]) -> dict[str, PhaseSummary]:
     summaries: dict[str, PhaseSummary] = {}
     for phase, submitted in phases.items():
         complete = [record for record in submitted if not record.issues]
-        medians = {
-            metric: statistics.median(getattr(record, metric + "_ms") for record in complete)
-            if complete
-            else None
-            for metric in METRICS
-        }
+        by_predictor: dict[str, list[AnalysisTiming]] = defaultdict(list)
+        modes = {False: "cold", True: "warm", None: "unknown"}
+        for record in complete:
+            by_predictor[modes[record.predictor_reused]].append(record)
         summaries[phase] = {
+            **_summary(complete),
             "submitted": len(submitted),
-            "complete": len(complete),
-            "median_ms": medians,
+            "by_predictor": {mode: _summary(group) for mode, group in by_predictor.items()},
         }
     return summaries
 

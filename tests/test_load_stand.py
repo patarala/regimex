@@ -478,9 +478,17 @@ def test_failed_journey_preserves_partial_counts_and_http_failure(
         "http_req_failed": {"passes": 1},
     }
     (tmp_path / "summary.json").write_text(json.dumps({"metrics": metrics}))
-    stages = {"queue_wait_ms": 123.4}
+    stages = {
+        "queue_wait": 123.4,
+        "model_load": 11.0,
+        "worker_occupancy": 130.0,
+        "backend_predict": 32.0,
+    }
+    modes = {"warm": {"complete": 1, "median_ms": stages}}
     (tmp_path / "timings.json").write_text(
-        json.dumps({"phases": {"contention-first-short": {"median_ms": stages}}})
+        json.dumps(
+            {"phases": {"contention-first-short": {"median_ms": stages, "by_predictor": modes}}}
+        )
     )
     point = {
         "type": "Point",
@@ -492,6 +500,12 @@ def test_failed_journey_preserves_partial_counts_and_http_failure(
     assert report["status"] == "failed" and report["phase"] == "journey-contention"
     assert report["requested"] == 5 and report["accepted"] == 4 and report["completed"] == 1
     assert report["stage_groups"] == {"contention-first-short": stages}
+    assert report["predictor_timings"] == {"contention-first-short": modes}
+    stand["report"](tmp_path, [report], 1)
+    assert (
+        "| contention-first-short | 256 | 2 | warm | 1 | 130.0 | 11.0 | 32.0 |"
+        in (tmp_path / "comparison.md").read_text()
+    )
     assert report["result_median_ms"] is None and report["cancelled"] is None
     assert report["http_failure_samples"] == [
         {"request": "poll analysis", "status": "0", "count": 1}
