@@ -11,9 +11,9 @@ export function createAnalysisSubmissions({session, resume, onForget, isBusy, be
         typeof body.model_version_id === "string";
     } catch { return false; }
   });
-  const inFlight = new Set();
   function render() {
     const panel = $("analysis-unconfirmed"), owner = session.value?.principal.owner_id;
+    const inFlight = owner && store.inFlight(session.value);
     const records = owner ? store.entries(owner).filter(item => !inFlight.has(item.key) && !belongsToBatch(item.key)) : [];
     panel.hidden = !records.length;
     panel.replaceChildren();
@@ -47,7 +47,8 @@ export function createAnalysisSubmissions({session, resume, onForget, isBusy, be
   }
   async function request(submission) {
     const {snapshotId, model, key, label = "", batch = false} = submission;
-    const owner = session.value.principal.owner_id;
+    const account = session.value, owner = account.principal.owner_id;
+    const inFlight = store.inFlight(account);
     const body = JSON.stringify({snapshot_id: snapshotId, model_version_id: model});
     const records = store.entries(owner);
     // Two files in a batch can refer to the same snapshot. Each row owns its key.
@@ -76,7 +77,7 @@ export function createAnalysisSubmissions({session, resume, onForget, isBusy, be
       throw error;
     } finally {
       inFlight.delete(record.key);
-      render();
+      if (account === session.value) render();
     }
   }
   return {request, render};

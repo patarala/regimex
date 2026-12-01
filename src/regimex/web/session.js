@@ -30,11 +30,16 @@ export function createSession({onActivate, onReset}) {
     $("token").removeAttribute("aria-invalid");
     $("token").setAttribute("aria-describedby", "token-hint");
   }
+  function setSigningIn(pending) {
+    $("login-submit").disabled = pending;
+    $("login-submit").textContent = pending ? "Signing in…" : "Sign in";
+  }
   function reset() {
     clearTimeout(restoreTimer);
     const wasSignedIn = Boolean(value);
     epoch++;
     value = null;
+    setSigningIn(false);
     clearLoginError();
     $("token").value = "";
     $("owner").textContent = $("owner").title = "";
@@ -105,6 +110,7 @@ export function createSession({onActivate, onReset}) {
     $("login-panel").hidden = true;
     $("workspace").hidden = false;
     $("account").hidden = false;
+    $("logout").disabled = false;
     $("logout").hidden = false;
     notice();
     await onActivate();
@@ -112,16 +118,16 @@ export function createSession({onActivate, onReset}) {
   $("token").addEventListener("input", clearLoginError);
   $("login-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const submit = $("login-submit"), workspace = epoch;
-    if (submit.disabled) return;
-    submit.disabled = true;
-    submit.textContent = "Signing in…";
+    const workspace = epoch;
+    if ($("login-submit").disabled) return;
+    setSigningIn(true);
     clearLoginError();
     notice();
     const token = $("token").value.trim();
     $("token").value = "";
+    let next;
     try {
-      await activate(await json("/api/v1/session", { method: "POST", body: { token } }));
+      next = await json("/api/v1/session", { method: "POST", body: { token } });
     } catch (error) {
       if (workspace !== epoch || value) return;
       const description = $("login-error");
@@ -134,18 +140,24 @@ export function createSession({onActivate, onReset}) {
         if (document.activeElement === document.body || $("login-panel").contains(document.activeElement))
           $("token").focus();
       }
+      return;
     } finally {
-      submit.disabled = false;
-      submit.textContent = "Sign in";
+      if (workspace === epoch) setSigningIn(false);
     }
+    await activate(next);
   });
   $("logout").addEventListener("click", async () => {
     const workspace = epoch;
+    const logout = $("logout");
+    if (logout.disabled) return;
+    // A second logout response could clear the cookie issued by a subsequent sign-in.
+    logout.disabled = true;
     try {
       await request("/api/v1/session", { method: "DELETE" });
     } catch (error) {
       if (workspace !== epoch) return;
       if (error.status !== 401) {
+        logout.disabled = false;
         notice(error.message, true);
         return;
       }

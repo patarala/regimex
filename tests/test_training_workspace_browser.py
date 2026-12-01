@@ -1369,6 +1369,47 @@ def test_reload_recovers_exact_unconfirmed_training_request(browser: Any) -> Non
         page.close()
 
 
+def test_sign_in_can_resume_training_before_the_old_request_finishes(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    page = browser.new_page()
+    held: list[Any] = []
+    account = {"principal": {"owner_id": "operator", "role": "admin"}, "csrf_token": "test"}
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route(
+        "**/api/v1/session",
+        lambda r: (
+            r.fulfill(status=204) if r.request.method == "DELETE" else r.fulfill(json=account)
+        ),
+    )
+    page.route(ORIGIN + "/api/v1/training-runs", lambda route: held.append(route))
+    try:
+        page.goto(ORIGIN + "/training/new")
+        page.get_by_label("Run name (optional)").fill("Slow acknowledgement")
+        with page.expect_request(lambda r: r.method == "POST"):
+            page.get_by_role("button", name="Start training").click()
+        page.get_by_role("button", name="Sign out").click()
+        page.get_by_label("Access token").fill("replacement-token")
+        page.get_by_role("button", name="Sign in", exact=True).click()
+        page.get_by_role("link", name="Training", exact=True).click()
+        page.get_by_role("button", name="New run", exact=True).click()
+
+        resume = page.get_by_role("button", name="Resume submission · Slow acknowledgement")
+        expect(resume).to_be_visible()
+        with page.expect_request(lambda r: r.method == "POST"):
+            resume.click()
+        first, retry = held
+        assert first.request.post_data == retry.request.post_data
+        assert first.request.headers["idempotency-key"] == retry.request.headers["idempotency-key"]
+        api.post(first, "training-runs")
+        expect(page.get_by_role("button", name="Start training")).to_be_disabled()
+        expect(page.locator("#training-submit-status")).to_have_text("Submitting training run…")
+        api.post(retry, "training-runs")
+        expect(page).to_have_url(ORIGIN + "/training/" + RUN_ID)
+    finally:
+        page.close()
+
+
 def test_resuming_previous_request_leaves_an_edited_draft_independent(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()

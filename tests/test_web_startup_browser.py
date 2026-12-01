@@ -46,7 +46,7 @@ def test_workspace_navigation_identifies_the_current_page(
         page.go_forward()
         check_page("Analyses")
         page.route("**/api/v1/experiments?*", lambda route: route.fulfill(status=401, json={}))
-        page.get_by_role("region", name="Experiments").get_by_role("button", name="Refresh").click()
+        page.get_by_role("button", name="Refresh", exact=True).click()
         expect(page.get_by_role("heading", level=1, name="Sign in")).to_be_focused()
         expect(page).to_have_title("Sign in · Regimex")
         expect(page.locator("#notice")).to_contain_text("Your session has expired.")
@@ -249,5 +249,52 @@ def test_rejected_token_explains_the_error_at_the_field(browser: Any) -> None:
         token.fill("new-test-token")
         expect(page.locator("#login-error")).to_be_hidden()
         expect(token).not_to_have_attribute("aria-invalid", "true")
+    finally:
+        page.close()
+
+
+def test_sign_in_again_while_the_previous_workspace_is_still_opening(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page()
+    sign_ins: list[Any] = []
+    connection_reads: list[Any] = []
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+
+    def session(route: Any) -> None:
+        if route.request.method == "POST":
+            sign_ins.append(route)
+        elif route.request.method == "DELETE":
+            route.fulfill(status=204)
+        else:
+            route.fulfill(status=401, json={})
+
+    def accept(owner: str) -> None:
+        sign_ins.pop().fulfill(
+            json={"principal": {"owner_id": owner, "role": "admin"}, "csrf_token": "test"}
+        )
+
+    page.route("**/api/v1/session", session)
+    page.route("**/api/v1/admin/integrations?*", lambda route: connection_reads.append(route))
+    try:
+        page.goto(ORIGIN + "/connections")
+        token = page.get_by_label("Access token")
+        token.fill("first-token")
+        with page.expect_request(lambda request: request.method == "POST"):
+            token.press("Enter")
+        with page.expect_request("**/api/v1/admin/integrations?*"):
+            accept("first-owner")
+
+        page.get_by_role("button", name="Sign out").click()
+        expect(page.get_by_role("button", name="Sign in", exact=True)).to_be_enabled()
+        token.fill("second-token")
+        with page.expect_request(lambda request: request.method == "POST"):
+            token.press("Enter")
+        with page.expect_request_finished(lambda request: "/admin/integrations?" in request.url):
+            connection_reads.pop().fulfill(status=401, json={})
+        expect(page.get_by_role("button", name="Signing in…")).to_be_disabled()
+        accept("second-owner")
+        expect(page.locator("#owner")).to_have_text("second-owner")
+        expect(page.get_by_role("heading", name="Analyses", exact=True)).to_be_visible()
+        expect(page.locator("#notice")).to_be_hidden()
     finally:
         page.close()

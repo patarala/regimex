@@ -149,7 +149,6 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   let editedDraft = false;
   let draftRequests = new Map();
   const submissions = createTrainingSubmissions();
-  const inFlight = new Set();
   let view = "active", listedView = null, listedOffset = 0, renderedRows = null;
   let listed = new Map(), preselectedRun = null;
   const form = createTrainingForm({session, eachPage, navigate});
@@ -394,6 +393,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     const container = $("training-unconfirmed");
     container.replaceChildren();
     const owner = session.value.principal.owner_id;
+    const inFlight = submissions.inFlight(session.value);
     const records = submissions.entries(owner).filter(item => !inFlight.has(item.key));
     container.hidden = records.length === 0;
     if (records.length) {
@@ -850,7 +850,8 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     const revision = draftRevision;
     const draftIsOpen = () => opened && target === "new" && draftRevision === revision;
     return action(async () => {
-      const owner = session.value.principal.owner_id;
+      const account = session.value, owner = account.principal.owner_id;
+      const inFlight = submissions.inFlight(account);
       const body = saved?.body ?? form.payload(), fingerprint = trainingRequestKey(body);
       const submission = submissions.begin(owner, body, saved?.key ?? draftRequests.get(fingerprint), inFlight);
       // Resuming an earlier request must not claim the key of the draft currently in the editor.
@@ -878,7 +879,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
           form.setBusy(busy);
           if (target === "new" && !preparationId) $("training-new").hidden = true;
         }
-        if (opened && target === "new" && session.value?.principal.owner_id === owner) showUnconfirmed();
+        if (opened && target === "new" && session.value === account) showUnconfirmed();
       }
       if (revision !== draftRevision) {
         if (opened) void list();

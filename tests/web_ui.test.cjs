@@ -424,7 +424,7 @@ test("pending deletions survive workspace reload through server receipts", async
   const ui = await workspace(0);
   await flush();
   ui.state.holdDeletions = true;
-  await ui.get("storage-refresh").click();
+  await ui.get("refresh-analyses").click();
   const plan = deletionPlan();
   const receipt = deletionReceipt(plan, "pending");
   ui.pending("/api/v1/deletions?limit=21&offset=0").reply({items: [receipt]});
@@ -451,7 +451,7 @@ test("empty experiments remain visible and can be renamed or deleted", async () 
   const empty = {...ui.groups()[0], latest_analysis: null, analysis_count: 0,
     successful_analysis_count: 0, matching_analysis_count: 0};
   ui.state.holdHistory = true;
-  void ui.get("refresh-history").click();
+  void ui.get("refresh-analyses").click();
   ui.pending("/api/v1/experiments?limit=21&offset=0").reply({items: [empty]});
   await flush();
   const card = ui.get("history-list").children[0];
@@ -500,7 +500,7 @@ test("choosing a saved experiment supersedes validation and submits its existing
     successful_analysis_count: 0, matching_analysis_count: 0, display_name: "Before analysis",
     step_count: null, instrument_ids: []};
   ui.state.holdHistory = true;
-  void ui.get("refresh-history").click();
+  void ui.get("refresh-analyses").click();
   ui.pending("/api/v1/experiments?limit=21&offset=0").reply({items: [empty]});
   await flush();
   void ui.get("export-file").emit("change", {target: {files: [batchFile("upload.json")]}});
@@ -524,7 +524,7 @@ test("storage shows saved and reserved bytes, handles errors and refreshes", asy
   assert.equal(ui.get("storage-usage").textContent, "Storage: 1 KiB of 1 GiB");
   assert.equal(ui.get("storage-reserved").hidden, true);
   ui.state.holdStorage = true;
-  await ui.get("storage-refresh").click();
+  await ui.get("refresh-analyses").click();
   ui.pending("/api/v1/storage").reply({
     used_bytes: 1024, reserved_bytes: 1024, limit_bytes: 2048, available_bytes: 0,
   });
@@ -533,13 +533,13 @@ test("storage shows saved and reserved bytes, handles errors and refreshes", asy
   assert.match(ui.get("storage-available").textContent, /limit reached/);
   assert.match(ui.get("storage-reserved").textContent, /1 KiB reserved/);
   assert.equal(ui.get("storage-reserved").hidden, false);
-  await ui.get("storage-refresh").click();
+  await ui.get("refresh-analyses").click();
   ui.pending("/api/v1/storage").reply({error: {message: "Unavailable"}}, 503);
   await flush();
   assert.equal(ui.get("storage-usage").textContent, "Storage usage unavailable.");
   assert.equal(ui.get("storage-reserved").hidden, true);
   ui.state.holdStorage = false;
-  await ui.get("storage-refresh").click();
+  await ui.get("refresh-analyses").click();
   await flush();
   assert.equal(ui.get("storage-usage").textContent, "Storage: 1 KiB of 1 GiB");
 });
@@ -548,16 +548,16 @@ test("outdated storage requests cannot overwrite refreshes or a signed-out works
   const ui = await workspace();
   await flush();
   ui.state.holdStorage = true;
-  await ui.get("storage-refresh").click();
+  await ui.get("refresh-analyses").click();
   const stale = ui.pending("/api/v1/storage");
-  await ui.get("storage-refresh").click();
+  await ui.get("refresh-analyses").click();
   const latest = ui.calls.filter((call) => call.url === "/api/v1/storage" && !call.settled).at(-1);
   latest.reply({used_bytes: 2048, reserved_bytes: 0, limit_bytes: 4096, available_bytes: 2048});
   await flush();
   stale.reply({used_bytes: 0, reserved_bytes: 0, limit_bytes: 4096, available_bytes: 4096});
   await flush();
   assert.equal(ui.get("storage-usage").textContent, "Storage: 2 KiB of 4 KiB");
-  await ui.get("storage-refresh").click();
+  await ui.get("refresh-analyses").click();
   const signedOut = ui.pending("/api/v1/storage");
   await ui.get("logout").click();
   await flush();
@@ -769,7 +769,7 @@ test("history pages reach every analysis without accumulating unbounded DOM rows
   await ui.get("history-previous").click();
   assert.equal(ui.rows()[0], id(21));
   ui.get("history-list").scrollTop = 70;
-  await ui.get("refresh-history").click();
+  await ui.get("refresh-analyses").click();
   assert.equal(ui.get("history-list").scrollTop, 70);
   assert.equal(ui.rows()[0], id(21));
   assert.equal(ui.get("history-range").textContent, "21–40");
@@ -781,7 +781,7 @@ test("late history pages cannot replace a newer refresh", async () => {
   ui.state.holdHistory = true;
   void ui.get("history-next").click();
   const stale = ui.pending("/api/v1/experiments?limit=21&offset=20");
-  void ui.get("refresh-history").click();
+  void ui.get("refresh-analyses").click();
   const fresh = ui.calls.at(-1);
   assert.equal(stale.url, fresh.url);
   assert.equal(stale.options.signal.aborted, true);
@@ -804,7 +804,7 @@ test("when a filtered page disappears, refresh returns to the preceding results"
   await ui.get("history-next").click();
   assert.equal(ui.get("history-range").textContent, "41–43");
   ui.items.splice(80);
-  await ui.get("refresh-history").click();
+  await ui.get("refresh-analyses").click();
   assert.deepEqual(ui.rows(), Array.from({length: 20}, (_, index) => id(41 + 2 * index)));
   assert.equal(ui.get("history-range").textContent, "21–40");
   assert.equal(ui.get("history-next").disabled, true);
@@ -879,7 +879,7 @@ test("an in-flight history response cannot undo a terminal state observed by pol
   ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata("job-A"));
   await flush();
   ui.state.holdHistory = true;
-  void ui.get("refresh-history").click();
+  void ui.get("refresh-analyses").click();
   const stale = ui.pending("/api/v1/experiments?limit=21&offset=0");
   void Array.from(ui.timers.values())[0]();
   ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata("job-A", "failed"));
@@ -1011,7 +1011,7 @@ test("a history outage leaves the saved analysis open and refresh recovers the l
   assert.equal(ui.get("history-empty").hidden, true);
   assert.equal(ui.get("history-error").textContent, "History unavailable.");
   ui.state.holdHistory = false;
-  await ui.get("refresh-history").click();
+  await ui.get("refresh-analyses").click();
   assert.equal(ui.get("history-error").hidden, true);
   assert.equal(ui.get("history-list").children.length, 1);
 });
@@ -1026,6 +1026,8 @@ test("sign-out clears an expired session but allows retry after a service failur
   await flush();
   ui.state.holdSession = true;
   void ui.get("logout").click();
+  void ui.get("logout").click();
+  assert.equal(ui.calls.filter(call => call.url === "/api/v1/session" && call.options.method === "DELETE").length, 1);
   ui.pending("/api/v1/session").reply({error: {message: "Temporary outage."}}, 503);
   await flush();
   assert.equal(ui.get("report-preview").hidden, false);
@@ -1201,11 +1203,37 @@ test("the server resolves the active model and an ambiguous retry reuses the sam
   submission.reply({error: {message: "Response unavailable"}}, 503);
   await flush();
   ui.state.activeModelId = "baseline-1";
-  await ui.get("models-refresh").click();
+  await ui.get("refresh-analyses").click();
   void ui.get("retry").click();
   const repeated = ui.pending("/api/v1/analyses");
   assert.equal(repeated.options.body, submission.options.body);
   assert.equal(repeated.options.headers["Idempotency-Key"], submission.options.headers["Idempotency-Key"]);
+});
+
+test("a new session can resume its owner's analysis while the old request is unanswered", async () => {
+  const ui = await workspace(1);
+  await flush();
+  void ui.select(0);
+  ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata("original-job", "failed"));
+  await flush();
+  void ui.get("rerun").click();
+  const first = ui.pending("/api/v1/analyses");
+
+  await ui.get("logout").click();
+  ui.get("token").value = "new-test-token";
+  await ui.get("login-form").emit("submit", {preventDefault() {}});
+  const panel = ui.get("analysis-unconfirmed");
+  assert.equal(panel.hidden, false);
+  void panel.children[1].children[0].click();
+  const retry = ui.calls.filter(call => call.url === "/api/v1/analyses")[1];
+  assert.equal(retry.options.body, first.options.body);
+  assert.equal(retry.options.headers["Idempotency-Key"], first.options.headers["Idempotency-Key"]);
+  first.reply({analysis_id: id(3000)}, 202);
+  await flush();
+  assert.equal(panel.hidden, true);
+  retry.reply({analysis_id: id(3000)}, 202);
+  await flush();
+  assert.equal(new URL(ui.location.href).searchParams.get("analysis"), id(3000));
 });
 
 test("forgetting an unanswered analysis allows a separate run with identical settings", async () => {
@@ -1281,7 +1309,7 @@ test("model paging is bounded and preserves a version selected on another page",
   await flush();
   ui.models.splice(0, ui.models.length, ...Array.from({length: 100}, (_, index) => ({model_version_id: `model-${index}`})));
   ui.state.activeModelId = null;
-  await ui.get("models-refresh").click();
+  await ui.get("refresh-analyses").click();
   assert.equal(ui.get("upload-model").value, "");
   assert.equal(ui.get("models-next").hidden, false);
   const saved = metadata("old-analysis", "failed");
@@ -1422,7 +1450,7 @@ test("deletion keeps an unrelated comparison and removes a deleted target from i
   const other = deletionPlan("analysis", id(2));
   ui.items.pop();
   ui.state.holdDeletions = true;
-  await ui.get("storage-refresh").click();
+  await ui.get("refresh-analyses").click();
   ui.pending("/api/v1/deletions?limit=21&offset=0").reply({items: [deletionReceipt(other, "pending")]});
   await flush();
   void ui.get("pending-deletion-list").children[0].children[0].click();
@@ -1493,7 +1521,7 @@ async function groupedWorkspace() {
     item.job.state = "succeeded";
     item.result_available = true;
   }
-  await ui.get("refresh-history").click();
+  await ui.get("refresh-analyses").click();
   return ui;
 }
 
@@ -1557,7 +1585,7 @@ test("refreshing history updates the expanded analysis page and its comparison c
   ui.items[20].job.state = "succeeded";
   ui.items[20].result_available = true;
 
-  await ui.get("refresh-history").click();
+  await ui.get("refresh-analyses").click();
   await flush();
   const [checkbox, entry] = runs.children[0].children;
   assert.equal(entry.dataset.analysisId, id(21));
@@ -1581,7 +1609,7 @@ test("refresh releases comparison selections deleted in another session", async 
     item.job.state = "succeeded";
     item.result_available = true;
   }
-  await ui.get("refresh-history").click();
+  await ui.get("refresh-analyses").click();
   const card = ui.get("history-list").children[0];
   await byClass(card, "experiment-expand").click();
   const list = byClass(card, "experiment-run-list");
@@ -1591,7 +1619,7 @@ test("refresh releases comparison selections deleted in another session", async 
   }
   assert.equal(list.children[2].children[0].disabled, true);
   ui.items.splice(0, 2);
-  await ui.get("refresh-history").click();
+  await ui.get("refresh-analyses").click();
   assert.equal(list.children.length, 1);
   assert.equal(list.children[0].children[0].disabled, false);
   assert.equal(byClass(card, "experiment-compare").disabled, true);

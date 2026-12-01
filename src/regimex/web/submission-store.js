@@ -1,6 +1,12 @@
 // Save the request before sending it. A response can be lost after the service commits.
 export function createSubmissionStore(namespace, valid) {
   const memory = new Map(), volatile = new Set();
+  const sending = new WeakMap();
+  // The saved key belongs to the owner, but only the session sending it waits for a response.
+  function inFlight(session) {
+    if (!sending.has(session)) sending.set(session, new Set());
+    return sending.get(session);
+  }
   function entries(owner) {
     if (memory.has(owner)) return memory.get(owner);
     let records = [];
@@ -25,5 +31,5 @@ export function createSubmissionStore(namespace, valid) {
   function confirm(owner, key) {
     save(owner, entries(owner).filter(item => item.key !== key));
   }
-  return {entries, add, confirm, persistsOnReload: owner => !volatile.has(owner)};
+  return {entries, add, confirm, inFlight, persistsOnReload: owner => !volatile.has(owner)};
 }

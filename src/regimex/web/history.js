@@ -153,7 +153,6 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
     const expandedPages = Array.from(records.values(), (record) => record.refreshRuns());
     return Promise.all([load(), ...expandedPages]);
   }
-  $("refresh-history").addEventListener("click", refresh);
   $("history-filters").addEventListener("submit", applyHistoryFilters);
   $("history-state").addEventListener("change", applyHistoryFilters);
   $("history-clear").addEventListener("click", () => {

@@ -294,7 +294,6 @@ export function createDeletion({session, onApplied}) {
     dismiss();
   });
   $("pending-deletions-refresh").addEventListener("click", () => { void load(0); });
-  $("storage-refresh").addEventListener("click", () => { void load(0); });
   $("pending-deletions-previous").addEventListener("click", () => { void load(Math.max(0, offset - PAGE_SIZE)); });
   $("pending-deletions-next").addEventListener("click", () => { void load(offset + PAGE_SIZE); });
   return {open, showReceipt, close, reset, load};

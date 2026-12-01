@@ -57,7 +57,6 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
       $(id).hidden = !modelHasMore;
       $(id).disabled = getBusy() || modelsLoading;
     });
-    $("models-refresh").disabled = getBusy() || modelsLoading;
   }
 
   function modelStatus(message, linkToTraining = false) {
@@ -113,7 +112,6 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
     $(id).addEventListener("click", () => loadModels(Math.max(0, modelOffset - MODEL_PAGE_SIZE))));
   ["models-next", "rerun-models-next"].forEach((id) =>
     $(id).addEventListener("click", () => loadModels(modelOffset + MODEL_PAGE_SIZE)));
-  $("models-refresh").addEventListener("click", () => loadModels());
-  return {reset, load: loadModels, fillSelect: fillModelSelect, updateActions,
+  return {reset, load: loadModels, refresh: () => loadModels(modelOffset), fillSelect: fillModelSelect, updateActions,
     selected: selectedModel, get ready() { return modelsReady; }};
 }

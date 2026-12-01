@@ -63,13 +63,15 @@
       <div id="workspace" hidden>
         <div class="page-heading">
           <h1 id="analyses-title" tabindex="-1">Analyses</h1>
-          <button id="analysis-history-jump" type="button" class="quiet mobile-action">Experiments</button>
+          <div class="heading-actions">
+            <button id="analysis-history-jump" type="button" class="quiet mobile-action">Experiments</button>
+            <button id="refresh-analyses" type="button" class="quiet">Refresh</button>
+          </div>
         </div>
         <div class="workspace-layout">
           <section class="panel history" aria-labelledby="history-title">
             <div class="section-heading">
               <h2 id="history-title" tabindex="-1">Experiments</h2>
-              <button id="refresh-history" type="button" class="quiet">Refresh</button>
             </div>
             <form id="history-filters" class="history-filters" role="search">
               <label for="history-search">Search experiments</label>
@@ -203,7 +205,6 @@
               <div class="picker-pages">
                 <button id="models-previous" type="button" class="quiet" hidden>Previous models</button>
                 <button id="models-next" type="button" class="quiet" hidden>More models</button>
-                <button id="models-refresh" type="button" class="quiet">Refresh models</button>
               </div>
               <p id="model-status" class="hint" role="status"></p>
             </div>
@@ -224,10 +225,7 @@
               </div>
             </section>
             <div id="storage-status" class="storage-summary" role="status" aria-live="polite" hidden>
-              <div class="storage-heading">
-                <span id="storage-usage"></span>
-                <button id="storage-refresh" type="button" class="quiet">Refresh storage</button>
-              </div>
+              <span id="storage-usage"></span>
               <p id="storage-available" class="hint"></p>
               <p id="storage-reserved" class="hint" hidden></p>
             </div>

@@ -3,6 +3,7 @@ import {createHistory} from "./history.js";
 import {createComparison} from "./comparison.js";
 import {createAnalysis} from "./analysis.js";
 import {createStorage} from "./storage.js";
+import {$} from "./ui.js";
 
 export function createAnalysisWorkspace({session, deletion, navigate, rememberAnalysis, rememberComparison, isOpen, uuid}) {
   let opened = false, refreshOnOpen = false;
@@ -52,6 +53,13 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
     if (!visible) comparison.cancelRestore();
     return resumed;
   }
+
+  $("refresh-analyses").addEventListener("click", () => {
+    void models.refresh();
+    void storage.load();
+    void deletion.load();
+    return history.refresh();
+  });
 
   return {
     async show(url) {

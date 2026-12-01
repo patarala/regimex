@@ -59,6 +59,5 @@ export function createStorage({session}) {
     }
   }
 
-  $("storage-refresh").addEventListener("click", () => { void load(); });
   return {load, reset};
 }
