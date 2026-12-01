@@ -239,7 +239,7 @@ def segment_macro_f1(
     counts = np.zeros((len(DIRECTION_NAMES), 3), dtype=np.int64)
     for reference, predicted in zip(references, predictions, strict=True):
         counts += _segment_counts(reference, predicted, iou_threshold=iou_threshold)
-    return cast(float, _metrics(counts)["macro_f1"])
+    return interval_macro_f1(counts.tolist())
 
 
 def segment_checkpoint_scores(
@@ -253,7 +253,7 @@ def segment_checkpoint_scores(
         counts += _segment_counts(reference, predicted, overlap=overlap)
     agreement = _interval_agreement(overlap, counts)
     return CheckpointScores(
-        validation_segment_macro_f1=cast(float, _metrics(counts)["macro_f1"]),
+        validation_segment_macro_f1=interval_macro_f1(counts.tolist()),
         validation_interval_agreement=cast(float, agreement["macro"])
         if agreement["defined"]
         else None,
@@ -497,7 +497,7 @@ def point_macro_f1_from_counts(counts: IntArray) -> float:
     """Return NaN without labeled steps. An all-abstaining prediction can score zero."""
     if not (counts[:, 0].any() or counts[:, 2].any()):
         return math.nan
-    return cast(float, _metrics(counts)["macro_f1"])
+    return interval_macro_f1(counts.tolist())
 
 
 def _bootstrap(
@@ -540,7 +540,7 @@ def _bootstrap(
     typed_values = []
     for _ in range(repetitions):
         chosen = rng.integers(0, len(groups), size=len(groups))
-        segment_values.append(_metrics(segment_counts[chosen].sum(axis=0))["macro_f1"])
+        segment_values.append(interval_macro_f1(segment_counts[chosen].sum(axis=0).tolist()))
         point_values.append(point_macro_f1_from_counts(point_counts[chosen].sum(axis=0)))
         boundary_values.append(
             _boundary_score(boundary_counts[chosen].sum(axis=0), undefined=math.nan)
@@ -615,7 +615,7 @@ def paired_bootstrap(
 
     def score(counts: IntArray, index: int) -> float:
         if index == 0:
-            return cast(float, _metrics(counts)["macro_f1"])
+            return interval_macro_f1(counts.tolist())
         if index == 1:
             return point_macro_f1_from_counts(counts)
         return _boundary_score(counts, undefined=math.nan)
@@ -880,8 +880,8 @@ def report(
                 "boundary_counts": cast(JsonValue, grouped[identifier][2].tolist()),
                 "typed_boundary_counts": cast(JsonValue, grouped[identifier][3].tolist()),
                 "typed_boundary_lags": cast(JsonValue, sorted(grouped_lags[identifier])),
-                "segment_macro_f1": _metrics(grouped[identifier][0])["macro_f1"],
-                "point_macro_f1": _metrics(grouped[identifier][1])["macro_f1"],
+                "segment_macro_f1": interval_macro_f1(grouped[identifier][0].tolist()),
+                "point_macro_f1": interval_macro_f1(grouped[identifier][1].tolist()),
                 "boundary_f1": _boundary_score(grouped[identifier][2]),
                 "typed_boundary_f1": _boundary_score(grouped[identifier][3]),
             }
