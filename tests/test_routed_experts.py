@@ -8,14 +8,31 @@ from pathlib import Path
 import pytest
 
 np = pytest.importorskip("numpy")
-pytest.importorskip("torch")
+torch = pytest.importorskip("torch")
 pytest.importorskip("sklearn")
 
 from test_tcn_backend import inputs, policy, provenance, rehash
 
-from regimex.backends.routed_experts import RoutedExpertsBackend, RoutedFitResult
-from regimex.backends.routed_forest import RoutedFeatureVersion, UtilityForest, router_features
+from regimex.backends import routed_experts
+from regimex.backends.routed_experts import (
+    ExpertPreprocessing,
+    RoutedExpertsBackend,
+    RoutedFitResult,
+    RoutedPredictor,
+    SegmentExperts,
+    temporal_network,
+)
+from regimex.backends.routed_forest import (
+    FEATURE_COUNT,
+    MIXTURE_WEIGHTS,
+    RoutedFeatureVersion,
+    UtilityForest,
+    router_features,
+)
 from regimex.backends.routed_training import calibration_split
+from regimex.backends.segment_moe import BlockScale
+from regimex.backends.segment_moe_layout import BLOCK_FEATURE_COUNT
+from regimex.backends.tcn import fit_preprocessing
 from regimex.directions import AnalysisConfig
 from regimex.features import DoubleArray
 from regimex.model_contracts import TrainingInputs
@@ -82,8 +99,6 @@ def test_router_log_returns_preserve_price_units_and_historical_rounding() -> No
 
 
 def test_router_utility_and_checkpoint_reload(tmp_path: Path) -> None:
-    from regimex.backends.tcn import fit_preprocessing
-
     data = sample()
     validation = inputs("validation", (48, 57))
     runtime = InferenceRuntime(threads=1)
@@ -186,6 +201,48 @@ def test_constant_router_summary_describes_selected_repeat(monkeypatch: pytest.M
         "min_samples_leaf": 8,
         "constant_temporal_weight": 0.25,
     }
+
+
+@pytest.mark.parametrize("index", range(len(MIXTURE_WEIGHTS)))
+def test_constant_route_matches_full_mixture_and_skips_unused_features(
+    index: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = inputs("constant-route", (24, 37))
+    preprocessing, _ = fit_preprocessing(rows)
+    scale = BlockScale(mean=(0.0,) * BLOCK_FEATURE_COUNT, scale=(1.0,) * BLOCK_FEATURE_COUNT)
+    forest = UtilityForest.fit(
+        np.zeros((1, FEATURE_COUNT)),
+        np.eye(len(MIXTURE_WEIGHTS))[[index]],
+        np.ones(1),
+        RoutedExpertsParameters(trees=3),
+        seed=11,
+    )
+    model = RoutedPredictor(
+        SegmentExperts().eval(),
+        temporal_network().eval(),
+        ExpertPreprocessing(scale, preprocessing),
+        forest,
+        AnalysisConfig(),
+    )
+    runtime = InferenceRuntime(threads=1, max_batch_size=3)
+    torch.set_num_threads(runtime.threads)
+    weight = MIXTURE_WEIGHTS[index]
+    expected = []
+    for instrument in model.preprocessing.instruments(rows, model.analysis):
+        segment = instrument.segment_probabilities(model.segment, runtime.max_batch_size)
+        temporal = instrument.temporal_probabilities(model.temporal)
+        assert forest.weight(router_features(instrument.rows, segment, temporal)) == weight
+        expected.append((1 - weight) * segment + weight * temporal)
+
+    def unused(*args: object, **kwargs: object) -> None:
+        pytest.fail("A fixed route computed features it cannot use")
+
+    monkeypatch.setattr(routed_experts, "router_features", unused)
+    if weight == 0:
+        monkeypatch.setattr(routed_experts, "prepare_observations", unused)
+    elif weight == 1:
+        monkeypatch.setattr(routed_experts, "segment_features", unused)
+    np.testing.assert_array_equal(model.predict(rows, runtime=runtime), np.concatenate(expected))
 
 
 def test_forest_route_and_depth_validation() -> None:

@@ -179,8 +179,17 @@ class UtilityForest:
             current = nodes[moving]
             goes_left = row[self.feature[current]] <= self.threshold[current]
             nodes[moving] = np.where(goes_left, self.left[current], self.right[current])
-        values = np.add.accumulate(self.value[nodes], axis=0)[-1] / len(nodes)
+        return self._leaf_weight(nodes)
+
+    def _leaf_weight(self, leaves: IntArray) -> np.float64:
+        values = np.add.accumulate(self.value[leaves], axis=0)[-1] / len(leaves)
         return np.float64(MIXTURE_WEIGHTS[_TIE_PRIORITY[values[_TIE_PRIORITY].argmax()]])
+
+    def constant_weight(self) -> np.float64 | None:
+        # A validated forest has at least one node per tree. A root leaf reads no features.
+        if len(self.left) != len(self.offsets) - 1:
+            return None
+        return self._leaf_weight(self.offsets[:-1])
 
     def calibration_summary(
         self, instruments: int, parameters: RoutedExpertsParameters
@@ -194,9 +203,7 @@ class UtilityForest:
             trees=len(self.offsets) - 1,
             trees_with_splits=split_trees,
             min_samples_leaf=parameters.min_samples_leaf,
-            constant_temporal_weight=None
-            if split_trees
-            else float(self.weight(np.zeros(FEATURE_COUNT))),
+            constant_temporal_weight=self.constant_weight(),
         )
 
     @classmethod

@@ -168,7 +168,8 @@ def _router(
     group_counts = Counter(item.group for item in calibration)
     for item in calibration:
         check_budget()
-        segment, temporal = item.instrument.probabilities(segment_model, temporal_model, 128)
+        segment = item.instrument.segment_probabilities(segment_model, 128)
+        temporal = item.instrument.temporal_probabilities(temporal_model)
         x.append(router_features(item.instrument.rows, segment, temporal, version=feature_version))
         y.append(action_utilities(item.reference, item.grid, segment, temporal))
         weights.append(1 / group_counts[item.group])

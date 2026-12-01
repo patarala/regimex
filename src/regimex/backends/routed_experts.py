@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import Final
 
@@ -81,17 +82,35 @@ def temporal_network() -> TCNClassifier:
 
 @dataclass(frozen=True)
 class InstrumentFeatures:
-    rows: tuple[ExportObservation, ...]
-    segments: SegmentTable
-    temporal: PreparedPredictionInputs
+    inputs: ObservationInputs
+    index: int
+    preprocessing: ExpertPreprocessing
+    analysis: AnalysisConfig
 
-    @torch.inference_mode()
-    def probabilities(
-        self, model: SegmentExperts, tcn: TCNClassifier, batch_size: int
-    ) -> tuple[DoubleArray, DoubleArray]:
-        return self.segments.predict(model, min(batch_size, 128)), predict_tcn(
-            tcn, self.temporal, batch_size=1
+    @property
+    def rows(self) -> tuple[ExportObservation, ...]:
+        return self.inputs.observations[self.index]
+
+    # Validation reuses these features across checkpoints. A single-expert route needs only one.
+    @cached_property
+    def segments(self) -> SegmentTable:
+        spans, contexts, blocks = segment_features(self.rows, self.analysis)
+        table = SegmentTable(
+            spans, torch.from_numpy(contexts), torch.from_numpy(blocks), len(self.rows)
         )
+        return table.standardized(self.preprocessing.segment)
+
+    @cached_property
+    def temporal(self) -> PreparedPredictionInputs:
+        return prepare_observations(
+            self.inputs, self.preprocessing.temporal, selection=slice(self.index, self.index + 1)
+        )
+
+    def segment_probabilities(self, model: SegmentExperts, batch_size: int) -> DoubleArray:
+        return self.segments.predict(model, min(batch_size, 128))
+
+    def temporal_probabilities(self, model: TCNClassifier) -> DoubleArray:
+        return predict_tcn(model, self.temporal, batch_size=1)
 
 
 @dataclass(frozen=True)
@@ -106,17 +125,10 @@ class ExpertPreprocessing:
         check_budget: Callable[[], None] | None = None,
     ) -> Iterator[InstrumentFeatures]:
         require_observation_inputs(inputs)
-        for index, rows in enumerate(inputs.observations):
+        for index in range(len(inputs.observations)):
             if check_budget is not None:
                 check_budget()
-            spans, contexts, blocks = segment_features(rows, analysis)
-            table = SegmentTable(
-                spans, torch.from_numpy(contexts), torch.from_numpy(blocks), len(rows)
-            )
-            temporal = prepare_observations(
-                inputs, self.temporal, selection=slice(index, index + 1)
-            )
-            yield InstrumentFeatures(rows, table.standardized(self.segment), temporal)
+            yield InstrumentFeatures(inputs, index, self, analysis)
 
 
 class WorkspaceSettings(StrictModel):
@@ -159,15 +171,26 @@ class RoutedPredictor:
         batch_size: int,
         check_budget: Callable[[], None] | None = None,
     ) -> DoubleArray:
+        fixed_weight = self.forest.constant_weight()
         result = []
         for instrument in features:
             if check_budget is not None:
                 check_budget()
-            segment, temporal = instrument.probabilities(self.segment, self.temporal, batch_size)
-            weight = self.forest.weight(
-                router_features(instrument.rows, segment, temporal, version=self.feature_version)
-            )
-            result.append((1 - weight) * segment + weight * temporal)
+            if fixed_weight == 0:
+                result.append(instrument.segment_probabilities(self.segment, batch_size))
+            elif fixed_weight == 1:
+                result.append(instrument.temporal_probabilities(self.temporal))
+            else:
+                segment = instrument.segment_probabilities(self.segment, batch_size)
+                temporal = instrument.temporal_probabilities(self.temporal)
+                weight = fixed_weight
+                if weight is None:
+                    weight = self.forest.weight(
+                        router_features(
+                            instrument.rows, segment, temporal, version=self.feature_version
+                        )
+                    )
+                result.append((1 - weight) * segment + weight * temporal)
         probabilities = np.concatenate(result)
         probabilities_valid(probabilities, len(probabilities))
         return probabilities

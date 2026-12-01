@@ -267,12 +267,15 @@ historical portable imports, retain their original differences of log prices.
 At inference, the forest chooses the highest-scoring blend from observations
 and branch predictions alone. The shared decoder then produces the intervals.
 The default router uses 96 trees, maximum depth 8 and a minimum leaf size
-of 8 calibration instruments for splits. With little calibration data, a
-tree may choose the same mixture for every instrument. The worker selects
+of 8 calibration instruments for splits. When every tree has a single leaf,
+the model uses one fixed mixture for all instruments. At a temporal weight of
+0% only the segment branch runs, and at 100% only the temporal branch runs.
+The worker selects
 the combined checkpoint on separate validation experiments using decoded
-interval macro-F1. A new workspace fit pools its validation experiments
-for this score. The frozen model's offline two-source average weights
-exchange and controlled drift equally. [How to compare the scores](quality.md#read-the-metrics)
+interval macro-F1. For a new workspace fit with both exchange and controlled-drift
+validation references, the evaluator scores each source separately and selects
+the checkpoint with the highest mean of the two scores. With a single source,
+it pools the interval counts across validation experiments. [How to compare the scores](quality.md#read-the-metrics)
 
 ### Adaptive direction forest
 
