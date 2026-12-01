@@ -624,7 +624,10 @@ test("status reads back off until the next successful response and stop on a per
   ui.pending(path).reply({error: {message: "Analysis not found"}}, 404);
   await flush();
   assert.equal(ui.timers.size, 0);
-  assert.equal(ui.get("job-guidance").textContent, "Analysis not found");
+  assert.equal(ui.get("analysis-panel").hidden, true);
+  assert.equal(ui.get("cancel").hidden, true);
+  assert.equal(ui.get("rerun-controls").hidden, true);
+  assert.equal(ui.get("notice").textContent, "Analysis not found");
   assert.ok(ui.calls.every(call => call.options.method === "GET"));
 });
 
@@ -1256,6 +1259,7 @@ test("forgetting an unanswered analysis allows a separate run with identical set
   await forget.click();
   assert.equal(panel.hidden, true);
   assert.equal(ui.get("analysis-panel").hidden, true);
+  assert.equal(new URL(ui.location.href).searchParams.has("analysis"), false);
   assert.equal(ui.calls.filter(call => call.url === "/api/v1/analyses").length, 1);
   void ui.select(0);
   ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata("original-job", "failed"));
@@ -1363,7 +1367,9 @@ test("comparisons page only completed matching snapshots and clear when selectio
   assert.equal(ui.get("comparison-target").disabled, false);
   assert.equal(ui.get("comparison-target").value, id(21));
   assert.equal(ui.get("compare").disabled, false);
-  await ui.get("compare").click();
+  const comparing = ui.get("compare").click();
+  ui.pending(`/api/v1/analyses/${id(21)}`).reply(ui.items[20]);
+  await comparing;
   assert.equal(ui.get("comparison-preview").src, `/api/v1/analyses/${id(1)}/comparison/preview?other=${id(21)}`);
   assert.equal(ui.get("download-comparison").href, `/api/v1/analyses/${id(1)}/comparison?other=${id(21)}`);
   assert.equal(ui.get("report-preview").hidden, true);
@@ -1390,7 +1396,9 @@ test("a pair of completed analyses takes one click to compare and survives Back 
   await ui.get("comparison-controls").emit("toggle");
   assert.equal(ui.get("comparison-target").value, id(2));
   assert.equal(ui.get("compare").disabled, false);
-  await ui.get("compare").click();
+  const comparing = ui.get("compare").click();
+  ui.pending(`/api/v1/analyses/${id(2)}`).reply(second);
+  await comparing;
   const comparisonUrl = ui.location.href;
   assert.notEqual(comparisonUrl, reportUrl);
   assert.equal(ui.get("comparison-preview").hidden, false);
@@ -1427,12 +1435,15 @@ test("deletion keeps an unrelated comparison and removes a deleted target from i
     item.snapshot_id = id(1000);
   }
   void ui.select(0);
-  ui.pending(`/api/v1/analyses/${id(1)}`).reply({...metadata("first", "succeeded"), analysis_id: id(1)});
+  ui.pending(`/api/v1/analyses/${id(1)}`).reply({...metadata("first", "succeeded"), analysis_id: id(1),
+    instrument_ids: ["BTC/USD"], step_count: 12});
   await flush();
   const reportUrl = ui.location.href;
   ui.get("comparison-controls").open = true;
   await ui.get("comparison-controls").emit("toggle");
-  await ui.get("compare").click();
+  const comparing = ui.get("compare").click();
+  ui.pending(`/api/v1/analyses/${id(2)}`).reply(ui.items[1]);
+  await comparing;
   const comparisonUrl = ui.location.href;
 
   const experiment = deletionPlan("experiment", id(1002));
@@ -1566,6 +1577,8 @@ test("two completed runs from different pages of one experiment can be compared"
   ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata("first-job", "succeeded"));
   await flush();
   ui.pending(`/api/v1/analyses/${id(1)}/result`).reply({instruments: [], time_grid: {step_count: 12}});
+  await flush();
+  ui.pending(`/api/v1/analyses/${id(21)}`).reply(ui.items[20]);
   await flush();
   assert.equal(ui.get("comparison-preview").src, `/api/v1/analyses/${id(1)}/comparison/preview?other=${id(21)}`);
   assert.equal(ui.get("comparison-actions").hidden, false);
@@ -2265,4 +2278,124 @@ test("closing a batch during upload never submits a stale snapshot or starts lat
   assert.equal(ui.get("export-file").disabled, false);
   assert.equal(ui.calls.filter(call => call.url === "/api/v1/snapshots").length, 1);
   assert.equal(ui.calls.filter(call => call.url === "/api/v1/analyses").length, 0);
+});
+
+test("Back during a confirmed deletion reconciles the receipt with the visible history", async () => {
+  const ui = await workspace(2);
+  await flush();
+  void ui.select(0);
+  ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata("original", "failed"));
+  await flush();
+  const plan = deletionPlan("analysis", id(1));
+  void ui.get("delete-analysis").click();
+  ui.pending(`/api/v1/analyses/${id(1)}/deletion-preview`).reply(plan);
+  await flush();
+  void ui.get("deletion-confirm").click();
+  const apply = ui.pending(`/api/v1/deletions/${plan.plan_id}`);
+  await ui.window.history.go(-1);
+  assert.equal(ui.get("deletion-dialog").open, false);
+  ui.items.shift();
+  apply.reply(deletionReceipt(plan));
+  await flush();
+  assert.deepEqual(ui.rows(), [id(2)]);
+  assert.equal(ui.get("analysis-panel").hidden, true);
+});
+
+test("an expanded experiment returns to existing analyses when its last page disappears", async () => {
+  const ui = await groupedWorkspace();
+  const card = ui.get("history-list").children[0];
+  await byClass(card, "experiment-expand").click();
+  await byClass(card, "experiment-run-pages").children[1].click();
+  ui.items.splice(20, 10);
+  await ui.get("refresh-analyses").click();
+  const rows = byClass(card, "experiment-run-list").children;
+  assert.equal(rows.length, 20);
+  assert.equal(rows[0].children[1].dataset.analysisId, id(1));
+});
+
+test("a rejected rerun leaves the original experiment ready for a corrected submission", async () => {
+  const ui = await workspace(1);
+  await flush();
+  void ui.select(0);
+  const original = `/api/v1/analyses/${id(1)}`;
+  ui.pending(original).reply(metadata("source", "failed"));
+  await flush();
+  void ui.get("rerun").click();
+  ui.pending("/api/v1/analyses").reply({error: {message: "Storage limit reached."}}, 409);
+  await flush();
+  ui.pending(original).reply(metadata("source", "failed"));
+  await flush();
+  assert.equal(ui.get("rerun-controls").hidden, false);
+  assert.match(ui.get("notice").textContent, /Storage limit reached/);
+  ui.get("rerun-model").value = "baseline-1";
+  void ui.get("rerun").click();
+  assert.deepEqual(JSON.parse(ui.pending("/api/v1/analyses").options.body), {
+    snapshot_id: id(1000), model_version_id: "baseline-1",
+  });
+});
+
+async function savedComparisonChoices() {
+  const ui = await workspace(2);
+  await flush();
+  for (const item of ui.items) {
+    item.snapshot_id = id(1000);
+    item.job.state = "succeeded";
+    item.report_available = item.result_available = true;
+    item.step_count = 12;
+  }
+  void ui.select(0);
+  ui.pending(`/api/v1/analyses/${id(1)}`).reply(ui.items[0]);
+  await flush();
+  ui.get("comparison-controls").open = true;
+  await ui.get("comparison-controls").emit("toggle");
+  return ui;
+}
+
+test("refreshing comparison choices removes a download for a run deleted in another tab", async () => {
+  const ui = await savedComparisonChoices();
+  const comparing = ui.get("compare").click();
+  ui.pending(`/api/v1/analyses/${id(2)}`).reply(ui.items[1]);
+  await comparing;
+  assert.equal(ui.get("comparison-actions").hidden, false);
+  ui.items.pop();
+  await ui.get("comparison-refresh").click();
+  assert.equal(ui.get("download-comparison").href, undefined);
+  assert.equal(ui.get("comparison-preview").hidden, true);
+  assert.equal(ui.get("report-preview").hidden, false);
+  assert.equal(new URL(ui.location.href).searchParams.has("compare"), false);
+});
+
+test("deleting an unrelated experiment preserves the expanded runs and pending pair", async () => {
+  const ui = await groupedWorkspace();
+  const card = ui.get("history-list").children[0];
+  await byClass(card, "experiment-expand").click();
+  const rows = byClass(card, "experiment-run-list").children;
+  rows[0].children[0].checked = true;
+  await rows[0].children[0].emit("change");
+  const other = ui.get("history-list").children[1];
+  const plan = deletionPlan("experiment", other.dataset.snapshotId);
+  void byClass(other, "experiment-delete").click();
+  ui.pending(`/api/v1/experiments/${other.dataset.snapshotId}/deletion-preview`).reply(plan);
+  await flush();
+  void ui.get("deletion-confirm").click();
+  ui.items.splice(30, 1);
+  ui.pending(`/api/v1/deletions/${plan.plan_id}`).reply(deletionReceipt(plan));
+  await flush();
+  const refreshed = ui.get("history-list").children[0];
+  assert.equal(byClass(refreshed, "experiment-runs").hidden, false);
+  assert.equal(byClass(refreshed, "experiment-run-list").children[0].children[0].checked, true);
+});
+
+test("choosing a comparison whose target disappeared leaves the report available", async () => {
+  const ui = await savedComparisonChoices();
+  ui.items.pop();
+  const comparing = ui.get("compare").click();
+  ui.pending(`/api/v1/analyses/${id(2)}`).reply({error: {message: "Analysis was deleted."}}, 404);
+  await comparing;
+  assert.equal(new URL(ui.location.href).searchParams.has("compare"), false);
+  assert.equal(ui.get("comparison-preview").hidden, true);
+  assert.equal(ui.get("download-comparison").href, undefined);
+  assert.equal(ui.get("report-preview").hidden, false);
+  assert.equal(ui.get("compare").disabled, true);
+  assert.match(ui.get("notice").textContent, /Analysis was deleted/);
 });

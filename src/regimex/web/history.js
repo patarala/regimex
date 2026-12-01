@@ -142,12 +142,11 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
   function markSelectedHistory() {
     for (const record of records.values()) record.markSelected();
   }
-  function refreshAfterDeletion() {
-    // Drop expanded lists and comparison selections before fetching the new history.
-    records = new Map();
-    historyItems = [];
+  function refreshAfterDeletion(target) {
+    historyItems = historyItems.filter(item => target.kind === "experiment"
+      ? item.snapshot_id !== target.id : !records.get(item.snapshot_id)?.containsAnalysis(target.id));
     renderHistory();
-    return load();
+    return refresh();
   }
   function refresh() {
     const expandedPages = Array.from(records.values(), (record) => record.refreshRuns());

@@ -4,7 +4,7 @@ import {isTransientRequestError} from "./session.js";
 const COMPARISON_PAGE_SIZE = 20;
 const RETRY_NOTICE = "Reconnecting to the comparison…";
 
-export function createComparison({session, getSelection, rememberComparison}) {
+export function createComparison({session, getSelection, openComparison, rememberComparison}) {
   let comparisonGeneration = 0;
   let comparedId = null, restoring = null;
   let comparisonOffset = 0;
@@ -41,7 +41,7 @@ export function createComparison({session, getSelection, rememberComparison}) {
     $("download-comparison").removeAttribute("href");
   }
 
-  async function comparisonPage(offset = comparisonOffset) {
+  async function comparisonPage(offset = comparisonOffset, refresh = false) {
     const selection = getSelection();
     if (!session.value || selection?.metadata?.job.state !== "succeeded"
       || !selection.metadata.snapshot_id) return;
@@ -83,6 +83,21 @@ export function createComparison({session, getSelection, rememberComparison}) {
       $("comparison-next").hidden = !comparisonHasMore;
       picker.disabled = comparisonItems.length === 0;
       selection.comparisonLoaded = true;
+      const viewed = comparedId;
+      if (refresh && viewed && !comparisonItems.some(item => item.analysis_id === viewed)) {
+        // A paginated list cannot establish that the other run was deleted.
+        if (offset || comparisonHasMore) {
+          try {
+            await session.json("/api/v1/analyses/" + encodeURIComponent(viewed));
+            return;
+          } catch (error) {
+            if (!active() || comparedId !== viewed) return;
+            if (error.status !== 404) throw error;
+          }
+        }
+        showReport();
+        rememberComparison(null, true);
+      }
     } catch (error) {
       if (!active()) return;
       $("comparison-status").textContent = error.message;
@@ -101,7 +116,7 @@ export function createComparison({session, getSelection, rememberComparison}) {
   function compare() {
     const selection = getSelection();
     const other = comparisonItems.find((item) => item.analysis_id === $("comparison-target").value);
-    show(selection, other);
+    if (selection && other) return openComparison(selection.id, other.analysis_id);
   }
   function display(selection, other) {
     if (getSelection() !== selection || !selection?.metadata || !other
@@ -117,13 +132,6 @@ export function createComparison({session, getSelection, rememberComparison}) {
     $("comparison-actions").hidden = false;
     comparedId = other.analysis_id;
     return true;
-  }
-
-  function show(selection, other) {
-    if (display(selection, other)) {
-      cancelRestore();
-      rememberComparison(other.analysis_id);
-    }
   }
 
   function showReport() {
@@ -165,6 +173,7 @@ export function createComparison({session, getSelection, rememberComparison}) {
       } catch (error) {
         if (!active()) return;
         if (!isTransientRequestError(error)) {
+          if (error.status === 404) forgetAnalysis(id);
           cancelRestore();
           notice(error.message, true);
           return;
@@ -191,12 +200,12 @@ export function createComparison({session, getSelection, rememberComparison}) {
     comparisonPage(Math.max(0, comparisonOffset - COMPARISON_PAGE_SIZE)));
   $("comparison-next").addEventListener("click", () =>
     comparisonPage(comparisonOffset + COMPARISON_PAGE_SIZE));
-  $("comparison-refresh").addEventListener("click", () => comparisonPage());
+  $("comparison-refresh").addEventListener("click", () => comparisonPage(comparisonOffset, true));
   $("compare").addEventListener("click", compare);
   $("close-comparison").addEventListener("click", () => {
     cancelRestore();
     showReport();
     rememberComparison(null);
   });
-  return {reset, show, restore, cancelRestore, forgetAnalysis};
+  return {reset, restore, cancelRestore, forgetAnalysis};
 }

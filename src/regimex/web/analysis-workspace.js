@@ -14,11 +14,12 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
   const history = createHistory({session, getSelection, openAnalysis: (id) => analysis.open(id),
     chooseExperiment: experiment => analysis.chooseExperiment(experiment),
     deleteExperiment: (id, title) => deletion.open("experiment", id, title),
-    compareAnalyses: async (first, second) => {
-      const selection = await analysis.open(first.analysis_id);
-      comparison.show(selection, second);
+    compareAnalyses: (first, second) => {
+      const opening = openComparison(first.analysis_id, second.analysis_id);
+      $("analysis-title").focus();
+      return opening;
     }});
-  const comparison = createComparison({session, getSelection, rememberComparison});
+  const comparison = createComparison({session, getSelection, openComparison, rememberComparison});
   const storage = createStorage({session});
   const analysis = createAnalysis({session, models, history, comparison, showSetup: () => navigate("/"),
     onStorageChange: () => { void storage.load(); },
@@ -26,6 +27,10 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
     onResultReady: () => restoreComparison(new URL(location.href)),
     rememberAnalysis,
     deleteAnalysis: (id, title) => deletion.open("analysis", id, title)});
+
+  function openComparison(analysis, compare) {
+    return navigate("/?" + new URLSearchParams({analysis, compare}));
+  }
 
   function restoreComparison(url) {
     const active = () => session.value && isOpen() && !document.hidden && location.href === url.href &&
@@ -94,7 +99,7 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
     deleted(target) {
       if (target.kind !== "model_weights") {
         analysis.forgetDeleted(target);
-        void history.refreshAfterDeletion();
+        void history.refreshAfterDeletion(target);
       }
       void storage.load();
     },

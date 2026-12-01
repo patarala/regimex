@@ -39,7 +39,10 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   let validationRetry = null;
   const submissions = createAnalysisSubmissions({session, resume: submitRequest, isBusy: () => busy,
     onForget(key) {
-      if (current?.submission?.key === key) clearSelection();
+      if (current?.submission?.key === key) {
+        clearSelection();
+        rememberAnalysis(null);
+      }
     },
     belongsToBatch: key => batch.ownsRequest(key)});
   const queue = createQueueStatus({session, getSelection: () => current});
@@ -216,6 +219,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       || !["succeeded", "failed", "cancelled"].includes(saved.job.state)) return;
     return submitRequest({
       snapshotId: saved.snapshot_id,
+      sourceId: current.id,
       exportText: null,
       model: models.selected("rerun-model"),
       key: crypto.randomUUID(),
@@ -265,6 +269,11 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     } catch (error) {
       if (current !== selection || workspace !== session.epoch) return;
       const recoverable = isTransientRequestError(error);
+      if (!recoverable && submission.sourceId) {
+        void openAnalysis(submission.sourceId, {restore: true});
+        notice(error.message, true);
+        return;
+      }
       $("progress").hidden = true;
       const status = recoverable
         ? "The request was not confirmed. Retry to check or continue it."
@@ -324,8 +333,9 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     selection.follow = true;
     const id = selection.id;
     const active = () => current === selection && !controller.signal.aborted;
+    let value;
     try {
-      const value = accepted?.job ? accepted
+      value = accepted?.job ? accepted
         : await session.json(`/api/v1/analyses/${id}`, {signal: controller.signal});
       if (!active()) return;
       const job = value.job;
@@ -387,6 +397,13 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       if (pending) timer = setTimeout(() => poll(selection), POLL_MS);
     } catch (error) {
       if (!active()) return;
+      if (!value && selection.metadata && (error.status === 403 || error.status === 404)) {
+        clearSelection();
+        rememberAnalysis(null);
+        notice(error.message, true);
+        void history.refresh();
+        return;
+      }
       $("progress").hidden = true;
       if (!selection.metadata) $("job-detail").textContent = "";
       selection.follow = isTransientRequestError(error);

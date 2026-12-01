@@ -208,7 +208,7 @@ export function createDeletion({session, onApplied}) {
     try {
       const receipt = await session.json(`${ROOT}/${value.plan.plan_id}`, {method: "POST", body});
       if (current(value)) received(value, receipt);
-      else if (session.value && session.epoch === value.epoch && value.target.kind === "model_weights") {
+      else if (session.value && session.epoch === value.epoch) {
         onApplied(value.target, receipt);
         void load();
       }

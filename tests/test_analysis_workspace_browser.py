@@ -406,3 +406,79 @@ def test_bookmarked_comparison_retries_only_an_active_interrupted_read(
                 expect(page.frame_locator("#comparison-preview").get_by_text("OK")).to_be_visible()
     finally:
         page.close()
+
+
+def test_compare_selected_keeps_both_runs_through_a_status_retry(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    snapshot, first, other = (str(UUID(int=n)) for n in (61, 62, 63))
+    experiment = {
+        "snapshot_id": snapshot,
+        "display_name": "Morning market",
+        "run_id": "morning",
+        "instrument_ids": ["BTC/USD"],
+        "name_revision": 0,
+        "created_at": "2026-01-01T12:00:00Z",
+        "step_count": 12,
+    }
+    runs = [
+        {
+            **experiment,
+            "analysis_id": run,
+            "job": {
+                "state": "succeeded",
+                "model": {"model_version_id": model},
+                "created_at": experiment["created_at"],
+            },
+            "report_available": False,
+            "result_available": True,
+        }
+        for run, model in ((first, "model-a"), (other, "model-b"))
+    ]
+    reads = 0
+
+    def first_status(route: Any) -> None:
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            route.fulfill(status=503, json={"error": {"message": "Service restarting."}})
+        else:
+            route.fulfill(json=runs[0])
+
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
+    page.route(
+        "**/api/v1/experiments?*",
+        lambda r: r.fulfill(
+            json={
+                "items": [
+                    {
+                        **experiment,
+                        "analysis_count": 2,
+                        "matching_analysis_count": 2,
+                        "latest_analysis": runs[0],
+                    }
+                ]
+            }
+        ),
+    )
+    page.route("**/api/v1/analyses?*", lambda r: r.fulfill(json={"items": runs}))
+    page.route("**/api/v1/analyses/" + first, first_status)
+    page.route("**/api/v1/analyses/" + other, lambda r: r.fulfill(json=runs[1]))
+    page.route(
+        "**/comparison/preview?*", lambda r: r.fulfill(content_type="text/html", body="Pair")
+    )
+    try:
+        page.clock.install()
+        page.goto(ORIGIN)
+        page.get_by_role("button", name="Show 2 analyses").click()
+        for checkbox in page.get_by_role("checkbox").all():
+            checkbox.check()
+        page.get_by_role("button", name="Compare selected").click()
+        expect(page.locator("#job-guidance")).to_contain_text("Retrying automatically")
+        page.clock.fast_forward(1500)
+        expect(page.frame_locator("#comparison-preview").get_by_text("Pair")).to_be_visible(
+            timeout=2000
+        )
+        expect(page).to_have_url(f"{ORIGIN}/?analysis={first}&compare={other}")
+    finally:
+        page.close()

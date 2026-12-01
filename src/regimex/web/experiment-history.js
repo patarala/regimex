@@ -195,7 +195,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     updateComparison();
     markSelected();
   }
-  async function load(page = offset) {
+  async function load(page = offset, fallback = Math.max(0, page - PAGE_SIZE)) {
     const request = ++requestNumber;
     const workspace = session.epoch;
     const active = () => isActive() && workspace === session.epoch && request === requestNumber;
@@ -208,6 +208,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       if (filters.state) query.set("state", filters.state);
       const data = await session.json(`/api/v1/analyses?${query}`);
       if (!active()) return;
+      if (!data.items.length && page > 0) return load(fallback, 0);
       if (offset !== page) list.scrollTop = 0;
       offset = page;
       hasMore = data.items.length > PAGE_SIZE;
@@ -325,5 +326,8 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     }
   });
   update(value);
-  return {node, update, observe, markSelected, refreshRuns};
+  function containsAnalysis(id) {
+    return value.latest_analysis?.analysis_id === id || selected.has(id) || items.some(item => item.analysis_id === id);
+  }
+  return {node, update, observe, markSelected, refreshRuns, containsAnalysis};
 }
