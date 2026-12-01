@@ -21,6 +21,13 @@ _ENTRY_NAME = re.compile(r"[0-9a-f]{64}-[0-9a-f]{64}")
 _DAMAGED = ".damaged-"
 
 
+class CachedBundleIntegrityError(BundleIntegrityError):
+    """Damage to an admitted local copy can be repaired from the registered objects."""
+
+    def __init__(self) -> None:
+        super().__init__("The worker's cached copy of the model failed its integrity check.")
+
+
 def _cached_bundle_bytes(root: Path) -> int:
     """Count the entire entry or propagate the I/O error before admitting another bundle."""
     total = 0
@@ -186,7 +193,7 @@ def _acquire_bundle(
             except BundleIntegrityError as exc:
                 _mark_damaged(entry)
                 if entry == destination:
-                    raise
+                    raise CachedBundleIntegrityError() from exc
                 # An unrelated damaged entry can be cleared now, unless another reader owns it.
                 if not _can_retire(entry):
                     raise StorageBusy() from exc
@@ -241,8 +248,9 @@ def pinned_bundle(
             # envelope while this reader still pins the exact copy that failed.
             try:
                 _verify_cache_files(service, model, path)
-            except BundleIntegrityError:
+            except BundleIntegrityError as exc:
                 _mark_damaged(path)
+                raise CachedBundleIntegrityError() from exc
             except ValueError, OSError:
                 pass
         raise

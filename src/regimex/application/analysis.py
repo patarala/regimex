@@ -17,7 +17,7 @@ from pydantic import Field, JsonValue
 
 from regimex.analysis_result import AnalysisResult
 from regimex.application.attempt_supervision import AttemptSupervisor
-from regimex.application.model_cache import pinned_bundle
+from regimex.application.model_cache import CachedBundleIntegrityError, pinned_bundle
 from regimex.application.service import AnalysisService
 from regimex.computation_worker import (
     ChildLimits,
@@ -242,6 +242,10 @@ def run_analysis(
         # stable public messages; operators can inspect the failed stage and code.
         if isinstance(exc, ComputationFailure):
             failure = exc.failure
+        elif isinstance(exc, CachedBundleIntegrityError):
+            failure = OperationFailure(
+                code="infrastructure_failure", message=str(exc), retryable=True
+            )
         elif (resource_error := resource_failure(exc)) is not None:
             failure = resource_error
         elif isinstance(exc, RegistryError):

@@ -670,8 +670,9 @@ def test_transient_failure_requeues_then_exact_model_succeeds(
     assert "private-provider" not in second.model_dump_json()
 
 
-def test_corrupt_cached_model_fails_without_a_committed_result(
-    service: AnalysisService, tmp_path: Path
+@pytest.mark.parametrize("repair_outcome", ["healthy", "damaged_object", "incompatible_backend"])
+def test_corrupt_cached_model_requeues_the_same_analysis(
+    service: AnalysisService, tmp_path: Path, repair_outcome: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     published_model(service, tmp_path)
     owner = principal(service.repository)
@@ -686,14 +687,63 @@ def test_corrupt_cached_model_fails_without_a_committed_result(
     weights = next(path for path in cache.iterdir() if path.suffix == ".npz")
     weights.chmod(0o600)
     weights.write_bytes(b"corrupt")
-    failed = service.run_analysis(queued.operation.operation_id)
-    assert failed is not None and failed.state == "failed" and failed.failure is not None
-    assert failed.failure.code == "incompatible_artifact"
+    first = service.run_analysis(queued.analysis_id)
+    assert first is not None and first.state == "queued" and first.stage == "retry_pending"
+    assert first.attempt == 1
+    with service.repository.connection() as connection:
+        assert connection.execute(
+            "SELECT count(*) FROM regimex_deliveries WHERE operation_id=%s", (queued.analysis_id,)
+        ).fetchone() == (2,)
     assert service.get_analysis(owner, queued.analysis_id).result is None
-    retry = service.submit_analysis(owner, snapshot.snapshot_id, idempotency_key="after-repair")
-    completed = service.run_analysis(retry.analysis_id)
-    assert completed is not None and completed.state == "succeeded"
-    assert hashlib.sha256(weights.read_bytes()).hexdigest() == record.members[weights.name].sha256
+    assert service.get_report_metadata(owner, queued.analysis_id) is None
+    member = record.members[weights.name]
+    if repair_outcome == "damaged_object":
+        assert isinstance(service.store, LocalObjectStore)
+        stored = service.store.root / member.key
+        stored.chmod(0o600)
+        with stored.open("r+b") as stream:
+            stream.write(b"BAD")
+    elif repair_outcome == "incompatible_backend":
+        descriptor = baseline_descriptor().model_copy(update={"implementation_version": "9.0"})
+        monkeypatch.setattr(service, "registry", ArchitectureRegistry((descriptor,)))
+    second = service.run_analysis(queued.analysis_id)
+    assert second is not None and second.attempt == 2 and second.model == queued.operation.model
+    if repair_outcome != "healthy":
+        assert second.state == "failed" and second.failure is not None
+        assert second.failure.code == "incompatible_artifact" and not second.failure.retryable
+        assert service.get_analysis(owner, queued.analysis_id).result is None
+        assert service.get_report_metadata(owner, queued.analysis_id) is None
+    else:
+        assert second.state == "succeeded"
+        assert hashlib.sha256(weights.read_bytes()).hexdigest() == member.sha256
+    assert service.run_analysis(queued.analysis_id) is None
+
+
+def test_repeated_local_model_damage_exhausts_attempts_without_publishing(
+    service: AnalysisService, tmp_path: Path
+) -> None:
+    published_model(service, tmp_path)
+    owner = principal(service.repository)
+    snapshot = service.create_snapshot(owner, source(2004).export)
+    queued = service.submit_analysis(owner, snapshot.snapshot_id, idempotency_key="repeated-damage")
+    model = service.repository.get_model("active")
+    attempts = queued.operation.max_attempts
+    for attempt in range(1, attempts + 1):
+        with model_cache.pinned_bundle(service, model) as directory:
+            weights = next(directory.glob("*.npz"))
+            weights.chmod(0o600)
+            weights.write_bytes(b"corrupt")
+        operation = service.run_analysis(queued.analysis_id)
+        assert operation is not None and operation.attempt == attempt
+        assert operation.state == ("failed" if attempt == attempts else "queued")
+    terminal = service.get_analysis(owner, queued.analysis_id)
+    assert terminal.operation.failure is not None
+    assert terminal.operation.failure.code == "infrastructure_failure"
+    assert "cached copy of the model" in terminal.operation.failure.message
+    assert (
+        terminal.result is None and service.get_report_metadata(owner, queued.analysis_id) is None
+    )
+    assert service.run_analysis(queued.analysis_id) is None
 
 
 def test_incompatible_backend_keeps_a_healthy_cached_copy(
@@ -758,21 +808,17 @@ def test_resident_analysis_reuses_only_verified_weights_and_isolates_each_result
             queued = service.submit_analysis(
                 owner, snapshot.snapshot_id, idempotency_key="damaged-warm"
             )
-            completed = service.run_analysis(queued.analysis_id, process=process)
-            assert completed is not None and completed.failure is not None
-            assert completed.failure.code == "incompatible_artifact"
+            first = service.run_analysis(queued.analysis_id, process=process)
+            assert first is not None and first.state == "queued" and first.attempt == 1
+            assert service.get_analysis(owner, queued.analysis_id).result is None
             assert process.session is None
             with pytest.raises(StorageBusy), model_cache.pinned_bundle(service, model):
                 pytest.fail("repair must wait for existing readers")
             assert weights.read_bytes().startswith(b"BAD")
-        restored = service.submit_analysis(
-            owner, snapshot.snapshot_id, idempotency_key="restored-warm"
-        )
-        completed = service.run_analysis(restored.analysis_id, process=process)
-        assert completed is not None and completed.state == "succeeded"
+        completed = service.run_analysis(queued.analysis_id, process=process)
+        assert completed is not None and completed.state == "succeeded" and completed.attempt == 2
         assert (
-            json_bytes(service.get_result(owner, restored.analysis_id)["sequences"])
-            == predictions[0]
+            json_bytes(service.get_result(owner, queued.analysis_id)["sequences"]) == predictions[0]
         )
 
 
