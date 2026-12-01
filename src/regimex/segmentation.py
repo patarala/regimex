@@ -138,21 +138,31 @@ def _pieces(values: NDArray[np.float64], config: AnalysisConfig) -> list[tuple[i
     cost = np.full(size + 1, np.inf)
     cost[0] = -penalty
     previous = np.full(size + 1, -1, dtype=np.int64)
-    for stop in range(config.min_duration, size + 1):
-        starts = np.arange(stop - config.min_duration + 1)
-        count, sx, sxx, sy, syy, sxy = (array[stop] - array[starts] for array in prefix)
+    steps = np.arange(size + 1)
+    # Endpoints within one minimum duration cannot depend on one another.
+    # Keep each matrix of fit moments within 64 KiB, even for long exports.
+    batch_size = min(config.min_duration, max(1, 8192 // size))
+    for first in range(config.min_duration, size + 1, batch_size):
+        stops = steps[first : first + batch_size]
+        limit = stops[-1] - config.min_duration + 1
+        lengths = stops[:, None] - steps[:limit]
+        count, sx, sxx, sy, syy, sxy = (
+            array[stops, None] - array[None, :limit] for array in prefix
+        )
         count_safe = np.maximum(count, 1)
         xx = sxx - sx**2 / count_safe
         xy = sxy - sx * sy / count_safe
         yy = syy - sy**2 / count_safe
         error = np.maximum(0.0, yy - xy**2 / np.maximum(xx, 1e-12))
-        sufficient = (count >= config.minimum_observations) & (
-            count / (stop - starts) >= config.minimum_price_coverage
+        sufficient = (
+            (lengths >= config.min_duration)
+            & (count >= config.minimum_observations)
+            & (count / lengths >= config.minimum_price_coverage)
         )
-        options = np.where(sufficient, cost[starts] + error + penalty, np.inf)
-        best = int(np.argmin(options))
-        cost[stop] = options[best]
-        previous[stop] = starts[best]
+        options = np.where(sufficient, cost[:limit] + error + penalty, np.inf)
+        best = np.argmin(options, axis=1)
+        cost[stops] = options[np.arange(len(stops)), best]
+        previous[stops] = best
     if not np.isfinite(cost[-1]):
         raise ValueError(
             "eligible observations cannot be partitioned with the configured constraints"

@@ -51,7 +51,12 @@ def _required_prices(size: int, config: AnalysisConfig, legacy_coverage: bool) -
 
 
 def _best_predecessors(
-    prefix: Floats, nodes: Ints, min_duration: int, required_prices: Ints, penalties: Floats
+    prefix: Floats,
+    nodes: Ints,
+    min_duration: int,
+    stride: int,
+    required_prices: Ints,
+    penalties: Floats,
 ) -> Ints:
     """Choose the lowest-cost previous cut for each penalty and grid endpoint."""
     moments = np.ascontiguousarray(prefix[nodes].T)
@@ -60,9 +65,9 @@ def _best_predecessors(
     costs[:, 0] = 0
     parents = np.zeros(costs.shape, dtype=np.int64)
     levels = np.arange(len(penalties))
-    # Line-fit errors depend only on prices. Compute eight endpoints at a time to
-    # bound the temporary arrays, then update the dependent path costs in order.
-    batch_size = 8
+    # Prefer independently solvable endpoints. Even when nearby costs depend
+    # on one another, calculating their residuals in small batches is cheaper.
+    batch_size = min(16, max(8, min_duration // stride))
     for first in range(1, len(nodes), batch_size):
         stop = min(first + batch_size, len(nodes))
         limit = limits[stop - 1]
@@ -71,12 +76,22 @@ def _best_predecessors(
         enough = spans[0] >= required_prices[np.maximum(lengths, 0)]
         residual = line_residuals_from_moments(spans)
         residual[~enough] = np.inf
-        for i in range(first, stop):
-            count = limits[i]
-            options = costs[:, :count] + residual[i - first, :count]
-            best = options.argmin(axis=1)
-            costs[:, i] = options[levels, best] + penalties
-            parents[:, i] = best
+        # When every eligible start is in an earlier batch, all endpoints can
+        # use the same table of completed costs. Otherwise update them in order.
+        if limit <= first:
+            residual[lengths < min_duration] = np.inf
+            options = costs[:, None, :limit] + residual
+            best = options.argmin(axis=2)
+            parents[:, first:stop] = best
+            costs[:, first:stop] = options[levels[:, None], np.arange(stop - first), best]
+            costs[:, first:stop] += penalties[:, None]
+        else:
+            for i in range(first, stop):
+                count = limits[i]
+                options = costs[:, :count] + residual[i - first, :count]
+                best = options.argmin(axis=1)
+                parents[:, i] = best
+                costs[:, i] = options[levels, best] + penalties
     return parents
 
 
@@ -104,7 +119,7 @@ def _partitions(
     if not np.isfinite(penalties).all():
         return [[0, size] for _ in scales]
     required_prices = _required_prices(size, config, legacy_coverage)
-    parents = _best_predecessors(prefix, nodes, width, required_prices, penalties)
+    parents = _best_predecessors(prefix, nodes, width, stride, required_prices, penalties)
     results = []
     for previous in parents:
         i = len(nodes) - 1

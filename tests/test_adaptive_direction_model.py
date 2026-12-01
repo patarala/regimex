@@ -1,4 +1,5 @@
 from importlib import import_module
+from itertools import pairwise
 from pathlib import Path
 from types import ModuleType
 
@@ -99,6 +100,25 @@ def test_multiscale_cuts_respect_missing_prices_and_the_shifted_grid() -> None:
         [0, 7, 17, 32, 41, 55],
         [0, 8, 33, 41, 55],
     ]
+
+
+@pytest.mark.parametrize("width", [4, 32])
+def test_annotation_and_feature_partitions_keep_a_minimum_length_middle_piece(width: int) -> None:
+    np = pytest.importorskip("numpy")
+    from test_segmentation import experiment
+
+    from regimex.backends.multiscale_segments import _partitions
+    from regimex.backends.price_segments import price_blocks
+    from regimex.directions import AnalysisConfig
+    from regimex.segmentation import _pieces
+
+    prices = np.repeat([100.0, 160.0, 120.0], [2 * width, width, 3 * width])
+    rows = experiment([None if i in (width, 5 * width) else p for i, p in enumerate(prices)])
+    config = AnalysisConfig(min_duration=width)
+    ((start, values, prefix, noise),) = price_blocks(rows.observations, config)
+    cuts = [0, 2 * width, 3 * width, 6 * width]
+    assert _pieces(values, config) == list(pairwise(cuts))
+    assert _partitions(prefix, start, config, noise, (0.625, 1.0, 1.625)) == [cuts] * 3
 
 
 @pytest.mark.parametrize(

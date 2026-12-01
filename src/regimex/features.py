@@ -69,7 +69,7 @@ def compute_features(rows: tuple[Observation, ...], *, legacy_prices: bool = Fal
     values[:, :2] = prices
     values[:, 11] = np.abs(prices[:, 1])
     for step, row in enumerate(rows):
-        activity = (
+        values[step, 2:8] = (
             row.trade_count,
             row.trade_volume,
             row.buy_order_count,
@@ -77,9 +77,6 @@ def compute_features(rows: tuple[Observation, ...], *, legacy_prices: bool = Fal
             row.sell_order_count,
             row.sell_order_volume,
         )
-        for column, value in enumerate(activity, start=2):
-            if value is not None:
-                values[step, column] = np.log1p(value)
         values[step, 8] = _imbalance(row.buy_order_count, row.sell_order_count)
         values[step, 9] = _imbalance(row.buy_order_volume, row.sell_order_volume)
         if row.best_bid is not None and row.best_ask is not None:
@@ -90,6 +87,7 @@ def compute_features(rows: tuple[Observation, ...], *, legacy_prices: bool = Fal
                 maximum = max(row.best_ask, row.best_bid)
                 ask, bid = row.best_ask / maximum, row.best_bid / maximum
                 values[step, 10] = (ask - bid) / ((ask + bid) / 2)
+    np.log1p(values[:, 2:8], out=values[:, 2:8])
     masks = np.isnan(values).astype(np.float64)
     return np.concatenate((values, masks), axis=1).astype(np.float32)
 
