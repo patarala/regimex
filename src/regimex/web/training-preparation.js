@@ -25,7 +25,10 @@ export function createDataPreparation({session, navigate, onUse}) {
   const active = stamp => stamp === revision && session.value?.principal.role === "admin";
 
   function updateDevelopmentDefault() {
-    const suggested = population.value === "exchange_and_drift" ? mixedDevelopmentExperiments : defaults[0];
+    const mixed = population.value === "exchange_and_drift";
+    sizes[0].min = mixed ? "8" : "3";
+    sizes[1].min = mixed ? "4" : "3";
+    const suggested = mixed ? mixedDevelopmentExperiments : defaults[0];
     // Updating defaultValue preserves an edited count and supplies the next form reset.
     sizes[0].defaultValue = String(Math.min(suggested, Number(sizes[0].max)));
   }

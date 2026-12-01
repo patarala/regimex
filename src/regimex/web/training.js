@@ -491,6 +491,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
 
   function facts() {
     const spec = run.training;
+    $("training-selection-protocol").hidden = !spec.selection_protocol || run.job.state === "succeeded";
     const stats = run.statistics;
     showTitle();
     const imported = isImported(run);

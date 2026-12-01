@@ -101,6 +101,60 @@
       "title": "BundleMember",
       "type": "object"
     },
+    "MixedIntervalScores": {
+      "additionalProperties": false,
+      "properties": {
+        "equal_source_macro_f1": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Score"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "known_direction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceIntervalScore"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pooled_macro_f1": {
+          "$ref": "#/$defs/Score"
+        },
+        "protocol": {
+          "$ref": "#/$defs/MixedSelectionProtocol",
+          "default": "equal-source-interval-f1/1.0"
+        },
+        "simulator": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceIntervalScore"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "simulator",
+        "known_direction",
+        "pooled_macro_f1",
+        "equal_source_macro_f1"
+      ],
+      "title": "MixedIntervalScores",
+      "type": "object"
+    },
+    "MixedSelectionProtocol": {
+      "const": "equal-source-interval-f1/1.0",
+      "type": "string"
+    },
     "ParentModelEvidence": {
       "additionalProperties": false,
       "description": "Preserve the fitted population of a model reused in a derived bundle.",
@@ -269,6 +323,37 @@
       ],
       "type": "string"
     },
+    "Score": {
+      "maximum": 1,
+      "minimum": 0,
+      "type": "number"
+    },
+    "SourceIntervalScore": {
+      "additionalProperties": false,
+      "properties": {
+        "group_count": {
+          "exclusiveMinimum": 0,
+          "title": "Group Count",
+          "type": "integer"
+        },
+        "interval_macro_f1": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Score"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "group_count",
+        "interval_macro_f1"
+      ],
+      "title": "SourceIntervalScore",
+      "type": "object"
+    },
     "TrainingEvidence": {
       "additionalProperties": false,
       "properties": {
@@ -287,6 +372,17 @@
         },
         "labels": {
           "$ref": "#/$defs/ReferenceIdentity"
+        },
+        "mixed_validation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MixedIntervalScores"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "parent_models": {
           "default": [],

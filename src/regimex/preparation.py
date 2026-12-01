@@ -23,7 +23,12 @@ from regimex.directions import (
     ReferencePolicy,
 )
 from regimex.market_config import GENERATOR_VERSION, GeneratorVersion
-from regimex.market_identity import DRIFT_VERSION, DriftVersion
+from regimex.market_identity import (
+    DRIFT_VERSION,
+    MIXED_RECIPE_VERSION,
+    DriftVersion,
+    MixedRecipeVersion,
+)
 from regimex.operations import OperationState
 
 Stage = Literal["development", "final", "train", "validation", "test"]
@@ -73,6 +78,9 @@ class PreparationPlan(StrictModel):
         ),
         exclude_if=lambda version: version is None,
     )
+    mixed_recipe_version: MixedRecipeVersion | None = Field(
+        default=None, exclude_if=lambda version: version is None
+    )
     development_split: SplitPolicy = Field(
         default_factory=lambda: SplitPolicy(validation_fraction=0.25)
     )
@@ -82,16 +90,21 @@ class PreparationPlan(StrictModel):
 
     @classmethod
     def create(cls, request: PreparationRequest) -> PreparationPlan:
+        recipe = MIXED_RECIPE_VERSION if request.population == "exchange_and_drift" else None
         if request.browser_seeds:
             return cls(
                 request=request,
+                mixed_recipe_version=recipe,
                 development_seed=request.browser_seeds.development,
                 final_seed=request.browser_seeds.final,
             )
         development = secrets.randbits(32)
         final = secrets.randbelow(2**32 - 1)
         return cls(
-            request=request, development_seed=development, final_seed=final + (final >= development)
+            request=request,
+            mixed_recipe_version=recipe,
+            development_seed=development,
+            final_seed=final + (final >= development),
         )
 
     def next_job(
@@ -111,6 +124,7 @@ class PreparationPlan(StrictModel):
                 ),
                 generator_version=self.generator_version,
                 drift_generator_version=self.drift_generator_version,
+                mixed_recipe_version=self.mixed_recipe_version,
                 splits=self.development_split if development else self.final_split,
             )
         return ReferenceGenerationSpec(

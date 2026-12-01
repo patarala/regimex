@@ -431,8 +431,19 @@ export function createTrainingMetrics() {
   const figures = new Map();
   let chosenSeed = "", drawn = null;
 
-  function showQuality(report) {
-    if (quality.dataset.report === report?.report_sha256) return;
+  function showQuality(report, mixed) {
+    const identity = report?.report_sha256 || (mixed && JSON.stringify(mixed));
+    if (quality.dataset.report === identity) return;
+    if (mixed && !report) {
+      const rows = ["simulator", "known_direction"].filter(source => mixed[source])
+        .map(reference => ({reference, split: "validation", ...mixed[reference]}));
+      quality.replaceChildren(directionQualityTable(rows),
+        element("p", "Each source contributes half the checkpoint score. Pooled interval macro-F1: " +
+          format(mixed.pooled_macro_f1) + ".", "hint"));
+      quality.dataset.report = identity;
+      quality.hidden = false;
+      return;
+    }
     if (report) {
       quality.replaceChildren(directionQualityTable(report.rows));
       if (report.validation_aggregation === "equal_reference_weight")
@@ -469,7 +480,7 @@ export function createTrainingMetrics() {
     section.hidden = false;
     routing.textContent = routerSummary(architecture === "routed-experts" && result?.history?.selected_router);
     routing.hidden = !routing.textContent;
-    showQuality(result?.direction_quality);
+    showQuality(result?.direction_quality, result?.mixed_validation);
     const fit = historyData?.fits?.at(-1);
     const validated = result || (fit && {selected_seed: fit.seed,
       validation_segment_macro_f1: fit.validation_segment_macro_f1});
@@ -479,7 +490,8 @@ export function createTrainingMetrics() {
       if (history?.rows === "candidates") selection = "selected settings";
       if (history?.rows === "fits" && Number.isInteger(rows.at(-1)?.trees)) selection = treeCount(rows.at(-1).trees);
       score.replaceChildren(element("strong", format(validated.validation_segment_macro_f1)),
-        " validation interval macro-F1 ", element("span", "· " + selection));
+        (result?.mixed_validation || result?.direction_quality?.validation_aggregation)
+          ? " equal-source validation interval macro-F1 " : " validation interval macro-F1 ", element("span", "· " + selection));
       if (historyData?.fits?.length === 1 && Number.isFinite(fit?.validation_interval_agreement)) {
         score.append(" · " + format(fit.validation_interval_agreement) + " validation interval agreement");
       }

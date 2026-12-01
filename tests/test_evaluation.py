@@ -610,3 +610,31 @@ def test_sideways_evidence_pairs_steps_and_keeps_tied_scores_separate() -> None:
     assert evidence.retained_sideways_steps == 1
     with pytest.raises(ValueError, match="invalid class scores"):
         sideways_evidence(probabilities, np.array([0]))
+
+
+@pytest.mark.parametrize("both_unlabeled", [False, True])
+def test_unlabeled_source_keeps_its_group_count_without_scoring(both_unlabeled: bool) -> None:
+    observations = rows(96)
+    reference = intervals(
+        observations,
+        [
+            (0, 32, Direction.SIDEWAYS),
+            (32, 64, Direction.GROWTH),
+            (64, 96, Direction.DECLINE),
+        ],
+    )
+    gaps = intervals(observations, [(0, 96, None)])
+    data = sequences((gaps, gaps if both_unlabeled else reference))
+    mixed = evaluation.MixedIntervalEvaluator(
+        ("simulator", "known_direction"), tuple(i.experiment_id for i in data.info)
+    )
+    predictions = (reference, reference)
+    report = evaluation.report(data, predictions, bootstrap_repetitions=0, mixed=mixed)
+    scores, _ = mixed.measure(data.references, predictions)
+    assert report["mixed_interval_scores"] == scores.model_dump(mode="json")
+    assert report["primary_metric"] == "equal_source_macro_f1"
+    assert scores.equal_source_macro_f1 is None
+    assert scores.simulator and scores.simulator.group_count == 1
+    assert scores.simulator.interval_macro_f1 is None
+    assert scores.known_direction and scores.known_direction.group_count == 1
+    assert scores.known_direction.interval_macro_f1 == (None if both_unlabeled else 1.0)

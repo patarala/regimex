@@ -67,6 +67,7 @@ from regimex.directions import (
 from regimex.external_evaluations import ExternalEvaluation
 from regimex.external_latency import ExternalLatencyEvidence
 from regimex.history_contracts import DisplayName, DisplayNameUpdate
+from regimex.mixed_scores import MixedSelectionProtocol
 from regimex.model_registry import (
     LEGACY_SEGMENT_MOE_ID,
     SEGMENT_MOE_ID,
@@ -415,6 +416,9 @@ class AdminRunPage(StrictModel):
 
 
 class TrainingValidationScore(StrictModel):
+    selection_protocol: MixedSelectionProtocol | None = Field(
+        default=None, exclude_if=lambda p: p is None
+    )
     model_version_id: Identifier
     validation_segment_macro_f1: Annotated[float, Field(ge=0, le=1)]
 
@@ -895,6 +899,9 @@ def install_admin_routes(
     def training_validation_score(run_id: UUID, identity: Identity) -> TrainingValidationScore:
         metrics = service.training_metrics(identity, run_id)
         return TrainingValidationScore(
+            selection_protocol=metrics.mixed_validation.protocol
+            if metrics.mixed_validation
+            else None,
             model_version_id=metrics.model_version_id,
             validation_segment_macro_f1=metrics.validation_segment_macro_f1,
         )

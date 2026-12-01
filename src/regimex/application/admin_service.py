@@ -93,7 +93,13 @@ from regimex.infrastructure.object_store import (
 )
 from regimex.infrastructure.preparation_repository import PreparationRepository
 from regimex.market_config import GENERATOR_VERSION
-from regimex.market_identity import DRIFT_SOURCE_ID, DRIFT_VERSION, imported_seed_group
+from regimex.market_identity import (
+    DRIFT_SOURCE_ID,
+    DRIFT_VERSION,
+    MIXED_RECIPE_VERSION,
+    imported_seed_group,
+)
+from regimex.mixed_scores import MIXED_SELECTION_PROTOCOL, MixedSelectionProtocol
 from regimex.model_bundles import BundleMember, ModelBundle
 from regimex.model_registry import (
     LEGACY_SEGMENT_MOE_ID,
@@ -132,6 +138,14 @@ class _InputPlan:
     context: dict[str, JsonValue]
     copies: tuple[tuple[ObjectInfo, Path], ...]
     model: ModelRecord | None
+
+
+def _mixed_reference_sources(dataset: DatasetRecord, references: ReferenceSetRecord) -> set[str]:
+    labels = references.references
+    if labels.kind != "automatic" or labels.policy != MIXED_DIRECTION_POLICY:
+        return set()
+    sources = {m.source_id for m in dataset.manifest.members if m.partition == labels.partition}
+    return sources if sources <= {"regimex-exchange", DRIFT_SOURCE_ID} else set()
 
 
 def _validate_request[T, **P](function: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
@@ -206,11 +220,13 @@ class AdminService:
                     )
                 if spec.generator_version is None:
                     spec = spec.model_copy(update={"generator_version": GENERATOR_VERSION})
-                if (
-                    spec.plan.population == "exchange_and_drift"
-                    and spec.drift_generator_version is None
-                ):
-                    spec = spec.model_copy(update={"drift_generator_version": DRIFT_VERSION})
+                if spec.plan.population == "exchange_and_drift":
+                    spec = spec.model_copy(
+                        update={
+                            "drift_generator_version": DRIFT_VERSION,
+                            "mixed_recipe_version": MIXED_RECIPE_VERSION,
+                        }
+                    )
             elif isinstance(spec, ReferenceGenerationSpec):
                 self._profile(spec.analysis, spec.analysis_profile_id)
                 dataset = self.repository.get_dataset(principal, spec.dataset_id)
@@ -222,9 +238,11 @@ class AdminService:
                         update={"policy": MIXED_DIRECTION_POLICY if has_drift else DIRECTION_POLICY}
                     )
             elif isinstance(spec, TrainingSpec):
-                self._check_training(principal, spec)
+                protocol = self._check_training(principal, spec)
+                spec = spec.model_copy(update={"selection_protocol": protocol})
             elif isinstance(spec, EvaluationSpec):
-                self._check_evaluation(principal, spec, _final_grant)
+                protocol = self._check_evaluation(principal, spec, _final_grant)
+                spec = spec.model_copy(update={"mixed_protocol": protocol})
             else:
                 self._check_publication(principal, spec)
         except ServiceError:
@@ -242,7 +260,9 @@ class AdminService:
             display_name=display_name,
         )
 
-    def _check_training(self, principal: Principal, spec: TrainingSpec) -> None:
+    def _check_training(
+        self, principal: Principal, spec: TrainingSpec
+    ) -> MixedSelectionProtocol | None:
         dataset = self.repository.get_dataset(principal, spec.dataset_id)
         require_selection_dataset(dataset.manifest)
         labels = self.repository.get_reference_set(principal, spec.labels_reference_set_id)
@@ -288,13 +308,15 @@ class AdminService:
         if self.authorize_selection is None:
             raise Forbidden("Training requires an authorized reserved-benchmark selection scope.")
         self.authorize_selection(principal, spec, dataset)
+        sources = _mixed_reference_sources(dataset, validation)
+        return MIXED_SELECTION_PROTOCOL if len(sources) == 2 else None
 
     def _check_evaluation(
         self,
         principal: Principal,
         spec: EvaluationSpec,
         final_grant: FinalEvaluationGrant | None,
-    ) -> None:
+    ) -> MixedSelectionProtocol | None:
         self.analysis_service.get_model(principal, spec.model_version_id)
         dataset = self.repository.get_dataset(principal, spec.dataset_id)
         if spec.partition == "test" and (
@@ -320,6 +342,10 @@ class AdminService:
             raise Forbidden("Ordinary evaluation cannot access final references.")
         _validate_request(
             lambda: validate_reference_membership(dataset.manifest, evaluation_refs.references)
+        )
+
+        return (
+            MIXED_SELECTION_PROTOCOL if _mixed_reference_sources(dataset, evaluation_refs) else None
         )
 
     def _check_publication(self, principal: Principal, spec: PublicationSpec) -> None:

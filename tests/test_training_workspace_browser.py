@@ -1121,6 +1121,57 @@ def test_routed_experts_exposes_router_settings_alongside_epoch_training(browser
         page.close()
 
 
+def test_mixed_fit_shows_selection_and_fixed_weight_scores_by_source(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    mixed = {
+        "protocol": "equal-source-interval-f1/1.0",
+        "equal_source_macro_f1": 0.6,
+        "pooled_macro_f1": 0.72,
+        "simulator": {"group_count": 4, "interval_macro_f1": 0.8},
+        "known_direction": {"group_count": 4, "interval_macro_f1": 0.4},
+    }
+    api.run["training"]["selection_protocol"] = "equal-source-interval-f1/1.0"
+    api.metrics.update(mixed_validation=mixed, validation_segment_macro_f1=0.6)
+    api.actions.append(completed_run(EVALUATION_ID, "evaluation"))
+    report = evaluation_report()
+    report.update(
+        primary_metric="equal_source_macro_f1", segment_macro_f1=0.72, mixed_interval_scores=mixed
+    )
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route(f"**/evaluations/{EVALUATION_ID}/result", lambda route: route.fulfill(json=report))
+    try:
+        api.run["job"].update(state="running", stage="training", attempt=1)
+        page.goto(f"{ORIGIN}/training/{RUN_ID}")
+        expect(page.locator("#training-selection-protocol")).to_be_visible()
+        api.run["job"]["state"] = "succeeded"
+        page.reload()
+        expect(page.locator("#training-selection-protocol")).to_be_hidden()
+        expect(page.locator("#training-score")).to_contain_text(
+            "0.6 equal-source validation interval macro-F1"
+        )
+        quality = page.locator("#training-direction-quality")
+        expect(quality.get_by_role("row", name="Simulator agreement", exact=False)).to_contain_text(
+            "0.8"
+        )
+        expect(quality.get_by_role("row", name="Known direction", exact=False)).to_contain_text(
+            "0.4"
+        )
+        expect(quality).to_contain_text("Pooled interval macro-F1: 0.72")
+        summary = page.locator("#training-actions .evaluation-summary")
+        for label, score in (
+            ("Equal-source", "0.6"),
+            ("Pooled", "0.72"),
+            ("Exchange", "0.8"),
+            ("Controlled drift", "0.4"),
+        ):
+            value = summary.get_by_text(label + " interval macro-F1", exact=True).locator("+ dd")
+            expect(value).to_contain_text(score)
+    finally:
+        page.close()
+
+
 def test_routed_run_explains_the_blend_saved_with_its_weights(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()

@@ -13,6 +13,14 @@ from regimex.directions import DIRECTION_NAMES, DirectionSpan
 from regimex.features import DoubleArray, IntArray
 from regimex.interval_agreement import interval_iou as interval_iou
 from regimex.interval_agreement import matched_iou_sum
+from regimex.mixed_scores import (
+    REFERENCE_SOURCES,
+    MixedIntervalScores,
+    ReferenceSource,
+    SourceIntervalScore,
+    interval_macro_f1,
+    source_macro_f1,
+)
 from regimex.model_bundles import CheckpointScores
 from regimex.storage import json_bytes
 
@@ -250,6 +258,68 @@ def segment_checkpoint_scores(
         if agreement["defined"]
         else None,
     )
+
+
+class MixedIntervalEvaluator:
+    """Pool interval counts within each reference source before weighting the two F1 scores."""
+
+    def __init__(self, sources: tuple[ReferenceSource, ...], group_ids: tuple[str, ...]) -> None:
+        self.sources = sources
+        self.source_by_group: dict[str, ReferenceSource] = {}
+        for source, group in zip(sources, group_ids, strict=True):
+            if self.source_by_group.setdefault(group, source) != source:
+                raise ValueError("An evaluation experiment cannot use two reference sources.")
+        self.group_counts = {
+            source: sum(value == source for value in self.source_by_group.values())
+            for source in REFERENCE_SOURCES
+        }
+
+    def measure(
+        self,
+        references: tuple[tuple[DirectionSpan, ...], ...],
+        predictions: tuple[tuple[DirectionSpan, ...], ...],
+        *,
+        with_agreement: bool = False,
+    ) -> tuple[MixedIntervalScores, float | None]:
+        counts = {
+            source: np.zeros((len(DIRECTION_NAMES), 3), dtype=np.int64)
+            for source in REFERENCE_SOURCES
+        }
+        overlap = np.zeros(len(DIRECTION_NAMES), dtype=np.float64) if with_agreement else None
+        for source, reference, predicted in zip(self.sources, references, predictions, strict=True):
+            counts[source] += _segment_counts(reference, predicted, overlap=overlap)
+        agreement = (
+            _interval_agreement(overlap, counts["simulator"] + counts["known_direction"])
+            if overlap is not None
+            else None
+        )
+        return self.summarize(counts), cast(float, agreement["macro"]) if agreement and agreement[
+            "defined"
+        ] else None
+
+    def summarize(self, counts: dict[ReferenceSource, IntArray]) -> MixedIntervalScores:
+        def source_score(source: ReferenceSource) -> SourceIntervalScore | None:
+            if not self.group_counts[source]:
+                return None
+            return SourceIntervalScore(
+                group_count=self.group_counts[source],
+                interval_macro_f1=source_macro_f1(counts[source].tolist()),
+            )
+
+        simulator, known = source_score("simulator"), source_score("known_direction")
+        return MixedIntervalScores(
+            simulator=simulator,
+            known_direction=known,
+            pooled_macro_f1=interval_macro_f1(
+                (counts["simulator"] + counts["known_direction"]).tolist()
+            ),
+            equal_source_macro_f1=(simulator.interval_macro_f1 + known.interval_macro_f1) / 2
+            if simulator
+            and simulator.interval_macro_f1 is not None
+            and known
+            and known.interval_macro_f1 is not None
+            else None,
+        )
 
 
 def _boundaries(intervals: tuple[DirectionSpan, ...]) -> list[int]:
@@ -641,6 +711,8 @@ def report(
     bootstrap_repetitions: int = 200,
     *,
     keep_segment_draws: bool = False,
+    mixed: MixedIntervalEvaluator | None = None,
+    equal_source_primary: bool = True,
 ) -> dict[str, JsonValue]:
     """Score complete intervals; model scores or reference boundaries are not inputs."""
     if reference_kind not in {"automatic", "human"}:
@@ -733,7 +805,7 @@ def report(
     predicted_count = int(point_total[:, 1:].sum())
     covered_count = int(point_total[1:, 1:].sum())
     boundary_denominator = boundary_reference + boundary_predicted
-    return {
+    result: dict[str, JsonValue] = {
         "evaluation_version": "2.5",
         "reference_kind": reference_kind,
         "reference_limitation": (
@@ -799,6 +871,7 @@ def report(
         "experiment_statistics": [
             {
                 "experiment_id": identifier,
+                **({"reference_source": mixed.source_by_group[identifier]} if mixed else {}),
                 "reference_grid_sha256": _reference_grid_sha256(
                     sequences, sequence_indices[identifier]
                 ),
@@ -819,3 +892,17 @@ def report(
             "false positives, false negatives."
         ),
     }
+    if mixed is not None:
+        counts = {source: np.zeros_like(segment_total) for source in REFERENCE_SOURCES}
+        for identifier, (interval_counts, *_) in grouped.items():
+            counts[mixed.source_by_group[identifier]] += interval_counts
+        summary = mixed.summarize(counts)
+        result["mixed_interval_scores"] = summary.model_dump(mode="json")
+        result["equal_source_macro_f1"] = summary.equal_source_macro_f1
+        if equal_source_primary:
+            result["primary_metric"] = "equal_source_macro_f1"
+        result["reference_limitation"] = (
+            "Exchange scores measure agreement with automatic price-based references. "
+            "Controlled-drift scores measure agreement with the simulated direction schedule."
+        )
+    return result

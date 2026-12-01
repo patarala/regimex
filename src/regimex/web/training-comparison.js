@@ -113,7 +113,13 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
         row(name, r => r.statistics?.[key] == null || (isImported(r) && key !== "fit_seconds")
           ? null : duration(r.statistics[key]))),
     ];
-    if (view.scores) rows.push(["Validation interval macro-F1", ...view.scores.map(value => value.toFixed(4))]);
+    if (view.scores) {
+      const protocols = runs.map(run => run.training.selection_protocol);
+      const label = view.pair?.selection_protocol || protocols.every(Boolean)
+        ? "Equal-source validation interval macro-F1" : protocols.some(Boolean)
+          ? "Pooled validation interval macro-F1" : "Validation interval macro-F1";
+      rows.push([label, ...view.scores.map(value => value.toFixed(4))]);
+    }
     if (!view.overview) {
       const headings = runHeadings(runs);
       view.overview = table("Run results", headings);
@@ -134,8 +140,11 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
   function pairedSummary(pair) {
     if (pair.status !== "available") return "";
     const signed = value => (value > 0 ? "+" : "") + value.toFixed(4);
-    const difference = "Evaluated interval macro-F1 (B − A): " + signed(pair.delta);
-    if (!pair.percentile_interval) return difference + " · One validation experiment; no sampling interval.";
+    const title = pair.selection_protocol ? "Equal-source interval macro-F1" : "Evaluated interval macro-F1";
+    const difference = title + " (B − A): " + signed(pair.delta);
+    if (!pair.percentile_interval) return difference + (pair.selection_protocol
+      ? " · Insufficient experiments with labeled intervals for a sampling interval."
+      : " · One validation experiment; no sampling interval.");
     const [low, high] = pair.percentile_interval;
     return difference + ` · 95% paired interval [${signed(low)}, ${signed(high)}] across ${pair.experiment_count} experiments.`;
   }
@@ -172,6 +181,10 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
           view.scores = view.pair.scores;
           render(view, runs);
           setText(status, pairedSummary(view.pair));
+          return;
+        }
+        if (runs[0].training.selection_protocol !== runs[1].training.selection_protocol) {
+          setText(status, "These checkpoints used different validation scores. Evaluate both models to compare their pooled interval macro-F1.");
           return;
         }
         if (!sameValidation(runs[0].training, runs[1].training)) {

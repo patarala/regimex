@@ -9,8 +9,14 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from regimex.contracts import Identifier
 from regimex.directions import DIRECTION_NAMES
+from regimex.mixed_scores import (
+    REFERENCE_SOURCES,
+    MixedIntervalScores,
+    ReferenceSource,
+    source_macro_f1,
+)
 from regimex.operations import Sha256
-from regimex.paired_scores import paired_draws
+from regimex.paired_scores import compare_interval_scores, paired_draws
 from regimex.report_assets import report_assets
 from regimex.report_licenses import license_notices
 from regimex.storage import content_hash, digest, output_directory, write_json
@@ -285,6 +291,7 @@ class _Confidence(_Metric):
 
 
 class _Experiment(_Metric):
+    reference_source: ReferenceSource | None = None
     experiment_id: str
     reference_grid_sha256: Sha256
     segment_macro_f1: Score
@@ -346,6 +353,8 @@ class _Evaluation(_Metric):
     analysis_profile_sha256: Sha256
     decoder_version: Identifier
     inference_runtime: dict[str, JsonValue]
+    mixed_interval_scores: MixedIntervalScores | None = None
+    primary_metric: Literal["segment_macro_f1", "equal_source_macro_f1"] = "segment_macro_f1"
     segment_macro_f1: Score
     point_macro_f1: Score
     segment_metrics: _DirectionScores
@@ -360,6 +369,31 @@ class _Evaluation(_Metric):
     confidence_intervals: _Confidence
     experiment_statistics: list[_Experiment]
 
+    def _validate_mixed_scores(self) -> None:
+        if self.primary_metric == "equal_source_macro_f1" and self.mixed_interval_scores is None:
+            raise ValueError("Equal-source evaluation requires source scores.")
+        if self.mixed_interval_scores is not None:
+            summary = self.mixed_interval_scores
+            if summary.pooled_macro_f1 != self.segment_macro_f1 or any(
+                row.reference_source is None for row in self.experiment_statistics
+            ):
+                raise ValueError("Mixed scores differ from the pooled score or experiment sources.")
+            for source in REFERENCE_SOURCES:
+                rows = [r for r in self.experiment_statistics if r.reference_source == source]
+                score = summary.simulator if source == "simulator" else summary.known_direction
+                if score is None and not rows:
+                    continue
+                totals = [
+                    [sum(r.segment_counts[c][column] for r in rows) for column in range(3)]
+                    for c in range(len(DIRECTION_NAMES))
+                ]
+                if (
+                    not score
+                    or len(rows) != score.group_count
+                    or source_macro_f1(totals) != score.interval_macro_f1
+                ):
+                    raise ValueError("Source F1 disagrees with its per-experiment interval counts.")
+
     @model_validator(mode="after")
     def consistent_summary(self) -> Self:
         if (
@@ -371,6 +405,7 @@ class _Evaluation(_Metric):
             or self.confidence_intervals.experiment_count != self.experiment_count
         ):
             raise ValueError("evaluation summary differs from class or experiment metrics")
+        self._validate_mixed_scores()
         if self.evaluation_version != "2.3" and (
             self.confidence_intervals.boundary_f1_undefined_draws is None
             or self.confidence_intervals.typed_boundary_f1_undefined_draws is None
@@ -464,7 +499,7 @@ def _paired_comparison(reference: _Evaluation, candidate: _Evaluation) -> dict[s
             for item in value.experiment_statistics
         }
 
-    return {
+    result: dict[str, JsonValue] = {
         "reference_model_version_id": reference.model_version_id,
         "candidate_model_version_id": candidate.model_version_id,
         **paired_bootstrap(
@@ -484,6 +519,14 @@ def _paired_comparison(reference: _Evaluation, candidate: _Evaluation) -> dict[s
             ),
         ),
     }
+    if reference.primary_metric == candidate.primary_metric == "equal_source_macro_f1":
+        paired = compare_interval_scores(
+            reference.model_dump(mode="json"),
+            candidate.model_dump(mode="json"),
+            scope=reference.scope,
+        )
+        result["equal_source_difference"] = paired.model_dump(mode="json")
+    return result
 
 
 def render_model_comparison(evaluations: tuple[dict[str, JsonValue], ...], output: Path) -> None:
@@ -510,6 +553,18 @@ def render_model_comparison(evaluations: tuple[dict[str, JsonValue], ...], outpu
         "experiment_count",
         "instrument_sequence_count",
     )
+    source_by_group: dict[str, ReferenceSource] = {}
+    for evaluation in parsed:
+        if evaluation.mixed_interval_scores is not None:
+            for entry in evaluation.experiment_statistics:
+                source = entry.reference_source
+                if (
+                    source is None
+                    or source_by_group.setdefault(entry.experiment_id, source) != source
+                ):
+                    raise ValueError(
+                        "Comparison assigns an experiment to different reference sources."
+                    )
     for item in parsed[1:]:
         if any(getattr(item, key) != getattr(first, key) for key in shared):
             raise ValueError("comparison requires the same dataset, references and analysis policy")

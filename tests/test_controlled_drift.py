@@ -32,7 +32,7 @@ from regimex.directions import (
 )
 from regimex.exports import ExportPayloadV2, ExportV2, seal_export
 from regimex.market_identity import DRIFT_SOURCE_ID, drift_seed_group, imported_seed_group
-from regimex.preparation import PreparationPlan, PreparationRequest
+from regimex.preparation import PreparationPlan, PreparationRequest, PreparationSeeds
 from regimex.segmentation import annotate
 from regimex.storage import json_bytes
 
@@ -89,6 +89,47 @@ def test_native_drift_seed_and_oracle_are_reproducible_after_import() -> None:
     )
     with pytest.raises(ValueError, match="differs from its declared"):
         drift_annotations(changed, AnalysisConfig())
+
+
+def test_mixed_recipe_keeps_snapshots_when_only_the_split_changes(tmp_path: Path) -> None:
+    plan = PreparationPlan.create(
+        PreparationRequest(
+            development=8,
+            final=4,
+            steps=64,
+            population="exchange_and_drift",
+            browser_seeds=PreparationSeeds(development=42, final=85),
+        )
+    )
+    assert plan.mixed_recipe_version == "2.0"
+    old = plan.model_dump(mode="json", exclude={"mixed_recipe_version"})
+    saved = PreparationPlan.model_validate_json(json_bytes(old))
+    assert saved.model_dump(mode="json") == old
+
+    def generate(preparation: PreparationPlan, split_seed: int, name: str) -> DatasetManifest:
+        job = preparation.next_job("development", {})
+        assert isinstance(job, GenerationSpec)
+        spec = job.model_copy(update={"dataset_id": "test", "splits": SplitPolicy(seed=split_seed)})
+        path = tmp_path / name
+        path.mkdir()
+        result = compute({"owner_id": "owner", "spec": spec.model_dump(mode="json")}, path)
+        return DatasetManifest.model_validate_json(json_bytes(result["manifest"]))
+
+    # Digest of the unversioned persisted recipe, including exports and partition membership.
+    legacy = generate(saved, 3, "legacy")
+    assert (
+        legacy.content_sha256 == "54789c1459a7eb89127898f550ab14bdde6d5730b30a0752495c1b2b6a6334f4"
+    )
+    a, b = generate(plan, 3, "first"), generate(plan, 7, "second")
+    assert len({m.snapshot_id for m in a.members}) == 8
+    assert [m.model_dump(exclude={"partition"}) for m in a.members] == [
+        m.model_dump(exclude={"partition"}) for m in b.members
+    ]
+    assert [m.partition for m in a.members] != [m.partition for m in b.members]
+    for manifest in (a, b):
+        for partition in ("train", "validation", "test"):
+            counts = Counter(m.source_id for m in manifest.members if m.partition == partition)
+            assert abs(counts["regimex-exchange"] - counts[DRIFT_SOURCE_ID]) <= 1
 
 
 def test_mixed_preparation_seals_balanced_populations_and_reproducible_references(

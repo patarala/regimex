@@ -25,7 +25,7 @@ from regimex.preparation import (
     Stage,
     selection_id,
 )
-from regimex.service_contracts import CapacityExceeded, Conflict, NotFound, Principal
+from regimex.service_contracts import CapacityExceeded, Conflict, NotFound, Principal, ServiceError
 from regimex.storage import json_bytes
 
 _OUTPUTS = TypeAdapter(dict[Stage, str])
@@ -210,6 +210,16 @@ class PreparationRepository:
             if max(request.development, request.final) > max_experiments:
                 raise CapacityExceeded(
                     f"A dataset can contain at most {max_experiments} generated experiments."
+                )
+            # With the preparation's 25% validation split and two reserved final groups,
+            # these are the smallest counts that put both sources in each scored partition.
+            if request.population == "exchange_and_drift" and (
+                request.development < 8 or request.final < 4
+            ):
+                raise ServiceError(
+                    "invalid_data",
+                    "Mixed preparation requires at least 8 development and 4 final experiments.",
+                    422,
                 )
             self._begin(
                 connection,

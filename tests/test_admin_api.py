@@ -1351,7 +1351,8 @@ def test_mixed_preparation_trains_and_publishes_routed_experts(
 
     def finish(run_id: str) -> None:
         run = api.service.run_admin(UUID(run_id))
-        assert run is not None and run.operation.state == "succeeded", run
+        assert run is not None
+        assert run.operation.state == "succeeded", run.operation.failure
 
     for stage in ("development", "final", "train", "validation", "test"):
         job = api.client.get(preparation_path, headers=api.headers).json()
@@ -1397,12 +1398,21 @@ def test_mixed_preparation_trains_and_publishes_routed_experts(
     )
     assert training.status_code == 202, training.text
     candidate = AdminRunView.model_validate_json(training.content)
-    assert candidate.training is not None
+    assert isinstance(candidate.training, TrainingSpec)
+    assert candidate.training.selection_protocol == "equal-source-interval-f1/1.0"
     finish(str(candidate.run_id))
     result = api.client.get(
         f"/api/v1/training-runs/{candidate.run_id}/metrics", headers=api.headers
     )
     assert result.status_code == 200, result.text
+    summary = result.json()["mixed_validation"]
+    simulator, drift = summary["simulator"], summary["known_direction"]
+    assert simulator["group_count"] == drift["group_count"] == 3
+    assert (
+        summary["equal_source_macro_f1"]
+        == (simulator["interval_macro_f1"] + drift["interval_macro_f1"]) / 2
+    )
+    assert result.json()["validation_segment_macro_f1"] == summary["equal_source_macro_f1"]
     router = result.json()["history"]["selected_router"]
     assert router["calibration_instruments"] > 0
     assert 0 <= router["trees_with_splits"] <= router["trees"] == 3
@@ -1423,6 +1433,9 @@ def test_mixed_preparation_trains_and_publishes_routed_experts(
     assert report.status_code == 200, report.text
     metrics = report.json()
     assert metrics["reference_policy"] == "exchange-and-drift/1.0"
+    assert metrics["mixed_interval_scores"] == summary
+    assert metrics["primary_metric"] == "equal_source_macro_f1"
+    assert metrics["segment_macro_f1"] == summary["pooled_macro_f1"]
     assert metrics["confidence_intervals"]["experiment_count"] == 6
     assert 0.0 <= metrics["segment_macro_f1"] <= 1.0
     publication = api.client.post(

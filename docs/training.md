@@ -18,7 +18,9 @@ link printed by the command. [Terminal workflows](cli.md#find-a-run-started-in-t
    **Retry stage** resumes a failed or cancelled job using the completed
    stages. To continue a setup saved by an earlier browser version, select
    **Resume previous preparation** in the browser where you started it.
-   Whole experiments stay together in each split.
+   Whole experiments stay together in each split. Mixed preparations need at
+   least 8 development experiments and 4 final experiments to represent
+   both sources in validation and the held-out test.
 2. Review the inventory of previously used data. If prior uses are missing,
    [register them through the API](api.md#2-reserve-final-data-before-selection).
    Check the confirmation box, choose **Reserve benchmark**, then **Use

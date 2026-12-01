@@ -85,9 +85,11 @@ zero count and volume and carries forward the last price (initially the starting
 price). The sampler draws inactive (5%), one-sided (5%), fixed-price (10%) and
 mixed participant configurations (80%). Price directions emerge from the trades.
 
-With **Exchange and controlled drift**, generation alternates exchange
-experiments with single-instrument price paths in the shuffled seed order.
-The two sources differ by at most one experiment in each partition. A drift
+With **Exchange and controlled drift**, the generation seed fixes which
+experiments use the exchange and which use single-instrument drift paths.
+Recipe `service-exchange-and-drift/2.0` shuffles each source into the
+partitions using a separate split seed. Changing that seed preserves every
+export. The two sources differ by at most one experiment in each partition. A drift
 path can follow a steady trend, reverse, pause before a reversal, or shift
 to a new price level while staying sideways. Tick rounding, intermittent
 executions, price noise and occasional gaps obscure the underlying direction.

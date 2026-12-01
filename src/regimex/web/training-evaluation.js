@@ -47,7 +47,20 @@ function showReport(content, report) {
   const hasStrictScore = Number.isFinite(strict?.macro_f1) && Number.isFinite(intervals?.iou_threshold) &&
     strict.iou_threshold > intervals.iou_threshold && strict.iou_threshold <= 1;
   const intervalLabel = threshold => "Interval macro-F1 · " + percent.format(threshold) + " overlap";
-  scores.append(scoreEntry(hasStrictScore ? intervalLabel(intervals.iou_threshold) : "Interval macro-F1",
+  const mixed = report.mixed_interval_scores;
+  if (mixed) {
+    scores.append(scoreEntry("Equal-source interval macro-F1", mixed.equal_source_macro_f1,
+      null, null, "Requires labeled intervals from both sources"));
+    for (const [source, label] of [["simulator", "Exchange"], ["known_direction", "Controlled drift"]]) {
+      const sample = mixed[source];
+      if (!sample) continue;
+      const entry = scoreEntry(label + " interval macro-F1", sample.interval_macro_f1, null, null, "No reference intervals");
+      entry.lastElementChild.append(element("small", quantity(sample.group_count, "experiment", "experiments"),
+        "evaluation-score-interval"));
+      scores.append(entry);
+    }
+  }
+  scores.append(scoreEntry(mixed ? "Pooled interval macro-F1" : hasStrictScore ? intervalLabel(intervals.iou_threshold) : "Interval macro-F1",
     report.segment_macro_f1, uncertainty?.segment_macro_f1_percentile_interval, uncertainty?.confidence_level));
   if (hasStrictScore) scores.append(scoreEntry(intervalLabel(strict.iou_threshold), strict.macro_f1));
   const agreement = report.interval_agreement;

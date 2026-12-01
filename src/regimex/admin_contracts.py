@@ -29,7 +29,8 @@ from regimex.external_latency import ExternalLatencyEvidence
 from regimex.history_contracts import DisplayName
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.market_config import GeneratorVersion, MarketConfig
-from regimex.market_identity import DriftVersion
+from regimex.market_identity import DriftVersion, MixedRecipeVersion
+from regimex.mixed_scores import MixedIntervalScores, MixedSelectionProtocol
 from regimex.model_bundles import (
     BundleMember,
     CheckpointMetrics,
@@ -121,12 +122,15 @@ class GenerationSpec(StrictModel):
         default=None, exclude_if=lambda version: version is None
     )
 
+    mixed_recipe_version: MixedRecipeVersion | None = Field(
+        default=None, exclude_if=lambda version: version is None
+    )
+
     @model_validator(mode="after")
     def drift_version_requires_mixed_population(self) -> Self:
         if (
-            self.drift_generator_version is not None
-            and self.plan.population != "exchange_and_drift"
-        ):
+            self.drift_generator_version is not None or self.mixed_recipe_version is not None
+        ) and self.plan.population != "exchange_and_drift":
             raise ValueError("A controlled-drift generator version requires a mixed dataset.")
         return self
 
@@ -301,9 +305,15 @@ class TrainingSpec(StrictModel):
     analysis_profile_id: Identifier
     build_id: Identifier
     benchmark_selection_id: Identifier | None = None
+    selection_protocol: MixedSelectionProtocol | None = Field(
+        default=None, exclude_if=lambda p: p is None
+    )
 
 
 class EvaluationSpec(StrictModel):
+    mixed_protocol: MixedSelectionProtocol | None = Field(
+        default=None, exclude_if=lambda p: p is None
+    )
     kind: Literal["evaluation"] = "evaluation"
     model_version_id: ImmutableModelVersion
     dataset_id: Identifier
@@ -505,6 +515,9 @@ class ForestValidationCurve(StrictModel):
 
 
 class TrainingMetrics(StrictModel):
+    mixed_validation: MixedIntervalScores | None = Field(
+        default=None, exclude_if=lambda s: s is None
+    )
     model_version_id: Identifier
     selected_seed: Seed
     validation_segment_macro_f1: Annotated[float, Field(ge=0, le=1)]

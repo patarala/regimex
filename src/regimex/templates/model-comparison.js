@@ -49,10 +49,15 @@
       ? " The saved version 2.3 intervals count boundary-free draws as zero F1."
       : " A boundary interval requires a defined F1 in every bootstrap draw.";
   document.getElementById("metric-note").textContent = `Higher F1 is better. Interval IoU ≥ 0.50; boundary tolerance ${first.boundary_metrics.tolerance_steps} steps. Typed boundaries also require both directions to agree. ${intervalNote}${boundaryIntervalNote} Lag is prediction − reference among aligned typed transitions, without a distance cutoff; positive means later. Distant pairs can represent different events.`;
+  const showSources = evaluations.some(item => item.mixed_interval_scores);
+  const sourceHeadings = showSources ? ["Equal-source F1 ↑", "Exchange F1 ↑", "Controlled drift F1 ↑"] : [];
   const showAgreement = evaluations.some(item => item.interval_agreement);
   const agreementHeading = showAgreement ? ["Interval agreement ↑"] : [];
-  table("overview", ["Model", "Interval macro-F1 ↑", ...agreementHeading, "Step macro-F1 ↑", "Boundary timing F1 ↑", "Typed boundary F1 ↑", "Median typed lag, steps"], evaluations.map(item => [
+  table("overview", ["Model", ...sourceHeadings, showSources ? "Pooled interval macro-F1 ↑" : "Interval macro-F1 ↑", ...agreementHeading, "Step macro-F1 ↑", "Boundary timing F1 ↑", "Typed boundary F1 ↑", "Median typed lag, steps"], evaluations.map(item => [
     item.model_version_id,
+    ...(showSources ? [number(item.mixed_interval_scores?.equal_source_macro_f1 ?? null),
+      number(item.mixed_interval_scores?.simulator?.interval_macro_f1 ?? null),
+      number(item.mixed_interval_scores?.known_direction?.interval_macro_f1 ?? null)] : []),
     score(item.segment_macro_f1, item.confidence_intervals.segment_macro_f1_percentile_interval),
     ...(showAgreement ? [number(item.interval_agreement?.defined ? item.interval_agreement.macro : null)] : []),
     score(item.coverage.reference_classified_step_count ? item.point_macro_f1 : null, item.confidence_intervals.point_macro_f1_percentile_interval),
@@ -60,8 +65,33 @@
     score(item.typed_boundary_metrics.defined ? item.typed_boundary_metrics.f1 : null, item.confidence_intervals.typed_boundary_f1_percentile_interval),
     number(item.typed_boundary_metrics.alignment.signed_lag_steps.median_steps)
   ]));
+  const selectionNote = first.scope === "fixed_model_validation"
+    ? "Reused selection data limits conclusions about unseen experiments."
+    : "Models were fixed before opening this final benchmark; these data were not used for selection.";
+  const pairedIntervalNote = first.experiment_count === 1 ? intervalNote
+    : `95% paired intervals use the same ${first.confidence_intervals.repetitions} experiment draws for both models and require two defined scores in every draw.`;
+  const measure = document.getElementById("paired-metric");
+  const hasEqualSourcePair = payload.paired_comparisons.some(item => item.equal_source_difference);
+  if (hasEqualSourcePair) {
+    const option = document.createElement("option");
+    option.value = "equal_source_macro_f1";
+    option.textContent = "Equal-source interval macro-F1";
+    measure.options[0].textContent = "Pooled interval macro-F1";
+    measure.prepend(option);
+    measure.value = option.value;
+  }
   const paired = () => {
-    const metric = document.getElementById("paired-metric").value;
+    const metric = measure.value;
+    const note = document.getElementById("paired-note");
+    if (metric === "equal_source_macro_f1") {
+      table("paired", ["Model", "Equal-source F1 difference vs " + first.model_version_id], payload.paired_comparisons.map(item => [
+        item.candidate_model_version_id,
+        score(item.equal_source_difference?.delta ?? null, item.equal_source_difference?.percentile_interval),
+      ]));
+      note.textContent = `Each source contributes half the difference. Paired intervals resample experiments within each source. ${selectionNote}`;
+      return;
+    }
+    note.textContent = `Candidate − ${first.model_version_id}. ${pairedIntervalNote} Counts compare individual experiment scores; overall Δ pools counts. ${selectionNote} Intervals condition on the saved models and do not include training-seed variation.`;
     const headings = ["Model", `Δ vs ${first.model_version_id}`, "Experiments ↑", "Tied", "Experiments ↓"];
     const hasUndefined = payload.paired_comparisons.some(item => item.metrics[metric].undefined_experiments > 0);
     if (hasUndefined) headings.push("Undefined");
@@ -72,14 +102,8 @@
       return row;
     }));
   };
-  document.getElementById("paired-metric").addEventListener("change", paired);
+  measure.addEventListener("change", paired);
   paired();
-  const selectionNote = first.scope === "fixed_model_validation"
-    ? "Reused selection data limits conclusions about unseen experiments."
-    : "Models were fixed before opening this final benchmark; these data were not used for selection.";
-  const pairedIntervalNote = first.experiment_count === 1 ? intervalNote
-    : `95% paired intervals use the same ${first.confidence_intervals.repetitions} experiment draws for both models and require two defined scores in every draw.`;
-  document.getElementById("paired-note").textContent = `Candidate − ${first.model_version_id}. ${pairedIntervalNote} Counts compare individual experiment scores; overall Δ pools counts. ${selectionNote} Intervals condition on the saved models and do not include training-seed variation.`;
   const directions = () => {
     const metric = document.getElementById("metric-kind").value;
     table("directions", ["Model / direction", "Precision", "Recall", "F1", "Reference count", "Predicted count", "Matched"], evaluations.flatMap(item => first.segment_metrics.class_names.map(direction => {

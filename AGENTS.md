@@ -30,7 +30,8 @@ its database transaction commits.
   shared quote balances. [Models and interval semantics](docs/models.md)
 - **Training and inference.** Split by whole experiment or seed group before
   windowing. Fit preprocessing on training data only. Select settings by decoded
-  validation interval macro-F1. Freeze choices before opening the final benchmark
+  validation interval macro-F1. For the mixed protocol, weight exchange and
+  controlled-drift macro-F1 equally. Freeze choices before opening the final benchmark
   and use a fresh benchmark for further selection. At inference load only
   trusted installed backends, verify the bundle's codec and class order, and
   restore both weights and preprocessing. Keep labels, reference boundaries,

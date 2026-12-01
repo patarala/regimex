@@ -8,11 +8,12 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from regimex.contracts import Count, StrictModel
+from regimex.mixed_scores import ReferenceSource, interval_macro_f1
 from regimex.model_bundles import TrainingEvidence
 from regimex.operations import Sha256
 from regimex.storage import content_hash
 
-type Reference = Literal["simulator", "known_direction"]
+type Reference = ReferenceSource
 type Split = Literal["train", "validation", "independent"]
 type IntervalMetric = Literal["decoded_segment_macro_f1/iou-0.50"]
 type IntervalCounts = tuple[Count, Count, Count]
@@ -179,14 +180,13 @@ class DirectionQualityReport(StrictModel):
                         total[index] += count
             if not any(tp + fn for tp, _, fn in totals):
                 raise ValueError("Direction scores require reference intervals.")
-            f1 = [2 * tp / (2 * tp + fp + fn) if tp + fp + fn else 0.0 for tp, fp, fn in totals]
             scores.append(
                 DirectionScore(
                     reference=row.reference,
                     split=row.split,
                     reference_sha256=row.reference_sha256,
                     group_count=len(ids),
-                    interval_macro_f1=sum(f1) / 3,
+                    interval_macro_f1=interval_macro_f1(totals),
                     cohort_sha256=content_hash(ids),
                     measurement_sha256=content_hash([g.model_dump(mode="json") for g in groups]),
                 )

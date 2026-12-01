@@ -10,6 +10,8 @@ from regimex.exports import ExportV2
 from regimex.storage import content_hash
 
 DRIFT_SOURCE_ID = "regimex-controlled-drift"
+type MixedRecipeVersion = Literal["2.0"]
+MIXED_RECIPE_VERSION: MixedRecipeVersion = "2.0"
 type DriftVersion = Literal["1.0"]
 DRIFT_VERSION: DriftVersion = "1.0"
 

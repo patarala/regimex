@@ -24,6 +24,7 @@ from regimex.application.analysis_computation import restore_predictor
 from regimex.application.training import (
     SharedSelectionEvaluator,
     TrainingRequest,
+    mixed_interval_evaluator,
     observation_inputs,
     train_candidate,
 )
@@ -145,7 +146,7 @@ def _generation(spec: GenerationSpec, root: Path, owner: str) -> dict[str, JsonV
         if spec.drift_generator_version != DRIFT_VERSION:
             raise ValueError("Unsupported controlled-drift generator version.")
         recipe.update(
-            version="service-exchange-and-drift/1.0",
+            version=f"service-exchange-and-drift/{spec.mixed_recipe_version or '1.0'}",
             generator_version=version,
             drift_generator_version=DRIFT_VERSION,
         )
@@ -166,7 +167,22 @@ def _generation(spec: GenerationSpec, root: Path, owner: str) -> dict[str, JsonV
     # Assign seed groups before simulation. No annotation outcome can influence
     # membership, random seeds, market configuration or experiment retention.
     groups = sorted(set(seeds))
-    ordering = np.random.Generator(np.random.PCG64(spec.splits.seed)).permutation(groups).tolist()
+    split_rng = np.random.Generator(np.random.PCG64(spec.splits.seed))
+    ordering = split_rng.permutation(groups).tolist()
+    drift_seeds: set[int] = set()
+    if spec.mixed_recipe_version is not None:
+        # Draw the corpus once from the generation seed. Partitioning may shuffle each
+        # stratum, but must never choose which simulator produced an experiment.
+        corpus_rng = np.random.Generator(
+            np.random.PCG64(np.random.SeedSequence(spec.plan.seed, spawn_key=(1,)))
+        )
+        drift_seeds = set(corpus_rng.permutation(groups).tolist()[1::2])
+        exchange = iter(seed for seed in ordering if seed not in drift_seeds)
+        drift = iter(seed for seed in ordering if seed in drift_seeds)
+        ordering = [next(drift if index % 2 else exchange) for index in range(len(groups))]
+    elif spec.plan.population == "exchange_and_drift":
+        # Recipe 1.0 chose the source after the split shuffle. Its saved jobs replay exactly.
+        drift_seeds = set(ordering[1::2])
     if len(groups) < 3:
         raise ValueError("generation requires at least three independent seed groups")
     train_count = min(len(groups) - 2, max(1, int(len(groups) * spec.splits.train_fraction)))
@@ -181,9 +197,6 @@ def _generation(spec: GenerationSpec, root: Path, owner: str) -> dict[str, JsonV
         else "test"
         for index, seed in enumerate(ordering)
     }
-    # Partitions are contiguous in this shuffled order. Alternating whole seed groups keeps
-    # both the complete cohort and each partition within one experiment of equal representation.
-    drift_seeds = set(ordering[1::2]) if spec.plan.population == "exchange_and_drift" else set()
     sources = []
     records: list[JsonValue] = []
     provenance = []
@@ -365,6 +378,7 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
                 policy=spec.policy,
                 training_runtime=spec.training_runtime,
                 verification_runtime=spec.inference_runtime,
+                selection_protocol=spec.selection_protocol,
                 analysis_profile_id=spec.analysis_profile_id,
                 build_id=spec.build_id,
             )
@@ -438,12 +452,17 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
             for instrument in sample.export.instruments
         )
         evaluator = SharedSelectionEvaluator(
-            inputs, evaluation_references, predictor.analysis, reference_set.kind
+            inputs,
+            evaluation_references,
+            predictor.analysis,
+            reference_set.kind,
+            mixed_interval_evaluator(samples, inputs) if spec.mixed_protocol else None,
         )
         metrics = evaluator.evaluate(
             predictor.predict(inputs, runtime=model.inference_runtime),
             bootstrap_repetitions=1000,
             include_validation_diagnostics=spec.partition == "validation",
+            equal_source_primary=manifest.training.mixed_validation is not None,
         )
         metrics.update(
             {

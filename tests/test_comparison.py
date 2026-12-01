@@ -355,6 +355,109 @@ def test_paired_download_is_invariant_to_experiment_order_and_negates_on_swap(
         assert item["improved_experiments"] == 1 and item["tied_experiments"] == 2
 
 
+def test_equal_source_validation_uses_same_score_for_checkpoint_report_and_paired_delta(
+    tmp_path: Path,
+) -> None:
+    pytest.importorskip("numpy")
+    from test_evaluation import intervals, rows, sequences
+
+    from regimex.evaluation import MixedIntervalEvaluator, report
+    from regimex.paired_scores import compare_interval_scores
+
+    observations = rows(96)
+    reference = intervals(
+        observations,
+        [
+            (0, 32, Direction.SIDEWAYS),
+            (32, 64, Direction.GROWTH),
+            (64, 96, Direction.DECLINE),
+        ],
+    )
+    missed = intervals(observations, [(0, 96, Direction.SIDEWAYS)])
+    # More simulator experiments means pooling can reverse the ranking.
+    data = sequences((reference,) * 8)
+    mixed = MixedIntervalEvaluator(
+        ("simulator",) * 6 + ("known_direction",) * 2, tuple(i.experiment_id for i in data.info)
+    )
+    results = []
+    summaries = []
+    for model, predictions in (
+        ("baseline", (reference,) * 6 + (missed,) * 2),
+        ("tcn", (reference,) * 2 + (missed,) * 4 + (reference,) * 2),
+    ):
+        result = evaluation(model)
+        result.update(
+            report(
+                data, predictions, bootstrap_repetitions=41, keep_segment_draws=True, mixed=mixed
+            )
+        )
+        summary, _ = mixed.measure(data.references, predictions)
+        assert result["mixed_interval_scores"] == summary.model_dump(mode="json")
+        assert result["primary_metric"] == "equal_source_macro_f1"
+        assert summary.pooled_macro_f1 == result["segment_macro_f1"]
+        assert summary.simulator and summary.simulator.group_count == 6
+        assert summary.known_direction and summary.known_direction.group_count == 2
+        results.append(result)
+        summaries.append(summary)
+
+    first, second = summaries
+    assert first.pooled_macro_f1 > second.pooled_macro_f1
+    assert first.equal_source_macro_f1 is not None and second.equal_source_macro_f1 is not None
+    assert first.equal_source_macro_f1 < second.equal_source_macro_f1
+    render_model_comparison(tuple(results), tmp_path / "offline")
+    assert '"mixed_interval_scores"' in (tmp_path / "offline/index.html").read_text()
+    paired = compare_interval_scores(*results)
+    assert paired.status == "available" and paired.selection_protocol == first.protocol
+    assert paired.scores == (first.equal_source_macro_f1, second.equal_source_macro_f1)
+    offline = json.loads((tmp_path / "offline/paired-comparisons.json").read_text())[0]
+    assert offline["equal_source_difference"] == paired.model_dump(mode="json")
+    assert offline["metrics"]["segment_macro_f1"]["delta"] < 0
+    assert paired.percentile_interval is not None and paired.delta is not None
+    backward = compare_interval_scores(*reversed(results))
+    assert backward.delta == -paired.delta
+    assert backward.percentile_interval == (
+        -paired.percentile_interval[1],
+        -paired.percentile_interval[0],
+    )
+
+    changed = copy.deepcopy(results[1])
+    rows_by_group = cast(list[dict[str, JsonValue]], changed["experiment_statistics"])
+    # These groups have identical interval counts, so the two source summaries still match.
+    rows_by_group[0]["reference_source"], rows_by_group[-1]["reference_source"] = (
+        rows_by_group[-1]["reference_source"],
+        rows_by_group[0]["reference_source"],
+    )
+    assert compare_interval_scores(results[0], changed).status == "different_population"
+    with pytest.raises(ValueError, match="different reference sources"):
+        render_model_comparison((results[0], changed), tmp_path / "misaligned")
+
+
+def test_paired_equal_source_ci_requires_labeled_intervals_in_every_source_draw() -> None:
+    pytest.importorskip("numpy")
+    from test_evaluation import intervals, rows, sequences
+
+    from regimex.evaluation import MixedIntervalEvaluator, report
+    from regimex.paired_scores import compare_interval_scores
+
+    observations = rows(96)
+    reference = intervals(observations, [(0, 96, Direction.SIDEWAYS)])
+    gaps = intervals(observations, [(0, 96, None)])
+    for first_source in ((gaps, reference), (gaps, gaps)):
+        data = sequences((*first_source, reference, reference))
+        mixed = MixedIntervalEvaluator(
+            ("simulator", "simulator", "known_direction", "known_direction"),
+            tuple(i.experiment_id for i in data.info),
+        )
+        result = evaluation("baseline")
+        result.update(report(data, (reference,) * 4, bootstrap_repetitions=41, mixed=mixed))
+        pair = compare_interval_scores(result, result)
+        assert pair.percentile_interval is None
+        if first_source[1] == gaps:
+            assert pair.status == "insufficient_evidence" and pair.delta is None
+        else:
+            assert pair.status == "available" and pair.delta == 0
+
+
 def test_comparison_distinguishes_undefined_boundary_deltas_from_ties(tmp_path: Path) -> None:
     pytest.importorskip("numpy")
     from test_evaluation import intervals, rows, sequences

@@ -278,6 +278,14 @@ class AdminResultCommitter:
         dataset = self.repository.get_dataset(self.principal, spec.dataset_id)
         if (
             bundle_manifest.model_version_id != spec.model_version_id
+            or (
+                bundle_manifest.training.mixed_validation.protocol
+                if bundle_manifest.training.mixed_validation
+                else None
+            )
+            != spec.selection_protocol
+            or candidate.validation_segment_macro_f1
+            != bundle_manifest.training.validation_segment_macro_f1
             or candidate.model_version_id != bundle_manifest.model_version_id
             or candidate.architecture_id != bundle_manifest.architecture_id
             or bundle_manifest.training.dataset_sha256 != dataset.manifest.content_sha256

@@ -24,8 +24,15 @@ from regimex.data_catalog import (
     analysis_profile_hash,
     content_hash,
 )
-from regimex.directions import DIRECTION_NAMES, AnalysisConfig, DirectionInterval, DirectionSpan
+from regimex.directions import (
+    DIRECTION_NAMES,
+    MIXED_DIRECTION_POLICY,
+    AnalysisConfig,
+    DirectionInterval,
+    DirectionSpan,
+)
 from regimex.evaluation import (
+    MixedIntervalEvaluator,
     dense_labels,
     probabilities_valid,
     report,
@@ -34,6 +41,8 @@ from regimex.evaluation import (
     validate_interval_grid,
 )
 from regimex.features import DoubleArray, IntArray
+from regimex.market_identity import DRIFT_SOURCE_ID
+from regimex.mixed_scores import MixedIntervalScores, MixedSelectionProtocol
 from regimex.model_bundles import CheckpointScores, TrainingEvidence, verify_model_bundle
 from regimex.model_contracts import (
     BundleProvenance,
@@ -69,6 +78,9 @@ class TrainingRequest(StrictModel):
     policy: TrainingPolicySpec
     training_runtime: TrainingRuntime
     verification_runtime: InferenceRuntime
+    selection_protocol: MixedSelectionProtocol | None = Field(
+        default=None, exclude_if=lambda p: p is None
+    )
     analysis_profile_id: Identifier
     build_id: Identifier
 
@@ -91,6 +103,22 @@ def observation_inputs(snapshots: tuple[LabeledSnapshot, ...]) -> ObservationInp
     # The namespace and revision align evaluation instruments without exposing seed metadata.
     return ObservationInputs.from_exports(
         (content_hash([item.source_namespace, item.snapshot_id]), item.export) for item in snapshots
+    )
+
+
+def mixed_interval_evaluator(
+    snapshots: tuple[LabeledSnapshot, ...], inputs: ObservationInputs
+) -> MixedIntervalEvaluator:
+    sources = tuple(
+        sample.export.source.source_id for sample in snapshots for _ in sample.export.instruments
+    )
+    if set(sources) - {"regimex-exchange", DRIFT_SOURCE_ID}:
+        raise ValueError("Mixed scoring requires native exchange or controlled-drift experiments.")
+    return MixedIntervalEvaluator(
+        tuple(
+            "known_direction" if source == DRIFT_SOURCE_ID else "simulator" for source in sources
+        ),
+        tuple(info.experiment_id for info in inputs.info),
     )
 
 
@@ -124,6 +152,7 @@ class SharedSelectionEvaluator:
     references: tuple[tuple[DirectionInterval, ...], ...]
     analysis: AnalysisConfig
     reference_kind: Literal["automatic", "human"]
+    mixed: MixedIntervalEvaluator | None = None
     _grids: tuple[DecoderGrid, ...] = field(init=False, repr=False, compare=False)
     _offsets: tuple[int, ...] = field(init=False, repr=False, compare=False)
 
@@ -164,6 +193,7 @@ class SharedSelectionEvaluator:
         *,
         bootstrap_repetitions: int = 0,
         include_validation_diagnostics: bool = False,
+        equal_source_primary: bool = True,
     ) -> dict[str, JsonValue]:
         offsets, predicted = self._decode(probabilities, with_statistics=False)
         labels = np.concatenate(
@@ -178,6 +208,8 @@ class SharedSelectionEvaluator:
             reference_kind=self.reference_kind,
             bootstrap_repetitions=bootstrap_repetitions,
             keep_segment_draws=include_validation_diagnostics,
+            mixed=self.mixed,
+            equal_source_primary=equal_source_primary,
         )
         if include_validation_diagnostics:
             metrics["validation_examples"] = missed_interval_examples(
@@ -194,10 +226,30 @@ class SharedSelectionEvaluator:
         return predicted
 
     def checkpoint_scores(self, probabilities: DoubleArray) -> CheckpointScores:
-        return segment_checkpoint_scores(self.references, self._checkpoint_spans(probabilities))
+        spans = self._checkpoint_spans(probabilities)
+        if self.mixed is None:
+            return segment_checkpoint_scores(self.references, spans)
+        summary, agreement = self.mixed.measure(self.references, spans, with_agreement=True)
+        return CheckpointScores(
+            validation_segment_macro_f1=self._selection_score(summary),
+            validation_interval_agreement=agreement,
+        )
+
+    @staticmethod
+    def _selection_score(summary: MixedIntervalScores) -> float:
+        if summary.equal_source_macro_f1 is None:
+            raise ValueError("Mixed checkpoint selection requires both reference sources.")
+        return summary.equal_source_macro_f1
+
+    def selection(self, probabilities: DoubleArray) -> tuple[float, MixedIntervalScores | None]:
+        spans = self._checkpoint_spans(probabilities)
+        if self.mixed is None:
+            return segment_macro_f1(self.references, spans), None
+        summary, _ = self.mixed.measure(self.references, spans)
+        return self._selection_score(summary), summary
 
     def __call__(self, probabilities: DoubleArray) -> float:
-        return segment_macro_f1(self.references, self._checkpoint_spans(probabilities))
+        return self.selection(probabilities)[0]
 
 
 def _validate_predictor(
@@ -271,11 +323,26 @@ def train_candidate(
             for intervals, item in zip(_references(data.train), training.info, strict=True)
         ]
     )
+    mixed = None
+    if request.selection_protocol:
+        if data.validation_references.policy != MIXED_DIRECTION_POLICY:
+            raise ValueError("Mixed checkpoint selection requires mixed validation references.")
+        mixed = mixed_interval_evaluator(data.validation, validation)
+        labeled_sources = {
+            source
+            for source, spans in zip(mixed.sources, validation_references, strict=True)
+            if any(span.direction is not None for span in spans)
+        }
+        if len(labeled_sources) != 2:
+            raise ValueError(
+                "Mixed checkpoint selection requires labeled intervals from both reference sources."
+            )
     evaluator = SharedSelectionEvaluator(
         validation,
         validation_references,
         data.analysis_profile,
         data.validation_references.kind,
+        mixed,
     )
     groups = data.training_groups
     if request.architecture_id == "routed-experts" and groups is None:
@@ -307,7 +374,7 @@ def train_candidate(
         fitted.predictor, request, descriptor.implementation_version, data.analysis_profile
     )
     before = fitted.predictor.predict(validation, runtime=request.verification_runtime)
-    verified_score = evaluator(before)
+    verified_score, mixed_validation = evaluator.selection(before)
     # A backend may reuse its output buffer during serialization or restored
     # prediction. Retain independent evidence of the fitted model's probabilities.
     before = before.copy()
@@ -323,6 +390,7 @@ def train_candidate(
         selected_seed=fitted.selected_seed,
         repeat_outcomes=fitted.repeat_outcomes,
         selection_metric="decoded_segment_macro_f1/iou-0.50",
+        mixed_validation=mixed_validation,
         validation_segment_macro_f1=verified_score,
     )
     provenance = BundleProvenance(

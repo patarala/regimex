@@ -16,6 +16,8 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, Field, model_validator
 
 from regimex.contracts import Identifier, Seed, StrictModel
+from regimex.directions import MIXED_DIRECTION_POLICY
+from regimex.mixed_scores import MixedIntervalScores
 from regimex.model_registry import canonical_architecture_id
 from regimex.operations import Sha256
 
@@ -159,6 +161,9 @@ class TrainingEvidence(StrictModel):
     )
     seeds: Annotated[tuple[Seed, ...], Field(min_length=1)]
     selected_seed: Seed
+    mixed_validation: MixedIntervalScores | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     selection_metric: Literal["decoded_segment_macro_f1/iou-0.50"]
     validation_segment_macro_f1: Annotated[float, Field(ge=0, le=1)]
     repeat_outcomes: tuple[RepeatOutcome, ...] = Field(
@@ -198,6 +203,14 @@ class TrainingEvidence(StrictModel):
 
     @model_validator(mode="after")
     def compatible_references(self) -> Self:
+        if self.mixed_validation and (
+            self.mixed_validation.equal_source_macro_f1 != self.validation_segment_macro_f1
+            or self.validation_references.kind != "automatic"
+            or self.validation_references.policy != MIXED_DIRECTION_POLICY
+        ):
+            raise ValueError(
+                "Mixed validation scores must reproduce the selected checkpoint score."
+            )
         sources = [
             self.dataset_sha256,
             *(s.exports_sha256 for s in self.additional_training_sources),

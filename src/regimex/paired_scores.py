@@ -9,10 +9,12 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from regimex.contracts import StrictModel
+from regimex.mixed_scores import MIXED_SELECTION_PROTOCOL, MixedSelectionProtocol
 from regimex.operations import Sha256
 
 Count = Annotated[int, Field(strict=True, ge=0)]
 Counts = tuple[Count, Count, Count]
+type EvaluationScope = Literal["fixed_model_validation", "controlled_final_benchmark"]
 
 
 def paired_draws(size: int, repetitions: int, seed: int) -> Iterator[list[int]]:
@@ -29,6 +31,7 @@ class _Recorded(BaseModel):
 
 class _Experiment(_Recorded):
     experiment_id: str
+    reference_source: Literal["simulator", "known_direction"] | None = None
     reference_grid_sha256: Sha256
     segment_counts: tuple[Counts, Counts, Counts]
 
@@ -55,7 +58,8 @@ class _Sampling(_Recorded):
 
 
 class _Evidence(_Recorded):
-    scope: Literal["fixed_model_validation"]
+    scope: EvaluationScope
+    primary_metric: Literal["segment_macro_f1", "equal_source_macro_f1"] = "segment_macro_f1"
     evaluation_version: Literal["2.3", "2.4", "2.5"]
     dataset_sha256: Sha256
     reference_sha256: Sha256
@@ -75,6 +79,9 @@ class _Evidence(_Recorded):
 
 
 class PairedValidationScore(StrictModel):
+    selection_protocol: MixedSelectionProtocol | None = Field(
+        default=None, exclude_if=lambda p: p is None
+    )
     status: Literal[
         "available", "missing_evaluation", "insufficient_evidence", "different_population"
     ]
@@ -103,11 +110,15 @@ def _columns(rows: list[_Experiment]) -> list[tuple[list[int], list[int]]]:
     return columns
 
 
-def compare_interval_scores(first: object, second: object) -> PairedValidationScore:
+def compare_interval_scores(
+    first: object, second: object, *, scope: EvaluationScope = "fixed_model_validation"
+) -> PairedValidationScore:
     """Resample fixed-weight evaluation evidence, including all instruments of each experiment."""
     try:
         a, b = _Evidence.model_validate(first), _Evidence.model_validate(second)
     except ValidationError:
+        return PairedValidationScore(status="insufficient_evidence")
+    if a.scope != scope or b.scope != scope:
         return PairedValidationScore(status="insufficient_evidence")
     fields = (
         "dataset_sha256",
@@ -128,6 +139,8 @@ def compare_interval_scores(first: object, second: object) -> PairedValidationSc
     left = sorted(a.experiment_statistics, key=lambda row: row.experiment_id)
     right = sorted(b.experiment_statistics, key=lambda row: row.experiment_id)
     for x, y in zip(left, right, strict=True):
+        if x.reference_source and y.reference_source and x.reference_source != y.reference_source:
+            return PairedValidationScore(status="different_population")
         if (x.experiment_id, x.reference_grid_sha256) != (
             y.experiment_id,
             y.reference_grid_sha256,
@@ -139,20 +152,58 @@ def compare_interval_scores(first: object, second: object) -> PairedValidationSc
     left_columns, right_columns = _columns(left), _columns(right)
     size = len(left)
 
-    def difference(sample: Sequence[int]) -> float:
-        return _score_counts(right_columns, sample) - _score_counts(left_columns, sample)
+    def scores_for(sample: Sequence[int]) -> tuple[float, float]:
+        return _score_counts(left_columns, sample), _score_counts(right_columns, sample)
+
+    equal_source = a.primary_metric == b.primary_metric == "equal_source_macro_f1"
+    values: list[float] = []
+    population = range(size)
+    if equal_source:
+        if any(x.reference_source != y.reference_source for x, y in zip(left, right, strict=True)):
+            return PairedValidationScore(status="different_population")
+        strata = [
+            [i for i, row in enumerate(left) if row.reference_source == source]
+            for source in ("simulator", "known_direction")
+        ]
+        has_labels = [any(tp + fn for tp, _, fn in row.segment_counts) for row in left]
+        if sum(map(len, strata)) != size or any(
+            not any(has_labels[i] for i in group) for group in strata
+        ):
+            return PairedValidationScore(status="insufficient_evidence")
+
+        def equal_scores(
+            first_source: Sequence[int], second_source: Sequence[int]
+        ) -> tuple[float, float]:
+            x, y = scores_for(first_source), scores_for(second_source)
+            return (x[0] + y[0]) / 2, (x[1] + y[1]) / 2
+
+        scores = equal_scores(*strata)
+        # Keep each source's experiment count and give its resulting F1 half the weight.
+        if all(len(source) > 1 for source in strata):
+            rng = Random(sampling.seed)
+            for _ in range(sampling.repetitions):
+                samples = [rng.choices(group, k=len(group)) for group in strata]
+                if any(not any(has_labels[i] for i in sample) for sample in samples):
+                    values.clear()
+                    break
+                first_score, second_score = equal_scores(*samples)
+                values.append(second_score - first_score)
+            values.sort()
+    else:
+        scores = scores_for(population)
+        if size > 1:
+            left_draws = sampling.segment_draws_pcg64
+            right_draws = b.confidence_intervals.segment_draws_pcg64
+            if left_draws is not None and right_draws is not None:
+                values = sorted(y - x for x, y in zip(left_draws, right_draws, strict=True))
+            else:
+                for sample in paired_draws(size, sampling.repetitions, sampling.seed):
+                    first_score, second_score = scores_for(sample)
+                    values.append(second_score - first_score)
+                values.sort()
 
     interval = None
-    if size > 1:
-        left_draws = sampling.segment_draws_pcg64
-        right_draws = b.confidence_intervals.segment_draws_pcg64
-        if left_draws is not None and right_draws is not None:
-            values = sorted(y - x for x, y in zip(left_draws, right_draws, strict=True))
-        else:
-            values = sorted(
-                difference(sample)
-                for sample in paired_draws(size, sampling.repetitions, sampling.seed)
-            )
+    if values:
         # Interpolate both tails at the same distance from their nearest endpoint.
         position = (len(values) - 1) * 0.025
         low, high = int(position), ceil(position)
@@ -161,10 +212,9 @@ def compare_interval_scores(first: object, second: object) -> PairedValidationSc
             values[low] + fraction * (values[high] - values[low]),
             values[-low - 1] + fraction * (values[-high - 1] - values[-low - 1]),
         )
-    population = range(size)
-    scores = (_score_counts(left_columns, population), _score_counts(right_columns, population))
     return PairedValidationScore(
         status="available",
+        selection_protocol=MIXED_SELECTION_PROTOCOL if equal_source else None,
         experiment_count=size,
         scores=scores,
         delta=scores[1] - scores[0],

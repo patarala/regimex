@@ -72,11 +72,22 @@ with neither reference cases nor predictions contributes zero. A pooled score us
 counts across the whole population. Some offline reports also give equal weight to
 each experiment length or observation condition and label this average separately.
 
-For the fitted `routed-experts-20261129` model, the reported two-source average
-gives equal weight to the exchange and controlled-drift scores. Exchange labels
-come from the retrospective price analysis. Drift labels come from the simulated
-price process before execution sampling and gaps. Compare each source separately
-when deciding which errors matter for your experiments.
+New service fits with exchange and controlled-drift validation references use
+`equal-source-interval-f1/1.0`. At each validation check, the evaluator pools
+matched, extra and missed intervals within each source, calculates each source’s
+three-class macro-F1 at 50% overlap, and averages the two scores. This is the
+same weighting used for the imported `routed-experts-20261129` selection score.
+An exchange score measures agreement with retrospective price analysis. A drift
+score measures agreement with the simulated direction schedule.
+
+The run records the selected checkpoint’s two source scores, experiment counts
+and pooled macro-F1. **Model evaluation** shows them again for the evaluated
+weights and partition. The pooled score weights intervals by their frequency
+and can rank models differently. Its confidence interval applies only to that
+pooled score. In the evaluation JSON, `primary_metric` identifies the result
+used by the protocol. If a source has no reference intervals, its score and
+the equal-source mean are unavailable. Single-source and earlier fits retain their original
+selection rule.
 
 Confidence intervals resample whole experiments, keeping their instruments
 together. If a draw contains no labeled steps, per-step F1 is undefined.
@@ -84,9 +95,13 @@ Evaluation reports from version 2.5 omit the per-step confidence interval
 in that case and record how many draws lacked labels. Predictions that miss
 every labeled step still score zero.
 
-Training run comparisons and offline comparison reports (version 2.3) use the
-same seeded draws to measure a difference between two fixed models. Each draw
-pools the direction counts before computing macro-F1. The paired interval
+When both validation evaluations use equal-source scoring, the browser pairs
+experiments within each source and averages the two scores in every bootstrap
+draw. Estimating a paired interval requires at least two experiments per source.
+Offline comparison reports present the same equal-source difference by default
+when both evaluations use it. Choose **Pooled interval macro-F1** to compare
+the scores obtained from all interval counts together. Other pairs use the
+pooled score. The paired interval
 describes variation across validation experiments with these weights and labels.
 
 ## Compare models

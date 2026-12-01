@@ -399,7 +399,7 @@ administrator:
 | `GET /training-runs/{id}/progress` | New chart samples from the current training attempt |
 | `GET /training-runs/{id}/attempts` | Unsuccessful training attempts, newest first, with outcome, end time, failure reason, measurement count and sampled history. |
 | `GET /training-runs/{id}/metrics` | Selected seed, validation interval macro-F1 and the history saved by the backend. Returns `409` until the run succeeds. |
-| `GET /training-runs/{id}/validation-score` | Model version and verified validation interval macro-F1, without the training history. |
+| `GET /training-runs/{id}/validation-score` | Model version and verified validation interval macro-F1. Mixed fits also identify the checkpoint selection protocol. |
 | `GET /training-runs/{id}/validation-comparison?other_run_id=UUID` | Paired interval macro-F1 difference (other minus first) for the owner's saved validation evaluations. Returns a 95% percentile interval for matching populations with at least two experiments, or a reason it is unavailable. |
 | `GET /training-runs/{id}/actions` | Paginated validation evaluations on the run's references and publication jobs for its model. `include_final=true` also returns test evaluations of that model on the run's reserved benchmark, identified by `final_benchmark_id`. |
 
@@ -451,7 +451,9 @@ Scored checkpoints can include `validation_interval_agreement` in live progress
 and saved history. It gives partial credit for the overlap of one-to-one
 matched intervals of the same direction. Older histories and evaluators that
 only return the selection score omit this field. Checkpoint selection uses
-`validation_segment_macro_f1` at IoU 0.50.
+`validation_segment_macro_f1` at IoU 0.50. When `training.selection_protocol`
+is `equal-source-interval-f1/1.0`, this field averages the exchange and
+controlled-drift scores.
 An empty `history` means there are no new samples. Read the next page immediately
 when `has_more` is true. If the attempt changes, replace your local history
 with the new attempt's points. A successful run serves its saved history from
@@ -495,6 +497,12 @@ After the worker saves the candidate, reloads it and verifies its predictions:
    cancelled, submit a new idempotency key to retry. Replaying a previously
    accepted key always returns its original run.
    Download the completed metrics from `GET /evaluations/{id}/result`.
+   Read `primary_metric` to identify the evaluation score. Mixed evaluations
+   include `mixed_interval_scores` with `simulator`, `known_direction`,
+   `pooled_macro_f1` and `equal_source_macro_f1`. Each source has its own
+   interval macro-F1 and experiment count. A source score is null when that
+   source contributes no labeled intervals. The equal-source mean requires
+   both scores.
    `segment_metrics` uses the 0.50 overlap threshold. Reports that include
    `strict_segment_metrics` also give aggregate and per-direction F1 at 0.75.
    When present, `interval_agreement` contains the threshold-free `macro` score

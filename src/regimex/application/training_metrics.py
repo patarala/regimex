@@ -39,6 +39,7 @@ def build_training_metrics(
         selected_seed=manifest.training.selected_seed,
         validation_segment_macro_f1=manifest.training.validation_segment_macro_f1,
         history=history,
+        mixed_validation=manifest.training.mixed_validation,
         history_note=note,
         repeat_outcomes=manifest.training.repeat_outcomes or legacy_repeat_outcomes(spec, history),
     )
