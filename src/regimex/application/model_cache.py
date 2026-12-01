@@ -118,18 +118,19 @@ def _cache_directories(cache: Path, destination: Path) -> set[Path]:
     for path in cache.iterdir():
         if path.name == ".lock":
             continue
-        if path.name.startswith(".incoming-") and path.is_dir() and not path.is_symlink():
+        mode = path.stat(follow_symlinks=False).st_mode
+        if path.name.startswith(".incoming-") and stat.S_ISDIR(mode):
             # No other writer can own an incoming entry under this lock.
             _discard_incoming_bundle(path)
         elif path.name.startswith(_DAMAGED):
             if _ENTRY_NAME.fullmatch(path.name.removeprefix(_DAMAGED)) is None or not stat.S_ISREG(
-                path.lstat().st_mode
+                mode
             ):
                 raise ValueError("model cache contains an unexpected damage marker")
             damage_markers.append(path)
         elif _ENTRY_NAME.fullmatch(path.name) is None:
             raise ValueError("model cache contains an unexpected entry")
-        elif not path.is_dir() or path.is_symlink():
+        elif not stat.S_ISDIR(mode):
             raise ValueError("model cache entries must be regular directories")
         else:
             entries.add(path)
@@ -163,7 +164,7 @@ def _acquire_bundle(
     """Admit and pin a verified immutable bundle while holding the cache-wide writer lock."""
     cache = service.work_root / "model-cache"
     cache.mkdir(mode=0o700, exist_ok=True)
-    if cache.is_symlink():
+    if stat.S_ISLNK(cache.stat(follow_symlinks=False).st_mode):
         raise ValueError("model cache cannot be a symbolic link")
     destination = cache / f"{model.bundle_sha256}-{model.inference_policy_sha256}"
     lock = os.open(cache / ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)

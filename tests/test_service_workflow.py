@@ -871,6 +871,26 @@ def test_cache_usage_rejects_directory_links(tmp_path: Path) -> None:
         model_cache._cached_bundle_bytes(tmp_path)
 
 
+@pytest.mark.parametrize("incoming", [False, True])
+def test_cache_inventory_propagates_entry_metadata_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, incoming: bool
+) -> None:
+    destination = tmp_path / ("a" * 64 + "-" + "b" * 64)
+    entry = tmp_path / ".incoming-bundle" if incoming else destination
+    entry.mkdir()
+    read_stat = os.stat
+
+    def fail_read(path: str | Path, **kwargs: Any) -> os.stat_result:
+        if path == entry:
+            raise OSError(errno.EIO, "cannot inspect cache entry")
+        return read_stat(path, **kwargs)
+
+    monkeypatch.setattr(os, "stat", fail_read)
+    with pytest.raises(OSError, match="cannot inspect cache entry") as failed:
+        model_cache._cache_directories(tmp_path, destination)
+    assert failed.value.errno == errno.EIO
+
+
 def test_cache_only_publishes_a_fully_read_only_bundle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
