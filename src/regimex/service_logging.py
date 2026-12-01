@@ -81,6 +81,7 @@ class RedactingJSONFormatter(logging.Formatter):
             "duration_ms",
             "attempt",
             "child_process_ms",
+            "predictor_reused",
             "model_load_ms",
             "prediction_ms",
             "backend_predict_ms",

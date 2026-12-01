@@ -64,6 +64,7 @@ if TYPE_CHECKING:
     import psycopg
 
     from regimex.admin_contracts import ForestValidationCurve
+    from regimex.analysis_process import AnalysisProcess
     from regimex.direction_quality import DirectionQualityEvidence
     from regimex.external_evaluations import ExternalEvaluation
     from regimex.external_latency import ExternalLatencyEvidence
@@ -789,7 +790,13 @@ class AnalysisService:
             )
         return record
 
-    def run_analysis(self, operation_id: UUID, *, worker_id: str = "analysis") -> Operation | None:
+    def run_analysis(
+        self,
+        operation_id: UUID,
+        *,
+        worker_id: str = "analysis",
+        process: AnalysisProcess | None = None,
+    ) -> Operation | None:
         from regimex.application.analysis import run_analysis
 
-        return run_analysis(self, operation_id, worker_id=worker_id)
+        return run_analysis(self, operation_id, worker_id=worker_id, process=process)

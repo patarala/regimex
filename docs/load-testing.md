@@ -177,6 +177,11 @@ restoration, per-export parsing and backend prediction times. Linux also
 reports peak resident memory for each process. File reads
 can benefit from the operating system cache. To measure queueing, report
 rendering, network traffic and publication, use the service workloads above.
+For a service comparison, run the same sequential workload against one analysis
+worker twice. Use `regimex service worker --queue analysis --fresh-process` for
+the first run and omit `--fresh-process` for the second. Compare
+`analysis_child_finished` log records. `predictor_reused` distinguishes a fresh
+load from digest verification of an already loaded predictor.
 
 In one run, four fresh processes took 10.88 s in total (2.68 s median per
 export). One process handled the same four exports in 2.59 s, including

@@ -228,21 +228,7 @@ def _has_group_members(leader: int) -> bool:
     return False
 
 
-def supervise_child(
-    payload: dict[str, JsonValue],
-    root: Path,
-    *,
-    limits: ChildLimits,
-    heartbeat: Callable[[], None],
-    task: Literal["administration", "analysis", "model_probe"] = "administration",
-) -> dict[str, JsonValue]:
-    """Run one fresh child and terminate it before returning on any parent failure.
-
-    Memory is an address-space limit, rather than a claim about container RSS.
-    Scratch accounting includes materialized inputs and output files. The child
-    inherits a small allowlist of environment settings and never receives service
-    credentials; installed backends remain trusted Python code, not a sandbox.
-    """
+def write_child_request(payload: dict[str, JsonValue], root: Path, limits: ChildLimits) -> Path:
     if sys.platform != "linux":
         raise ComputationFailure(
             OperationFailure(
@@ -259,6 +245,10 @@ def supervise_child(
         )
     request = root / "child-request.json"
     request.write_bytes(request_data)
+    return request
+
+
+def child_environment(root: Path, limits: ChildLimits) -> dict[str, str]:
     environment = {
         key: value
         for key, value in os.environ.items()
@@ -285,6 +275,61 @@ def supervise_child(
     )
     # Include files created by codecs and scientific libraries in this job's scratch accounting.
     environment["TMPDIR"] = str(root.resolve())
+    return environment
+
+
+def check_child_limits(root: Path, limits: ChildLimits, elapsed: float) -> None:
+    if elapsed > limits.seconds:
+        raise ComputationFailure(
+            OperationFailure(
+                code="capacity_limit",
+                message="The computation exceeded its time limit.",
+            )
+        )
+    if _scratch_size(root) > limits.scratch_bytes:
+        raise ComputationFailure(
+            OperationFailure(
+                code="capacity_limit",
+                message="The computation exceeded its temporary storage (scratch) limit.",
+            )
+        )
+
+
+def read_child_result(root: Path, returncode: int) -> dict[str, JsonValue]:
+    if returncode != 0:
+        failure_path = root / "child-failure.json"
+        if failure_path.is_file() and not failure_path.is_symlink():
+            with failure_path.open("rb") as stream:
+                failure = OperationFailure.model_validate_json(stream.read(8193))
+            raise ComputationFailure(failure)
+        raise ComputationFailure(_failure_from_exit(returncode))
+    result_path = root / "child-result.json"
+    if result_path.is_symlink() or not result_path.is_file():
+        raise ValueError("computation did not write a regular result manifest")
+    with result_path.open("rb") as stream:
+        data = stream.read(MAX_INPUT_BYTES + 1)
+    if len(data) > MAX_INPUT_BYTES:
+        raise ValueError("computation result manifest exceeds 16 MiB")
+    return _JSON_OBJECT.validate_json(data)
+
+
+def supervise_child(
+    payload: dict[str, JsonValue],
+    root: Path,
+    *,
+    limits: ChildLimits,
+    heartbeat: Callable[[], None],
+    task: Literal["administration", "analysis", "model_probe"] = "administration",
+) -> dict[str, JsonValue]:
+    """Run one fresh child and terminate it before returning on any parent failure.
+
+    Memory is an address-space limit, rather than a claim about container RSS.
+    Scratch accounting includes materialized inputs and output files. The child
+    inherits a small allowlist of environment settings and never receives service
+    credentials; installed backends remain trusted Python code, not a sandbox.
+    """
+    request = write_child_request(payload, root, limits)
+    environment = child_environment(root, limits)
     command = [
         sys.executable,
         "-m",
@@ -306,22 +351,6 @@ def supervise_child(
     ]
     started = time.monotonic()
 
-    def check_limits(observed_at: float) -> None:
-        if observed_at - started > limits.seconds:
-            raise ComputationFailure(
-                OperationFailure(
-                    code="capacity_limit",
-                    message="The computation exceeded its time limit.",
-                )
-            )
-        if _scratch_size(root) > limits.scratch_bytes:
-            raise ComputationFailure(
-                OperationFailure(
-                    code="capacity_limit",
-                    message="The computation exceeded its temporary storage (scratch) limit.",
-                )
-            )
-
     with (root / "child-output.log").open("wb") as log:
         child = subprocess.Popen(
             command,
@@ -334,7 +363,7 @@ def supervise_child(
         try:
             while not _child_finished(child):
                 heartbeat()
-                check_limits(time.monotonic())
+                check_child_limits(root, limits, time.monotonic() - started)
                 time.sleep(0.1)
             finished = time.monotonic()
         finally:
@@ -343,23 +372,20 @@ def supervise_child(
         # Descendants can finish writing after their leader exits. Stop the
         # whole group before the final budget scan and output validation.
         # Per-file RLIMIT_FSIZE does not bound the aggregate scratch size.
-        check_limits(finished)
-        if child.returncode != 0:
-            failure_path = root / "child-failure.json"
-            if failure_path.is_file() and not failure_path.is_symlink():
-                with failure_path.open("rb") as stream:
-                    failure = OperationFailure.model_validate_json(stream.read(8193))
-                raise ComputationFailure(failure)
-            assert child.returncode is not None
-            raise ComputationFailure(_failure_from_exit(child.returncode))
-        result_path = root / "child-result.json"
-        if result_path.is_symlink() or not result_path.is_file():
-            raise ValueError("computation did not write a regular result manifest")
-        with result_path.open("rb") as stream:
-            data = stream.read(MAX_INPUT_BYTES + 1)
-        if len(data) > MAX_INPUT_BYTES:
-            raise ValueError("computation result manifest exceeds 16 MiB")
-        return _JSON_OBJECT.validate_json(data)
+        check_child_limits(root, limits, finished - started)
+        assert child.returncode is not None
+        return read_child_result(root, child.returncode)
+
+
+def record_child_failure(root: Path, exc: Exception, *, analysis: bool) -> int:
+    failure = _failure_from_exception(exc)
+    if analysis and failure.code == "invalid_data":
+        failure = OperationFailure(
+            code="incompatible_artifact",
+            message="The saved experiment or model failed integrity and compatibility checks.",
+        )
+    (root / "child-failure.json").write_bytes(json_bytes(failure.model_dump(mode="json")))
+    return 65
 
 
 def _child_main(
@@ -382,6 +408,7 @@ def _child_main(
         ready = root / "child-process.tmp"
         ready.write_bytes(json_bytes({"pid": os.getpid(), "parent": parent}))
         ready.rename(root / "child-process.json")
+        compute: Callable[[dict[str, JsonValue], Path], dict[str, JsonValue]]
         if task == "analysis":
             from regimex.application.analysis_computation import compute
         elif task == "model_probe":
@@ -396,14 +423,7 @@ def _child_main(
     except MemoryError:
         os._exit(72)
     except Exception as exc:
-        failure = _failure_from_exception(exc)
-        if task == "analysis" and failure.code == "invalid_data":
-            failure = OperationFailure(
-                code="incompatible_artifact",
-                message="The saved experiment or model failed integrity and compatibility checks.",
-            )
-        (root / "child-failure.json").write_bytes(json_bytes(failure.model_dump(mode="json")))
-        return 65
+        return record_child_failure(root, exc, analysis=task == "analysis")
 
 
 def main() -> int:

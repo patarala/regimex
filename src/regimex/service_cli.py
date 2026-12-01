@@ -401,27 +401,42 @@ def activate_model(
 @app.command("worker")
 def worker(
     queue: Annotated[Literal["analysis", "admin", "maintenance"], typer.Option()] = "analysis",
+    fresh_process: Annotated[
+        bool,
+        typer.Option(
+            "--fresh-process", help="Load the predictor in a new process for each analysis."
+        ),
+    ] = False,
 ) -> None:
     """Run one computation at a time, or the separate recovery scheduler."""
 
     def action() -> None:
+        from contextlib import ExitStack
+
+        from regimex.analysis_process import AnalysisProcess
         from regimex.service_bootstrap import create_admin_service, create_service
+        from regimex.service_health import worker_health_lease
         from regimex.service_worker import create_worker_app
 
+        if fresh_process and queue != "analysis":
+            raise ValueError("--fresh-process applies to the analysis queue")
         settings = ServiceSettings.from_env()
         service = create_service(settings)
         if not service.repository.readiness():
             raise ValueError("Apply service migrations before starting workers")
-        queue_app = create_worker_app(
-            settings,
-            service,
-            admin_service=create_admin_service(settings, service),
-            health_queue=queue,
-            worker_slots=1,
-        )
-        from regimex.service_health import worker_health_lease
-
-        with worker_health_lease(settings, queue):
+        with ExitStack() as lifetime:
+            process = AnalysisProcess() if queue == "analysis" and not fresh_process else None
+            if process is not None:
+                lifetime.callback(process.close)
+            queue_app = create_worker_app(
+                settings,
+                service,
+                admin_service=create_admin_service(settings, service),
+                health_queue=queue,
+                worker_slots=1,
+                analysis_process=process,
+            )
+            lifetime.enter_context(worker_health_lease(settings, queue))
             queue_app.run_worker(
                 queues=[queue],
                 concurrency=1,

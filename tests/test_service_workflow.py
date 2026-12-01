@@ -13,7 +13,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -37,7 +37,9 @@ from test_analysis_report import embedded_data
 from test_application_training import source
 from test_baseline_backend import bundle, rehash
 
+from regimex.analysis_process import AnalysisProcess
 from regimex.application import analysis as analysis_worker
+from regimex.application import model_cache
 from regimex.application.analysis_computation import snapshot_inputs
 from regimex.application.deletion import DeletionService
 from regimex.application.service import AnalysisService
@@ -49,7 +51,7 @@ from regimex.infrastructure.deletion_repository import DeletionRepository
 from regimex.infrastructure.object_store import LocalObjectStore, ObjectInfo
 from regimex.infrastructure.resource_lifecycle import owner_payload_lock
 from regimex.model_registry import ArchitectureRegistry, InferenceRuntime, baseline_descriptor
-from regimex.operations import Operation
+from regimex.operations import Operation, OperationFailure
 from regimex.service_contracts import (
     Forbidden,
     NotFound,
@@ -504,9 +506,12 @@ while True:
     probe = _ChildProbe()
 
     def launch(command: list[str], **kwargs: Any) -> Popen[bytes]:
-        assert command[command.index("--task") + 1] == "analysis"
         assert "REGIMEX_TEST_DATABASE_DSN" not in kwargs["env"]
-        root = Path(command[command.index("--root") + 1])
+        if "regimex.analysis_process" in command:
+            root = Path(kwargs["env"]["TMPDIR"])
+        else:
+            assert command[command.index("--task") + 1] == "analysis"
+            root = Path(command[command.index("--root") + 1])
         child = cast(
             Popen[bytes],
             original([sys.executable, "-c", script, str(root), behavior], **kwargs),
@@ -520,12 +525,22 @@ while True:
     return probe
 
 
+@pytest.fixture(params=("one-shot", "resident"))
+def process(request: pytest.FixtureRequest) -> Iterator[AnalysisProcess | None]:
+    if request.param == "resident":
+        with closing(AnalysisProcess()) as resident:
+            yield resident
+    else:
+        yield None
+
+
 @pytest.mark.parametrize("stop_reason", ["cancel", "timeout"])
 def test_blocking_child_is_stopped_and_the_worker_can_process_the_next_analysis(
     service: AnalysisService,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     stop_reason: str,
+    process: AnalysisProcess | None,
 ) -> None:
     published_model(service, tmp_path)
     owner = principal(service.repository)
@@ -536,7 +551,9 @@ def test_blocking_child_is_stopped_and_the_worker_can_process_the_next_analysis(
         with monkeypatch.context() as patch:
             probe = _probe_child(patch, "block")
             try:
-                future = worker.submit(service.run_analysis, queued.operation.operation_id)
+                future = worker.submit(
+                    service.run_analysis, queued.operation.operation_id, process=process
+                )
                 probe.wait_until_ready()
                 running = service.get_operation(owner, queued.operation.operation_id)
                 assert running.attempt_token is not None
@@ -562,9 +579,9 @@ def test_blocking_child_is_stopped_and_the_worker_can_process_the_next_analysis(
         following = service.submit_analysis(
             owner, snapshot.snapshot_id, idempotency_key="after-blocked-child"
         )
-        completed = worker.submit(service.run_analysis, following.operation.operation_id).result(
-            timeout=30
-        )
+        completed = worker.submit(
+            service.run_analysis, following.operation.operation_id, process=process
+        ).result(timeout=30)
         assert completed is not None and completed.state == "succeeded"
         report = service.get_report_metadata(owner, following.analysis_id)
         assert report is not None
@@ -585,6 +602,7 @@ def test_analysis_resource_exhaustion_has_no_committed_output_or_retry(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     limit: str,
+    process: AnalysisProcess | None,
 ) -> None:
     published_model(service, tmp_path)
     owner = principal(service.repository)
@@ -605,7 +623,7 @@ def test_analysis_resource_exhaustion_has_no_committed_output_or_retry(
 
         monkeypatch.setattr(subprocess, "Popen", forbidden_launch)
     try:
-        result = service.run_analysis(queued.operation.operation_id)
+        result = service.run_analysis(queued.operation.operation_id, process=process)
         assert result is not None and result.state == "failed" and result.failure is not None
         assert result.failure.code == "capacity_limit" and not result.failure.retryable
         summary = service.get_analysis_summary(owner, queued.analysis_id)
@@ -616,7 +634,7 @@ def test_analysis_resource_exhaustion_has_no_committed_output_or_retry(
         if probe is not None:
             assert len(probe.processes) == 1
             assert probe.processes[0].returncode == -signal.SIGKILL
-        assert service.run_analysis(queued.operation.operation_id) is None
+        assert service.run_analysis(queued.operation.operation_id, process=process) is None
     finally:
         if probe is not None:
             probe.cleanup()
@@ -673,6 +691,66 @@ def test_corrupt_cached_model_fails_without_a_committed_result(
     assert service.get_analysis(owner, queued.analysis_id).result is None
 
 
+def test_resident_analysis_reuses_only_verified_weights_and_isolates_each_result(
+    service: AnalysisService, tmp_path: Path
+) -> None:
+    published_model(service, tmp_path)
+    owner = principal(service.repository)
+    with closing(AnalysisProcess()) as process:
+        pids = []
+        for seed in (2000, 2001):
+            snapshot = service.create_snapshot(owner, source(seed).export)
+            predictions = []
+            for mode, executor in (("resident", process), ("fresh", None)):
+                queued = service.submit_analysis(
+                    owner, snapshot.snapshot_id, idempotency_key=f"{mode}-{seed}"
+                )
+                completed = service.run_analysis(queued.analysis_id, process=executor)
+                assert completed is not None and completed.state == "succeeded", completed
+                result = service.get_result(owner, queued.analysis_id)
+                assert result["snapshot_id"] == str(snapshot.snapshot_id)
+                predictions.append(json_bytes(result["sequences"]))
+            assert predictions[0] == predictions[1]
+            assert process.session is not None
+            pids.append(process.session.process.pid)
+        assert pids[0] == pids[1]
+        assert process.session is not None and process.session.completed == 2
+
+        model = service.repository.get_model("active")
+        with model_cache.pinned_bundle(service, model) as directory:
+            weights = next(directory.glob("*.npz"))
+            weights.chmod(0o600)
+            weights.write_bytes(b"damaged")
+        queued = service.submit_analysis(
+            owner, snapshot.snapshot_id, idempotency_key="damaged-warm"
+        )
+        completed = service.run_analysis(queued.analysis_id, process=process)
+        assert completed is not None and completed.failure is not None
+        assert completed.failure.code == "incompatible_artifact"
+        assert process.session is None
+
+
+def test_bundle_eviction_respects_reader_pins_and_can_fetch_a_removed_version(
+    service: AnalysisService, tmp_path: Path
+) -> None:
+    from regimex.infrastructure.object_store import ObjectCapacityError
+
+    published_model(service, tmp_path)
+    first = service.repository.get_model("active")
+    second = first.model_copy(update={"inference_policy_sha256": "a" * 64})
+    with model_cache.pinned_bundle(service, first) as original:
+        service.cache_budget_bytes = model_cache._cached_bundle_bytes(original)
+        with pytest.raises(ObjectCapacityError), model_cache.pinned_bundle(service, second):
+            pytest.fail("reader pins must survive cache pressure")
+        assert original.is_dir()
+    with model_cache.pinned_bundle(service, second) as replacement:
+        assert not original.exists()
+        assert replacement.is_dir()
+    with model_cache.pinned_bundle(service, first) as fetched:
+        assert fetched == original and fetched.is_dir()
+        assert not replacement.exists()
+
+
 def test_cache_usage_counts_nested_files_and_propagates_directory_read_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -680,7 +758,7 @@ def test_cache_usage_counts_nested_files_and_propagates_directory_read_errors(
     nested.mkdir()
     (nested / "state").write_bytes(b"1234")
     (tmp_path / "config").write_bytes(b"12")
-    assert analysis_worker._cached_bundle_bytes(tmp_path) == 6
+    assert model_cache._cached_bundle_bytes(tmp_path) == 6
     scan = os.scandir
 
     def fail_read(path: str) -> Any:
@@ -690,7 +768,7 @@ def test_cache_usage_counts_nested_files_and_propagates_directory_read_errors(
 
     monkeypatch.setattr(os, "scandir", fail_read)
     with pytest.raises(OSError, match="cannot read cached weights"):
-        analysis_worker._cached_bundle_bytes(tmp_path)
+        model_cache._cached_bundle_bytes(tmp_path)
 
 
 def test_cache_usage_rejects_directory_links(tmp_path: Path) -> None:
@@ -698,7 +776,7 @@ def test_cache_usage_rejects_directory_links(tmp_path: Path) -> None:
     nested.mkdir()
     (nested / "link").symlink_to(tmp_path, target_is_directory=True)
     with pytest.raises(ValueError, match="regular files and directories"):
-        analysis_worker._cached_bundle_bytes(tmp_path)
+        model_cache._cached_bundle_bytes(tmp_path)
 
 
 def test_cache_only_publishes_a_fully_read_only_bundle(
@@ -718,9 +796,9 @@ def test_cache_only_publishes_a_fully_read_only_bundle(
     with monkeypatch.context() as patch:
         patch.setattr(Path, "chmod", fail_chmod)
         with pytest.raises(OSError, match="cannot set directory permissions"):
-            analysis_worker._publish_cached_bundle(incoming, destination)
+            model_cache._publish_cached_bundle(incoming, destination)
     assert not destination.exists()
-    analysis_worker._publish_cached_bundle(incoming, destination)
+    model_cache._publish_cached_bundle(incoming, destination)
     assert stat.S_IMODE(destination.stat().st_mode) == 0o500
     assert stat.S_IMODE((destination / "weights").stat().st_mode) == 0o400
     destination.chmod(0o700)

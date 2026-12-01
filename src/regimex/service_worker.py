@@ -12,6 +12,7 @@ from regimex.application.service import AnalysisService
 from regimex.service_settings import ServiceSettings
 
 if TYPE_CHECKING:
+    from regimex.analysis_process import AnalysisProcess
     from regimex.application.admin_service import AdminService
 
 
@@ -22,7 +23,10 @@ def create_worker_app(
     admin_service: AdminService | None = None,
     health_queue: Literal["analysis", "admin", "maintenance"] | None = None,
     worker_slots: int = 1,
+    analysis_process: AnalysisProcess | None = None,
 ) -> procrastinate.App:
+    if analysis_process is not None and (worker_slots != 1 or health_queue != "analysis"):
+        raise ValueError("the resident predictor requires a single-slot analysis worker")
     if type(worker_slots) is not int or worker_slots < 1:
         raise ValueError("worker slots must be a positive integer")
     if health_queue is None and worker_slots != 1:
@@ -62,7 +66,7 @@ def create_worker_app(
         ),
     )
     def analyze(operation_id: str) -> None:
-        service.run_analysis(UUID(operation_id))
+        service.run_analysis(UUID(operation_id), process=analysis_process)
 
     if admin_service is not None:
 

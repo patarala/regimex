@@ -163,7 +163,35 @@ def _predict_analysis(
     return result, backend_predict_ms
 
 
-def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
+class ResidentPredictor:
+    """One validated predictor owned exclusively by a single analysis process."""
+
+    def __init__(self) -> None:
+        self.model: ModelRecord | None = None
+        self.loaded: tuple[LoadedPredictor, ModelBundle] | None = None
+
+    def get(
+        self, path: Path, model: ModelRecord, registry: ArchitectureRegistry
+    ) -> tuple[LoadedPredictor, ModelBundle]:
+        if self.loaded is None:
+            self.loaded = restore_predictor(path, model, registry, worker_id="analysis-child")
+            self.model = model
+        else:
+            if model != self.model:
+                raise ValueError("the resident predictor differs from the requested model")
+            # Catch damaged or removed bytes even when the weights are already in memory.
+            verify_model_bundle(
+                path,
+                manifest_sha256=model.bundle_sha256,
+                architecture_id=model.architecture_id,
+                implementation_version=self.loaded[1].implementation_version,
+            )
+        return self.loaded
+
+
+def compute(
+    payload: dict[str, JsonValue], root: Path, *, resident: ResidentPredictor | None = None
+) -> dict[str, JsonValue]:
     """Read private materialized inputs; the child has no database or storage client."""
     from regimex.application.report import render_analysis_report
 
@@ -193,9 +221,8 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
         raise RegistryError("installed child metadata differs from the configured worker")
     descriptor.validate_observation_fields(export.capabilities.observation_fields())
     load_started = time.perf_counter_ns()
-    predictor, manifest = restore_predictor(
-        Path(bundle_path), model, registry, worker_id="analysis-child"
-    )
+    reused = resident is not None and resident.loaded is not None
+    predictor, manifest = (resident or ResidentPredictor()).get(Path(bundle_path), model, registry)
     prediction_started = time.perf_counter_ns()
     result, backend_predict_ms = _predict_analysis(
         export, snapshot, analysis, model, predictor, manifest
@@ -213,6 +240,7 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
         "result_sha256": result_sha256,
         "report_sha256": hashlib.sha256(rendered.html).hexdigest(),
         "plotly_version": rendered.plotly_version,
+        "predictor_reused": reused,
         "model_load_ms": (prediction_started - load_started) / 1_000_000,
         "prediction_ms": (prediction_finished - prediction_started) / 1_000_000,
         "backend_predict_ms": backend_predict_ms,

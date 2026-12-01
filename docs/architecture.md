@@ -80,6 +80,15 @@ submissions that select it. To publish a trained candidate, the administrator
 must supply a completed validation evaluation for the same weights and
 inference policy.
 
+A single-slot analysis worker keeps one built-in predictor in a child process.
+Consecutive jobs with the same bundle, inference policy and resource limits
+reuse that predictor. Each attempt still verifies the bundle digest, gets a
+private scratch directory and produces its own result and report. The worker
+replaces the child on a model change, failure, cancellation or after 32 jobs.
+An idle child exits after about one minute. External backends, diagnostics and
+administrative jobs use a fresh process. Worker logs record `predictor_reused`
+and `model_load_ms`, which includes integrity checks on a cache hit.
+
 During training, the child writes measured scores and losses to a file in its
 attempt directory. The worker sends new rows to PostgreSQL in batches, checking
 the attempt token before each write. The browser fetches rows after its last
