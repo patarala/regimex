@@ -27,6 +27,18 @@ _ASSET_NAME = re.compile(r"[a-z][a-z0-9_-]*\.(js|css)")
 _MEDIA_TYPES = {"js": "text/javascript", "css": "text/css"}
 
 
+def _asset_response(
+    request: Request, body: bytes, media_type: str, headers: dict[str, str]
+) -> Response:
+    etag = headers["ETag"]
+    for field in request.headers.getlist("if-none-match"):
+        if field.strip() == "*" or any(
+            tag.strip() in {etag, f"W/{etag}"} for tag in field.split(",")
+        ):
+            return Response(status_code=304, headers=headers)
+    return Response(body, media_type=media_type, headers=headers)
+
+
 def install_web_routes(app: FastAPI) -> None:
     @app.get("/examples/mixed-market.json", include_in_schema=False)
     def mixed_market_example() -> Response:
@@ -37,11 +49,12 @@ def install_web_routes(app: FastAPI) -> None:
         )
 
     @app.get("/assets/plotly/{digest}.js", include_in_schema=False)
-    def report_plotting_script(digest: str) -> Response:
+    def report_plotting_script(digest: str, request: Request) -> Response:
         runtime = plot_runtime()
         if runtime is None or digest != runtime.digest:
             raise HTTPException(404, "Plotting runtime was not found.")
-        return Response(
+        return _asset_response(
+            request,
             runtime.script,
             media_type="text/javascript",
             headers={
@@ -85,9 +98,4 @@ def install_web_routes(app: FastAPI) -> None:
             raise HTTPException(404, "Asset was not found.") from None
         etag = f'"{hashlib.sha256(body).hexdigest()}"'
         headers = {**_HEADERS, "Cache-Control": "no-cache", "ETag": etag}
-        for field in request.headers.getlist("if-none-match"):
-            if field.strip() == "*" or any(
-                tag.strip() in {etag, f"W/{etag}"} for tag in field.split(",")
-            ):
-                return Response(status_code=304, headers=headers)
-        return Response(body, media_type=_MEDIA_TYPES[match[1]], headers=headers)
+        return _asset_response(request, body, _MEDIA_TYPES[match[1]], headers)

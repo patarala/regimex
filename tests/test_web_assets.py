@@ -138,13 +138,22 @@ def test_plotting_asset_only_serves_an_installed_digest() -> None:
     app = FastAPI()
     install_web_routes(app)
     with TestClient(app) as client:
-        assert client.get("/assets/plotly/unknown.js").status_code == 404
+        assert (
+            client.get("/assets/plotly/unknown.js", headers={"If-None-Match": "*"}).status_code
+            == 404
+        )
         runtime = report_runtime.plot_runtime()
         if runtime is not None:
-            response = client.get(f"/assets/plotly/{runtime.digest}.js")
+            route = f"/assets/plotly/{runtime.digest}.js"
+            response = client.get(route, headers={"If-None-Match": '"older"'})
             assert response.status_code == 200 and response.content == runtime.script
             assert "immutable" in response.headers["cache-control"]
             assert response.headers["access-control-allow-origin"] == "*"
+            etag = response.headers["etag"]
+            unchanged = client.get(route, headers={"If-None-Match": f"W/{etag}"})
+            assert unchanged.status_code == 304 and unchanged.content == b""
+            for name in ("etag", "cache-control", "access-control-allow-origin"):
+                assert unchanged.headers[name] == response.headers[name]
 
 
 def test_preview_preserves_documents_with_other_or_unavailable_runtimes(
