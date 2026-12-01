@@ -772,9 +772,7 @@ def report(out, rows, total):
                     ]
                     lines.append(
                         f"| {phase_name} | {row['steps']} | {row['workers']} | "
-                        f"{mode} | {group['complete']} | "
-                        + " | ".join(values)
-                        + " |"
+                        f"{mode} | {group['complete']} | " + " | ".join(values) + " |"
                     )
     for row in rows:
         if row.get("status") == "failed":
