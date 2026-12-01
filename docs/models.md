@@ -259,6 +259,11 @@ intervals with the same direction. A randomized regression forest learns to
 predict those scores from price changes and the two branches' confidence and
 disagreement. Each calibration group contributes equal total weight.
 
+New fits use feature version `routed-temporal-segment/1.1`. Its router computes
+relative log-price changes directly so changing price units preserves small
+movements near the router's threshold. Bundles with version `1.0`, including
+historical portable imports, retain their original differences of log prices.
+
 At inference, the forest chooses the highest-scoring blend from observations
 and branch predictions alone. The shared decoder then produces the intervals.
 The default router uses 96 trees, maximum depth 8 and a minimum leaf size

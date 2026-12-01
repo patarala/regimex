@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from itertools import pairwise
 from typing import Self
 
@@ -11,7 +12,7 @@ from pydantic import Field
 from regimex.contracts import StrictModel
 from regimex.directions import DIRECTION_NAMES, DirectionSpan
 from regimex.exports import ExportObservation
-from regimex.features import DoubleArray, IntArray
+from regimex.features import DoubleArray, IntArray, log_price_changes
 from regimex.interval_agreement import matched_iou_sum
 from regimex.model_registry import RoutedExpertsParameters
 from regimex.segmentation import DecoderGrid
@@ -24,13 +25,28 @@ FEATURE_COUNT = 7 * len(_RETURN_LAGS) + 2 * 3 + 2
 _ZERO_MOVE = 1e-12
 
 
+class RoutedFeatureVersion(StrEnum):
+    LOG_DIFFERENCES = "routed-temporal-segment/1.0"
+    STABLE_LOG_RATIOS = "routed-temporal-segment/1.1"
+
+
 def router_features(
-    rows: tuple[ExportObservation, ...], segment: DoubleArray, temporal: DoubleArray
+    rows: tuple[ExportObservation, ...],
+    segment: DoubleArray,
+    temporal: DoubleArray,
+    *,
+    version: RoutedFeatureVersion = RoutedFeatureVersion.LOG_DIFFERENCES,
 ) -> DoubleArray:
-    prices = np.log(np.array([r.last_price for r in rows], dtype=np.float64))
+    prices = np.array([r.last_price for r in rows], dtype=np.float64)
+    if version == RoutedFeatureVersion.LOG_DIFFERENCES:
+        prices = np.log(prices)
     values: list[float] = []
     for lag in _RETURN_LAGS:
-        changes = prices[lag:] - prices[:-lag]
+        changes = (
+            prices[lag:] - prices[:-lag]
+            if version == RoutedFeatureVersion.LOG_DIFFERENCES
+            else log_price_changes(prices[lag:], prices[:-lag])
+        )
         changes = changes[np.isfinite(changes)]
         if len(changes) < 2:
             values.extend([0.0] * 7)

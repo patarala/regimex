@@ -27,7 +27,12 @@ from regimex.backends.routed_experts import (
     WorkspaceSettings,
     temporal_network,
 )
-from regimex.backends.routed_forest import MIXTURE_WEIGHTS, RouterCalibration, UtilityForest
+from regimex.backends.routed_forest import (
+    MIXTURE_WEIGHTS,
+    RoutedFeatureVersion,
+    RouterCalibration,
+    UtilityForest,
+)
 from regimex.backends.segment_moe import BlockScale
 from regimex.backends.tcn_layout import TEMPORAL_NAMES
 from regimex.backends.weight_archives import check_zip_directory
@@ -53,7 +58,6 @@ from regimex.resource_limits import ResourceBudgetExceeded
 from regimex.storage import digest, open_binary_input, output_directory, write_json
 from regimex.temporal import TemporalPreprocessor
 
-_FEATURES = "routed-temporal-segment/1.0"
 _PREPROCESSING = "routed-expert-standardization/1.0"
 _ROLES: dict[BundleRole, str] = {
     "configuration": "configuration.json",
@@ -191,6 +195,7 @@ def _predictor(
     scale: BlockScale,
     analysis: AnalysisConfig,
     runtime: InferenceRuntime,
+    feature_version: RoutedFeatureVersion,
 ) -> RoutedPredictor:
     with torch.random.fork_rng(devices=[]):
         segment, temporal = SegmentExperts(), temporal_network()
@@ -221,6 +226,7 @@ def _predictor(
         ExpertPreprocessing(scale, TemporalPreprocessor(fill, mean, std)),
         forest,
         analysis,
+        feature_version=feature_version,
     )
     result.check_cache(runtime)
     return result
@@ -247,6 +253,7 @@ def _write(
     records: Mapping[BundleRole, StrictModel],
     weights: bytes,
     provenance: BundleProvenance,
+    feature_version: RoutedFeatureVersion,
 ) -> str:
     with output_directory(root) as stage:
         for role, record in records.items():
@@ -258,7 +265,7 @@ def _write(
             implementation_version=VERSION,
             interface_version="1.0",
             observation_version="2.1",
-            feature_version=_FEATURES,
+            feature_version=feature_version.value,
             preprocessing_version=_PREPROCESSING,
             decoder_version=DECODER_VERSION,
             class_names=("sideways", "growth", "decline"),
@@ -324,6 +331,7 @@ def write_fit(
         },
         _numeric_weights(model),
         provenance,
+        model.feature_version,
     )
 
 
@@ -337,11 +345,11 @@ def load(root: Path, manifest_sha256: str, runtime: InferenceRuntime) -> RoutedP
     )
     if (
         {m.role: m.path for m in bundle.members} != _ROLES
-        or bundle.feature_version != _FEATURES
         or bundle.decoder_version != DECODER_VERSION
         or bundle.preprocessing_version != _PREPROCESSING
     ):
         raise ValueError("Incompatible routed expert codec or observation features")
+    feature_version = RoutedFeatureVersion(bundle.feature_version)
     config = read_bundle_json(
         root / _ROLES["configuration"], RootModel[Configuration], limit=128 << 10
     ).root
@@ -366,7 +374,8 @@ def load(root: Path, manifest_sha256: str, runtime: InferenceRuntime) -> RoutedP
         imported = read_bundle_json(root / _ROLES["validation"], ImportedValidation)
         receipt = read_bundle_json(root / _ROLES["history"], ImportedHistory)
         if (
-            receipt.source_manifest_sha256 != config.portable_manifest_sha256
+            feature_version != RoutedFeatureVersion.LOG_DIFFERENCES
+            or receipt.source_manifest_sha256 != config.portable_manifest_sha256
             or evidence.repeat_outcomes
             or config.weights_sha256
             != next(m.sha256 for m in bundle.members if m.role == "weights")
@@ -381,7 +390,14 @@ def load(root: Path, manifest_sha256: str, runtime: InferenceRuntime) -> RoutedP
     ):
         raise ValueError("Routed expert validation differs from selection evidence")
     scale = read_bundle_json(root / _ROLES["preprocessing"], BlockScale)
-    model = _predictor(root / _ROLES["weights"], config.parameters, scale, config.analysis, runtime)
+    model = _predictor(
+        root / _ROLES["weights"],
+        config.parameters,
+        scale,
+        config.analysis,
+        runtime,
+        feature_version,
+    )
     if selected_router is not None and selected_router != model.forest.calibration_summary(
         selected_router.calibration_instruments, config.parameters
     ):
@@ -440,7 +456,11 @@ def import_portable_bundle(
         source_manifest_sha256=portable_manifest_sha256, calibration_seed=evidence.selected_seed
     )
     # Decode the exact bytes that will be sealed, even if the transfer directory changes.
-    _predictor(weights, config.parameters, scale, config.analysis, InferenceRuntime())
+    # This portable codec calibrated the router on differences of absolute log prices.
+    feature_version = RoutedFeatureVersion.LOG_DIFFERENCES
+    _predictor(
+        weights, config.parameters, scale, config.analysis, InferenceRuntime(), feature_version
+    )
     return _write(
         output,
         {
@@ -451,4 +471,5 @@ def import_portable_bundle(
         },
         weights,
         provenance,
+        feature_version,
     )

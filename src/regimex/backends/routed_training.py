@@ -24,7 +24,12 @@ from regimex.backends.routed_experts import (
     WorkspaceSettings,
     temporal_network,
 )
-from regimex.backends.routed_forest import UtilityForest, action_utilities, router_features
+from regimex.backends.routed_forest import (
+    RoutedFeatureVersion,
+    UtilityForest,
+    action_utilities,
+    router_features,
+)
 from regimex.backends.segment_moe import BlockScale, SegmentTable, TrainingSegments, _train_epoch
 from regimex.backends.tcn import _activation_bytes, fit_preprocessing
 from regimex.contracts import StrictModel
@@ -157,13 +162,14 @@ def _router(
     parameters: RoutedExpertsParameters,
     seed: int,
     check_budget: Callable[[], None],
+    feature_version: RoutedFeatureVersion,
 ) -> UtilityForest:
     x, y, weights = [], [], []
     group_counts = Counter(item.group for item in calibration)
     for item in calibration:
         check_budget()
         segment, temporal = item.instrument.probabilities(segment_model, temporal_model, 128)
-        x.append(router_features(item.instrument.rows, segment, temporal))
+        x.append(router_features(item.instrument.rows, segment, temporal, version=feature_version))
         y.append(action_utilities(item.reference, item.grid, segment, temporal))
         weights.append(1 / group_counts[item.group])
     check_budget()
@@ -227,6 +233,7 @@ def fit(
     examples = TrainingSegments.from_table(segments.standardized(scale), expert.targets)
     temporal, prepared = fit_preprocessing(expert.observations, check_budget=check_budget)
     transform = ExpertPreprocessing(scale, temporal)
+    feature_version = RoutedFeatureVersion.STABLE_LOG_RATIOS
     class_weights, weights = temporal_loss_weights(
         expert.targets, prepared.offsets, tcn_parameters.interval_weight_power
     )
@@ -285,10 +292,22 @@ def fit(
                 segment_model.eval()
                 temporal_model.eval()
                 forest = _router(
-                    sources, segment_model, temporal_model, parameters, seed, check_budget
+                    sources,
+                    segment_model,
+                    temporal_model,
+                    parameters,
+                    seed,
+                    check_budget,
+                    feature_version,
                 )
                 predictor = RoutedPredictor(
-                    segment_model, temporal_model, transform, forest, analysis, config
+                    segment_model,
+                    temporal_model,
+                    transform,
+                    forest,
+                    analysis,
+                    config,
+                    feature_version,
                 )
 
                 scores = score_checkpoint(

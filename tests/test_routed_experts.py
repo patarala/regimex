@@ -14,7 +14,7 @@ pytest.importorskip("sklearn")
 from test_tcn_backend import inputs, policy, provenance, rehash
 
 from regimex.backends.routed_experts import RoutedExpertsBackend, RoutedFitResult
-from regimex.backends.routed_forest import UtilityForest
+from regimex.backends.routed_forest import RoutedFeatureVersion, UtilityForest, router_features
 from regimex.backends.routed_training import calibration_split
 from regimex.directions import AnalysisConfig
 from regimex.features import DoubleArray
@@ -53,6 +53,34 @@ def test_unlabeled_groups_do_not_enlarge_calibration_split() -> None:
     assert np.sum(expert.targets >= 0) == 4 * 48
 
 
+def test_router_log_returns_preserve_price_units_and_historical_rounding() -> None:
+    sample_rows = inputs("router", (32,)).observations[0]
+    prices = 1.0 + np.arange(32) * 4503 * np.spacing(1.0)
+    probabilities = np.full((32, 3), 1 / 3)
+    current = []
+    historical = []
+    for scale in (1, 1024):
+        rows = tuple(
+            row.model_copy(update={"last_price": float(scale * price), "price_state": "observed"})
+            for row, price in zip(sample_rows, prices, strict=True)
+        )
+        current.append(
+            router_features(
+                rows, probabilities, probabilities, version=RoutedFeatureVersion.STABLE_LOG_RATIOS
+            )
+        )
+        legacy = router_features(
+            rows, probabilities, probabilities, version=RoutedFeatureVersion.LOG_DIFFERENCES
+        )
+        expected = np.mean(np.abs(np.diff(np.log(prices * scale))) > 1e-12)
+        assert legacy[0] == expected
+        historical.append(legacy[0])
+
+    np.testing.assert_array_equal(current[0], current[1])
+    assert current[0][0] == 0
+    assert historical[0] == 0 and historical[1] > 0
+
+
 def test_router_utility_and_checkpoint_reload(tmp_path: Path) -> None:
     from regimex.backends.tcn import fit_preprocessing
 
@@ -88,6 +116,7 @@ def test_router_utility_and_checkpoint_reload(tmp_path: Path) -> None:
         fit, tmp_path / "bundle", provenance=fit_provenance, analysis=fit.predictor.analysis
     )
     restored = backend.load_bundle(tmp_path / "bundle", manifest_sha256=digest, runtime=runtime)
+    assert restored.feature_version == RoutedFeatureVersion.STABLE_LOG_RATIOS
     history_path = tmp_path / "bundle/history.json"
     history = json.loads(history_path.read_bytes())
     assert history["selected_router"] == restored.forest.calibration_summary(2, params).model_dump()
@@ -112,9 +141,14 @@ def test_router_utility_and_checkpoint_reload(tmp_path: Path) -> None:
         )
     del history["selected_router"]
     write_json(history_path, history)
+    manifest_path = tmp_path / "bundle/manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    manifest["feature_version"] = "routed-temporal-segment/1.0"
+    write_json(manifest_path, manifest)
     previous = backend.load_bundle(
         tmp_path / "bundle", manifest_sha256=rehash(tmp_path / "bundle"), runtime=runtime
     )
+    assert previous.feature_version == RoutedFeatureVersion.LOG_DIFFERENCES
     np.testing.assert_array_equal(previous.predict(validation, runtime=runtime), expected)
 
 

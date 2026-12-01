@@ -10,7 +10,12 @@ import torch
 from pydantic import JsonValue
 from torch import Tensor, nn
 
-from regimex.backends.routed_forest import RouterCalibration, UtilityForest, router_features
+from regimex.backends.routed_forest import (
+    RoutedFeatureVersion,
+    RouterCalibration,
+    UtilityForest,
+    router_features,
+)
 from regimex.backends.segment_moe import BlockScale, SegmentTable
 from regimex.backends.segment_moe_features import segment_features
 from regimex.backends.segment_moe_layout import BLOCK_FEATURE_COUNT, GATE_WIDTH, NEIGHBOR_RADIUS
@@ -135,6 +140,7 @@ class RoutedPredictor:
     forest: UtilityForest
     analysis: AnalysisConfig
     workspace: WorkspaceSettings | None = None
+    feature_version: RoutedFeatureVersion = RoutedFeatureVersion.LOG_DIFFERENCES
     architecture_id = ARCHITECTURE_ID
     implementation_version = VERSION
     class_names = DIRECTION_NAMES
@@ -158,7 +164,9 @@ class RoutedPredictor:
             if check_budget is not None:
                 check_budget()
             segment, temporal = instrument.probabilities(self.segment, self.temporal, batch_size)
-            weight = self.forest.weight(router_features(instrument.rows, segment, temporal))
+            weight = self.forest.weight(
+                router_features(instrument.rows, segment, temporal, version=self.feature_version)
+            )
             result.append((1 - weight) * segment + weight * temporal)
         probabilities = np.concatenate(result)
         probabilities_valid(probabilities, len(probabilities))
