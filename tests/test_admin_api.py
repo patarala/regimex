@@ -347,6 +347,9 @@ class Block(importlib.abc.MetaPathFinder):
         if fullname.split('.')[0] in {'numpy','sklearn','torch','matplotlib','plotly'}:
             raise AssertionError('optional import at API startup: '+fullname)
 sys.meta_path.insert(0,Block())
+for name in ['admin_api', 'benchmark_api', 'deletion_api', 'integration_api']:
+    __import__('regimex.' + name)
+assert 'regimex.api' not in sys.modules, 'Route modules must not import the application factory'
 from regimex.service_bootstrap import create_app
 app=create_app()
 schema=app.openapi()

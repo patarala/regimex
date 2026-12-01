@@ -23,7 +23,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from regimex.access_contracts import IntegrationConnectionView
 from regimex.analysis_result import AnalysisResult
-from regimex.api_operations import OperationView, submission_source
+from regimex.api_operations import OperationView as OperationView
+from regimex.api_operations import submission_source
 from regimex.application.integration_access import authorize_request, required_scopes
 from regimex.auth_contracts import ExternalIdentifier
 from regimex.contracts import MAX_INPUT_BYTES, Identifier, StrictModel
