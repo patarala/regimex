@@ -99,7 +99,11 @@ members. `analysis.json` contains the scoped analysis detail (up to 128 KiB).
 `result.json` contains the exact canonical bytes of the saved result (up to
 16 MiB). `report.html` is present only when requested and is limited to 16 MiB.
 Verify the analysis ID, snapshot ID, source, run and snapshot digest against the
-selected run before serving the requested content. A pending analysis returns
+selected run before serving the requested content. Match the result's model
+to `analysis.json` and verify its `inference_runtime` against the pinned
+`inference_policy_sha256`. For this digest, serialize the runtime object with
+sorted keys, compact separators and ASCII escaping, append a newline, then
+hash the UTF-8 bytes with SHA-256. A pending analysis returns
 `409 result_pending`, and requesting an absent report on a successful analysis
 returns `404 report_unavailable`. An unknown analysis returns `404 not_found`.
 The individual `/result` and `/report` routes are also available. The JSON
