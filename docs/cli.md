@@ -93,6 +93,9 @@ as `var/training.json`, including the dataset, references and benchmark IDs.
 The CLI prints the run link as soon as the service accepts it. Reuse the
 printed `--idempotency-key` if the response is lost. [Request example](api.md#3-train-and-publish)
 
+If the service rejects the configuration, the CLI lists up to five invalid
+fields and the reason for each. Correct those fields in the JSON file and submit it again.
+
 ```sh
 uv run --locked regimex submit-training --input var/training.json \
   --origin http://127.0.0.1:8000 --token-file var/credentials/admin.token

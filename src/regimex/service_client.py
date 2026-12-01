@@ -59,6 +59,32 @@ def display_text(text: str) -> str:
     return "".join(char if char.isprintable() else " " for char in text[:1024])
 
 
+def _service_error(body: bytes) -> str:
+    try:
+        error = json.loads(body)["error"]
+    except ValueError, KeyError, TypeError:
+        return ""
+    if not isinstance(error, dict) or not isinstance(error.get("message"), str):
+        return ""
+    message = display_text(error["message"])
+    details = error.get("details")
+    if error.get("code") != "invalid_data" or not isinstance(details, list):
+        return message
+    for detail in details[:5]:
+        if not isinstance(detail, dict) or not isinstance(detail.get("message"), str):
+            continue
+        location = detail.get("location")
+        if not isinstance(location, list) or not all(isinstance(part, str) for part in location):
+            continue
+        if location[:1] == ["body"]:
+            location = location[1:]
+        field = display_text(".".join(location))[:200] or "Request"
+        message += f"\n  {field}: {display_text(detail['message'])[:300]}"
+    if len(details) > 5:
+        message += f"\n  {len(details) - 5} more validation errors."
+    return message
+
+
 async def _response_bytes(response: httpx2.Response, limit: int) -> bytes:
     if response.headers.get("content-encoding", "identity").lower() != "identity":
         raise ValueError("The service returned an unsupported content encoding.")
@@ -98,14 +124,9 @@ async def _checked_body(
     if response.status_code != expected_status:
         message = f"Service returned HTTP {response.status_code}."
         if actual_type == "application/json":
-            body = await _response_bytes(response, _JSON_LIMIT)
-            try:
-                error = json.loads(body)["error"]["message"]
-            except ValueError, KeyError, TypeError:
-                pass
-            else:
-                if isinstance(error, str):
-                    message += " " + display_text(error)
+            detail = _service_error(await _response_bytes(response, _JSON_LIMIT))
+            if detail:
+                message += " " + detail
         raise RuntimeError(message)
     if actual_type != media_type:
         raise ValueError(f"Expected a {media_type} response from the service.")

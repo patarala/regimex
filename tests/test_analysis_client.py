@@ -282,6 +282,52 @@ def test_submit_training_rejects_a_receipt_for_another_job(
     assert result.exit_code == 1 and "Open in browser" not in result.output
 
 
+def test_submit_training_explains_which_settings_to_fix(
+    tmp_path: Path, token_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "training.json"
+    config.write_text(
+        json.dumps(
+            {
+                "dataset_id": "development",
+                "labels_reference_set_id": "train",
+                "validation_reference_set_id": "validation",
+                "architecture_id": "tcn",
+                "parameters": {},
+                "policy": {"optimizer": "adamw", "seeds": [11]},
+                "benchmark_selection_id": "reserved",
+                "training_runtime": {"threads": 0},
+            }
+        )
+    )
+    detail = {
+        "location": ["training_runtime", "threads"],
+        "message": "Input should be greater than or equal to 1",
+        "type": "greater_than_equal",
+        "input": "private-value",
+    }
+    mock_http(
+        monkeypatch,
+        lambda request: reply(
+            422,
+            {
+                "error": {
+                    "code": "invalid_data",
+                    "message": "Request validation failed.",
+                    "details": [detail],
+                }
+            },
+        ),
+    )
+    result = CliRunner().invoke(
+        app, ["submit-training", "--input", str(config), "--token-file", str(token_file)]
+    )
+    assert result.exit_code == 1
+    assert "HTTP 422" in result.output
+    assert "training_runtime.threads: Input should be greater than or equal to 1" in result.output
+    assert "private-value" not in result.output
+
+
 @pytest.mark.parametrize(("resume", "recorded_grid"), [(False, True), (True, True), (True, False)])
 def test_save_json_predictions(
     tmp_path: Path,
