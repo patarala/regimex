@@ -325,6 +325,26 @@ def test_integration_token_cannot_be_exchanged_for_browser_session(context: Auth
         )
 
 
+@pytest.mark.parametrize(
+    ("configured", "wire"),
+    [
+        ("https://faß.example", "https://xn--fa-hia.example"),
+        ("https://例.example:8443", "https://xn--fsq.example:8443"),
+        ("https://[0:0:0:0:0:0:0:1]", "https://[::1]"),
+    ],
+)
+def test_browser_can_sign_in_at_the_serialized_public_origin(
+    context: AuthContext, configured: str, wire: str
+) -> None:
+    service = AuthService(context.repository, AuthPolicy(public_origin=configured))
+    with TestClient(app(context, service), base_url=wire) as client:
+        response = client.post(
+            "/api/v1/session", json={"token": context.token}, headers={"Origin": wire}
+        )
+        assert response.status_code == 200
+        assert client.get("/api/v1/session").status_code == 200
+
+
 def test_https_is_default_and_loopback_http_requires_explicit_allowance(
     context: AuthContext,
 ) -> None:

@@ -6,7 +6,7 @@ from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import AwareDatetime, ConfigDict, Field, SecretStr, model_validator
+from pydantic import AnyHttpUrl, AwareDatetime, ConfigDict, Field, SecretStr, model_validator
 
 from regimex.contracts import Identifier, StrictModel
 from regimex.service_contracts import Principal
@@ -23,6 +23,7 @@ def canonical_origin(value: str) -> str:
     if (
         parsed.scheme not in {"https", "http"}
         or not parsed.hostname
+        or "\\" in parsed.netloc
         or parsed.username is not None
         or parsed.password is not None
         or parsed.path not in {"", "/"}
@@ -34,7 +35,10 @@ def canonical_origin(value: str) -> str:
         raise ValueError("The public origin must not contain credentials, paths or controls.")
     host = parsed.hostname.lower()
     if ":" in host:
-        host = "[" + host + "]"
+        host = f"[{ipaddress.IPv6Address(host).compressed}]"
+    elif not host.isascii():
+        # Browsers send the ASCII (IDNA) spelling in Host and Origin.
+        host = AnyHttpUrl(value).host or ""
     default = 443 if parsed.scheme == "https" else 80
     suffix = f":{port}" if port is not None and port != default else ""
     return parsed.scheme + "://" + host + suffix
