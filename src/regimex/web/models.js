@@ -72,22 +72,30 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
     }
   }
 
-  async function loadModels(offset = 0) {
+  async function loadModels(offset = 0, background = false) {
     const workspace = session.epoch;
     const generation = ++modelGeneration;
     modelsLoading = true;
-    modelStatus("Loading models…");
-    updateActions();
+    if (!background || !modelsReady) {
+      modelStatus("Loading models…");
+      updateActions();
+    }
     try {
       const data = await session.json(`/api/v1/models?published_only=true&limit=${MODEL_PAGE_SIZE + 1}&offset=${offset}`);
       if (workspace !== session.epoch || generation !== modelGeneration || !session.value) return;
-      models = data.items.slice(0, MODEL_PAGE_SIZE);
+      const page = data.items.slice(0, MODEL_PAGE_SIZE);
+      const sameChoices = modelsReady && activeModelId === data.active_model_version_id &&
+        modelOffset === offset && models.length === page.length &&
+        models.every((model, index) => model.model_version_id === page[index].model_version_id);
+      models = page;
       activeModelId = data.active_model_version_id;
       modelOffset = offset;
       modelHasMore = data.items.length > MODEL_PAGE_SIZE;
       modelsReady = true;
-      fillModelSelect("upload-model");
-      fillModelSelect("rerun-model", $("rerun-model").value || getSelection()?.metadata?.job.model?.model_version_id);
+      if (!background || !sameChoices) {
+        fillModelSelect("upload-model");
+        fillModelSelect("rerun-model", $("rerun-model").value || getSelection()?.metadata?.job.model?.model_version_id);
+      }
       const empty = !models.length && !activeModelId;
       const admin = session.value.principal.role === "admin";
       modelStatus(!empty ? "" : offset ? "Return to the previous page for more models."
@@ -112,6 +120,9 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
     $(id).addEventListener("click", () => loadModels(Math.max(0, modelOffset - MODEL_PAGE_SIZE))));
   ["models-next", "rerun-models-next"].forEach((id) =>
     $(id).addEventListener("click", () => loadModels(modelOffset + MODEL_PAGE_SIZE)));
-  return {reset, load: loadModels, refresh: () => loadModels(modelOffset), fillSelect: fillModelSelect, updateActions,
+  function refresh(background = false) {
+    if (!modelsLoading) return loadModels(modelOffset, background);
+  }
+  return {reset, load: loadModels, refresh, fillSelect: fillModelSelect, updateActions,
     selected: selectedModel, get ready() { return modelsReady; }};
 }

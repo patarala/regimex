@@ -63,7 +63,7 @@ export function createDataPreparation({session, navigate, onUse}) {
   function show(message = "", error = false) {
     const ready = Boolean(record?.benchmark_id) && !record.selection_closed;
     const failed = ["failed", "cancelled"].includes(record?.state);
-    const review = Boolean(inventory) && !ready;
+    const review = Boolean(inventory) && !record?.benchmark_id;
     $("preparation-size").disabled = Boolean(id) || busy;
     $("preparation-review").hidden = !review;
     $("preparation-inventory").textContent = review
@@ -99,6 +99,9 @@ export function createDataPreparation({session, navigate, onUse}) {
         if (!active(stamp)) return;
         if (inventory?.revision !== reviewed.revision) check.checked = false;
         inventory = reviewed;
+      } else {
+        inventory = null;
+        check.checked = false;
       }
       busy = false;
       show();
@@ -110,7 +113,7 @@ export function createDataPreparation({session, navigate, onUse}) {
       busy = false;
       if (isTransientRequestError(error)) {
         show("Could not read preparation progress. Reconnecting…");
-        timer = setTimeout(() => void refresh(stamp), retryDelay);
+        if (!document.hidden) timer = setTimeout(() => void refresh(stamp), retryDelay);
         retryDelay = Math.min(30000, retryDelay * 2);
       } else show(error.message, true);
     }

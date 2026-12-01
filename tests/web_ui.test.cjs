@@ -144,6 +144,58 @@ test("replaying a lost preparation acknowledgement uses the same server resource
   assert.equal(visits[0], "/training/new?preparation=" + calls[0].url.split("/").pop());
 });
 
+test("a failed preparation read waits for a hidden tab to return before retrying", async () => {
+  const elements = new Map(), document = new Element(), delays = [];
+  document.getElementById = id => {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id);
+  };
+  const {createDataPreparation} = await loadWorkspace({document, clearTimeout,
+    setTimeout: (_, delay) => delays.push(delay)}, "training-preparation.js");
+  let reject, requests = 0;
+  const session = {value: {principal: {role: "admin"}}, async json() {
+    requests++;
+    if (requests === 1) return new Promise((_, no) => { reject = no; });
+    return {request: {}, outputs: {}, stage: "development", state: "failed"};
+  }};
+  createDataPreparation({session}).open("id");
+  document.hidden = true;
+  await document.emit("visibilitychange");
+  reject(new Error("Connection lost"));
+  await flush();
+  assert.deepEqual(delays, []);
+  document.hidden = false;
+  await document.emit("visibilitychange");
+  await flush();
+  assert.equal(requests, 2);
+});
+
+test("closing selection in another tab retires the reviewed inventory", async () => {
+  const elements = new Map(), document = new Element();
+  const get = document.getElementById = id => {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id);
+  };
+  const {createDataPreparation} = await loadWorkspace({document, URLSearchParams, setTimeout, clearTimeout},
+    "training-preparation.js");
+  let closed = false;
+  const session = {value: {principal: {role: "admin"}}, async json(path) {
+    if (path.includes("/inventory?")) return {revision: 1, source_namespaces: ["exchange"], dataset_count: 2};
+    return {request: {development: 12, final: 8, steps: 64}, outputs: {test: "labels", final: "final",
+      development: "dev"}, benchmark_id: closed ? "reserved" : null, selection_closed: closed};
+  }};
+  createDataPreparation({session}).open("id");
+  await flush();
+  assert.equal(get("preparation-review").hidden, false);
+  get("preparation-attest").checked = true;
+  closed = true;
+  await document.emit("visibilitychange");
+  await flush();
+  assert.equal(get("preparation-review").hidden, true);
+  assert.equal(get("preparation-action").hidden, true);
+  assert.equal(get("preparation-attest").checked, false);
+});
+
 async function workspace(count = 45, {href = "http://localhost/", holdHistory = false, sessionStorage} = {}) {
   const elements = new Map();
   for (const tag of markup.matchAll(/<[^>]+\bid="([^"]+)"[^>]*>/g)) {
@@ -1191,6 +1243,22 @@ test("a rejected analysis shows the reason and lets the user choose another mode
   const corrected = ui.pending("/api/v1/analyses");
   assert.equal(JSON.parse(corrected.options.body).model_version_id, "baseline-1");
   assert.notEqual(corrected.options.headers["Idempotency-Key"], rejected.options.headers["Idempotency-Key"]);
+});
+
+test("returning from the terminal refreshes the default model shown in Analyses", async () => {
+  const ui = await workspace();
+  await flush();
+  ui.state.activeModelId = "baseline-1";
+  await ui.window.emit("focus");
+  [...ui.timers.values()].find(callback => callback.delay === 80)();
+  await flush();
+  assert.ok(ui.get("upload-model").children.some(option =>
+    option.value === "active" && option.textContent.includes("baseline-1")));
+  const active = ui.get("upload-model").children.find(option => option.value === "active");
+  await ui.window.emit("focus");
+  [...ui.timers.values()].find(callback => callback.delay === 80)();
+  await flush();
+  assert.equal(ui.get("upload-model").children.find(option => option.value === "active"), active);
 });
 
 test("the server resolves the active model and an ambiguous retry reuses the same request", async () => {

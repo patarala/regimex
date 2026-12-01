@@ -59,11 +59,15 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
     return resumed;
   }
 
-  $("refresh-analyses").addEventListener("click", () => {
-    void models.refresh();
+  function refreshWorkspace(background = false) {
+    void models.refresh(background);
     void storage.load();
-    void deletion.load();
     return history.refresh();
+  }
+
+  $("refresh-analyses").addEventListener("click", () => {
+    void deletion.load();
+    return refreshWorkspace();
   });
 
   return {
@@ -78,7 +82,7 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
         initialHistory = history.load();
       } else if (refreshOnOpen) {
         refreshOnOpen = false;
-        initialHistory = history.refresh();
+        initialHistory = refreshWorkspace(true);
       }
       await Promise.all([initialHistory, restoreAnalysis(url, resumed)]);
       if (isOpen() && analysis.current?.metadata && analysis.current.id === url.searchParams.get("analysis"))
@@ -92,7 +96,7 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
         void restoreComparison(new URL(location.href));
     },
     refreshAfterReturn() {
-      if (isOpen()) void history.refresh();
+      if (isOpen()) void refreshWorkspace(true);
       else refreshOnOpen = opened;
     },
     refreshModels: () => models.load(),
