@@ -18,6 +18,7 @@ from regimex.backends.checkpoints import ValidationCheckpoints
 from regimex.backends.routed_experts import (
     ExpertPreprocessing,
     InstrumentFeatures,
+    RoutedFitResult,
     RoutedPredictor,
     SegmentExperts,
     WorkspaceSettings,
@@ -317,7 +318,7 @@ def fit(
                 break
     check_budget()
     assert best is not None
-    return FitResult(
+    return RoutedFitResult(
         best,
         tuple(history),
         best_seed,
@@ -325,4 +326,5 @@ def fit(
         {"epoch": best_epoch},
         environment,
         tuple(outcomes),
+        selected_router=best.forest.calibration_summary(len(sources), parameters),
     )

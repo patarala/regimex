@@ -1,6 +1,7 @@
 # ruff: noqa: E402
 """Fit, restore and validate the mixture forest without sharing calibration seed groups."""
 
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -10,9 +11,9 @@ np = pytest.importorskip("numpy")
 pytest.importorskip("torch")
 pytest.importorskip("sklearn")
 
-from test_tcn_backend import inputs, policy, provenance
+from test_tcn_backend import inputs, policy, provenance, rehash
 
-from regimex.backends.routed_experts import RoutedExpertsBackend
+from regimex.backends.routed_experts import RoutedExpertsBackend, RoutedFitResult
 from regimex.backends.routed_forest import UtilityForest
 from regimex.backends.routed_training import calibration_split
 from regimex.directions import AnalysisConfig
@@ -20,6 +21,7 @@ from regimex.features import DoubleArray
 from regimex.model_contracts import TrainingInputs
 from regimex.model_registry import InferenceRuntime, RoutedExpertsParameters, TrainingRuntime
 from regimex.resource_limits import ResourceBudgetExceeded
+from regimex.storage import write_json
 
 
 def sample() -> TrainingInputs:
@@ -86,6 +88,9 @@ def test_router_utility_and_checkpoint_reload(tmp_path: Path) -> None:
         fit, tmp_path / "bundle", provenance=fit_provenance, analysis=fit.predictor.analysis
     )
     restored = backend.load_bundle(tmp_path / "bundle", manifest_sha256=digest, runtime=runtime)
+    history_path = tmp_path / "bundle/history.json"
+    history = json.loads(history_path.read_bytes())
+    assert history["selected_router"] == restored.forest.calibration_summary(2, params).model_dump()
     expected = fit.predictor.predict(validation, runtime=runtime)
     assert any(np.array_equal(scores, expected) for scores in evaluated)
     np.testing.assert_array_equal(restored.predict(validation, runtime=runtime), expected)
@@ -99,6 +104,54 @@ def test_router_utility_and_checkpoint_reload(tmp_path: Path) -> None:
             manifest_sha256=digest,
             runtime=runtime.model_copy(update={"model_cache_budget_bytes": 20}),
         )
+    history["selected_router"]["trees"] += 1
+    write_json(history_path, history)
+    with pytest.raises(ValueError, match="summary disagrees with saved weights"):
+        backend.load_bundle(
+            tmp_path / "bundle", manifest_sha256=rehash(tmp_path / "bundle"), runtime=runtime
+        )
+    del history["selected_router"]
+    write_json(history_path, history)
+    previous = backend.load_bundle(
+        tmp_path / "bundle", manifest_sha256=rehash(tmp_path / "bundle"), runtime=runtime
+    )
+    np.testing.assert_array_equal(previous.predict(validation, runtime=runtime), expected)
+
+
+def test_constant_router_summary_describes_selected_repeat(monkeypatch: pytest.MonkeyPatch) -> None:
+    fit_forest = UtilityForest.fit
+
+    def fixed_utilities(
+        x: DoubleArray,
+        y: DoubleArray,
+        weights: DoubleArray,
+        parameters: RoutedExpertsParameters,
+        seed: int,
+    ) -> UtilityForest:
+        utilities = np.zeros_like(y)
+        utilities[:, 1 if seed == 11 else 3] = 1.0
+        return fit_forest(x, utilities, weights, parameters, seed)
+
+    monkeypatch.setattr(UtilityForest, "fit", staticmethod(fixed_utilities))
+    scores = iter((0.9, 0.8))
+    result = RoutedExpertsBackend().fit(
+        sample(),
+        inputs("validation", (48,)),
+        parameters=RoutedExpertsParameters(trees=3, min_samples_leaf=8),
+        policy=policy().model_copy(update={"epochs": 1}),
+        analysis=AnalysisConfig(min_duration=4),
+        runtime=TrainingRuntime(threads=1),
+        evaluator=lambda _: next(scores),
+    )
+    assert isinstance(result, RoutedFitResult)
+    assert result.selected_seed == 11
+    assert result.selected_router.model_dump() == {
+        "calibration_instruments": 2,
+        "trees": 3,
+        "trees_with_splits": 0,
+        "min_samples_leaf": 8,
+        "constant_temporal_weight": 0.25,
+    }
 
 
 def test_forest_route_and_depth_validation() -> None:
@@ -114,6 +167,9 @@ def test_forest_route_and_depth_validation() -> None:
     )
     model.validate(params)
     assert model.weight(np.zeros(36)) == 0.5
+    summary = model.calibration_summary(2, params)
+    assert summary.trees_with_splits == 1
+    assert summary.constant_temporal_weight is None
     with pytest.raises(ValueError, match="topology"):
         replace(model, left=np.array([0, -1, -1])).validate(params)
 

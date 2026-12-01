@@ -1397,6 +1397,13 @@ def test_mixed_preparation_trains_and_publishes_routed_experts(
     candidate = AdminRunView.model_validate_json(training.content)
     assert candidate.training is not None
     finish(str(candidate.run_id))
+    result = api.client.get(
+        f"/api/v1/training-runs/{candidate.run_id}/metrics", headers=api.headers
+    )
+    assert result.status_code == 200, result.text
+    router = result.json()["history"]["selected_router"]
+    assert router["calibration_instruments"] > 0
+    assert 0 <= router["trees_with_splits"] <= router["trees"] == 3
     model_id = candidate.training.model_version_id
     evaluation = api.client.post(
         "/api/v1/evaluations",

@@ -579,7 +579,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     const result = await session.json(route(run.run_id) + "/metrics");
     if (!valid()) return;
     const policy = isImported(run) ? run.training.configuration?.training_policy : run.training.policy;
-    metrics.show(result.history, result, policy);
+    metrics.show(result.history, result, policy, run.training.architecture_id);
     $("training-metric-data").href = route(run.run_id) + "/metrics";
     $("training-metric-data").download = "training-" + run.run_id + "-metrics.json";
     $("training-metric-data").hidden = false;

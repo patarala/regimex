@@ -9,6 +9,7 @@ const labels = {
   train: "Label training experiments", validation: "Label validation experiments", test: "Seal final test labels",
 };
 const pageSize = 10;
+const mixedDevelopmentExperiments = 128;
 
 export function createDataPreparation({session, navigate, onUse}) {
   const panel = $("data-preparation"), form = $("data-preparation-form");
@@ -23,6 +24,11 @@ export function createDataPreparation({session, navigate, onUse}) {
   let revision = 0, historyRevision = 0, historyOffset = 0, retryDelay = 1500;
   const active = stamp => stamp === revision && session.value?.principal.role === "admin";
 
+  function updateDevelopmentDefault() {
+    const suggested = population.value === "exchange_and_drift" ? mixedDevelopmentExperiments : defaults[0];
+    // Updating defaultValue preserves an edited count and supplies the next form reset.
+    sizes[0].defaultValue = String(Math.min(suggested, Number(sizes[0].max)));
+  }
   function fields() {
     const request = Object.fromEntries(["development", "final", "steps"].map(name =>
       [name, $("preparation-" + name).valueAsNumber]));
@@ -37,6 +43,10 @@ export function createDataPreparation({session, navigate, onUse}) {
     const {development, final} = fields();
     const train = Math.min(development - 2, Math.max(1, Math.floor(development * 0.7)));
     const validation = Math.min(development - train - 1, Math.max(1, Math.floor(development * 0.25)));
+    const groups = Math.ceil(train / 5);
+    $("preparation-router-capacity").textContent = !hint.hidden && development >= 3
+      ? ` Up to ${groups} training ${groups === 1 ? "group is" : "groups are"} available to calibrate the routed model. Its default tree split needs 16 labeled instruments.`
+      : "";
     $("preparation-counts").textContent = development >= 3 && final >= 3
       ? `${train} training and ${validation} validation experiments. ${final - 2} separate experiments are reserved for final testing.`
       : "";
@@ -111,6 +121,7 @@ export function createDataPreparation({session, navigate, onUse}) {
     check.checked = false;
     recent.open = panel.open = false;
     form.reset();
+    updateDevelopmentDefault();
     show();
   }
   function select(idToShow) {
@@ -223,6 +234,7 @@ export function createDataPreparation({session, navigate, onUse}) {
   $("preparation-previous").addEventListener("click", () => void list(Math.max(0, historyOffset - pageSize)));
   $("preparation-next").addEventListener("click", () => void list(historyOffset + pageSize));
   form.addEventListener("submit", submit);
+  population.addEventListener("input", updateDevelopmentDefault);
   $("preparation-size").addEventListener("input", counts);
   check.addEventListener("change", () => show());
   $("preparation-new").addEventListener("click", async event => {
@@ -233,10 +245,9 @@ export function createDataPreparation({session, navigate, onUse}) {
     sizes[0].focus();
   });
   function setExperimentLimit(limit = schemaLimit) {
-    sizes.forEach((input, index) => {
-      input.max = String(limit);
-      input.defaultValue = String(Math.min(defaults[index], limit));
-    });
+    for (const input of sizes) input.max = String(limit);
+    updateDevelopmentDefault();
+    sizes[1].defaultValue = String(Math.min(defaults[1], limit));
     limitReady = true;
     if (!id) { counts(); show(); }
   }

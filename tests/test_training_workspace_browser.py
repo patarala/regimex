@@ -1117,6 +1117,45 @@ def test_routed_experts_exposes_router_settings_alongside_epoch_training(browser
         page.close()
 
 
+def test_routed_run_explains_the_blend_saved_with_its_weights(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.run["training"]["architecture_id"] = "routed-experts"
+    router: dict[str, int | float | None] = {
+        "calibration_instruments": 7,
+        "trees": 96,
+        "trees_with_splits": 0,
+        "min_samples_leaf": 8,
+        "constant_temporal_weight": 0.25,
+    }
+    api.metrics["history"]["selected_router"] = router
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    try:
+        page.goto(f"{ORIGIN}/training/{RUN_ID}")
+        summary = page.locator("#training-router-summary")
+        expect(summary).to_contain_text("25% TCN and 75% Segment MoE for every instrument")
+        expect(summary).to_contain_text(
+            "at least 16 labeled calibration instruments. This run had 7."
+        )
+        router.update(calibration_instruments=56)
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(summary).to_contain_text(
+            "learned no splits from the 56 labeled calibration instruments"
+        )
+        router.update(trees_with_splits=77, constant_temporal_weight=None)
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(summary).to_have_text(
+            "The saved router split the 56 labeled calibration instruments into groups "
+            "in 77 of 96 trees."
+        )
+        del api.metrics["history"]["selected_router"]
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(summary).to_be_hidden()
+    finally:
+        page.close()
+
+
 def test_copy_opens_unrepresentable_settings_in_json_with_a_working_form(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()

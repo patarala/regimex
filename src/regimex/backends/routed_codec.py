@@ -21,12 +21,13 @@ from regimex.backends.routed_experts import (
     ARCHITECTURE_ID,
     VERSION,
     ExpertPreprocessing,
+    RoutedFitResult,
     RoutedPredictor,
     SegmentExperts,
     WorkspaceSettings,
     temporal_network,
 )
-from regimex.backends.routed_forest import MIXTURE_WEIGHTS, UtilityForest
+from regimex.backends.routed_forest import MIXTURE_WEIGHTS, RouterCalibration, UtilityForest
 from regimex.backends.segment_moe import BlockScale
 from regimex.backends.tcn_layout import TEMPORAL_NAMES
 from regimex.backends.weight_archives import check_zip_directory
@@ -67,6 +68,10 @@ type Weights = NDArray[np.float32] | DoubleArray | IntArray
 
 class NativeConfiguration(WorkspaceSettings):
     codec_version: Literal["routed-epochs/1.0"] = "routed-epochs/1.0"
+
+
+class RoutedHistory(HistoryRecord):
+    selected_router: RouterCalibration | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class ImportedConfiguration(StrictModel):
@@ -273,7 +278,11 @@ def write_fit(
     result: FitResult, root: Path, provenance: BundleProvenance, analysis: AnalysisConfig
 ) -> str:
     model = result.predictor
-    if not isinstance(model, RoutedPredictor) or model.workspace is None:
+    if (
+        not isinstance(result, RoutedFitResult)
+        or not isinstance(model, RoutedPredictor)
+        or model.workspace is None
+    ):
         raise TypeError("Routed expert bundles require a fitted workspace predictor")
     config = NativeConfiguration.model_validate(model.workspace.model_dump())
     evidence = provenance.training
@@ -288,6 +297,10 @@ def write_fit(
         or result.validation_score != evidence.validation_segment_macro_f1
         or set(result.selected_settings) != {"epoch"}
         or evidence.repeat_outcomes != result.repeat_outcomes
+        or result.selected_router
+        != model.forest.calibration_summary(
+            result.selected_router.calibration_instruments, config.parameters
+        )
     ):
         raise ValueError("Routed expert bundle disagrees with fitted evidence")
     validation = ValidationRecord(
@@ -295,7 +308,9 @@ def write_fit(
         score=result.validation_score,
         selected_epoch=cast(int, result.selected_settings["epoch"]),
     )
-    history = HistoryRecord.model_validate({"epochs": result.history})
+    history = RoutedHistory.model_validate(
+        {"epochs": result.history, "selected_router": result.selected_router}
+    )
     validate_epoch_selection(
         ARCHITECTURE_ID, config.training_policy, validation, history, evidence.repeat_outcomes
     )
@@ -336,10 +351,12 @@ def load(root: Path, manifest_sha256: str, runtime: InferenceRuntime) -> RoutedP
         or content_hash(config.environment) != bundle.environment_sha256
     ):
         raise ValueError("Routed expert configuration disagrees with model provenance")
+    selected_router = None
     if isinstance(config, NativeConfiguration):
         routed_experts_descriptor().validate_training_policy(config.training_policy)
         validation = read_bundle_json(root / _ROLES["validation"], ValidationRecord)
-        history = read_bundle_json(root / _ROLES["history"], HistoryRecord, limit=16 << 20)
+        history = read_bundle_json(root / _ROLES["history"], RoutedHistory, limit=16 << 20)
+        selected_router = history.selected_router
         validate_epoch_selection(
             ARCHITECTURE_ID, config.training_policy, validation, history, evidence.repeat_outcomes
         )
@@ -364,7 +381,12 @@ def load(root: Path, manifest_sha256: str, runtime: InferenceRuntime) -> RoutedP
     ):
         raise ValueError("Routed expert validation differs from selection evidence")
     scale = read_bundle_json(root / _ROLES["preprocessing"], BlockScale)
-    return _predictor(root / _ROLES["weights"], config.parameters, scale, config.analysis, runtime)
+    model = _predictor(root / _ROLES["weights"], config.parameters, scale, config.analysis, runtime)
+    if selected_router is not None and selected_router != model.forest.calibration_summary(
+        selected_router.calibration_instruments, config.parameters
+    ):
+        raise ValueError("Selected router summary disagrees with saved weights")
+    return model
 
 
 def import_portable_bundle(

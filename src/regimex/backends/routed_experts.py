@@ -10,7 +10,7 @@ import torch
 from pydantic import JsonValue
 from torch import Tensor, nn
 
-from regimex.backends.routed_forest import UtilityForest, router_features
+from regimex.backends.routed_forest import RouterCalibration, UtilityForest, router_features
 from regimex.backends.segment_moe import BlockScale, SegmentTable
 from regimex.backends.segment_moe_features import segment_features
 from regimex.backends.segment_moe_layout import BLOCK_FEATURE_COUNT, GATE_WIDTH, NEIGHBOR_RADIUS
@@ -120,6 +120,11 @@ class WorkspaceSettings(StrictModel):
     training_runtime: TrainingRuntime
     analysis: AnalysisConfig
     environment: dict[str, JsonValue]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RoutedFitResult(FitResult):
+    selected_router: RouterCalibration
 
 
 @dataclass(frozen=True)

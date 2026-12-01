@@ -10,8 +10,10 @@ link printed by the command. [Terminal workflows](cli.md#find-a-run-started-in-t
    Under **Simulation data**, **Exchange simulations** uses directions inferred
    from the simulated trades. **Exchange and controlled drift** replaces about
    half of the experiments in each partition with simulated price paths whose
-   underlying direction is known. Choose this option to train and evaluate on
-   both sources. Select **Generate datasets**. You can close the tab and
+   underlying direction is known. Selecting it sets the suggested development
+   count to 128, capped by the server, because routed models reserve part of
+   training for calibration. The form keeps any count you have entered.
+   Select **Generate datasets**. You can close the tab and
    open its URL on another device, or find it under **Saved preparations**.
    **Retry stage** resumes a failed or cancelled job using the completed
    stages. To continue a setup saved by an earlier browser version, select
@@ -48,8 +50,11 @@ reserve a labeled group for calibration while keeping growth, decline and
 sideways in the remaining groups. At the default **Minimum instruments per
 leaf** of 8, the router needs at least 16 labeled calibration instruments to
 split them into two sets. With fewer instruments it learns one blend for
-the whole dataset. Increase the development experiment count for a larger
-calibration set.
+the whole dataset. The mixed default of 128 development experiments assigns
+89 experiments to training, of which up to 18 groups can calibrate the router.
+Missing labels and the need to keep each direction in the neural training set
+can reduce the usable sample. With a lower server limit, a smaller leaf size
+allows the tree to split on fewer examples.
 
 ## Read a run
 
@@ -61,6 +66,11 @@ curve and **used for this model** identifies the repeat that supplied the saved
 weights. For each repeat, the run shows why training ended and the epoch or
 update with its best validation score when the backend recorded it. Tied scores
 keep the earlier checkpoint for TCN and Segment MoE.
+
+For a routed workspace fit that records calibration details, **Training
+metrics** shows how many labeled instruments the selected checkpoint used
+and how many trees split. If every tree kept a single leaf, the run lists
+the fixed TCN and Segment MoE weights applied to all instruments.
 
 Open the evaluation on the run page to see how closely the predicted periods
 follow the reference. **Interval agreement** gives partial credit as the

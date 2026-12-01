@@ -465,6 +465,11 @@ measured from its saved weights on the original validation data. Each point
 contains `trees` and `validation_segment_macro_f1`. The original `history`
 and final score are preserved.
 
+A workspace `routed-experts` run can include `history.selected_router` for
+the saved checkpoint. It records `calibration_instruments`, `trees`,
+`trees_with_splits` and `min_samples_leaf`. When every tree has a single leaf,
+`constant_temporal_weight` gives the fixed share of TCN predictions in the blend.
+
 When an administrator attaches a direction quality report, the same endpoint
 returns `direction_quality` with the metric, bundle, protocol and report
 digests. Each row identifies its reference and split, group count, interval

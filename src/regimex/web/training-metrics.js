@@ -408,10 +408,24 @@ function directionQualityTable(rows) {
   return table;
 }
 
+function routerSummary(router) {
+  if (!router) return "";
+  const {calibration_instruments: count, trees, trees_with_splits: splits} = router;
+  const instruments = count + (count === 1 ? " labeled calibration instrument" : " labeled calibration instruments");
+  if (splits) return `The saved router split the ${instruments} into groups in ${splits} of ${treeCount(trees)}.`;
+  const weight = router.constant_temporal_weight;
+  const blend = `The saved model uses ${weight * 100}% TCN and ${(1 - weight) * 100}% Segment MoE for every instrument.`;
+  const minimum = 2 * router.min_samples_leaf;
+  return count < minimum
+    ? `${blend} A split needs at least ${minimum} labeled calibration instruments. This run had ${count}.`
+    : `${blend} The router learned no splits from the ${instruments}.`;
+}
+
 export function createTrainingMetrics() {
   const section = $("training-metrics"), charts = $("training-charts"), seed = $("training-seed");
   const score = $("training-score"), seedLabel = $("training-seed-label");
   const ending = $("training-repeat-end");
+  const routing = $("training-router-summary");
   const quality = $("training-direction-quality");
   const figures = new Map();
   let chosenSeed = "", drawn = null;
@@ -432,7 +446,7 @@ export function createTrainingMetrics() {
 
   function clear() {
     section.hidden = true;
-    ending.hidden = seedLabel.hidden = score.hidden = true;
+    ending.hidden = seedLabel.hidden = score.hidden = routing.hidden = true;
     score.replaceChildren();
     showQuality();
     chosenSeed = "";
@@ -444,7 +458,7 @@ export function createTrainingMetrics() {
     seed.onchange = null;
   }
 
-  function show(historyData, result, policy) {
+  function show(historyData, result, policy, architecture) {
     const measured = result?.forest_validation_curve?.points;
     const fromSavedWeights = Array.isArray(measured) && measured.length > 1 && !(historyData?.fits?.length > 1);
     const data = fromSavedWeights ? {fits: measured} : historyData;
@@ -452,6 +466,8 @@ export function createTrainingMetrics() {
     const rows = history && data[history.rows];
     const records = rows?.filter(row => row && Number.isFinite(row[history.field]));
     section.hidden = false;
+    routing.textContent = routerSummary(architecture === "routed-experts" && result?.history?.selected_router);
+    routing.hidden = !routing.textContent;
     showQuality(result?.direction_quality);
     const fit = historyData?.fits?.at(-1);
     const validated = result || (fit && {selected_seed: fit.seed,

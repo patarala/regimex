@@ -6,7 +6,9 @@ from itertools import pairwise
 from typing import Self
 
 import numpy as np
+from pydantic import Field
 
+from regimex.contracts import StrictModel
 from regimex.directions import DIRECTION_NAMES, DirectionSpan
 from regimex.exports import ExportObservation
 from regimex.features import DoubleArray, IntArray
@@ -81,6 +83,16 @@ def action_utilities(
     return result - result.mean()
 
 
+class RouterCalibration(StrictModel):
+    calibration_instruments: int = Field(ge=1)
+    trees: int = Field(ge=1)
+    trees_with_splits: int = Field(ge=0)
+    min_samples_leaf: int = Field(ge=1)
+    constant_temporal_weight: float | None = Field(
+        default=None, ge=0, le=1, exclude_if=lambda value: value is None
+    )
+
+
 @dataclass(frozen=True)
 class UtilityForest:
     offsets: IntArray
@@ -153,6 +165,23 @@ class UtilityForest:
             nodes[moving] = np.where(goes_left, self.left[current], self.right[current])
         values = np.add.accumulate(self.value[nodes], axis=0)[-1] / len(nodes)
         return np.float64(MIXTURE_WEIGHTS[_TIE_PRIORITY[values[_TIE_PRIORITY].argmax()]])
+
+    def calibration_summary(
+        self, instruments: int, parameters: RoutedExpertsParameters
+    ) -> RouterCalibration:
+        split_trees = int(np.count_nonzero(np.diff(self.offsets) > 1))
+        if split_trees and instruments < 2 * parameters.min_samples_leaf:
+            raise ValueError("Too few calibration instruments for the saved router splits")
+        # A forest of root leaves returns the same mixture for any feature vector.
+        return RouterCalibration(
+            calibration_instruments=instruments,
+            trees=len(self.offsets) - 1,
+            trees_with_splits=split_trees,
+            min_samples_leaf=parameters.min_samples_leaf,
+            constant_temporal_weight=None
+            if split_trees
+            else float(self.weight(np.zeros(FEATURE_COUNT))),
+        )
 
     @classmethod
     def fit(

@@ -16,14 +16,17 @@ from regimex.api import create_app
 from regimex.application.auth import AuthService
 from regimex.auth_contracts import AuthPolicy
 from regimex.infrastructure.auth_repository import AuthRepository
+from regimex.model_registry import RoutedExpertsParameters
 
 
 @pytest.mark.parametrize(
-    ("limit", "draft", "expected"),
+    ("limit", "draft", "expected", "mixed"),
     [
-        pytest.param(None, (None, None), ("48", "24"), id="older-catalog"),
-        pytest.param(12, ("7", "8"), ("7", "8"), id="valid-edits"),
-        pytest.param(12, (None, "13"), ("12", "13"), id="edit-over-limit"),
+        pytest.param(None, (None, None), ("48", "24"), False, id="older-catalog"),
+        pytest.param(12, ("7", "8"), ("7", "8"), False, id="valid-edits"),
+        pytest.param(12, (None, "13"), ("12", "13"), False, id="edit-over-limit"),
+        pytest.param(80, (None, None), ("80", "24"), True, id="mixed-capped"),
+        pytest.param(80, ("101", None), ("101", "24"), True, id="mixed-edited"),
     ],
 )
 def test_late_catalog_updates_only_untouched_preparation_sizes(
@@ -31,6 +34,7 @@ def test_late_catalog_updates_only_untouched_preparation_sizes(
     limit: int | None,
     draft: tuple[str | None, str | None],
     expected: tuple[str, str],
+    mixed: bool,
 ) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     page = browser.new_page()
@@ -51,6 +55,8 @@ def test_late_catalog_updates_only_untouched_preparation_sizes(
             expect(field).to_be_editable()
             if value is not None:
                 field.fill(value)
+        if mixed:
+            page.get_by_label("Simulation data", exact=True).select_option("exchange_and_drift")
         response: dict[str, Any] = {"items": [], "limit": 100, "offset": 0}
         if limit is not None:
             response["max_generation_experiments"] = limit
@@ -66,8 +72,14 @@ def test_late_catalog_updates_only_untouched_preparation_sizes(
         page.close()
 
 
-@pytest.mark.parametrize("mixed", [False, True], ids=["exchange", "exchange-and-drift"])
-def test_preparation_restores_simulation_data_after_reload(browser: Any, mixed: bool) -> None:
+@pytest.mark.parametrize(
+    ("mixed", "custom"),
+    [(False, None), (True, None), (True, 48)],
+    ids=["exchange", "exchange-and-drift", "saved-custom-mixed-size"],
+)
+def test_preparation_restores_simulation_data_after_reload(
+    browser: Any, mixed: bool, custom: int | None
+) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     page = browser.new_page()
     page.route(ORIGIN + "/**", TrainingAPI().dispatch)
@@ -98,15 +110,32 @@ def test_preparation_restores_simulation_data_after_reload(browser: Any, mixed: 
         expect(hint).to_be_hidden()
         expected: dict[str, int | str] = {"development": 48, "final": 24, "steps": 256}
         if mixed:
+            development = page.get_by_label("Development experiments")
             population.select_option(label="Exchange and controlled drift")
+            expect(development).to_have_value("128")
+            expect(hint).to_contain_text("18 training groups")
+            minimum = 2 * RoutedExpertsParameters().min_samples_leaf
+            expect(hint).to_contain_text(f"{minimum} labeled instruments")
+            population.select_option("exchange")
+            expect(development).to_have_value("48")
+            if custom is not None:
+                development.fill(str(custom))
+            population.select_option("exchange_and_drift")
             expect(hint).to_be_visible()
+            expected["development"] = custom or 128
             expected["population"] = "exchange_and_drift"
         page.get_by_role("button", name="Generate datasets").click()
         expect(page).to_have_url(re.compile(r"/training/new\?preparation="))
         page.reload()
         expect(population).to_be_disabled()
         expect(population).to_have_value("exchange_and_drift" if mixed else "exchange")
+        expect(page.get_by_label("Development experiments")).to_have_value(
+            str(expected["development"])
+        )
         assert requests == [expected]
+        page.get_by_role("link", name="New preparation").click()
+        expect(population).to_have_value("exchange")
+        expect(page.get_by_label("Development experiments")).to_have_value("48")
     finally:
         page.close()
 
