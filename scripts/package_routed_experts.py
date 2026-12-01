@@ -18,7 +18,6 @@ from regimex.direction_quality import (
 )
 from regimex.directions import DECODER_VERSION, DIRECTION_NAMES, AnalysisConfig
 from regimex.model_bundles import ParentModelEvidence, ReferenceIdentity, TrainingEvidence
-from regimex.model_contracts import BundleProvenance
 from regimex.storage import content_hash, json_bytes, output_directory, write_new_file
 
 MODEL_ID = "routed-experts-20261129"
@@ -199,6 +198,7 @@ def checked_scores(rows, report_scores, protocol_pin):
 
 def package(root, destination):
     from regimex.backends.routed_codec import import_portable_bundle
+    from regimex.model_contracts import BundleProvenance
 
     folder = root / "guarded-routing-20261129"
     portable = folder / "inference-bundle"
