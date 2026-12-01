@@ -450,7 +450,8 @@ def test_previous_schema_backup_can_be_restored_then_migrated(
             connection.execute("DROP TABLE regimex_training_attempts")
         if revision < "0018_imported_publication":
             connection.execute(
-                "ALTER TABLE regimex_publication_requests DROP CONSTRAINT publication_has_one_source, "
+                "ALTER TABLE regimex_publication_requests "
+                "DROP CONSTRAINT publication_has_one_source, "
                 "DROP COLUMN imported_training_run_id, ALTER COLUMN evaluation_run_id SET NOT NULL"
             )
         if revision < "0017_training_preparations":
