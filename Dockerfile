@@ -31,9 +31,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 FROM python-base AS service-base
 ENV PATH="/opt/venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+# Docker copies image contents into fresh named volumes during container creation.
+# Keep shared mountpoints empty so simultaneous consumers only inherit the directory owner.
 RUN useradd --uid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin regimex \
-    && mkdir -p /data/objects /work /coordination /operator-output \
-    && chown -R regimex:regimex /data /work /coordination /operator-output
+    && install -d -o regimex -g regimex /data /work /coordination /operator-output
 USER 10001:10001
 WORKDIR /work
 ENTRYPOINT ["regimex"]

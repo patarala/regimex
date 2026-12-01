@@ -28,6 +28,16 @@ def test_clean_engine_fetches_runtime_database_before_starting_services(
         elif action == "pull":
             assert arguments[3:] == ["postgres"]
             available.add("postgres")
+        elif action == "run":
+            assert arguments[3:9] == [
+                "--rm",
+                "--no-deps",
+                "-T",
+                "--entrypoint",
+                "python",
+                "migrate",
+            ]
+            return subprocess.CompletedProcess(arguments, 0, b"ready\n", b"")
         elif action == "up":
             # A build-stage cache cannot supply an absent runtime image.
             assert available == {"application", "postgres"}
@@ -40,6 +50,22 @@ def test_clean_engine_fetches_runtime_database_before_starting_services(
     monkeypatch.setattr(compose_service_smoke, "command", engine)
     compose_service_smoke.start_services(["docker", "compose"], {}, build=build)
     assert started == ["postgres", "maintenance-worker"]
+
+
+def test_nonempty_image_mountpoints_stop_the_smoke_before_concurrent_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def engine(
+        arguments: list[str], environment: dict[str, str], *, required: bool = True
+    ) -> subprocess.CompletedProcess[bytes]:
+        if arguments[2] == "up":
+            assert arguments[-1] == "postgres"
+        output = b"invalid\n" if arguments[2] == "run" else b""
+        return subprocess.CompletedProcess(arguments, 0, output, b"")
+
+    monkeypatch.setattr(compose_service_smoke, "command", engine)
+    with pytest.raises(RuntimeError, match="mountpoints must be empty"):
+        compose_service_smoke.start_services(["docker", "compose"], {}, build=False)
 
 
 def test_failed_database_pull_prevents_service_start(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -234,4 +260,25 @@ def test_command_failure_keeps_credentials_and_paths_out_of_diagnostics(
         )
     assert str(caught.value) == "Compose command category=run service=ops " + (
         "timed_out" if timeout else "exit_code=1"
+    )
+
+
+def test_volume_copy_failure_reports_only_its_category_and_requested_services(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(arguments: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(
+            arguments,
+            1,
+            b"",
+            b"Error response from daemon: failed to mkdir "
+            b"/var/lib/docker/volumes/private/_data/private: file exists",
+        )
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(RuntimeError) as caught:
+        compose_service_smoke.command(["docker", "compose", "--profile", "ops", "up", "api"], {})
+    assert (
+        str(caught.value)
+        == "Compose command category=up service=api exit_code=1 reason=volume_copy_conflict"
     )

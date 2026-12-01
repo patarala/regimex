@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -90,7 +91,13 @@ def command(
             "maintenance-worker",
             "ops",
         }
-        services = sorted({value for value in arguments if value in names})
+        operands = arguments[arguments.index(category) + 1 :] if category in categories else []
+        services = sorted(names.intersection(operands))
+        if category == "up" and re.search(
+            rb"failed to mkdir [^\r\n]+/volumes/[^/\r\n]+/_data/[^\r\n]+: file exists",
+            result.stderr,
+        ):
+            failure += " reason=volume_copy_conflict"
         # Never include argv, environment or arbitrary stdout: the private token
         # reader and provisioning paths deliberately stay out of CI diagnostics.
         raise RuntimeError(
@@ -159,6 +166,7 @@ def start_services(compose: list[str], environment: dict[str, str], *, build: bo
     # A clean engine still needs this image before the no-pull service startup.
     command([*compose, "pull", "postgres"], environment)
     start_empty_database(compose, environment)
+    verify_image_mountpoints(compose, environment)
     start_application(compose, environment)
 
 
@@ -199,6 +207,39 @@ def start_empty_database(compose: list[str], environment: dict[str, str]) -> Non
     )
     if any(line.strip() and not line.startswith(b";") for line in inventory.stdout.splitlines()):
         raise RuntimeError("The newly provisioned database contains objects before migration.")
+
+
+def verify_image_mountpoints(compose: list[str], environment: dict[str, str]) -> None:
+    # The migration container runs the shared service image without storage volumes.
+    # Inspect the image before Compose attaches the other services to a fresh volume.
+    check = """from pathlib import Path
+for name in ("/data", "/coordination", "/operator-output"):
+    path = Path(name)
+    metadata = path.stat()
+    owner = metadata.st_uid, metadata.st_gid
+    if owner != (10001, 10001) or not metadata.st_mode & 0o200 or any(path.iterdir()):
+        print("invalid")
+        break
+else:
+    print("ready")
+"""
+    probe = command(
+        [
+            *compose,
+            "run",
+            "--rm",
+            "--no-deps",
+            "-T",
+            "--entrypoint",
+            "python",
+            "migrate",
+            "-c",
+            check,
+        ],
+        environment,
+    )
+    if probe.stdout.strip() != b"ready":
+        raise RuntimeError("Shared image mountpoints must be empty and writable by UID 10001.")
 
 
 def start_application(compose: list[str], environment: dict[str, str]) -> None:
