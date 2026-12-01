@@ -26,7 +26,7 @@ export function createIntegrations({session, navigate}) {
   let detailLoading = false;
   let returnRead = null;
   let returnError = false;
-  const connectionLinks = new Map();
+  const connectionList = new Map();
   const pages = {
     connections: {
       prefix: "connections", list: "connection-list", label: "connections", empty: "No connections yet.",
@@ -90,7 +90,7 @@ export function createIntegrations({session, navigate}) {
 
   function reset({keepList = false} = {}) {
     opened = false;
-    connectionLinks.get(selectedId)?.removeAttribute("aria-current");
+    connectionList.get(selectedId)?.link.removeAttribute("aria-current");
     selectedId = null;
     selection = null;
     generation++;
@@ -120,16 +120,20 @@ export function createIntegrations({session, navigate}) {
       $(`${page.prefix}-status`).hidden = true;
       $(`${page.prefix}-range`).textContent = "";
     }
-    if (!keepList) connectionLinks.clear();
+    if (!keepList) connectionList.clear();
   }
 
   function renderSelection(next, {nameSaved = false} = {}) {
+    const listed = connectionList.get(next.integration_id);
+    if (listed && listed.record.revision > next.revision) next = listed.record;
+    if (selection?.revision > next.revision) next = selection;
     const name = $("connection-name");
     const hasDraft = selection && name.value !== selection.display_name;
     const renamed = selection && selection.display_name !== next.display_name;
     selection = next;
-    const link = connectionLinks.get(next.integration_id);
-    if (link) {
+    if (listed) {
+      listed.record = next;
+      const {link} = listed;
       link.children[0].textContent = next.display_name;
       link.children[1].textContent = next.enabled ? "Active" : "Paused";
     }
@@ -168,11 +172,19 @@ export function createIntegrations({session, navigate}) {
       if (!active()) return;
       const items = data.items.slice(0, PAGE_SIZE);
       const focusedLink = name === "connections"
-        && [...connectionLinks].find(([, link]) => link === document.activeElement);
-      if (name === "connections") connectionLinks.clear();
+        && [...connectionList].find(([, item]) => item.link === document.activeElement);
+      if (name === "connections") {
+        const updated = items.find(item => item.integration_id === selectedId);
+        if (selection && updated && updated.revision > selection.revision) {
+          const stateChanged = updated.enabled !== selection.enabled;
+          renderSelection(updated);
+          if (stateChanged) void loadPage("keys");
+        }
+        connectionList.clear();
+      }
       $(page.list).replaceChildren(...items.map(page.render));
       if (focusedLink) {
-        const replacement = connectionLinks.get(focusedLink[0]);
+        const replacement = connectionList.get(focusedLink[0])?.link;
         if (replacement) replacement.focus({preventScroll: true});
         else $("connections-refresh").focus();
       }
@@ -202,7 +214,8 @@ export function createIntegrations({session, navigate}) {
     link.href = "/connections/" + encodeURIComponent(item.integration_id);
     link.setAttribute("data-workspace-link", "");
     if (item.integration_id === selectedId) link.setAttribute("aria-current", "page");
-    connectionLinks.set(item.integration_id, link);
+    if (item.integration_id === selectedId && selection?.revision > item.revision) item = selection;
+    connectionList.set(item.integration_id, {link, record: item});
     link.append(element("strong", item.display_name), element("span", item.enabled ? "Active" : "Paused", "hint"),
       element("small", `${item.owner_id} / ${item.source_namespace}`));
     row.append(link);
@@ -316,14 +329,14 @@ export function createIntegrations({session, navigate}) {
     pages.connections.offset = offset;
     opened = true;
     selectedId = id;
-    connectionLinks.get(id)?.setAttribute("aria-current", "page");
+    connectionList.get(id)?.link.setAttribute("aria-current", "page");
     $("connections").hidden = false;
-    const heading = $("connections-title"), previousLink = connectionLinks.get(returningTo);
+    const heading = $("connections-title"), previousLink = connectionList.get(returningTo)?.link;
     (previousLink || heading).focus();
     const stamp = mark();
     await Promise.all([!keepList && loadPage("connections"), id && loadDetails(id, true)]);
     if (returningTo && !previousLink && current(stamp) && document.activeElement === heading)
-      connectionLinks.get(returningTo)?.focus();
+      connectionList.get(returningTo)?.link.focus();
   }
 
   async function refreshAfterReturn() {

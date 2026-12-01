@@ -153,6 +153,33 @@ test("switching between connections preserves the loaded list until a refresh or
   assert.equal(listReads(), 3);
 });
 
+test("overlapping list and detail reads display the latest connection revision in both panes", async () => {
+  for (const newerResponse of ["list", "detail"]) {
+    const page = await workspace();
+    const old = connection("one");
+    const fresh = {...old, revision: 1, display_name: "New name", enabled: false};
+    page.state.delayList = page.state.delayDetail = true;
+    const opening = page.controller.show("one");
+    const list = page.calls.find(call => call.url.includes("integrations?"));
+    const detail = page.calls.find(call => call.url.endsWith("/one"));
+    if (newerResponse === "list") {
+      list.resolve({items: [fresh]});
+      await flush();
+      detail.resolve(old);
+    } else {
+      detail.resolve(fresh);
+      await flush();
+      list.resolve({items: [old]});
+    }
+    await opening;
+    const link = page.get("connection-list").children[0].children[0];
+    assert.equal(link.children[0].textContent, "New name");
+    assert.equal(link.children[1].textContent, "Paused");
+    assert.equal(page.get("connection-name").value, "New name");
+    assert.equal(page.get("connection-key-details").hidden, true);
+  }
+});
+
 test("returning to a connection refreshes access without losing a draft or an issued key", async () => {
   const page = await workspace();
   await page.open();
