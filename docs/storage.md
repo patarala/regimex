@@ -71,13 +71,35 @@ file and directory fsync, and user extended attributes. Keep temporary work file
 and the model cache elsewhere. Uploading the same bytes under the same key
 reuses the file. A different payload under that key is rejected.
 
-Readers can verify and copy files concurrently. Writers and maintenance take
-an exclusive lock. The local store admits up to 100,000 committed files.
+Uploads copy and verify their source in private staging files. Other uploads and
+readers can continue during this transfer. Publication and deletion serialize
+under the store lock. Regimex counts committed payload bytes and admits up to
+100,000 committed files. Temporary copies also need free disk space.
+
+The first mutation after upgrading counts the existing files. Each subsequent
+commit updates a checksummed counter on the root directory. If a writer stops
+during publication or deletion, the next mutation rebuilds the counter from the
+files on disk before admitting more data. Upgrade every writer together when
+adopting the counter.
+
+To repair the counter explicitly, stop the writers and prepare the
+[offline maintenance attestation](#stop-writers-before-maintenance). Then run:
+
+```sh
+uv run --locked --extra service regimex service storage-reconcile-local \
+  --attestation-file var/stopped.json
+```
+
+The command reports the committed file count and byte total.
 
 Each analysis worker caches model bundles in `$REGIMEX_WORK_ROOT/model-cache`,
 keyed by bundle and inference-policy hashes. The Compose workers each have
-their own work directory. If a cache is full, stop the workers using that
-directory before clearing the cache. They fetch the bundles again on demand.
+their own work directory. Under cache pressure, a worker removes the least
+recently used bundles first. A shared file lock pins each bundle while an
+attempt uses it, including when another process shares the cache directory.
+If the bundle exceeds the budget or all suitable entries are pinned, the
+attempt reports a capacity error. Eviction affects only the local copy. The
+worker fetches and verifies the registered objects again on demand.
 
 ## S3 storage
 
@@ -165,6 +187,21 @@ reads. A blocked storage call can delay shutdown until it returns. A cancelled
 attempt or one that lost its lease cannot publish a result. A completed upload
 left behind by such an attempt can appear in an orphan cleanup plan.
 
+## Audit benchmark history
+
+Benchmark changes are stored in an immutable hash chain. Regular reads verify a
+checkpoint and replay the subsequent changes. A checkpoint is saved with the
+first change and then every 32 revisions. Upgrading a database with historical
+full snapshots verifies them and creates a checkpoint without changing their
+hashes. Operators can audit the entire journal while the service is running:
+
+```sh
+uv run --locked --extra service regimex service benchmark-audit
+```
+
+The command returns the latest verified revision and SHA-256. Backup and restore
+also verify the complete journal.
+
 ## Stop writers before maintenance
 
 For backup or orphan cleanup, stop new intake and drain or cancel pending work.
@@ -218,7 +255,7 @@ completion cannot be established.
 Use PostgreSQL 16 `pg_dump` and `pg_restore`, or the Compose `ops` image.
 Set `PGDUMP_BIN` and `PGRESTORE_BIN` or pass `--pg-dump` and `--pg-restore`
 to select the binaries. Backups require the schema revision supported by the
-running release (currently `0018_imported_publication`).
+running release (currently `0020_benchmark_checkpoint`).
 
 With all writers stopped:
 
@@ -246,7 +283,8 @@ This release restores archives from schemas `0007_resource_deletion`,
 `0008_analysis_metadata`, `0009_training_run_names`, `0010_evaluation_reuse`,
 `0011_training_progress`, `0012_training_metrics`, `0013_training_archive`,
 `0014_external_training`, `0015_terminal_activity`, `0016_s3_coordination`,
-`0017_training_preparations` and `0018_imported_publication`.
+`0017_training_preparations`, `0018_imported_publication`, `0019_attempt_history`
+and `0020_benchmark_checkpoint`.
 Point its configuration at a **new, empty database** and a **fresh local object
 root or S3 prefix**. Use the original schema name. Restore checks the target's
 schema inventory and large objects before copying files. Database tools use the

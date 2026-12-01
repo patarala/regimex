@@ -35,6 +35,7 @@ from regimex.admin_contracts import (
     RequestDigest,
     RequestFingerprint,
     TrainingArchiveFilter,
+    TrainingAttempt,
     TrainingMetrics,
     TrainingProgress,
     TrainingRunName,
@@ -518,6 +519,9 @@ class AdminService:
         self, principal: Principal, run_ids: tuple[UUID, ...], *, archived: bool
     ) -> None:
         self.repository.set_training_archive(principal, run_ids, archived=archived)
+
+    def training_attempts(self, principal: Principal, run_id: UUID) -> tuple[TrainingAttempt, ...]:
+        return self.repository.training_attempts(principal, run_id)
 
     def training_progress(
         self, principal: Principal, run_id: UUID, *, attempt: int | None, after: int

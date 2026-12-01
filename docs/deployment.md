@@ -389,6 +389,12 @@ can open every record the updated writer has already saved.
 Use this coordinated procedure for schema migrations or incompatible changes to
 operation payloads and stored data.
 
+Upgrading from `0018_imported_publication` to `0020_benchmark_checkpoint` adds
+training attempt history and indexes the existing benchmark journal. Allow time to verify the journal during
+migration. With local object storage, upgrade all processes that can write to
+the same storage directory before reopening intake. The first subsequent write
+counts the existing payloads. [Local storage accounting](storage.md#local-storage)
+
 The adaptive forest's validation curve is one such change. Earlier releases
 expect a single fit record when loading a forest bundle. Upgrade the API,
 workers and operator image before resuming forest training or importing

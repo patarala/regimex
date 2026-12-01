@@ -4,6 +4,7 @@ import json
 import os
 import stat
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 from uuid import UUID
@@ -84,6 +85,45 @@ def install_storage_commands(
                     sort_keys=True,
                 )
             )
+
+        execute(action)
+
+    @app.command("storage-reconcile-local")
+    def reconcile_local(
+        attestation_file: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    ) -> None:
+        """Rebuild the local storage quota from the committed files while writers are stopped."""
+
+        def action() -> None:
+            from regimex.infrastructure.object_store import LocalObjectStore
+            from regimex.service_bootstrap import create_object_store
+
+            if _attestation(attestation_file).stopped_at > datetime.now(UTC):
+                raise ValueError("The stopped-services attestation cannot come from the future.")
+            store = create_object_store(ServiceSettings.from_env())
+            if not isinstance(store, LocalObjectStore):
+                raise ValueError("Local quota reconciliation requires the local object store.")
+            count, size = store.reconcile_usage()
+            typer.echo(json.dumps({"retained_versions": count, "retained_payload_bytes": size}))
+
+        execute(action)
+
+    @app.command("benchmark-audit")
+    def benchmark_audit() -> None:
+        """Verify the complete benchmark journal and its checkpoint."""
+
+        def action() -> None:
+            from regimex.infrastructure.benchmark_journal import audit_registry
+            from regimex.infrastructure.database import DatabaseRepository
+
+            settings = ServiceSettings.from_env()
+            database = DatabaseRepository(
+                settings.database_dsn.get_secret_value(), schema=settings.database_schema
+            )
+            with database.connection() as connection:
+                connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                state = audit_registry(connection)
+            typer.echo(json.dumps({"revision": state.revision, "sha256": state.sha256}))
 
         execute(action)
 

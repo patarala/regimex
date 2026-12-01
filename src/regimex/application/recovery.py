@@ -30,6 +30,7 @@ from pydantic import JsonValue, SecretStr, TypeAdapter, ValidationError
 from regimex.admin_contracts import DatasetRecord, EvaluationRecord, ReferenceSetRecord
 from regimex.application.recovery_objects import check_deadline, transfer_objects
 from regimex.contracts import StrictModel
+from regimex.infrastructure.benchmark_journal import audit_registry
 from regimex.infrastructure.maintenance import (
     Connection,
     ServicesStoppedAttestation,
@@ -502,6 +503,11 @@ def backup_service(
                 "SELECT singleton,ready FROM regimex_restore_state"
             ).fetchall() != [(True, True)]:
                 raise ValueError("The source database has no completed restore guard.")
+            audit_registry(
+                connection,
+                verify_checkpoint=revision >= "0020_benchmark_checkpoint",
+                progress=lambda: check_deadline(deadline),
+            )
             source_identity = MaintenanceIdentity.model_validate_json(
                 json_bytes(
                     _first(
@@ -755,6 +761,11 @@ def restore_service(
                 raise ValueError(
                     "The restored database archive differs from its pinned logical rows."
                 )
+            audit_registry(
+                connection,
+                verify_checkpoint=manifest.migration_revision >= "0020_benchmark_checkpoint",
+                progress=lambda: check_deadline(deadline),
+            )
             current_identity = MaintenanceIdentity.model_validate_json(
                 json_bytes(
                     _first(

@@ -90,7 +90,10 @@ def relay_training_progress(
         offset, end, next_cursor = 0, 0, 1
         rows: list[dict[str, JsonValue]] = []
         delay = _POLL_SECONDS
-        while not stop.wait(delay):
+        while True:
+            # A short failed fit can exit before the first poll. Give the last
+            # complete batch one delivery before the attempt is retired.
+            finishing = stop.wait(delay)
             try:
                 if not rows:
                     rows, end = _read_batch(path, offset)
@@ -109,6 +112,8 @@ def relay_training_progress(
                 return
             except OSError, ValueError, psycopg.Error, ServiceError:
                 _LOG.warning("Stopped relaying live training metrics for run %s", run_id)
+                return
+            if finishing:
                 return
 
     thread = Thread(target=relay, name="regimex-training-progress", daemon=True)

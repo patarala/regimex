@@ -356,6 +356,42 @@ def test_local_storage_check_reads_inventory_without_contacting_the_database(
     assert "deliberate-fixture" not in result.output
 
 
+def test_local_reconciliation_repairs_a_corrupted_quota(tmp_path: Path) -> None:
+    pytest.importorskip("psycopg")
+    pytest.importorskip("sqlalchemy")
+    from regimex.infrastructure import object_store
+
+    root = tmp_path / "objects"
+    store = object_store.LocalObjectStore(root, max_object_bytes=100, max_total_bytes=100)
+    payload = tmp_path / "source"
+    payload.write_bytes(b"abc")
+    store.put("one", payload, expected_sha256=hashlib.sha256(b"abc").hexdigest())
+    os.setxattr(root, object_store._USAGE_ATTRIBUTE, b"corrupt")
+    stopped = tmp_path / "stopped.json"
+    stopped.write_text(
+        json.dumps(
+            {
+                "stopped_at": "2026-01-01T00:00:00Z",
+                "statement": "The fixture owns this offline store.",
+                "api_stopped": True,
+                "analysis_workers_stopped": True,
+                "administrative_workers_stopped": True,
+                "maintenance_stopped": True,
+                "garbage_collection_stopped": True,
+                "exclusive_object_access": True,
+            }
+        )
+    )
+    result = CliRunner().invoke(
+        app,
+        ["service", "storage-reconcile-local", "--attestation-file", str(stopped)],
+        env={"REGIMEX_DATABASE_DSN": "dbname=not_connected", "REGIMEX_OBJECT_ROOT": str(root)},
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {"retained_versions": 1, "retained_payload_bytes": 3}
+    store.delete(store.stat("one"))
+
+
 @pytest.mark.parametrize("ready", [True, False])
 def test_database_health_checks_the_packaged_schema(
     monkeypatch: pytest.MonkeyPatch, ready: bool

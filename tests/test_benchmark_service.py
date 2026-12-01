@@ -667,6 +667,8 @@ def test_training_intake_and_freeze_share_a_transactional_gate(
 def test_hash_chain_is_preserved_under_concurrent_attestations_and_rewrite_is_rejected(
     service: BenchmarkService, tmp_path: Path
 ) -> None:
+    from regimex.infrastructure.benchmark_journal import RegistryChange, audit_registry
+
     reserved(service, tmp_path)
 
     def attest(index: int) -> int:
@@ -683,10 +685,11 @@ def test_hash_chain_is_preserved_under_concurrent_attestations_and_rewrite_is_re
             "SELECT document,sha256 FROM regimex_benchmark_revisions ORDER BY revision"
         ).fetchall()
         for index, row in enumerate(rows):
-            revision = RegistryRevision.model_validate_json(json_bytes(row[0]))
+            revision = RegistryChange.model_validate_json(json_bytes(row[0]))
             assert revision.revision == index and revision.previous_sha256 == previous
             assert content_hash(revision.model_dump(mode="json")) == row[1]
             previous = row[1]
+        assert audit_registry(connection).sha256 == previous
     psycopg = pytest.importorskip("psycopg")
     with (
         pytest.raises(psycopg.Error, match="immutable"),
@@ -762,7 +765,7 @@ def test_history_chain_detects_tampering_even_if_database_owner_disables_the_tri
         ).fetchone()
         assert row is not None
         document = json.loads(json_bytes(row[1]))
-        document["registry"]["history_attestation"]["statement"] = "Tampered fixture assertion."
+        document["registry_sha256"] = "0" * 64
         # A database owner can bypass triggers. Hash verification still detects
         # accidental/document-only edits; coordinated privileged rewriting is
         # outside a local hash chain's guarantees.
@@ -774,6 +777,73 @@ def test_history_chain_detects_tampering_even_if_database_owner_disables_the_tri
         connection.execute("ALTER TABLE regimex_benchmark_revisions ENABLE TRIGGER USER")
     with pytest.raises(Conflict, match="integrity"):
         service.get_registry(principal())
+
+
+def test_read_verifies_checkpoint_and_tail_while_audit_verifies_earlier_revisions(
+    service: BenchmarkService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from regimex.infrastructure import benchmark_journal
+
+    monkeypatch.setattr(benchmark_journal, "_CHECKPOINT_INTERVAL", 2)
+    reserved(service, tmp_path)
+    service.start_selection(principal(), "fresh")
+    head = service.get_registry(principal())
+    with service.database.connection() as connection:
+        assert benchmark_journal.audit_registry(connection) == head
+        assert connection.execute(
+            "SELECT revision FROM regimex_benchmark_checkpoint"
+        ).fetchone() == (2,)
+        connection.execute("ALTER TABLE regimex_benchmark_revisions DISABLE TRIGGER USER")
+        connection.execute("UPDATE regimex_benchmark_revisions SET document='{}' WHERE revision=1")
+        connection.execute("ALTER TABLE regimex_benchmark_revisions ENABLE TRIGGER USER")
+    assert service.get_registry(principal()) == head
+    with service.database.connection() as connection, pytest.raises(Conflict, match="integrity"):
+        benchmark_journal.audit_registry(connection)
+    with service.database.connection() as connection:
+        connection.execute("UPDATE regimex_benchmark_checkpoint SET registry='{}'")
+    with pytest.raises(Conflict, match="checkpoint failed integrity"):
+        service.get_registry(principal())
+
+
+def test_migration_adopts_a_full_snapshot_without_changing_its_identity(
+    service: BenchmarkService,
+) -> None:
+    from psycopg.types.json import Jsonb
+
+    from regimex.benchmarks import BenchmarkRegistry, attest_history
+    from regimex.infrastructure.benchmark_journal import audit_registry
+
+    registry = attest_history(
+        BenchmarkRegistry(),
+        source_namespaces=("fixture",),
+        attested_by="admin",
+        statement="Historical inventory.",
+        at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    snapshot = RegistryRevision(revision=0, previous_sha256=None, registry=registry)
+    old_document = snapshot.model_dump(mode="json")
+    old_sha = content_hash(old_document)
+    with service.database.connection() as connection:
+        connection.execute("DROP TABLE regimex_benchmark_checkpoint")
+        connection.execute("UPDATE alembic_version SET version_num='0019_attempt_history'")
+        connection.execute(
+            "INSERT INTO regimex_benchmark_revisions VALUES (0,%s,NULL,%s)",
+            (old_sha, Jsonb(old_document)),
+        )
+    service.database.migrate()
+    with service.database.connection() as connection:
+        assert connection.execute(
+            "SELECT revision FROM regimex_benchmark_checkpoint"
+        ).fetchone() == (0,)
+        assert audit_registry(connection).sha256 == old_sha
+    updated = service.attest(principal(), ("fixture",), "Complete inventory after upgrade.")
+    with service.database.connection() as connection:
+        assert audit_registry(connection) == updated
+        assert connection.execute(
+            "SELECT previous_sha256 FROM regimex_benchmark_revisions WHERE revision=1"
+        ).fetchone() == (old_sha,)
 
 
 def test_source_run_identity_prevents_a_renamed_resampled_benchmark(

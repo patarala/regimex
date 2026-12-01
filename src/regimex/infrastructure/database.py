@@ -21,6 +21,7 @@ from psycopg.types.json import Json, Jsonb
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from regimex.contracts import MAX_INPUT_BYTES
+from regimex.infrastructure.attempt_history import retire_progress
 from regimex.infrastructure.heartbeat_connection import HeartbeatConnection
 from regimex.infrastructure.history_repository import analysis_filters, analysis_scope, search_text
 from regimex.infrastructure.object_store import ObjectInfo
@@ -60,7 +61,7 @@ from regimex.service_contracts import (
 from regimex.storage import json_bytes
 
 _RESULT = TypeAdapter(dict[str, JsonValue])
-_REVISION = "0018_imported_publication"
+_REVISION = "0020_benchmark_checkpoint"
 
 
 def _read_operation(document: object) -> Operation:
@@ -1029,7 +1030,11 @@ class DatabaseRepository:
         return operation
 
     @staticmethod
-    def _save(connection: psycopg.Connection[tuple[object, ...]], operation: Operation) -> None:
+    def _save(
+        connection: psycopg.Connection[tuple[object, ...]],
+        operation: Operation,
+        attempt_failure: OperationFailure | None = None,
+    ) -> None:
         connection.execute(
             "UPDATE regimex_operations SET state=%s,heartbeat_at=%s,document=%s "
             "WHERE operation_id=%s",
@@ -1040,13 +1045,7 @@ class DatabaseRepository:
                 operation.operation_id,
             ),
         )
-        if operation.kind == "training" and operation.state not in {"running", "cancel_requested"}:
-            # A retried fit starts a fresh curve. Successful runs keep their full
-            # history in the model bundle; terminal attempts release preview space.
-            connection.execute(
-                "DELETE FROM regimex_training_progress WHERE operation_id=%s",
-                (operation.operation_id,),
-            )
+        retire_progress(connection, operation, attempt_failure)
 
     @staticmethod
     def _now(
@@ -1071,9 +1070,10 @@ class DatabaseRepository:
     def cancel_operation(self, principal: Principal, operation_id: UUID) -> Operation:
         with self.connection() as connection:
             operation = self._operation(connection, operation_id, lock=True, principal=principal)
-            operation = request_cancel(operation, self._now(connection, operation))
-            self._save(connection, operation)
-            return operation
+            cancelled = request_cancel(operation, self._now(connection, operation))
+            if cancelled is not operation:
+                self._save(connection, cancelled)
+            return cancelled
 
     def claim_operation(self, operation_id: UUID) -> Operation | None:
         with self.connection() as connection:
@@ -1209,7 +1209,7 @@ class DatabaseRepository:
                 operation = fail(operation, token, failure, self._now(connection, operation))
             except ValueError as exc:
                 raise StaleAttempt() from exc
-            self._save(connection, operation)
+            self._save(connection, operation, failure)
             if operation.state == "queued":
                 self._enqueue(connection, operation)
             return operation
@@ -1248,7 +1248,15 @@ class DatabaseRepository:
             for row in rows:
                 operation = _read_operation(row[0])
                 operation = recover_stale(operation, stale_before, max(now, operation.updated_at))
-                self._save(connection, operation)
+                self._save(
+                    connection,
+                    operation,
+                    OperationFailure(
+                        code="infrastructure_failure",
+                        message="The worker stopped renewing its lease.",
+                        retryable=True,
+                    ),
+                )
                 if operation.state == "queued":
                     self._enqueue(connection, operation)
                 recovered.append(operation)
@@ -1310,17 +1318,13 @@ class DatabaseRepository:
                 # A lost delivery consumes an attempt without any time in a worker.
                 recovered_at = self._now(connection, operation)
                 operation = start_attempt(operation, token, recovered_at)
-                operation = fail(
-                    operation,
-                    token,
-                    OperationFailure(
-                        code="infrastructure_failure",
-                        message="The queue delivery ended before the operation could be claimed.",
-                        retryable=True,
-                    ),
-                    recovered_at,
+                failure = OperationFailure(
+                    code="infrastructure_failure",
+                    message="The queue delivery ended before the operation could be claimed.",
+                    retryable=True,
                 )
-                self._save(connection, operation)
+                operation = fail(operation, token, failure, recovered_at)
+                self._save(connection, operation, failure)
                 if operation.state == "queued":
                     self._enqueue(connection, operation)
                 recovered.append(operation)

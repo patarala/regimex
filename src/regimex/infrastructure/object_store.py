@@ -15,7 +15,7 @@ import stat
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Protocol, Self
@@ -30,6 +30,7 @@ _INTERNAL_PREFIX = ".regimex-"
 _LOCK_NAME = _INTERNAL_PREFIX + "lock"
 _CHUNK_BYTES = 1024 * 1024
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+_USAGE_ATTRIBUTE = "user.regimex.committed-usage-v1"
 _VERSION_ATTRIBUTE = "user.regimex.object-version"
 _TEMPORARY_NAME = re.compile(r"\.regimex-temporary-[0-9a-f]{32}\Z")
 _BINDING_NAME = ".regimex-s3-binding.json"
@@ -192,10 +193,12 @@ def _temporary_file(parent: int) -> Iterator[tuple[int, str]]:
     try:
         yield descriptor, name
     finally:
-        os.close(descriptor)
-        # A successful put renamed this file to its immutable key.
-        with suppress(FileNotFoundError):
-            os.unlink(name, dir_fd=parent)
+        try:
+            # A successful put renamed this file to its immutable key.
+            with suppress(FileNotFoundError):
+                os.unlink(name, dir_fd=parent)
+        finally:
+            os.close(descriptor)
 
 
 @contextmanager
@@ -311,6 +314,20 @@ def _linked_payloads(directory: int) -> set[tuple[int, int]]:
     return result
 
 
+@contextmanager
+def _inactive_temporary_file(parent: int, name: str) -> Iterator[int | None]:
+    # A cancelled upload can remove its staging file while inventory walks the
+    # directory. A live upload holds its file lock until close.
+    with ExitStack() as stack:
+        try:
+            descriptor = stack.enter_context(_regular_file(parent, name))
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except FileNotFoundError, BlockingIOError:
+            yield None
+        else:
+            yield descriptor
+
+
 def _incomplete_uploads(root: int) -> tuple[IncompleteUpload, ...]:
     """List abandoned local staging files through the incomplete-upload DTO."""
     results: list[IncompleteUpload] = []
@@ -328,7 +345,9 @@ def _incomplete_uploads(root: int) -> tuple[IncompleteUpload, ...]:
                 key = "/".join((*parents, entry.name))
                 if entry.name.startswith(_INTERNAL_PREFIX):
                     _upload_parts(key)
-                    with _regular_file(directory, entry.name) as descriptor:
+                    with _inactive_temporary_file(directory, entry.name) as descriptor:
+                        if descriptor is None:
+                            continue
                         metadata = os.fstat(descriptor)
                         if metadata.st_nlink == 2:
                             if linked_payloads is None:
@@ -376,6 +395,10 @@ def _abort_local_upload(
         _child_directory(root, parts[:-1], create=False) as parent,
         _regular_file(parent, parts[-1]) as descriptor,
     ):
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ObjectConflictError("the local upload is still active") from exc
         metadata = os.fstat(descriptor)
         observed = datetime.fromtimestamp(max(metadata.st_mtime, metadata.st_ctime), UTC)
         if (
@@ -425,7 +448,42 @@ def _committed_usage(root: int) -> tuple[int, int]:
                 total_bytes += entry.stat(follow_symlinks=False).st_size
             else:
                 raise ValueError("object store must contain only regular files and directories")
+    # An interrupted mutation may have returned before syncing a nested directory.
+    os.fsync(root)
     return count, total_bytes
+
+
+def _set_usage(root: int, record: bytes) -> None:
+    checksum = hashlib.sha256(record).hexdigest().encode("ascii")
+    os.setxattr(root, _USAGE_ATTRIBUTE, checksum + b" " + record)
+    os.fsync(root)
+
+
+def _save_usage(root: int, count: int, size: int) -> None:
+    _set_usage(root, f"{count} {size}".encode("ascii"))
+
+
+def _rebuild_usage(root: int) -> tuple[int, int]:
+    count, size = _committed_usage(root)
+    _save_usage(root, count, size)
+    return count, size
+
+
+def _read_usage(root: int) -> tuple[int, int]:
+    try:
+        raw = os.getxattr(root, _USAGE_ATTRIBUTE)
+    except OSError as exc:
+        if exc.errno != errno.ENODATA:
+            raise
+        return _rebuild_usage(root)
+    checksum, _, record = raw.partition(b" ")
+    if checksum == hashlib.sha256(record).hexdigest().encode("ascii"):
+        if record == b"pending":
+            return _rebuild_usage(root)
+        if re.fullmatch(rb"[0-9]{1,20} [0-9]{1,30}", record):
+            count, size = record.split()
+            return int(count), int(size)
+    raise ObjectIntegrityError("invalid local capacity record; run storage-reconcile-local")
 
 
 class LocalObjectStore:
@@ -510,21 +568,28 @@ class LocalObjectStore:
     ) -> ObjectInfo:
         parts = _key_parts(key)
         _check_digest(expected_sha256)
-        with (
-            self._locked_root(checkpoint=checkpoint) as root,
-            # An earlier writer may have stopped before syncing a new directory entry.
-            _child_directory(root, parts[:-1], create=True, sync_existing=True) as parent,
-        ):
-            with _temporary_file(parent) as (temporary, temporary_name):
-                with (
-                    _local_parent(source, create=False) as (source_parent, source_name),
-                    _regular_file(source_parent, source_name) as source_file,
-                ):
-                    size, checksum = _stream(
-                        source_file, temporary, limit=self.max_object_bytes, checkpoint=checkpoint
-                    )
-                if checksum != expected_sha256:
-                    raise ObjectIntegrityError("upload source SHA-256 mismatch")
+        with ExitStack() as staging:
+            with self._locked_root(checkpoint=checkpoint) as root:
+                # Keep the parent and staging descriptors open across the copy.
+                parent = staging.enter_context(
+                    _child_directory(root, parts[:-1], create=True, sync_existing=True)
+                )
+                temporary, temporary_name = staging.enter_context(_temporary_file(parent))
+                fcntl.flock(temporary, fcntl.LOCK_EX)
+            with (
+                _local_parent(source, create=False) as (source_parent, source_name),
+                _regular_file(source_parent, source_name) as source_file,
+            ):
+                size, checksum = _stream(
+                    source_file, temporary, limit=self.max_object_bytes, checkpoint=checkpoint
+                )
+            if checksum != expected_sha256:
+                raise ObjectIntegrityError("upload source SHA-256 mismatch")
+            os.setxattr(temporary, _VERSION_ATTRIBUTE, uuid.uuid4().hex.encode("ascii"))
+            os.fchmod(temporary, 0o444)
+            os.fsync(temporary)
+
+            with self._locked_root(checkpoint=checkpoint) as root:
                 try:
                     with _regular_file(parent, parts[-1]) as existing:
                         info = _info(
@@ -535,29 +600,30 @@ class LocalObjectStore:
                 if info is not None:
                     if (info.sha256, info.size_bytes) != (checksum, size):
                         raise ObjectConflictError("immutable object key already has other content")
+                    _read_usage(root)
                     os.fsync(parent)
                     return info
-                count, committed_bytes = _committed_usage(root)
+                count, committed_bytes = _read_usage(root)
                 if count >= _MAX_COMMITTED_ENTRIES:
                     raise ObjectCapacityError("local inventory has reached its entry limit")
                 if committed_bytes + size > self.max_total_bytes:
                     raise ObjectCapacityError("object store exceeds committed-payload capacity")
-                os.setxattr(temporary, _VERSION_ATTRIBUTE, uuid.uuid4().hex.encode("ascii"))
-                os.fchmod(temporary, 0o444)
-                os.fsync(temporary)
                 if checkpoint is not None:
                     checkpoint()
-                # Every store writer holds the root lock, including the check for
-                # an existing key above. Rename publishes a single directory entry.
-                os.rename(
-                    temporary_name,
-                    parts[-1],
-                    src_dir_fd=parent,
-                    dst_dir_fd=parent,
+                # Persist the intent before publishing. Any interruption leaves
+                # either an exact count or a marker requiring an inventory.
+                _set_usage(root, b"pending")
+                os.rename(temporary_name, parts[-1], src_dir_fd=parent, dst_dir_fd=parent)
+                os.fsync(parent)
+                _save_usage(root, count + 1, committed_bytes + size)
+                return ObjectInfo(
+                    key=key, size_bytes=size, sha256=checksum, version_id=_stored_version(temporary)
                 )
-            os.fsync(parent)
-            with _regular_file(parent, parts[-1]) as committed:
-                return _info(key, committed, limit=self.max_object_bytes, checkpoint=checkpoint)
+
+    def reconcile_usage(self) -> tuple[int, int]:
+        """Recount the committed files and replace the persisted local quota."""
+        with self._locked_root() as root:
+            return _rebuild_usage(root)
 
     def stat(self, key: str, *, checkpoint: Callable[[], None] | None = None) -> ObjectInfo:
         parts = _key_parts(key)
@@ -645,8 +711,15 @@ class LocalObjectStore:
         ):
             if _info(expected.key, source, limit=self.max_object_bytes) != expected:
                 raise ObjectConflictError("conditional deletion received stale object information")
+            count, committed_bytes = _read_usage(root)
+            if count < 1 or committed_bytes < expected.size_bytes:
+                raise ObjectIntegrityError(
+                    "inconsistent local capacity; run storage-reconcile-local"
+                )
+            _set_usage(root, b"pending")
             os.unlink(parts[-1], dir_fd=parent)
             os.fsync(parent)
+            _save_usage(root, count - 1, committed_bytes - expected.size_bytes)
 
     def inventory(self) -> tuple[StoredVersion, ...]:
         """List bounded immutable generations, preserving unverified private files."""

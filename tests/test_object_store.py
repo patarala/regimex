@@ -592,3 +592,91 @@ def test_invalid_capacity_configuration_fails(
 ) -> None:
     with pytest.raises(ValueError):
         store(tmp_path / "objects", object_limit=object_limit, total_limit=total_limit)
+
+
+def test_slow_upload_does_not_block_readers_writers_or_list_as_abandoned(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    objects = store(tmp_path / "objects")
+    upload = source(tmp_path)
+    known = objects.put("known", upload, expected_sha256=checksum(b"payload"))
+    copying, release = Event(), Event()
+    read = os.read
+
+    def slow_read(fd: int, size: int) -> bytes:
+        if current_thread().name.startswith("slow-upload"):
+            copying.set()
+            assert release.wait(5)
+        return read(fd, size)
+
+    monkeypatch.setattr(os, "read", slow_read)
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="slow-upload") as pool:
+        pending = pool.submit(objects.put, "slow", upload, expected_sha256=known.sha256)
+        try:
+            assert copying.wait(5)
+            assert objects.stat(known.key) == known
+            assert objects.list_multipart_uploads() == ()
+            other = objects.put("fast", upload, expected_sha256=known.sha256)
+        finally:
+            release.set()
+        assert pending.result(timeout=5).sha256 == other.sha256
+
+
+def test_local_usage_adopts_existing_payloads_once_and_supports_offline_recount(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    objects = store(tmp_path / "objects", object_limit=4, total_limit=8)
+    upload = source(tmp_path, data=b"four")
+    first = objects.put("one", upload, expected_sha256=checksum(b"four"))
+    os.removexattr(objects.root, object_store._USAGE_ATTRIBUTE)
+    second = objects.put("two", upload, expected_sha256=first.sha256)
+    with monkeypatch.context() as patch:
+
+        def unexpected_scan(directory: int) -> tuple[int, int]:
+            pytest.fail("A clean quota record must avoid an inventory walk")
+
+        patch.setattr(object_store, "_committed_usage", unexpected_scan)
+        with pytest.raises(ObjectCapacityError):
+            objects.put("three", upload, expected_sha256=first.sha256)
+        objects.delete(first)
+        objects.put("three", upload, expected_sha256=second.sha256)
+    os.setxattr(objects.root, object_store._USAGE_ATTRIBUTE, b"broken")
+    with pytest.raises(ObjectIntegrityError, match="storage-reconcile-local"):
+        objects.delete(second)
+    assert objects.reconcile_usage() == (2, 8)
+    objects.delete(second)
+    assert objects.reconcile_usage() == (1, 4)
+
+
+@pytest.mark.parametrize("operation", ["put", "delete"])
+def test_restart_recovers_capacity_after_namespace_change_before_quota_commit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+) -> None:
+    objects = store(tmp_path / "objects", object_limit=4, total_limit=4)
+    upload = source(tmp_path, data=b"four")
+    digest = checksum(b"four")
+    known = objects.put("old", upload, expected_sha256=digest)
+    if operation == "put":
+        objects.delete(known)
+    with monkeypatch.context() as patch:
+
+        def interrupted(root: int, count: int, size: int) -> None:
+            raise OSError("interrupted quota commit")
+
+        patch.setattr(object_store, "_save_usage", interrupted)
+        with pytest.raises(OSError, match="interrupted quota"):
+            if operation == "put":
+                objects.put("new", upload, expected_sha256=digest)
+            else:
+                objects.delete(known)
+    restarted = store(objects.root, object_limit=4, total_limit=4)
+    if operation == "put":
+        with pytest.raises(ObjectCapacityError):
+            restarted.put("another", upload, expected_sha256=digest)
+        restarted.delete(restarted.stat("new"))
+    restarted.put("another", upload, expected_sha256=digest)
+    assert restarted.reconcile_usage() == (1, 4)

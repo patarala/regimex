@@ -31,6 +31,7 @@ from regimex.admin_contracts import (
     ReferenceSetRecord,
     RequestDigest,
     TrainingArchiveFilter,
+    TrainingAttempt,
     TrainingMetrics,
     TrainingProgress,
     TrainingRunName,
@@ -644,6 +645,37 @@ class AdminRepository:
                 "WITH ORDINALITY AS batch(measurement,n) ON CONFLICT DO NOTHING",
                 (run_id, operation.attempt, first_cursor, Jsonb(points)),
             )
+
+    def training_attempts(self, principal: Principal, run_id: UUID) -> tuple[TrainingAttempt, ...]:
+        self.database._admin(principal)
+        with self.database.connection() as connection:
+            run = self.database._operation(connection, run_id, principal=principal)
+            if run.kind != "training":
+                raise NotFound()
+            rows = connection.execute(
+                "SELECT attempt,outcome,ended_at,failure,recorded_points,measurements "
+                "FROM regimex_training_attempts WHERE operation_id=%s ORDER BY attempt DESC",
+                (run_id,),
+            ).fetchall()
+        attempts = []
+        for attempt, outcome, ended_at, failure, count, measurements in rows:
+            history: dict[HistorySeries, list[ProgressPoint]] = {}
+            for measurement in cast(list[object], measurements):
+                point = _POINT.model_validate(measurement).root
+                history.setdefault(point.series, []).append(point)
+            attempts.append(
+                TrainingAttempt.model_validate(
+                    dict(
+                        attempt=attempt,
+                        outcome=outcome,
+                        ended_at=ended_at,
+                        failure=failure,
+                        recorded_points=count,
+                        history=history,
+                    )
+                )
+            )
+        return tuple(attempts)
 
     def training_progress(
         self, principal: Principal, run_id: UUID, *, attempt: int | None, after: int

@@ -1427,7 +1427,11 @@ def test_report_result_and_object_registration_rollback_then_retry_together(
     original_save = service.repository._save
     uncommitted_keys: list[str] = []
 
-    def fail_final_save(connection: Connection[tuple[object, ...]], operation: Operation) -> None:
+    def fail_final_save(
+        connection: Connection[tuple[object, ...]],
+        operation: Operation,
+        attempt_failure: OperationFailure | None = None,
+    ) -> None:
         if operation.state == "succeeded":
             row = connection.execute(
                 "SELECT object_key FROM regimex_analysis_reports WHERE analysis_id=%s",
@@ -1443,7 +1447,7 @@ def test_report_result_and_object_registration_rollback_then_retry_together(
                 "SELECT 1 FROM regimex_objects WHERE object_key=%s", (row[0],)
             ).fetchone() == (1,)
             raise OSError("deliberate interruption before the final operation commit")
-        original_save(connection, operation)
+        original_save(connection, operation, attempt_failure)
 
     monkeypatch.setattr(service.repository, "_save", fail_final_save)
     failed = service.run_analysis(queued.operation.operation_id)

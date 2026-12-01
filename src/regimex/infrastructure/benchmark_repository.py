@@ -1,11 +1,9 @@
 """Serialized benchmark revisions and transaction-bound scientific access checks."""
 
-import hashlib
 from collections.abc import Callable
 from typing import cast
 
 import psycopg
-from psycopg.types.json import Jsonb
 
 from regimex.admin_contracts import DatasetRecord, EvaluationSpec, ReferenceSetRecord, TrainingSpec
 from regimex.benchmark_contracts import (
@@ -21,13 +19,12 @@ from regimex.benchmarks import (
     BenchmarkRegistry,
     BenchmarkReservation,
     DirectionSemantics,
-    RegistryRevision,
     _member_keys,
-    _preserves_history,
     exposure_keys_overlap,
 )
 from regimex.data_catalog import CURRENT_TRAINING_SEMANTICS
 from regimex.infrastructure.admin_repository import AdminRepository
+from regimex.infrastructure.benchmark_journal import append_registry, load_registry
 from regimex.infrastructure.database import DatabaseRepository
 from regimex.service_contracts import Conflict, Forbidden, ModelRecord, NotFound, Principal
 from regimex.storage import json_bytes
@@ -47,57 +44,8 @@ class BenchmarkRepository:
             "current_schema() || ':regimex-benchmark-registry',0))"
         )
 
-    @staticmethod
-    def load(connection: Connection) -> RegistryState:
-        previous = BenchmarkRegistry()
-        previous_sha256 = None
-        revision_number = -1
-        for row in connection.execute(
-            "SELECT revision,sha256,previous_sha256,document "
-            "FROM regimex_benchmark_revisions ORDER BY revision"
-        ):
-            revision = RegistryRevision.model_validate_json(json_bytes(row[3]))
-            checksum = hashlib.sha256(json_bytes(revision.model_dump(mode="json"))).hexdigest()
-            if (
-                revision.revision != revision_number + 1
-                or revision.revision != row[0]
-                or revision.previous_sha256 != previous_sha256
-                or revision.previous_sha256 != row[2]
-                or checksum != row[1]
-            ):
-                raise Conflict("The immutable benchmark revision chain failed integrity checks.")
-            try:
-                _preserves_history(previous, revision.registry)
-            except ValueError as exc:
-                raise Conflict("The benchmark revision rewrites historical evidence.") from exc
-            previous = revision.registry
-            previous_sha256 = checksum
-            revision_number = revision.revision
-        return RegistryState(revision=revision_number, sha256=previous_sha256, registry=previous)
-
-    @staticmethod
-    def append(
-        connection: Connection, state: RegistryState, registry: BenchmarkRegistry
-    ) -> RegistryState:
-        registry = BenchmarkRegistry.model_validate_json(registry.model_dump_json())
-        _preserves_history(state.registry, registry)
-        if registry == state.registry:
-            return state
-        revision = RegistryRevision(
-            revision=state.revision + 1, previous_sha256=state.sha256, registry=registry
-        )
-        checksum = hashlib.sha256(json_bytes(revision.model_dump(mode="json"))).hexdigest()
-        connection.execute(
-            "INSERT INTO regimex_benchmark_revisions (revision,sha256,previous_sha256,document) "
-            "VALUES (%s,%s,%s,%s)",
-            (
-                revision.revision,
-                checksum,
-                state.sha256,
-                Jsonb(revision.model_dump(mode="json")),
-            ),
-        )
-        return RegistryState(revision=revision.revision, sha256=checksum, registry=registry)
+    load = staticmethod(load_registry)
+    append = staticmethod(append_registry)
 
     def get_registry(self, principal: Principal) -> RegistryState:
         self.database._admin(principal)

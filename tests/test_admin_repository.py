@@ -1126,6 +1126,16 @@ def test_training_progress_pages_are_attempt_scoped_and_released(
 
     retry = OperationFailure(code="infrastructure_failure", message="Unavailable", retryable=True)
     assert repository.database.fail_operation(run_id, first, retry).state == "queued"
+    (diagnostic,) = repository.training_attempts(principal(), run_id)
+    assert diagnostic.outcome == "retry" and diagnostic.attempt == 1 and diagnostic.failure == retry
+    assert diagnostic.recorded_points == len(points)
+    sampled = diagnostic.model_dump()["history"]["candidates"]
+    assert len(sampled) == 256
+    assert sampled[0] == points[0] and sampled[-1] == points[-1]
+    with pytest.raises(NotFound):
+        repository.training_attempts(principal("other"), run_id)
+    with pytest.raises(Forbidden):
+        repository.training_attempts(principal(admin=False), run_id)
     second = claim(repository, run_id)
     with pytest.raises(StaleAttempt):
         repository.append_training_progress(run_id, first, 1, points[:1])
@@ -1143,11 +1153,34 @@ def test_training_progress_pages_are_attempt_scoped_and_released(
     next_page = repository.training_progress(principal(), run_id, attempt=2, after=1)
     assert next_page.cursor == 2 and next_page.model_dump()["history"] == {"fits": [fit]}
     repository.complete_training(run_id, second, candidate(spec), metrics=training_metrics(spec))
+    assert repository.training_attempts(principal(), run_id) == (diagnostic,)
     assert not repository.training_progress(principal(), run_id, attempt=None, after=0).history
     with repository.database.connection() as connection:
         assert connection.execute("SELECT count(*) FROM regimex_training_progress").fetchone() == (
             0,
         )
+
+
+def test_failed_attempt_retains_sparse_validation_checks(repository: AdminRepository) -> None:
+    _, spec = ready_training(repository)
+    run = repository.submit(principal(), spec, idempotency_key="sparse-checks")
+    token = claim(repository, run.run_id)
+    for start in (1, 513):
+        rows: list[dict[str, JsonValue]] = []
+        for step in range(start, start + 512):
+            point: dict[str, JsonValue] = {"seed": 11, "update": step, "training_loss": 1.0}
+            if step % 4 == 0:
+                point["validation_segment_macro_f1"] = 0.6
+            rows.append(point)
+        repository.append_training_progress(run.run_id, token, start, rows)
+    failure = OperationFailure(code="capacity_limit", message="Scratch space exhausted.")
+    repository.database.fail_operation(run.run_id, token, failure)
+    (attempt,) = repository.training_attempts(principal(), run.run_id)
+    updates = attempt.model_dump()["history"]["updates"]
+    assert attempt.failure == failure and attempt.outcome == "failed"
+    assert attempt.recorded_points == 1024 and len(updates) == 256
+    assert (updates[0]["update"], updates[-1]["update"]) == (1, 1024)
+    assert sum("validation_segment_macro_f1" in row for row in updates) > 250
 
 
 def test_lost_training_deliveries_count_as_queue_time(repository: AdminRepository) -> None:
@@ -1378,6 +1411,11 @@ def test_cancelled_training_cannot_register_candidate(repository: AdminRepositor
             run.run_id, token, candidate(spec), metrics=training_metrics(spec)
         )
     assert not repository.training_progress(principal(), run.run_id, attempt=None, after=0).history
+    (attempt,) = repository.training_attempts(principal(), run.run_id)
+    assert attempt.outcome == "cancelled" and attempt.recorded_points == 1
+    assert attempt.model_dump()["history"]["candidates"] == [row]
+    repository.database.cancel_operation(principal(), run.run_id)
+    assert repository.training_attempts(principal(), run.run_id) == (attempt,)
     with pytest.raises(NotFound):
         repository.database.get_model(spec.model_version_id)
 

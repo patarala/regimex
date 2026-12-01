@@ -1109,6 +1109,8 @@ def test_http_lifecycle_trains_evaluates_publishes_and_analyzes(
     progress = context.client.get(run_path + "/progress", headers=headers)
     assert progress.status_code == 200, progress.text
     assert progress.json() == {"attempt": 0, "cursor": 0, "has_more": False, "history": {}}
+    attempts = context.client.get(run_path + "/attempts", headers=headers)
+    assert attempts.status_code == 200 and attempts.json() == []
     archive_path = "/api/v1/training-runs/archive"
     archive = {"run_ids": [str(run.run_id)], "archived": True}
     assert context.client.patch(archive_path, json=archive, headers=headers).status_code == 409

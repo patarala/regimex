@@ -49,7 +49,7 @@ from regimex.model_registry import (
     TreeDepth,
     canonical_architecture_id,
 )
-from regimex.operations import Operation, Sha256
+from regimex.operations import Operation, OperationFailure, Sha256
 from regimex.service_contracts import RegistryIdentifier
 from regimex.storage import json_bytes
 
@@ -569,6 +569,15 @@ class TrainingProgress(StrictModel):
     attempt: Annotated[int, Field(ge=0)]
     cursor: Annotated[int, Field(ge=0, le=MAX_PROGRESS_POINTS)]
     has_more: bool
+    history: dict[HistorySeries, list[ProgressPoint]]
+
+
+class TrainingAttempt(StrictModel):
+    attempt: Annotated[int, Field(gt=0)]
+    outcome: Literal["failed", "cancelled", "retry"]
+    ended_at: AwareDatetime
+    failure: OperationFailure | None
+    recorded_points: Annotated[int, Field(ge=0)]
     history: dict[HistorySeries, list[ProgressPoint]]
 
 

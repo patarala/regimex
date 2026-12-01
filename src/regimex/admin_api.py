@@ -43,6 +43,7 @@ from regimex.admin_contracts import (
     RequestFingerprint,
     SplitPolicy,
     TrainingArchiveFilter,
+    TrainingAttempt,
     TrainingMetrics,
     TrainingProgress,
     TrainingRunName,
@@ -128,6 +129,10 @@ class AdminAPIService(Protocol):
     ) -> tuple[AdminRunRecord, ...]: ...
 
     def training_metrics(self, principal: Principal, run_id: UUID) -> TrainingMetrics: ...
+
+    def training_attempts(
+        self, principal: Principal, run_id: UUID
+    ) -> tuple[TrainingAttempt, ...]: ...
 
     def training_progress(
         self, principal: Principal, run_id: UUID, *, attempt: int | None, after: int
@@ -903,6 +908,10 @@ def install_admin_routes(
     @app.post("/api/v1/training-runs/{run_id}/weights/deletion-preview")
     def preview_weight_deletion(run_id: UUID, identity: Identity) -> DeletionPreview:
         return service.preview_weight_deletion(identity, run_id)
+
+    @app.get("/api/v1/training-runs/{run_id}/attempts")
+    def training_attempts(run_id: UUID, identity: Identity) -> tuple[TrainingAttempt, ...]:
+        return service.training_attempts(identity, run_id)
 
     @app.get("/api/v1/training-runs/{run_id}/progress")
     def training_progress(
