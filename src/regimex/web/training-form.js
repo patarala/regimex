@@ -59,7 +59,7 @@ export function createTrainingForm({session, eachPage, navigate}) {
   let currentArchitecture = null;
   let sourceConfiguration = null;
   let jsonBase = null, importedBody = null;
-  let converting = false, loading = false, analysisProfile;
+  let converting = false, loading = false, catalogReady = false, analysisProfile;
   const jsonField = $("training-json");
   const architectureDrafts = new Map();
   const policy = createTrainingPolicy($("training-policy"));
@@ -99,6 +99,9 @@ export function createTrainingForm({session, eachPage, navigate}) {
   }
   function updateSubmit() {
     const locked = busy || converting;
+    preparation.setFormReady(catalogReady && !loading && !locked);
+    $("training-fields").disabled = Boolean(jsonBase || sourceConfiguration);
+    $("training-parameters").disabled = !currentArchitecture;
     $("training-edit-mode").disabled = locked || loading;
     $("training-discard-json").disabled = locked;
     $("training-json").readOnly = locked;
@@ -172,9 +175,9 @@ export function createTrainingForm({session, eachPage, navigate}) {
     }
     if (valid()) { loading = false; updateSubmit(); }
   }
-  async function usePreparedData(outputs, benchmark) {
+  async function usePreparedData(outputs, benchmark, preparationCurrent) {
     if (jsonBase) throw new Error("Switch to the form to select the prepared data.");
-    const stamp = ++generation, valid = () => generation === stamp;
+    const stamp = generation, valid = () => generation === stamp && preparationCurrent();
     const [dataset, options] = await Promise.all([
       session.json(api + "datasets/" + encodeURIComponent(outputs.development)),
       datasetOptions(outputs.development, valid),
@@ -208,6 +211,9 @@ export function createTrainingForm({session, eachPage, navigate}) {
     }
     if ($("training-config").hidden) {
       $("training-name").value = draft?.["training-name"] || "";
+      for (const id of runtimes) $(id).value = draft?.[id] ?? "";
+      $("training-form-settings").open = Boolean(draft?.policyExpanded);
+      $("training-advanced-settings").open = Boolean(draft?.advancedExpanded);
       analysisProfile = draft?.analysisProfile;
       importedBody = draft?.importedBody;
       if (draft?.jsonBase) showEditor(draft.jsonBase, draft.jsonText);
@@ -219,6 +225,7 @@ export function createTrainingForm({session, eachPage, navigate}) {
   async function loadCatalog() {
     const stamp = ++generation, valid = () => generation === stamp;
     firstDataset.hidden = true;
+    catalogReady = false;
     loading = true;
     feedback();
     for (const id of selectors) choices(id, [], "Loading…");
@@ -230,6 +237,7 @@ export function createTrainingForm({session, eachPage, navigate}) {
         eachPage(api + "architectures", valid),
       ]);
       if (!valid()) return;
+      catalogReady = true;
       choices("training-dataset", datasets.filter(row => row.partitions.train && row.partitions.validation)
         .map(row => [row.dataset_id, datasetName(row.dataset_id) + " · " + row.partitions.train +
           " training · " + row.partitions.validation + " validation"]), "No development datasets");
@@ -259,13 +267,9 @@ export function createTrainingForm({session, eachPage, navigate}) {
           sourceConfiguration = null;
           loading = false;
           updateSubmit();
+          if (document.activeElement === $("training-config-title")) $("training-name").focus();
         }
         return;
-      }
-      if (draft) {
-        for (const id of runtimes) $(id).value = draft[id] ?? "";
-        $("training-form-settings").open = draft.policyExpanded;
-        $("training-advanced-settings").open = draft.advancedExpanded;
       }
       await loadDataset();
     } catch (error) {
@@ -283,16 +287,26 @@ export function createTrainingForm({session, eachPage, navigate}) {
       sourceConfiguration = null;
       architectureDrafts.clear();
     } else if (!$("training-config").hidden) {
-      if (currentArchitecture) {
-        saveArchitecture();
-        draft = Object.fromEntries([...selectors, ...runtimes].map(id => [id, $(id).value]));
-        draft.policyExpanded = $("training-form-settings").open;
-        draft.advancedExpanded = $("training-advanced-settings").open;
+      saveArchitecture();
+      draft = {...draft};
+      if (catalogReady) {
+        const dataset = $("training-dataset").value;
+        const sameDataset = draft["training-dataset"] === dataset;
+        if (!$("training-dataset").disabled) draft["training-dataset"] = dataset;
+        if (!$("training-architecture").disabled) draft["training-architecture"] = $("training-architecture").value;
+        for (const id of dependent) {
+          // A disabled loading placeholder carries no selection for the draft.
+          if (!$(id).disabled) draft[id] = $(id).value;
+          else if (!sameDataset) delete draft[id];
+        }
       }
-      draft = {...draft, "training-name": $("training-name").value, analysisProfile,
-        importedBody, jsonBase, jsonText: jsonField.value};
+      for (const id of runtimes) draft[id] = $(id).value;
+      Object.assign(draft, {"training-name": $("training-name").value, analysisProfile,
+        policyExpanded: $("training-form-settings").open, advancedExpanded: $("training-advanced-settings").open,
+        importedBody, jsonBase, jsonText: jsonField.value});
     }
     generation++;
+    catalogReady = false;
     architectures.clear();
     loading = false;
     converting = false;
@@ -344,7 +358,6 @@ export function createTrainingForm({session, eachPage, navigate}) {
   function showEditor(base, text = base ?? "") {
     jsonBase = base;
     $("training-fields").hidden = Boolean(base);
-    $("training-fields").disabled = Boolean(base);
     $("training-json-panel").hidden = !base;
     $("training-edit-mode").textContent = base ? "Use form" : "Edit JSON";
     jsonField.value = text;
@@ -418,7 +431,7 @@ export function createTrainingForm({session, eachPage, navigate}) {
           missing && "Choose the missing dataset, labels or benchmark to continue."].filter(Boolean).join(" "));
       }
       showEditor(null);
-      $("training-name").focus();
+      if (!fromRun) $("training-name").focus();
     } catch (error) {
       if (valid()) throw error;
     } finally {

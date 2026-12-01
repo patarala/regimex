@@ -176,11 +176,129 @@ def test_preparation_restores_simulation_data_after_reload(
         if custom is None:
             page.get_by_role("link", name="New preparation").click()
         else:
+            preparation_id = parse_qs(urlsplit(page.url).query)["preparation"]
+            page.get_by_label("Run history view").select_option("archived")
+            expect(page.get_by_text("No archived runs.")).to_be_visible()
+            assert parse_qs(urlsplit(page.url).query) == {
+                "preparation": preparation_id,
+                "view": ["archived"],
+            }
+            expect(population).to_be_disabled()
+            expect(page.get_by_label("Development experiments")).to_have_value("48")
             page.get_by_role("button", name="New run", exact=True).click()
             expect(page.get_by_role("heading", name="New training run")).to_be_focused()
             expect(page.get_by_role("button", name="New run", exact=True)).to_be_hidden()
         expect(population).to_have_value("exchange")
         expect(page.get_by_label("Development experiments")).to_have_value("48")
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("leave", [False, True], ids=["delayed-catalog", "new-preparation"])
+def test_using_prepared_data_waits_for_the_catalog_and_respects_newer_navigation(
+    browser: Any,
+    leave: bool,
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.benchmarks["prepared"] = ["reserved"]
+    page = browser.new_page()
+    pending_catalog: list[Any] = []
+    pending_dataset: list[Any] = []
+    prep_url = f"{ORIGIN}/training/new?preparation={UUID(int=7)}"
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route("**/api/v1/architectures?*", lambda route: pending_catalog.append(route))
+    page.route("**/api/v1/datasets/prepared", lambda route: pending_dataset.append(route))
+    page.route(
+        "**/api/v1/training-preparations/*",
+        lambda r: r.fulfill(
+            json={
+                "request": {"development": 12, "final": 5, "steps": 64},
+                "outputs": {
+                    "development": "prepared",
+                    "train": "prepared-train",
+                    "validation": "prepared-validation",
+                    "test": "test",
+                },
+                "benchmark_id": "reserved",
+            }
+        ),
+    )
+    try:
+        page.goto(prep_url)
+        use = page.get_by_role("button", name="Use prepared data")
+        expect(use).to_be_visible()
+        if not leave:
+            expect(use).to_be_disabled()
+        api.dispatch(pending_catalog.pop())
+        expect(use).to_be_enabled()
+        dataset = page.get_by_label("Development dataset")
+        expect(dataset).to_have_value("development")
+        with page.expect_request("**/api/v1/datasets/prepared"):
+            use.click()
+        if leave:
+            page.get_by_role("link", name="New preparation").click()
+            expect(page).to_have_url(ORIGIN + "/training/new")
+        with page.expect_request_finished(lambda req: req.url.endswith("/datasets/prepared")):
+            pending_dataset.pop().fulfill(
+                json={"dataset_id": "prepared", "partitions": {"train": 4, "validation": 2}}
+            )
+        expect(page).to_have_url(ORIGIN + "/training/new")
+        expect(dataset).to_have_value("development" if leave else "prepared")
+        expect(page.get_by_label("Reserved benchmark")).to_have_value(
+            "selection-v1" if leave else "reserved"
+        )
+        expect(page.get_by_role("button", name="Start training")).to_be_enabled()
+    finally:
+        page.close()
+
+
+def test_saved_preparations_clear_between_admin_sessions(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page()
+    principal = {"owner_id": "first", "role": "admin"}
+    account = {"principal": principal, "csrf_token": "test"}
+    held: list[Any] = []
+    saved = {
+        "workspace_url": f"/training/new?preparation={UUID(int=7)}",
+        "created_at": "2026-01-01T12:00:00Z",
+        "benchmark_id": "reserved",
+    }
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    page.route(
+        "**/api/v1/session",
+        lambda r: (
+            r.fulfill(status=204) if r.request.method == "DELETE" else r.fulfill(json=account)
+        ),
+    )
+    page.route(
+        "**/training-preparations?*",
+        lambda r: (
+            r.fulfill(json={"items": [saved]})
+            if principal["owner_id"] == "first"
+            else held.append(r)
+        ),
+    )
+    try:
+        page.goto(ORIGIN + "/training/new")
+        prepare = page.get_by_text("Prepare training data", exact=True)
+        recent = page.get_by_text("Saved preparations", exact=True)
+        prepare.click()
+        recent.click()
+        link = page.locator("#preparation-list a")
+        expect(link).to_have_attribute("href", saved["workspace_url"])
+        page.get_by_role("button", name="Sign out").click()
+        principal["owner_id"] = "second"
+        page.get_by_label("Access token").fill("second-admin")
+        page.get_by_role("button", name="Sign in", exact=True).click()
+        page.get_by_role("link", name="Training", exact=True).click()
+        page.get_by_role("button", name="New run", exact=True).click()
+        prepare.click()
+        with page.expect_request("**/training-preparations?*"):
+            recent.click()
+        expect(link).to_have_count(0)
+        held.pop().fulfill(json={"items": []})
+        expect(page.get_by_text("No saved preparations.")).to_be_visible()
     finally:
         page.close()
 

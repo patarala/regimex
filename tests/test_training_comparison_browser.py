@@ -48,9 +48,15 @@ def test_copy_training_into_an_editable_draft(browser: Any, closed: bool) -> Non
         expect(settings).to_contain_text("9007199254740993")
         expect(settings).to_contain_text('"architecture_id": "tcn"')
         expect(settings).not_to_contain_text("model_version_id")
-        page.get_by_role("button", name="New run from this run").click()
+        held: list[Any] = []
+        page.route("**/training-options/benchmarks?*", lambda r: held.append(r), times=1)
+        with page.expect_request("**/training-options/benchmarks?*"):
+            page.get_by_role("button", name="New run from this run").click()
         expect(page).to_have_url(f"{ORIGIN}/training/new")
         name = page.get_by_role("textbox", name="Run name (optional)")
+        expect(name).to_be_disabled()
+        expect(page.get_by_label("Development dataset")).to_be_disabled()
+        held.pop().fallback()
         expect(name).to_have_value("Morning")
         benchmark = page.get_by_label("Reserved benchmark", exact=True)
         start = page.get_by_role("button", name="Start training")

@@ -161,13 +161,14 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   const archive = createRunArchive({session, apply: setArchived, renderRows,
     compare: ids => navigate(runPath("compare", view, ids))});
   const runsToggle = $("training-runs-toggle");
-  function runPath(id, filter = view, ids = comparedIds) {
+  function runPath(id, filter = view, ids = comparedIds, preparation = null) {
     const query = new URLSearchParams();
     if (filter !== "active") query.set("view", filter);
     if (id === "compare" && ids.length === 2) {
       query.set("left", ids[0]);
       query.set("right", ids[1]);
     }
+    if (id === "new" && preparation) query.set("preparation", preparation);
     return "/training" + (id ? "/" + encodeURIComponent(id) : "") + (query.size ? "?" + query : "");
   }
   const comparison = createTrainingComparison({readRun, session, runPath, duration, onStateChange: list});
@@ -804,7 +805,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     runsToggle.setAttribute("aria-expanded", String(runsToggle.getAttribute("aria-expanded") !== "true"));
   });
   $("training-history-view").addEventListener("change", event => {
-    void navigate(runPath(target, event.target.value));
+    void navigate(runPath(target, event.target.value, comparedIds, preparationId));
   });
   function discardDraft() {
     submissionStatus();

@@ -20,7 +20,7 @@ export function createDataPreparation({session, navigate, onUse}) {
   const sizes = [$("preparation-development"), $("preparation-final")];
   const defaults = sizes.map(input => input.valueAsNumber);
   const schemaLimit = Number(sizes[0].max);
-  let id, record, inventory, pending, olderSetup, timer, busy = false, limitReady = false;
+  let id, record, inventory, pending, olderSetup, timer, busy = false, limitReady = false, formReady = false;
   let revision = 0, historyRevision = 0, historyOffset = 0, retryDelay = 1500;
   const active = stamp => stamp === revision && session.value?.principal.role === "admin";
 
@@ -73,7 +73,7 @@ export function createDataPreparation({session, navigate, onUse}) {
     $("preparation-sources").textContent = review ? inventory.source_namespaces.join("\n") : "";
     check.disabled = busy;
     action.hidden = Boolean(record && !failed && !review && !ready && !error);
-    action.disabled = busy || (!id && !limitReady) || (review && !check.checked);
+    action.disabled = busy || (!id && !limitReady) || (review && !check.checked) || (ready && !formReady);
     action.textContent = ready ? "Use prepared data" : review ? "Reserve benchmark" : failed ? "Retry stage"
       : id ? "Refresh preparation" : pending ? "Retry request" : "Generate datasets";
     $("preparation-new").hidden = !id;
@@ -120,6 +120,9 @@ export function createDataPreparation({session, navigate, onUse}) {
     ++historyRevision;
     clearTimeout(timer);
     record = id = inventory = pending = olderSetup = null;
+    historyOffset = 0;
+    $("preparation-list").replaceChildren();
+    $("preparation-previous").hidden = $("preparation-next").hidden = true;
     busy = false;
     check.checked = false;
     recent.open = panel.open = false;
@@ -165,7 +168,7 @@ export function createDataPreparation({session, navigate, onUse}) {
   });
   async function submit(event) {
     event.preventDefault();
-    if (busy || (!id && !limitReady) || session.value?.principal.role !== "admin") return;
+    if (action.disabled || session.value?.principal.role !== "admin") return;
     clearTimeout(timer);
     const stamp = ++revision;
     busy = true;
@@ -178,7 +181,7 @@ export function createDataPreparation({session, navigate, onUse}) {
         const accepted = await session.json(api + "/" + pending.id, {method: "PUT", body: request});
         if (active(stamp)) await navigate(accepted.workspace_url);
       } else if (record?.benchmark_id && !record.selection_closed) {
-        const used = await onUse(record.outputs, record.benchmark_id);
+        const used = await onUse(record.outputs, record.benchmark_id, () => active(stamp));
         if (!active(stamp)) return;
         if (used) {
           await navigate("/training/new");
@@ -255,5 +258,9 @@ export function createDataPreparation({session, navigate, onUse}) {
     if (!id) { counts(); show(); }
   }
   function open(idToShow) { limitReady = false; select(idToShow); }
-  return {open, select, close, setExperimentLimit};
+  function setFormReady(ready) {
+    formReady = ready;
+    if (record?.benchmark_id && !record.selection_closed) action.disabled = busy || !ready;
+  }
+  return {open, select, close, setExperimentLimit, setFormReady};
 }

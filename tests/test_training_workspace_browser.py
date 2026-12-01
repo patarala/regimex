@@ -2646,6 +2646,51 @@ def test_live_candidate_chart_recovers_from_errors_and_ignores_a_stale_attempt(
         page.close()
 
 
+def test_leaving_during_reference_loading_keeps_usable_draft_selections(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.benchmarks["other"] = ["other-first", "other-second"]
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    train_refs = [
+        {"reference_set_id": f"other-{i}", "partition": "train", "current_training_profile": True}
+        for i in range(100)
+    ]
+    page.route(
+        "**/reference-sets?dataset_id=other&*offset=0",
+        lambda r: r.fulfill(json={"items": train_refs}),
+    )
+    held: list[Any] = []
+    try:
+        page.goto(ORIGIN + "/training")
+        page.get_by_role("button", name="New run", exact=True).click()
+        start = page.get_by_role("button", name="Start training")
+        expect(start).to_be_enabled()
+        dataset = page.get_by_label("Development dataset")
+        benchmark = page.get_by_label("Reserved benchmark")
+        refs = "**/reference-sets?dataset_id=other&*offset=100"
+        page.route(refs, lambda route: held.append(route), times=1)
+        with page.expect_request(refs):
+            dataset.select_option("other")
+        page.go_back()
+        page.go_forward()
+        expect(benchmark).to_have_value("other-first")
+        expect(start).to_be_enabled()
+        benchmark.select_option("other-second")
+        api.dispatch(held.pop())
+        page.go_back()
+        page.route(refs, lambda route: held.append(route), times=1)
+        with page.expect_request(refs):
+            page.go_forward()
+        page.go_back()
+        page.go_forward()
+        expect(benchmark).to_have_value("other-second")
+        expect(start).to_be_enabled()
+        api.dispatch(held.pop())
+    finally:
+        page.close()
+
+
 def test_benchmark_options_follow_the_selected_development_dataset(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
@@ -2856,10 +2901,17 @@ def test_policy_drafts_survive_architecture_changes_and_browser_navigation(brows
         name.fill("Weekend baseline")
         page.go_back()
         expect(page.get_by_text("No current runs.")).to_be_visible()
-        page.go_forward()
+        held: list[Any] = []
+        page.route("**/api/v1/architectures?*", lambda r: held.append(r), times=1)
+        with page.expect_request("**/api/v1/architectures?*"):
+            page.go_forward()
         expect(new_run).to_be_visible()
-        expect(page.get_by_role("button", name="Start training")).to_be_enabled()
+        expect(parameters).to_be_disabled()
         expect(runtime).to_have_value('{"threads": 2}')
+        runtime.fill('{"threads": 3}')
+        api.dispatch(held.pop())
+        expect(page.get_by_role("button", name="Start training")).to_be_enabled()
+        expect(runtime).to_have_value('{"threads": 3}')
         expect(name).to_have_value("Weekend baseline")
         expect(seed).to_be_visible()
         expect(seed).to_have_value("19")
@@ -2869,7 +2921,7 @@ def test_policy_drafts_survive_architecture_changes_and_browser_navigation(brows
             **SPEC,
             "architecture_id": "baseline",
             "display_name": "Weekend baseline",
-            "training_runtime": {"threads": 2},
+            "training_runtime": {"threads": 3},
             "parameters": {"context_sizes": [4, 16]},
             "policy": {**BASELINE["default_training_policy"], "seeds": [19]},
         }
