@@ -183,10 +183,24 @@ class AuthService:
         self._transport(request, browser=True)
         self._origin(request, required=True)
         self._assertion_free(request)
-        if request.values("authorization") or self._cookie(request) is not None:
+        cookie = self._cookie(request)
+        if request.values("authorization") or (
+            cookie is not None
+            and (cookie[0] != self.cookie_name or not SESSION.fullmatch(cookie[1]))
+        ):
             raise ServiceError(
                 "invalid_request", "Login accepts exactly one token from its JSON body.", 400
             )
+        if cookie is not None:
+            # Revoking a parent token ends its sessions before their browser cookies expire.
+            try:
+                self.repository.authenticate_session(cookie[1])
+            except Unauthorized:
+                pass
+            else:
+                raise ServiceError(
+                    "invalid_request", "Sign out before starting another browser session.", 400
+                )
         issued = self.repository.issue_session(
             raw_token,
             ttl_seconds=self.policy.session_ttl_seconds,

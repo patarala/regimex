@@ -189,6 +189,30 @@ def test_exchange_requires_exact_origin_before_issuing_any_session(
         assert connection.execute("SELECT count(*) FROM regimex_sessions").fetchone() == (0,)
 
 
+def test_sign_in_with_a_replacement_token_after_parent_revocation(context: AuthContext) -> None:
+    _, replacement = context.database.issue_token("replacement-owner", "user")
+    headers = {"Origin": ORIGIN}
+    with TestClient(app(context), base_url=ORIGIN) as client:
+        login = client.post("/api/v1/session", json={"token": context.token}, headers=headers)
+        assert login.status_code == 200
+        cookie = client.cookies.get(context.service.cookie_name)
+        assert cookie
+        assert (
+            client.post("/api/v1/session", json={"token": replacement}, headers=headers).status_code
+            == 400
+        )
+        assert client.get("/protected").json()["owner_id"] == context.principal.owner_id
+
+        context.database.revoke_token(context.principal.token_id)
+        assert client.get("/protected").status_code == 401
+        assert client.cookies.get(context.service.cookie_name) == cookie
+        replaced = client.post("/api/v1/session", json={"token": replacement}, headers=headers)
+        assert replaced.status_code == 200
+        assert client.cookies.get(context.service.cookie_name) != cookie
+        assert replaced.json()["csrf_token"] != login.json()["csrf_token"]
+        assert client.get("/protected").json()["owner_id"] == "replacement-owner"
+
+
 def test_session_absolute_expiry_is_enforced_and_expired_rows_are_reclaimed(
     context: AuthContext,
 ) -> None:
