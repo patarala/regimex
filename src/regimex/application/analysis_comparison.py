@@ -18,7 +18,7 @@ from regimex.storage import json_bytes
 if TYPE_CHECKING:
     from regimex.analysis_result import AnalysisResult
 
-COMPARISON_RENDERER_VERSION = "analysis-comparison/1.6"
+COMPARISON_RENDERER_VERSION = "analysis-comparison/1.7"
 
 
 @dataclass(frozen=True, slots=True)

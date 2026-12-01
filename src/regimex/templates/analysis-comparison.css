@@ -37,7 +37,7 @@ input[type="number"] { width: 104px; }
 .muted, .legend { font-size: 12px; }
 .guidance { margin-bottom: 4px; }
 .chart-scroll { max-width: 100%; overflow-x: auto; }
-svg { display: block; min-width: 800px; width: 100%; touch-action: pan-y; user-select: none; }
+svg { display: block; min-width: 800px; width: 100%; user-select: none; }
 svg text { font: 14px system-ui, sans-serif; fill: var(--ink); }
 svg .small-label { font-size: 11px; }
 svg .axis { stroke: var(--field-border); stroke-width: 1; }

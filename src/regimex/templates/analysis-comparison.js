@@ -260,14 +260,14 @@
     return start + offset;
   }
   svg.addEventListener("pointerdown", (event) => {
-    if (drag || event.button !== 0) return;
+    if (drag || event.button !== 0 || event.pointerType === "touch") return;
     drag = {x: pointerX(event), pointer: event.pointerId};
     svg.setPointerCapture(event.pointerId);
     brush = element("rect", {x: drag.x, y: top, width: 0, height: 323, class: "brush"});
     svg.append(brush);
   });
   svg.addEventListener("pointermove", (event) => {
-    if (drag && event.pointerId !== drag.pointer) return;
+    if (event.pointerType === "touch" || (drag && event.pointerId !== drag.pointer)) return;
     const position = pointerX(event);
     if (drag) {
       brush.setAttribute("x", Math.min(position, drag.x));
@@ -275,6 +275,8 @@
     } else inspect(Math.floor(stepAt(position)));
   });
   svg.addEventListener("pointerup", (event) => {
+    if (!drag && event.pointerType === "touch" && event.isPrimary)
+      inspect(Math.floor(stepAt(pointerX(event))));
     if (!drag || event.pointerId !== drag.pointer) return;
     const first = drag.x;
     const last = pointerX(event);

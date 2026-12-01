@@ -741,3 +741,39 @@ def test_comparison_drag_ignores_other_pointers(browser: Any, tmp_path: Path) ->
         assert int(page.get_by_label("Stop step").input_value()) < 8
     finally:
         page.close()
+
+
+def test_touch_can_scroll_and_inspect_the_full_comparison_chart(
+    browser: Any, tmp_path: Path
+) -> None:
+    export = _export(steps=64)
+    report = tmp_path / "comparison.html"
+    report.write_bytes(
+        _render(export, prediction_for(export), prediction_for(export, direction=Direction.DECLINE))
+    )
+    page = browser.new_page(viewport={"width": 360, "height": 740}, has_touch=True, offline=True)
+    try:
+        page.goto(report.as_uri())
+        container = page.locator("#chart-container")
+        container.scroll_into_view_if_needed()
+        box = container.bounding_box()
+        x = box["x"] + box["width"] - 30
+        y = box["y"] + box["height"] / 2
+        device = page.context.new_cdp_session(page)
+        device.send(
+            "Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]}
+        )
+        for offset in (15, 45, 80, 120, 160, 210):
+            device.send(
+                "Input.dispatchTouchEvent",
+                {"type": "touchMove", "touchPoints": [{"x": x - offset, "y": y}]},
+            )
+        device.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        page.wait_for_function("document.getElementById('chart-container').scrollLeft > 100")
+        assert page.get_by_label("Start step").input_value() == "0"
+        assert page.get_by_label("Stop step").input_value() == "64"
+        container.evaluate("node => { node.scrollLeft = node.scrollWidth; }")
+        page.touchscreen.tap(x, y)
+        assert int(page.get_by_label("Inspect step").input_value()) > 48
+    finally:
+        page.close()
