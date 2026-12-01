@@ -314,6 +314,7 @@ def test_submit_training_explains_which_settings_to_fix(
                 "error": {
                     "code": "invalid_data",
                     "message": "Request validation failed.",
+                    "detail_count": 24,
                     "details": [
                         detail,
                         {"location": ["policy", "seeds", "1"], "message": "Invalid\nseed."},
@@ -330,7 +331,7 @@ def test_submit_training_explains_which_settings_to_fix(
     assert "HTTP 422" in result.output
     assert "training_runtime.threads: Input should be greater than or equal to 1" in result.output
     assert "policy.seeds.1: Invalid seed." in result.output
-    assert "1 more validation error." in result.output
+    assert "19 more validation errors." in result.output
     assert "private-value" not in result.output
 
 

@@ -14,7 +14,8 @@ function requestError(data) {
     const path = fields.join(".").slice(0, 200);
     return `${path || "Request"}: ${String(item.message || "Invalid value").slice(0, 300)}`;
   });
-  const remaining = error.details.length - details.length;
+  const total = Number.isSafeInteger(error.detail_count) ? error.detail_count : 0;
+  const remaining = Math.max(total, error.details.length) - details.length;
   if (remaining > 0) details.push(`${remaining} more validation error${remaining === 1 ? "" : "s"}.`);
   return [message, ...details].join("\n");
 }

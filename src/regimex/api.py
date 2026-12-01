@@ -250,19 +250,15 @@ class ErrorDescription(TypedDict):
     code: str
     message: str
     details: NotRequired[list[ValidationDetail]]
+    detail_count: NotRequired[int]
 
 
 class APIErrorResponse(StrictModel):
     error: ErrorDescription
 
 
-def _error(
-    code: str, message: str, *, details: list[ValidationDetail] | None = None
-) -> dict[str, ErrorDescription]:
-    error: ErrorDescription = {"code": code, "message": message}
-    if details is not None:
-        error["details"] = details
-    return {"error": error}
+def _error(code: str, message: str) -> dict[str, ErrorDescription]:
+    return {"error": {"code": code, "message": message}}
 
 
 def _html_report(payload: bytes, *, filename: str | None = None) -> Response:
@@ -354,12 +350,12 @@ class BoundedJSONBody:
             )
             return
         encodings = [value for key, value in headers if key.lower() == b"content-encoding"]
-        if encodings and encodings != [b"identity"]:
+        if encodings and [item.strip().lower() for item in encodings] != [b"identity"]:
             await JSONResponse(
                 _error("invalid_request", "Encoded request bodies are unsupported."), 415
             )(scope, receive, send)
             return
-        body = bytearray()
+        body: bytes | bytearray = b""
         try:
             async with asyncio.timeout(self.timeout_seconds):
                 while True:
@@ -374,7 +370,12 @@ class BoundedJSONBody:
                             _error("capacity_limit", "JSON exceeds the 16 MiB limit."), 413
                         )(scope, receive, send)
                         return
-                    body.extend(chunk)
+                    if not body:
+                        body = chunk
+                    elif chunk:
+                        if isinstance(body, bytes):
+                            body = bytearray(body)
+                        body.extend(chunk)
                     if not message.get("more_body", False):
                         break
         except TimeoutError:
@@ -384,6 +385,7 @@ class BoundedJSONBody:
                 headers={"Connection": "close"},
             )(scope, receive, send)
             return
+        del message, chunk
         if declared is not None and declared != len(body):
             await JSONResponse(
                 _error("invalid_request", "Content-Length does not match the body."), 400
@@ -392,10 +394,13 @@ class BoundedJSONBody:
         delivered = False
 
         async def replay() -> Message:
-            nonlocal delivered
+            nonlocal body, delivered
             if not delivered:
                 delivered = True
-                return {"type": "http.request", "body": bytes(body), "more_body": False}
+                # Release the intake buffer before the handler parses and stores the upload.
+                payload = bytes(body)
+                body = b""
+                return {"type": "http.request", "body": payload, "more_body": False}
             return await receive()
 
         await self.app(scope, replay, send)
@@ -580,16 +585,22 @@ def create_app(
     async def invalid_request(_request: Request, error: RequestValidationError) -> JSONResponse:
         # Pydantic's default errors include submitted values. Never echo tokens,
         # complete exports, or unexpected credential fields into a response.
-        details: list[ValidationDetail] = [
+        # A single bad column may repeat the same diagnostic for every observation.
+        # Both interactive clients show the first five and the count of other errors.
+        errors = error.errors()
+        response = _error("invalid_data", "Request validation failed.")
+        response["error"]["details"] = [
             {
-                "location": [str(part) for part in item["loc"]],
+                "location": [str(part)[:128] for part in item["loc"][:12]],
                 "type": item["type"],
-                "message": item["msg"],
+                "message": item["msg"][:512],
             }
-            for item in error.errors()
+            for item in errors[:5]
         ]
+        if len(errors) > 5:
+            response["error"]["detail_count"] = len(errors)
         return JSONResponse(
-            _error("invalid_data", "Request validation failed.", details=details),
+            response,
             422,
             headers={"Cache-Control": "private, no-store"},
         )

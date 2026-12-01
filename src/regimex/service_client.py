@@ -80,8 +80,9 @@ def _service_error(body: bytes) -> str:
             location = location[1:]
         field = display_text(".".join(location))[:200] or "Request"
         message += f"\n  {field}: {display_text(detail['message'])[:300]}"
-    if len(details) > 5:
-        remaining = len(details) - 5
+    total = error.get("detail_count")
+    remaining = max(len(details), total if type(total) is int else 0) - 5
+    if remaining > 0:
         message += f"\n  {remaining} more validation error{'s' if remaining != 1 else ''}."
     return message
 

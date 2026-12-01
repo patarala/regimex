@@ -958,7 +958,7 @@ test("validation errors identify the rejected field with bounded readable detail
   void ui.get("export-file").emit("change", {target: {files: [file]}});
   await flush();
   ui.pending("/api/v1/validate").reply({error: {
-    code: "invalid_data", message: "Request validation failed.",
+    code: "invalid_data", message: "Request validation failed.", detail_count: 21,
     details: Array.from({length: 6}, (_, index) => ({
       location: ["body", "body", "observations", index, "last_price"], message: "Input should be greater than 0",
     })),
@@ -966,7 +966,7 @@ test("validation errors identify the rejected field with bounded readable detail
   await flush();
   assert.equal(ui.get("file-name").textContent, "bad.json");
   assert.match(ui.get("file-summary").textContent, /body\.observations\.0\.last_price: Input should be greater than 0/);
-  assert.match(ui.get("file-summary").textContent, /1 more validation error\./);
+  assert.match(ui.get("file-summary").textContent, /16 more validation errors\./);
   assert.doesNotMatch(ui.get("file-summary").textContent, /observations\.5/);
   assert.equal(ui.get("retry-validation").hidden, true);
   assert.equal(ui.get("classify").disabled, true);

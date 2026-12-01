@@ -24,6 +24,10 @@ imports. A training data preparation uses the UUID in its PUT URL as its retry k
 including the profile and model selected when the request was accepted. Reusing
 that key for different content under the same owner and operation returns `409`.
 
+When a request fails schema validation, HTTP 422 includes `error.code` set to
+`invalid_data` and up to five field errors in `error.details`. For larger
+responses, `error.detail_count` gives the total number of field errors.
+
 ### Job launch source
 
 Job responses include `launch_source`. Its `channel` is `web` for a browser

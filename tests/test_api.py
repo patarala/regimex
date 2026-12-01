@@ -172,6 +172,22 @@ def test_validation_errors_do_not_echo_values_and_do_not_coerce_numbers(
     assert "int_type" in response.text
 
 
+def test_repeated_row_errors_fit_the_client_diagnostic_budget(boundary_client: TestClient) -> None:
+    value = export_fixture().model_dump(mode="json")
+    value["observations"] = [
+        dict(value["observations"][0], step=i, trade_count=-1) for i in range(1024)
+    ]
+    value["observations"].extend(export_fixture().model_dump(mode="json")["observations"])
+    response = boundary_client.post("/api/v1/validate", json=value, headers=authorization())
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["detail_count"] == 1024
+    assert [item["location"][-2:] for item in error["details"]] == [
+        [str(i), "trade_count"] for i in range(5)
+    ]
+    assert len(response.content) < 64 * 1024
+
+
 @pytest.mark.parametrize("header", ["X-External-User-Id", "X-Owner-Id", "X-Source-Namespace"])
 def test_http_caller_cannot_assert_owner_or_source(
     boundary_client: TestClient, header: str
@@ -241,6 +257,32 @@ def test_intake_rejects_oversize_invalid_lengths_and_encoded_bodies(
 ) -> None:
     response = boundary_client.post("/api/v1/snapshots", content=b"{}", headers=headers)
     assert response.status_code == status
+
+
+def test_single_chunk_json_reaches_the_handler_without_a_copy() -> None:
+    payload = b"x" * (512 * 1024)
+
+    async def receive() -> Message:
+        return {"type": "http.request", "body": payload}
+
+    async def send(message: Message) -> None:
+        pytest.fail(f"unexpected response {message}")
+
+    async def application(_scope: Scope, read: Receive, _send: Send) -> None:
+        assert (await read())["body"] is payload
+
+    asyncio.run(
+        BoundedJSONBody(application)(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/api/v1/snapshots",
+                "headers": [(b"content-encoding", b"Identity")],
+            },
+            receive,
+            send,
+        )
+    )
 
 
 def test_chunked_limit_is_enforced_before_forwarding_or_reading_remaining_chunks() -> None:
