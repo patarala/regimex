@@ -20,6 +20,7 @@ from regimex.data_catalog import (
 )
 from regimex.directions import DIRECTION_NAMES, AnalysisConfig, DirectionInterval, log_price_return
 from regimex.exports import ExportObservation, ExportV2
+from regimex.market_identity import SplitGroup, imported_seed_group
 from regimex.model_registry import canonical_architecture_id
 from regimex.observation_availability import known_no_executions
 from regimex.storage import json_bytes
@@ -28,6 +29,29 @@ REPORT_VERSION = "6.7"
 OBSERVABLE_FIELDS = tuple(
     name for name in Observation.model_fields if name not in {"step", "instrument_id"}
 )
+
+
+def parse_report_snapshot(data: bytes) -> SourceSnapshot:
+    document = json.loads(data)
+    if isinstance(document, dict) and document.get("version") == "raw-snapshot/1.0":
+        snapshot = SourceSnapshot.model_validate_json(data)
+        export = snapshot.export
+        namespace = snapshot.source_namespace
+        declared: SplitGroup | None = snapshot.split_group
+    else:
+        export = ExportV2.model_validate_json(data)
+        namespace = export.source.source_id
+        declared = None
+
+    run_group = SplitGroup(namespace=export.source.source_id, group_id=export.source.run_id)
+    # Older offline reports used this exact source namespace and run group for bare exports.
+    if namespace == export.source.source_id and declared == run_group:
+        declared = None
+    return SourceSnapshot(
+        source_namespace=namespace,
+        split_group=imported_seed_group(export, declared, require_seed=False) or run_group,
+        export=export,
+    )
 
 
 @dataclass(frozen=True)

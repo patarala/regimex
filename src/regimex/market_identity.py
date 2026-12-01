@@ -92,7 +92,9 @@ def native_seed_group(run_id: str, declared: SplitGroup | None) -> SplitGroup:
     return group
 
 
-def imported_seed_group(export: ExportV2, declared: SplitGroup | None) -> SplitGroup | None:
+def imported_seed_group(
+    export: ExportV2, declared: SplitGroup | None, *, require_seed: bool = True
+) -> SplitGroup | None:
     source = export.source
     if source.source_id == DRIFT_SOURCE_ID:
         steps = export.time_grid.step_count
@@ -111,6 +113,14 @@ def imported_seed_group(export: ExportV2, declared: SplitGroup | None) -> SplitG
             )
         return group
     if source.source_id != "regimex-exchange":
+        return declared
+    # Older exchange exports use opaque run IDs. Inspection can preserve an
+    # unknown seed, while dataset import requires the original declaration.
+    if (
+        not require_seed
+        and not source.run_id.startswith("sample:")
+        and (declared is None or declared.seed is None)
+    ):
         return declared
     group = native_seed_group(source.run_id, declared)
     seed = group.seed

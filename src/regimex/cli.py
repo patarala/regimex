@@ -251,8 +251,7 @@ def report_command(
         if not blind and not result_paths:
             raise ValueError("Prediction reports require --result for every input snapshot")
         from regimex.contracts import MAX_INPUT_BYTES
-        from regimex.data_catalog import SourceSnapshot, SplitGroup
-        from regimex.exports import ExportV2
+        from regimex.inspection import parse_report_snapshot
         from regimex.visualization import render_snapshot_report, review_reference
 
         snapshots = []
@@ -261,19 +260,7 @@ def report_command(
                 data = stream.read(MAX_INPUT_BYTES + 1)
             if len(data) > MAX_INPUT_BYTES:
                 raise ValueError(f"{path.name} exceeds its input size limit")
-            payload = json.loads(data)
-            if isinstance(payload, dict) and payload.get("version") == "raw-snapshot/1.0":
-                snapshot = SourceSnapshot.model_validate_json(data)
-            else:
-                export = ExportV2.model_validate_json(data)
-                snapshot = SourceSnapshot(
-                    source_namespace=export.source.source_id,
-                    split_group=SplitGroup(
-                        namespace=export.source.source_id, group_id=export.source.run_id
-                    ),
-                    export=export,
-                )
-            snapshots.append(snapshot)
+            snapshots.append(parse_report_snapshot(data))
         if blind:
             if len(snapshots) != 1:
                 raise ValueError("Blind review requires exactly one input snapshot")

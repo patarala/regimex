@@ -13,9 +13,14 @@ from support.report_fixtures import prediction_for
 from typer.testing import CliRunner
 
 from regimex.cli import app
-from regimex.data_catalog import content_hash
+from regimex.data_catalog import SourceSnapshot, content_hash, create_snapshot_member
 from regimex.exports import ExportPayloadV2, ExportV2, seal_export
-from regimex.market_identity import imported_seed_group, market_seed_group
+from regimex.market_identity import (
+    SplitGroup,
+    drift_seed_group,
+    imported_seed_group,
+    market_seed_group,
+)
 
 runner = CliRunner()
 
@@ -215,6 +220,86 @@ def test_report_renders_current_exports_and_blind_review(tmp_path: Path) -> None
         assert result.exit_code == 0, result.output
         assert (output / "index.html").is_file()
         assert (output / "report-manifest.json").is_file()
+        if not blind:
+            (snapshot,) = json.loads((output / "snapshots.json").read_bytes())
+            assert snapshot["split_group"] == {
+                "namespace": "test-simulator",
+                "group_id": "run-1",
+                "seed": None,
+            }
+
+
+@pytest.mark.parametrize("old_report", [False, True], ids=["export", "old-report"])
+def test_report_saves_native_seed_groups_and_preserves_opaque_runs(
+    tmp_path: Path, old_report: bool
+) -> None:
+    pytest.importorskip("plotly")
+    pytest.importorskip("numpy")
+    from regimex.controlled_drift import drift_export
+
+    generated = tmp_path / "market.json"
+    result = runner.invoke(
+        app, ["generate", "--seed", "42", "--steps", "8", "--output", str(generated)]
+    )
+    assert result.exit_code == 0, result.output
+    market = ExportV2.model_validate_json(generated.read_bytes())
+    old_id = str(uuid5(NAMESPACE_URL, f"regimex:single-market:{market.source.configuration_id}"))
+    old_source = market.source.model_copy(update={"run_id": old_id, "snapshot_id": old_id})
+    old = seal_export(market.model_copy(update={"source": old_source}))
+    cases = (
+        (market, market_seed_group(42)),
+        (drift_export(42, 64), drift_seed_group(42)),
+        (old, SplitGroup(namespace=old.source.source_id, group_id=old_id)),
+    )
+    output = tmp_path / "report"
+    arguments = ["report", "--output", str(output)]
+    for i, (export, expected) in enumerate(cases):
+        source, saved = tmp_path / f"source-{i}.json", tmp_path / f"result-{i}.json"
+        document: ExportV2 | SourceSnapshot = export
+        if old_report:
+            group = SplitGroup(namespace=export.source.source_id, group_id=export.source.run_id)
+            document = SourceSnapshot(
+                source_namespace=export.source.source_id, split_group=group, export=export
+            )
+            if expected.seed is not None:
+                with pytest.raises(ValueError):
+                    create_snapshot_member(document, "validation")
+        source.write_text(document.model_dump_json())
+        saved.write_text(prediction_for(export).model_dump_json())
+        arguments.extend(["--input", str(source), "--result", str(saved)])
+    result = runner.invoke(app, arguments)
+    assert result.exit_code == 0, result.output
+    documents = json.loads((output / "snapshots.json").read_bytes())
+    for saved_document, (_, group) in zip(documents, cases, strict=True):
+        snapshot = SourceSnapshot.model_validate_json(json.dumps(saved_document))
+        assert create_snapshot_member(snapshot, "validation").split_group == group
+
+
+def test_report_rejects_inconsistent_native_identity(tmp_path: Path) -> None:
+    pytest.importorskip("plotly")
+    pytest.importorskip("numpy")
+    from regimex.market_export import sample_snapshot
+
+    export = sample_snapshot(seed=42, steps=8, instruments=1)
+    inconsistent_source = export.source.model_copy(update={"configuration_id": "different-recipe"})
+    invalid = seal_export(export.model_copy(update={"source": inconsistent_source}))
+    wrong_group = SourceSnapshot(
+        source_namespace="test", split_group=market_seed_group(43), export=export
+    )
+    run_group = SplitGroup(namespace=export.source.source_id, group_id=export.source.run_id)
+    other_namespace = SourceSnapshot(source_namespace="test", split_group=run_group, export=export)
+    source, output = tmp_path / "source.json", tmp_path / "report"
+    for document, message in (
+        (invalid.model_dump_json(), "sampled market configuration"),
+        (wrong_group.model_dump_json(), "declared split group"),
+        (other_namespace.model_dump_json(), "declared split group"),
+    ):
+        source.write_text(document)
+        result = runner.invoke(
+            app, ["report", "--blind", "--input", str(source), "--output", str(output)]
+        )
+        assert result.exit_code == 1 and message in result.output
+        assert not output.exists()
 
 
 def test_report_requires_saved_predictions_and_blind_review_rejects_them(tmp_path: Path) -> None:

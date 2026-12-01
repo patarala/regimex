@@ -135,15 +135,7 @@ def _member_from_validated_snapshot(
     snapshot: SourceSnapshot, partition: Partition, *, require_seed: bool = False
 ) -> SnapshotMember:
     export = snapshot.export
-    # Historical catalogs can lack a seed. They remain readable for inspection,
-    # but require_native_seed_groups excludes them from model selection.
-    if (
-        require_seed
-        or snapshot.split_group.seed is not None
-        or export.source.run_id.startswith("sample:")
-        or export.source.source_id == DRIFT_SOURCE_ID
-    ):
-        imported_seed_group(export, snapshot.split_group)
+    imported_seed_group(export, snapshot.split_group, require_seed=require_seed)
     return SnapshotMember(
         source_namespace=snapshot.source_namespace,
         snapshot_id=export.source.snapshot_id,
