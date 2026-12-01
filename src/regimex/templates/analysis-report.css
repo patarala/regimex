@@ -91,6 +91,10 @@ select:focus {
 .table-scroll {
   overflow: auto;
 }
+.table-scroll:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
 .interval-link {
   padding: 2px 4px;
   color: var(--accent);

@@ -126,14 +126,14 @@
     "<b>Log return</b> · 100 × ln(current price / previous price)",
     "<b>Activity</b> · solid: trades · dashed: buys · dotted: sells",
     "<b>Volume</b> · same line styles as activity",
-    "<b>Unavailable values</b> · × known absence · | unknown observation",
+    "<b>Unavailable values</b> · striped for known absence · solid for unknown",
   ];
   const compactGuides = [
     "<b>Price</b> · last, bid, ask",
     "<b>Log return</b> (%)",
     "<b>Activity</b> · trades, buys, sells",
     "<b>Volume</b> · trades, buys, sells",
-    "<b>Unavailable</b> · × absence · | unknown",
+    "<b>Unavailable</b> · striped absence · solid unknown",
   ];
   let panelCount = 4;
   let current;
@@ -234,7 +234,11 @@
       const link = document.createElement("button");
       link.textContent = "[" + interval.start + ", " + interval.stop + ")";
       link.setAttribute("aria-label", "Zoom to " + description);
-      link.onclick = () => zoom(interval);
+      link.onclick = () => {
+        zoom(interval);
+        $("chart-region").focus({preventScroll: true});
+        $("chart-region").scrollIntoView({block: "start"});
+      };
       cell(row, "").append(link);
       const stats = interval.statistics;
       [
@@ -339,43 +343,12 @@
       line(human(field) + " count", observations[field + "_count"], 2, style.line.color, style);
       line(human(field) + " volume", observations[field + "_volume"], 3, style.line.color, style);
     });
-    missingFields.forEach((field, index) => {
-      const states =
-        field === "best_bid"
-          ? current.availability.bid_state
-          : field === "best_ask"
-            ? current.availability.ask_state
-            : field === "last_price"
-              ? current.availability.price_state
-              : null;
-      const absent = steps.filter((_, step) => observations[field][step] === null);
-      const absentStates = absent.map((step) => states?.[step]);
-      const knownAbsence = absentStates.map((state) => state === "empty" || state === "no_execution");
-      traces.push({
-        type: "scatter",
-        mode: "markers",
-        name: human(field) + " unavailable",
-        x: absent,
-        y: absent.map(() => index),
-        customdata: absentStates.map((state) =>
-          state === "empty"
-            ? "Observed empty book side"
-            : state === "no_execution"
-              ? "No execution in this bin"
-              : "Unknown observation",
-        ),
-        xaxis: "x5",
-        yaxis: "y5",
-        showlegend: false,
-        marker: {
-          color: knownAbsence.map((known) => (known ? colors.no_trades : colors.unknown)),
-          size: 6,
-          symbol: knownAbsence.map((known) => (known ? "x-open" : "line-ns-open")),
-        },
-        hovertemplate: "Step %{x}<br>" + human(field) + "<br>%{customdata}<extra></extra>",
-      });
-    });
+    const columns = {...observations, ...current.availability};
+    const coverage = unavailableLanes(missingFields, steps.length,
+      (field, step) => columns[field][step], (step) => step - 0.5, colors);
+    for (const trace of coverage) traces.push({...trace, xaxis: "x5", yaxis: "y5"});
     const layout = {
+      barmode: "overlay",
       height: (missingFields.length ? 1150 : 940) + (paired ? 120 : 0),
       uirevision: preserveDetails ? $("explorer").layout?.uirevision : generation,
       margin: { l: compact ? 85 : 140, r: compact ? 10 : 25, t: 30, b: 60 },
@@ -451,7 +424,6 @@
         (step) => step - 0.5,
       );
       const suffix = panelCount + 1;
-      layout.barmode = "overlay";
       layout["yaxis" + suffix] = { ...lanes.axis, domain: [0.90, 1], anchor: "x" };
       for (const trace of lanes.traces) {
         traces.push({ ...trace, xaxis: "x", yaxis: "y" + suffix, showlegend: false });
@@ -528,7 +500,7 @@
     update();
   };
   $("reset").onclick = () => update();
-  $("quotes").onchange = () => update(true);
+  $("quotes").onchange = () => update(true, true);
   $("trend-pauses").onchange = () => {
     updatePauseList();
     update(true, true);

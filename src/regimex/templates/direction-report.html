@@ -43,6 +43,7 @@
         <div id="legend" class="legend"></div>
         <p id="time-guide" class="small muted"></p>
         <div
+          id="chart-region"
           class="chart-scroll"
           tabindex="0"
           role="region"
@@ -57,7 +58,7 @@
           <ul id="pause-list"></ul>
         </details>
         <p id="pause-empty" class="muted" role="status" hidden>No price pauses detected for this instrument.</p>
-        <div class="table-wrap" id="interval-wrap">
+        <div class="table-wrap" id="interval-wrap" tabindex="0" role="region" aria-label="Interval statistics">
           <table>
             <caption>Interval statistics · — unavailable</caption>
             <thead>

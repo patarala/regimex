@@ -56,3 +56,43 @@ function instrumentLanes(sequences, selected, colors, boundary, timeUnit) {
 function instrumentLanePoint(event) {
   return event.points.find((point) => point.data.meta === "instrument-lane");
 }
+
+function unavailableLanes(fields, stepCount, valueAt, boundary, colors) {
+  const traces = [];
+  const stateFields = {last_price: "price_state", best_bid: "bid_state", best_ask: "ask_state"};
+  const knownAbsence = {empty: "Empty book side", no_execution: "No execution in this bin"};
+  fields.forEach((field, lane) => {
+    const name = field.replaceAll("_", " ");
+    const trace = {
+      type: "bar", orientation: "h", name, showlegend: false, width: 0.6,
+      x: [], y: [], base: [], hovertext: [],
+      marker: {color: [], pattern: {shape: [], solidity: 0.45}},
+      hovertemplate: "%{hovertext}<extra></extra>",
+    };
+    const stateField = stateFields[field];
+    let start = 0;
+    while (start < stepCount) {
+      if (valueAt(field, start) !== null) {
+        start++;
+        continue;
+      }
+      const state = stateField ? valueAt(stateField, start) : null;
+      let stop = start + 1;
+      while (stop < stepCount && valueAt(field, stop) === null &&
+          (!stateField || valueAt(stateField, stop) === state)) {
+        stop++;
+      }
+      const absence = knownAbsence[state];
+      trace.base.push(boundary(start));
+      trace.x.push(boundary(stop) - boundary(start));
+      trace.y.push(lane);
+      trace.marker.color.push(absence ? colors.no_trades : colors.unknown);
+      trace.marker.pattern.shape.push(absence ? "/" : "");
+      trace.hovertext.push(name + "<br>Steps [" + start + ", " + stop + ")<br>" +
+        (absence || "Unknown observation"));
+      start = stop;
+    }
+    traces.push(trace);
+  });
+  return traces;
+}

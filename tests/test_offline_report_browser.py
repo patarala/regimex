@@ -230,8 +230,12 @@ def test_offline_download_preserves_original_export(
             arg=light_price,
         )
         assert page.get_by_role("combobox").evaluate("(node) => document.activeElement === node")
+        page.evaluate("() => Plotly.relayout('price', {'yaxis.range': [0, 5]})")
+        page.evaluate("() => Plotly.relayout('probability', {'yaxis.range': [0.6, 0.8]})")
         page.get_by_role("button", name="Reset zoom").click()
         page.wait_for_function("document.getElementById('coverage').layout.xaxis.range[0] === 100")
+        assert price.evaluate("plot => plot.layout.yaxis.autorange")
+        assert page.locator("#probability").evaluate("plot => plot.layout.yaxis.range") == [0, 1]
         assert page.locator("#plot-error").is_hidden()
     finally:
         page.close()
@@ -239,6 +243,7 @@ def test_offline_download_preserves_original_export(
 
 @pytest.mark.parametrize("width", [1280, 390])
 def test_trend_pauses_on_the_price_chart(browser: Any, tmp_path: Path, width: int) -> None:
+    from playwright.sync_api import expect
     from test_analysis_report import digest, pause_report_inputs
 
     from regimex.application.report import render_analysis_report
@@ -270,6 +275,12 @@ def test_trend_pauses_on_the_price_chart(browser: Any, tmp_path: Path, width: in
         if touch:
             zoom.tap()
         else:
+            zoom.focus()
+            page.emulate_media(color_scheme="dark")
+            expect(price.locator(".main-svg").first).to_have_css(
+                "background-color", "rgb(26, 26, 28)"
+            )
+            assert zoom.evaluate("node => node === document.activeElement")
             zoom.press("Enter")
         for panel in ("price", "timeline", "probability"):
             assert page.locator(f"#{panel}").evaluate("p => p.layout.xaxis.range") == [140, 156]
@@ -280,6 +291,77 @@ def test_trend_pauses_on_the_price_chart(browser: Any, tmp_path: Path, width: in
         toggle.uncheck()
         assert page.locator("#pause-empty").is_hidden()
         assert page.locator("#plot-error").is_hidden()
+    finally:
+        page.close()
+
+
+def test_long_report_renders_runs_and_keeps_sparse_values_on_the_grid(
+    browser: Any, tmp_path: Path
+) -> None:
+    from playwright.sync_api import expect
+    from test_analysis_report import digest
+
+    from regimex.application.report import render_analysis_report
+
+    steps = 1024
+    raw = _export(steps=steps).model_dump(mode="json", exclude={"content_sha256"})
+    raw["capabilities"]["accepted_order_aggregates"] = "partial"
+    raw["capabilities"]["historical_quotes"].update(mode="retained_snapshots", coverage="partial")
+    raw["time_grid"].update(completed_horizon=611.75, terminal_bin="include_partial_bin")
+    for row in raw["observations"]:
+        if row["instrument_id"] == "B/Q":
+            row.update(
+                last_price=None,
+                price_state="unknown",
+                trade_count=None,
+                trade_volume=None,
+                buy_order_count=None,
+                buy_order_volume=None,
+                sell_order_count=None,
+                sell_order_volume=None,
+            )
+            if row["step"] == 2:
+                row.update(best_bid=99.0, bid_state="observed")
+            elif 3 <= row["step"] < 20:
+                row["bid_state"] = "empty"
+    export = seal_export(ExportPayloadV2.model_validate_json(json.dumps(raw)))
+    result = prediction_for(export)
+    report = tmp_path / "long.html"
+    report.write_bytes(render_analysis_report(export, result, result_sha256=digest(result)).html)
+    page = browser.new_page(viewport={"width": 390, "height": 860}, offline=True)
+    try:
+        page.goto(report.as_uri())
+        page.locator("#probability .main-svg").first.wait_for()
+        assert page.locator("#price").evaluate("plot => plot.data[0].y.length") == steps
+        assert page.locator("#price .point, #activity .point, #volume .point").count() == 0
+        assert page.locator("#coverage .barlayer .point").count() == 2
+        page.get_by_role("combobox", name="Instrument").select_option("B/Q")
+        price = page.locator("#price")
+        point = price.locator(".scatterlayer .point")
+        point.wait_for()
+        assert point.evaluate("node => [node.__data__.x, node.__data__.y]") == [101.25, 99]
+        page.evaluate("() => Plotly.relayout('price', {'xaxis.range': [100, 104]})")
+        point.hover(force=True)
+        expect(price.locator(".hoverlayer")).to_contain_text("observed")
+        for panel in ("activity", "volume"):
+            assert page.locator(f"#{panel}").get_by_text("No observed values").is_visible()
+        price_empty = price.get_by_text("No observed values")
+        quotes = page.get_by_role("checkbox", name="Historical quotes")
+        quotes.uncheck()
+        assert price_empty.is_visible()
+        quotes.check()
+        assert price_empty.count() == 0
+        bid = page.locator("#coverage").evaluate(
+            "plot => plot.data.find(trace => trace.name === 'best bid')"
+        )
+        assert bid["base"] == [100, 101.5, 110]
+        assert bid["x"] == [1, 8.5, 501.75]
+        assert bid["marker"]["pattern"]["shape"] == ["", "/", ""]
+        assert bid["hovertext"][1].endswith("Steps [3, 20)<br>Empty book side")
+        table = page.get_by_role("region", name="Interval statistics")
+        table.focus()
+        table.press("ArrowRight")
+        expect(table).not_to_have_js_property("scrollLeft", 0)
     finally:
         page.close()
 
@@ -386,10 +468,14 @@ def test_single_bin_probabilities_and_submicrosecond_grid(browser: Any, tmp_path
             == "Step width: 1e-9 model_second · history [0, 1e-9)"
         )
         zoom = page.locator("#intervals button").first
-        zoom.click()
+        zoom.focus()
+        zoom.press("Enter")
+        assert page.locator("#chart-region").evaluate("node => node === document.activeElement")
         summary = page.locator("#focus-summary")
         assert "1 step ·" in summary.inner_text()
         assert "100% of steps with known counts had trades" in summary.inner_text()
+        page.get_by_role("checkbox", name="Best quotes").uncheck()
+        assert summary.is_visible()
         page.get_by_label("Instrument", exact=True).select_option(index=1)
         zoom.click()
         assert "Trade counts unavailable" in summary.inner_text()
@@ -489,7 +575,9 @@ def test_cli_report_switches_lanes_within_the_zoomed_experiment(
             -0.5,
             7.5,
         ]
-        assert page.locator("#explorer .barlayer path").count() == 0
+        assert page.locator("#explorer").evaluate(
+            "plot => plot.data.every(trace => trace.meta !== 'instrument-lane')"
+        )
         assert page.locator("#render-error").is_hidden()
     finally:
         page.close()

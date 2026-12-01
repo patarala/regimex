@@ -77,10 +77,10 @@
     responsive: true, displaylogo: false, scrollZoom: false,
     modeBarButtonsToRemove: ["toImage", "sendDataToCloud", "select2d", "lasso2d", "autoScale2d"],
   };
-  function trace(rows, field, name, color, dash = "solid", hoverNotes) {
+  function observationTraces(rows, field, name, color, dash = "solid", hoverNotes) {
     const state = { last_price: "price_state", best_bid: "bid_state", best_ask: "ask_state" }[field];
-    return {
-      type: "scatter", mode: "lines+markers", marker: { size: 2 }, name,
+    const line = {
+      type: "scatter", mode: "lines", name, legendgroup: name,
       x: rows.map(sampleTime), y: rows.map((row) => row[field]), connectgaps: false,
       line: { color, width: 1.7, dash },
       customdata: state ? rows.map((row) => row[state]) : undefined,
@@ -88,6 +88,28 @@
       hovertemplate: "%{x}<br>%{y}" + (state ? "<br>%{customdata}" : "") +
         (hoverNotes ? "%{text}" : "") + "<extra>" + name + "</extra>",
     };
+    // Plotly can hover every original bin on a line. Only isolated observations need glyphs.
+    const isolated = [];
+    for (let i = 0; i < line.y.length; i++) {
+      if (line.y[i] != null && line.y[i - 1] == null && line.y[i + 1] == null) isolated.push(i);
+    }
+    if (!isolated.length) return [line];
+    return [line, {
+      type: "scatter", mode: "markers", name, legendgroup: name, showlegend: false,
+      x: isolated.map(i => line.x[i]), y: isolated.map(i => line.y[i]),
+      marker: {size: 5, color}, hoverinfo: "skip",
+    }];
+  }
+
+  function observationChart(node, traces, settings) {
+    if (!traces.some(trace => trace.y.some(value => value != null))) {
+      settings.annotations = [{
+        text: "No observed values", xref: "paper", yref: "paper",
+        x: 0.5, y: 0.5, showarrow: false,
+      }];
+      settings.yaxis.showticklabels = false;
+    }
+    return [node, traces, settings];
   }
 
   function priceChart(colors, instrument, rows) {
@@ -96,36 +118,12 @@
     const settings = layout(colors, "Execution price and historical quotes", unit, 290);
     const {shapes, notes} = trendPauseOverlay(pauses, rows.length, coordinate, colors.sideways);
     settings.shapes = shapes;
-    renderTrendPauseList(pauses, pauseToggle.checked, instrument.instrument_id,
-      (pause) => selectInterval(instrument.instrument_id, pause.start, pause.stop));
-    const traces = [trace(rows, "last_price", "Last price", colors.price, "solid", notes)];
+    const traces = observationTraces(rows, "last_price", "Last price", colors.price, "solid", notes);
     if (quotes.checked) traces.push(
-      trace(rows, "best_bid", "Best bid", colors.growth, "dot"),
-      trace(rows, "best_ask", "Best ask", colors.decline, "dash"),
+      ...observationTraces(rows, "best_bid", "Best bid", colors.growth, "dot"),
+      ...observationTraces(rows, "best_ask", "Best ask", colors.decline, "dash"),
     );
-    return [$("price"), traces, settings];
-  }
-  function unavailable(colors, rows, fields) {
-    return fields.map((field) => {
-      const absent = rows.filter((row) => row[field] === null);
-      const states = absent.map((row) => {
-        const state = field === "best_bid" ? row.bid_state
-          : field === "best_ask" ? row.ask_state : field === "last_price" ? row.price_state : null;
-        return state === "empty" ? "Empty book side"
-          : state === "no_execution" ? "No execution in this bin" : "Unknown observation";
-      });
-      return {
-        type: "scatter", mode: "markers", name: field.replaceAll("_", " "),
-        x: absent.map(sampleTime), y: absent.map(() => field.replaceAll("_", " ")),
-        customdata: states, showlegend: false,
-        marker: {
-          size: 7,
-          color: states.map((state) => state === "Unknown observation" ? colors.unknown : colors.no_trades),
-          symbol: states.map((state) => state === "Unknown observation" ? "line-ns-open" : "x-open"),
-        },
-        hovertemplate: "%{y}<br>%{x}<br>%{customdata}<extra></extra>",
-      };
-    });
+    return observationChart($("price"), traces, settings);
   }
 
   async function draw(current) {
@@ -144,22 +142,24 @@
     timeline.hovermode = "closest";
     timeline.yaxis = lanes.axis;
     const count = [
-      trace(rows, "trade_count", "Executions", colors.price),
-      trace(rows, "buy_order_count", "Accepted buys", colors.growth),
-      trace(rows, "sell_order_count", "Accepted sells", colors.decline),
+      ...observationTraces(rows, "trade_count", "Executions", colors.price),
+      ...observationTraces(rows, "buy_order_count", "Accepted buys", colors.growth),
+      ...observationTraces(rows, "sell_order_count", "Accepted sells", colors.decline),
     ];
     const volume = [
-      trace(rows, "trade_volume", "Executed volume", colors.price),
-      trace(rows, "buy_order_volume", "Accepted buy volume", colors.growth),
-      trace(rows, "sell_order_volume", "Accepted sell volume", colors.decline),
+      ...observationTraces(rows, "trade_volume", "Executed volume", colors.price),
+      ...observationTraces(rows, "buy_order_volume", "Accepted buy volume", colors.growth),
+      ...observationTraces(rows, "sell_order_volume", "Accepted sell volume", colors.decline),
     ];
     const fields = ["last_price", "trade_count", "trade_volume", "buy_order_count", "sell_order_count", "buy_order_volume", "sell_order_volume", "best_bid", "best_ask"]
       .filter((field) => rows.some((row) => row[field] === null));
-    const availability = layout(colors, "Unavailable: × known absence · | unknown", "", 230);
+    const availability = layout(colors, "Unavailable observations · striped absence · solid unknown", "", 230);
     availability.margin.l = 135;
+    availability.barmode = "overlay";
+    availability.hovermode = "closest";
     availability.yaxis = {
-      ...availability.yaxis, type: "category", categoryorder: "array",
-      categoryarray: fields.map((field) => field.replaceAll("_", " ")), autorange: "reversed",
+      tickmode: "array", tickvals: fields.map((_, i) => i), fixedrange: true,
+      ticktext: fields.map((field) => field.replaceAll("_", " ")), range: [fields.length - 0.5, -0.5],
     };
     const probabilities = result.class_names.map((name, index) => ({
       type: "scatter", mode: rows.length === 1 ? "markers" : "lines", name: directionSymbols[name] + " " + name,
@@ -173,9 +173,10 @@
     const definitions = [
       priceChart(colors, instrument, rows),
       [$("timeline"), lanes.traces, timeline],
-      [$("activity"), count, layout(colors, "Executions and accepted orders", "Count per bin", 290)],
-      [$("volume"), volume, layout(colors, "Execution and accepted order volumes", volumeUnit + " per bin", 290)],
-      ...(fields.length ? [[$("coverage"), unavailable(colors, rows, fields), availability]] : []),
+      observationChart($("activity"), count, layout(colors, "Executions and accepted orders", "Count per bin", 290)),
+      observationChart($("volume"), volume, layout(colors, "Execution and accepted order volumes", volumeUnit + " per bin", 290)),
+      ...(fields.length ? [[$("coverage"), unavailableLanes(fields, rows.length,
+        (field, step) => rows[step][field], coordinate, colors), availability]] : []),
       [$("probability"), probabilities, probability],
     ];
     const drawn = definitions.map(([node]) => node);
@@ -228,14 +229,34 @@
     const [node, traces, settings] = priceChart(reportPlotColors(), instrument, selectedRows());
     Plotly.react(node, traces, settings, config).catch(failed);
   }
+  function updatePauseList() {
+    const instrument = selector.value;
+    const pauses = pauseToggle.checked ? data.report.trend_pauses[selector.selectedIndex] : [];
+    renderTrendPauseList(pauses, pauseToggle.checked, instrument,
+      (pause) => selectInterval(instrument, pause.start, pause.stop));
+  }
+  function changeInstrument() {
+    updatePauseList();
+    refresh();
+  }
   watchReportTheme(refresh);
-  selector.addEventListener("change", refresh);
+  selector.addEventListener("change", changeInstrument);
   quotes.addEventListener("change", refreshPrice);
-  pauseToggle.addEventListener("change", refreshPrice);
-  function setRange(range) {
+  pauseToggle.addEventListener("change", () => {
+    updatePauseList();
+    refreshPrice();
+  });
+  function setRange(range, resetZoom = false) {
     visibleRange = [...range];
     synchronizing = true;
-    Promise.all(activeNodes.map((node) => Plotly.relayout(node, { "xaxis.range": [...range] })))
+    Promise.all(activeNodes.map((node) => {
+      const change = {"xaxis.range": [...range]};
+      if (resetZoom && !node.layout.yaxis.fixedrange) {
+        if (node === $("probability")) change["yaxis.range"] = [0, 1];
+        else change["yaxis.autorange"] = true;
+      }
+      return Plotly.relayout(node, change);
+    }))
       .catch(failed).finally(() => { synchronizing = false; });
   }
   function selectInterval(instrument, start, stop) {
@@ -245,7 +266,7 @@
     } else {
       selector.value = instrument;
       visibleRange = range;
-      refresh();
+      changeInstrument();
     }
   }
   for (const row of $("intervals").rows) {
@@ -263,7 +284,7 @@
     });
     bounds.replaceChildren(button);
   }
-  $("reset").addEventListener("click", () => setRange(extent));
+  $("reset").addEventListener("click", () => setRange(extent, true));
   $("download").addEventListener("click", () => {
     // JSON.parse erases the distinction between 1 and 1.0. Preserve the original
     // scalar tokens while expanding the compact rows for the digest-bound download.
@@ -278,5 +299,5 @@
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
-  refresh();
+  changeInstrument();
 })();
