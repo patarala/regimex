@@ -118,12 +118,24 @@ into the workspace sign-in form.
 )
 ```
 
-To activate the first model in a new installation, use the bundle path and
-manifest digest from the verified archive's `SHA256SUMS`. Set `RELEASE_ROOT`
-to the absolute path of the extracted release containing
-`release/models/tcn/manifest.json`. Run Compose from the same directory and
-with the same project name used to start the service, so the operator sees the
-existing registry and token volume.
+To import a saved model, set `RELEASE_ROOT` to the absolute path of the
+verified, extracted archive. Run Compose from the directory and project that
+started the service so the operator can access its registry and token volume.
+For the routed model, mount the release assets read-only and attach its
+independent scores to the run.
+
+```sh
+model=routed-experts-20261129
+manifest_sha256=$(awk -v path="release/models/$model/manifest.json" '$2 == path {print $1}' "$RELEASE_ROOT/SHA256SUMS")
+docker compose --profile ops run --rm --no-deps -v "$RELEASE_ROOT/release:/assets:ro" ops \
+  service register-model --bundle "/assets/models/$model" --manifest-sha256 "$manifest_sha256" \
+  --direction-quality "/assets/evaluation/$model/direction-quality.json" \
+  --token-file /operator-output/admin.token
+```
+
+Open the printed training run to review the scores and choose **Use as default**.
+For an archive containing `release/models/tcn`, you can activate that bundle
+as the first model directly.
 
 ```sh
 manifest_sha256=$(awk '$2 == "release/models/tcn/manifest.json" {print $1}' "$RELEASE_ROOT/SHA256SUMS")

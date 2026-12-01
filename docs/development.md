@@ -91,15 +91,18 @@ uv run --locked --all-extras regimex service token-create --owner admin --role a
 uv run --locked --all-extras regimex service token-create --owner researcher --role user --output var/credentials/user.token
 ```
 
-If you have the release asset pack in `release/`, verify its checksums and
-import the supplied TCN. With a source-only installation, start the processes
-below, sign in as an administrator and [train and publish a model](training.md).
+With a source-only installation, start the processes below, sign in as an
+administrator and [train and publish a model](training.md). If your release
+includes saved models, verify the assets before importing one.
 
 ```sh
 (cd release && sha256sum -c SHA256SUMS)
 ```
 
-Once all files pass verification, register and activate the model.
+For a pack containing `models/routed-experts-20261129`, follow the
+[routed model registration instructions](releasing.md#register-the-routed-model-from-a-release-archive)
+to include its evaluation in Training. For a pack containing `models/tcn`,
+the following command registers it as the first active model.
 
 ```sh
 MODEL_MANIFEST_SHA256=$(awk '$2 == "models/tcn/manifest.json" {print $1}' release/SHA256SUMS)
