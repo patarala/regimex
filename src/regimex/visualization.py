@@ -47,8 +47,24 @@ def _script_json(value: object) -> str:
 def _write_direction_assets(target: Path, payload: Mapping[str, object]) -> None:
     (target / "LICENSES.md").write_bytes(license_notices(include_plotly=True).encode("utf-8"))
     (target / "plotly.min.js").write_text(get_plotlyjs(), encoding="utf-8")
+    downloads = (
+        (
+            ("Raw snapshots", "snapshots.json"),
+            ("Model results", "results.json"),
+            ("Summary JSON", "summary.json"),
+            ("Example data", "examples.json"),
+        )
+        if payload["kind"] == "prediction"
+        else (("Observations", "observations.json"), ("Annotation draft", "annotation-draft.json"))
+    )
+    links = " ".join(
+        f'<a class="download" href="{path}" target="_blank" rel="noopener">{name}</a>'
+        for name, path in downloads
+    )
     (target / "index.html").write_text(
-        report_assets("direction-report.html").replace("__REPORT_JSON__", _script_json(payload)),
+        report_assets("direction-report.html")
+        .replace("__DOWNLOADS__", links)
+        .replace("__REPORT_JSON__", _script_json(payload)),
         encoding="utf-8",
     )
     script = report_assets(

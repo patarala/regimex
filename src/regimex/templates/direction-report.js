@@ -54,13 +54,6 @@
     option.textContent = label + " · " + countLabel(indices.length, "instrument");
     $("experiment").append(option);
   });
-  function download(name, path) {
-    const link = document.createElement("a");
-    link.className = "download";
-    link.href = path;
-    link.textContent = name;
-    $("downloads").append(link);
-  }
   function cell(row, value) {
     const item = document.createElement("td");
     item.textContent = value;
@@ -72,22 +65,16 @@
     const summary = report.summary;
     $("eyebrow").textContent = "Regimex / Snapshot analysis";
     $("purpose").textContent = "Model predictions";
-    download("Summary JSON", "summary.json");
-    download("Raw snapshots", "snapshots.json");
-    download("Model results", "results.json");
-    download("Example data", "examples.json");
     $("dataset-counts").textContent =
       countLabel(summary.experiment_count, "experiment") + " · " +
       countLabel(summary.totals.instrument_sequences, "instrument");
   } else {
     $("dataset-counts").textContent =
       countLabel(experiments.size, "experiment") + " · " + countLabel(samples.length, "instrument");
-    download("Observations", "observations.json");
     $("eyebrow").textContent = "Regimex / Independent review";
     $("title").textContent = "Review the price history";
     $("purpose").textContent = "Observations for human annotation";
     $("reference-instructions").hidden = false;
-    download("Annotation draft", "annotation-draft.json");
   }
   function selectInstruments(instrumentId) {
     $("sample").replaceChildren();

@@ -2,6 +2,7 @@
 
 import json
 import math
+import weakref
 from importlib.metadata import distribution
 from pathlib import Path
 
@@ -112,6 +113,26 @@ def test_inspection_covers_every_snapshot_and_all_instruments_in_selected_exampl
     assert inspection == inspect_snapshots(
         sources, results=predictions(sources), dataset=manifest, sample_count=1
     )
+
+
+def test_only_selected_report_series_stay_in_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    from regimex import inspection
+
+    sources = tuple(source(i) for i in range(24))
+    seen: list[weakref.ReferenceType[inspection.Series]] = []
+    peak = 0
+    original = inspection.validate_series
+
+    def track(series: inspection.Series) -> None:
+        nonlocal peak
+        original(series)
+        seen.append(weakref.ref(series))
+        peak = max(peak, sum(ref() is not None for ref in seen))
+
+    monkeypatch.setattr(inspection, "validate_series", track)
+    result = inspect_snapshots(sources, results=predictions(sources), sample_count=1)
+    assert len(result.samples) == 1
+    assert len(seen) == len(sources) and peak <= 2
 
 
 def test_report_rejects_changed_order_and_content_before_selecting_examples() -> None:
@@ -408,7 +429,7 @@ def test_offline_report_preserves_source_identity_and_canonical_symbols(tmp_path
     )
     data = report_data(output)
     assert data["kind"] == "prediction"
-    assert inspection.summary["report_version"] == "6.8"
+    assert inspection.summary["report_version"] == "6.9"
     assert all("events" not in sample.payload() for sample in inspection.samples)
     assert data["samples"] == json.loads(
         json.dumps([{**sample.payload(), "trend_pauses": []} for sample in inspection.samples])

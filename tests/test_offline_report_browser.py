@@ -430,10 +430,36 @@ def test_blind_review_shares_observations_under_an_opaque_id(
         assert page.get_by_label("Pauses within trends").is_hidden()
         page.get_by_label("Instrument", exact=True).select_option(index=1)
         assert export.content_sha256 in page.locator("#provenance").inner_text()
-        page.get_by_role("link", name="Observations", exact=True).click()
-        observations = json.loads(page.locator("body").inner_text())
+        selected_url = page.url
+        with page.expect_popup() as opened:
+            page.get_by_role("link", name="Observations", exact=True).click()
+        observations = json.loads(opened.value.locator("body").inner_text())
+        opened.value.close()
+        assert page.url == selected_url
         assert observations["experiment_id"] == draft["experiment_id"]
         assert observations["observations"] == export.model_dump(mode="json")["observations"]
+    finally:
+        page.close()
+
+
+def test_report_files_are_accessible_before_javascript_runs(browser: Any, tmp_path: Path) -> None:
+    from test_inspection import predictions, source
+
+    from regimex.visualization import render_snapshot_report
+
+    sources = (source(0),)
+    output = tmp_path / "report"
+    render_snapshot_report(sources, output, results=predictions(sources))
+    page = browser.new_page(java_script_enabled=False, offline=True)
+    try:
+        page.goto((output / "index.html").as_uri())
+        files = page.get_by_role("navigation", name="Report files")
+        with page.expect_popup() as opened:
+            files.get_by_role("link", name="Model results").click()
+        saved = json.loads(opened.value.locator("body").inner_text())
+        assert saved[0]["snapshot_sha256"] == sources[0].export.content_sha256
+        opened.value.close()
+        assert page.url == (output / "index.html").as_uri()
     finally:
         page.close()
 

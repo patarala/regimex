@@ -25,7 +25,7 @@ from regimex.model_registry import canonical_architecture_id
 from regimex.observation_availability import known_no_executions
 from regimex.storage import json_bytes
 
-REPORT_VERSION = "6.8"
+REPORT_VERSION = "6.9"
 OBSERVABLE_FIELDS = tuple(
     name for name in Observation.model_fields if name not in {"step", "instrument_id"}
 )
@@ -283,21 +283,9 @@ def inspect_snapshots(
     model_sha256 = content_hash(model)
     if any(content_hash(_model_identity(item)) != model_sha256 for item in predictions):
         raise ValueError("report results must use the same immutable model, profile and runtime")
-    groups = {}
+    selected = _select_samples(sorted(names), min(sample_count, len(names)), experiment_id)
+    samples: dict[str, tuple[Series, ...]] = {}
     prediction_identities: list[dict[str, JsonValue]] = []
-    for name, source in zip(names, checked, strict=True):
-        instrument_series = observed_series(
-            source.export, by_hash[source.export.content_sha256], name
-        )
-        groups[name] = instrument_series
-        prediction_identities.append(
-            {
-                "snapshot_id": source.export.source.snapshot_id,
-                "snapshot_sha256": source.export.content_sha256,
-                "analysis_id": instrument_series[0].prediction["analysis_id"],
-                "result_sha256": instrument_series[0].prediction["result_sha256"],
-            }
-        )
     totals: Counter[str] = Counter()
     missing: Counter[str] = Counter()
     regime_counts: Counter[str] = Counter()
@@ -313,7 +301,18 @@ def inspect_snapshots(
     lengths: dict[str, list[int]] = {name: [] for name in class_names}
     experiments: list[dict[str, object]] = []
     status_counts: Counter[str] = Counter()
-    for name, series_group in groups.items():
+    for name, source in zip(names, checked, strict=True):
+        series_group = observed_series(source.export, by_hash[source.export.content_sha256], name)
+        if name in selected:
+            samples[name] = series_group
+        prediction_identities.append(
+            {
+                "snapshot_id": source.export.source.snapshot_id,
+                "snapshot_sha256": source.export.content_sha256,
+                "analysis_id": series_group[0].prediction["analysis_id"],
+                "result_sha256": series_group[0].prediction["result_sha256"],
+            }
+        )
         totals[f"experiments_with_{len(series_group)}_instruments"] += 1
         trade_counts = [
             row.trade_count
@@ -358,7 +357,6 @@ def inspect_snapshots(
                 length = interval.stop - interval.start
                 lengths[interval.direction or "unclassified"].append(length)
                 status_counts[interval.status] += length
-    selected = _select_samples(sorted(names), min(sample_count, len(names)), experiment_id)
     identity = [
         {
             "source_namespace": source.source_namespace,
@@ -412,4 +410,4 @@ def inspect_snapshots(
         if experiment_id
         else "evenly spaced sorted snapshot identifiers, selected before examining directions",
     }
-    return Inspection(summary, tuple(series for name in selected for series in groups[name]))
+    return Inspection(summary, tuple(series for name in selected for series in samples[name]))
