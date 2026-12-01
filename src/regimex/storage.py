@@ -30,7 +30,7 @@ def read_file(path: Path, limit: int) -> bytes:
             raise ValueError(f"Expected a regular file: {path}")
         data = stream.read(limit + 1)
     if len(data) > limit:
-        raise ValueError(f"{path} exceeds the {limit}-byte size limit.")
+        raise ValueError(f"{path} exceeds the {limit}-byte limit.")
     return data
 
 

@@ -438,7 +438,7 @@ def test_bounds_precede_parsing_and_no_automatic_version_fallback(tmp_path: Path
         parse_export_v2(oversized)
     target = tmp_path / "oversized.json"
     target.write_bytes(oversized)
-    with pytest.raises(ValueError, match="size limit"):
+    with pytest.raises(ValueError, match=f"{MAX_INPUT_BYTES}-byte limit"):
         load_export_v2(target)
     data = payload()
     data["schema_version"] = "3.0"
