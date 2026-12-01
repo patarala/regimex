@@ -57,6 +57,7 @@ def test_relay_retries_the_same_rows_before_advancing(
 def test_short_attempt_relays_complete_rows_on_exit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    pytest.importorskip("psycopg")
     monkeypatch.setattr(progress, "_POLL_SECONDS", 60)
     monkeypatch.setattr(progress, "_BATCH_SIZE", 1)
     received = []
