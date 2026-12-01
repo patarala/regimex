@@ -48,6 +48,23 @@ REGIMEX_REQUIRE_BROWSER_TESTS=1 uv run --locked --all-extras --group browser-tes
   pytest tests/test_web_startup_browser.py
 ```
 
+## Review a user journey
+
+Pick an outcome you can observe, such as opening two saved analyses for comparison.
+In a Chromium test, hold the first status response, navigate or change the selection,
+then release the response. Repeat with a temporary failure and a retry. Check the URL,
+both selected IDs and the controls that are still usable. For owner-scoped views, try
+signing out and signing in as a different owner before the response arrives.
+[Comparison recovery test](../tests/test_analysis_workspace_browser.py) ·
+[Training preparation tests](../tests/test_training_preparation_browser.py)
+
+For a slow read, vary the amount of unrelated history while keeping the requested
+record fixed. In disposable PostgreSQL, compare `EXPLAIN (ANALYZE, BUFFERS)`
+for the two populations. Record rows visited and the size of the returned document
+as well as elapsed time. Check the result using the normal API route, including a
+request from another owner. The [evaluation repository tests](../tests/test_admin_repository.py)
+include a large report and a separate read of its stored object reference.
+
 ## What CI runs
 
 Every push checks Python formatting and lint, runs the core Python tests and
