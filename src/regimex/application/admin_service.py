@@ -1,6 +1,5 @@
 """Administrative lifecycle use cases; scientific imports stay in child processes."""
 
-import hashlib
 import json
 import tempfile
 from collections.abc import Callable
@@ -837,15 +836,13 @@ class AdminService:
             request_sha256=None if request is None else request.digest,
         )
 
-    def _store_json(self, path: Path, value: object, key: str) -> ObjectInfo:
+    def _store_json(self, path: Path, value: object, key: str, checksum: str) -> ObjectInfo:
         data = json_bytes(value)
         if len(data) > MAX_INPUT_BYTES:
             raise CapacityExceeded("Administrative JSON payload exceeds 16 MiB.")
         path.write_bytes(data)
         try:
-            return self.analysis_service.store.put(
-                key, path, expected_sha256=hashlib.sha256(data).hexdigest()
-            )
+            return self.analysis_service.store.put(key, path, expected_sha256=checksum)
         except ObjectCapacityError as exc:
             raise CapacityExceeded("Administrative storage capacity is exhausted.") from exc
 
@@ -930,16 +927,15 @@ class AdminService:
             )
             if member.partition == spec.partition
         ]
-        if tuple(item.snapshot_id for item in spec.annotations) != tuple(
-            identity for identity, _ in expected
-        ):
+        requested = tuple(item.snapshot_id for item in spec.annotations)
+        if requested != tuple(identity for identity, _ in expected):
             raise ServiceError(
                 "invalid_data", "Human annotations must cover the complete ordered partition.", 422
             )
         members = []
-        for (snapshot_id, member), item in zip(expected, spec.annotations, strict=True):
+        snapshots = self.analysis_service.repository.get_snapshots(principal, requested)
+        for (_, member), item, snapshot in zip(expected, spec.annotations, snapshots, strict=True):
             annotations = item.annotation
-            export = self.analysis_service.read_snapshot(principal, snapshot_id)
             if (
                 annotations.reference_kind != "human"
                 or annotations.reviewer != spec.reviewer
@@ -950,6 +946,7 @@ class AdminService:
                     "Human annotations must match the supplied reviewer and analysis profile.",
                     422,
                 )
+            export = self.analysis_service.read_snapshot_export(snapshot)
             _validate_request(self._validate_annotations, export, annotations)
             members.append(create_reference_member(member, annotations))
         references = _validate_request(
@@ -976,16 +973,15 @@ class AdminService:
         with tempfile.TemporaryDirectory(
             prefix="human-reference-", dir=self.analysis_service.work_root
         ) as temporary:
-            for index, (reference_member, item) in enumerate(
-                zip(references.members, spec.annotations, strict=True)
-            ):
-                annotations = item.annotation
-                checksum = content_hash(annotations.model_dump(mode="json"))
-                reference_key = content_hash([principal.owner_id, spec.reference_set_id])
+            reference_key = content_hash([principal.owner_id, spec.reference_set_id])
+            path = Path(temporary) / "annotation.json"
+            for reference_member, item in zip(references.members, spec.annotations, strict=True):
+                checksum = reference_member.annotations_sha256
                 info = self._store_json(
-                    Path(temporary) / f"annotation-{index}.json",
-                    annotations.model_dump(mode="json"),
+                    path,
+                    item.annotation.model_dump(mode="json"),
                     f"references/{reference_key}/{checksum}.json",
+                    checksum,
                 )
                 objects.append(
                     AnnotationObject(
@@ -1018,19 +1014,20 @@ class AdminService:
         with tempfile.TemporaryDirectory(
             prefix="reference-read-", dir=self.analysis_service.work_root
         ) as temporary:
-            for index, item in enumerate(record.annotations):
-                path = Path(temporary) / f"annotation-{index}.json"
+            path = Path(temporary) / "annotation.json"
+            for item in record.annotations:
                 materialize_object(self.analysis_service.store, item.object, path)
                 result.append(DirectionAnnotations.model_validate_json(path.read_bytes()))
+                path.unlink()
         return tuple(result)
 
     def read_evaluation_report(self, principal: Principal, run_id: UUID) -> dict[str, JsonValue]:
-        record = self.get_evaluation(principal, run_id)
+        report = self.repository.evaluation_report_object(principal, run_id)
         with tempfile.TemporaryDirectory(
             prefix="evaluation-read-", dir=self.analysis_service.work_root
         ) as temporary:
             path = Path(temporary) / "evaluation.json"
-            materialize_object(self.analysis_service.store, record.report, path)
+            materialize_object(self.analysis_service.store, report, path)
             return cast(dict[str, JsonValue], json.loads(path.read_bytes()))
 
     def _inputs(

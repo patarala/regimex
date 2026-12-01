@@ -5,6 +5,7 @@ import os
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -172,7 +173,12 @@ def test_final_human_import_preserves_provenance_and_remains_sealed(
     tmp_path: Path,
 ) -> None:
     spec = final_spec(context)
-    record = context.admin.import_final_references(context.principal, spec)
+    database = context.admin.repository.database
+    with patch.object(database, "get_snapshots", wraps=database.get_snapshots) as snapshots:
+        record = context.admin.import_final_references(context.principal, spec)
+    snapshots.assert_called_once_with(
+        context.principal, tuple(a.snapshot_id for a in spec.annotations)
+    )
     assert record.references.partition == "test"
     assert record.references.kind == "human"
     assert record.references.reviewer == REVIEWER

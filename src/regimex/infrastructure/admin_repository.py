@@ -47,6 +47,7 @@ from regimex.external_latency import ExternalLatencyEvidence
 from regimex.history_contracts import DisplayNameUpdate, validate_display_name
 from regimex.infrastructure.database import DatabaseRepository, _read_operation
 from regimex.infrastructure.intake_repository import IntakeReceipts, IntakeRequest
+from regimex.infrastructure.object_store import ObjectInfo
 from regimex.infrastructure.training_metrics import read_training_metrics, store_training_metrics
 from regimex.model_registry import canonical_architecture_id
 from regimex.operations import TERMINAL_STATES, LaunchSource, Operation, ResolvedModel, succeed
@@ -434,7 +435,12 @@ class AdminRepository:
             query = "SELECT document FROM regimex_reference_sets WHERE owner_id=%s"
             values: list[object] = [principal.owner_id]
             if dataset_id is not None:
-                self._dataset(connection, principal.owner_id, dataset_id)
+                owned = connection.execute(
+                    "SELECT 1 FROM regimex_datasets WHERE dataset_id=%s AND owner_id=%s",
+                    (dataset_id, principal.owner_id),
+                ).fetchone()
+                if owned is None:
+                    raise NotFound()
                 query += " AND dataset_id=%s"
                 values.append(dataset_id)
             if not allow_test:
@@ -883,11 +889,14 @@ class AdminRepository:
                 query += " AND t.archived_at IS NOT NULL"
             if training is not None:
                 query += (
-                    " AND r.request->>'model_version_id'=%s AND (r.kind='publication' OR "
+                    " AND r.operation_id IN (SELECT operation_id FROM regimex_evaluation_requests "
+                    "WHERE model_version_id=%s UNION ALL SELECT operation_id "
+                    "FROM regimex_publication_requests WHERE model_version_id=%s) "
+                    "AND (r.kind='publication' OR "
                     "(r.kind='evaluation' AND r.request->>'benchmark_id' IS NULL "
                     "AND COALESCE(r.request->>'partition','validation')='validation'"
                 )
-                values.append(training.model_version_id)
+                values.extend((training.model_version_id, training.model_version_id))
                 if isinstance(training, TrainingSpec):
                     query += (
                         " AND r.request->>'dataset_id'=%s AND r.request->>'reference_set_id'=%s"
@@ -1328,23 +1337,36 @@ class AdminRepository:
     @staticmethod
     def _evaluation(connection: Connection, owner_id: str, run_id: UUID) -> EvaluationRecord:
         row = connection.execute(
-            "SELECT document FROM regimex_evaluation_records WHERE run_id=%s AND owner_id=%s",
+            "SELECT document::text FROM regimex_evaluation_records WHERE run_id=%s AND owner_id=%s",
             (run_id, owner_id),
         ).fetchone()
         if row is None:
             raise NotFound()
-        return EvaluationRecord.model_validate_json(json_bytes(row[0]))
+        return EvaluationRecord.model_validate_json(cast(str, row[0]))
 
     def get_evaluation(self, principal: Principal, run_id: UUID) -> EvaluationRecord:
         self.database._admin(principal)
         with self.database.connection() as connection:
             return self._evaluation(connection, principal.owner_id, run_id)
 
+    def evaluation_report_object(self, principal: Principal, run_id: UUID) -> ObjectInfo:
+        self.database._admin(principal)
+        with self.database.connection() as connection:
+            row = connection.execute(
+                "SELECT obj.document FROM regimex_evaluation_records e "
+                "JOIN regimex_objects obj ON obj.object_key=e.report_key "
+                "WHERE e.run_id=%s AND e.owner_id=%s",
+                (run_id, principal.owner_id),
+            ).fetchone()
+        if row is None:
+            raise NotFound()
+        return ObjectInfo.model_validate(row[0])
+
     def get_publication_evaluation(self, model_version_id: str) -> EvaluationRecord | None:
         """Return the evaluation of the latest audited publication, never a best score."""
         with self.database.connection() as connection:
             row = connection.execute(
-                "SELECT e.document FROM (SELECT evaluation_run_id,operation_id "
+                "SELECT e.document::text FROM (SELECT evaluation_run_id,operation_id "
                 "FROM regimex_publication_audit WHERE model_version_id=%s "
                 "ORDER BY published_at DESC,publication_id DESC LIMIT 1) p "
                 "JOIN regimex_evaluation_records e ON e.run_id=p.evaluation_run_id "
@@ -1352,7 +1374,7 @@ class AdminRepository:
                 "WHERE o.state='succeeded'",
                 (model_version_id,),
             ).fetchone()
-            return None if row is None else EvaluationRecord.model_validate_json(json_bytes(row[0]))
+            return None if row is None else EvaluationRecord.model_validate_json(cast(str, row[0]))
 
     def saved_validation_identity(
         self, principal: Principal, training: TrainingSpec | ImportedTrainingSpec

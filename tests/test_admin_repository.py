@@ -479,6 +479,10 @@ def test_old_validation_duplicates_choose_the_earliest_successful_run(
         last_success.run_id,
         pending.run_id,
     }
+    assert repository.list_runs(principal("other"), training=training.spec) == ()
+    assert repository.list_runs(principal(), training=training.spec, limit=1, offset=1) == (
+        actions[1],
+    )
     assert (
         repository.submit(principal(), spec, idempotency_key="third").run_id == last_success.run_id
     )
@@ -512,6 +516,11 @@ def test_evaluation_preserves_large_per_experiment_metrics(repository: AdminRepo
     record = evaluated(repository, dataset, model, metrics=metrics)
     saved = repository.get_evaluation(principal(), record.run_id)
     assert json_bytes(saved.metrics) == expected
+    assert repository.evaluation_report_object(principal(), record.run_id) == saved.report
+    with pytest.raises(NotFound):
+        repository.evaluation_report_object(principal("other"), record.run_id)
+    with pytest.raises(Forbidden):
+        repository.evaluation_report_object(principal(admin=False), record.run_id)
     assert repository.get_run(principal(), record.run_id).operation.state == "succeeded"
     assert repository.database.get_active_model() is None
 
@@ -763,6 +772,14 @@ def test_reference_sets_are_independent_immutable_and_test_access_is_closed(
         assert repository.add_reference_set(principal(), record) == record
     assert len(repository.list_reference_sets(principal())) == 2
     assert len(repository.list_reference_sets(principal(), allow_test=True)) == 3
+    assert repository.list_reference_sets(principal(), dataset_id=dataset.dataset_id) == (
+        repository.get_reference_set(principal(), "references-train"),
+        repository.get_reference_set(principal(), "references-validation"),
+    )
+    with pytest.raises(NotFound):
+        repository.list_reference_sets(principal("other"), dataset_id=dataset.dataset_id)
+    with pytest.raises(NotFound):
+        repository.list_reference_sets(principal(), dataset_id="absent")
     with pytest.raises(Forbidden, match="benchmark"):
         repository.get_reference_set(principal(), "references-test")
     assert (
