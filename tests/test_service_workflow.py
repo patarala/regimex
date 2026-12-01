@@ -620,8 +620,9 @@ def test_analysis_resource_exhaustion_has_no_committed_output_or_retry(
         service.scratch_budget_bytes = 1
 
         def forbidden_launch(*args: object, **kwargs: object) -> None:
-            pytest.fail("over-budget inputs launched an analysis child")
+            pytest.fail("over-budget inputs reached materialization or child launch")
 
+        monkeypatch.setattr(service.store, "materialize", forbidden_launch)
         monkeypatch.setattr(subprocess, "Popen", forbidden_launch)
     try:
         result = service.run_analysis(queued.operation.operation_id, process=process)

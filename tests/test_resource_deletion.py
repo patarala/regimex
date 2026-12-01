@@ -102,6 +102,65 @@ def test_delete_experiment_reclaims_quota_and_rejects_identity_replay(
     assert deleter.apply(owner, preview.plan_id, expected_sha256=preview.sha256) == receipt
 
 
+def test_storage_side_effects_require_durable_database_commits(
+    database: DatabaseRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from psycopg import sql
+    from test_retention import stopped
+
+    from regimex.application.retention import RetentionService
+    from regimex.infrastructure import database as postgres
+    from regimex.infrastructure.retention_repository import RetentionRepository
+
+    options = postgres._connection_options
+    monkeypatch.setattr(
+        postgres,
+        "_connection_options",
+        lambda schema: options(schema) + " -csynchronous_commit=off",
+    )
+    with database.connection() as connection:
+        assert connection.execute("SHOW synchronous_commit").fetchone() == ("off",)
+        connection.execute("""CREATE FUNCTION require_durable_write() RETURNS trigger AS $$
+            BEGIN
+                IF current_setting('synchronous_commit') <> 'on' THEN
+                    RAISE EXCEPTION 'Storage change was allowed before durable commit';
+                END IF;
+                RETURN NULL;
+            END $$ LANGUAGE plpgsql""")
+        for table in (
+            "regimex_storage_reservations",
+            "regimex_deleted_object_keys",
+            "regimex_object_delete_fences",
+        ):
+            connection.execute(
+                sql.SQL(
+                    "CREATE TRIGGER durable_write AFTER INSERT ON {} "
+                    "FOR EACH ROW EXECUTE FUNCTION require_durable_write()"
+                ).format(sql.Identifier(table))
+            )
+    value = service(database, tmp_path)
+    owner = principal("owner", admin=True)
+    snapshot = value.create_snapshot(owner, export())
+    deleter = deletion(value)
+    preview = deleter.preview(owner, "experiment", snapshot.snapshot_id)
+    assert (
+        deleter.apply(owner, preview.plan_id, expected_sha256=preview.sha256).state == "completed"
+    )
+    payload = tmp_path / "orphan"
+    payload.write_bytes(b"fixture")
+    value.store.put("orphan", payload, expected_sha256=hashlib.sha256(b"fixture").hexdigest())
+    retention = RetentionService(
+        RetentionRepository(database),
+        value.store,
+        clock=lambda: datetime.now(UTC) + timedelta(days=2),
+    )
+    plan = retention.plan(owner, attestation=stopped())
+    assert len(plan.objects) == 1
+    assert retention.apply(
+        owner, plan.plan_id, expected_sha256=plan.sha256, attestation=stopped()
+    ).complete
+
+
 @pytest.mark.parametrize("alteration", ["object", "count", "owner"])
 def test_modified_review_cannot_authorize_removal(
     database: DatabaseRepository, tmp_path: Path, alteration: str
@@ -231,8 +290,9 @@ def test_resource_deletion_on_actual_storage_provider(
     )
 
 
-def test_s3_replacement_version_is_never_deleted_or_hidden_from_quota(
-    database: DatabaseRepository, tmp_path: Path, actual_s3: Context
+@pytest.mark.parametrize("remaining", ["replacement", "hidden_replacement", "marker_only"])
+def test_s3_deletion_charges_only_if_a_payload_generation_remains(
+    database: DatabaseRepository, tmp_path: Path, actual_s3: Context, remaining: str
 ) -> None:
     path = tmp_path / "payload"
     path.write_bytes(b"reviewed generation")
@@ -255,14 +315,25 @@ def test_s3_replacement_version_is_never_deleted_or_hidden_from_quota(
     preview = deleter.preview(principal(), "experiment", snapshot.snapshot_id)
     # Out-of-band mutation deliberately violates the supported writer contract.
     # Removal must still preserve that unreviewed version and keep the charge.
-    actual_s3.client.put_object(
-        Bucket=actual_s3.bucket, Key=actual_s3.key(info.key), Body=b"replacement"
-    )
-    replacement = actual_s3.objects.stat(info.key)
-    assert replacement.version_id != info.version_id
+    replacement = None
+    if remaining != "marker_only":
+        actual_s3.client.put_object(
+            Bucket=actual_s3.bucket, Key=actual_s3.key(info.key), Body=b"replacement"
+        )
+        replacement = actual_s3.objects.stat(info.key)
+        assert replacement.version_id != info.version_id
+    if remaining != "replacement":
+        actual_s3.client.delete_object(Bucket=actual_s3.bucket, Key=actual_s3.key(info.key))
+        with pytest.raises(FileNotFoundError):
+            actual_s3.objects.stat(info.key)
     receipt = deleter.apply(principal(), preview.plan_id, expected_sha256=preview.sha256)
-    assert receipt.state == "pending" and receipt.pending_bytes == info.size_bytes
-    assert actual_s3.objects.stat(info.key) == replacement
+    if replacement is not None:
+        assert receipt.state == "pending" and receipt.pending_bytes == info.size_bytes
+        assert actual_s3.objects.stat_version(info.key, replacement.version_id) == replacement
+    else:
+        assert receipt.state == "completed" and receipt.reclaimed_bytes == info.size_bytes
+        inventory = actual_s3.objects.inventory()
+        assert len(inventory) == 1 and inventory[0].is_delete_marker
 
 
 def test_delete_analysis_preserves_snapshot_and_removes_result_report_and_job_visibility(
@@ -455,6 +526,27 @@ def test_retry_after_crash_between_unlink_and_quota_commit(
     assert (
         deleter.apply(principal(), preview.plan_id, expected_sha256=preview.sha256).state
         == "completed"
+    )
+
+
+def test_missing_local_storage_does_not_confirm_a_reviewed_deletion(
+    database: DatabaseRepository, tmp_path: Path
+) -> None:
+    value = service(database, tmp_path)
+    owner = principal()
+    snapshot = value.create_snapshot(owner, export())
+    deleter = deletion(value)
+    preview = deleter.preview(owner, "experiment", snapshot.snapshot_id)
+    root = tmp_path / "objects"
+    moved = root.rename(tmp_path / "offline-volume")
+    try:
+        receipt = deleter.apply(owner, preview.plan_id, expected_sha256=preview.sha256)
+        assert receipt.state == "pending" and receipt.pending_bytes == snapshot.object.size_bytes
+    finally:
+        moved.rename(root)
+    assert value.store.stat(snapshot.object.key) == snapshot.object
+    assert (
+        deleter.apply(owner, preview.plan_id, expected_sha256=preview.sha256).state == "completed"
     )
 
 

@@ -92,6 +92,8 @@ class RetentionService:
             raise Conflict("The reviewed plan no longer satisfies the configured grace period.")
         if len(plan.objects) + len(plan.multipart) > self.limits.max_plan_entries:
             raise CapacityExceeded("The reviewed plan exceeds the configured candidate limit.")
+        if len(json_bytes(plan.model_dump(mode="json"))) > self.limits.max_plan_bytes:
+            raise CapacityExceeded("The review plan exceeds its serialized byte limit.")
         if sum(item.object.size_bytes for item in plan.objects) > self.limits.max_verified_bytes:
             raise CapacityExceeded(
                 "The reviewed plan exceeds the configured verification byte limit."
@@ -171,11 +173,10 @@ class RetentionService:
                 objects=tuple(objects),
                 multipart=tuple(uploads),
             ).model_dump(mode="json")
-            plan = OrphanPlan.model_validate_json(
-                json_bytes({**payload, "sha256": content_hash(payload)})
-            )
-            if len(plan.model_dump_json().encode()) > self.limits.max_plan_bytes:
+            data = json_bytes({**payload, "sha256": content_hash(payload)})
+            if len(data) > self.limits.max_plan_bytes:
                 raise CapacityExceeded("The review plan exceeds its serialized byte limit.")
+            plan = OrphanPlan.model_validate_json(data)
             self._check_time(deadline)
             self.repository.add_plan(connection, plan)
             return plan
@@ -206,6 +207,8 @@ class RetentionService:
             with self.repository.quiescent_transaction(
                 connection, maximum_idle_seconds=self.limits.max_wall_seconds
             ):
+                # Deletion can start as soon as the fence transaction acknowledges its commit.
+                connection.execute("SET LOCAL synchronous_commit=on")
                 plan = self.repository.plan(connection, principal, plan_id)
                 if expected_sha256 != plan.sha256:
                     raise Conflict("The supplied review digest does not identify this orphan plan.")

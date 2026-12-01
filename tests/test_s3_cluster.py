@@ -5,7 +5,7 @@ import os
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Barrier, Event, Thread
@@ -203,10 +203,22 @@ def test_missing_uncertain_write_requires_provider_drain_to_release(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from regimex.application.retention import RetentionService
     from regimex.infrastructure.maintenance import ServicesStoppedAttestation
+    from regimex.infrastructure.object_store import ObjectInfo
+    from regimex.infrastructure.retention_repository import RetentionRepository
+    from regimex.infrastructure.storage_quotas import StorageQuotaRepository
+    from regimex.service_contracts import Principal
 
     file = source(tmp_path, b"abcd")
     checksum = digest(b"abcd")
+    owner = Principal(owner_id="alice", role="admin", token_id=uuid4())
+    quotas = StorageQuotaRepository(nodes.database)
+    quotas.reserve(
+        owner.owner_id,
+        "simulator",
+        ObjectInfo(key="first", sha256=checksum, size_bytes=4, version_id="reservation"),
+    )
 
     def disconnected(*args: object, **kwargs: object) -> dict[str, object]:
         raise OSError("connection lost before any response")
@@ -233,6 +245,14 @@ def test_missing_uncertain_write_requires_provider_drain_to_release(
         garbage_collection_stopped=True,
         exclusive_object_access=True,
     )
+    retention = RetentionService(
+        RetentionRepository(nodes.database),
+        nodes.second,
+        clock=lambda: datetime.now(UTC) + timedelta(days=2),
+    )
+    plan = retention.plan(owner, attestation=attestation)
+    retention.apply(owner, plan.plan_id, expected_sha256=plan.sha256, attestation=attestation)
+    assert quotas.owner_usage(owner).reserved_bytes == 4
     assert nodes.second.reconcile_pending_writes(
         attestation, provider_drained=False
     ) == WriteReconciliation(0, 0, 2, "first")
@@ -244,6 +264,8 @@ def test_missing_uncertain_write_requires_provider_drain_to_release(
     assert nodes.second.reconcile_pending_writes(
         attestation, provider_drained=True
     ) == WriteReconciliation(0, 1, 0, None)
+    retention.apply(owner, plan.plan_id, expected_sha256=plan.sha256, attestation=attestation)
+    assert quotas.owner_usage(owner).reserved_bytes == 0
     assert nodes.second.put("second", file, expected_sha256=checksum).size_bytes == 4
 
 
@@ -336,13 +358,19 @@ def test_materialization_and_exact_deletion_on_different_nodes(
         *,
         destination: int | None = None,
         version_id: str | None = None,
+        materialized_size: int | None = None,
         checkpoint: Callable[[], None] | None = None,
     ) -> ObjectInfo:
         if destination is not None:
             inside.set()
             assert release.wait(10)
         return old_read(
-            client, key, destination=destination, version_id=version_id, checkpoint=checkpoint
+            client,
+            key,
+            destination=destination,
+            version_id=version_id,
+            checkpoint=checkpoint,
+            materialized_size=materialized_size,
         )
 
     monkeypatch.setattr(first, "_read", slow)

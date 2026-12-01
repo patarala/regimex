@@ -118,6 +118,8 @@ class ObjectStore(Protocol):
 
     def delete_version(self, expected: ObjectInfo) -> None: ...
 
+    def assert_payload_absent(self, key: str) -> None: ...
+
     def list_multipart_uploads(self) -> tuple[IncompleteUpload, ...]: ...
 
     def abort_multipart(
@@ -753,9 +755,17 @@ class LocalObjectStore:
                 else:
                     raise ObjectConflictError("materialization destination already exists")
                 with _temporary_file(target_parent) as (temporary, temporary_name):
-                    size, checksum = _stream(
-                        source, temporary, limit=self.max_object_bytes, checkpoint=checkpoint
-                    )
+                    # The caller admits scratch space for the registered size only.
+                    if os.fstat(source).st_size != expected_size_bytes:
+                        raise ObjectIntegrityError(
+                            "stored object differs from expected size or SHA-256"
+                        )
+                    try:
+                        size, checksum = _stream(
+                            source, temporary, limit=expected_size_bytes, checkpoint=checkpoint
+                        )
+                    except ObjectCapacityError as exc:
+                        raise ObjectIntegrityError("stored object exceeds expected size") from exc
                     if (size, checksum) != (expected_size_bytes, expected_sha256):
                         raise ObjectIntegrityError(
                             "stored object differs from expected size or SHA-256"
@@ -858,6 +868,17 @@ class LocalObjectStore:
 
     def delete_version(self, expected: ObjectInfo) -> None:
         self.delete(expected)
+
+    def assert_payload_absent(self, key: str) -> None:
+        parts = _key_parts(key)
+        # A missing store root cannot establish absence inside the reviewed store.
+        with self._locked_root(shared=True) as root:
+            try:
+                with _child_directory(root, parts[:-1], create=False) as parent:
+                    os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                return
+            raise ObjectConflictError("Another object generation occupies the removed key.")
 
     def list_multipart_uploads(self) -> tuple[IncompleteUpload, ...]:
         with self._locked_root() as root:

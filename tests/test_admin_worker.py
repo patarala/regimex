@@ -270,6 +270,33 @@ def test_memory_failure_wrapped_by_dynamic_loader_is_not_a_missing_backend() -> 
     assert "memory" in failure.message and "private" not in failure.message
 
 
+def test_worker_limits_fit_within_the_inherited_service_limits() -> None:
+    script = """
+import resource
+from regimex.computation_worker import set_child_file_and_memory_limits, set_child_limit
+resource.setrlimit(resource.RLIMIT_FSIZE, (1024, 2048))
+resource.setrlimit(resource.RLIMIT_CPU, (2, 4))
+set_child_file_and_memory_limits(2**30, 4096)
+set_child_limit(resource.RLIMIT_CPU, 30, 31)
+assert resource.getrlimit(resource.RLIMIT_FSIZE) == (1024, 2048)
+assert resource.getrlimit(resource.RLIMIT_CPU) == (2, 4)
+"""
+    subprocess.run([sys.executable, "-c", script], timeout=10, check=True)
+
+
+def test_full_scratch_disk_can_report_failure_without_a_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(path: Path, data: bytes) -> int:
+        raise OSError(errno.ENOSPC, "private device")
+
+    monkeypatch.setattr(Path, "write_bytes", full)
+    code = computation_worker.record_child_failure(tmp_path, ValueError("private"), analysis=True)
+    with pytest.raises(ComputationFailure, match="insufficient storage") as failure:
+        computation_worker.read_child_result(tmp_path, code)
+    assert failure.value.failure.code == "capacity_limit"
+
+
 @pytest.mark.parametrize(
     ("exit_code", "reason"),
     [(72, "memory"), (-signal.SIGXCPU, "CPU time"), (-signal.SIGKILL, "may have been")],
@@ -295,6 +322,7 @@ sys.exit(code)
         )
 
     monkeypatch.setattr(subprocess, "Popen", launch)
+    (tmp_path / "child-failure.json").write_bytes(b'{"code":')
     with pytest.raises(ComputationFailure) as error:
         supervise_child(
             {}, tmp_path, limits=ChildLimits(5, 1024**3, 4096, 1), heartbeat=lambda: None

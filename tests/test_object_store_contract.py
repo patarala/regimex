@@ -174,6 +174,26 @@ def test_failed_materialization_exposes_no_destination(
     assert not tuple(tmp_path.rglob(".regimex-temporary-*"))
 
 
+def test_materialization_checks_admitted_size_before_copying_the_payload(
+    backend: Backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    objects = backend.create(1024, 4096)
+    info = objects.put("checked-size", source(tmp_path), expected_sha256=digest(b"payload"))
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        pytest.fail("The payload exceeded the space admitted by its caller.")
+
+    if isinstance(objects, S3ObjectStore):
+        monkeypatch.setattr(objects._sdk().client, "get_object", forbidden)
+    else:
+        monkeypatch.setattr("regimex.infrastructure.object_store._stream", forbidden)
+    with pytest.raises(ObjectIntegrityError, match="expected size"):
+        objects.materialize(
+            info.key, tmp_path / "output", expected_sha256=info.sha256, expected_size_bytes=1
+        )
+    assert not (tmp_path / "output").exists()
+
+
 def test_materialization_never_overwrites_destination(backend: Backend, tmp_path: Path) -> None:
     objects = backend.create(1024, 4096)
     info = objects.put("verified", source(tmp_path), expected_sha256=digest(b"payload"))

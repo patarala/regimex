@@ -106,6 +106,13 @@ def run_analysis(
             snapshot = service.repository.get_snapshot_internal(analysis.snapshot_id)
             if operation.owner_id != snapshot.owner_id or operation.model is None:
                 raise ValueError("operation snapshot ownership or model resolution differs")
+            if snapshot.object.size_bytes > service.scratch_budget_bytes:
+                raise ComputationFailure(
+                    OperationFailure(
+                        code="capacity_limit",
+                        message="The snapshot exceeds the worker's scratch budget.",
+                    )
+                )
             model = service.repository.get_model(operation.model.model_version_id)
             if (
                 operation.model.bundle_sha256,

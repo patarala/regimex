@@ -50,11 +50,7 @@ class DeletionService:
             pass
         else:
             raise ObjectConflictError("The reviewed object generation is still present.")
-        try:
-            self.store.stat(info.key)
-        except FileNotFoundError:
-            return
-        raise ObjectConflictError("Another object generation occupies the removed key.")
+        self.store.assert_payload_absent(info.key)
 
     def apply(
         self,
@@ -70,6 +66,8 @@ class DeletionService:
         with owner_payload_lock(self.repository.database, principal.owner_id) as connection:
             try:
                 with connection.transaction():
+                    # The tombstone must reach durable storage before removing the payload.
+                    connection.execute("SET LOCAL synchronous_commit=on")
                     plan = self.repository.apply_metadata(
                         connection,
                         principal,

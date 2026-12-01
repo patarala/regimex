@@ -29,6 +29,8 @@ from regimex.storage import json_bytes
 from regimex.storage_contracts import StorageBusy, StorageQuotaExceeded
 
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
+_FAILURE_RECORDED = 65
+_FAILURE_STORAGE_EXHAUSTED = 73
 
 
 def _memory_failure(error: Exception) -> bool:
@@ -123,6 +125,7 @@ def _failure_from_exit(returncode: int) -> OperationFailure:
     """A killed process cannot report its own failure; do not guess at an OOM kill."""
     messages = {
         72: "The worker did not have enough memory to compute a result.",
+        _FAILURE_STORAGE_EXHAUSTED: "The worker had insufficient storage to record its failure.",
         -signal.SIGXCPU: "The computation exceeded its CPU time limit.",
         -signal.SIGXFSZ: "A computation output exceeded the worker's file size limit.",
         -signal.SIGKILL: (
@@ -311,7 +314,12 @@ def check_child_limits(root: Path, limits: ChildLimits, elapsed: float) -> None:
 def read_child_result(root: Path, returncode: int) -> dict[str, JsonValue]:
     if returncode != 0:
         failure_path = root / "child-failure.json"
-        if failure_path.is_file() and not failure_path.is_symlink():
+        # A signal may interrupt the error handler halfway through writing this file.
+        if (
+            returncode == _FAILURE_RECORDED
+            and failure_path.is_file()
+            and not failure_path.is_symlink()
+        ):
             with failure_path.open("rb") as stream:
                 failure = OperationFailure.model_validate_json(stream.read(8193))
             raise ComputationFailure(failure)
@@ -397,8 +405,28 @@ def record_child_failure(root: Path, exc: Exception, *, analysis: bool) -> int:
             code="incompatible_artifact",
             message="The saved experiment or model failed integrity and compatibility checks.",
         )
-    (root / "child-failure.json").write_bytes(json_bytes(failure.model_dump(mode="json")))
-    return 65
+    try:
+        (root / "child-failure.json").write_bytes(json_bytes(failure.model_dump(mode="json")))
+    except OSError as write_error:
+        if write_error.errno in {errno.ENOSPC, errno.EDQUOT, errno.EFBIG}:
+            return _FAILURE_STORAGE_EXHAUSTED
+        raise
+    return _FAILURE_RECORDED
+
+
+def set_child_limit(kind: int, soft: int, hard: int) -> None:
+    inherited_soft, inherited_hard = resource.getrlimit(kind)
+    if inherited_hard != resource.RLIM_INFINITY:
+        hard = min(hard, inherited_hard)
+    if inherited_soft != resource.RLIM_INFINITY:
+        soft = min(soft, inherited_soft)
+    resource.setrlimit(kind, (min(soft, hard), hard))
+
+
+def set_child_file_and_memory_limits(memory: int, scratch: int) -> None:
+    set_child_limit(resource.RLIMIT_AS, memory, memory)
+    set_child_limit(resource.RLIMIT_FSIZE, scratch, scratch)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
 def _child_main(
@@ -413,11 +441,9 @@ def _child_main(
     if not bind_to_parent(parent):
         return 70
     try:
-        resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
+        set_child_file_and_memory_limits(memory, scratch)
         cpu_seconds = math.ceil(seconds) * int(os.environ.get("OMP_NUM_THREADS", "1"))
-        resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 1))
-        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-        resource.setrlimit(resource.RLIMIT_FSIZE, (scratch, scratch))
+        set_child_limit(resource.RLIMIT_CPU, cpu_seconds, cpu_seconds + 1)
         ready = root / "child-process.tmp"
         ready.write_bytes(json_bytes({"pid": os.getpid(), "parent": parent}))
         ready.rename(root / "child-process.json")

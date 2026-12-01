@@ -27,6 +27,7 @@ from regimex.computation_worker import (
     child_environment,
     read_child_result,
     record_child_failure,
+    set_child_file_and_memory_limits,
     write_child_request,
 )
 from regimex.process_lifetime import bind_to_parent
@@ -163,10 +164,8 @@ class AnalysisProcess:
 def _serve(channel: socket.socket, parent: int, memory: int, scratch: int) -> int:
     if not bind_to_parent(parent):
         return 70
-    resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (scratch, scratch))
-    _, hard_cpu = resource.getrlimit(resource.RLIMIT_CPU)
+    set_child_file_and_memory_limits(memory, scratch)
+    inherited_cpu, hard_cpu = resource.getrlimit(resource.RLIMIT_CPU)
     threads = int(os.environ["OMP_NUM_THREADS"])
     # The parent recycles first. The child also releases memory if the queue stays idle.
     channel.settimeout(_IDLE_SECONDS + 5)
@@ -182,8 +181,8 @@ def _serve(channel: socket.socket, parent: int, memory: int, scratch: int) -> in
         root = Path(location)
         try:
             soft_cpu = math.ceil(time.process_time()) + seconds * threads
-            if hard_cpu != resource.RLIM_INFINITY:
-                soft_cpu = min(soft_cpu, hard_cpu)
+            if inherited_cpu != resource.RLIM_INFINITY:
+                soft_cpu = min(soft_cpu, inherited_cpu)
             resource.setrlimit(resource.RLIMIT_CPU, (soft_cpu, hard_cpu))
             os.environ["TMPDIR"] = location
             tempfile.tempdir = location

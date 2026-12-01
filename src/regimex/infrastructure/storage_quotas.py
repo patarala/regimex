@@ -172,6 +172,8 @@ class StorageQuotaRepository:
                 )
                 if info.size_bytes > integration.available_bytes:
                     raise StorageQuotaExceeded(integration=True)
+            # A provider upload can outlive a database crash immediately after this commit.
+            connection.execute("SET LOCAL synchronous_commit=on")
             record_owned_object(connection, owner_id, source_id, info)
 
 
@@ -192,6 +194,9 @@ def release_absent_reservations(
         cursor.execute(
             "SELECT r.object_key FROM regimex_storage_reservations r WHERE created_at<%s "
             "AND NOT EXISTS (SELECT 1 FROM regimex_objects o WHERE o.object_key=r.object_key) "
+            # A provider PUT can still complete after its database session was lost.
+            "AND NOT EXISTS (SELECT 1 FROM regimex_s3_pending_writes w "
+            "WHERE w.object_key=r.object_key) "
             "AND NOT EXISTS (SELECT 1 FROM regimex_deletion_objects d "
             "WHERE d.object_key=r.object_key AND d.state='pending')",
             (created_before,),

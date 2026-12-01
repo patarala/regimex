@@ -529,6 +529,7 @@ class S3ObjectStore:
         *,
         destination: int | None = None,
         version_id: str | None = None,
+        materialized_size: int | None = None,
         checkpoint: Callable[[], None] | None = None,
     ) -> ObjectInfo:
         if checkpoint is not None:
@@ -536,6 +537,8 @@ class S3ObjectStore:
         head = self._head(client, key, version_id)
         version = _version(head.get("VersionId"))
         expected_size = _size(head.get("ContentLength"))
+        if materialized_size is not None and expected_size != materialized_size:
+            raise ObjectIntegrityError("stored object differs from expected size or SHA-256")
         response = self._request(
             lambda: client.get_object(
                 Bucket=self.config.bucket, Key=self._full_key(key), VersionId=version
@@ -559,7 +562,7 @@ class S3ObjectStore:
                     if checkpoint is not None:
                         checkpoint()
                     block = reader.read1(
-                        min(_CHUNK_BYTES, self.max_object_bytes - size + 1), decode_content=False
+                        min(_CHUNK_BYTES, expected_size - size + 1), decode_content=False
                     )
                     if checkpoint is not None:
                         checkpoint()
@@ -837,7 +840,13 @@ class S3ObjectStore:
             else:
                 raise ObjectConflictError("materialization destination already exists")
             with _temporary_file(parent) as (temporary, temporary_name):
-                info = self._read(self._ready(), key, destination=temporary, checkpoint=checkpoint)
+                info = self._read(
+                    self._ready(),
+                    key,
+                    destination=temporary,
+                    materialized_size=expected_size_bytes,
+                    checkpoint=checkpoint,
+                )
                 if (info.size_bytes, info.sha256) != (expected_size_bytes, expected_sha256):
                     raise ObjectIntegrityError(
                         "stored object differs from expected size or SHA-256"
@@ -944,6 +953,17 @@ class S3ObjectStore:
             if self.coordinator.pending(db, self.scope_id, key) is not None:
                 raise ObjectConflictError("Reconcile the pending S3 write before deleting its key")
 
+    def assert_payload_absent(self, key: str) -> None:
+        prefix = self._full_key(key)
+        with self._access(shared=True) as (_, db):
+            self._require_settled(db, key)
+            # A delete marker can hide retained payload generations from HEAD.
+            if any(
+                row.key == key and not row.is_delete_marker
+                for row in self._inventory(self._ready(), prefix=prefix)
+            ):
+                raise ObjectConflictError("Another object generation occupies the removed key.")
+
     def _delete_version(self, client: _Client, expected: ObjectInfo) -> None:
         self._request(
             lambda: client.delete_object(
@@ -959,11 +979,15 @@ class S3ObjectStore:
             return self._inventory(self._ready())
 
     def _inventory(
-        self, client: _Client, *, checkpoint: Callable[[], None] | None = None
+        self,
+        client: _Client,
+        *,
+        checkpoint: Callable[[], None] | None = None,
+        prefix: str | None = None,
     ) -> tuple[S3ObjectVersion, ...]:
         arguments: dict[str, object] = {
             "Bucket": self.config.bucket,
-            "Prefix": self.config.prefix + "/",
+            "Prefix": prefix if prefix is not None else self.config.prefix + "/",
             "MaxKeys": 1000,
         }
         result: list[S3ObjectVersion] = []

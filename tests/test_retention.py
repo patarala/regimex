@@ -35,6 +35,7 @@ from regimex.model_registry import InferenceRuntime
 from regimex.operations import Operation
 from regimex.retention_contracts import CleanupReceipt
 from regimex.service_contracts import (
+    CapacityExceeded,
     Conflict,
     Forbidden,
     ModelRecord,
@@ -152,6 +153,27 @@ def test_preserves_every_ledger_object_and_collects_only_reviewed_old_orphans(
         context.principal, plan.plan_id, expected_sha256=plan.sha256, attestation=stopped()
     )
     assert replay.complete and replay.events == receipt.events
+
+
+def test_review_byte_limit_uses_exported_bytes_and_is_rechecked_before_apply(
+    context: Context,
+) -> None:
+    info = upload(context, "objects/" + "世" * 75)
+    attestation = stopped()
+    plan = context.service.plan(context.principal, attestation=attestation)
+    service = RetentionService(
+        context.repository,
+        context.store,
+        clock=context.clock,
+        limits=RetentionLimits(max_plan_bytes=len(plan.model_dump_json().encode()) + 8),
+    )
+    with pytest.raises(CapacityExceeded, match="serialized byte limit"):
+        service.plan(context.principal, attestation=attestation)
+    with pytest.raises(CapacityExceeded, match="serialized byte limit"):
+        service.apply(
+            context.principal, plan.plan_id, expected_sha256=plan.sha256, attestation=attestation
+        )
+    assert context.store.stat(info.key) == info
 
 
 def test_plan_export_can_retry_after_a_failed_file_sync(

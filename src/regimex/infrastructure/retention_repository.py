@@ -70,9 +70,11 @@ class RetentionRepository:
             cast(str, row[0])
             for row in connection.execute(
                 "SELECT object_key FROM regimex_objects WHERE object_key=ANY(%s) UNION ALL "
+                "SELECT object_key FROM regimex_s3_pending_writes WHERE object_key=ANY(%s) "
+                "UNION ALL "
                 "SELECT object_key FROM regimex_deletion_objects "
                 "WHERE state='pending' AND object_key=ANY(%s)",
-                (list(candidates), list(candidates)),
+                (list(candidates), list(candidates), list(candidates)),
             )
         )
 

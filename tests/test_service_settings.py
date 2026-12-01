@@ -136,6 +136,14 @@ def test_s3_environment_has_explicit_scope_limits_and_external_credentials(
     assert settings.s3.read_timeout_seconds == 7
     assert settings.s3.coordination == "local"
     assert "sdk-only-private-key" not in settings.model_dump_json()
+    # S3 never reads the local object root. Its coordination directory must leave job
+    # inputs outside its own staging tree and avoid the cache's managed entries.
+    monkeypatch.setenv("REGIMEX_OBJECT_ROOT", str(settings.work_root))
+    for location in (tmp_path, settings.work_root, settings.work_root / "model-cache/staging"):
+        monkeypatch.setenv("REGIMEX_S3_LOCK_ROOT", str(location))
+        with pytest.raises(ValueError, match="S3 coordination"):
+            ServiceSettings.from_env()
+    monkeypatch.delenv("REGIMEX_S3_LOCK_ROOT")
     monkeypatch.setenv("REGIMEX_S3_COORDINATION", "postgres")
     assert ServiceSettings.from_env().s3 == settings.s3.model_copy(
         update={"coordination": "postgres"}

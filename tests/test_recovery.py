@@ -42,7 +42,7 @@ from regimex.infrastructure.object_store import (
 )
 from regimex.infrastructure.s3_object_store import S3ObjectStore
 from regimex.model_registry import ArchitectureRegistry
-from regimex.recovery_contracts import BackupResult, PostgresTools, RestoreReceipt
+from regimex.recovery_contracts import BackupResult, PostgresTools, RecoveryLimits, RestoreReceipt
 from regimex.service_contracts import Conflict, ServiceError
 from regimex.storage import digest, json_bytes
 
@@ -860,6 +860,38 @@ def test_corruption_is_rejected_before_restore_writes(
     with pytest.raises(ValueError):
         restore(minimal, target, store, tools)
     store.assert_empty_store()
+    with psycopg.connect(target._dsn) as connection:
+        assert connection.execute(
+            "SELECT count(*) FROM pg_tables "
+            "WHERE schemaname NOT IN ('pg_catalog','information_schema')"
+        ).fetchone() == (0,)
+
+
+def test_restore_table_limit_is_checked_before_creating_the_schema(
+    minimal: MinimalBackup, databases: DatabaseFactory, tools: PostgresTools, tmp_path: Path
+) -> None:
+    target = databases(minimal.source.schema)
+    minimal.source.create_token("second-user", "user")
+    backup = tmp_path / "populated-backup"
+    saved = recovery.backup_service(
+        SecretStr(minimal.source._dsn),
+        minimal.source.schema,
+        minimal.store,
+        backup,
+        tools=tools,
+        attestation=stopped(),
+    )
+    assert saved.manifest.tables["regimex_tokens"].rows == 2
+    with pytest.raises(ValueError, match="table exceeds"):
+        recovery.restore_service(
+            SecretStr(target._dsn),
+            local(tmp_path / "objects"),
+            backup,
+            expected_manifest_sha256=saved.manifest_sha256,
+            tools=tools,
+            attestation=stopped(),
+            limits=RecoveryLimits(max_rows_per_table=1),
+        )
     with psycopg.connect(target._dsn) as connection:
         assert connection.execute(
             "SELECT count(*) FROM pg_tables "

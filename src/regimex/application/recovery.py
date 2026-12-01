@@ -651,6 +651,8 @@ def restore_service(
         raise ValueError("The backup manifest differs from the trusted external digest.")
     manifest = BackupManifest.model_validate_json(data)
     schema = _schema(manifest.schema_name)
+    if any(table.rows > limits.max_rows_per_table for table in manifest.tables.values()):
+        raise ValueError("A database table exceeds its recovery row limit.")
     if (
         len(manifest.objects) > limits.max_objects
         or sum(item.size_bytes for item in manifest.objects) > limits.max_total_object_bytes

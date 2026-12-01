@@ -70,9 +70,19 @@ class ServiceSettings(StrictModel):
             raise ValueError("S3 settings are required exactly when the S3 backend is selected")
         if self.s3 is not None and self.max_object_bytes > 512 * 1024**2:
             raise ValueError("the S3 backend supports single-part objects up to 512 MiB")
-        object_root, work_root = self.object_root.resolve(), self.work_root.resolve()
-        if object_root.is_relative_to(work_root) or work_root.is_relative_to(object_root):
-            raise ValueError("object and working roots must not overlap")
+        work_root = self.work_root.resolve()
+        if self.s3 is None:
+            object_root = self.object_root.resolve()
+            if object_root.is_relative_to(work_root) or work_root.is_relative_to(object_root):
+                raise ValueError("object and working roots must not overlap")
+        else:
+            lock_root = self.s3.lock_root.resolve()
+            if work_root.is_relative_to(lock_root) or lock_root.is_relative_to(
+                work_root / "model-cache"
+            ):
+                raise ValueError(
+                    "S3 coordination must be separate from job inputs and cached models"
+                )
         return self
 
     @property

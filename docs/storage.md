@@ -23,6 +23,8 @@ key rotation and interrupted workers do not reset the budget. Failed uploads
 remain reserved because storage may have accepted their bytes before the
 failure became visible. Offline maintenance can release a reservation only
 after proving that its unregistered object is absent.
+In PostgreSQL-coordinated S3 mode, an unresolved provider write keeps the key
+and its owner reservation protected until reconciliation settles the write.
 
 Open the workspace to see the current owner's usage. Administrators can see a
 connection's total in **Connections**. A quota refusal returns `storage_quota_exceeded`.
@@ -55,7 +57,9 @@ Deletion is permanent. Replaying the old request cannot recreate an analysis,
 and uploading the original identity of a deleted experiment returns a conflict.
 Previously downloaded copies stay with their recipients. Regimex retains files
 still referenced elsewhere and flags unexpected replacement files for operator
-inspection. Complete pending deletions before backing up the installation.
+inspection. On S3, a replacement version hidden by a delete marker keeps the
+receipt pending. If only a marker remains, Regimex releases the payload charge.
+Complete pending deletions before backing up the installation.
 
 For a training run, an administrator can review and delete the weights of an
 unused candidate. The review counts the weight file in object storage. Other
@@ -147,6 +151,10 @@ Choose how processes coordinate access to this prefix.
 | --- | --- |
 | `local` (default) | Run all API processes, workers and maintenance commands on one host. Mount the same `REGIMEX_S3_LOCK_ROOT` into each process. |
 | `postgres` | Use one PostgreSQL primary and Regimex schema across hosts. Each host can use its own private staging directory at `REGIMEX_S3_LOCK_ROOT`. See [multi-host deployment](multi-host.md). |
+
+By default the staging directory is `s3-coordination` under `REGIMEX_WORK_ROOT`.
+When choosing another location, keep job scratch directories and the model
+cache outside the staging directory, and place staging outside the model cache.
 
 Use the same endpoint URL, bucket, prefix and limits everywhere. Reserve that
 prefix exclusively for this installation. Provider lifecycle rules or tools
