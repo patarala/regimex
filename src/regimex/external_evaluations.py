@@ -9,6 +9,7 @@ from pydantic import Field
 
 from regimex.contracts import Identifier, StrictModel
 from regimex.operations import Sha256
+from regimex.storage import read_file
 
 Score = Annotated[float, Field(ge=0, le=1)]
 
@@ -30,10 +31,7 @@ class ExternalEvaluation(StrictModel):
 
 
 def read_evidence_file(path: Path) -> tuple[dict[str, Any], str]:
-    with path.open("rb") as source:
-        data = source.read(8 * 1024**2 + 1)
-    if len(data) > 8 * 1024**2:
-        raise ValueError("External comparison file exceeds 8 MiB")
+    data = read_file(path, 8 * 1024**2)
     report = json.loads(data)
     if not isinstance(report, dict):
         raise ValueError("Expected a JSON object in the external comparison")

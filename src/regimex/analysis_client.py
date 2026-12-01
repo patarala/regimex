@@ -14,8 +14,8 @@ from regimex.contracts import MAX_INPUT_BYTES, Identifier
 from regimex.exports import ExportInstrument, SourceIdentity, parse_export_v2
 from regimex.operations import OperationFailure, OperationState, ResolvedModel, Sha256
 from regimex.report_contracts import MAX_REPORT_BYTES
-from regimex.service_client import connect, display_text, read_file, request
-from regimex.storage import content_hash, write_new_file
+from regimex.service_client import connect, display_text, request
+from regimex.storage import content_hash, read_file, write_new_file
 
 
 class _Snapshot(BaseModel):

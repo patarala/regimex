@@ -11,7 +11,7 @@ from regimex.contracts import Count, StrictModel
 from regimex.mixed_scores import ReferenceSource, interval_macro_f1
 from regimex.model_bundles import TrainingEvidence
 from regimex.operations import Sha256
-from regimex.storage import content_hash
+from regimex.storage import content_hash, read_file
 
 type Reference = ReferenceSource
 type Split = Literal["train", "validation", "independent"]
@@ -202,8 +202,6 @@ class DirectionQualityReport(StrictModel):
 
 
 def read_direction_quality(path: Path) -> DirectionQualityEvidence:
-    from regimex.service_client import read_file
-
     data = read_file(path, 8 * 1024**2)
     return DirectionQualityReport.model_validate_json(data).summarize(
         hashlib.sha256(data).hexdigest()

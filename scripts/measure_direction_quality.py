@@ -25,8 +25,7 @@ from regimex.exports import load_export_v2
 from regimex.model_bundles import MAX_BUNDLE_MANIFEST_BYTES, ModelBundle
 from regimex.model_registry import ArchitectureRegistry, InferenceRuntime
 from regimex.segmentation import DecoderGrid, annotate
-from regimex.service_client import read_file
-from regimex.storage import digest, json_bytes, write_new_file
+from regimex.storage import digest, json_bytes, read_file, write_new_file
 
 
 def export_paths(index: Path, members: tuple[SnapshotMember, ...]) -> list[Path]:

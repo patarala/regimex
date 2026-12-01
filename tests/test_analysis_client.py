@@ -18,6 +18,7 @@ from typer.testing import CliRunner
 from regimex import analysis_client, service_client
 from regimex.cli import app
 from regimex.exports import load_export_v2
+from regimex.storage import read_file
 
 EXPORT = Path(__file__).parent / "fixtures" / "experiment-v2.json"
 PREDICTION = prediction_for(load_export_v2(EXPORT))
@@ -90,7 +91,7 @@ def test_directory_input_closes_the_file_descriptor(
     descriptor = os.open(tmp_path, os.O_RDONLY)
     monkeypatch.setattr(os, "open", lambda *args, **kwargs: descriptor)
     with pytest.raises(IsADirectoryError):
-        service_client.read_file(tmp_path, 1024)
+        read_file(tmp_path, 1024)
     with pytest.raises(OSError) as closed:
         os.fstat(descriptor)
     assert closed.value.errno == errno.EBADF

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -20,6 +21,17 @@ def open_binary_input(
     return open(
         path, "rb", opener=lambda name, flags: os.open(name, flags | extra_flags, dir_fd=dir_fd)
     )
+
+
+def read_file(path: Path, limit: int) -> bytes:
+    """Read one bounded regular input file, following user-selected symlinks."""
+    with open_binary_input(path, follow_symlinks=True) as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError(f"Expected a regular file: {path}")
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"{path} exceeds the {limit}-byte size limit.")
+    return data
 
 
 def json_bytes(value: object) -> bytes:

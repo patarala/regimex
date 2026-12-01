@@ -33,6 +33,19 @@ def test_usage(args: list[str]) -> None:
     assert "service" in result.output and "report" in result.output
 
 
+@pytest.mark.parametrize("command", ["validate", "report"])
+def test_snapshot_files_do_not_wait_for_a_pipe_writer(tmp_path: Path, command: str) -> None:
+    if command == "report":
+        pytest.importorskip("plotly")
+    pipe = tmp_path / "input.json"
+    os.mkfifo(pipe)
+    args = [sys.executable, "-m", "regimex", command, "--input", str(pipe)]
+    if command == "report":
+        args.extend(("--blind", "--output", str(tmp_path / "report")))
+    result = subprocess.run(args, timeout=10, capture_output=True, text=True)
+    assert result.returncode == 1 and "regular file" in result.stderr
+
+
 def test_version_and_module_entry_point() -> None:
     result = runner.invoke(app, ["--version"])
     assert result.exit_code == 0 and result.output.strip() == "regimex 0.1.0"

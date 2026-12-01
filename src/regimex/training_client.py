@@ -9,7 +9,8 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel
 
 from regimex.contracts import MAX_INPUT_BYTES
-from regimex.service_client import connect, read_file, request
+from regimex.service_client import connect, request
+from regimex.storage import read_file
 
 
 class _TrainingJob(BaseModel):

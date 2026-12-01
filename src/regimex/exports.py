@@ -340,9 +340,9 @@ def seal_export(payload: ExportPayloadV2) -> ExportV2:
 
 
 def load_export_v2(path: Path) -> ExportV2:
-    with path.open("rb") as stream:
-        data = stream.read(MAX_INPUT_BYTES + 1)
-    return parse_export_v2(data)
+    from regimex.storage import read_file
+
+    return parse_export_v2(read_file(path, MAX_INPUT_BYTES))
 
 
 def parse_export_v2(data: bytes) -> ExportV2:

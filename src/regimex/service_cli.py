@@ -249,7 +249,8 @@ def register_model(
         from regimex.model_registry import InferenceRuntime, read_inference_runtime
         from regimex.operations import LaunchSource
         from regimex.service_bootstrap import create_service
-        from regimex.service_client import read_file, read_token
+        from regimex.service_client import read_token
+        from regimex.storage import read_file
 
         if runtime_file is None:
             runtime = InferenceRuntime() if threads is None else InferenceRuntime(threads=threads)

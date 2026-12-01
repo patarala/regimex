@@ -3,9 +3,7 @@
 import asyncio
 import ipaddress
 import json
-import os
 import ssl
-import stat
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -19,7 +17,7 @@ import httpx2
 from pydantic import ValidationError
 
 from regimex.auth_contracts import canonical_origin
-from regimex.storage import open_binary_input
+from regimex.storage import read_file
 
 _JSON_LIMIT = 64 * 1024
 _RETRYABLE_READ_STATUSES = {408, 429, 502, 503, 504}
@@ -36,16 +34,6 @@ def service_origin(value: str) -> str:
             pass
         raise ValueError("Use HTTPS for remote services or a literal loopback address for HTTP.")
     return origin
-
-
-def read_file(path: Path, limit: int) -> bytes:
-    with open_binary_input(path, follow_symlinks=True) as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise ValueError(f"Expected a regular file: {path}")
-        data = stream.read(limit + 1)
-    if len(data) > limit:
-        raise ValueError(f"{path} exceeds the {limit}-byte limit.")
-    return data
 
 
 def read_token(path: Path) -> str:

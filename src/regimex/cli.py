@@ -13,7 +13,7 @@ import typer
 from regimex import __version__
 from regimex.contracts import MAX_STEPS, StrictModel
 from regimex.service_cli import app as service_app
-from regimex.storage import json_bytes, output_directory, write_new_file
+from regimex.storage import json_bytes, output_directory, read_file, write_new_file
 
 app = typer.Typer(
     help="Inspect current market snapshots and administer the analysis service.",
@@ -254,28 +254,16 @@ def report_command(
         from regimex.inspection import parse_report_snapshot
         from regimex.visualization import render_snapshot_report, review_reference
 
-        snapshots = []
-        for path in inputs:
-            with path.open("rb") as stream:
-                data = stream.read(MAX_INPUT_BYTES + 1)
-            if len(data) > MAX_INPUT_BYTES:
-                raise ValueError(f"{path.name} exceeds its input size limit")
-            snapshots.append(parse_report_snapshot(data))
+        if blind and len(inputs) != 1:
+            raise ValueError("Blind review requires exactly one input snapshot")
+        snapshots = tuple(
+            parse_report_snapshot(read_file(path, MAX_INPUT_BYTES)) for path in inputs
+        )
         if blind:
-            if len(snapshots) != 1:
-                raise ValueError("Blind review requires exactly one input snapshot")
             review_reference(snapshots[0].export, output)
         else:
-            results = []
-            for path in result_paths or ():
-                with path.open("rb") as stream:
-                    data = stream.read(MAX_INPUT_BYTES + 1)
-                if len(data) > MAX_INPUT_BYTES:
-                    raise ValueError(f"{path.name} exceeds its result size limit")
-                results.append(data)
-            render_snapshot_report(
-                tuple(snapshots), output, results=tuple(results), sample_count=samples
-            )
+            results = tuple(read_file(path, MAX_INPUT_BYTES) for path in result_paths or ())
+            render_snapshot_report(snapshots, output, results=results, sample_count=samples)
         typer.echo(f"Report: {output / 'index.html'}")
 
     _execute(action)
