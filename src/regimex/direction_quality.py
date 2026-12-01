@@ -113,6 +113,8 @@ class DirectionQualityEvidence(StrictModel):
                     if content_hash([exchange_digest, drift_digest]) in commitments:
                         exposed.update((exchange_digest, drift_digest))
         for row in self.rows:
+            if row.reference_sha256 in commitments:
+                raise ValueError("A single-source score must identify its component references.")
             if row.split == "train" and row.reference_sha256 not in train:
                 raise ValueError("Training scores must identify references used to fit the model.")
             if row.split == "validation" and row.reference_sha256 not in validation:

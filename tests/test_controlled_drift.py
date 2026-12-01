@@ -27,6 +27,7 @@ from regimex.data_catalog import (
 from regimex.directions import (
     DIRECTION_POLICY,
     MIXED_DIRECTION_POLICY,
+    PREVIOUS_MIXED_DIRECTION_POLICY,
     AnalysisConfig,
     DirectionAnnotations,
 )
@@ -34,7 +35,7 @@ from regimex.exports import ExportPayloadV2, ExportV2, seal_export
 from regimex.market_identity import DRIFT_SOURCE_ID, drift_seed_group, imported_seed_group
 from regimex.preparation import PreparationPlan, PreparationRequest, PreparationSeeds
 from regimex.segmentation import annotate
-from regimex.storage import json_bytes
+from regimex.storage import content_hash, json_bytes
 
 
 @pytest.mark.parametrize("steps", [64, 95, 96, 257])
@@ -72,6 +73,20 @@ def test_version_one_reproduces_its_saved_export() -> None:
         (span.start, span.stop, span.direction)
         for span in drift_annotations(export, AnalysisConfig()).intervals
     ] == [(0, 64, "decline"), (64, 96, None), (96, 128, "sideways"), (128, 257, "growth")]
+
+
+def test_prediction_switch_penalty_preserves_observable_oracle_boundaries() -> None:
+    export = drift_export(3, 257)
+    config = AnalysisConfig(decoder_switch_penalty=1000)
+    references = drift_annotations(export, config)
+    references.validate_for(SnapshotGrid.from_export(export))
+    assert references.policy_config == config.model_dump(mode="json")
+    assert references.intervals == drift_annotations(export, AnalysisConfig()).intervals
+    saved = drift_annotations(export, config, policy=PREVIOUS_MIXED_DIRECTION_POLICY)
+    saved.validate_for(SnapshotGrid.from_export(export))
+    assert content_hash(saved.model_dump(mode="json")) == (
+        "db588b94d41f0ae9988bd3466c650d2e901306afc65de08758374c52fda4a21c"
+    )
 
 
 def test_native_drift_seed_and_oracle_are_reproducible_after_import() -> None:
@@ -149,6 +164,12 @@ def test_mixed_preparation_seals_balanced_populations_and_reproducible_reference
     assert job.plan.population == "exchange_and_drift"
     assert job.drift_generator_version == "1.0"
     assert plan.policy == MIXED_DIRECTION_POLICY
+    old_plan = PreparationPlan.model_validate_json(
+        json_bytes({**plan.model_dump(mode="json"), "policy": PREVIOUS_MIXED_DIRECTION_POLICY})
+    )
+    pending = old_plan.next_job("validation", {"development": "development"})
+    assert isinstance(pending, ReferenceGenerationSpec)
+    assert pending.saved_policy == PREVIOUS_MIXED_DIRECTION_POLICY
     final = plan.next_job("test", {"final": "final"})
     assert isinstance(final, ReferenceGenerationSpec) and final.policy == MIXED_DIRECTION_POLICY
     legacy = PreparationRequest(development=12, final=12, steps=96, population="exchange")

@@ -51,7 +51,7 @@ from regimex.data_catalog import (
     seal_reference_set,
     validate_reference_membership,
 )
-from regimex.directions import DIRECTION_POLICY, MIXED_DIRECTION_POLICY, DirectionAnnotations
+from regimex.directions import DIRECTION_POLICY, DirectionAnnotations, is_mixed_direction_policy
 from regimex.exports import ExportV2
 from regimex.market_export import simulate_export
 from regimex.market_identity import (
@@ -307,9 +307,9 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
             source = snapshot_reader(member)
             policy = spec.saved_policy
             grid = SnapshotGrid.from_export(source.export)
-            if policy == MIXED_DIRECTION_POLICY:
+            if is_mixed_direction_policy(policy):
                 if source.export.source.source_id == DRIFT_SOURCE_ID:
-                    annotations = drift_annotations(source.export, spec.analysis)
+                    annotations = drift_annotations(source.export, spec.analysis, policy=policy)
                     annotations.validate_for(grid)
                 else:
                     annotations = annotate(grid, spec.analysis, policy=DIRECTION_POLICY).model_copy(

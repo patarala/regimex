@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from enum import StrEnum
 from itertools import pairwise
 from statistics import pstdev
-from typing import Annotated, Literal, Protocol, Self
+from typing import Annotated, Literal, Protocol, Self, TypeIs
 
 from pydantic import Field, JsonValue, model_validator
 
@@ -15,11 +15,22 @@ from regimex.observation_availability import known_no_executions
 type AutomaticPolicy = Literal["retrospective-directions/3.0", "retrospective-directions/3.1"]
 PREVIOUS_DIRECTION_POLICY: Literal["retrospective-directions/3.0"] = "retrospective-directions/3.0"
 DIRECTION_POLICY: Literal["retrospective-directions/3.1"] = "retrospective-directions/3.1"
-MIXED_DIRECTION_POLICY: Literal["exchange-and-drift/1.0"] = "exchange-and-drift/1.0"
-type ReferencePolicy = AutomaticPolicy | Literal["exchange-and-drift/1.0"]
-SAVED_DIRECTION_POLICIES = (PREVIOUS_DIRECTION_POLICY, DIRECTION_POLICY, MIXED_DIRECTION_POLICY)
+type MixedDirectionPolicy = Literal["exchange-and-drift/1.0", "exchange-and-drift/1.1"]
+PREVIOUS_MIXED_DIRECTION_POLICY: Literal["exchange-and-drift/1.0"] = "exchange-and-drift/1.0"
+MIXED_DIRECTION_POLICY: Literal["exchange-and-drift/1.1"] = "exchange-and-drift/1.1"
+type ReferencePolicy = AutomaticPolicy | MixedDirectionPolicy
+SAVED_DIRECTION_POLICIES = (
+    PREVIOUS_DIRECTION_POLICY,
+    DIRECTION_POLICY,
+    PREVIOUS_MIXED_DIRECTION_POLICY,
+    MIXED_DIRECTION_POLICY,
+)
 DEFAULT_ANALYSIS_PROFILE = "direction-32/2.2"
 DECODER_VERSION = "duration-viterbi/1.0"
+
+
+def is_mixed_direction_policy(value: str) -> TypeIs[MixedDirectionPolicy]:
+    return value in (PREVIOUS_MIXED_DIRECTION_POLICY, MIXED_DIRECTION_POLICY)
 
 
 class AnnotationGrid(Protocol):

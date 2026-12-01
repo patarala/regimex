@@ -26,10 +26,10 @@ from regimex.data_catalog import (
 )
 from regimex.directions import (
     DIRECTION_NAMES,
-    MIXED_DIRECTION_POLICY,
     AnalysisConfig,
     DirectionInterval,
     DirectionSpan,
+    is_mixed_direction_policy,
 )
 from regimex.evaluation import (
     MixedIntervalEvaluator,
@@ -325,7 +325,7 @@ def train_candidate(
     )
     mixed = None
     if request.selection_protocol:
-        if data.validation_references.policy != MIXED_DIRECTION_POLICY:
+        if not is_mixed_direction_policy(data.validation_references.policy):
             raise ValueError("Mixed checkpoint selection requires mixed validation references.")
         mixed = mixed_interval_evaluator(data.validation, validation)
         labeled_sources = {

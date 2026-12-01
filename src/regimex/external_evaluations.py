@@ -91,6 +91,15 @@ def read_external_evaluations(
                 interval = scores["interval_macro_f1"]
                 point = scores["point_macro_f1"]
                 passed = report["native_qualified"]
+                if "checks" in report:
+                    gates = report["checks"]
+                    if (
+                        not isinstance(gates, dict)
+                        or not gates
+                        or any(type(value) is not bool for value in gates.values())
+                        or passed is not all(gates.values())
+                    ):
+                        raise ValueError("Inconsistent native qualification checks")
                 protocol = frozen["protocol_sha256"]
             else:
                 protocol = report["plan_sha256"]

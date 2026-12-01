@@ -70,6 +70,27 @@ def test_unlabeled_groups_do_not_enlarge_calibration_split() -> None:
     assert np.sum(expert.targets >= 0) == 4 * 48
 
 
+def test_routed_training_budgets_single_instrument_validation() -> None:
+    data = sample()
+    validation = inputs("long-validation", (768,))
+    backend = RoutedExpertsBackend()
+
+    def fit(mib: int) -> None:
+        backend.fit(
+            data,
+            validation,
+            parameters=RoutedExpertsParameters(trees=1, max_depth=1, min_samples_leaf=1),
+            policy=policy().model_copy(update={"epochs": 1, "seeds": (11,)}),
+            analysis=AnalysisConfig(min_duration=4),
+            runtime=TrainingRuntime(threads=1, memory_budget_bytes=mib << 20),
+            evaluator=lambda _: 0.5,
+        )
+
+    with pytest.raises(ResourceBudgetExceeded, match="training memory"):
+        fit(16)
+    fit(24)
+
+
 def test_router_log_returns_preserve_price_units_and_historical_rounding() -> None:
     sample_rows = inputs("router", (32,)).observations[0]
     prices = 1.0 + np.arange(32) * 4503 * np.spacing(1.0)

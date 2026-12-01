@@ -122,10 +122,13 @@ threshold is `1e-11`. Saved references from policy 3.0 retain their original
 labels. That version assigned R² = 0 for within-piece variance sums of at
 most `1e-18`, regardless of the movement threshold.
 
-Mixed preparations use the reference policy `exchange-and-drift/1.0`.
+New mixed preparations use the reference policy `exchange-and-drift/1.1`.
 Exchange experiments receive the retrospective labels above. For controlled
 drift, the service reproduces the path from its seed, checks the export digest
-and decodes the generator's underlying directions on the available time grid.
+and fits the generator's underlying directions to the available time grid under
+the profile's duration and price-coverage constraints. Policy 1.1 sets the
+switch penalty to zero for these references. Replaying a saved 1.0 job uses
+its original decoder switch penalty.
 A score on the exchange paths measures agreement with the retrospective
 labeling rule. A score on controlled drift measures recovery of a known
 synthetic direction.

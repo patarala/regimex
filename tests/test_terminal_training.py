@@ -75,6 +75,28 @@ def test_unavailable_service_keeps_offline_results_and_prints_a_retry_command(
     assert "private example" not in error
 
 
+def test_native_qualification_agrees_with_its_recorded_gates(tmp_path: Path) -> None:
+    manifest = "1" * 64
+    freeze, result = tmp_path / "freeze.json", tmp_path / "native.json"
+    write_json(
+        freeze, {"challenger": "forest", "bundle_sha256": manifest, "protocol_sha256": "2" * 64}
+    )
+    record = {
+        "challenger": "forest",
+        "freeze_sha256": digest(freeze),
+        "scores": {"forest": {"interval_macro_f1": 0.8, "point_macro_f1": 0.9}},
+        "experiments": 32,
+        "checks": {"validation_winner": True, "per_length_interval_f1": False},
+    }
+    options = dict(selection_file=freeze, native_final=result, controlled_final=None)
+    write_json(result, {**record, "native_qualified": False})
+    (evidence,) = read_external_evaluations(manifest, **options)
+    assert not evidence.passed
+    write_json(result, {**record, "native_qualified": True})
+    with pytest.raises(ValueError, match="Invalid native_final"):
+        read_external_evaluations(manifest, **options)
+
+
 @pytest.mark.parametrize("nested", [False, True])
 def test_controlled_reports_preserve_the_failed_gate_and_original_bytes(
     tmp_path: Path, nested: bool

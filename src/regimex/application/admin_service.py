@@ -80,6 +80,7 @@ from regimex.directions import (
     MIXED_DIRECTION_POLICY,
     AnalysisConfig,
     DirectionAnnotations,
+    is_mixed_direction_policy,
 )
 from regimex.exports import ExportV2, SnapshotGrid
 from regimex.history_contracts import DisplayNameUpdate, validate_display_name
@@ -141,7 +142,7 @@ class _InputPlan:
 
 def _mixed_reference_sources(dataset: DatasetRecord, references: ReferenceSetRecord) -> set[str]:
     labels = references.references
-    if labels.kind != "automatic" or labels.policy != MIXED_DIRECTION_POLICY:
+    if labels.kind != "automatic" or not is_mixed_direction_policy(labels.policy):
         return set()
     sources = {m.source_id for m in dataset.manifest.members if m.partition == labels.partition}
     return sources if sources <= {"regimex-exchange", DRIFT_SOURCE_ID} else set()

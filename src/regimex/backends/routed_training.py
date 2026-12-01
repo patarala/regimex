@@ -209,10 +209,14 @@ def fit(
 
     rows = training.observations.row_count + validation.row_count
     tcn_parameters = TCNParameters()
-    peak_activation = _activation_bytes(
-        tcn_parameters,
-        min(policy.batch_size, len(training.observations.info)),
-        max(r.step_count for r in (*training.observations.info, *validation.info)),
+    # Training pads batches of shuffled sequences. Validation predicts one instrument at a time.
+    peak_activation = max(
+        _activation_bytes(
+            tcn_parameters,
+            min(policy.batch_size, len(training.observations.info)),
+            max(r.step_count for r in training.observations.info),
+        ),
+        _activation_bytes(tcn_parameters, 1, max(r.step_count for r in validation.info)),
     )
     if (
         2304 * rows

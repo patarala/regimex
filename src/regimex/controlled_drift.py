@@ -7,8 +7,10 @@ from regimex.contracts import MAX_STEPS, Producer
 from regimex.directions import (
     DIRECTION_NAMES,
     MIXED_DIRECTION_POLICY,
+    PREVIOUS_MIXED_DIRECTION_POLICY,
     AnalysisConfig,
     DirectionAnnotations,
+    MixedDirectionPolicy,
 )
 from regimex.exports import (
     ExportInstrument,
@@ -162,7 +164,12 @@ def drift_export(seed: int, steps: int) -> ExportV2:
     return _simulate(seed, steps)[0]
 
 
-def drift_annotations(export: ExportV2, config: AnalysisConfig) -> DirectionAnnotations:
+def drift_annotations(
+    export: ExportV2,
+    config: AnalysisConfig,
+    *,
+    policy: MixedDirectionPolicy = MIXED_DIRECTION_POLICY,
+) -> DirectionAnnotations:
     """Release latent directions only for a complete reproduction of the recorded native path."""
     steps = export.time_grid.step_count
     seed = drift_seed(export.source.run_id, steps)
@@ -175,9 +182,16 @@ def drift_annotations(export: ExportV2, config: AnalysisConfig) -> DirectionAnno
         default=DIRECTION_NAMES.index("sideways"),
     )
     scores = np.eye(len(DIRECTION_NAMES), dtype=np.float64)[classes]
+    # Project the latent schedule onto the profile's feasible intervals. A predictor's
+    # preference for fewer switches must not erase a representable reference boundary.
+    oracle_config = (
+        config
+        if policy == PREVIOUS_MIXED_DIRECTION_POLICY
+        else config.model_copy(update={"decoder_switch_penalty": 0.0})
+    )
     return DirectionAnnotations(
         experiment_id=export.source.snapshot_id,
-        policy=MIXED_DIRECTION_POLICY,
+        policy=policy,
         policy_config=config.model_dump(mode="json"),
-        intervals=DecoderGrid(export.observations, config).intervals_from_validated(scores),
+        intervals=DecoderGrid(export.observations, oracle_config).intervals_from_validated(scores),
     )

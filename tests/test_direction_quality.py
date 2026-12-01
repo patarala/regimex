@@ -168,6 +168,12 @@ def test_equal_reference_weights_bind_both_validation_rows_and_their_mean() -> N
         summary.validate_for("0" * 64, provenance)
 
     check(drift, exchange)
+    combined_row = exchange.model_copy(update={"reference_sha256": identity.content_sha256})
+    combined_score = report(combined_row).summarize("3" * 64)
+    with pytest.raises(ValueError, match="component references"):
+        combined_score.validate_for(
+            "0" * 64, training.model_copy(update={"validation_segment_macro_f1": 1.0})
+        )
     with pytest.raises(ValueError, match="both declared selection"):
         check(exchange)
     with pytest.raises(ValueError, match="selection manifest"):

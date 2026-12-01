@@ -17,7 +17,7 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, Field, model_validator
 
 from regimex.contracts import Identifier, Seed, StrictModel
-from regimex.directions import MIXED_DIRECTION_POLICY
+from regimex.directions import is_mixed_direction_policy
 from regimex.mixed_scores import MixedIntervalScores
 from regimex.model_registry import canonical_architecture_id
 from regimex.operations import Sha256
@@ -211,7 +211,7 @@ class TrainingEvidence(StrictModel):
         if self.mixed_validation and (
             self.mixed_validation.equal_source_macro_f1 != self.validation_segment_macro_f1
             or self.validation_references.kind != "automatic"
-            or self.validation_references.policy != MIXED_DIRECTION_POLICY
+            or not is_mixed_direction_policy(self.validation_references.policy)
         ):
             raise ValueError(
                 "Mixed validation scores must reproduce the selected checkpoint score."
