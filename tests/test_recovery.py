@@ -503,8 +503,10 @@ def test_previous_schema_backup_can_be_restored_then_migrated(
     (directory / "manifest.json").write_bytes(data)
     target = databases(minimal.source.schema)
     store = local(tmp_path / "previous-schema-objects")
+    # Without a timezone marker, restore must use the timezone of the backup's row hashes.
+    # This fixture writes those hashes with the current UTC backup implementation.
     recovery.restore_service(
-        SecretStr(target._dsn),
+        SecretStr(make_conninfo(target._dsn, options="-c timezone=UTC")),
         store,
         directory,
         expected_manifest_sha256=hashlib.sha256(data).hexdigest(),
