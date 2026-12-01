@@ -161,7 +161,7 @@ class BenchmarkRepository:
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             dataset = AdminRepository._dataset(connection, principal.owner_id, dataset_id)
             state = self.load(connection)
-            if not dataset.manifest.has_native_seed_groups or not self._has_development_history(
+            if not dataset.manifest.has_modeling_groups or not self._has_development_history(
                 connection, state, principal.owner_id, dataset
             ):
                 return ()
@@ -187,7 +187,7 @@ class BenchmarkRepository:
                 if frozen_id is not None:
                     raise Conflict("The benchmark freeze and immutable model binding disagree.")
                 reserved = DatasetRecord.model_validate_json(json_bytes(document))
-                if reserved.manifest.has_native_seed_groups:
+                if reserved.manifest.has_modeling_groups:
                     eligible.append(str(benchmark_id))
             return tuple(eligible)
 

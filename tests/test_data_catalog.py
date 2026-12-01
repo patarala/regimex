@@ -275,9 +275,20 @@ def test_evaluation_rejects_dependent_runs_within_a_partition(
             }
         )
         member = member.model_copy(update={"split_group": group})
-    updated = seal_dataset("with-revision", (*manifest.members, member))
+    members = (*manifest.members, member)
+    reason = "one snapshot per independent run"
+    with pytest.raises(ValueError, match=reason):
+        seal_dataset("with-revision", members)
+    # Manifests sealed by earlier releases can still be inspected and exported.
+    payload = manifest.model_dump(mode="json", exclude={"content_sha256"})
+    payload["members"] = [m.model_dump(mode="json") for m in members]
+    saved = json.dumps({**payload, "content_sha256": content_hash(payload)})
+    updated = DatasetManifest.model_validate_json(saved)
+    assert updated.members == members and not updated.has_modeling_groups
+    with pytest.raises(ValueError, match=reason):
+        DatasetManifest.for_modeling(saved)
     refs = reference_set(updated, (*sources, extra), partition)
-    with pytest.raises(ValueError, match="one snapshot per independent run"):
+    with pytest.raises(ValueError, match=reason):
         validate_reference_membership(updated, refs)
 
 

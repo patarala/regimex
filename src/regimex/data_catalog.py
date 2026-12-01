@@ -203,8 +203,20 @@ class DatasetManifest(DatasetPayload):
     def for_modeling(cls, data: bytes | str) -> Self:
         """Open a saved training or scoring manifest, including checks on unopened partitions."""
         manifest = cls.model_validate_json(data)
-        manifest.require_native_seed_groups()
+        manifest.require_modeling_groups()
         return manifest
+
+    def require_modeling_groups(self) -> None:
+        self.require_native_seed_groups()
+        _require_independent_evaluation_members(self.members)
+
+    @property
+    def has_modeling_groups(self) -> bool:
+        try:
+            self.require_modeling_groups()
+        except ValueError:
+            return False
+        return True
 
     @property
     def has_native_seed_groups(self) -> bool:
@@ -466,22 +478,27 @@ class SnapshotGrid:
         )
 
 
+def _require_independent_evaluation_members(members: tuple[SnapshotMember, ...]) -> None:
+    seen: set[tuple[str, ...]] = set()
+    for member in members:
+        if member.partition == "train":
+            continue
+        keys = member.run_and_group_keys()
+        if seen.intersection(keys):
+            raise ValueError("Evaluation requires one snapshot per independent run and seed group.")
+        seen.update(keys)
+
+
 def validate_reference_membership(dataset: DatasetManifest, references: ReferenceSet) -> None:
     """Validate reference metadata without reading labels, including final references."""
     dataset = DatasetManifest.model_validate_json(dataset.model_dump_json())
     references = ReferenceSet.model_validate_json(references.model_dump_json())
     if references.dataset_sha256 != dataset.content_sha256:
         raise ValueError("reference set belongs to a different dataset identity")
-    members = [member for member in dataset.members if member.partition == references.partition]
-    if references.partition in {"validation", "test"}:
-        seen: set[tuple[str, ...]] = set()
-        for member in members:
-            keys = member.run_and_group_keys()
-            if seen.intersection(keys):
-                raise ValueError(
-                    "Evaluation requires one snapshot per independent run and seed group."
-                )
-            seen.update(keys)
+    members = tuple(
+        member for member in dataset.members if member.partition == references.partition
+    )
+    _require_independent_evaluation_members(members)
     expected = tuple(
         (member.source_namespace, member.snapshot_id, member.export_sha256) for member in members
     )

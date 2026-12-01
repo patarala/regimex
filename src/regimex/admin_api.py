@@ -899,9 +899,7 @@ def install_admin_routes(
     def training_validation_score(run_id: UUID, identity: Identity) -> TrainingValidationScore:
         metrics = service.training_metrics(identity, run_id)
         return TrainingValidationScore(
-            selection_protocol=metrics.mixed_validation.protocol
-            if metrics.mixed_validation
-            else None,
+            selection_protocol=metrics.selection_protocol,
             model_version_id=metrics.model_version_id,
             validation_segment_macro_f1=metrics.validation_segment_macro_f1,
         )

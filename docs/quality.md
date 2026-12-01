@@ -89,8 +89,14 @@ used by the protocol. If a source has no reference intervals, its score and
 the equal-source mean are unavailable. Single-source and earlier fits retain their original
 selection rule.
 
+An imported fit with a verified equal-source selection report also uses that
+weighting in new mixed evaluations submitted by the owner of its training run.
+The evaluation records the rule at intake so that retries use the same weighting.
+
 Confidence intervals resample whole experiments, keeping their instruments
-together. If a draw contains no labeled steps, per-step F1 is undefined.
+together. The service requires each experiment in a validation or test
+partition to have a distinct run and seed group when creating a dataset.
+If a draw contains no labeled steps, per-step F1 is undefined.
 Evaluation reports from version 2.5 omit the per-step confidence interval
 in that case and record how many draws lacked labels. Predictions that miss
 every labeled step still score zero.

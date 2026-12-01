@@ -30,7 +30,11 @@ from regimex.history_contracts import DisplayName
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.market_config import GeneratorVersion, MarketConfig
 from regimex.market_identity import DriftVersion, MixedRecipeVersion
-from regimex.mixed_scores import MixedIntervalScores, MixedSelectionProtocol
+from regimex.mixed_scores import (
+    MIXED_SELECTION_PROTOCOL,
+    MixedIntervalScores,
+    MixedSelectionProtocol,
+)
 from regimex.model_bundles import (
     BundleMember,
     CheckpointMetrics,
@@ -314,6 +318,9 @@ class EvaluationSpec(StrictModel):
     mixed_protocol: MixedSelectionProtocol | None = Field(
         default=None, exclude_if=lambda p: p is None
     )
+    imported_selection_protocol: MixedSelectionProtocol | None = Field(
+        default=None, exclude_if=lambda p: p is None
+    )
     kind: Literal["evaluation"] = "evaluation"
     model_version_id: ImmutableModelVersion
     dataset_id: Identifier
@@ -530,6 +537,14 @@ class TrainingMetrics(StrictModel):
     forest_validation_curve: ForestValidationCurve | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+
+    @property
+    def selection_protocol(self) -> MixedSelectionProtocol | None:
+        if self.mixed_validation is not None:
+            return self.mixed_validation.protocol
+        if self.direction_quality and self.direction_quality.validation_aggregation:
+            return MIXED_SELECTION_PROTOCOL
+        return None
 
 
 MAX_PROGRESS_BATCH = 512

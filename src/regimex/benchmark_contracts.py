@@ -18,7 +18,7 @@ from regimex.service_contracts import Conflict, RegistryIdentifier
 
 def require_selection_dataset(manifest: DatasetManifest) -> None:
     try:
-        manifest.require_native_seed_groups()
+        manifest.require_modeling_groups()
     except ValueError as exc:
         raise Conflict(str(exc)) from exc
 

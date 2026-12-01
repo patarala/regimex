@@ -35,7 +35,13 @@ from regimex.features import (
     compute_features,
 )
 from regimex.model_bundles import ModelBundle, ReferenceIdentity, TrainingEvidence
-from regimex.model_contracts import BundleProvenance, FitResult, ObservationInputs, TrainingInputs
+from regimex.model_contracts import (
+    BundleProvenance,
+    FitResult,
+    ObservationInputs,
+    SelectionEvaluator,
+    TrainingInputs,
+)
 from regimex.model_registry import (
     InferenceRuntime,
     LogisticParameters,
@@ -119,7 +125,10 @@ def prepared(inputs: ObservationInputs, preprocessor: Preprocessor) -> PreparedP
 
 
 def fit(
-    *, analysis: AnalysisConfig | None = None, summaries: SummaryMode = SummaryMode.LOCAL_AND_GLOBAL
+    *,
+    analysis: AnalysisConfig | None = None,
+    summaries: SummaryMode = SummaryMode.LOCAL_AND_GLOBAL,
+    evaluator: SelectionEvaluator = lambda probabilities: float(probabilities[:, 0].mean()),
 ) -> tuple[BaselineBackend, FitResult, ObservationInputs]:
     backend = BaselineBackend()
     training, validation = inputs("train"), inputs("validation")
@@ -134,7 +143,7 @@ def fit(
         policy=TrainingPolicy(optimizer="lbfgs", seeds=(11,)),
         analysis=analysis or AnalysisConfig(min_duration=4),
         runtime=TrainingRuntime(threads=1),
-        evaluator=lambda probabilities: float(probabilities[:, 0].mean()),
+        evaluator=evaluator,
     )
     return backend, result, validation
 

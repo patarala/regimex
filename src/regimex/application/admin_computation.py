@@ -462,7 +462,10 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
             predictor.predict(inputs, runtime=model.inference_runtime),
             bootstrap_repetitions=1000,
             include_validation_diagnostics=spec.partition == "validation",
-            equal_source_primary=manifest.training.mixed_validation is not None,
+            equal_source_primary=(
+                manifest.training.mixed_validation is not None
+                or spec.imported_selection_protocol is not None
+            ),
         )
         metrics.update(
             {

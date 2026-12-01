@@ -253,6 +253,10 @@ another source of dependence. Without that declaration, each source run is its
 own group. A snapshot keeps its registered group across datasets. Download
 the ordered membership with `GET /datasets/{id}/manifest`.
 
+Validation and test each allow one snapshot per run and seed group. Dataset
+creation rejects repeated members of a group in those partitions with HTTP
+422. Related snapshots may share the training partition.
+
 If a UUID-only native snapshot was already registered without a seed, its
 existing manifest stays readable. To use the observations for new training or
 benchmark selection, regenerate the snapshot with its original seed, steps and
@@ -411,7 +415,9 @@ The list and detail responses include `archived_at`, which is null for a
 current run. Archiving keeps the run URL, weights and publication status.
 
 Newly completed training jobs include `validation_segment_macro_f1` in their
-`output`. Use the validation-score endpoint for an older completed run.
+`output`. The validation-score endpoint also identifies the selection protocol
+for an imported fit when its bundle or verified direction report records the
+equal-source weighting.
 
 A verified bundle registered from the terminal appears in the same training
 list. Its `training.origin` is `external`, its stage is `imported`, and
@@ -491,7 +497,7 @@ After the worker saves the candidate, reloads it and verifies its predictions:
 
 1. Submit `POST /evaluations` with the run's `model_version_id`, `dataset_id`,
    the validation set as `reference_set_id` and `partition: "validation"`.
-   Requests for the same model, dataset and validation references share one
+   Requests for the same model, dataset, validation references and scoring protocol share one
    evaluation. The service returns the earliest successful run, or an active
    run if the evaluation is still in progress. If all attempts failed or were
    cancelled, submit a new idempotency key to retry. Replaying a previously

@@ -231,12 +231,27 @@ def test_import_comparison_checks_validation_evidence_and_preserves_exact_settin
     api.run, api.runs = second, [first, second]
     page = browser.new_page()
     page.route(ORIGIN + "/**", api.dispatch)
+    protocols: dict[str, str] = {}
+
+    def score(route: Any) -> None:
+        run = first if IMPORTED in route.request.url else second
+        route.fulfill(json={**run["output"], "selection_protocol": protocols.get(run["run_id"])})
+
+    page.route("**/validation-score", score)
     try:
         page.goto(f"{ORIGIN}/training/compare?left={IMPORTED}&right={RUN_ID}")
         status = page.locator("#training-comparison-status")
         expect(status).to_contain_text("+0.0400")
         expect(page.get_by_role("row", name="Status")).to_contain_text("Imported")
         expect(page.get_by_role("row", name="parameters.seed")).to_contain_text("9007199254740993")
+        protocols[IMPORTED] = "equal-source-interval-f1/1.0"
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(status).to_contain_text("These checkpoints used different validation scores")
+        expect(page.get_by_role("row", name="Validation interval macro-F1")).to_have_count(0)
+        protocols[RUN_ID] = protocols[IMPORTED]
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(status).to_contain_text("Equal-source validation interval macro-F1")
+        expect(status).to_contain_text("+0.0400")
         first_evidence, second_evidence = (run["training"]["evidence"] for run in (first, second))
         second_evidence["split_manifest_sha256"] = "3" * 64
         page.reload()

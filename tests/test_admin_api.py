@@ -729,6 +729,25 @@ def test_cli_seed_groups_survive_snapshot_upload_and_dataset_import(
 
     assert create((0, 1, 2)).status_code == 422
     assert create((0, 1, 2), override=True).status_code == 422
+    for repeated_partition in ("validation", "test"):
+        remaining = "test" if repeated_partition == "validation" else "validation"
+        rejected = context.client.post(
+            "/api/v1/datasets",
+            json={
+                "mode": "snapshots",
+                "members": [
+                    {"snapshot_id": snapshot, "partition": partition}
+                    for snapshot, partition in zip(
+                        snapshots,
+                        (repeated_partition, repeated_partition, "train", remaining),
+                        strict=True,
+                    )
+                ],
+            },
+            headers=context.headers,
+        )
+        assert rejected.status_code == 422
+        assert "one snapshot per independent run" in rejected.text
     distinct = create((0, 2, 3))
     assert distinct.status_code == 201, distinct.text
     manifest = context.client.get(
@@ -738,6 +757,117 @@ def test_cli_seed_groups_survive_snapshot_upload_and_dataset_import(
     assert [member["split_group"] for member in manifest.json()["members"]] == [
         market_seed_group(seed).model_dump(mode="json") for seed in (17, 22, 31)
     ]
+
+
+def test_imported_selection_protocol_is_pinned_before_mixed_evaluation(
+    administrative_api: AdministrativeAPI, tmp_path: Path
+) -> None:
+    from functools import partial
+
+    from test_admin_workflow import completed
+    from test_baseline_backend import fit, provenance
+    from test_direction_quality import cohort, report
+
+    from regimex.admin_contracts import GenerationSpec, RawGenerationPlan, SplitPolicy
+    from regimex.direction_quality import COMPOSITE_REFERENCE_POLICY, GroupCounts
+    from regimex.mixed_scores import MIXED_SELECTION_PROTOCOL
+    from regimex.model_registry import InferenceRuntime
+
+    api = administrative_api
+    service = api.service
+    principal = api.analysis.authenticate(api.token)
+    generation = GenerationSpec(
+        dataset_id="mixed",
+        plan=RawGenerationPlan(
+            seed=42, population="exchange_and_drift", experiment_count=8, step_count=64
+        ),
+        splits=SplitPolicy(train_fraction=0.5, validation_fraction=0.25),
+    )
+    completed(
+        service, service.submit_generation(principal, generation, idempotency_key="gen").run_id
+    )
+    reference = ReferenceGenerationSpec(
+        dataset_id="mixed", reference_set_id="val", partition="validation"
+    )
+    completed(
+        service, service.generate_references(principal, reference, idempotency_key="ref").run_id
+    )
+    backend, result, _ = fit(analysis=AnalysisConfig(), evaluator=lambda _: 0.75)
+    origin = provenance(result)
+    digests = ["a" * 64, "b" * 64]
+    selection = origin.training.validation_references.model_copy(
+        update={"content_sha256": content_hash(digests), "policy": COMPOSITE_REFERENCE_POLICY}
+    )
+    training = origin.training.model_copy(
+        update={
+            "validation_references": selection,
+            "validation_dataset_sha256": service.get_dataset(
+                principal, "mixed"
+            ).manifest.content_sha256,
+        }
+    )
+    bundle = tmp_path / "import-bundle"
+    sha = backend.write_bundle(
+        result,
+        bundle,
+        provenance=origin.model_copy(update={"training": training}),
+        analysis=result.predictor.analysis,
+    )
+    rows = tuple(
+        cohort().model_copy(
+            update={
+                "reference": source,
+                "split": "validation",
+                "reference_sha256": digest,
+                "groups": (GroupCounts(group_sha256=digest, counts=(counts,) * 3),),
+            }
+        )
+        for source, digest, counts in zip(
+            ("simulator", "known_direction"), digests, ((1, 0, 0), (1, 1, 1)), strict=True
+        )
+    )
+    quality = report(*rows, bundle=sha).model_copy(
+        update={"validation_aggregation": "equal_reference_weight"}
+    )
+    register = partial(
+        api.analysis.register_bundle,
+        principal,
+        bundle,
+        manifest_sha256=sha,
+        inference_runtime=InferenceRuntime(),
+        record_training=True,
+    )
+    register()
+    (run,) = service.list_runs(principal, kind="training")
+    path = f"/api/v1/training-runs/{run.run_id}/validation-score"
+    assert "selection_protocol" not in api.client.get(path, headers=api.headers).json()
+
+    def submit() -> UUID:
+        submitted = api.client.post(
+            "/api/v1/evaluations",
+            headers=api.headers,
+            json={
+                "model_version_id": origin.model_version_id,
+                "dataset_id": "mixed",
+                "reference_set_id": "val",
+            },
+        )
+        assert submitted.status_code == 202, submitted.text
+        return UUID(submitted.json()["run_id"])
+
+    before = submit()
+    register(direction_quality=quality.summarize("c" * 64))
+    after = submit()
+    assert before != after
+    score = api.client.get(path, headers=api.headers)
+    assert score.json() == {
+        "model_version_id": origin.model_version_id,
+        "selection_protocol": MIXED_SELECTION_PROTOCOL,
+        "validation_segment_macro_f1": 0.75,
+    }
+    for evaluation_id, metric in ((before, "segment_macro_f1"), (after, "equal_source_macro_f1")):
+        completed(service, evaluation_id)
+        assert service.get_evaluation(principal, evaluation_id).metrics["primary_metric"] == metric
 
 
 def test_previously_bound_sample_keeps_its_historical_group(

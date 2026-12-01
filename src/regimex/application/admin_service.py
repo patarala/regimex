@@ -241,8 +241,7 @@ class AdminService:
                 protocol = self._check_training(principal, spec)
                 spec = spec.model_copy(update={"selection_protocol": protocol})
             elif isinstance(spec, EvaluationSpec):
-                protocol = self._check_evaluation(principal, spec, _final_grant)
-                spec = spec.model_copy(update={"mixed_protocol": protocol})
+                spec = self._check_evaluation(principal, spec, _final_grant)
             else:
                 self._check_publication(principal, spec)
         except ServiceError:
@@ -316,8 +315,8 @@ class AdminService:
         principal: Principal,
         spec: EvaluationSpec,
         final_grant: FinalEvaluationGrant | None,
-    ) -> MixedSelectionProtocol | None:
-        self.analysis_service.get_model(principal, spec.model_version_id)
+    ) -> EvaluationSpec:
+        model = self.analysis_service.get_model(principal, spec.model_version_id)
         dataset = self.repository.get_dataset(principal, spec.dataset_id)
         if spec.partition == "test" and (
             final_grant is None
@@ -344,8 +343,25 @@ class AdminService:
             lambda: validate_reference_membership(dataset.manifest, evaluation_refs.references)
         )
 
-        return (
-            MIXED_SELECTION_PROTOCOL if _mixed_reference_sources(dataset, evaluation_refs) else None
+        mixed = bool(_mixed_reference_sources(dataset, evaluation_refs))
+        imported = None
+        if mixed:
+            run = self.repository.get_training_run_for_model(principal, model.model_version_id)
+            if run is not None and isinstance(run.spec, ImportedTrainingSpec):
+                metrics = self.repository.get_training_metrics(principal, run.run_id)
+                if (
+                    metrics
+                    and metrics.direction_quality
+                    and metrics.direction_quality.validation_aggregation
+                ):
+                    # The verified sidecar can arrive after this model's training run was recorded.
+                    metrics.direction_quality.validate_for(model.bundle_sha256, run.spec.evidence)
+                    imported = metrics.selection_protocol
+        return spec.model_copy(
+            update={
+                "mixed_protocol": MIXED_SELECTION_PROTOCOL if mixed else None,
+                "imported_selection_protocol": imported,
+            }
         )
 
     def _check_publication(self, principal: Principal, spec: PublicationSpec) -> None:

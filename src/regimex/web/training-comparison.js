@@ -114,8 +114,9 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
           ? null : duration(r.statistics[key]))),
     ];
     if (view.scores) {
-      const protocols = runs.map(run => run.training.selection_protocol);
-      const label = view.pair?.selection_protocol || protocols.every(Boolean)
+      const protocols = view.protocols ?? runs.map(run => run.training.selection_protocol);
+      const equalSource = view.pair?.status === "available" ? view.pair.selection_protocol : protocols.every(Boolean);
+      const label = equalSource
         ? "Equal-source validation interval macro-F1" : protocols.some(Boolean)
           ? "Pooled validation interval macro-F1" : "Validation interval macro-F1";
       rows.push([label, ...view.scores.map(value => value.toFixed(4))]);
@@ -183,27 +184,35 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
           setText(status, pairedSummary(view.pair));
           return;
         }
-        if (runs[0].training.selection_protocol !== runs[1].training.selection_protocol) {
-          setText(status, "These checkpoints used different validation scores. Evaluate both models to compare their pooled interval macro-F1.");
-          return;
-        }
         if (!sameValidation(runs[0].training, runs[1].training)) {
           setText(status, "Comparing validation scores requires the same dataset, validation labels and analysis profile.");
           return;
         }
-        if (!view.scores) {
+        // A later import can attach verified selection evidence to either completed fit.
+        if (!view.scores || (!poll && runs.some(isImported))) {
           setText(status, "Loading validation scores…");
-          const scores = await Promise.all(runs.map(async run => {
-            if (run.output?.validation_segment_macro_f1 != null) return run.output.validation_segment_macro_f1;
+          const measurements = await Promise.all(runs.map(async run => {
+            if (!isImported(run) && run.output?.validation_segment_macro_f1 != null) {
+              return {validation_segment_macro_f1: run.output.validation_segment_macro_f1,
+                selection_protocol: run.training.selection_protocol};
+            }
             const path = "/api/v1/training-runs/" + encodeURIComponent(run.run_id) + "/validation-score";
-            return (await session.json(path, {signal: request.signal})).validation_segment_macro_f1;
+            return session.json(path, {signal: request.signal});
           }));
           if (current !== view || document.hidden) return;
-          view.scores = scores;
+          view.protocols = measurements.map(item => item.selection_protocol ?? null);
+          if (view.protocols[0] !== view.protocols[1]) {
+            view.scores = null;
+            render(view, runs);
+            setText(status, "These checkpoints used different validation scores. Evaluate both models to compare their pooled interval macro-F1.");
+            return;
+          }
+          view.scores = measurements.map(item => item.validation_segment_macro_f1);
           render(view, runs);
         }
         const change = view.scores[1] - view.scores[0];
-        const point = "Validation interval macro-F1 (B − A): " + (change > 0 ? "+" : "") + change.toFixed(4);
+        const label = view.protocols?.every(Boolean) ? "Equal-source validation interval macro-F1" : "Validation interval macro-F1";
+        const point = label + " (B − A): " + (change > 0 ? "+" : "") + change.toFixed(4);
         const reasons = {missing_evaluation: "A paired interval needs a saved validation evaluation for each model.",
           different_population: "The saved evaluations use different validation data or scoring rules.",
           insufficient_evidence: "The saved evaluations lack comparable per-experiment counts."};
