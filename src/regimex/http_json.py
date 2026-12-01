@@ -10,7 +10,11 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
 
-def json_body[T: BaseModel](model: type[T]) -> Callable[[Request], Awaitable[T]]:
+def json_body[T: BaseModel](
+    model: type[T], *, validate: Callable[[bytes], T] | None = None
+) -> Callable[[Request], Awaitable[T]]:
+    validate_json = validate or model.model_validate_json
+
     async def parse(request: Request) -> T:
         content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         if content_type != "application/json":
@@ -19,7 +23,7 @@ def json_body[T: BaseModel](model: type[T]) -> Callable[[Request], Awaitable[T]]
         try:
             # Strict tuples and UUIDs use JSON validation rules. Validating an
             # already-decoded dict would reject their ordinary JSON representation.
-            return await run_in_threadpool(model.model_validate_json, body)
+            return await run_in_threadpool(validate_json, body)
         except ValidationError as exc:
             raise RequestValidationError(
                 exc.errors(include_input=False, include_context=False, include_url=False), body=None

@@ -1,6 +1,7 @@
 """Administrative HTTP workflows over explicit application operations."""
 
 import hashlib
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Annotated, Literal, Protocol, Self
@@ -14,6 +15,7 @@ from pydantic import (
     Field,
     JsonValue,
     RootModel,
+    ValidationError,
     field_validator,
 )
 
@@ -73,7 +75,10 @@ from regimex.model_registry import (
     LEGACY_SEGMENT_MOE_ID,
     SEGMENT_MOE_ID,
     ArchitectureId,
+    FixedUpdatePolicy,
     InferenceRuntime,
+    SingleFitPolicy,
+    TrainingPolicy,
     TrainingPolicySpec,
     TrainingRuntime,
     canonical_architecture_id,
@@ -373,6 +378,35 @@ class TrainingRunRequest(StrictModel):
         )
 
 
+class _TrainingRequestDiagnostics(TrainingRunRequest):
+    @field_validator("policy", mode="plain")
+    @classmethod
+    def validate_budget(cls, value: object) -> TrainingPolicySpec:
+        fields = value if isinstance(value, dict) else {}
+        budget = fields.get("budget")
+        if "budget" in fields and budget not in ("fit", "updates"):
+            raise ValueError("budget must be 'fit' or 'updates', or omitted for epoch training")
+        model: type[TrainingPolicySpec]
+        if budget == "fit" or (budget is None and fields.get("optimizer") == "extra_trees"):
+            model = SingleFitPolicy
+        elif budget == "updates" or "updates" in fields or "validation_updates" in fields:
+            model = FixedUpdatePolicy
+        else:
+            model = TrainingPolicy
+        return model.model_validate_json(json.dumps(value))
+
+
+def _validate_training_request(body: bytes) -> TrainingRunRequest:
+    try:
+        return TrainingRunRequest.model_validate_json(body)
+    except ValidationError as error:
+        # Keep the original union and digests for every accepted request. On failure,
+        # validate the indicated budget alone so field paths match the submitted JSON.
+        if any(item["loc"][:1] == ("policy",) for item in error.errors(include_input=False)):
+            _TrainingRequestDiagnostics.model_validate_json(body)
+        raise
+
+
 class EvaluationRequest(StrictModel):
     model_version_id: ImmutableModelVersion
     dataset_id: RegistryIdentifier
@@ -584,7 +618,10 @@ def install_admin_routes(
     Offset = Annotated[int, Query(ge=0, le=1_000_000)]
     DatasetBody = Annotated[DatasetRequest, Depends(json_body(DatasetRequest))]
     ReferenceBody = Annotated[ReferenceRequest, Depends(json_body(ReferenceRequest))]
-    TrainingBody = Annotated[TrainingRunRequest, Depends(json_body(TrainingRunRequest))]
+    TrainingBody = Annotated[
+        TrainingRunRequest,
+        Depends(json_body(TrainingRunRequest, validate=_validate_training_request)),
+    ]
     NameBody = Annotated[DisplayNameUpdate, Depends(json_body(DisplayNameUpdate))]
     ArchiveBody = Annotated[TrainingArchiveUpdate, Depends(json_body(TrainingArchiveUpdate))]
     EvaluationBody = Annotated[EvaluationRequest, Depends(json_body(EvaluationRequest))]

@@ -173,6 +173,41 @@ def admin_boundary() -> Iterator[TestClient]:
 
 
 @pytest.mark.parametrize(
+    ("policy", "location", "message"),
+    [
+        ({"optimizer": "lbfgs", "seeds": [11, -1]}, ["policy", "seeds", "1"], "equal to 0"),
+        ({"optimizer": "extra_trees", "seeds": [-1]}, ["policy", "seeds", "0"], "equal to 0"),
+        ({"updates": 2, "validation_updates": [1]}, ["policy"], "end at the budget"),
+        ({"budget": "fit", "optimizer": "adamw"}, ["policy", "optimizer"], "extra_trees"),
+        ({"budget": "updates", "updates": 2}, ["policy", "validation_updates"], "required"),
+        ({"budget": "other"}, ["policy"], "budget must be"),
+    ],
+)
+def test_training_policy_errors_identify_only_the_submitted_budget(
+    admin_boundary: TestClient, policy: dict[str, object], location: list[str], message: str
+) -> None:
+    response = admin_boundary.post(
+        "/api/v1/training-runs",
+        headers={"Authorization": "Bearer fixture", "Idempotency-Key": "invalid-policy"},
+        json={
+            "dataset_id": "dataset",
+            "labels_reference_set_id": "train",
+            "validation_reference_set_id": "valid",
+            "architecture_id": "baseline",
+            "parameters": {},
+            "policy": policy,
+            "benchmark_selection_id": "benchmark",
+        },
+    )
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "invalid_data"
+    (detail,) = error["details"]
+    assert detail["location"] == location
+    assert message in detail["message"]
+
+
+@pytest.mark.parametrize(
     ("method", "path", "body"),
     [
         ("POST", "/api/v1/models/{identifier}/publish", {"evaluation_run_id": str(uuid4())}),
