@@ -426,6 +426,9 @@ def certificate(root: Path, name: str) -> tuple[Path, Path]:
     [
         b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + b"[" * 1850 + b"]" * 1850,
         b"Incomplete HTTP status line\r\n",
+        b'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{"status":"ready","database":true}',
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+        b'{"status":"unavailable","database":true}',
         b'HTTP/1.1 200 OK\r\nContent-Length: 64\r\n\r\n{"database":true}',
         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n20\r\n{",
     ],

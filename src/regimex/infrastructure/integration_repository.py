@@ -357,13 +357,17 @@ class IntegrationRepository:
             current = _get(connection, integration_id, lock=True)
             if current.revision != request.expected_revision:
                 raise Conflict("The integration changed. Reload it before editing.")
+            name = current.display_name if request.display_name is None else request.display_name
+            enabled = current.enabled if request.enabled is None else request.enabled
+            if (name, enabled) == (current.display_name, current.enabled):
+                return current
             row = connection.execute(
                 "UPDATE regimex_integrations SET display_name=%s,enabled=%s,revision=revision+1,"
                 "updated_at=clock_timestamp() WHERE integration_id=%s RETURNING "
                 + _INTEGRATION_FIELDS,
                 (
-                    current.display_name if request.display_name is None else request.display_name,
-                    current.enabled if request.enabled is None else request.enabled,
+                    name,
+                    enabled,
                     integration_id,
                 ),
             ).fetchone()

@@ -11,6 +11,7 @@ import secrets
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from functools import cached_property
 from pathlib import Path
 from typing import Literal, cast
 from uuid import UUID, uuid4
@@ -231,13 +232,13 @@ class DatabaseRepository:
                     connection.exec_driver_sql(
                         "INSERT INTO regimex_queue_schema (singleton,schema_sha256) "
                         "VALUES (true,%s)",
-                        (self._queue_schema_sha256(),),
+                        (self._queue_schema_sha256,),
                     )
                 else:
                     recorded = connection.exec_driver_sql(
                         "SELECT schema_sha256 FROM regimex_queue_schema WHERE singleton"
                     ).scalar_one_or_none()
-                    if recorded != self._queue_schema_sha256():
+                    if recorded != self._queue_schema_sha256:
                         raise RuntimeError("Queue schema differs from the pinned reviewed schema.")
                 command.upgrade(config, "head")
         finally:
@@ -246,20 +247,35 @@ class DatabaseRepository:
     def accepts_writes(self, connection: psycopg.Connection[tuple[object, ...]]) -> bool:
         # A primary can accept writable transactions while this service login is read-only.
         return connection.execute(
-            "SELECT current_setting('transaction_read_only')='off' AND NOT EXISTS ("
-            "SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-            "WHERE n.nspname=%s AND c.relname IN "
-            "('regimex_snapshots','regimex_operations','procrastinate_jobs') "
-            "AND NOT has_table_privilege(c.oid,'INSERT'))",
-            (self.schema,),
+            """SELECT current_setting('transaction_read_only')='off' AND NOT EXISTS (
+                SELECT 1 FROM (VALUES
+                    ('regimex_objects','INSERT'), ('regimex_snapshots','INSERT'),
+                    ('regimex_analyses','INSERT'), ('regimex_analyses','UPDATE'),
+                    ('regimex_operations','INSERT'), ('regimex_operations','UPDATE'),
+                    ('regimex_deliveries','INSERT'), ('procrastinate_jobs','INSERT'),
+                    ('procrastinate_events','INSERT')
+                ) AS intake(relation, privilege)
+                WHERE has_table_privilege(to_regclass(format('%%I.%%I', %s::text, relation)),
+                                          privilege) IS FALSE
+            ) AND NOT EXISTS (
+                SELECT 1 FROM (VALUES ('procrastinate_jobs'), ('procrastinate_events')) AS q(name)
+                CROSS JOIN LATERAL (
+                    SELECT to_regclass(format('%%I.%%I', %s::text, name)) AS relation
+                ) AS target
+                WHERE relation IS NOT NULL AND has_sequence_privilege(
+                    pg_get_serial_sequence(relation::text, 'id'), 'USAGE,UPDATE') IS NOT TRUE
+            )""",
+            (self.schema, self.schema),
         ).fetchone() == (True,)
 
     def readiness(self, *, require_model: bool = False, require_writable: bool = True) -> bool:
         try:
             with self.connection() as connection:
                 row = connection.execute(
-                    "SELECT to_regclass('alembic_version'), to_regclass('regimex_snapshots'), "
-                    "to_regclass('regimex_operations'), to_regclass('procrastinate_jobs')"
+                    "SELECT to_regclass('alembic_version'), to_regclass('regimex_objects'), "
+                    "to_regclass('regimex_snapshots'), to_regclass('regimex_analyses'), "
+                    "to_regclass('regimex_operations'), to_regclass('regimex_deliveries'), "
+                    "to_regclass('procrastinate_jobs'), to_regclass('procrastinate_events')"
                 ).fetchone()
                 if row is None or any(value is None for value in row):
                     return False
@@ -269,7 +285,7 @@ class DatabaseRepository:
                 queue_schema = connection.execute(
                     "SELECT schema_sha256 FROM regimex_queue_schema WHERE singleton"
                 ).fetchone()
-                if revision != (_REVISION,) or queue_schema != (self._queue_schema_sha256(),):
+                if revision != (_REVISION,) or queue_schema != (self._queue_schema_sha256,):
                     return False
                 if require_model:
                     self._model(connection, "active")
@@ -277,6 +293,7 @@ class DatabaseRepository:
         except psycopg.Error, ServiceError, ValidationError:
             return False
 
+    @cached_property
     def _queue_schema_sha256(self) -> str:
         return hashlib.sha256(self.queue_app.schema_manager.get_schema().encode()).hexdigest()
 
@@ -918,7 +935,9 @@ class DatabaseRepository:
         connection: psycopg.Connection[tuple[object, ...]], operation_id: UUID
     ) -> AnalysisRecord:
         row = connection.execute(
-            "SELECT a.analysis_id,a.snapshot_id,o.document,a.result FROM regimex_analyses a "
+            "SELECT a.analysis_id,a.snapshot_id,o.document,a.result,a.model_version_id,"
+            "s.owner_id,o.operation_id,o.owner_id,o.kind,o.state,o.heartbeat_at "
+            "FROM regimex_analyses a JOIN regimex_snapshots s ON s.snapshot_id=a.snapshot_id "
             "JOIN regimex_operations o ON a.operation_id=o.operation_id WHERE o.operation_id=%s",
             (operation_id,),
         ).fetchone()
@@ -927,9 +946,17 @@ class DatabaseRepository:
         record = AnalysisRecord(
             analysis_id=cast(UUID, row[0]),
             snapshot_id=cast(UUID, row[1]),
-            operation=_read_operation(row[2]),
+            operation=_checked_operation((row[2], *row[6:])),
             result=None if row[3] is None else _RESULT.validate_python(row[3], strict=True),
         )
+        if (
+            record.operation.kind != "analysis"
+            or record.operation.resource_id != str(record.analysis_id)
+            or record.operation.owner_id != row[5]
+            or record.operation.model is None
+            or record.operation.model.model_version_id != row[4]
+        ):
+            raise Conflict("The analysis differs from its owned snapshot, model or job.")
         if (record.operation.state == "succeeded") != (record.result is not None) or (
             record.result is not None
             and hashlib.sha256(json_bytes(record.result)).hexdigest()

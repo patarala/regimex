@@ -611,3 +611,19 @@ def test_live_load_results_stay_readable_until_the_next_complete_publication(
             publish(path, '{"completed":2}')
     assert list(tmp_path.iterdir()) == [path]
     assert path.read_text() == old
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [{"phase": None, "analysis_id": str(UUID(int=1))}, {"phase": "parallel", "analysis_id": 1}],
+)
+def test_reconciliation_identifies_malformed_prior_job(
+    tmp_path: Path, bad: dict[str, object]
+) -> None:
+    recorded = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_acceptances.py"))[
+        "recorded_phases"
+    ]
+    path = tmp_path / "jobs.jsonl"
+    path.write_text(json.dumps(bad))
+    with pytest.raises(ValueError, match="line 1"):
+        recorded(path)

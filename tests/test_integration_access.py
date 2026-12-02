@@ -549,3 +549,15 @@ def test_upgrade_preserves_bindings_and_rejects_ambiguous_owner_namespaces(
                     psycopg.sql.Identifier(database.schema)
                 )
             )
+
+
+def test_saving_an_unchanged_connection_preserves_revision_and_audit(access: AccessContext) -> None:
+    saved = access.repository.get(access.admin, access.integration_id)
+    events = access.repository.events(access.admin, access.integration_id)
+    after = access.repository.update(
+        access.admin,
+        access.integration_id,
+        IntegrationUpdate(expected_revision=saved.revision, enabled=saved.enabled),
+    )
+    assert after == saved
+    assert access.repository.events(access.admin, access.integration_id) == events

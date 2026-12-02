@@ -144,3 +144,16 @@ def test_verification_marker_from_a_different_journey_is_excluded(tmp_path: Path
     with pytest.raises(ValueError, match="line 1"):
         collect(tmp_path, "burst")
     assert not (tmp_path / "verified.jsonl").read_bytes()
+
+
+def test_recovered_verifications_store_only_join_keys(tmp_path: Path) -> None:
+    collect = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_journeys.py"))[
+        "collect_journey_evidence"
+    ]
+    marker = {"phase": "browse-first-anchor", "analysis_id": UUID(int=4).hex, "debug": "irrelevant"}
+    (tmp_path / "console.log").write_text("REGIMEX_VERIFIED " + json.dumps(marker) + "\n")
+    collect(tmp_path, "browse", interrupted=True)
+    assert json.loads((tmp_path / "verified.jsonl").read_text()) == {
+        "analysis_id": str(UUID(int=4)),
+        "phase": marker["phase"],
+    }

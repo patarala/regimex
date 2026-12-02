@@ -806,3 +806,26 @@ def test_html_polling_checks_the_submitted_grid_after_an_older_intake(
     mock_http(monkeypatch, service)
     result = CliRunner().invoke(app, [*command, "--input", str(EXPORT)])
     assert result.exit_code == 1 and "grid changed" in result.output
+
+
+def test_unreadable_error_details_preserve_http_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    def failed_decode(*args: object, **kwargs: object) -> object:
+        raise RecursionError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(json, "loads", failed_decode)
+        assert service_client._service_error(b"{}") == ""
+
+
+def test_incomplete_validation_details_count_only_displayed_messages() -> None:
+    body = {
+        "error": {
+            "code": "invalid_data",
+            "message": "Invalid.",
+            "detail_count": 4,
+            "details": [None, {"location": ["body", "policy"], "message": "Missing."}],
+        }
+    }
+    assert service_client._service_error(json.dumps(body).encode()).endswith(
+        "3 more validation errors."
+    )

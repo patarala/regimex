@@ -1815,3 +1815,90 @@ def test_concurrent_training_curve_cannot_overwrite_committed_evidence(
         with pytest.raises(Conflict, match="different validation curve"):
             saving_second.result(5)
     assert repository.get_training_metrics(principal(), run.run_id) == first
+
+
+def test_catalog_rejects_mismatched_registered_evidence(repository: AdminRepository) -> None:
+    dataset = admitted_dataset(repository)
+    first = dataset.snapshot_ids[0]
+    with repository.database.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_catalog_bindings SET group_id='changed' WHERE snapshot_id=%s", (first,)
+        )
+    with pytest.raises(Conflict, match="binding"):
+        repository.catalog_inputs(principal(), (first,))
+    with repository.database.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_datasets SET split_sha256=%s WHERE dataset_id=%s",
+            ("f" * 64, dataset.dataset_id),
+        )
+    with pytest.raises(Conflict, match="dataset"):
+        repository.get_dataset(principal(), dataset.dataset_id)
+    with pytest.raises(Conflict, match="dataset"):
+        repository.list_datasets(principal())
+
+
+def test_reference_inventory_checks_sealing_before_returning_documents(
+    repository: AdminRepository,
+) -> None:
+    dataset = admitted_dataset(repository)
+    record = repository.add_reference_set(principal(), reference_record(dataset, "test"))
+    with repository.database.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_reference_sets SET partition='train' WHERE reference_set_id=%s",
+            (record.references.reference_set_id,),
+        )
+    with pytest.raises(Forbidden, match="benchmark"):
+        repository.list_reference_sets(principal())
+    with pytest.raises(Conflict, match="registered"):
+        repository.get_reference_set(
+            principal(), record.references.reference_set_id, allow_test=True
+        )
+
+
+def test_registered_evaluation_and_report_metadata_are_checked(repository: AdminRepository) -> None:
+    dataset, model = trained(repository)
+    evaluation = evaluated(repository, dataset, model)
+    with repository.database.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_objects SET version_id='changed' WHERE object_key=%s",
+            (evaluation.report.key,),
+        )
+        connection.execute(
+            "UPDATE regimex_evaluation_records SET document="
+            "jsonb_set(document::jsonb,'{owner_id}','\"other\"')::json WHERE run_id=%s",
+            (evaluation.run_id,),
+        )
+    with pytest.raises(Conflict, match="generation"):
+        repository.evaluation_report_object(principal(), evaluation.run_id)
+    with pytest.raises(Conflict, match="registered"):
+        repository.get_evaluation(principal(), evaluation.run_id)
+
+
+def test_preparation_view_checks_stage_job_and_admin_run_identity(
+    repository: AdminRepository,
+) -> None:
+    from regimex.infrastructure.preparation_repository import PreparationRepository
+    from regimex.preparation import PreparationRequest
+
+    preparations = PreparationRepository(repository)
+    view = preparations.start(
+        principal(),
+        uuid4(),
+        PreparationRequest(development=3, final=3, steps=64),
+        launch_source=None,
+        max_experiments=3,
+        max_pending=1,
+    )
+    with repository.database.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_training_preparations SET stage='train' WHERE operation_id=%s",
+            (view.operation_id,),
+        )
+        connection.execute(
+            "UPDATE regimex_admin_runs SET kind='training' WHERE operation_id=%s",
+            (view.operation_id,),
+        )
+    with pytest.raises(Conflict, match="stage"):
+        preparations.get(principal(), view.preparation_id)
+    with pytest.raises(Conflict, match="registered run"):
+        repository.get_run(principal(), view.operation_id)

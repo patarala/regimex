@@ -5,14 +5,23 @@ import json
 from pathlib import Path
 from uuid import UUID
 
+from regimex.json_input import decode_json
+
 
 def recorded_phases(path: Path) -> dict[UUID, str]:
     phases: dict[UUID, str] = {}
     if path.is_file():
-        with path.open() as lines:
-            for line in lines:
-                job = json.loads(line)
-                identity = UUID(job["analysis_id"])
+        with path.open("rb") as lines:
+            for number, line in enumerate(lines, start=1):
+                try:
+                    job = decode_json(line)
+                    if not isinstance(job, dict) or not isinstance(job.get("analysis_id"), str):
+                        raise ValueError
+                    identity = UUID(job["analysis_id"])
+                    if not isinstance(job.get("phase"), str) or not job["phase"].strip():
+                        raise ValueError
+                except ValueError:
+                    raise ValueError(f"Invalid acceptance in jobs.jsonl on line {number}") from None
                 if identity in phases:
                     raise ValueError(f"jobs.jsonl contains repeated analysis ID {identity}")
                 phases[identity] = job["phase"]
@@ -37,7 +46,7 @@ def collect_acceptances(directory: Path, phase: str) -> None:
                 if not line.startswith(b"REGIMEX_ACCEPTED "):
                     continue
                 try:
-                    record = json.loads(line.removeprefix(b"REGIMEX_ACCEPTED "))
+                    record = decode_json(line.removeprefix(b"REGIMEX_ACCEPTED "))
                     if record["phase"] != phase:
                         raise ValueError("k6 acceptance marker has the wrong phase")
                     if not isinstance(record["analysis_id"], str):

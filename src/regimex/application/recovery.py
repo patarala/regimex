@@ -439,8 +439,11 @@ def _table_evidence(
                     # the source ID separately when verifying the database copy.
                     row = {"singleton": row["singleton"], "physical_identity": "portable"}
                 hashes.append(hashlib.sha256(json_bytes(row)).digest())
-        checksum_value = hashlib.sha256(b"".join(sorted(hashes))).hexdigest()
-        evidence[table] = TableEvidence(rows=len(hashes), portable_sha256=checksum_value)
+        hashes.sort()
+        checksum = hashlib.sha256()
+        for row_hash in hashes:
+            checksum.update(row_hash)
+        evidence[table] = TableEvidence(rows=len(hashes), portable_sha256=checksum.hexdigest())
     return evidence
 
 
@@ -665,6 +668,15 @@ def restore_service(
         or sum(item.size_bytes for item in manifest.objects) > limits.max_total_object_bytes
     ):
         raise ValueError("Backup object inventory exceeds restore limits.")
+    if any(item.size_bytes > store.max_object_bytes for item in manifest.objects) or (
+        sum(item.size_bytes for item in manifest.objects) > store.max_total_bytes
+    ):
+        raise ValueError("Backup objects exceed the target store's configured capacity.")
+    if isinstance(store, S3ObjectStore):
+        if len(manifest.objects) > store.config.max_inventory_entries:
+            raise ValueError("The target S3 inventory cannot hold all backup objects.")
+        for item in manifest.objects:
+            store._full_key(item.key)
     dump = backup / "database.dump"
     verified_file(
         dump,

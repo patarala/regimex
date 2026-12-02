@@ -333,7 +333,8 @@ zone of its source connection during restoration.
 For offline backup and restore, the overall time limit also covers S3 inventory
 requests, downloads, uploads and verification. On timeout the command stops the
 transfer and releases its locks. A backup that times out copying an S3 object
-stops before publishing its manifest. During restore, S3 may already have
+stops before publishing its manifest. Restore checks the target payload limits, S3 inventory capacity and prefixed
+key lengths before loading the database. During restore, S3 may already have
 accepted a write when the command times out waiting for confirmation.
 
 If restore fails, discard the partial target and start again with an empty one.

@@ -6,10 +6,12 @@ import os
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from uuid import UUID
 
+from regimex.json_input import decode_json
 from regimex.service_client import read_token
 from regimex.storage import write_json
 
@@ -60,7 +62,7 @@ def collect_journey_evidence(out: Path, profile: str, *, interrupted: bool = Fal
                 if not line.startswith(b"REGIMEX_VERIFIED "):
                     continue
                 try:
-                    job = json.loads(line.removeprefix(b"REGIMEX_VERIFIED "))
+                    job = decode_json(line.removeprefix(b"REGIMEX_VERIFIED "))
                     if not isinstance(job, dict) or not isinstance(job.get("analysis_id"), str):
                         raise ValueError("Expected a verified analysis ID")
                     identity = UUID(job["analysis_id"])
@@ -76,7 +78,9 @@ def collect_journey_evidence(out: Path, profile: str, *, interrupted: bool = Fal
                     marker_error = marker_error or f"Duplicate verified analysis on line {number}"
                     continue
                 seen.add(identity)
-                stream.write(json.dumps(job) + "\n")
+                stream.write(
+                    json.dumps({"analysis_id": str(identity), "phase": job["phase"]}) + "\n"
+                )
     summary = out / "summary.json"
     metrics = json.loads(summary.read_bytes())["metrics"] if summary.exists() else {}
     results = journey_summary(metrics)
@@ -162,6 +166,17 @@ def run_journey(
         or results["requested"] != accepted + refusals
     ):
         raise ValueError("Submitted jobs do not match verified, cancelled and refused outcomes")
+    if type(results["http_failures"]) is not int or results["http_failures"] != 0:
+        raise ValueError("The journey requires a recorded zero HTTP failure count")
+    median, p95 = results["result_median_ms"], results["result_p95_ms"]
+    if (
+        any(
+            type(value) not in (int, float) or not 0 <= value <= sys.float_info.max
+            for value in (median, p95)
+        )
+        or median > p95
+    ):
+        raise ValueError("Journey latency evidence requires a finite median and p95 in order")
     print(f"{profile}: {completed} verified, {cancelled} cancelled, {refusals} refused", flush=True)
     return results
 

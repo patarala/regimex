@@ -301,8 +301,9 @@ See [storage](storage.md) for S3 settings, quotas and recovery.
 ## Health, shutdown and maintenance
 
 `/health/live` checks the API process. `/health/ready` requires a writable
-database, a login that can insert snapshots, operations and queue jobs, the
-expected schema and a completed restore.
+database, the expected schema and a completed restore. It checks that the
+service login can record objects, snapshots and analyses, update operations,
+and insert queue deliveries and events using their sequences.
 `/health/models` checks active deployment metadata without testing inference.
 `service health --component ready` and `--component models` use the host in
 the public origin when it is a loopback address or `localhost`. For other
@@ -483,6 +484,14 @@ dataset and automatic reference jobs until the API and administrative workers
 have been upgraded. New jobs pin their generator or annotation policy in the
 queue payload. The upgraded worker can finish jobs already queued under the
 previous policy.
+
+Release 0.2.0 introduces automatic reference policies
+`retrospective-directions/4.0` and `exchange-and-drift/2.0`. Drain and
+upgrade the administrative workers before allowing the new API to submit
+reference generation or dataset preparation. Older workers cannot read
+these policy IDs. Existing references and fitted models retain their
+identities. Prepare new references to train or evaluate against the updated
+targets.
 
 Block intake, drain pending jobs, stop all writers and take a
 [coordinated backup](storage.md#backup-and-restore) with the current release

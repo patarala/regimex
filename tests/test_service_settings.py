@@ -240,3 +240,17 @@ def test_blank_explicit_path_cannot_select_current_directory(
     monkeypatch.setenv("REGIMEX_" + name, " ")
     with pytest.raises(ValueError, match="REGIMEX_" + name + " requires"):
         ServiceSettings.from_env()
+
+
+@pytest.mark.parametrize("endpoint", ["https://store\\service", "\x01https://example.test"])
+def test_s3_endpoint_rejects_ambiguous_authority(tmp_path: Path, endpoint: str) -> None:
+    from regimex.infrastructure.s3_config import S3Config
+
+    with pytest.raises(ValueError, match="origin"):
+        S3Config(
+            endpoint_url=endpoint,
+            region="local",
+            bucket="fixture",
+            prefix="data",
+            lock_root=tmp_path,
+        )

@@ -1,12 +1,14 @@
 """Join accepted analysis IDs to operator-side queue and child timings."""
 
 import json
+import os
 import statistics
 import sys
 import time
 from collections import defaultdict
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TypedDict
 from uuid import UUID
 
@@ -40,11 +42,16 @@ class AnalysisTiming:
 def submissions(path: Path) -> dict[UUID, str]:
     jobs: dict[UUID, str] = {}
     with path.open() as stream:
-        for line in stream:
-            item = json.loads(line)
-            job = UUID(item["analysis_id"])
-            phase = item["phase"]
-            if not isinstance(phase, str) or not phase or job in jobs:
+        for line_number, line in enumerate(stream, start=1):
+            try:
+                item = json.loads(line)
+                if not isinstance(item, dict) or not isinstance(item.get("analysis_id"), str):
+                    raise ValueError
+                job = UUID(item["analysis_id"])
+                phase = item.get("phase")
+            except ValueError, RecursionError:
+                raise ValueError(f"Invalid analysis acceptance on line {line_number}.") from None
+            if not isinstance(phase, str) or not phase.strip() or job in jobs:
                 raise ValueError("Expected a named phase and a unique analysis ID per acceptance")
             jobs[job] = phase
     if not jobs:
@@ -71,7 +78,10 @@ def child_records(
                     and isinstance(record.get("operation_id"), str)
                     and record.get("operation_id") in ids
                 ):
-                    records[record["operation_id"]].append(record)
+                    matches = records[record["operation_id"]]
+                    # Two events already disqualify an ambiguous attempt.
+                    if len(matches) < 2:
+                        matches.append(record)
     return records
 
 
@@ -198,6 +208,8 @@ def collect_timings(
     repository: DatabaseRepository, jobs_path: Path, worker_logs: list[Path], output: Path
 ) -> bool:
     """Write the report even when incomplete evidence disqualifies a measurement."""
+    if output.exists() and any(output.samefile(path) for path in (jobs_path, *worker_logs)):
+        raise ValueError("The timing report must use a different file from its input evidence.")
     jobs = submissions(jobs_path)
     deadline = time.monotonic() + 5
     while True:
@@ -216,7 +228,9 @@ def collect_timings(
         row = activity.get(analysis_id)
         events = children.get(str(row.operation_id), []) if row else []
         records.append(measure(phase, analysis_id, row, events))
-    write_json(
-        output, {"analyses": [asdict(r) for r in records], "phases": phase_summaries(records)}
-    )
+    report = {"analyses": [asdict(r) for r in records], "phases": phase_summaries(records)}
+    with TemporaryDirectory(dir=output.parent) as directory:
+        staged = Path(directory) / "report.json"
+        write_json(staged, report)
+        os.replace(staged, output)
     return all(not record.issues for record in records)

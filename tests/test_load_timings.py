@@ -119,3 +119,54 @@ def test_retried_and_missing_events_are_reported_separately(
     jobs.write_text((json.dumps({"analysis_id": str(job), "phase": "serial"}) + "\n") * 2)
     with pytest.raises(ValueError, match="unique analysis ID"):
         submissions(jobs)
+
+
+def test_reports_preserve_input_evidence_and_explain_malformed_acceptances(tmp_path: Path) -> None:
+    from regimex.application.load_timings import collect_timings, submissions
+    from regimex.infrastructure.database import DatabaseRepository
+
+    jobs = tmp_path / "jobs.jsonl"
+    jobs.write_text('{"phase":"warm"}\n')
+    with pytest.raises(ValueError, match="line 1"):
+        submissions(jobs)
+    alias = tmp_path / "report.json"
+    alias.hardlink_to(jobs)
+    with pytest.raises(ValueError, match="input evidence"):
+        collect_timings(Mock(spec=DatabaseRepository), jobs, [], alias)
+    assert jobs.read_text() == '{"phase":"warm"}\n'
+
+
+def test_duplicate_child_logs_keep_bounded_ambiguity_evidence(tmp_path: Path) -> None:
+    from regimex.application.load_timings import child_records
+
+    job = uuid4()
+    record = {
+        "logger": "regimex.analysis",
+        "action": "analysis_child_finished",
+        "operation_id": str(job),
+    }
+    log = tmp_path / "worker.jsonl"
+    log.write_text((json.dumps(record) + "\n") * 7)
+    assert child_records([log], {job}) == {str(job): [record, record]}
+
+
+def test_interrupted_timing_report_preserves_the_previous_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from regimex.application import load_timings
+    from regimex.infrastructure.database import DatabaseRepository
+
+    jobs = tmp_path / "jobs.jsonl"
+    jobs.write_text(json.dumps({"analysis_id": str(uuid4()), "phase": "warm"}) + "\n")
+    output = tmp_path / "report.json"
+    output.write_text("previous report")
+
+    def interrupted(path: Path, _: object) -> None:
+        path.write_text("partial")
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(load_timings, "queue_activity", lambda *_: {})
+    monkeypatch.setattr(load_timings, "write_json", interrupted)
+    with pytest.raises(OSError, match="interrupted"):
+        load_timings.collect_timings(Mock(spec=DatabaseRepository), jobs, [], output)
+    assert output.read_text() == "previous report"

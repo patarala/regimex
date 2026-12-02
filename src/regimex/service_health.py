@@ -261,11 +261,13 @@ def api_healthy(
             loopback = host == "localhost"
         connect_host = host if loopback else "127.0.0.1"
     try:
-        context = ssl.create_default_context(cafile=None if ca_file is None else str(ca_file))
         with socket.create_connection((connect_host, port), timeout=5) as raw:
-            connection = (
-                context.wrap_socket(raw, server_hostname=host) if origin.scheme == "https" else raw
-            )
+            connection = raw
+            if origin.scheme == "https":
+                context = ssl.create_default_context(
+                    cafile=None if ca_file is None else str(ca_file)
+                )
+                connection = context.wrap_socket(raw, server_hostname=host)
             try:
                 connection.sendall(
                     (
@@ -276,14 +278,18 @@ def api_healthy(
                 with HTTPResponse(connection) as response:
                     response.begin()
                     length = response.length
-                    if response.status != 200 or (length is not None and length > 4096):
+                    if (
+                        response.status != 200
+                        or response.headers.get_content_type() != "application/json"
+                        or (length is not None and length > 4096)
+                    ):
                         return False
                     payload = response.read(4097)
                     if len(payload) > 4096 or (length is not None and len(payload) != length):
                         return False
                 data = json.loads(payload)
                 return isinstance(data, dict) and (
-                    data.get("database") is True
+                    data.get("database") is True and data.get("status") == "ready"
                     if component == "ready"
                     else data.get("deployment_configured") is True
                 )

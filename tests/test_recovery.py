@@ -35,7 +35,6 @@ from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.maintenance import ServicesStoppedAttestation
 from regimex.infrastructure.object_store import (
     LocalObjectStore,
-    ObjectCapacityError,
     ObjectInfo,
     ObjectIntegrityError,
     ObjectStore,
@@ -933,6 +932,7 @@ def test_partial_object_restore_stays_closed_after_migration_and_restart(
     databases: DatabaseFactory,
     tools: PostgresTools,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     owner = minimal.source.authenticate(minimal.token)
     export = minimal.service.read_snapshot(owner, minimal.snapshot_id)
@@ -950,12 +950,23 @@ def test_partial_object_restore_stays_closed_after_migration_and_restart(
         attestation=stopped(),
     )
     first, second = backup.manifest.objects
-    capacity = max(first.size_bytes, second.size_bytes)
     target = databases(minimal.source.schema)
-    store = LocalObjectStore(
-        tmp_path / "target-objects", max_object_bytes=capacity, max_total_bytes=capacity
-    )
-    with pytest.raises(ObjectCapacityError):
+    store = local(tmp_path / "target-objects")
+    put = store.put
+
+    def interrupted_put(
+        key: str,
+        source: Path,
+        *,
+        expected_sha256: str,
+        checkpoint: Callable[[], None] | None = None,
+    ) -> ObjectInfo:
+        if key == second.key:
+            raise OSError("Target storage became unavailable.")
+        return put(key, source, expected_sha256=expected_sha256, checkpoint=checkpoint)
+
+    monkeypatch.setattr(store, "put", interrupted_put)
+    with pytest.raises(OSError, match="became unavailable"):
         recovery.restore_service(
             SecretStr(target._dsn),
             store,
@@ -1826,3 +1837,17 @@ def test_restore_commands_with_database_connections_are_noninteractive(
     target = databases(minimal.source.schema)
     restore(minimal, target, local(tmp_path / "noninteractive-target"), tools)
     assert tools_used == {tools.pg_dump.name, tools.pg_restore.name}
+
+
+def test_restore_checks_store_capacity_before_creating_database_tables(
+    minimal: MinimalBackup, databases: DatabaseFactory, tools: PostgresTools, tmp_path: Path
+) -> None:
+    target = databases(minimal.source.schema)
+    store = LocalObjectStore(tmp_path / "small-target", max_object_bytes=1, max_total_bytes=2)
+    with pytest.raises(ValueError, match="target store"):
+        restore(minimal, target, store, tools)
+    store.assert_empty_store()
+    with psycopg.connect(target._dsn) as connection:
+        assert connection.execute("SELECT to_regnamespace(%s)", (target.schema,)).fetchone() == (
+            None,
+        )

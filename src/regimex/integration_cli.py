@@ -28,9 +28,13 @@ def new_token_file(output: Path) -> Iterator[Callable[[str], None]]:
     published = False
     try:
         with NamedTemporaryFile(dir=output.parent) as staged:
+            written = False
 
             def save(token: str) -> None:
-                nonlocal published
+                nonlocal published, written
+                if written:
+                    raise ValueError("A token file can only receive one issued secret.")
+                written = True
                 staged.write((token + "\n").encode("ascii"))
                 staged.flush()
                 os.fsync(staged.fileno())

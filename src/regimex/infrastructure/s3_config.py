@@ -58,7 +58,11 @@ class S3Config(StrictModel):
             or url.path not in ("", "/")
             or url.query
             or url.fragment
-            or any(character.isspace() for character in self.endpoint_url)
+            or "\\" in url.netloc
+            or any(
+                character.isspace() or ord(character) < 32 or ord(character) == 127
+                for character in self.endpoint_url
+            )
             or port == 0
         ):
             raise ValueError("S3 endpoint must be a plain origin without credentials")

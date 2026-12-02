@@ -465,3 +465,14 @@ def test_training_worker_reserves_cleanup_time_inside_the_stop_budget(
     )
     assert result.exit_code == 0, result.output
     assert runner.run_worker.call_args.kwargs["shutdown_graceful_timeout"] == 105
+
+
+def test_token_sink_cannot_append_to_an_issued_secret(tmp_path: Path) -> None:
+    from regimex.integration_cli import new_token_file
+
+    destination = tmp_path / "token"
+    with new_token_file(destination) as save:
+        save("first")
+        with pytest.raises(ValueError, match="one issued secret"):
+            save("second")
+    assert destination.read_text() == "first\n"

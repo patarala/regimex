@@ -815,3 +815,12 @@ def test_empty_restore_target_must_have_consistent_capacity_accounting(tmp_path:
     assert objects.reconcile_usage() == (0, 0)
     objects.assert_empty_store()
     assert objects.put("restored", path, expected_sha256=info.sha256).size_bytes == 4
+
+
+def test_inventory_can_run_while_another_reader_holds_the_namespace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    objects = store(tmp_path / "store")
+    monkeypatch.setattr(object_store, "_LOCK_TIMEOUT_SECONDS", 0.1)
+    with objects._locked_root(shared=True):
+        assert objects.inventory() == ()

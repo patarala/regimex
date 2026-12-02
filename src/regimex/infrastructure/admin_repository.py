@@ -46,7 +46,12 @@ from regimex.directions import SAVED_DIRECTION_POLICIES
 from regimex.external_evaluations import ExternalEvaluation
 from regimex.external_latency import ExternalLatencyEvidence
 from regimex.history_contracts import DisplayNameUpdate, validate_display_name
-from regimex.infrastructure.database import DatabaseRepository, _read_operation
+from regimex.infrastructure.database import (
+    _SNAPSHOT_COLUMNS,
+    DatabaseRepository,
+    _checked_operation,
+    _snapshot_record,
+)
 from regimex.infrastructure.intake_repository import IntakeReceipts, IntakeRequest
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.infrastructure.training_metrics import read_training_metrics, store_training_metrics
@@ -76,7 +81,8 @@ Connection = psycopg.Connection[tuple[object, ...]]
 _RUN_SELECT = (
     "SELECT r.operation_id,r.request,r.output,o.document,t.display_name,"
     "COALESCE(t.name_revision,0),m.weights_deletion_id,t.archived_at,t.external_evaluations,"
-    "t.external_latency FROM regimex_admin_runs r "
+    "t.external_latency,r.kind,o.operation_id,o.owner_id,o.kind,o.state,o.heartbeat_at "
+    "FROM regimex_admin_runs r "
     "JOIN regimex_operations o ON r.operation_id=o.operation_id "
     "LEFT JOIN regimex_training_runs t ON t.operation_id=r.operation_id "
     "LEFT JOIN regimex_models m ON m.model_version_id=t.committed_model_version_id"
@@ -100,8 +106,12 @@ def _read_run(row: tuple[object, ...]) -> AdminRunRecord:
         archived_at,
         external_evaluations,
         external_latency,
+        kind,
+        *operation_columns,
     ) = row
-    operation = _read_operation(document)
+    operation = _checked_operation((document, *operation_columns))
+    if kind != operation.kind or operation.resource_id != str(run_id):
+        raise Conflict("The administrative operation differs from its registered run.")
     result = AdminRunRecord(
         run_id=cast(UUID, run_id),
         operation=operation,
@@ -126,16 +136,72 @@ def _read_run(row: tuple[object, ...]) -> AdminRunRecord:
     return result
 
 
-def _read_reference(document: object) -> ReferenceSetRecord:
+_DATASET_COLUMNS = (
+    "d.document,d.dataset_id,d.owner_id,d.content_sha256,d.split_sha256,d.generation_provenance_key"
+)
+_REFERENCE_COLUMNS = "document,partition,reference_set_id,owner_id,dataset_id,content_sha256"
+_EVALUATION_COLUMNS = (
+    "e.document::text,e.run_id,e.owner_id,e.model_version_id,e.dataset_id,e.reference_set_id,"
+    "e.report_key"
+)
+
+
+def _dataset_record(row: tuple[object, ...]) -> DatasetRecord:
+    record = DatasetRecord.model_validate_json(json_bytes(row[0]))
+    if (
+        record.dataset_id,
+        record.owner_id,
+        record.manifest.content_sha256,
+        record.manifest.split_manifest_sha256,
+        record.generation_provenance.key if record.generation_provenance else None,
+    ) != row[1:]:
+        raise Conflict("The stored dataset differs from its registered identity.")
+    return record
+
+
+def _evaluation_record(row: tuple[object, ...]) -> EvaluationRecord:
+    record = EvaluationRecord.model_validate_json(cast(str, row[0]))
+    if (
+        record.run_id,
+        record.owner_id,
+        record.model_version_id,
+        record.dataset_id,
+        record.reference_set_id,
+        record.report.key,
+    ) != row[1:]:
+        raise Conflict("The stored evaluation differs from its registered identity.")
+    return record
+
+
+def _reference_record(row: tuple[object, ...], *, allow_test: bool) -> ReferenceSetRecord:
+    document, partition, *identity = row
+    sealed = "Final-reference access requires the dedicated benchmark workflow."
+    if partition == "test" and not allow_test:
+        raise Forbidden(sealed)
     if isinstance(document, dict):
         references = document.get("references")
+        if (
+            isinstance(references, dict)
+            and references.get("partition") == "test"
+            and not allow_test
+        ):
+            raise Forbidden(sealed)
         if (
             isinstance(references, dict)
             and references.get("kind") == "automatic"
             and references.get("policy") not in SAVED_DIRECTION_POLICIES
         ):
             raise UnsupportedContract()
-    return ReferenceSetRecord.model_validate_json(json_bytes(document))
+    record = ReferenceSetRecord.model_validate_json(json_bytes(document))
+    if (
+        record.references.partition,
+        record.references.reference_set_id,
+        record.owner_id,
+        record.dataset_id,
+        record.references.content_sha256,
+    ) != (partition, *identity):
+        raise Conflict("The stored reference set differs from its registered identity.")
+    return record
 
 
 class AdminRepository:
@@ -165,28 +231,32 @@ class AdminRepository:
         connection: Connection, owner_id: str, snapshot_ids: tuple[UUID, ...]
     ) -> tuple[CatalogSnapshot, ...]:
         rows = connection.execute(
-            "SELECT s.document, b.document FROM unnest(%s::uuid[]) WITH ORDINALITY AS r(id,pos) "
+            f"SELECT {_SNAPSHOT_COLUMNS},b.document,b.source_namespace,b.group_namespace,"
+            "b.group_id,b.seed FROM unnest(%s::uuid[]) WITH ORDINALITY AS r(id,pos) "
             "JOIN regimex_snapshots s ON s.snapshot_id=r.id AND s.owner_id=%s "
             "LEFT JOIN regimex_catalog_bindings b USING(snapshot_id) ORDER BY r.pos",
             (list(snapshot_ids), owner_id),
         ).fetchall()
         if len(rows) != len(snapshot_ids):
             raise NotFound()
-        inputs = tuple(
-            CatalogSnapshot(
-                SnapshotRecord.model_validate_json(json_bytes(snapshot)),
-                CatalogBinding.model_validate_json(json_bytes(binding))
-                if binding is not None
-                else None,
+        inputs = []
+        for row in rows:
+            snapshot = _snapshot_record(row[:8])
+            binding = (
+                CatalogBinding.model_validate_json(json_bytes(row[8]))
+                if row[8] is not None
+                else None
             )
-            for snapshot, binding in rows
-        )
-        for requested, (snapshot, binding) in zip(snapshot_ids, inputs, strict=True):
-            if snapshot.owner_id != owner_id:
-                raise NotFound()
-            if snapshot.snapshot_id != requested or (binding and binding.snapshot_id != requested):
-                raise Conflict("Catalog metadata differs from the registered snapshot identity.")
-        return inputs
+            if binding is not None and (
+                binding.snapshot_id,
+                binding.source_namespace,
+                binding.split_group.namespace,
+                binding.split_group.group_id,
+                binding.split_group.seed,
+            ) != (snapshot.snapshot_id, *row[9:]):
+                raise Conflict("Catalog metadata differs from the registered snapshot binding.")
+            inputs.append(CatalogSnapshot(snapshot, binding))
+        return tuple(inputs)
 
     def _binding(self, connection: Connection, owner_id: str, snapshot_id: UUID) -> CatalogBinding:
         binding = self._catalog_inputs(connection, owner_id, (snapshot_id,))[0].binding
@@ -237,12 +307,13 @@ class AdminRepository:
     @staticmethod
     def _dataset(connection: Connection, owner_id: str, dataset_id: str) -> DatasetRecord:
         row = connection.execute(
-            "SELECT document FROM regimex_datasets WHERE dataset_id=%s AND owner_id=%s",
+            f"SELECT {_DATASET_COLUMNS} FROM regimex_datasets d "
+            "WHERE dataset_id=%s AND owner_id=%s",
             (dataset_id, owner_id),
         ).fetchone()
         if row is None:
             raise NotFound()
-        return DatasetRecord.model_validate_json(json_bytes(row[0]))
+        return _dataset_record(row)
 
     def get_dataset(self, principal: Principal, dataset_id: str) -> DatasetRecord:
         self.database._admin(principal)
@@ -260,7 +331,7 @@ class AdminRepository:
         self.database._admin(principal)
         self.database._page(limit, offset)
         with self.database.connection() as connection:
-            query = "SELECT d.document FROM regimex_datasets d WHERE d.owner_id=%s"
+            query = f"SELECT {_DATASET_COLUMNS} FROM regimex_datasets d WHERE d.owner_id=%s"
             if development_only:
                 query += (
                     " AND EXISTS (SELECT 1 FROM regimex_benchmark_history_datasets h "
@@ -271,7 +342,7 @@ class AdminRepository:
                 query + " ORDER BY d.dataset_id LIMIT %s OFFSET %s",
                 (principal.owner_id, limit, offset),
             ).fetchall()
-            return tuple(DatasetRecord.model_validate_json(json_bytes(row[0])) for row in rows)
+            return tuple(_dataset_record(row) for row in rows)
 
     def _add_dataset(
         self,
@@ -384,20 +455,13 @@ class AdminRepository:
         connection: Connection, owner_id: str, reference_set_id: str, *, allow_test: bool = False
     ) -> ReferenceSetRecord:
         row = connection.execute(
-            "SELECT partition,document FROM regimex_reference_sets "
+            f"SELECT {_REFERENCE_COLUMNS} FROM regimex_reference_sets "
             "WHERE reference_set_id=%s AND owner_id=%s",
             (reference_set_id, owner_id),
         ).fetchone()
         if row is None:
             raise NotFound()
-        # Check the partition before parsing so callers cannot inspect sealed
-        # final references through validation errors.
-        if row[0] == "test" and not allow_test:
-            raise Forbidden("Final-reference access requires the dedicated benchmark workflow.")
-        record = _read_reference(row[1])
-        if record.references.partition == "test" and not allow_test:
-            raise Forbidden("Final-reference access requires the dedicated benchmark workflow.")
-        return record
+        return _reference_record(row, allow_test=allow_test)
 
     def get_reference_set(
         self, principal: Principal, reference_set_id: str, *, allow_test: bool = False
@@ -420,7 +484,7 @@ class AdminRepository:
         self.database._admin(principal)
         self.database._page(limit, offset)
         with self.database.connection() as connection:
-            query = "SELECT document FROM regimex_reference_sets WHERE owner_id=%s"
+            query = f"SELECT {_REFERENCE_COLUMNS} FROM regimex_reference_sets WHERE owner_id=%s"
             values: list[object] = [principal.owner_id]
             if dataset_id is not None:
                 owned = connection.execute(
@@ -436,7 +500,7 @@ class AdminRepository:
             rows = connection.execute(
                 query + " ORDER BY reference_set_id LIMIT %s OFFSET %s", [*values, limit, offset]
             ).fetchall()
-            return tuple(_read_reference(row[0]) for row in rows)
+            return tuple(_reference_record(row, allow_test=allow_test) for row in rows)
 
     def _add_reference_set(
         self,
@@ -1344,12 +1408,13 @@ class AdminRepository:
     @staticmethod
     def _evaluation(connection: Connection, owner_id: str, run_id: UUID) -> EvaluationRecord:
         row = connection.execute(
-            "SELECT document::text FROM regimex_evaluation_records WHERE run_id=%s AND owner_id=%s",
+            f"SELECT {_EVALUATION_COLUMNS} FROM regimex_evaluation_records e "
+            "WHERE run_id=%s AND owner_id=%s",
             (run_id, owner_id),
         ).fetchone()
         if row is None:
             raise NotFound()
-        return EvaluationRecord.model_validate_json(cast(str, row[0]))
+        return _evaluation_record(row)
 
     def get_evaluation(self, principal: Principal, run_id: UUID) -> EvaluationRecord:
         self.database._admin(principal)
@@ -1360,28 +1425,33 @@ class AdminRepository:
         self.database._admin(principal)
         with self.database.connection() as connection:
             row = connection.execute(
-                "SELECT obj.document FROM regimex_evaluation_records e "
+                "SELECT e.document->'report',obj.object_key,obj.sha256,obj.size_bytes,"
+                "obj.version_id FROM regimex_evaluation_records e "
                 "JOIN regimex_objects obj ON obj.object_key=e.report_key "
                 "WHERE e.run_id=%s AND e.owner_id=%s",
                 (run_id, principal.owner_id),
             ).fetchone()
         if row is None:
             raise NotFound()
-        return ObjectInfo.model_validate(row[0])
+        report = ObjectInfo.model_validate(row[0])
+        if (report.key, report.sha256, report.size_bytes, report.version_id) != row[1:]:
+            raise Conflict("The evaluation report differs from the registered object generation.")
+        return report
 
     def get_publication_evaluation(self, model_version_id: str) -> EvaluationRecord | None:
         """Return the evaluation of the latest audited publication, never a best score."""
         with self.database.connection() as connection:
             row = connection.execute(
-                "SELECT e.document::text FROM (SELECT evaluation_run_id,operation_id "
-                "FROM regimex_publication_audit WHERE model_version_id=%s "
+                f"SELECT {_EVALUATION_COLUMNS} FROM (SELECT evaluation_run_id,operation_id,"
+                "model_version_id FROM regimex_publication_audit WHERE model_version_id=%s "
                 "ORDER BY published_at DESC,publication_id DESC LIMIT 1) p "
                 "JOIN regimex_evaluation_records e ON e.run_id=p.evaluation_run_id "
                 "JOIN regimex_operations o ON o.operation_id=p.operation_id "
-                "WHERE o.state='succeeded'",
+                "WHERE o.state='succeeded' AND o.kind='publication' AND o.owner_id=e.owner_id "
+                "AND e.model_version_id=p.model_version_id",
                 (model_version_id,),
             ).fetchone()
-            return None if row is None else EvaluationRecord.model_validate_json(cast(str, row[0]))
+            return None if row is None else _evaluation_record(row)
 
     def saved_validation_identity(
         self, principal: Principal, training: TrainingSpec | ImportedTrainingSpec

@@ -9,7 +9,7 @@ from pydantic import Field, SecretStr, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from regimex.application.auth import AuthService
-from regimex.auth_contracts import RequestAuth, SessionView
+from regimex.auth_contracts import MAX_LOGIN_BYTES, RequestAuth, SessionView
 from regimex.contracts import StrictModel
 from regimex.service_contracts import ServiceError, Unauthorized
 
@@ -76,15 +76,18 @@ def install_session_routes(app: FastAPI, service: AuthService) -> None:
 
     @app.post("/api/v1/session", response_model=SessionView, openapi_extra=request_body)
     async def login(request: Request) -> Response:
-        if request.headers.get("content-type", "").split(";", 1)[0].lower() != "application/json":
+        if (
+            request.headers.get("content-type", "").partition(";")[0].strip().lower()
+            != "application/json"
+        ):
             return _error(ServiceError("invalid_request", "Login requires application/json.", 415))
         data = bytearray()
         async for block in request.stream():
-            data.extend(block)
-            if len(data) > 1024:
+            if len(data) + len(block) > MAX_LOGIN_BYTES:
                 return _error(
                     ServiceError("capacity_limit", "Login JSON exceeds its size bound.", 413)
                 )
+            data.extend(block)
         try:
             exchange = TokenExchange.model_validate(
                 json.loads(data, object_pairs_hook=_unique_fields), strict=True
@@ -92,7 +95,7 @@ def install_session_routes(app: FastAPI, service: AuthService) -> None:
             issued = await run_in_threadpool(
                 service.login, exchange.token.get_secret_value(), request_auth(request)
             )
-        except ValidationError, json.JSONDecodeError, UnicodeDecodeError:
+        except ValidationError, json.JSONDecodeError, UnicodeDecodeError, RecursionError:
             return _error(
                 ServiceError("invalid_data", "A bounded provisioned token is required.", 422)
             )

@@ -21,13 +21,14 @@ from pydantic import AwareDatetime, BaseModel, JsonValue, TypeAdapter
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from regimex import __version__
 from regimex.access_contracts import IntegrationConnectionView
 from regimex.analysis_result import AnalysisResult
 from regimex.api_operations import OperationView as OperationView
 from regimex.api_operations import submission_source
 from regimex.application.integration_access import authorize_request, required_scopes
 from regimex.application.service import snapshot_bytes
-from regimex.auth_contracts import ExternalIdentifier
+from regimex.auth_contracts import MAX_LOGIN_BYTES, ExternalIdentifier
 from regimex.contracts import MAX_INPUT_BYTES, Identifier, StrictModel
 from regimex.diagnostic_contracts import QueueStatus
 from regimex.exports import ExportV2
@@ -332,6 +333,8 @@ class BoundedJSONBody:
     def __init__(
         self, app: ASGIApp, *, max_bytes: int = MAX_INPUT_BYTES, timeout_seconds: float = 30
     ) -> None:
+        if type(max_bytes) is not int or max_bytes < 1:
+            raise ValueError("JSON body capacity must be a positive number of bytes")
         if not 0 < timeout_seconds < float("inf"):
             raise ValueError("HTTP body timeout must be finite and positive")
         self.app = app
@@ -346,6 +349,10 @@ class BoundedJSONBody:
         ):
             await self.app(scope, receive, send)
             return
+        limit = self.max_bytes
+        if scope["method"] == "POST" and scope["path"] == "/api/v1/session":
+            limit = min(limit, MAX_LOGIN_BYTES)
+        capacity_error = _error("capacity_limit", f"JSON exceeds the {limit:,}-byte limit.")
         headers = scope.get("headers", [])
         lengths = [value for key, value in headers if key.lower() == b"content-length"]
         try:
@@ -357,8 +364,8 @@ class BoundedJSONBody:
                 scope, receive, send
             )
             return
-        if declared is not None and declared > self.max_bytes:
-            await JSONResponse(_error("capacity_limit", "JSON exceeds the 16 MiB limit."), 413)(
+        if declared is not None and declared > limit:
+            await JSONResponse(capacity_error, 413, headers={"Connection": "close"})(
                 scope, receive, send
             )
             return
@@ -378,10 +385,10 @@ class BoundedJSONBody:
                     if message["type"] != "http.request":
                         continue
                     chunk = message.get("body", b"")
-                    if len(body) + len(chunk) > self.max_bytes:
-                        await JSONResponse(
-                            _error("capacity_limit", "JSON exceeds the 16 MiB limit."), 413
-                        )(scope, receive, send)
+                    if len(body) + len(chunk) > limit:
+                        await JSONResponse(capacity_error, 413, headers={"Connection": "close"})(
+                            scope, receive, send
+                        )
                         return
                     if declared is not None and len(body) + len(chunk) > declared:
                         await JSONResponse(
@@ -481,6 +488,7 @@ class _API(FastAPI):
                 description=self.description,
                 routes=self.routes,
             )
+            schema["info"]["x-regimex-version"] = __version__
             components = schema.setdefault("components", {}).setdefault("schemas", {})
             schema_models: tuple[type[BaseModel], ...] = (
                 *self.state.request_models,

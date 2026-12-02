@@ -88,6 +88,9 @@ class ObjectStore(Protocol):
     def max_object_bytes(self) -> int: ...
 
     @property
+    def max_total_bytes(self) -> int: ...
+
+    @property
     def scope_id(self) -> str: ...
 
     def put(
@@ -871,7 +874,7 @@ class LocalObjectStore:
                     else:
                         raise ValueError("object inventory requires regular payload files")
 
-        with self._locked_root() as root:
+        with self._locked_root(shared=True) as root:
             visit(root, ())
         return tuple(sorted(results, key=lambda item: (item.key, item.version_id)))
 

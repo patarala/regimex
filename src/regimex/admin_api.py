@@ -8,6 +8,7 @@ from typing import Annotated, Literal, Protocol, Self
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, Header, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from pydantic import (
     AfterValidator,
     AwareDatetime,
@@ -70,6 +71,7 @@ from regimex.external_evaluations import ExternalEvaluation
 from regimex.external_latency import ExternalLatencyEvidence
 from regimex.history_contracts import DisplayName, DisplayNameUpdate
 from regimex.http_json import json_body, json_body_schema
+from regimex.json_input import decode_json
 from regimex.mixed_scores import MixedSelectionProtocol
 from regimex.model_registry import (
     LEGACY_SEGMENT_MOE_ID,
@@ -397,6 +399,20 @@ class _TrainingRequestDiagnostics(TrainingRunRequest):
 
 
 def _validate_training_request(body: bytes) -> TrainingRunRequest:
+    # Keep the original JSON for strict UUID/tuple validation and numeric identity.
+    # In particular, two different policies cannot occupy the same request field.
+    try:
+        decode_json(body)
+    except ValueError as error:
+        raise RequestValidationError(
+            [
+                {
+                    "loc": ("body",),
+                    "type": "json_invalid",
+                    "msg": "Invalid or ambiguous training JSON.",
+                }
+            ]
+        ) from error
     try:
         return TrainingRunRequest.model_validate_json(body)
     except ValidationError as error:

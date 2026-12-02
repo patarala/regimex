@@ -370,3 +370,13 @@ def test_https_is_default_and_loopback_http_requires_explicit_allowance(
             ).status_code
             == 403
         )
+
+
+def test_login_accepts_parameter_whitespace_in_json_media_type(context: AuthContext) -> None:
+    with TestClient(app(context), base_url=ORIGIN) as client:
+        response = client.post(
+            "/api/v1/session",
+            json={"token": context.token},
+            headers={"Origin": ORIGIN, "Content-Type": "application/json ; charset=utf-8"},
+        )
+    assert response.status_code == 200

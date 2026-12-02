@@ -1482,3 +1482,54 @@ def test_wrong_queue_delivery_cannot_block_repair(repository: DatabaseRepository
     (repaired,) = repository.recover_queued_deliveries()
     assert repaired.operation_id == operation_id and repaired.attempt == 1
     assert not repository.recover_queued_deliveries()
+
+
+def test_internal_analysis_checks_pinned_model(repository: DatabaseRepository) -> None:
+    operation_id = _submit(repository)
+    with repository.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_operations SET document="
+            "jsonb_set(document,'{model,model_version_id}','\"different-model\"') "
+            "WHERE operation_id=%s",
+            (operation_id,),
+        )
+    with pytest.raises(Conflict, match="model"):
+        repository.get_analysis_internal(operation_id)
+
+
+def test_readiness_checks_queue_writer_privileges(repository: DatabaseRepository) -> None:
+    from psycopg import sql
+
+    role = sql.Identifier("readiness_" + uuid4().hex)
+    with repository.connection() as connection, connection.transaction(force_rollback=True):
+        connection.execute(sql.SQL("CREATE ROLE {}").format(role))
+        connection.execute(
+            sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(
+                sql.Identifier(repository.schema), role
+            )
+        )
+        connection.execute(
+            sql.SQL(
+                "GRANT INSERT ON regimex_operations,regimex_snapshots,procrastinate_jobs TO {}"
+            ).format(role)
+        )
+        connection.execute(sql.SQL("SET LOCAL ROLE {}").format(role))
+        assert not repository.accepts_writes(connection)
+
+
+def test_readiness_reuses_the_packaged_queue_schema(
+    repository: DatabaseRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+    original = repository.queue_app.schema_manager.get_schema
+
+    def counted() -> str:
+        nonlocal calls
+        calls += 1
+        return original()
+
+    monkeypatch.setattr(
+        type(repository.queue_app.schema_manager), "get_schema", staticmethod(counted)
+    )
+    assert repository.readiness() and repository.readiness()
+    assert calls <= 1

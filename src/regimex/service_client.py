@@ -51,7 +51,7 @@ def display_text(text: str) -> str:
 def _service_error(body: bytes) -> str:
     try:
         error = json.loads(body)["error"]
-    except ValueError, KeyError, TypeError:
+    except ValueError, KeyError, TypeError, RecursionError:
         return ""
     if not isinstance(error, dict) or not isinstance(error.get("message"), str):
         return ""
@@ -59,7 +59,8 @@ def _service_error(body: bytes) -> str:
     details = error.get("details")
     if error.get("code") != "invalid_data" or not isinstance(details, list):
         return message
-    for detail in details[:5]:
+    displayed = 0
+    for detail in details:
         if not isinstance(detail, dict) or not isinstance(detail.get("message"), str):
             continue
         location = detail.get("location")
@@ -69,8 +70,11 @@ def _service_error(body: bytes) -> str:
             location = location[1:]
         field = display_text(".".join(location))[:200] or "Request"
         message += f"\n  {field}: {display_text(detail['message'])[:300]}"
+        displayed += 1
+        if displayed == 5:
+            break
     total = error.get("detail_count")
-    remaining = max(len(details), total if type(total) is int else 0) - 5
+    remaining = max(len(details), total if type(total) is int else 0) - displayed
     if remaining > 0:
         message += f"\n  {remaining} more validation error{'s' if remaining != 1 else ''}."
     return message

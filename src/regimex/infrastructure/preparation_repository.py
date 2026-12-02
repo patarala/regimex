@@ -13,7 +13,7 @@ from regimex.admin_contracts import (
     admin_request_hash,
 )
 from regimex.infrastructure.admin_repository import AdminRepository, Connection
-from regimex.infrastructure.database import _read_operation
+from regimex.infrastructure.database import _checked_operation
 from regimex.infrastructure.intake_repository import IntakeRequest
 from regimex.operations import OPERATION_VERSION, LaunchSource, Operation
 from regimex.preparation import (
@@ -30,7 +30,8 @@ from regimex.storage import json_bytes
 
 _OUTPUTS = TypeAdapter(dict[Stage, str])
 _SELECT = """SELECT p.preparation_id,p.created_at,p.plan,p.stage,p.outputs,o.document,
-    b.benchmark_id,c.benchmark_id IS NOT NULL
+    b.benchmark_id,c.benchmark_id IS NOT NULL,p.owner_id,
+    o.operation_id,o.owner_id,o.kind,o.state,o.heartbeat_at
     FROM regimex_training_preparations p JOIN regimex_operations o USING (operation_id)
     LEFT JOIN regimex_benchmark_bindings b
       ON b.benchmark_id=p.selection_id AND b.owner_id=p.owner_id
@@ -45,8 +46,22 @@ class PreparationRepository:
 
     @staticmethod
     def _view(row: tuple[object, ...]) -> PreparationView:
-        preparation_id, created, plan, stage, outputs, document, benchmark, frozen = row
-        operation = _read_operation(document)
+        (
+            preparation_id,
+            created,
+            plan,
+            stage,
+            outputs,
+            document,
+            benchmark,
+            frozen,
+            owner,
+            *columns,
+        ) = row
+        operation = _checked_operation((document, *columns))
+        kind = "generation" if stage in ("development", "final") else "reference"
+        if operation.owner_id != owner or operation.kind != kind:
+            raise Conflict("The preparation stage does not belong to its registered operation.")
         saved = _OUTPUTS.validate_python(outputs)
         return PreparationView.model_validate(
             {
@@ -114,8 +129,8 @@ class PreparationRepository:
         # Previous browser versions submitted stages independently with these receipt keys.
         row = connection.execute(
             "SELECT operation_id FROM regimex_operations WHERE owner_id=%s AND kind=%s "
-            "AND idempotency_key ~ %s ORDER BY length(idempotency_key) DESC, "
-            "idempotency_key DESC LIMIT 1 FOR UPDATE",
+            "AND idempotency_key ~ %s ORDER BY split_part(idempotency_key, ':', 3)::bigint DESC, "
+            "operation_id DESC LIMIT 1 FOR UPDATE",
             (owner, expected.kind, f"^{preparation_id}:{stage}:[0-9]{{1,10}}$"),
         ).fetchone()
         if row is None:
@@ -238,12 +253,14 @@ class PreparationRepository:
         spec: GenerationSpec | ReferenceGenerationSpec,
     ) -> None:
         row = connection.execute(
-            "SELECT plan,stage,outputs,preparation_id FROM regimex_training_preparations "
+            "SELECT plan,stage,outputs,preparation_id,owner_id FROM regimex_training_preparations "
             "WHERE operation_id=%s FOR UPDATE",
             (completed.operation_id,),
         ).fetchone()
         if row is None:
             return
+        if row[4] != completed.owner_id or completed.state != "succeeded":
+            raise Conflict("Only the owner's completed job can advance its preparation.")
         plan = PreparationPlan.model_validate_json(json_bytes(row[0]))
         stage = cast(Stage, row[1])
         outputs = _OUTPUTS.validate_python(row[2])
@@ -329,7 +346,7 @@ class PreparationRepository:
                 raise Conflict("Only a failed or cancelled preparation stage can be retried.")
             self.admin._check_capacity(connection, owner, max_pending)
             plan = PreparationPlan.model_validate_json(json_bytes(row[2]))
-            previous = _read_operation(row[5])
+            previous = _checked_operation((row[5], *row[9:]))
             key = None
             if plan.request.browser_seeds:
                 attempt = int(previous.idempotency_key.rsplit(":", 1)[1]) + 1

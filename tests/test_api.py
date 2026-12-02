@@ -376,7 +376,10 @@ def test_body_deadline_rejects_partial_request_before_application() -> None:
 def test_openapi_describes_real_json_requests_and_resolves_component_references(
     boundary_client: TestClient,
 ) -> None:
+    from regimex import __version__
+
     schema = boundary_client.get("/openapi.json").json()
+    assert schema["info"]["x-regimex-version"] == __version__
     assert schema["paths"]["/api/v1/snapshots"]["post"]["requestBody"]["required"] is True
     assert schema["paths"]["/api/v1/analyses"]["post"]["security"] == [{"HTTPBearer": []}]
     for resource, method in (("snapshots", "post"), ("validate", "post"), ("models", "get")):
@@ -1407,3 +1410,29 @@ def test_validation_rejects_export_too_large_after_canonical_encoding(
         headers={**authorization(), "Content-Type": "application/json"},
     )
     assert result.status_code == 413 and result.json()["error"]["code"] == "capacity_limit"
+
+
+def test_login_body_limit_is_applied_before_collecting_the_request() -> None:
+    async def unreachable(*args: object) -> Never:
+        pytest.fail("A login above its own limit must be rejected before buffering.")
+
+    async def exercise() -> None:
+        sent: list[Message] = []
+
+        async def send(message: Message) -> None:
+            sent.append(message)
+
+        await BoundedJSONBody(unreachable)(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/api/v1/session",
+                "headers": [(b"content-length", b"1025")],
+            },
+            unreachable,
+            send,
+        )
+        assert sent[0]["status"] == 413
+        assert b"1,024-byte limit" in sent[1]["body"]
+
+    asyncio.run(exercise())

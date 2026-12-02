@@ -1619,3 +1619,17 @@ def test_mixed_preparation_trains_and_publishes_routed_experts(
     finish(publication.json()["run_id"])
     active = api.analysis.repository.get_active_model()
     assert active is not None and active.bundle_sha256 == metrics["bundle_sha256"]
+
+
+def test_ambiguous_training_json_is_rejected_before_intake(admin_boundary: TestClient) -> None:
+    response = admin_boundary.post(
+        "/api/v1/training-runs",
+        headers={
+            "Authorization": "Bearer fixture",
+            "Idempotency-Key": "ambiguous-policy",
+            "Content-Type": "application/json",
+        },
+        content=b'{"policy":{"seeds":[1],"seeds":[2]}}',
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["details"][0]["type"] == "json_invalid"

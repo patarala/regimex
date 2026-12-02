@@ -1,6 +1,5 @@
 """Submit a training request to the same queue used by the web workspace."""
 
-import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
@@ -9,6 +8,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel
 
 from regimex.contracts import MAX_INPUT_BYTES
+from regimex.json_input import decode_json
 from regimex.service_client import connect, request
 from regimex.storage import read_file
 
@@ -33,7 +33,7 @@ async def submit_training(
     progress: Callable[[str], None],
 ) -> None:
     payload = read_file(input_path, MAX_INPUT_BYTES)
-    if not isinstance(json.loads(payload), dict):
+    if not isinstance(decode_json(payload), dict):
         raise ValueError("The training request must be a JSON object.")
     async with connect(origin, token_file, timeout=30) as client:
         key = idempotency_key or uuid4()
