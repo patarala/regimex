@@ -293,6 +293,8 @@ export function createIntegrations({session, navigate}) {
   async function readSelection(id, active) {
     const saved = await session.json(`${ROOT}/${encodeURIComponent(id)}`);
     if (!active()) return false;
+    if (saved.integration_id !== id)
+      throw new Error("The service returned a different connection. Refresh to try again.");
     renderSelection(saved);
     return true;
   }
@@ -390,11 +392,21 @@ export function createIntegrations({session, navigate}) {
   $("connection-create").addEventListener("submit", (event) => {
     event.preventDefault();
     void write(async (stamp) => {
-      const result = await session.json(ROOT, {method: "POST", body: {
-        display_name: $("connection-new-name").value.trim(),
-        owner_id: $("connection-new-owner").value.trim(),
-        source_namespace: $("connection-new-source").value.trim(),
-      }});
+      let result;
+      try {
+        result = await session.json(ROOT, {method: "POST", body: {
+          display_name: $("connection-new-name").value.trim(),
+          owner_id: $("connection-new-owner").value.trim(),
+          source_namespace: $("connection-new-source").value.trim(),
+        }});
+        if (!result?.integration_id) throw new Error("Missing connection ID.");
+      } catch (error) {
+        if (error.status && error.status < 500 && error.status !== 408) throw error;
+        if (!current(stamp)) return;
+        message("Connection creation could not be confirmed. Check the latest connections before submitting again.", true);
+        await loadPage("connections", 0);
+        return;
+      }
       if (!current(stamp)) return;
       $("connection-create-details").open = false;
       for (const id of ["connection-new-name", "connection-new-owner", "connection-new-source"])
@@ -471,6 +483,8 @@ export function createIntegrations({session, navigate}) {
           method: "POST", body: {name: $("connection-key-name").value.trim(),
             lifetime_days: Number($("connection-key-days").value), scopes: selectedScopes},
         });
+        if (!issued?.key?.token_id || !issued.key.name || typeof issued.token !== "string" || !issued.token)
+          throw new Error("Missing key receipt.");
       } catch (error) {
         if (error.status && error.status < 500 && error.status !== 408) throw error;
         if (!current(stamp)) return;
@@ -533,7 +547,6 @@ export function createIntegrations({session, navigate}) {
       const button = $(`${page.prefix}-${direction}`);
       button.addEventListener("click", () => {
         if (button.disabled || (name !== "connections" && !selection)) return;
-        clearSecret();
         void loadPage(name, page.offset + change);
       });
     }

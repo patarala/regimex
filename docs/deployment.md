@@ -418,8 +418,10 @@ python3 deploy/update_components.py api
 ```
 
 A one-off command can pass `--haproxy-socket PATH` instead. Worker-only updates do not need the socket.
-Keep HTTP routes, browser modules and queue payloads usable by both releases while they overlap.
-For a renamed or removed browser module, ship the old URL alongside the new one until existing tabs have refreshed.
+Keep HTTP routes and queue payloads compatible while both releases serve traffic.
+An open tab can load Training for the first time hours after the update. Keep browser
+module URLs, named exports, shared DOM IDs and session methods compatible with the
+previous release. When renaming one, ship both names until existing tabs have refreshed.
 
 The helper checks the backend addresses, ports and readiness, drains the standby, waits
 for its current connections to finish, updates it and waits until it is back

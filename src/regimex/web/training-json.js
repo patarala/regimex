@@ -78,6 +78,10 @@ function formatTagged(value) {
     token.startsWith('"n') ? token.slice(2, -1) : '"' + token.slice(2));
 }
 
+export function prettyJSON(text) {
+  return formatTagged(JSON.parse(taggedTokens(text)));
+}
+
 function normalizeArchitecture(record) {
   const id = record.sarchitecture_id;
   if (typeof id === "string" && id.startsWith("s"))
@@ -98,11 +102,20 @@ function savedConfiguration(row) {
   return formatTagged(fields);
 }
 
+function attachConfiguration(row, tagged) {
+  // The sidebar only needs metadata. Format the exact numbers if this run is opened.
+  Object.defineProperty(row, "configuration", {enumerable: true, configurable: true, get() {
+    const value = savedConfiguration(tagged);
+    Object.defineProperty(row, "configuration", {value, enumerable: true, writable: true, configurable: true});
+    return value;
+  }});
+}
+
 export function readTrainingRuns(text) {
   const data = JSON.parse(text);
   const tagged = JSON.parse(taggedTokens(text));
   if (Array.isArray(data.items)) {
-    data.items.forEach((row, index) => { row.configuration = savedConfiguration(tagged.sitems[index]); });
+    data.items.forEach((row, index) => attachConfiguration(row, tagged.sitems[index]));
   } else {
     data.configuration = savedConfiguration(tagged);
   }

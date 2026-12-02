@@ -243,8 +243,8 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
       setText(status, error.message);
       retry.hidden = false;
       if (isTransientRequestError(error)) {
-        delay = view.retryDelay;
-        view.retryDelay = Math.min(delay * 2, 30000);
+        delay = Math.max(view.retryDelay, error.retryAfter || 0);
+        view.retryDelay = Math.min(view.retryDelay * 2, 30000);
       }
     } finally {
       clearTimeout(timeout);

@@ -509,3 +509,72 @@ def test_adopt_started_browser_preparation_reuses_its_jobs(
     current = ctx.client.get(path, headers=ctx.headers).json()
     assert current["stage"] == "train" and set(current["outputs"]) == {"development", "final"}
     assert ctx.client.put(path, json=request, headers=ctx.headers).json() == current
+
+
+def test_unconfirmed_preparation_reuses_its_request_after_reload(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    attempts: list[tuple[str, dict[str, Any]]] = []
+
+    def lost(route: Any) -> None:
+        attempts.append((route.request.url, route.request.post_data_json))
+        route.abort()
+
+    page.route(f"{ORIGIN}/api/v1/training-preparations/*", lost)
+    try:
+        page.goto(ORIGIN + "/training/new")
+        page.get_by_text("Prepare training data", exact=True).click()
+        field = page.get_by_label("Development experiments")
+        field.fill("37")
+        page.get_by_role("button", name="Generate datasets").click()
+        expect(page.get_by_role("button", name="Retry request")).to_be_visible()
+        page.reload()
+        expect(field).to_have_value("37")
+        page.get_by_role("button", name="Retry request").click()
+        expect(page.locator("#preparation-status")).to_contain_text("Could not connect")
+        assert len(attempts) == 2 and attempts[0] == attempts[1]
+    finally:
+        page.close()
+
+
+def test_invalid_preparation_sizes_cannot_advertise_fractional_test_populations(
+    browser: Any,
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    try:
+        page.goto(ORIGIN + "/training/new")
+        page.get_by_text("Prepare training data", exact=True).click()
+        field = page.get_by_label("Final dataset experiments")
+        field.fill("3.5")
+        expect(page.locator("#preparation-counts")).to_be_empty()
+        field.fill("5")
+        expect(page.locator("#preparation-counts")).to_contain_text("3 separate experiments")
+    finally:
+        page.close()
+
+
+def test_small_generation_limit_keeps_the_available_population_usable(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page()
+    catalog: list[Any] = []
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    page.route("**/api/v1/datasets?*", lambda route: catalog.append(route))
+    try:
+        with page.expect_request("**/api/v1/datasets?*"):
+            page.goto(ORIGIN + "/training/new")
+        page.get_by_text("Prepare training data", exact=True).click()
+        population = page.get_by_label("Simulation data", exact=True)
+        population.select_option("exchange_and_drift")
+        catalog[0].fulfill(
+            json={"items": [], "limit": 100, "offset": 0, "max_generation_experiments": 5}
+        )
+        expect(population).to_have_value("exchange")
+        expect(population.locator('option[value="exchange_and_drift"]')).to_be_disabled()
+        expect(page.locator("#preparation-status")).to_contain_text("at least 8")
+        assert page.locator("#data-preparation-form").evaluate("form => form.checkValidity()")
+    finally:
+        page.close()

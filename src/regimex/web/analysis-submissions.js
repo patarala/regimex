@@ -65,7 +65,11 @@ export function createAnalysisSubmissions({session, resume, onForget, isBusy, be
       const accepted = await session.json("/api/v1/analyses", {
         method: "POST", body: record.body, headers: {"Idempotency-Key": record.key},
       });
-      if (typeof accepted?.analysis_id !== "string" || !accepted.analysis_id)
+      if (!accepted?.analysis_id ||
+          (accepted.snapshot_id != null && accepted.snapshot_id !== snapshotId) ||
+          (accepted.job?.resource_id != null && accepted.job.resource_id !== accepted.analysis_id) ||
+          (model !== "active" && accepted.job?.model?.model_version_id != null &&
+            accepted.job.model.model_version_id !== model))
         throw new Error("The service did not confirm the analysis.");
       if (record.batch && model === "active" &&
           (!accepted.job?.model?.model_version_id || accepted.job.model.model_version_id === "active"))

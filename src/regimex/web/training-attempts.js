@@ -43,9 +43,16 @@ export function createTrainingAttempts(session, charts) {
     retry.hidden = true;
     try {
       const rows = await session.json(state.path, {signal: controller.signal});
-      if (context !== state) return;
+      if (context !== state || controller.signal.aborted) return;
       saved = rows;
-      if (!saved.length) { panel.hidden = true; return; }
+      if (!saved.length) {
+        chosen = null;
+        choseAttempt = false;
+        select.replaceChildren();
+        panel.hidden = true;
+        draw();
+        return;
+      }
       const labels = {failed: "Failed", cancelled: "Cancelled", retry: "Retried"};
       const options = saved.map(row => option(String(row.attempt), `Attempt ${row.attempt} · ${labels[row.outcome]}`));
       if (state.hasCurrent) options.unshift(option("", state.success ? "Completed fit" : "Current attempt"));

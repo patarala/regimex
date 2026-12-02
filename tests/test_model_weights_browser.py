@@ -33,6 +33,7 @@ def test_discard_weights_and_resume_cleanup_with_metrics_and_evaluation(browser:
     plan = {
         "plan_id": deletion_id,
         "sha256": receipt["sha256"],
+        "target_id": RUN_ID,
         "target_kind": "model_weights",
         "expires_at": "2099-01-01T00:00:00Z",
         "size_bytes": 8192,
@@ -102,6 +103,7 @@ def test_discard_weights_and_resume_cleanup_with_metrics_and_evaluation(browser:
         dialog.get_by_role("button", name="Retry cleanup").press("Enter")
         expect(dialog).to_be_hidden()
         expect(page.get_by_text("Deleted model weights. Released 8 KiB.")).to_be_visible()
+        expect(page.locator("#history-title")).to_be_focused()
         page.go_back()
         expect(page.get_by_role("button", name="Evaluate model")).to_be_hidden()
         expect(page.get_by_role("button", name="Use as default")).to_be_hidden()

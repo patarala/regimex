@@ -1,18 +1,21 @@
 import {$, notice} from "./ui.js";
 
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
 export function isTransientRequestError(error) {
   return !error.status || error.status === 408 || error.status === 429 || error.status >= 500;
 }
 
 function requestError(data) {
   const error = data?.error;
-  const message = error?.message || "The request could not be completed.";
+  const message = typeof error?.message === "string" && error.message
+    ? error.message : "The request could not be completed.";
   if (error?.code !== "invalid_data" || !Array.isArray(error.details)) return message;
   const details = error.details.slice(0, 5).map((item) => {
-    const location = Array.isArray(item.location) ? item.location : [];
+    const location = Array.isArray(item?.location) ? item.location : [];
     const fields = location[0] === "body" ? location.slice(1) : location;
-    const path = fields.join(".").slice(0, 200);
-    return `${path || "Request"}: ${String(item.message || "Invalid value").slice(0, 300)}`;
+    const path = fields.filter(field => typeof field === "string" || Number.isInteger(field)).join(".").slice(0, 200);
+    return `${path || "Request"}: ${typeof item?.message === "string" ? item.message.slice(0, 300) : "Invalid value"}`;
   });
   const total = Number.isSafeInteger(error.detail_count) ? error.detail_count : 0;
   const remaining = Math.max(total, error.details.length) - details.length;
@@ -25,6 +28,16 @@ export function createSession({onActivate, onReset}) {
   let value = null;
   let epoch = 0;
   let restoreTimer;
+  const changeKey = "regimex.session-change";
+  function notifyOtherTabs() {
+    try { window.localStorage.setItem(changeKey, crypto.randomUUID()); }
+    catch { /* The session remains usable when browser storage is disabled. */ }
+  }
+  window.addEventListener("storage", event => {
+    if (event.key !== changeKey) return;
+    reset();
+    void start();
+  });
   function clearLoginError() {
     $("login-error").hidden = true;
     $("login-error").textContent = "";
@@ -64,6 +77,12 @@ export function createSession({onActivate, onReset}) {
       headers: { ...headers },
       signal,
     };
+    if ((method === "GET" || method === "HEAD") && globalThis.AbortSignal?.timeout) {
+      // A stalled proxy may leave a read open after a rolling restart.
+      const timeout = AbortSignal.timeout(60000);
+      if (!signal) options.signal = timeout;
+      else if (AbortSignal.any) options.signal = AbortSignal.any([signal, timeout]);
+    }
     if (body !== undefined) {
       options.body = typeof body === "string" ? body : JSON.stringify(body);
       options.headers["Content-Type"] = "application/json";
@@ -85,6 +104,13 @@ export function createSession({onActivate, onReset}) {
       const expired = response.status === 401 && path !== "/api/v1/session";
       const error = new Error(expired ? "Your session has expired. Sign in to continue." : requestError(data));
       error.status = response.status;
+      if (response.status === 503 || response.status === 429) {
+        const after = response.headers?.get("retry-after")?.trim();
+        if (after) {
+          const wait = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
+          if (Number.isFinite(wait) && wait > 0) error.retryAfter = Math.min(wait, 2147483647);
+        }
+      }
       if (expired) {
         reset();
         notice(error.message, true);
@@ -96,9 +122,21 @@ export function createSession({onActivate, onReset}) {
 
   async function json(path, options) {
     const requestEpoch = epoch;
-    const value = await (await request(path, options)).json();
+    const response = await request(path, options);
+    let value;
+    try { value = await response.json(); }
+    catch { throw new Error("The service returned an unreadable response. Try again."); }
     if (requestEpoch !== epoch)
       throw new Error("The workspace changed. Refresh the page to continue.");
+    if (options?.method === "POST") {
+      if (path === "/api/v1/snapshots" && !uuid.test(value?.snapshot_id))
+        throw new Error("The service did not confirm the saved experiment.");
+      if (path === "/api/v1/analyses" && !uuid.test(value?.analysis_id))
+        throw new Error("The service did not confirm the analysis.");
+    }
+    if (path === "/api/v1/session" && (typeof value?.principal?.owner_id !== "string" ||
+        !value.principal.owner_id || typeof value.csrf_token !== "string" || !value.csrf_token))
+      throw new Error("The service returned an incomplete session. Try again.");
     return value;
   }
 
@@ -145,6 +183,7 @@ export function createSession({onActivate, onReset}) {
     } finally {
       if (workspace === epoch) setSigningIn(false);
     }
+    notifyOtherTabs();
     await activate(next, true);
   });
   $("logout").addEventListener("click", async () => {
@@ -163,6 +202,7 @@ export function createSession({onActivate, onReset}) {
         return;
       }
     }
+    notifyOtherTabs();
     reset();
     window.history.replaceState(null, "", new URL("/", location.href));
     notice();
@@ -178,7 +218,7 @@ export function createSession({onActivate, onReset}) {
       if (isTransientRequestError(error)) {
         $("login-panel").hidden = true;
         notice("Reconnecting to the service…");
-        restoreTimer = setTimeout(() => void start(Math.min(30000, retryDelay * 2)), retryDelay);
+        restoreTimer = setTimeout(() => void start(Math.min(30000, retryDelay * 2)), Math.max(retryDelay, error.retryAfter || 0));
         return;
       }
       reset();

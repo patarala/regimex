@@ -190,7 +190,7 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
           releaseSlot();
         }
       } catch (error) {
-        if (current !== batch || controller.signal.aborted) return;
+        if (current !== batch || controller.signal.aborted || row.phase !== "active") return;
         row.detail.textContent = error.message;
         if (isTransientRequestError(error)) {
           row.detail.textContent += " Retrying automatically…";
@@ -263,14 +263,21 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
   });
   function forgetDeleted(target) {
     if (!current) return;
+    let released = false;
     for (const row of current.rows) {
       const matches = target.kind === "analysis" ? row.analysisId === target.id
         : row.snapshotId === target.id;
       if (matches) {
+        released ||= row.phase === "active";
         row.phase = "deleted";
         row.open.hidden = true;
         row.detail.textContent = "Deleted";
       }
+    }
+    if (current.resumeAfterCompletion && released) {
+      current.paused = "";
+      current.resumeAfterCompletion = false;
+      void advance(current);
     }
     render(current);
   }

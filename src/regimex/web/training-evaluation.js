@@ -1,4 +1,5 @@
 import {analysisStateLabel, element, launchSourceLabel, shortDate} from "./ui.js";
+import * as trainingJSON from "./training-json.js";
 import {validationExample} from "./training-validation-example.js";
 
 const number = new Intl.NumberFormat(undefined, {maximumFractionDigits: 5});
@@ -12,6 +13,7 @@ function quantity(value, singular, plural) {
 
 function reading(value) {
   if (!Number.isFinite(value)) return "Unavailable";
+  if (value < 1 && value >= 0.999995) return value.toLocaleString(undefined, {maximumFractionDigits: 20});
   return (value !== 0 && Math.abs(value) < 0.00001 ? small : number).format(value);
 }
 
@@ -165,14 +167,15 @@ function completedEvaluation(session, id) {
     retry.hidden = true;
     status.textContent = "Loading evaluation…";
     try {
-      const report = await session.json(url);
+      const text = await (await session.request(url)).text();
       if (!result.isConnected) return;
+      const report = JSON.parse(text);
       showReport(content, report);
       const fields = element("details", "", "evaluation-fields");
       const json = element("pre");
       fields.append(element("summary", "All fields"), json);
       fields.addEventListener("toggle", () => {
-        if (fields.open && !json.textContent) json.textContent = JSON.stringify(report, null, 2);
+        if (fields.open && !json.textContent) json.textContent = trainingJSON.prettyJSON?.(text) ?? text;
       });
       content.append(fields);
       status.hidden = true;

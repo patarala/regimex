@@ -1,6 +1,8 @@
 import {$, element, isPlainLinkClick} from "./ui.js";
 import {isTransientRequestError} from "./session.js";
 
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
 const api = "/api/v1/training-preparations";
 const options = "/api/v1/training-options/";
 const inventoryStatement = "I confirm that all known prior uses of data from these sources are registered.";
@@ -32,6 +34,16 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     // Updating defaultValue preserves an edited count and supplies the next form reset.
     sizes[0].defaultValue = String(Math.min(suggested, Number(sizes[0].max)));
   }
+  function pendingKey() {
+    return "regimex.pending-preparation.v1." + session.value.principal.owner_id;
+  }
+  function rememberPending(value) {
+    pending = value;
+    try {
+      if (value) window.sessionStorage.setItem(pendingKey(), JSON.stringify(value));
+      else window.sessionStorage.removeItem(pendingKey());
+    } catch { /* An in-memory retry is still available in this tab. */ }
+  }
   function fields() {
     const request = Object.fromEntries(["development", "final", "steps"].map(name =>
       [name, $("preparation-" + name).valueAsNumber]));
@@ -44,6 +56,11 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     if (hint.hidden) population.removeAttribute("aria-describedby");
     else population.setAttribute("aria-describedby", hint.id);
     const {development, final} = fields();
+    if (!sizes.every(input => Number.isSafeInteger(input.valueAsNumber) &&
+        input.valueAsNumber >= Number(input.min) && input.valueAsNumber <= Number(input.max))) {
+      $("preparation-router-capacity").textContent = $("preparation-counts").textContent = "";
+      return;
+    }
     const train = Math.min(development - 2, Math.max(1, Math.floor(development * 0.7)));
     const validation = Math.min(development - train - 1, Math.max(1, Math.floor(development * 0.25)));
     const groups = Math.ceil(train / 5);
@@ -115,7 +132,7 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
       check.checked = false;
       if (isTransientRequestError(error)) {
         show("Could not read preparation progress. Reconnecting…");
-        if (!document.hidden) timer = setTimeout(() => void refresh(stamp), retryDelay);
+        if (!document.hidden) timer = setTimeout(() => void refresh(stamp), Math.max(retryDelay, error.retryAfter || 0));
         retryDelay = Math.min(30000, retryDelay * 2);
       } else show(error.message, true);
     }
@@ -139,6 +156,16 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     close();
     id = idToShow;
     if (!id && session.value?.principal.role === "admin") {
+      try {
+        const previous = JSON.parse(window.sessionStorage.getItem(pendingKey()));
+        if (uuid.test(previous?.id) && ["development", "final", "steps"].every(k => Number.isSafeInteger(previous.request?.[k]))) {
+          pending = previous;
+          population.value = pending.request.population ?? "exchange";
+          updateDevelopmentDefault();
+          for (const field of ["development", "final", "steps"]) $("preparation-" + field).value = pending.request[field];
+          panel.open = true;
+        }
+      } catch { /* Ignore incomplete local entries. */ }
       try {
         const key = "regimex.training-preparation.v1." + session.value.principal.owner_id;
         const saved = JSON.parse(localStorage.getItem(key));
@@ -182,9 +209,15 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
       if (!id) {
         const request = fields();
         if (!pending || JSON.stringify(pending.request) !== JSON.stringify(request))
-          pending = {id: crypto.randomUUID(), request};
+          rememberPending({id: crypto.randomUUID(), request});
         const accepted = await session.json(api + "/" + pending.id, {method: "PUT", body: request});
-        if (active(stamp)) await navigate(preparationPath(accepted.workspace_url));
+        if (active(stamp)) {
+          const path = "/training/new?preparation=" + pending.id;
+          if (accepted.workspace_url !== path)
+            throw new Error("The service did not confirm this preparation. Retry the request.");
+          rememberPending(null);
+          await navigate(preparationPath(path));
+        }
       } else if (record?.benchmark_id && !record.selection_closed) {
         const used = await onUse(record.outputs, record.benchmark_id, () => active(stamp));
         if (!active(stamp)) return;
@@ -257,10 +290,17 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
   });
   function setExperimentLimit(limit = schemaLimit) {
     for (const input of sizes) input.max = String(limit);
+    const mixed = population.querySelector('option[value="exchange_and_drift"]');
+    mixed.disabled = limit < 8;
+    const switchPopulation = !id && mixed.disabled && population.value === mixed.value;
+    if (switchPopulation) population.value = "exchange";
     updateDevelopmentDefault();
     sizes[1].defaultValue = String(Math.min(defaults[1], limit));
     limitReady = true;
-    if (!id) { counts(); show(); }
+    if (!id) {
+      counts();
+      show(switchPopulation ? "Using exchange simulations. Mixed data needs at least 8 development experiments." : "");
+    }
   }
   function updateLinks() {
     $("preparation-new").href = preparationPath("/training/new");

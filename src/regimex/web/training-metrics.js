@@ -59,8 +59,19 @@ function horizontalAxis(history, records) {
   const middle = values[nearestIndex(values.length, i => percent(values[i]), 50)];
   const ticks = first === last ? [first] : [first, last];
   if (first !== last && percent(middle) >= 35 && percent(middle) <= 65) ticks.splice(1, 0, middle);
-  const reading = history.field === "trees" ? treeCount : value => history.label + " " + format(value);
-  return {dimension: history.label, label: history.label + (useLog ? " (log scale)" : ""), reading, percent, ticks, ordered};
+  // Very close regularization candidates must remain distinguishable in the inspector.
+  const ambiguous = new Set();
+  if (history.field === "regularization") {
+    const labels = new Map();
+    for (const value of values) {
+      const label = format(value);
+      if (labels.has(label) && labels.get(label) !== value) ambiguous.add(label);
+      labels.set(label, value);
+    }
+  }
+  const formatX = value => ambiguous.has(format(value)) ? String(value) : format(value);
+  const reading = history.field === "trees" ? treeCount : value => history.label + " " + formatX(value);
+  return {formatX, dimension: history.label, label: history.label + (useLog ? " (log scale)" : ""), reading, percent, ticks, ordered};
 }
 
 function treeCount(value) {
@@ -122,7 +133,7 @@ function plot(metric, axis, gutter) {
   for (const tick of axis.ticks) {
     const x = axis.percent(tick);
     area.append(svgNode("text", {x: x + "%", y: height + 20,
-      "text-anchor": x === 0 ? "start" : x === 100 ? "end" : "middle"}, format(tick)));
+      "text-anchor": x === 0 ? "start" : x === 100 ? "end" : "middle"}, axis.formatX(tick)));
   }
   area.append(svgNode("text", {x: "50%", y: height + 42, "text-anchor": "middle"}, axis.label));
   graph.append(area);
@@ -313,7 +324,7 @@ function valuesTable(history, metric) {
         row.append(index);
         row.insertCell();
       }
-      row.cells[0].textContent = format(x);
+      row.cells[0].textContent = history.field === "regularization" ? String(x) : format(x);
       row.cells[1].textContent = format(value);
     }
     while (body.rows.length > page.length) body.deleteRow(-1);

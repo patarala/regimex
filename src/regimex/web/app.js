@@ -2,6 +2,8 @@ import {$, isPlainLinkClick, notice} from "./ui.js";
 import {createSession} from "./session.js";
 import {createDeletion} from "./deletion.js";
 
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
 const session = createSession({
   onActivate: restoreLocation,
   onReset: () => {
@@ -26,7 +28,6 @@ const deletion = createDeletion({session, onApplied: (target, receipt) => {
 }});
 let analyses, integrations, training;
 
-const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 let screen = null, lastLocation = null;
 let navigationRevision = 0;
 
@@ -94,8 +95,10 @@ function canonicalLocation(url) {
     ? ["left", "right"] : url.pathname === "/training/new" ? ["preparation"] : [];
   for (const key of ids) {
     const id = url.searchParams.get(key);
-    if (uuid.test(id) && id !== id.toLowerCase()) url.searchParams.set(key, id.toLowerCase());
+    if (id !== null && !uuid.test(id)) url.searchParams.delete(key);
+    else if (id && id !== id.toLowerCase()) url.searchParams.set(key, id.toLowerCase());
   }
+  if (url.pathname === "/" && !url.searchParams.has("analysis")) url.searchParams.delete("compare");
   if (url.href !== before) window.history.replaceState(window.history.state, "", url);
   return url;
 }

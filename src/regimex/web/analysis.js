@@ -161,6 +161,10 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       if (signal.aborted) return;
       const validated = await session.json("/api/v1/validate", {method: "POST", body: text, signal});
       if (signal.aborted) return;
+      if (!Number.isSafeInteger(validated?.step_count) || validated.step_count < 1 ||
+          !Array.isArray(validated.instrument_ids) || !validated.instrument_ids.length ||
+          validated.instrument_ids.some(id => typeof id !== "string" || !id))
+        throw new Error("The service did not confirm the export grid. Retry the check.");
       exportText = text;
       showInput(name, ["Ready", validated.run_id, `${validated.step_count.toLocaleString()} steps`,
         validated.instrument_ids.join(", ")]);
@@ -257,7 +261,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     let historyChanged = false;
     try {
       if (!submission.snapshotId) {
-        const uploaded = await session.json("/api/v1/snapshots", { method: "POST", body: submission.exportText });
+        const uploaded = await session.json("/api/v1/snapshots", {method: "POST", body: submission.exportText});
         submission.snapshotId = uploaded.snapshot_id;
         historyChanged = true;
         if (workspace === session.epoch && exportText === submission.exportText) snapshot = uploaded;
@@ -338,6 +342,8 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       value = accepted?.job ? accepted
         : await session.json(`/api/v1/analyses/${id}`, {signal: controller.signal});
       if (!active()) return;
+      if (value.analysis_id != null && value.analysis_id !== id)
+        throw new Error("The service returned a different analysis. Refresh to try again.");
       const job = value.job;
       if (!selection.metadata && models.ready)
         models.fillSelect("rerun-model", job.model?.model_version_id);
@@ -418,7 +424,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       $("job-guidance").hidden = false;
       retry(() => poll(selection));
       if (selection.follow) {
-        timer = setTimeout(() => poll(selection), selection.retryDelay);
+        timer = setTimeout(() => poll(selection), Math.max(selection.retryDelay, error.retryAfter || 0));
         selection.retryDelay = Math.min(selection.retryDelay * 2, 30000);
       }
     } finally {

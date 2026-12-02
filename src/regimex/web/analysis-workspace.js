@@ -6,7 +6,7 @@ import {createStorage} from "./storage.js";
 import {$} from "./ui.js";
 
 export function createAnalysisWorkspace({session, deletion, navigate, rememberAnalysis, rememberComparison, isOpen, uuid}) {
-  let opened = false, refreshOnOpen = false;
+  let opened = false, refreshOnOpen = null;
   const getSelection = () => analysis.current;
   const models = createModels({session, getSelection,
     getBusy: () => analysis.busy, getUploadReady: () => analysis.uploadReady,
@@ -82,15 +82,19 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
         void models.load();
         initialHistory = history.load();
       } else if (refreshOnOpen) {
-        refreshOnOpen = false;
-        initialHistory = refreshWorkspace(true);
+        if (refreshOnOpen === "workspace") initialHistory = refreshWorkspace(true);
+        else void models.refresh(true);
+        refreshOnOpen = null;
       }
       await Promise.all([initialHistory, restoreAnalysis(url, resumed)]);
       if (isOpen() && analysis.current?.metadata && analysis.current.id === url.searchParams.get("analysis"))
         analysis.updateTitle();
     },
     clearSelection: analysis.clearSelection,
-    close() { setVisible(false); },
+    close() {
+      if (opened) refreshOnOpen ??= "models";
+      setVisible(false);
+    },
     visibilityChanged() {
       const visible = isOpen() && !document.hidden;
       const resumed = setVisible(visible);
@@ -99,7 +103,7 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
     },
     refreshAfterReturn() {
       if (isOpen()) void refreshWorkspace(true);
-      else refreshOnOpen = opened;
+      else if (opened) refreshOnOpen = "workspace";
     },
     refreshModels: () => models.load(),
     deleted(target) {
@@ -110,7 +114,8 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
       void storage.load();
     },
     reset() {
-      opened = refreshOnOpen = false;
+      opened = false;
+      refreshOnOpen = null;
       storage.reset();
       history.reset();
       models.reset();

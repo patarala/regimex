@@ -3292,3 +3292,135 @@ def test_signout_clears_the_previous_owners_unconfirmed_training_controls(browse
         expect(pending).to_be_empty()
     finally:
         page.close()
+
+
+def test_evaluation_fields_preserve_saved_digits_and_near_perfect_scores(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.actions.append(completed_run(EVALUATION_ID, "evaluation"))
+    report = evaluation_report()
+    report.update(segment_macro_f1=0.9999999, provenance_counter=9007199254740993, offset=-0.0)
+    page = browser.new_page(locale="en-US")
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route(f"**/evaluations/{EVALUATION_ID}/result", lambda route: route.fulfill(json=report))
+    try:
+        page.goto(f"{ORIGIN}/training/{RUN_ID}")
+        result = page.locator("#training-actions")
+        expect(result.get_by_text("Interval macro-F1", exact=True).locator("+ dd")).to_have_text(
+            "0.9999999"
+        )
+        result.get_by_text("All fields", exact=True).click()
+        expect(result.locator("pre")).to_contain_text('"provenance_counter": 9007199254740993')
+        expect(result.locator("pre")).to_contain_text('"offset": -0.0')
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_rename_keeps_focus_where_the_reader_moved(browser: Any, conflict: bool) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    held: list[Any] = []
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route(f"**/training-runs/{RUN_ID}/name", lambda route: held.append(route))
+    try:
+        page.goto(f"{ORIGIN}/training/{RUN_ID}")
+        page.get_by_role("button", name="Rename", exact=True).click()
+        page.get_by_label("Run name", exact=True).fill("A new name")
+        with page.expect_request(f"**/training-runs/{RUN_ID}/name"):
+            page.get_by_role("button", name="Save name").click()
+        refresh = page.get_by_role("button", name="Refresh", exact=True)
+        refresh.focus()
+        api.run.update(display_name="A new name", name_revision=1)
+        if conflict:
+            held[0].fulfill(status=409, json={"error": {"message": "Revision changed"}})
+        else:
+            held[0].fulfill(json={"run_id": RUN_ID, "display_name": "A new name", "revision": 1})
+        expect(page.locator("#training-detail-title")).to_have_text("A new name")
+        expect(page.locator("#training-name-editor")).to_be_hidden()
+        expect(refresh).to_be_focused()
+    finally:
+        page.close()
+
+
+def test_training_bookmark_retries_a_misdirected_detail_response(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route(
+        f"**/training-runs/{RUN_ID}",
+        lambda route: route.fulfill(
+            json={**api.run, "run_id": EVALUATION_ID, "display_name": "Other run"}
+        ),
+        times=1,
+    )
+    try:
+        page.goto(f"{ORIGIN}/training/{RUN_ID}")
+        expect(page.locator("#training-sync")).to_contain_text("Retrying automatically")
+        expect(page.locator("#training-detail-title")).not_to_have_text("Other run")
+        expect(page.locator("#training-score")).to_contain_text("0.72")
+    finally:
+        page.close()
+
+
+def test_open_tab_can_enter_lazy_sections_with_previous_module_exports(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.actions.append(completed_run(EVALUATION_ID, "evaluation"))
+    report = evaluation_report()
+    report["provenance_counter"] = 9007199254740993
+    exports = {
+        "ui.js": "$ isPlainLinkClick analysisStateLabel launchSourceLabel shortDate notice "
+        "element option bindTooltip addFieldHelp setPreview",
+        "uploads.js": "readExport createBatch",
+        "training-json.js": "readTrainingRequest integerParameterKeys readTrainingRuns "
+        "renamedConfiguration differentSettings trainingFieldsBody setParameterOverrides "
+        "parseTrainingJSON trainingRequestKey",
+    }
+    page = browser.new_page()
+    loaded: list[str] = []
+
+    def dispatch(route: Any) -> None:
+        url = urlsplit(route.request.url)
+        name = Path(url.path).name
+        if url.path.startswith("/assets/") and not url.query and name in exports:
+            # Keep the previous module surface in the tab's native ES module map.
+            names = ", ".join(exports[name].split())
+            route.fulfill(
+                body=f'export {{{names}}} from "./{name}?implementation";',
+                content_type="text/javascript",
+            )
+        else:
+            loaded.append(name)
+            api.dispatch(route)
+
+    page.route(ORIGIN + "/**", dispatch)
+    page.route("**/api/v1/admin/integrations?*", lambda route: route.fulfill(json={"items": []}))
+    page.route(
+        "**/api/v1/validate",
+        lambda route: route.fulfill(json={"step_count": 4, "instrument_ids": ["BTC/USD"]}),
+    )
+    page.route(f"**/evaluations/{EVALUATION_ID}/result", lambda route: route.fulfill(json=report))
+    try:
+        page.goto(ORIGIN)
+        expect(page.locator("#history-empty")).to_be_visible()
+        page.locator("#export-file").set_input_files(ASSETS / "mixed-market.json")
+        expect(page.locator("#classify")).to_be_enabled()
+        assert "training.js" not in loaded
+        page.evaluate("window.originalDocument = document")
+        page.get_by_role("link", name="Training", exact=True).click()
+        expect(page.get_by_text("No current runs.")).to_be_visible()
+        page.get_by_role("link", name="Connections", exact=True).click()
+        expect(page.locator("#connections-title")).to_be_visible()
+        page.get_by_role("link", name="Analyses", exact=True).click()
+        expect(page.locator("#file-name")).to_have_text("mixed-market.json")
+        expect(page.locator("#classify")).to_be_enabled()
+        assert page.evaluate("document === window.originalDocument")
+        page.goto(f"{ORIGIN}/training/{RUN_ID}")
+        fields = page.locator(".evaluation-fields")
+        fields.locator("summary").click()
+        expect(fields.locator("pre")).to_contain_text("9007199254740993")
+    finally:
+        page.close()

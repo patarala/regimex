@@ -16,6 +16,8 @@ import {queuedStageLabel} from "./queue-status.js";
 import {isTransientRequestError} from "./session.js";
 import {importedFacts, isImported, showImportedResults} from "./training-import.js";
 
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
 const api = "/api/v1/";
 const pageSize = 12;
 const submittingMessage = "Submitting training run…";
@@ -188,7 +190,11 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     return readTrainingRuns(text);
   }
 
-  function readRun(id, options) { return readRecords(route(id), options); }
+  async function readRun(id, options) {
+    const row = await readRecords(route(id), options);
+    if (row.run_id !== id) throw new Error("The service returned a different training run. Refresh to try again.");
+    return row;
+  }
 
   function message(value = "", error = false, panel = $("training-notice")) {
     panel.textContent = value;
@@ -648,7 +654,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     }
     $("training-sync").textContent = "Could not load this run. Retrying automatically…";
     $("training-sync").hidden = false;
-    timer = setTimeout(retry, retryDelay);
+    timer = setTimeout(retry, Math.max(retryDelay, error.retryAfter || 0));
     retryDelay = Math.min(retryDelay * 2, 30000);
   }
 
@@ -872,7 +878,9 @@ export function createTraining({session, navigate, deletion, onPublication}) {
         record = await readRecords(api + "training-runs", {
           method: "POST", body: submission.body, headers: {"Idempotency-Key": submission.key},
         });
-        if (!record?.run_id) throw new Error("The service did not confirm the training run.");
+        if (!uuid.test(record?.run_id) ||
+            (record.job?.resource_id != null && record.job.resource_id !== record.run_id))
+          throw new Error("The service did not confirm the training run.");
         submissions.confirm(owner, submission.key);
         if (saved && draftRequests.get(fingerprint) === submission.key) draftRequests.delete(fingerprint);
       } catch (error) {

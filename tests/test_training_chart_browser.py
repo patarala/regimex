@@ -1,5 +1,6 @@
 """Inspect actual training observations with a pointer, keyboard, and touchscreen."""
 
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -242,3 +243,22 @@ def test_regularization_axis_handles_large_finite_candidates(browser: Any) -> No
     with metric_page(browser, history) as page:
         figure = chart_figure(page, "Validation interval macro-F1 by regularization")
         assert figure.locator("[data-last]").get_attribute("cx") == "100%"
+
+
+def test_close_regularization_candidates_keep_distinct_axis_and_table_labels(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    history = {
+        "candidates": [
+            {"regularization": value, "validation_segment_macro_f1": 0.6} for value in (1, 1.000001)
+        ]
+    }
+    with metric_page(browser, history) as page:
+        figure = chart_figure(page, "Validation interval macro-F1")
+        expect(figure.locator("svg text", has_text="1.000001")).to_have_count(1)
+        figure.get_by_role("slider").focus()
+        figure.get_by_role("slider").press("End")
+        expect(figure.get_by_role("slider")).to_have_attribute(
+            "aria-valuetext", re.compile(r"Regularization 1\.000001")
+        )
+        figure.get_by_text("Values", exact=True).click()
+        expect(figure.get_by_role("rowheader")).to_have_text(["1", "1.000001"])

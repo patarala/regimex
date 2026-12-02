@@ -45,7 +45,7 @@ async function workspace(role = "admin") {
   const events = new Map();
   const state = {
     connections: [connection("one"), connection("two")], delayList: false, delayDetail: false, delayIssue: false,
-    delayStorage: false, denyCopy: false,
+    delayStorage: false, denyCopy: false, events: [],
   };
   const session = {
     epoch: 1, value: {principal: {role}},
@@ -55,7 +55,11 @@ async function workspace(role = "admin") {
         calls.push(call);
         if (options.method === "POST" && url.endsWith("/keys")) {
           if (!state.delayIssue) resolve({key: {token_id: "key-1", name: options.body.name}, token: "rgx_once-only-secret"});
-        } else if (url.includes("/keys?") || url.includes("/events?")) resolve({items: []});
+        } else if (url.includes("/events?")) {
+          const query = new URL(url, "https://regimex.test").searchParams;
+          const offset = Number(query.get("offset"));
+          resolve({items: state.events.slice(offset, offset + Number(query.get("limit")))});
+        } else if (url.includes("/keys?")) resolve({items: []});
         else if (url.endsWith("/storage")) {
           if (!state.delayStorage) resolve({used_bytes: 1024, reserved_bytes: 0,
             limit_bytes: 2 * 1024 ** 3, available_bytes: 2 * 1024 ** 3 - 1024});
@@ -67,7 +71,7 @@ async function workspace(role = "admin") {
         } else if (state.connections.some(item => url.endsWith("/" + item.integration_id))) {
           if (!state.delayDetail) resolve(state.connections.find(item => url.endsWith("/" + item.integration_id)));
         }
-        else reject(new Error(`Unexpected request ${url}`));
+        else if (!(url.endsWith("/integrations") && options.method === "POST")) reject(new Error(`Unexpected request ${url}`));
       });
     },
     async request() { throw new Error("Unexpected mutation"); },
@@ -431,4 +435,59 @@ test("connection storage follows selection and is cleared when signing out", asy
   await flush();
   assert.equal(page.get("connection-storage-status").hidden, true);
   assert.equal(page.get("connection-storage-usage").textContent, "");
+});
+
+test("browsing access changes does not discard an issued key before its owner copies it", async () => {
+  const page = await workspace();
+  page.state.events = Array.from({length: 21}, () => ({action: "key.created", created_at: "2026-03-01T10:00:00Z"}));
+  await page.open();
+  page.issue();
+  await flush();
+  const next = page.get("connection-events-next");
+  assert.equal(next.disabled, false);
+  next.fire("click");
+  await flush();
+  assert.equal(page.get("connection-secret-value").value, "rgx_once-only-secret");
+  assert.equal(page.get("connection-secret").hidden, false);
+});
+
+test("a connection envelope for another ID cannot replace the selected details", async () => {
+  const page = await workspace();
+  await page.controller.show();
+  page.state.delayDetail = true;
+  const opening = page.follow(0);
+  page.calls.at(-1).resolve(page.state.connections[1]);
+  await opening;
+  assert.equal(page.get("connection-detail").hidden, true);
+  assert.match(page.get("connection-notice").textContent, /different connection/);
+});
+
+test("uncertain connection creation preserves the draft and refreshes the first list page", async () => {
+  const page = await workspace();
+  await page.controller.show();
+  page.get("connection-new-name").value = "Desk";
+  page.get("connection-new-owner").value = "operator";
+  page.get("connection-new-source").value = "sim";
+  const start = page.calls.length;
+  page.get("connection-create").fire("submit");
+  page.state.connections.unshift({...connection("three"), display_name: "Desk"});
+  page.calls[start].reject(new Error("Connection reset"));
+  await flush();
+  assert.equal(page.get("connection-new-name").value, "Desk");
+  assert.match(page.get("connection-notice").textContent, /could not be confirmed/);
+  assert.ok(page.calls.slice(start + 1).some(call => /integrations\?.*offset=0/.test(call.url)));
+  assert.equal(page.get("connection-list").children[0].children[0].children[0].textContent, "Desk");
+  assert.deepEqual(page.routes, []);
+});
+
+test("an incomplete new key receipt never offers an undefined secret to copy", async () => {
+  const page = await workspace();
+  await page.open();
+  page.state.delayIssue = true;
+  page.issue();
+  page.calls.at(-1).resolve({key: {name: "Backend", token_id: "key-1"}});
+  await flush();
+  assert.equal(page.get("connection-secret").hidden, true);
+  assert.match(page.get("connection-notice").textContent, /revoke/);
+  assert.equal(page.calls.filter(call => call.options.method === "POST").length, 1);
 });

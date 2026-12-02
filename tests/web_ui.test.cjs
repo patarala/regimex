@@ -50,8 +50,8 @@ class Element {
   }
 }
 
-function response(value, status = 200) {
-  return {ok: status >= 200 && status < 300, status, json: async () => structuredClone(await value),
+function response(value, status = 200, headers = {}) {
+  return {headers: {get: name => headers[name]}, ok: status >= 200 && status < 300, status, json: async () => structuredClone(await value),
     text: async () => typeof value === "string" ? value : JSON.stringify(await value)};
 }
 
@@ -122,6 +122,7 @@ test("replaying a lost preparation acknowledgement uses the same server resource
     document: Object.assign(new Element(), {getElementById: get}), crypto: require("node:crypto").webcrypto, setTimeout, clearTimeout,
   }, "training-preparation.js");
   const calls = [], visits = [];
+  get("preparation-population").querySelector = () => ({value: "exchange_and_drift"});
   const session = {value: {principal: {role: "admin"}}, async json(url, options) {
     calls.push({url, method: options.method, request: JSON.parse(JSON.stringify(options.body))});
     if (calls.length === 1) throw new Error("Connection lost");
@@ -197,7 +198,7 @@ test("closing selection in another tab retires the reviewed inventory", async ()
   assert.equal(get("preparation-attest").checked, false);
 });
 
-async function workspace(count = 45, {href = "http://localhost/", holdHistory = false, sessionStorage} = {}) {
+async function workspace(count = 45, {href = "http://localhost/", holdHistory = false, sessionStorage, abortSignal = AbortSignal} = {}) {
   const elements = new Map();
   for (const tag of markup.matchAll(/<[^>]+\bid="([^"]+)"[^>]*>/g)) {
     const node = new Element();
@@ -261,7 +262,7 @@ async function workspace(count = 45, {href = "http://localhost/", holdHistory = 
   let timerId = 0;
   const context = {
     document: Object.assign(new Element(), {getElementById: get, createElement: () => new Element()}),
-    window: Object.assign(window, {history, sessionStorage}), location, URL, URLSearchParams, AbortController, TextDecoder, console,
+    window: Object.assign(window, {history, sessionStorage}), location, URL, URLSearchParams, AbortController, AbortSignal: abortSignal, TextDecoder, console,
     Date: class extends Date { static now() { return state.now; } },
     crypto: require("node:crypto"),
     setTimeout: (callback, delay) => { callback.delay = delay; timers.set(++timerId, callback); return timerId; },
@@ -269,10 +270,10 @@ async function workspace(count = 45, {href = "http://localhost/", holdHistory = 
     fetch: (url, options) => {
       let resolve;
       const promise = new Promise((done) => { resolve = done; });
-      const call = {url, options, settled: false, reply(value, status = 200) {
+      const call = {url, options, settled: false, reply(value, status = 200, headers) {
         assert.equal(this.settled, false);
         this.settled = true;
-        resolve(response(value, status));
+        resolve(response(value, status, headers));
       }};
       calls.push(call);
       if (url === "/api/v1/session" && !state.holdSession) call.reply(session);
@@ -2202,7 +2203,8 @@ test("batch bounds active jobs, keeps the selected model and retries only failed
   assert.equal(uploads(), 2);
   const firstStatus = ui.pending(`/api/v1/analyses/${id(1)}`);
   const secondStatus = ui.pending(`/api/v1/analyses/${id(2)}`);
-  assert.equal(firstStatus.options.signal, secondStatus.options.signal);
+  assert.equal(firstStatus.options.signal.aborted, false);
+  assert.equal(secondStatus.options.signal.aborted, false);
   const failed = metadata(id(2), "failed");
   failed.job.failure = {message: "Worker unavailable."};
   secondStatus.reply(failed);
@@ -2647,4 +2649,332 @@ test("a quota-paused batch resumes when its accepted analysis was deleted betwee
   await flush();
   assert.equal(ui.pending("/api/v1/analyses").options.headers["Idempotency-Key"],
     waiting.options.headers["Idempotency-Key"]);
+});
+
+test("an invalid export check cannot enable submission", async () => {
+  const ui = await workspace(0);
+  await flush();
+  void ui.get("try-example").click();
+  ui.pending("/examples/mixed-market.json").reply("{}");
+  await flush();
+  ui.pending("/api/v1/validate").reply({instrument_ids: []});
+  await flush();
+  assert.equal(ui.get("classify").disabled, true);
+  assert.equal(ui.get("retry-validation").hidden, false);
+});
+
+test("incomplete upload receipts keep a batch resumable before admission", async () => {
+  const ui = await workspace(0);
+  await flush();
+  await startBatch(ui, [batchFile("a.json"), batchFile("b.json")]);
+  ui.pending("/api/v1/snapshots").reply({snapshot_id: "missing"});
+  await flush();
+  assert.equal(ui.get("batch-resume").hidden, false);
+  assert.ok(!ui.calls.some(call => call.url === "/api/v1/analyses"));
+});
+
+test("an acknowledgement for a different snapshot keeps the original analysis key", async () => {
+  const ui = await workspace(1);
+  await flush();
+  void ui.select(0);
+  ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata("saved", "failed"));
+  await flush();
+  void ui.get("rerun").click();
+  const original = ui.pending("/api/v1/analyses");
+  original.reply({analysis_id: id(2), snapshot_id: id(1009)}, 202);
+  await flush();
+  assert.equal(ui.get("analysis-unconfirmed").hidden, false);
+  void ui.get("retry").click();
+  assert.equal(ui.pending("/api/v1/analyses").options.headers["Idempotency-Key"], original.options.headers["Idempotency-Key"]);
+});
+
+test("a quiet maintenance period delays polling for the interval supplied by the service", async () => {
+  const ui = await workspace(1);
+  await flush();
+  void ui.select(0);
+  ui.pending(`/api/v1/analyses/${id(1)}`).reply({}, 503, {"retry-after": "120"});
+  await flush();
+  assert.ok([...ui.timers.values()].some(callback => callback.delay === 120000));
+});
+
+test("a malformed validation detail preserves the rejection and other field messages", async () => {
+  const ui = await workspace(1);
+  await flush();
+  void ui.get("try-example").click();
+  ui.pending("/examples/mixed-market.json").reply("{}");
+  await flush();
+  ui.pending("/api/v1/validate").reply({error: {code: "invalid_data", message: "Invalid export.",
+    details: [null, {location: ["body", "price"], message: "Missing."}]}}, 422);
+  await flush();
+  assert.match(ui.get("file-summary").textContent, /price: Missing/);
+  assert.equal(ui.get("retry-validation").hidden, true);
+});
+
+test("another tab logging out hides the prior owner's report before rechecking the session", async () => {
+  const ui = await workspace(1);
+  await flush();
+  void ui.select(0);
+  ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata("saved", "failed"));
+  await flush();
+  ui.state.holdSession = true;
+  await ui.window.emit("storage", {key: "regimex.session-change"});
+  assert.equal(ui.get("analysis-identity").textContent, "");
+  const auth = ui.pending("/api/v1/session");
+  auth.reply({}, 401);
+  await flush();
+  assert.equal(ui.get("login-panel").hidden, false);
+});
+
+test("an incomplete restored session retries without opening a partially signed-in workspace", async () => {
+  const ui = await workspace(1);
+  await flush();
+  ui.state.holdSession = true;
+  await ui.window.emit("pagehide", {persisted: true});
+  await ui.window.emit("pageshow", {persisted: true});
+  ui.pending("/api/v1/session").reply({principal: {}});
+  await flush();
+  assert.equal(ui.get("workspace").hidden, true);
+  assert.match(ui.get("notice").textContent, /Reconnecting/);
+});
+
+test("an orphaned comparison bookmark does not survive in the canonical location", async () => {
+  const ui = await workspace(1, {href: "http://localhost/?analysis=obsolete&compare=" + id(2)});
+  await flush();
+  assert.equal(ui.location.href, "http://localhost/");
+  assert.ok(!ui.calls.some(call => call.url === `/api/v1/analyses/${id(2)}`));
+});
+
+test("analysis detail from a different resource cannot change the actions for the selected row", async () => {
+  const ui = await workspace(1);
+  await flush();
+  void ui.select(0);
+  ui.pending(`/api/v1/analyses/${id(1)}`).reply({...metadata("different", "failed"), analysis_id: id(2)});
+  await flush();
+  assert.equal(ui.get("delete-analysis").hidden, true);
+  assert.doesNotMatch(ui.get("analysis-identity").textContent, /different/);
+});
+
+test("deletion requires the preview and receipt to describe the reviewed resource", async () => {
+  const ui = await workspace(2);
+  await flush();
+  const path = `/api/v1/experiments/${id(1000)}/deletion-preview`;
+  void byClass(ui.get("history-list").children[0], "experiment-delete").click();
+  ui.pending(path).reply(deletionPlan("experiment", id(1001)));
+  await flush();
+  assert.equal(ui.get("deletion-confirm").disabled, true);
+  void ui.get("deletion-refresh").click();
+  const plan = deletionPlan();
+  ui.pending(path).reply(plan);
+  await flush();
+  void ui.get("deletion-confirm").click();
+  ui.pending(`/api/v1/deletions/${plan.plan_id}`).reply({...deletionReceipt(plan), target_id: id(1001)});
+  await flush();
+  assert.equal(ui.get("deletion-dialog").open, true);
+  assert.equal(ui.get("deletion-confirm").textContent, "Check deletion");
+});
+
+test("refreshing a blocked deletion clears the stale storage estimate while the new preview loads", async () => {
+  const ui = await workspace(1);
+  await flush();
+  void byClass(ui.get("history-list").children[0], "experiment-delete").click();
+  const path = `/api/v1/experiments/${id(1000)}/deletion-preview`;
+  ui.pending(path).reply({...deletionPlan(), blockers: [{message: "In use"}]});
+  await flush();
+  void ui.get("deletion-refresh").click();
+  assert.equal(ui.get("deletion-storage").hidden, true);
+  assert.equal(ui.get("deletion-blockers").children.length, 0);
+});
+
+test("service reads have a deadline even when callers supply their own cancellation signal", async () => {
+  const deadlines = [], signals = [];
+  const abortSignal = {timeout(ms) {
+    deadlines.push(ms);
+    return AbortSignal.timeout(ms);
+  }, any(group) {
+    signals.push(group);
+    return AbortSignal.any(group);
+  }};
+  const ui = await workspace(1, {abortSignal});
+  await flush();
+  void ui.select(0);
+  const read = ui.pending(`/api/v1/analyses/${id(1)}`);
+  assert.ok(deadlines.includes(60000));
+  assert.ok(signals.some(group => group.length === 2));
+  assert.equal(read.options.signal.aborted, false);
+  void ui.get("analysis-new").click();
+  assert.equal(read.options.signal.aborted, true);
+});
+
+test("incomplete progress pages preserve the cursor and retry without appending partial series", async () => {
+  const node = new Element(), pages = [], shown = [];
+  const {createTrainingProgress} = await loadWorkspace({document: {getElementById: () => node},
+    setTimeout, clearTimeout, AbortController}, "training-progress.js");
+  let reply;
+  const session = {json: async path => { pages.push(path); return reply; }};
+  const progress = createTrainingProgress(session, {clear() {}, show: data => shown.push(structuredClone(data))});
+  reply = {attempt: 1, cursor: 1, has_more: false, history: {epochs: [{epoch: 1}], updates: null}};
+  await progress.poll("/run-a", 1, {});
+  assert.equal(node.hidden, false);
+  reply = {attempt: 1, cursor: 1, has_more: false, history: {epochs: [{epoch: 1}]}};
+  await progress.poll("/run-a", 1, {});
+  assert.ok(pages.every(path => path.endsWith("&after=0")));
+  assert.equal(shown.at(-1).epochs.length, 1);
+});
+
+test("progress cursors belong to their own training run even when attempt numbers match", async () => {
+  const node = new Element(), pages = [];
+  const {createTrainingProgress} = await loadWorkspace({document: {getElementById: () => node},
+    setTimeout, clearTimeout, AbortController}, "training-progress.js");
+  const progress = createTrainingProgress({json: async path => {
+    pages.push(path);
+    return {attempt: 1, cursor: 1, has_more: false, history: {epochs: [{epoch: 1}]}};
+  }}, {clear() {}, show() {}});
+  await progress.poll("/first", 1, {});
+  await progress.poll("/second", 1, {});
+  assert.equal(pages.at(-1), "/second?attempt=1&after=0");
+});
+
+test("deletion receipts with the same short ID have distinct accessible targets", async () => {
+  const ui = await workspace();
+  await flush();
+  ui.state.holdDeletions = true;
+  void ui.get("pending-deletions-refresh").click();
+  const first = deletionPlan(), second = {...first, target_id: first.target_id.replace(/^0/, "f")};
+  ui.pending("/api/v1/deletions?limit=21&offset=0").reply({items: [deletionReceipt(first, "pending"), deletionReceipt(second, "pending")]});
+  await flush();
+  const buttons = ui.get("pending-deletion-list").children.map(row => row.children[0]);
+  assert.match(buttons[0].getAttribute("aria-label"), new RegExp(first.target_id));
+  assert.match(buttons[1].getAttribute("aria-label"), new RegExp(second.target_id));
+});
+
+test("pending deletions recover a previous page after cleanup finishes during pagination", async () => {
+  const ui = await workspace();
+  await flush();
+  const root = "/api/v1/deletions?limit=21&offset=";
+  ui.state.holdDeletions = true;
+  void ui.get("pending-deletions-refresh").click();
+  const plan = deletionPlan();
+  ui.pending(root + "0").reply({items: Array.from({length: 21}, (_, i) =>
+    deletionReceipt({...plan, plan_id: id(3000 + i)}, "pending"))});
+  await flush();
+  void ui.get("pending-deletions-next").click();
+  ui.pending(root + "20").reply({items: []});
+  await flush();
+  ui.pending(root + "0").reply({items: [deletionReceipt(plan, "pending")]});
+  await flush();
+  assert.equal(ui.get("pending-deletion-list").children.length, 1);
+  assert.equal(ui.get("pending-deletions-previous").hidden, true);
+});
+
+test("closing the batch cancels every pending status request despite independent read deadlines", async () => {
+  const ui = await workspace(1);
+  await flush();
+  await startBatch(ui, [batchFile("a.json"), batchFile("b.json")]);
+  await acceptBatchFile(ui, 1);
+  await acceptBatchFile(ui, 2);
+  const reads = [1, 2].map(n => ui.pending(`/api/v1/analyses/${id(n)}`).options.signal);
+  await ui.get("batch-close").click();
+  assert.ok(reads.every(signal => signal.aborted));
+});
+
+test("checking another section reloads the published model catalog on return", async () => {
+  const get = id => {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id);
+  };
+  const elements = new Map(), calls = [];
+  const document = {getElementById: get, createElement: () => new Element()};
+  const url = new URL("http://localhost/");
+  const {createAnalysisWorkspace} = await loadWorkspace({document, window: new Element(), URL, URLSearchParams,
+    location: url, crypto: require("node:crypto"), clearTimeout, setTimeout}, "analysis-workspace.js");
+  let active = "old";
+  const session = {value: {principal: {owner_id: "owner", role: "admin"}}, epoch: 1, json: async path => {
+    calls.push(path);
+    if (path.includes("/models?")) return {items: [{model_version_id: active}], active_model_version_id: active};
+    if (path.endsWith("/storage")) return {used_bytes: 0, reserved_bytes: 0, limit_bytes: 100, available_bytes: 100};
+    return {items: []};
+  }};
+  const deletion = {load() {}, close() {}};
+  const analysis = createAnalysisWorkspace({session, deletion, isOpen: () => true, uuid: /./});
+  await analysis.show(url);
+  await flush();
+  analysis.close();
+  active = "new";
+  await analysis.show(url);
+  await flush();
+  assert.equal(calls.filter(path => path.includes("/models?")).length, 2);
+  assert.ok(get("upload-model").children.some(option => String(option.textContent).includes("Default · new")));
+});
+
+test("refreshing the run list only formats the configuration of an opened run", async () => {
+  let encodes = 0;
+  const json = {parse: JSON.parse, stringify(...args) { encodes++; return JSON.stringify(...args); }};
+  const {readTrainingRuns} = await loadWorkspace({JSON: json}, "training-json.js");
+  const row = '{"training":{"dataset_id":"data","parameters":{"counter":9007199254740993}}}';
+  const page = readTrainingRuns('{"items":[' + Array(24).fill(row).join(",") + ']}');
+  assert.equal(encodes, 0);
+  assert.match(page.items[1].configuration, /9007199254740993/);
+  assert.equal(page.items[1].configuration, page.items[1].configuration);
+  assert.equal(encodes, 1);
+});
+
+test("deleting a batch experiment resumes waiting files even when its old poll returns an error", async () => {
+  const ui = await workspace(1);
+  await flush();
+  await startBatch(ui, [batchFile("a.json"), batchFile("b.json")]);
+  ui.pending("/api/v1/snapshots").reply({snapshot_id: id(1000)});
+  await flush();
+  ui.pending("/api/v1/analyses").reply({analysis_id: id(101), job: {model: {model_version_id: "tcn-1"}}});
+  await flush();
+  ui.pending("/api/v1/snapshots").reply({snapshot_id: id(2200)});
+  await flush();
+  const waiting = ui.pending("/api/v1/analyses");
+  waiting.reply({error: {message: "Pending operation quota is exhausted."}}, 429);
+  await flush();
+  const stale = ui.pending(`/api/v1/analyses/${id(101)}`);
+  const plan = deletionPlan();
+  void byClass(ui.get("history-list").children[0], "experiment-delete").click();
+  ui.pending(`/api/v1/experiments/${plan.target_id}/deletion-preview`).reply(plan);
+  await flush();
+  void ui.get("deletion-confirm").click();
+  ui.pending(`/api/v1/deletions/${plan.plan_id}`).reply(deletionReceipt(plan));
+  await flush();
+  stale.reply({error: {message: "Upstream unavailable"}}, 503);
+  await flush();
+  assert.equal(ui.get("batch-files").children[0].children[1].textContent, "Deleted");
+  assert.equal(ui.get("batch-resume").hidden, true);
+  void ui.timers.values().next().value();
+  await flush();
+  assert.equal(ui.pending("/api/v1/analyses").options.headers["Idempotency-Key"], waiting.options.headers["Idempotency-Key"]);
+});
+
+test("refreshing archived attempt history clears a previous attempt when none remain", async () => {
+  const elements = new Map(), draws = [];
+  const get = id => {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id);
+  };
+  get("training-metrics").toggleAttribute = (name, value) => {
+    if (value) get("training-metrics").setAttribute(name, "");
+    else get("training-metrics").removeAttribute(name);
+  };
+  let saved = [{attempt: 1, ended_at: "2026-03-01T10:00:00Z", outcome: "retry", recorded_points: 1,
+    history: {epochs: [{epoch: 1}]}}];
+  const {createTrainingAttempts} = await loadWorkspace({AbortController,
+    document: {getElementById: get, createElement: () => new Element()}}, "training-attempts.js");
+  const attempts = createTrainingAttempts({json: async () => saved}, {show: value => draws.push(value), clear() {}});
+  const latest = {epochs: [{epoch: 4}]};
+  attempts.show(latest);
+  attempts.follow("/run/attempts", {state: "running", attempt: 2}, {});
+  await flush();
+  const choice = get("training-attempt");
+  choice.value = "1";
+  await choice.emit("change");
+  assert.equal(draws.at(-1), saved[0].history);
+  saved = [];
+  attempts.follow("/run/attempts", {state: "succeeded", attempt: 2}, {});
+  await flush();
+  assert.equal(get("training-attempts").hidden, true);
+  assert.equal(choice.children.length, 0);
+  assert.equal(draws.at(-1), latest);
 });

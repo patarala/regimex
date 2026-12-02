@@ -5,6 +5,7 @@ export function createRunNameEditor({session, getRun, applyName}) {
   const rename = $("training-rename"), save = $("training-name-save");
   const status = $("training-name-status");
   let edit = 0, revision = 0;
+  const editorHadFocus = () => form.contains(document.activeElement) || document.activeElement === document.body;
 
   function close(focus = false) {
     edit++;
@@ -39,7 +40,7 @@ export function createRunNameEditor({session, getRun, applyName}) {
       const result = await session.json(path + "/name", {method: "PATCH",
         body: {display_name: name, expected_revision: revision}});
       if (workspace === session.epoch) applyName(id, result.display_name, result.revision);
-      if (current()) close(true);
+      if (current()) close(editorHadFocus());
     } catch (error) {
       if (!current()) return;
       status.textContent = error.message;
@@ -49,14 +50,14 @@ export function createRunNameEditor({session, getRun, applyName}) {
           if (!current()) return;
           revision = latest.name_revision;
           applyName(id, latest.display_name, revision);
-          if (latest.display_name === (name?.trim().normalize("NFC") || null)) close(true);
+          if (latest.display_name === (name?.trim().normalize("NFC") || null)) close(editorHadFocus());
           else status.textContent = "The name changed elsewhere. Review the current name above and save again.";
         } catch (refreshError) { if (current()) status.textContent = refreshError.message; }
       }
     } finally {
       if (current()) {
         input.disabled = save.disabled = false;
-        input.focus();
+        if (editorHadFocus()) input.focus();
       }
     }
   });

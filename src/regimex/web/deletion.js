@@ -110,12 +110,17 @@ export function createDeletion({session, onApplied}) {
     value.plan = null;
     setPending(value, "preview");
     $("deletion-archive-option").hidden = true;
+    $("deletion-archive-run").checked = false;
+    $("deletion-blockers").replaceChildren();
+    $("deletion-blockers").hidden = $("deletion-storage").hidden = true;
     $("deletion-status").textContent = "Loading deletion preview…";
     $("deletion-warning").hidden = true;
     try {
       const path = targets[value.target.kind].path(encodeURIComponent(value.target.id));
       const plan = await session.json(`/api/v1/${path}/deletion-preview`, {method: "POST"});
       if (!current(value)) return;
+      if (plan.target_id !== value.target.id || plan.target_kind !== value.target.kind)
+        throw new Error("The preview describes a different resource. Refresh the preview.");
       value.plan = plan;
       setPending(value);
       renderPlan(value);
@@ -128,13 +133,20 @@ export function createDeletion({session, onApplied}) {
     }
   }
 
+  function verifyReceipt(value, receipt) {
+    if (value.plan.plan_id !== receipt.deletion_id || value.target.id !== receipt.target_id ||
+        value.target.kind !== receipt.target_kind || (value.plan.sha256 && receipt.sha256 !== value.plan.sha256))
+      throw new Error("The service did not confirm this deletion. Check its status.");
+  }
+
   function received(value, receipt) {
+    verifyReceipt(value, receipt);
     value.plan = {plan_id: receipt.deletion_id, sha256: receipt.sha256};
     value.receipt = receipt;
     value.uncertain = false;
     setPending(value);
     onApplied(value.target, receipt);
-    void load();
+    const refreshed = load();
     if (receipt.state === "completed") {
       if (value.viewReceipt) {
         $("deletion-title").textContent = "Deletion complete";
@@ -147,6 +159,11 @@ export function createDeletion({session, onApplied}) {
         return;
       }
       close();
+      void refreshed.then(() => {
+        if (session.epoch !== value.epoch || !document.body || document.activeElement !== document.body) return;
+        const heading = [$("training-detail-title"), $("history-title")].find(node => node.getClientRects().length);
+        heading?.focus({preventScroll: true});
+      });
       notice(`Deleted ${counts(receipt)}.${receipt.reclaimed_bytes ? ` Released ${bytes(receipt.reclaimed_bytes)}.` : ""}`);
       return;
     }
@@ -209,6 +226,7 @@ export function createDeletion({session, onApplied}) {
       const receipt = await session.json(`${ROOT}/${value.plan.plan_id}`, {method: "POST", body});
       if (current(value)) received(value, receipt);
       else if (session.value && session.epoch === value.epoch) {
+        verifyReceipt(value, receipt);
         onApplied(value.target, receipt);
         void load();
       }
@@ -241,7 +259,7 @@ export function createDeletion({session, onApplied}) {
     return check(value);
   }
 
-  async function load(page = 0) {
+  async function load(page = 0, fallback = Math.max(0, page - PAGE_SIZE)) {
     if (!session.value) return;
     const epoch = session.epoch;
     const request = ++listRequest;
@@ -250,6 +268,7 @@ export function createDeletion({session, onApplied}) {
     try {
       const data = await session.json(`${ROOT}?limit=${PAGE_SIZE + 1}&offset=${page}`);
       if (!active()) return;
+      if (page && !data.items.length) return load(fallback, 0);
       offset = page;
       hasMore = data.items.length > PAGE_SIZE;
       const items = data.items.slice(0, PAGE_SIZE);
@@ -261,6 +280,8 @@ export function createDeletion({session, onApplied}) {
         button.type = "button";
         button.className = "quiet";
         button.textContent = `${targets[receipt.target_kind].label} ${receipt.target_id.slice(-8)} · ${bytes(receipt.pending_bytes)} pending`;
+        button.title = receipt.target_id;
+        button.setAttribute("aria-label", `${button.textContent}. ${receipt.target_id}`);
         button.addEventListener("click", () => {
           if (session.value && epoch === session.epoch)
             return showReceipt(receipt.target_kind, receipt.target_id, receipt.deletion_id, "", false);
