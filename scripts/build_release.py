@@ -286,6 +286,27 @@ def verify_install_metadata(data: bytes, project: dict) -> None:
         raise ValueError("Distribution dependencies differ from pyproject.toml.")
 
 
+def verify_project_page(data: bytes, project: dict, root: Path) -> None:
+    """Check what installers and package indexes display for this distribution."""
+    metadata = BytesHeaderParser().parsebytes(data)
+    if "description" in project and metadata.get_all("Summary") != [project["description"]]:
+        raise ValueError("Distribution summary differs from pyproject.toml.")
+    if isinstance(project.get("license"), str):
+        from packaging.licenses import canonicalize_license_expression
+
+        expressions = metadata.get_all("License-Expression", [])
+        if len(expressions) != 1 or canonicalize_license_expression(
+            expressions[0]
+        ) != canonicalize_license_expression(project["license"]):
+            raise ValueError("Distribution license expression differs from pyproject.toml.")
+    readme = project.get("readme")
+    if isinstance(readme, str):
+        expected = (root / readme).read_text(encoding="utf-8").rstrip("\n")
+        body = metadata.get_payload(decode=True) or b""
+        if body.decode("utf-8").replace("\r\n", "\n").rstrip("\n") != expected:
+            raise ValueError("Distribution description differs from its source README.")
+
+
 def verify_wheel(wheel: ZipFile, distribution: str, project: dict, root: Path) -> None:
     prefix = f"{distribution}.dist-info/"
     descriptor = BytesHeaderParser().parsebytes(wheel.read(prefix + "WHEEL"))
@@ -462,8 +483,9 @@ def build_distributions(root: Path, timestamp: int) -> dict[str, bytes]:
             raise ValueError("Source distribution is missing its package metadata.")
         if required_paths:
             raise ValueError(f"Missing configured source distribution file: {min(required_paths)}")
-    verify_install_metadata(sdist_metadata, project)
-    verify_install_metadata(wheel_metadata, project)
+    for metadata in (sdist_metadata, wheel_metadata):
+        verify_install_metadata(metadata, project)
+        verify_project_page(metadata, project, root)
     with ZipFile(wheels[0]) as wheel:
         verify_wheel(wheel, distribution, project, root)
     return {f"dist/{path.name}": path.read_bytes() for path in (*wheels, *sdists)}

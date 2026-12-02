@@ -552,3 +552,13 @@ def test_release_pack_cannot_advertise_models_it_omits(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="model index"):
         builder["asset_snapshot"](root)
+
+
+def test_package_page_and_license_match_the_project(source: Path) -> None:
+    verify = runpy.run_path(str(BUILDER))["verify_project_page"]
+    project = {"license": "MIT", "description": "Fixture", "readme": "README.md"}
+    original = b"Summary: Fixture\nLicense-Expression: MIT\n\n# Release test\n"
+    verify(original, project, source)
+    for before, after in ((b"MIT", b"GPL-3.0-only"), (b"# Release test", b"stale release")):
+        with pytest.raises(ValueError):
+            verify(original.replace(before, after), project, source)
