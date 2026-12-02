@@ -485,3 +485,13 @@ def test_accepted_orders_cannot_emit_unrepresentable_base_asset_volume() -> None
     config = MarketConfig(lot_size=1e308, profiles=(seller,), test_participant=seller)
     with pytest.raises(ValueError, match="observation exceeds"):
         simulate(config, seed=10, steps=1)
+
+
+def test_display_units_match_exact_rational_conversion() -> None:
+    from fractions import Fraction
+
+    from regimex.market import _observed_units
+
+    for unit in (Fraction(3, 10**12), Fraction(1, 100), Fraction(10**300)):
+        for lots in (0, 1, 17, 1000001):
+            assert _observed_units(lots, unit) == float(lots * unit)

@@ -74,8 +74,8 @@ def _administrator(context: typer.Context) -> tuple[IntegrationRepository, Princ
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
             raise ValueError("The administrator token file must be private and owned by this user.")
-        raw = stream.read(1025)
-    if len(raw) > 1024:
+        raw = stream.read(4097)
+    if len(raw) > 4096:
         raise ValueError("The administrator token file exceeds its size limit.")
     token = decode_token(raw)
     settings = ServiceSettings.from_env()

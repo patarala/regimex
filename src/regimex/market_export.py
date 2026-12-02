@@ -110,6 +110,7 @@ def sample_snapshot(
     generator_version: GeneratorVersion = GENERATOR_VERSION,
 ) -> ExportV2:
     """Simulate one sampled market with an identity reproducible across invocations."""
+    seed = _SEED.validate_python(seed, strict=True)
     market = sample_market(seed, instruments)
     identity = sampled_configuration(generator_version, seed, steps, instruments)
     run_id = sampled_run_id(seed, identity)

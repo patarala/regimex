@@ -3,6 +3,7 @@
 import hashlib
 import heapq
 import math
+import operator
 from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import lru_cache
@@ -86,7 +87,7 @@ class Submission:
 
 def _observed_units(count: int, unit: Fraction) -> float:
     try:
-        return float(count * unit)
+        return (count * unit.numerator) / unit.denominator
     except OverflowError as exc:
         raise ValueError("Simulated observation exceeds the supported numeric range") from exc
 
@@ -412,8 +413,9 @@ def simulate(
     order_price = _order_price_v4_0 if generator_version == "4.0" else _order_price
     profiles = [profile for profile in config.profiles for _ in range(profile.count)]
     profiles.append(config.test_participant)
-    if steps < 1:
-        raise ValueError("simulation requires at least one step")
+    if isinstance(steps, (bool, np.bool_)) or not isinstance(steps, (int, np.integer)) or steps < 1:
+        raise ValueError("Simulation steps must be a positive integer")
+    steps = operator.index(steps)
     if record_events and steps * len(profiles) > 100_000:
         raise ValueError("event journaling supports at most 100000 events per experiment")
     instruments = market_instruments(config, seed)

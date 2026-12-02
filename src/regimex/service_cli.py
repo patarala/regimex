@@ -246,6 +246,7 @@ def register_model(
         from regimex.external_evaluations import read_external_evaluations
         from regimex.external_latency import read_latency_evidence
         from regimex.infrastructure.admin_repository import AdminRepository
+        from regimex.json_input import decode_json
         from regimex.model_registry import InferenceRuntime, read_inference_runtime
         from regimex.operations import LaunchSource
         from regimex.service_bootstrap import create_service
@@ -263,6 +264,7 @@ def register_model(
         settings = ServiceSettings.from_env()
         service = create_service(settings)
         principal = service.authenticate(read_token(token_file))
+        service.repository._admin(principal)
         evaluations = read_external_evaluations(
             manifest_sha256,
             selection_file=selection_file,
@@ -276,6 +278,11 @@ def register_model(
             if inference_latency is not None
             else None
         )
+        curve = None
+        if forest_validation_curve is not None:
+            curve_bytes = read_file(forest_validation_curve, 64 * 1024)
+            decode_json(curve_bytes)
+            curve = ForestValidationCurve.model_validate_json(curve_bytes)
         model = service.register_bundle(
             principal,
             bundle,
@@ -288,13 +295,7 @@ def register_model(
             display_name=name,
             external_evaluations=evaluations,
             external_latency=latency,
-            forest_validation_curve=(
-                ForestValidationCurve.model_validate_json(
-                    read_file(forest_validation_curve, 64 * 1024)
-                )
-                if forest_validation_curve is not None
-                else None
-            ),
+            forest_validation_curve=curve,
             direction_quality=read_direction_quality(direction_quality)
             if direction_quality
             else None,

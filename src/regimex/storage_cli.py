@@ -52,6 +52,7 @@ def _retention(settings: ServiceSettings, token_file: Path) -> tuple[RetentionSe
         settings.database_dsn.get_secret_value(), schema=settings.database_schema
     )
     principal = database.authenticate(token)
+    database._admin(principal)
     return (
         RetentionService(RetentionRepository(database), create_object_store(settings)),
         principal,
