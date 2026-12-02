@@ -16,6 +16,14 @@ from regimex.storage import write_json
 ROOT = Path(__file__).resolve().parents[1]
 JOURNEYS = ("contention", "burst", "replay", "browse", "cancel", "uploads")
 JOURNEY_TIMEOUT_SECONDS = 1000
+INPUT_KINDS = {
+    "contention": ("anchor", "short", "long"),
+    "burst": ("anchor",),
+    "replay": ("anchor", "short"),
+    "browse": ("anchor",),
+    "cancel": ("anchor", "long"),
+    "uploads": ("anchor", "short", "long"),
+}
 
 
 def journey_summary(metrics):
@@ -37,7 +45,12 @@ def journey_summary(metrics):
     }
 
 
-def collect_journey_evidence(out: Path, *, interrupted: bool = False):
+def collect_journey_evidence(out: Path, profile: str, *, interrupted: bool = False):
+    phases = {
+        f"{profile}-{owner}-{kind}"
+        for owner in ("first", "second")
+        for kind in INPUT_KINDS[profile]
+    }
     seen = set()
     console = out / "console.log"
     marker_error = None
@@ -51,8 +64,8 @@ def collect_journey_evidence(out: Path, *, interrupted: bool = False):
                     if not isinstance(job, dict) or not isinstance(job.get("analysis_id"), str):
                         raise ValueError("Expected a verified analysis ID")
                     identity = UUID(job["analysis_id"])
-                    if not isinstance(job.get("phase"), str) or not job["phase"].strip():
-                        raise ValueError("Expected a named journey phase")
+                    if not isinstance(job.get("phase"), str) or job["phase"] not in phases:
+                        raise ValueError("Unexpected journey, owner or input kind")
                 except ValueError, RecursionError:
                     if not (interrupted and not line.endswith(b"\n")):
                         marker_error = (
@@ -80,14 +93,7 @@ def run_journey(
 
     inputs = out / "inputs"
     inputs.mkdir()
-    required = {
-        "contention": ("anchor", "short", "long"),
-        "burst": ("anchor",),
-        "replay": ("anchor", "short"),
-        "browse": ("anchor",),
-        "cancel": ("anchor", "long"),
-        "uploads": ("anchor", "short", "long"),
-    }[profile]
+    required = INPUT_KINDS[profile]
     seeds = {}
     unique_seeds = secrets.SystemRandom().sample(range(2**32), len(required))
     for kind, seed in zip(required, unique_seeds, strict=True):
@@ -130,11 +136,11 @@ def run_journey(
             raise RuntimeError(f"k6 {profile} exited {result.returncode}. See {out / 'k6.log'}")
     except (subprocess.TimeoutExpired, RuntimeError) as failure:
         try:
-            collect_journey_evidence(out, interrupted=True)
+            collect_journey_evidence(out, profile, interrupted=True)
         except Exception as error:
             failure.add_note(f"Could not finish collecting k6 evidence: {error}")
         raise
-    verified, results = collect_journey_evidence(out)
+    verified, results = collect_journey_evidence(out, profile)
     completed, cancelled = results["completed"], results["cancelled"]
     accepted, refusals = results["accepted"], results["capacity_refusals"]
     for key in (
@@ -150,7 +156,8 @@ def run_journey(
     if not results["verified_iterations"] or not results["requested"]:
         raise ValueError("The journey finished without exercising its workload")
     if (
-        verified != completed
+        not completed
+        or verified != completed
         or accepted != completed + cancelled
         or results["requested"] != accepted + refusals
     ):

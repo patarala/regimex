@@ -52,6 +52,8 @@ def test_reconciling_a_phase_twice_preserves_unique_ids_across_phases(tmp_path: 
     collect = runpy.run_path(str(scripts / "load_acceptances.py"))["collect_acceptances"]
     write_acceptances(tmp_path, "warmup", [1], 1)
     collect(tmp_path, "warmup")
+    ledger = tmp_path / "jobs.jsonl"
+    ledger.write_bytes(ledger.read_bytes().rstrip(b"\n"))
     collect(tmp_path, "warmup")
     write_acceptances(tmp_path, "sustained", [2, 1, 3], 3)
     for _ in range(2):

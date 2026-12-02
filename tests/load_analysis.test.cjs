@@ -163,7 +163,8 @@ test("a verified result needs the resolved model and a complete classification o
       const job = { kind: "analysis", resource_id: "analysis", operation_id: "job", model: { ...result.model }, created_at: "2026-01-01T00:00:00Z",
         state: intake ? "queued" : "succeeded", launch_source: intake ? intakeSource : pollSource };
       const view = { analysis_id: "analysis", snapshot_id: snapshot.id, snapshot_sha256: snapshot.digest,
-        result_available: !intake, job };
+        source_id: "exchange", run_id: "run-1", source_snapshot_id: "close",
+        instrument_ids: ["ETH/USD"], step_count: 2, result_available: !intake, job };
       changeView(view, intake);
       return { status: intake ? 202 : 200, json: () => view };
     };
@@ -222,6 +223,9 @@ test("a verified result needs the resolved model and a complete classification o
     assert.throws(() => verify(valid, apiSource, source), /launch source/);
   }
   const changes = [
+    (view, intake) => { if (!intake) view.run_id = "wrong-run"; },
+    (view, intake) => { if (!intake) view.instrument_ids = []; },
+    (view, intake) => { if (intake) view.step_count = 1; },
     (view, intake) => { if (intake) view.job.resource_id = "another-analysis"; },
     (view, intake) => { if (!intake) view.job.kind = "training"; },
     (view, intake) => { if (intake) view.snapshot_sha256 = "ff".repeat(32); },
@@ -284,6 +288,7 @@ test("burst records refusals and checks admitted jobs after submission and polli
     const snapshot = state[request.params.tags.owner].anchor;
     const id = "job-" + index;
     const view = {analysis_id: id, snapshot_id: snapshot.id, snapshot_sha256: snapshot.digest,
+      run_id: "burst", step_count: 1, instrument_ids: [],
       job: {kind: "analysis", resource_id: id, operation_id: id, state: "queued", model, launch_source: {channel: "api", command: null}}};
     admitted.set(id, view);
     return {status: 202, json: () => view};
@@ -324,6 +329,7 @@ test("journey deadlines include the terminal poll and the result download", asyn
       const id = "job-" + owner;
       const snapshot = "snapshot-" + owner;
       const view = {analysis_id: id, snapshot_id: snapshot, snapshot_sha256: digest,
+        run_id: "inputs/anchor.json", step_count: 256, instrument_ids: [],
         job: {kind: "analysis", resource_id: id, operation_id: id, model, launch_source: {channel: "api", command: null}}};
       switch (name) {
         case "active analyses":
@@ -372,6 +378,7 @@ test("browse setup verifies the first owner's job after the second submission fa
   const digest = "ab".repeat(32);
   const model = {model_version_id: "fixture-model", bundle_sha256: digest, inference_policy_sha256: digest};
   const view = {analysis_id: "analysis-1", snapshot_id: "first", snapshot_sha256: digest,
+    run_id: "inputs/anchor.json", step_count: 256, instrument_ids: [],
     job: {kind: "analysis", resource_id: "analysis-1", operation_id: "op-1", model, state: "queued", launch_source: {channel: "api", command: null}}};
   http.request = (_method, _url, _body, {tags: {name, owner}}) => {
     switch (name) {
@@ -432,16 +439,20 @@ test("a journey thresholds all iterations and checks both owners after drain", a
 });
 
 test("concurrent uploads verify distinct owner/fixture IDs and stable IDs on replay", async () => {
-  const {client, http} = await testJourney("uploads");
-  let batches = 0;
-  http.batch = requests => {
-    assert.equal(requests.length, 4);
-    assert.deepEqual(Array.from(requests, r => r.params.tags.owner), ["first","first","second","second"]);
-    batches++;
-    return requests.map((_, i) => ({status:201, timings: {duration:4}, json: () => ({
-      snapshot_id: batches === 2 && i === 3 ? "incorrect-replay" : String(i), content_sha256:"ab".repeat(32),
-    })}));
-  };
-  assert.throws(() => client.default({}), /Repeated upload changed snapshot identity/);
-  assert.equal(batches, 2);
+  for (const corrupt of ["snapshot_id", "content_sha256"]) {
+    const {client, http} = await testJourney("uploads");
+    let batches = 0;
+    http.batch = requests => {
+      assert.equal(requests.length, 4);
+      assert.deepEqual(Array.from(requests, r => r.params.tags.owner), ["first","first","second","second"]);
+      batches++;
+      return requests.map((_, i) => {
+        const saved = {snapshot_id: String(i), content_sha256: "ab".repeat(32)};
+        if (batches === 2 && i === 3) saved[corrupt] = "incorrect-replay";
+        return {status: 201, timings: {duration: 4}, json: () => saved};
+      });
+    };
+    assert.throws(() => client.default({}), /Repeated upload changed snapshot identity/);
+    assert.equal(batches, 2);
+  }
 });

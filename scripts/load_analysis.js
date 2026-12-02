@@ -203,6 +203,7 @@ function submitAndVerify(snapshot) {
     (expectedPolicy !== undefined && resolved.inference_policy_sha256 !== expectedPolicy)) {
     fail("Accepted analysis differs from submission");
   }
+  checkStatus(analysis, { id, operation, snapshot, pinned: resolved });
   const created = creationTime(analysis.job.created_at);
   const latest = snapshot.latest;
   if (latest && (id === latest.id || created.millis < latest.time.millis ||

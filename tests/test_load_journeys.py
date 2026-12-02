@@ -44,12 +44,12 @@ def test_corrupt_marker_preserves_later_verifications(tmp_path: Path) -> None:
     collect = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_journeys.py"))[
         "collect_journey_evidence"
     ]
-    valid = {"phase": "burst", "analysis_id": str(UUID(int=2))}
+    valid = {"phase": "burst-second-anchor", "analysis_id": str(UUID(int=2))}
     (tmp_path / "console.log").write_bytes(
         b"REGIMEX_VERIFIED {}\nREGIMEX_VERIFIED " + json.dumps(valid).encode()
     )
     with pytest.raises(ValueError, match="line 1"):
-        collect(tmp_path, interrupted=True)
+        collect(tmp_path, "burst", interrupted=True)
     assert json.loads((tmp_path / "verified.jsonl").read_bytes()) == valid
 
 
@@ -90,11 +90,22 @@ def test_timeout_preserves_verified_jobs_and_original_error(
     ("extra", "error"),
     [
         ({}, "without exercising"),
+        (
+            {
+                name: {"count": 1}
+                for name in (
+                    "journey_jobs_requested",
+                    "journey_capacity_refusals",
+                    "journeys_verified",
+                )
+            },
+            "verified, cancelled and refused",
+        ),
         ({"journey_jobs_cancelled": {"count": False}}, "invalid k6 counter"),
     ],
 )
 def test_successful_k6_exit_with_empty_or_invalid_evidence_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: dict[str, dict[str, bool]], error: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: dict[str, dict[str, int]], error: str
 ) -> None:
     pytest.importorskip("numpy")
     from regimex import market_export
@@ -122,3 +133,14 @@ def test_successful_k6_exit_with_empty_or_invalid_evidence_fails(
     )
     with pytest.raises(ValueError, match=error):
         run("browse", tmp_path, {}, "k6")
+
+
+def test_verification_marker_from_a_different_journey_is_excluded(tmp_path: Path) -> None:
+    collect = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_journeys.py"))[
+        "collect_journey_evidence"
+    ]
+    marker = {"phase": "browse-first-anchor", "analysis_id": str(UUID(int=2))}
+    (tmp_path / "console.log").write_text("REGIMEX_VERIFIED " + json.dumps(marker) + "\n")
+    with pytest.raises(ValueError, match="line 1"):
+        collect(tmp_path, "burst")
+    assert not (tmp_path / "verified.jsonl").read_bytes()

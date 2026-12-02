@@ -121,7 +121,9 @@ function jobFrom(response, snapshot, start) {
       (__ENV.REGIMEX_LOAD_EXPECTED_POLICY_SHA256 && pinned.inference_policy_sha256 !== __ENV.REGIMEX_LOAD_EXPECTED_POLICY_SHA256)) {
     fail("Accepted analysis differs from requested snapshot or model");
   }
-  return { id: view.analysis_id, operation: view.job.operation_id, snapshot, pinned, start };
+  const job = { id: view.analysis_id, operation: view.job.operation_id, snapshot, pinned, start };
+  checkStatus(view, job);
+  return job;
 }
 
 function submit(jobs, snapshot, key = crypto.randomUUID()) {
@@ -343,7 +345,7 @@ function uploads() {
   const snapshots = http.batch(requests).map((r, i) => savedSnapshot(r, items[i].owner, items[i].kind, start));
   if (new Set(snapshots.map(s => s.id)).size !== items.length) fail("Distinct owner/snapshot pairs shared an ID");
   for (const [i, response] of http.batch(requests).entries()) {
-    if (response.status !== 201 || response.json().snapshot_id !== snapshots[i].id) fail("Repeated upload changed snapshot identity");
+    if (response.status !== 201 || response.json().snapshot_id !== snapshots[i].id || response.json().content_sha256 !== snapshots[i].digest) fail("Repeated upload changed snapshot identity");
   }
   runAndDrain(jobs => {
     for (const snapshot of [snapshots[0], snapshots[3]]) submit(jobs, snapshot);

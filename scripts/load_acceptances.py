@@ -27,7 +27,12 @@ def collect_acceptances(directory: Path, phase: str) -> None:
     recorded = 0
     marker_error = None
     if console.is_file():
-        with console.open("rb") as lines, jobs_path.open("a") as jobs:
+        with console.open("rb") as lines, jobs_path.open("ab+") as jobs:
+            # JSONL permits an unterminated final record; append a delimiter before the next one.
+            if jobs.tell():
+                jobs.seek(-1, 2)
+                if jobs.read(1) != b"\n":
+                    jobs.write(b"\n")
             for line in lines:
                 if not line.startswith(b"REGIMEX_ACCEPTED "):
                     continue
@@ -38,7 +43,7 @@ def collect_acceptances(directory: Path, phase: str) -> None:
                     if not isinstance(record["analysis_id"], str):
                         raise ValueError("analysis_id must be a UUID string")
                     identity = UUID(record["analysis_id"])
-                except (ValueError, KeyError, TypeError) as exc:
+                except (ValueError, KeyError, TypeError, RecursionError) as exc:
                     marker_error = marker_error or f"{phase}: invalid acceptance marker: {exc}"
                     continue
                 recorded += 1
@@ -47,7 +52,9 @@ def collect_acceptances(directory: Path, phase: str) -> None:
                 seen.add(identity)
                 earlier_phase = previous.get(identity)
                 if earlier_phase is None:
-                    jobs.write(json.dumps(record) + "\n")
+                    jobs.write(
+                        (json.dumps({"phase": phase, "analysis_id": str(identity)}) + "\n").encode()
+                    )
                 elif earlier_phase != phase:
                     marker_error = marker_error or (
                         f"{phase}: analysis ID {identity} already accepted in {earlier_phase}"

@@ -109,5 +109,12 @@ export function checkStatus(view, { id, operation, snapshot, pinned }) {
       !sameMetadata(pinned, view.job.model)) {
     fail("Status differs from the accepted analysis, operation, snapshot or model");
   }
+  const source = snapshot.source;
+  if (source && (view.source_id !== source.source_id || view.run_id !== source.run_id ||
+      view.source_snapshot_id !== source.snapshot_id)) fail("Status source differs from the submitted export");
+  if (snapshot.grid && (view.step_count !== snapshot.grid.step_count ||
+      !sameMetadata(view.instrument_ids, snapshot.instruments.map(item => item.instrument_id)))) {
+    fail("Status grid differs from the submitted export");
+  }
   checkAnalysisJob(view.job, id);
 }
