@@ -10,7 +10,13 @@
     if (value < 1 && value > 0.9995) return String(value);
     return value.toFixed(3);
   }
-  const percent = value => value === null ? "—" : `${(100 * value).toFixed(1)}%`;
+  function percent(value) {
+    if (value === null) return "—";
+    const rounded = (100 * value).toFixed(1);
+    if (value > 0 && rounded === "0.0") return "<0.1%";
+    if (value < 1 && rounded === "100.0") return ">99.9%";
+    return `${rounded}%`;
+  }
   const table = (id, headings, rows) => {
     const element = document.createElement("table");
     const head = element.createTHead().insertRow();
@@ -113,7 +119,7 @@
     const metric = document.getElementById("metric-kind").value;
     table("directions", ["Model / direction", "Precision", "Recall", "F1", "Reference count", "Predicted count", "Matched"], evaluations.flatMap(item => first.segment_metrics.class_names.map(direction => {
       const values = item[metric].per_class[direction];
-      return [`${item.model_version_id} / ${direction}`, number(values.precision), number(values.recall), number(values.f1), values.support, values.predicted, values.matched];
+      return [`${item.model_version_id} / ${direction}`, number(values.predicted ? values.precision : null), number(values.support ? values.recall : null), number(values.f1), values.support, values.predicted, values.matched];
     })));
   };
   document.getElementById("metric-kind").addEventListener("change", directions);

@@ -1,8 +1,10 @@
 """Keep offline training imports opt-in and tie external scores to the frozen model."""
 
+import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -117,7 +119,7 @@ def test_controlled_reports_preserve_the_failed_gate_and_original_bytes(
             "decline": False,
         },
     }
-    data = {
+    data: dict[str, Any] = {
         "challenger": "forest",
         "freeze_sha256": digest(freeze),
         "plan_sha256": protocol,
@@ -138,12 +140,20 @@ def test_controlled_reports_preserve_the_failed_gate_and_original_bytes(
         read_external_evaluations(
             manifest, selection_file=None, native_final=None, controlled_final=report
         )
+    pooled = data["results"]["forest"]["interval"]["pooled"]
+    pooled.update(class_names=["sideways", "growth", "decline"], per_class={})
+    write_json(report, data)
+    with pytest.raises(ValueError, match="Invalid controlled_transfer"):
+        read_external_evaluations(manifest, **options)
     write_json(report, {**data, "plan_sha256": "4" * 64})
     with pytest.raises(ValueError, match="Invalid controlled_transfer"):
         read_external_evaluations(manifest, **options)
 
 
-@pytest.mark.parametrize("change", ["score", "population", "ok"])
+@pytest.mark.parametrize(
+    "change",
+    ["score", "population", "short", "unmatched_short", "steps", "protocol", "lengths", "ok"],
+)
 def test_native_import_reconciles_the_original_experiment_counts(
     tmp_path: Path, change: str
 ) -> None:
@@ -168,6 +178,19 @@ def test_native_import_reconciles_the_original_experiment_counts(
             "experiment_counts": {"forest": {"group-1": [1, 0, 0] * 3 + [0] * 11}},
         },
     )
+    data = json.loads(result.read_bytes())
+    counts = data["experiment_counts"]["forest"]["group-1"]
+    if change == "short":
+        counts[9:11] = [3, 2]
+    elif change == "unmatched_short":
+        counts[9:11] = [0, 1]
+    elif change == "steps":
+        counts[12] = 4
+    elif change == "protocol":
+        data["protocol_sha256"] = "9" * 64
+    elif change == "lengths":
+        data["lengths"] = {"256": 3}
+    write_json(result, data)
     if change == "ok":
         (evidence,) = read_external_evaluations(
             manifest, selection_file=freeze, native_final=result, controlled_final=None
@@ -178,3 +201,13 @@ def test_native_import_reconciles_the_original_experiment_counts(
             read_external_evaluations(
                 manifest, selection_file=freeze, native_final=result, controlled_final=None
             )
+
+
+@pytest.mark.parametrize("data", [b'{"challenger":"a","challenger":"b"}', b'{"value":NaN}'])
+def test_external_evidence_rejects_ambiguous_json(tmp_path: Path, data: bytes) -> None:
+    from regimex.external_evaluations import read_evidence_file
+
+    path = tmp_path / "report.json"
+    path.write_bytes(data)
+    with pytest.raises(ValueError, match="JSON"):
+        read_evidence_file(path)

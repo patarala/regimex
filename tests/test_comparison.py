@@ -72,7 +72,7 @@ def test_comparison_preserves_downloads_and_escapes_embedded_script(tmp_path: Pa
             "paired-comparisons.json",
         )
     }
-    assert manifest["version"] == "model-comparison/2.4"
+    assert manifest["version"] == "model-comparison/2.5"
     paired = json.loads((target / "paired-comparisons.json").read_text())
     assert paired[0]["reference_model_version_id"] == "baseline"
     assert paired[0]["candidate_model_version_id"] == "tcn"
@@ -127,6 +127,8 @@ const get = id => {
 const data = JSON.parse(payload);
 data.paired_comparisons[0].metrics.segment_macro_f1.delta = -0.00003;
 data.evaluations[0].segment_macro_f1 = 0.99999;
+data.evaluations[0].coverage.eligible_prediction_coverage = 0.99999;
+data.evaluations[0].segment_metrics.per_class.sideways.predicted = 0;
 get("comparison-data").textContent = JSON.stringify(data);
 get("paired-metric").value = "segment_macro_f1";
 get("metric-kind").value = "segment_metrics";
@@ -136,6 +138,8 @@ vm.runInNewContext(fs.readFileSync(path.join(directory, "comparison.js"), "utf8"
 });
 console.log(JSON.stringify({
   population: get("population").textContent, note: get("paired-note").textContent,
+  coverage: get("durations").children[0].children[1].children[1].children[6].textContent,
+  precision: get("directions").children[0].children[1].children[0].children[1].textContent,
   delta: get("paired").children[0].children[1].children[0].children[1].children[0].textContent,
   score: get("overview").children[0].children[1].children[0].children[1].children[0].textContent,
 }));
@@ -144,6 +148,8 @@ console.log(JSON.stringify({
         [node, "-e", script, str(target)], capture_output=True, text=True, check=True, timeout=10
     )
     displayed = json.loads(executed.stdout)
+    assert displayed["coverage"] == ">99.9%"
+    assert displayed["precision"] == "—"
     assert float(displayed["delta"]) == -0.00003
     assert float(displayed["score"]) == 0.99999
     assert "do not include training-seed variation" in displayed["note"]

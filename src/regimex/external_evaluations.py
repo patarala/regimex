@@ -11,6 +11,7 @@ from pydantic import Field
 from regimex.contracts import Identifier, StrictModel
 from regimex.mixed_scores import interval_macro_f1, source_macro_f1
 from regimex.operations import Sha256
+from regimex.score_contracts import DirectionScores
 from regimex.storage import read_file
 
 Score = Annotated[float, Field(ge=0, le=1)]
@@ -34,7 +35,20 @@ class ExternalEvaluation(StrictModel):
 
 def read_evidence_file(path: Path) -> tuple[dict[str, Any], str]:
     data = read_file(path, 8 * 1024**2)
-    report = json.loads(data)
+
+    def unique_fields(items: list[tuple[str, Any]]) -> dict[str, Any]:
+        fields = dict(items)
+        if len(fields) != len(items):
+            raise ValueError("Duplicate JSON field in external evidence")
+        return fields
+
+    def invalid_number(token: str) -> None:
+        raise ValueError(f"Invalid JSON number in external evidence: {token}")
+
+    try:
+        report = json.loads(data, object_pairs_hook=unique_fields, parse_constant=invalid_number)
+    except RecursionError:
+        raise ValueError("External evidence exceeds the supported JSON nesting depth") from None
     if not isinstance(report, dict):
         raise ValueError("Expected a JSON object in the external comparison")
     return report, hashlib.sha256(data).hexdigest()
@@ -72,6 +86,15 @@ def _check_native_counts(
             or any(type(n) is not int or n < 0 for n in row)
         ):
             raise ValueError("Invalid native experiment counts")
+        matched_short, reference_short = row[9:11]
+        if matched_short > min(row[0], reference_short) or reference_short - matched_short > row[2]:
+            raise ValueError("Short sideways counts exceed their interval population")
+        step_rows = (row[11:14], row[14:17], row[17:20])
+        missed = sum(fn for _, _, fn in step_rows)
+        if sum(fp for _, fp, _ in step_rows) > missed or any(
+            fp > missed - fn for _, fp, fn in step_rows
+        ):
+            raise ValueError("Step confusion counts cannot come from the same reference population")
         for i, count in enumerate(row):
             pooled[i] += count
     segment_counts = [pooled[i : i + 3] for i in (0, 3, 6)]
@@ -137,12 +160,34 @@ def read_external_evaluations(
                     ):
                         raise ValueError("Inconsistent native qualification checks")
                 protocol = frozen["protocol_sha256"]
+                if report.get("protocol_sha256", protocol) != protocol:
+                    raise ValueError("Native protocol differs from selection")
+                if "lengths" in report:
+                    lengths = report["lengths"]
+                    if (
+                        not isinstance(lengths, dict)
+                        or any(
+                            not size.isascii()
+                            or not size.isdecimal()
+                            or int(size) < 1
+                            or type(members) is not int
+                            or members < 1
+                            for size, members in lengths.items()
+                        )
+                        or sum(lengths.values()) != count
+                    ):
+                        raise ValueError("Length strata disagree with the native experiment count")
             else:
                 protocol = report["plan_sha256"]
                 if frozen.get("controlled_plan_sha256", protocol) != protocol:
                     raise ValueError("Controlled plan differs from selection")
                 count = report["paired_paths"]
-                interval = report["results"][candidate]["interval"]["pooled"]["macro_f1"]
+                pooled = report["results"][candidate]["interval"]["pooled"]
+                # Compact historical reports contain only the final macro score.
+                if "per_class" in pooled or "class_names" in pooled:
+                    interval = DirectionScores.model_validate(pooled).macro_f1
+                else:
+                    interval = pooled["macro_f1"]
                 point = None
                 passed = _controlled_passed(report, candidate)
             result = ExternalEvaluation(

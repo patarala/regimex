@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import Field, JsonValue, model_validator
 
 from regimex.contracts import Identifier
 from regimex.directions import DIRECTION_NAMES
@@ -19,71 +19,25 @@ from regimex.operations import Sha256
 from regimex.paired_scores import compare_interval_scores, paired_draws
 from regimex.report_assets import report_assets
 from regimex.report_licenses import license_notices
+from regimex.score_contracts import (
+    ClassScore,
+    Count,
+    DirectionName,
+    DirectionScores,
+    MetricRecord,
+    Score,
+)
 from regimex.storage import content_hash, digest, output_directory, write_json
 
-COMPARISON_VERSION = "model-comparison/2.4"
-Score = Annotated[float, Field(ge=0, le=1)]
-Count = Annotated[int, Field(ge=0)]
-DirectionName = Literal["sideways", "growth", "decline"]
+COMPARISON_VERSION = "model-comparison/2.5"
 
 
-class _Metric(BaseModel):
-    model_config = ConfigDict(extra="ignore", strict=True, allow_inf_nan=False)
-
-
-class _ClassScore(_Metric):
-    precision: Score
-    recall: Score
-    f1: Score
-    support: Count
-    predicted: Count
-    matched: Count
-
-    @model_validator(mode="after")
-    def valid_counts(self) -> Self:
-        if self.matched > min(self.support, self.predicted):
-            raise ValueError("matched count exceeds reference or prediction support")
-        denominator = self.support + self.predicted
-        expected = 2 * self.matched / denominator if denominator else 0.0
-        precision = self.matched / self.predicted if self.predicted else 0.0
-        recall = self.matched / self.support if self.support else 0.0
-        if not all(
-            math.isclose(actual, wanted, abs_tol=1e-12)
-            for actual, wanted in (
-                (self.f1, expected),
-                (self.precision, precision),
-                (self.recall, recall),
-            )
-        ):
-            raise ValueError("class scores disagree with their counts")
-        return self
-
-
-class _DirectionScores(_Metric):
-    macro_f1: Score
-    per_class: dict[DirectionName, _ClassScore]
-    class_names: list[DirectionName]
-    iou_threshold: Score | None = None
-
-    @model_validator(mode="after")
-    def complete_classes(self) -> Self:
-        if tuple(self.class_names) != DIRECTION_NAMES or set(self.per_class) != set(
-            DIRECTION_NAMES
-        ):
-            raise ValueError("evaluation must contain the declared three direction classes")
-        if not math.isclose(
-            self.macro_f1, sum(item.f1 for item in self.per_class.values()) / 3, abs_tol=1e-12
-        ):
-            raise ValueError("macro-F1 disagrees with the three class scores")
-        return self
-
-
-class _IntervalAgreement(_Metric):
+class _IntervalAgreement(MetricRecord):
     macro: Score
     per_class: dict[DirectionName, Score]
     defined: bool
 
-    def check_population(self, intervals: _DirectionScores) -> None:
+    def check_population(self, intervals: DirectionScores) -> None:
         if set(self.per_class) != set(DIRECTION_NAMES) or not math.isclose(
             self.macro, sum(self.per_class.values()) / len(DIRECTION_NAMES), abs_tol=1e-12
         ):
@@ -104,7 +58,7 @@ class _IntervalAgreement(_Metric):
             raise ValueError("interval agreement availability disagrees with the interval counts")
 
 
-class _BoundaryScores(_Metric):
+class _BoundaryScores(MetricRecord):
     precision: Score
     recall: Score
     f1: Score
@@ -116,7 +70,7 @@ class _BoundaryScores(_Metric):
 
     @model_validator(mode="after")
     def consistent_counts(self) -> Self:
-        values = _ClassScore(
+        values = ClassScore(
             precision=self.precision,
             recall=self.recall,
             f1=self.f1,
@@ -131,7 +85,7 @@ class _BoundaryScores(_Metric):
         return self
 
 
-class _LagSummary(_Metric):
+class _LagSummary(MetricRecord):
     count: Count
     mean_steps: float | None
     median_steps: float | None
@@ -144,7 +98,7 @@ class _LagSummary(_Metric):
     late_count: Count
 
 
-class _Alignment(_Metric):
+class _Alignment(MetricRecord):
     matched: Count
     unmatched_reference_count: Count
     unmatched_prediction_count: Count
@@ -167,7 +121,7 @@ class _TypedBoundaryScores(_BoundaryScores):
         return self
 
 
-class _LengthSummary(_Metric):
+class _LengthSummary(MetricRecord):
     interval_count: Count
     minimum_steps: Count | None
     median_steps: Annotated[float, Field(ge=0)] | None
@@ -219,7 +173,7 @@ class _LengthSummary(_Metric):
         )
 
 
-class _Fragmentation(_Metric):
+class _Fragmentation(MetricRecord):
     reference: _LengthSummary
     predicted: _LengthSummary
     predicted_to_reference_interval_ratio: Annotated[float, Field(ge=0)] | None
@@ -241,7 +195,7 @@ class _Fragmentation(_Metric):
         return self
 
 
-class _Coverage(_Metric):
+class _Coverage(MetricRecord):
     observed_step_count: Annotated[int, Field(gt=0)]
     reference_classified_step_count: Count
     predicted_classified_step_count: Count
@@ -266,7 +220,7 @@ class _Coverage(_Metric):
         return self
 
 
-class _Confidence(_Metric):
+class _Confidence(MetricRecord):
     segment_draws_pcg64: list[Score] | None = None
     seed: Count
     repetitions: Annotated[int, Field(gt=0)]
@@ -325,7 +279,7 @@ class _Confidence(_Metric):
         return self
 
 
-class _Experiment(_Metric):
+class _Experiment(MetricRecord):
     reference_source: ReferenceSource | None = None
     experiment_id: str
     reference_grid_sha256: Sha256
@@ -379,7 +333,7 @@ class _Experiment(_Metric):
         return self
 
 
-class _Evaluation(_Metric):
+class _Evaluation(MetricRecord):
     evaluation_version: Literal["2.3", "2.4", "2.5"]
     scope: Literal["fixed_model_validation", "controlled_final_benchmark"]
     model_version_id: Identifier
@@ -400,9 +354,9 @@ class _Evaluation(_Metric):
     primary_metric: Literal["segment_macro_f1", "equal_source_macro_f1"] = "segment_macro_f1"
     segment_macro_f1: Score
     point_macro_f1: Score
-    segment_metrics: _DirectionScores
+    segment_metrics: DirectionScores
     interval_agreement: _IntervalAgreement | None = None
-    point_metrics: _DirectionScores
+    point_metrics: DirectionScores
     boundary_metrics: _BoundaryScores
     typed_boundary_metrics: _TypedBoundaryScores
     fragmentation: _Fragmentation
