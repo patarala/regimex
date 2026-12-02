@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,7 @@ def rollout(
     standby: bool = False,
     next_states: str = "",
     states_after_up: str = "",
+    project: Mapping[str, object] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
     docker = tmp_path / "docker"
     docker.write_text(
@@ -29,7 +31,9 @@ def rollout(
         "args = sys.argv[1:]\n"
         "assert os.environ['COMPOSE_FILE'] == 'compose.yaml:compose.s3.yaml'\n"
         "assert os.environ['COMPOSE_PROJECT_NAME'] == 'lab'\n"
-        "if args[0] == 'inspect':\n"
+        "if args[:2] == ['image', 'inspect']:\n"
+        "    pass\n"
+        "elif args[0] == 'inspect':\n"
         "    prior = open('calls.jsonl').read()\n"
         "    changed = os.environ['NEXT_STATES'] if '\"inspect\"' in prior else ''\n"
         "    if '\"up\"' in prior: changed = os.environ['STATES_AFTER_UP'] or changed\n"
@@ -41,6 +45,10 @@ def rollout(
         "    assert args[:3] == ['compose', '--profile', 'service']\n"
         "    args = args[3:]\n"
         "    if args[:2] == ['--profile', 'standby']: args = args[2:]\n"
+        "    if args[:2] == ['-f', '-']:\n"
+        "        args = args[2:]\n"
+        "        with open('probe-project.json', 'w') as f: json.dump(json.load(sys.stdin), f)\n"
+        "    if args[0] == 'config': print(os.environ['PROJECT_CONFIG'])\n"
         "    if '--services' in args and os.environ['HAS_STANDBY'] == '1': print('api-standby')\n"
         "    if args[0] == 'ps': print('existing-container')\n"
         "with open('calls.jsonl', 'a') as out: print(json.dumps(args), file=out)\n"
@@ -59,6 +67,8 @@ def rollout(
         HAS_STANDBY=str(int(standby)),
         REGIMEX_HAPROXY_SOCKET="",
         FAIL=fail,
+        PROJECT_CONFIG=json.dumps(project),
+        DOCKER_DEFAULT_PLATFORM="",
     )
     result = subprocess.run(
         [sys.executable, str(SCRIPT), *roles], cwd=tmp_path, env=env, capture_output=True, text=True
@@ -110,6 +120,70 @@ def test_failed_build_or_schema_probe_keeps_running_services(tmp_path: Path, fai
     assert result.returncode and "compose failed" in result.stderr
     assert ["build", "analysis-worker"] in calls
     assert all(args[0] != "up" for args in calls)
+
+
+def test_prebuilt_rollout_checks_only_selected_images_before_schema_probes(tmp_path: Path) -> None:
+    cpu = {
+        "image": "example/cpu:release-2",
+        "build": {"target": "worker"},
+        "platform": "linux/amd64",
+    }
+    api = {"image": "example/web:release-2", "build": {"target": "api"}}
+    project = {
+        "name": "lab",
+        "services": {
+            "api": api,
+            "analysis-worker": cpu,
+            "admin-worker": cpu,
+            "migrate": {"image": "example/migrate:release-2"},
+            "postgres": {"image": "postgres:16"},
+        },
+        "secrets": {"dsn": {"file": "/deployment/secrets/dsn"}},
+    }
+    roles = ["api", "analysis-worker", "admin-worker"]
+    result, calls = rollout(
+        tmp_path,
+        ["--no-build", *roles],
+        states="\n".join(f"{r} False running" for r in roles),
+        project=project,
+    )
+    assert result.returncode == 0, result.stderr
+    actions = [c for c in calls if c[0] not in {"ps", "inspect"}]
+    assert actions[:3] == [
+        ["config", "--format", "json", *roles],
+        ["image", "inspect", "--format", "{{.Id}}", api["image"]],
+        ["image", "inspect", "--platform", "linux/amd64", "--format", "{{.Id}}", cpu["image"]],
+    ]
+    assert [a[0] for a in actions[3:]] == ["run"] * 3 + ["up"] * 3
+    for action in actions[3:]:
+        assert action[action.index("--pull") + 1] == "never"
+    probes = json.loads((tmp_path / "probe-project.json").read_text())
+    assert probes["name"] == project["name"] and probes["secrets"] == project["secrets"]
+    assert probes["services"]["api"] == {"image": api["image"]}
+    assert probes["services"]["admin-worker"] == {"image": cpu["image"], "platform": "linux/amd64"}
+
+
+@pytest.mark.parametrize("reason", ["missing", "no_tag", "probe_failed"])
+def test_prebuilt_rollout_never_replaces_after_a_failed_preflight(
+    tmp_path: Path, reason: str
+) -> None:
+    service = {"build": {"context": "."}} if reason == "no_tag" else {"image": "new:cpu"}
+    project = {"services": {"api": {"image": "new:api"}, "analysis-worker": service}, "name": "lab"}
+    failure = {
+        "missing": "image inspect --format {{.Id}} new:cpu",
+        "no_tag": "",
+        "probe_failed": "run --rm",
+    }[reason]
+    result, calls = rollout(
+        tmp_path,
+        ["--no-build", "api", "analysis-worker"],
+        states="api False running\nanalysis-worker False running",
+        project=project,
+        fail=failure,
+    )
+    assert result.returncode != 0
+    assert not any(c[0] in {"build", "up"} for c in calls)
+    assert any(c[0] == "run" for c in calls) == (reason == "probe_failed")
 
 
 def test_failed_api_update_stops_before_writer(tmp_path: Path) -> None:
@@ -299,3 +373,85 @@ def test_replacement_needs_a_new_balancer_readiness_check(monkeypatch: pytest.Mo
     with pytest.raises(ValueError, match="become ready"):
         balancer.replace("api-standby", lambda: commands.append(("replace", "")))
     assert commands == [("state", "drain"), ("replace", ""), ("health", "down")]
+
+
+def test_prebuilt_probe_preserves_resolved_compose_literals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import runpy
+    import shutil
+    from typing import Any
+
+    compose = ["docker", "compose", "--profile", "service"]
+    if (
+        not shutil.which("docker")
+        or subprocess.run(
+            ["docker", "compose", "version"], capture_output=True, timeout=30
+        ).returncode
+    ):
+        pytest.skip("The Docker Compose plugin is required to resolve the deployment")
+
+    literal = "literal-$-${TRAP}-$$"
+    escaped = literal.replace("$", "$$")
+    (tmp_path / f"{literal}.env").write_text(f"FROM_FILE='{literal}'\n")
+    (tmp_path / literal).write_text("fixture")
+    project = {
+        "name": "probe-fixture",
+        "services": {
+            "api": {
+                "profiles": ["service"],
+                "image": "example/probe:local",
+                "build": ".",
+                "env_file": [f"./{escaped}.env"],
+                "environment": {literal: escaped},
+                "labels": {literal: escaped},
+                "command": ["sh", "-c", f"echo '{escaped}'"],
+                "volumes": [f"./{escaped}:/fixture/{escaped}:ro"],
+                "secrets": ["input"],
+            }
+        },
+        "secrets": {"input": {"file": f"./{escaped}"}},
+    }
+    source = tmp_path / "compose.json"
+    source.write_text(json.dumps(project))
+    for key in os.environ.copy():
+        if key.startswith("COMPOSE_"):
+            monkeypatch.delenv(key)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("COMPOSE_FILE", str(source))
+    monkeypatch.setenv("TRAP", "unexpected-interpolation")
+    config = ["config", "--format", "json", "api"]
+    expected = json.loads(subprocess.check_output([*compose, *config], timeout=30))
+    service = expected["services"]["api"]
+    del service["build"]
+    assert service["environment"] == {escaped: escaped, "FROM_FILE": escaped}
+    assert service["labels"] == {escaped: escaped}
+    assert service["command"] == ["sh", "-c", f"echo '{escaped}'"]
+    assert Path(service["volumes"][0]["source"]).name == escaped
+    assert service["volumes"][0]["target"] == f"/fixture/{escaped}"
+    assert Path(expected["secrets"]["input"]["file"]).name == escaped
+
+    run = subprocess.run
+
+    def run_without_daemon(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+        if args[:2] == ["docker", "image"]:
+            assert args == [
+                "docker",
+                "image",
+                "inspect",
+                "--format",
+                "{{.Id}}",
+                "example/probe:local",
+            ]
+            return subprocess.CompletedProcess(args, 0)
+        kwargs["timeout"] = 30
+        return run(args, **kwargs)
+
+    monkeypatch.delenv("DOCKER_DEFAULT_PLATFORM", raising=False)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(subprocess, "run", run_without_daemon)
+        probe = runpy.run_path(str(SCRIPT))["prebuilt_probe_project"](["api"])
+    actual = json.loads(
+        subprocess.check_output([*compose, "-f", "-", *config], input=probe, timeout=30)
+    )
+    assert actual == expected

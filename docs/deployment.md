@@ -332,7 +332,7 @@ publication and does not test remote worker environments or prediction quality.
 
 For a change compatible with the running schema, queue payloads and saved data,
 open the new checkout with the deployment's Compose configuration. Keep the same
-project name (`COMPOSE_PROJECT_NAME` when set), secrets, image tag and environment.
+project name (`COMPOSE_PROJECT_NAME` when set), secrets and storage configuration.
 Give each installation on a shared engine its own `REGIMEX_IMAGE_TAG`.
 For S3, keep `COMPOSE_FILE=compose.yaml:compose.s3.yaml` and the provider settings.
 Run one update at a time.
@@ -352,10 +352,35 @@ python3 deploy/update_components.py analysis-worker admin-worker
 docker compose --profile ops build ops && python3 deploy/update_components.py api analysis-worker
 ```
 
+On a host that also trains models, prepare images on a separate machine of
+the same target platform. For an API-only release, build and export its image
+on the build machine using the release's Git commit as the tag.
+
+```sh
+export REGIMEX_IMAGE_TAG=$(git rev-parse --short=12 HEAD)
+docker compose --profile service build api
+docker image save --output /tmp/regimex-api.tar "regimex-api:$REGIMEX_IMAGE_TAG"
+```
+
+Transfer the archive to `/tmp/regimex-api.tar` on the service host. From the same release checkout,
+load it and run the update. The helper checks the local images and the database
+before replacing a process. It leaves the running version in service if an
+image is missing. When Compose or `DOCKER_DEFAULT_PLATFORM` selects a specific
+platform, inspecting that variant requires Docker Engine API 1.49 or later.
+For worker updates, also stage the corresponding `regimex-cpu` image. Set the
+HAProxy socket as described below when using two API listeners.
+[Docker image inspection options](https://docs.docker.com/reference/cli/docker/image/inspect/#options)
+
+```sh
+export REGIMEX_IMAGE_TAG=$(git rev-parse --short=12 HEAD)
+docker image load --input /tmp/regimex-api.tar
+python3 deploy/update_components.py --no-build api
+```
+
 Select any combination of `api`, `analysis-worker`, `admin-worker` and
 `maintenance-worker` on a single-host deployment. For multiple nodes, use
 the [per-node rollout procedure](multi-host.md#route-and-verify-traffic).
-The helper builds each required image once and checks the
+By default the helper builds each required image once. It checks the
 installed schema, queue schema and restore state from the new image before
 replacing a container. It preserves the current replica count of each selected
 role, including workers scaled with `--scale`. PostgreSQL keeps serving traffic.
@@ -483,7 +508,10 @@ any other manual `--scale SERVICE=COUNT` settings on the `up` command.
 )
 ```
 
-Verify a saved-model analysis before reopening intake.
+If the installation used the standby before maintenance, recreate it from the
+same image with `docker compose --profile standby up --detach --wait --force-recreate --no-deps api-standby`.
+Check that HAProxy sees both listeners as ready. Verify a saved-model analysis
+before reopening intake.
 
 ### Worker shutdown and recovery
 
@@ -501,12 +529,15 @@ Logs are bounded JSON with route templates, status and elapsed time; credentials
 request bodies and arbitrary query strings are excluded. Docker rotates its local
 logs. Protect logs as operational data.
 
-Before maintenance, take the API out of service and drain or cancel queued work.
-Stop the remaining writers and confirm their status.
+Before offline maintenance on a single host, block public intake at the
+balancer or direct listener, then drain or cancel queued work. Stop both API
+roles and the workers. The stop command also covers installations where a
+standby has never been started. Confirm their status before recording the
+maintenance attestation.
 
 ```sh
-docker compose stop api analysis-worker admin-worker maintenance-worker
-docker compose --profile service ps --all
+docker compose --profile service --profile standby stop api api-standby analysis-worker admin-worker maintenance-worker
+docker compose --profile service --profile standby ps --all
 ```
 
 On SIGTERM a worker stops fetching jobs and waits for its current job. Compose

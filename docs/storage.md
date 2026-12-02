@@ -225,6 +225,8 @@ also verify the complete journal.
 For backup or orphan cleanup, stop new intake and drain or cancel pending work.
 Then stop every writer, including API instances, workers, schedulers and external
 upload or cleanup processes. For restore, stop processes that use the target.
+On a load-balanced single host this includes the standby API. Verify both
+listeners have stopped using the [single-host shutdown commands](deployment.md#worker-shutdown-and-recovery).
 Ensure exclusive access to the object namespace. Record the actual stop time
 in a private JSON attestation.
 

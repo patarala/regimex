@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shlex
 import subprocess
@@ -26,9 +27,40 @@ BUILDERS = {
 COMPOSE = ["docker", "compose", "--profile", "service"]
 
 
-def run(*args: str) -> None:
-    print(shlex.join([*COMPOSE, *args]), flush=True)
-    subprocess.run([*COMPOSE, *args], check=True)
+def run(*args: str, project: bytes | None = None) -> None:
+    compose = [*COMPOSE, "-f", "-"] if project is not None else COMPOSE
+    command = [*compose, *args]
+    print(shlex.join(command), flush=True)
+    subprocess.run(command, input=project, check=True)
+
+
+def prebuilt_probe_project(roles: list[str]) -> bytes:
+    resolved = subprocess.check_output([*COMPOSE, "config", "--format", "json", *roles])
+    # Compose's renderer escapes dollars everywhere. Its reader only expands
+    # values, so restore literal keys (including label and environment names).
+    project = json.loads(
+        resolved,
+        object_hook=lambda fields: {key.replace("$$", "$"): value for key, value in fields.items()},
+    )
+    images: set[tuple[str, str | None]] = set()
+    for role in roles:
+        service = project["services"][role]
+        image = service.get("image")
+        if not image:
+            raise ValueError(f"{role} requires an explicit Compose image for --no-build.")
+        platform = service.get("platform") or os.environ.get("DOCKER_DEFAULT_PLATFORM")
+        if (image, platform) not in images:
+            args = ["--platform", platform] if platform else []
+            subprocess.run(
+                ["docker", "image", "inspect", *args, "--format", "{{.Id}}", image],
+                stdout=subprocess.DEVNULL,
+                check=True,
+            )
+            images.add((image, platform))
+        # Compose run can build an unavailable image even with --pull never.
+        # Its --no-deps probe must have no build recipe for the selected role.
+        service.pop("build", None)
+    return json.dumps(project).encode()
 
 
 def replicas(roles: list[str], *, updated: Sequence[str] = ()) -> dict[str, set[str]]:
@@ -58,7 +90,7 @@ def replicas(roles: list[str], *, updated: Sequence[str] = ()) -> dict[str, set[
     return containers
 
 
-def update(roles: list[str], balancer: Balancer | None = None) -> None:
+def update(roles: list[str], balancer: Balancer | None = None, *, no_build: bool = False) -> None:
     selected = [role for role in BUILDERS if role in roles]
     if balancer is not None:
         if "api" not in selected:
@@ -96,10 +128,26 @@ def update(roles: list[str], balancer: Balancer | None = None) -> None:
             )
         previous.update(current)
 
-    builders = dict.fromkeys(BUILDERS.get(role, "api") for role in selected)
-    run("build", *builders)
+    probe_project = None
+    if no_build:
+        probe_project = prebuilt_probe_project(selected)
+    else:
+        builders = dict.fromkeys(BUILDERS.get(role, "api") for role in selected)
+        run("build", *builders)
     for role in selected:
-        run("run", "--rm", "--no-deps", "-T", role, "service", "health", "--component", "database")
+        run(
+            "run",
+            "--rm",
+            "--no-deps",
+            *(("--pull", "never") if no_build else ()),
+            "-T",
+            role,
+            "service",
+            "health",
+            "--component",
+            "database",
+            project=probe_project,
+        )
     check_deployment(())
 
     def replace(role: str, index: int) -> None:
@@ -131,6 +179,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("roles", nargs="+", choices=BUILDERS, help="Service roles to update")
     parser.add_argument(
+        "--no-build", action="store_true", help="Use the selected services' local images"
+    )
+    parser.add_argument(
         "--haproxy-socket", type=Path, help="Roll both API listeners behind HAProxy"
     )
     parser.add_argument("--drain-timeout", type=int, default=180, help="Seconds per balancer wait")
@@ -145,6 +196,6 @@ if __name__ == "__main__":
             socket_path = Path(os.environ["REGIMEX_HAPROXY_SOCKET"])
         balancer = Balancer(socket_path, args.drain_timeout) if socket_path is not None else None
         with balancer.lock() if balancer is not None else nullcontext():
-            update(args.roles, balancer)
+            update(args.roles, balancer, no_build=args.no_build)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         sys.exit(f"Component update stopped: {exc}")
