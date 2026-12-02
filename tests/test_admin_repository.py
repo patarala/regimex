@@ -529,7 +529,7 @@ def test_evaluation_preserves_large_per_experiment_metrics(repository: AdminRepo
     assert repository.database.get_active_model() is None
 
 
-def test_oversized_evaluation_metrics_cannot_commit(repository: AdminRepository) -> None:
+def test_oversized_evaluation_metrics_or_report_cannot_commit(repository: AdminRepository) -> None:
     dataset, model = trained(repository)
     other = reference_record(dataset, "validation", "other-validation")
     repository.add_reference_set(principal(), other)
@@ -544,13 +544,14 @@ def test_oversized_evaluation_metrics_cannot_commit(repository: AdminRepository)
     run = repository.submit(principal(), spec, idempotency_key="oversized-evaluation")
     token = claim(repository, run.run_id)
     metrics: dict[str, JsonValue] = {"details": "x" * (16 * 1024 * 1024)}
-    record = evaluation_record(repository, dataset, model, run.run_id, metrics=metrics).model_copy(
-        update={
-            "report": object_info(f"evaluations/{run.run_id}/report.json", json_bytes(metrics)),
-        }
-    )
+    record = evaluation_record(repository, dataset, model, run.run_id, metrics=metrics)
     with pytest.raises(CapacityExceeded, match=r"Evaluation metrics.*16777216"):
         repository.complete_evaluation(run.run_id, token, record)
+    oversized_report = record.report.model_copy(update={"size_bytes": 16 * 1024**2 + 1})
+    with pytest.raises(CapacityExceeded, match="evaluation report exceeds"):
+        repository.complete_evaluation(
+            run.run_id, token, record.model_copy(update={"metrics": {}, "report": oversized_report})
+        )
     assert repository.get_run(principal(), run.run_id).operation.state == "running"
     with pytest.raises(NotFound):
         repository.get_evaluation(principal(), run.run_id)
