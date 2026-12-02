@@ -26,6 +26,7 @@ pytest.importorskip("alembic")
 
 from test_application_training import source
 
+from regimex import __version__
 from regimex.admin_contracts import (
     AdminKind,
     AdminRunRecord,
@@ -303,6 +304,7 @@ def test_generic_candidate_evaluate_publish_and_saved_analysis(
     )
     bundle = tmp_path / "exported-candidate"
     materialize_bundle(service.analysis_service.store, candidate, bundle)
+    assert json.loads((bundle / "manifest.json").read_bytes())["build_id"] == __version__
     reimported = service.analysis_service.register_bundle(
         principal,
         bundle,
@@ -555,7 +557,7 @@ def test_unversioned_jobs_replay_with_their_original_generator_and_reference_pol
     )
     assert (
         service.get_reference_set(principal, "new-labels").references.policy
-        == "retrospective-directions/3.1"
+        == "retrospective-directions/4.0"
     )
 
 

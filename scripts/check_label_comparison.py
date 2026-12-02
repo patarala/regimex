@@ -1,7 +1,6 @@
 """Compare interval scores on the outputs of check_execution_label_quality.py."""
 
 import argparse
-import json
 import re
 from pathlib import Path
 
@@ -11,6 +10,7 @@ from check_execution_labels import METHODS
 from confirm_trend_pauses import STRESS, STRESS_LENGTHS
 
 from regimex.directions import DIRECTION_NAMES
+from regimex.json_input import decode_json
 from regimex.storage import json_bytes
 
 
@@ -22,8 +22,12 @@ def macro_f1(counts):
     ).mean(-1)
 
 
-def paired_counts(observations, method, reference, size):
-    limit = max(STRESS_LENGTHS) if size == "stress" else int(size)
+def paired_counts(observations, method, reference, size, steps=None):
+    lengths = STRESS_LENGTHS if size == "stress" else (int(size),)
+    if steps is not None and (type(steps) is not int or steps not in lengths):
+        raise ValueError(f"Unexpected observation grid in {size}")
+    # Panels recorded before the row count was saved have only a panel-wide upper bound.
+    limit = max(lengths) if steps is None else steps
     counts = {}
     for name in (method, reference):
         raw = observations.get(name)
@@ -39,6 +43,12 @@ def paired_counts(observations, method, reference, size):
         ):
             raise ValueError(f"Invalid interval counts for {name} in {size}")
         counts[name] = np.asarray(raw, dtype=np.int64)
+        matrix = counts[name]
+        matched = matrix[:, 0].sum()
+        if matched + matrix[:, 1].sum() > limit or matched + matrix[:, 2].sum() > limit:
+            raise ValueError(
+                f"Interval counts for {name} exceed the number of grid steps in {size}"
+            )
     left, right = counts[method], counts[reference]
     if not np.array_equal(left[:, 0] + left[:, 2], right[:, 0] + right[:, 2]):
         raise ValueError("The methods were measured against different reference intervals")
@@ -80,7 +90,7 @@ def compare(files, method, reference):
     panels = {}
     implementation = None
     for path in files:
-        panel = json.loads(path.read_bytes())
+        panel = decode_json(path.read_bytes())
         size = panel["steps"]
         if size in panels or panel["class_order"] != list(DIRECTION_NAMES):
             raise ValueError(f"Repeated panel size or incompatible direction order in {path}")
@@ -95,7 +105,10 @@ def compare(files, method, reference):
             raise ValueError(f"Invalid producer fingerprints in {path}")
         if implementation is not None and hashes != implementation:
             raise ValueError("The panels were generated with different implementations")
-        if not {method, reference}.issubset(panel["methods"]):
+        methods = panel["methods"]
+        if not isinstance(methods, list) or not all(isinstance(m, str) for m in methods):
+            raise ValueError(f"Invalid panel methods in {path}")
+        if len(set(methods)) != len(methods) or not {method, reference}.issubset(methods):
             raise ValueError(f"The requested methods were not measured in {path}")
         implementation = hashes
         panels[size] = panel
@@ -108,13 +121,17 @@ def compare(files, method, reference):
     supported = {}
     for size in sizes:
         panel = panels[size]
+        if type(panel["groups"]) is not int or panel["groups"] < 1:
+            raise ValueError(f"Invalid seed group count in {size}")
         groups = {}
         for row in panel["records"]:
+            if type(row["seed"]) is not int or not 0 <= row["seed"] < 2**32:
+                raise ValueError(f"Invalid seed identifier in {size}")
             key = row["shape"], row["view"]
             group = groups.setdefault(row["seed"], {})
             if key in group:
                 raise ValueError(f"Repeated shape and view in seed {row['seed']}")
-            group[key] = paired_counts(row["counts"], method, reference, size)
+            group[key] = paired_counts(row["counts"], method, reference, size, row.get("steps"))
         if seen.intersection(groups) or len(groups) != panel["groups"] or not groups:
             raise ValueError(f"Repeated or missing seed groups in {size}")
         seen.update(groups)
@@ -139,6 +156,8 @@ def compare(files, method, reference):
     aggregates["known_drift"] = np.mean(list(aggregates.values()), axis=0)
     supported.update({size: supported[f"{size}/complete"] for size in sizes[:-1]})
     supported["known_drift"] = all(supported[size] for size in sizes[:-1])
+    aggregates["all_views"] = np.mean(list(cells.values()), axis=0)
+    supported["all_views"] = all(supported.values())
     results = {}
     for key, (selected, previous) in (cells | aggregates).items():
         delta = selected - previous

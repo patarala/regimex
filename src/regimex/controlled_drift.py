@@ -11,6 +11,7 @@ from regimex.directions import (
     AnalysisConfig,
     DirectionAnnotations,
     MixedDirectionPolicy,
+    is_mixed_direction_policy,
 )
 from regimex.exports import (
     ExportInstrument,
@@ -171,6 +172,8 @@ def drift_annotations(
     policy: MixedDirectionPolicy = MIXED_DIRECTION_POLICY,
 ) -> DirectionAnnotations:
     """Release latent directions only for a complete reproduction of the recorded native path."""
+    if not is_mixed_direction_policy(policy):
+        raise ValueError("Controlled-drift references require a mixed reference policy")
     steps = export.time_grid.step_count
     seed = drift_seed(export.source.run_id, steps)
     reproduced, directions = _simulate(seed, steps)

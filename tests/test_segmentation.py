@@ -3,7 +3,7 @@
 import json
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from itertools import accumulate
 
@@ -103,6 +103,37 @@ def test_fit_quality_of_a_small_trend_scales_with_its_variance(
     assert [item.direction for item in previous.intervals] == [Direction.SIDEWAYS]
     flat = segmentation.annotate(experiment([float(prices[0])] * 32), config)
     assert [item.direction for item in flat.intervals] == [Direction.SIDEWAYS]
+
+
+def test_execution_support_is_distinct_from_price_coverage_and_unknown_activity() -> None:
+    prices = [100.0] * 8 + [102.0] * 12 + [105.0] * 12
+    counts = [int(step in (0, 8, 20)) for step in range(len(prices))]
+    sparse = experiment(prices, counts)
+    (interval,) = segmentation.annotate(sparse).intervals
+    assert interval.status == "observed" and interval.direction == Direction.SIDEWAYS
+    assert interval.statistics.price_coverage == 1.0
+    unknown = experiment(prices, [None] * len(prices))
+    assert segmentation.annotate(unknown).intervals[0].direction == Direction.GROWTH
+
+
+def test_unversioned_annotation_document_keeps_its_original_policy() -> None:
+    data = experiment([100.0] * 64)
+    old = segmentation.annotate(data, policy="retrospective-directions/3.1")
+    restored = DirectionAnnotations.model_validate_json(old.model_dump_json(exclude={"policy"}))
+    assert restored == old
+
+
+def test_annotation_grid_rejects_undeclared_observations_and_duplicate_instruments() -> None:
+    data = experiment([100.0] * 32)
+    marked = segmentation.annotate(data)
+    other = data.observations[0].model_copy(update={"instrument_id": "B/Q"})
+    extra = replace(data, observations=(*data.observations, other))
+    duplicate = replace(data, instruments=(*data.instruments, data.instruments[0]))
+    for grid, error in ((extra, "undeclared instrument"), (duplicate, "more than once")):
+        with pytest.raises(ValueError, match=error):
+            marked.validate_for(grid)
+        with pytest.raises(ValueError, match=error):
+            segmentation.annotate(grid)
 
 
 def test_close_prices_preserve_change_and_return_variability() -> None:
@@ -414,7 +445,7 @@ def test_previous_annotation_shape_is_rejected(change: str) -> None:
 @pytest.mark.parametrize("previous", ["1.0", "2.0"])
 def test_previous_automatic_policy_is_not_silently_reinterpreted(previous: str) -> None:
     payload = segmentation.annotate(experiment([100.0] * 32)).model_dump(mode="json")
-    assert payload["policy"] == "retrospective-directions/3.1"
+    assert payload["policy"] == "retrospective-directions/4.0"
     payload["policy"] = f"retrospective-directions/{previous}"
     with pytest.raises(ValidationError, match="automatic policy"):
         DirectionAnnotations.model_validate_json(json.dumps(payload))

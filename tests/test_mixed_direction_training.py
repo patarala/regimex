@@ -95,13 +95,31 @@ def test_native_training_export_must_match_the_declared_seed(
     for seed in (7, 8):
         write_json(tmp_path / "annotations" / f"{seed}.json", labels.model_dump(mode="json"))
 
-    assert set(mixed.extract((original, reference, "export.json"), folder=tmp_path)) == {
+    assert set(
+        mixed.extract(
+            (original, reference, "export.json"), folder=tmp_path, reference_policy=labels.policy
+        )
+    ) == {
         "greedy",
         "multiscale",
     }
+    with pytest.raises(ValueError, match="training members"):
+        mixed.extract(
+            (original.model_copy(update={"partition": "validation"}), reference, "not-opened"),
+            folder=tmp_path,
+            reference_policy=labels.policy,
+        )
+    with pytest.raises(ValueError, match="training targets"):
+        mixed.extract(
+            (original, reference, "export.json"),
+            folder=tmp_path,
+            reference_policy="retrospective-directions/3.0",
+        )
     other = original.model_copy(update={"split_group": market_seed_group(8)})
     with pytest.raises(ValueError, match=r"declared split group|sampled market configuration"):
-        mixed.extract((other, reference, "export.json"), folder=tmp_path)
+        mixed.extract(
+            (other, reference, "export.json"), folder=tmp_path, reference_policy=labels.policy
+        )
 
 
 @pytest.mark.parametrize(

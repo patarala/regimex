@@ -8,6 +8,7 @@ from sys import float_info
 import numpy as np
 from numpy.typing import NDArray
 
+from regimex.annotation_plateaus import turning_plateau
 from regimex.contracts import Observation
 from regimex.directions import (
     DECODER_VERSION as DECODER_VERSION,
@@ -15,6 +16,7 @@ from regimex.directions import (
 from regimex.directions import (
     DIRECTION_NAMES,
     DIRECTION_POLICY,
+    DIRECTION_POLICY_3_1,
     PREVIOUS_DIRECTION_POLICY,
     AnalysisConfig,
     AnnotationGrid,
@@ -24,9 +26,11 @@ from regimex.directions import (
     DirectionInterval,
     DirectionSpan,
     IntervalStatus,
+    instrument_observations,
     observation_blocks,
     summarize_interval,
 )
+from regimex.observation_availability import known_no_executions
 
 # Keep a batch's candidate scores under 512 KiB unless one endpoint alone needs more.
 _DECODER_COST_BUFFER_ELEMENTS = 65_536
@@ -109,7 +113,12 @@ def _split_penalty(weight: float, size: int, noise: float) -> float:
         return math.inf
 
 
-def _pieces(values: NDArray[np.float64], config: AnalysisConfig) -> list[tuple[int, int]]:
+def _pieces(
+    values: NDArray[np.float64],
+    config: AnalysisConfig,
+    *,
+    price_coverage: NDArray[np.bool_] | None = None,
+) -> list[tuple[int, int]]:
     """Choose piece boundaries by minimizing line-fit error plus a penalty per split."""
     size = len(values)
     if size < 2 * config.min_duration:
@@ -121,6 +130,7 @@ def _pieces(values: NDArray[np.float64], config: AnalysisConfig) -> list[tuple[i
         np.concatenate((np.zeros(1), np.cumsum(array)))
         for array in (known, x * known, x * x * known, y, y * y, x * y)
     ]
+    coverage = prefix[0] if price_coverage is None else np.r_[0, np.cumsum(price_coverage)]
     returns = np.diff(values)
     returns = returns[np.isfinite(returns)]
     scale = config.noise_floor
@@ -130,7 +140,10 @@ def _pieces(values: NDArray[np.float64], config: AnalysisConfig) -> list[tuple[i
     if math.isinf(penalty):
         # A single eligible piece has no split cost, even when every split is prohibitive.
         count = int(known.sum())
-        if count < config.minimum_observations or count / size < config.minimum_price_coverage:
+        if (
+            count < config.minimum_observations
+            or coverage[-1] / size < config.minimum_price_coverage
+        ):
             raise ValueError(
                 "eligible observations cannot be partitioned with the configured constraints"
             )
@@ -157,7 +170,10 @@ def _pieces(values: NDArray[np.float64], config: AnalysisConfig) -> list[tuple[i
         sufficient = (
             (lengths >= config.min_duration)
             & (count >= config.minimum_observations)
-            & (count / lengths >= config.minimum_price_coverage)
+            & (
+                (coverage[stops, None] - coverage[None, :limit]) / lengths
+                >= config.minimum_price_coverage
+            )
         )
         options = np.where(sufficient, cost[:limit] + error + penalty, np.inf)
         best = np.argmin(options, axis=1)
@@ -186,13 +202,22 @@ class _FittedRun:
 
 
 def _directions(
-    values: NDArray[np.float64], config: AnalysisConfig, policy: AutomaticPolicy = DIRECTION_POLICY
+    values: NDArray[np.float64],
+    config: AnalysisConfig,
+    policy: AutomaticPolicy = DIRECTION_POLICY,
+    *,
+    price_coverage: NDArray[np.bool_] | None = None,
 ) -> list[tuple[int, int, Direction]]:
     groups: list[_FittedRun] = []
-    for start, stop in _pieces(values, config):
-        slope, fit = _fit(values[start:stop], policy)
+    for start, stop in _pieces(values, config, price_coverage=price_coverage):
+        piece = values[start:stop]
+        slope, fit = _fit(piece, policy)
         sign = int(np.sign(slope)) if fit >= config.minimum_directional_fit else 0
-        movement = slope * (stop - start - 1) if sign else 0.0
+        span = stop - start - 1
+        if price_coverage is not None and sign:
+            support = np.flatnonzero(np.isfinite(piece))
+            span = int(support[-1] - support[0])
+        movement = slope * span if sign else 0.0
         if groups and groups[-1].sign == sign:
             groups[-1].stop = stop
             groups[-1].log_movement += movement
@@ -258,6 +283,104 @@ def _interval(
     )
 
 
+def _plateaus(
+    rows: tuple[Observation, ...],
+    intervals: list[DirectionInterval],
+    config: AnalysisConfig,
+) -> list[DirectionInterval]:
+    from regimex.pause_shape_confirmation import confirm_pauses
+    from regimex.trend_pauses import scan_trend_pauses
+
+    scan = scan_trend_pauses(rows, intervals, config)
+    pauses = iter(confirm_pauses(scan, "shape-6"))
+    pause = next(pauses, None)
+    split = []
+
+    def eligible(start: int, stop: int) -> bool:
+        known = sum(row.last_price is not None for row in rows[start:stop])
+        return (
+            stop - start >= config.min_duration
+            and known >= config.minimum_observations
+            and known / (stop - start) >= config.minimum_price_coverage
+        )
+
+    for interval in intervals:
+        start = interval.start
+        while pause is not None and pause.start < interval.stop:
+            if eligible(start, pause.start) and eligible(pause.stop, interval.stop):
+                split.append(_interval(rows, start, pause.start, interval.direction, "observed"))
+                split.append(
+                    _interval(rows, pause.start, pause.stop, Direction.SIDEWAYS, "observed")
+                )
+                start = pause.stop
+            pause = next(pauses, None)
+        split.append(
+            interval
+            if start == interval.start
+            else _interval(rows, start, interval.stop, interval.direction, "observed")
+        )
+
+    result: list[DirectionInterval] = []
+    for right in split:
+        left = result[-1] if result else None
+        if (
+            left is not None
+            and left.direction in (Direction.GROWTH, Direction.DECLINE)
+            and right.direction in (Direction.GROWTH, Direction.DECLINE)
+            and left.direction != right.direction
+        ):
+            mid = right.start
+            start = max(left.start, mid - 3 * config.min_duration)
+            stop = min(right.stop, mid + 3 * config.min_duration)
+            block = rows[start:stop]
+            signal = _log_prices(block, config)
+            signal[[known_no_executions(row) for row in block]] = np.nan
+            if left.direction == Direction.DECLINE:
+                signal = -signal
+            plateau = turning_plateau(signal, mid - start, config)
+            if plateau is not None:
+                a, b = (start + edge for edge in plateau)
+                if eligible(left.start, a) and eligible(a, b) and eligible(b, right.stop):
+                    result[-1] = _interval(rows, left.start, a, left.direction, "observed")
+                    result.append(_interval(rows, a, b, Direction.SIDEWAYS, "observed"))
+                    result.append(_interval(rows, b, right.stop, right.direction, "observed"))
+                    continue
+        result.append(right)
+    return result
+
+
+def retrospective_intervals(
+    rows: tuple[Observation, ...],
+    config: AnalysisConfig,
+    policy: AutomaticPolicy = DIRECTION_POLICY,
+) -> tuple[DirectionInterval, ...]:
+    """Label one complete instrument grid using the specified reference policy."""
+    if policy not in (PREVIOUS_DIRECTION_POLICY, DIRECTION_POLICY_3_1, DIRECTION_POLICY):
+        raise ValueError("Choose a supported retrospective direction policy")
+    intervals = []
+    for start, stop, status in observation_blocks(rows, config):
+        if status != "observed":
+            intervals.append(_interval(rows, start, stop, None, status, policy=policy))
+            continue
+        block = rows[start:stop]
+        values = _log_prices(block, config)
+        coverage = None
+        if policy == DIRECTION_POLICY:
+            # A carried close is a known price but gives no new evidence about a slope.
+            coverage = np.isfinite(values)
+            values[[known_no_executions(row) for row in block]] = np.nan
+            if np.isfinite(values).sum() < config.minimum_observations:
+                intervals.append(
+                    _interval(rows, start, stop, Direction.SIDEWAYS, status, policy=policy)
+                )
+                continue
+        for left, right, direction in _directions(values, config, policy, price_coverage=coverage):
+            intervals.append(
+                _interval(rows, start + left, start + right, direction, status, policy=policy)
+            )
+    return tuple(_plateaus(rows, intervals, config) if policy == DIRECTION_POLICY else intervals)
+
+
 def annotate(
     experiment: AnnotationGrid,
     config: AnalysisConfig | None = None,
@@ -266,20 +389,9 @@ def annotate(
 ) -> DirectionAnnotations:
     """Label sustained price movements in each instrument's available blocks."""
     config = config or AnalysisConfig()
-    intervals = []
-    for instrument in experiment.instruments:
-        rows = tuple(
-            row for row in experiment.observations if row.instrument_id == instrument.instrument_id
-        )
-        for start, stop, status in observation_blocks(rows, config):
-            if status != "observed":
-                intervals.append(_interval(rows, start, stop, None, status, policy=policy))
-                continue
-            values = _log_prices(rows[start:stop], config)
-            for left, right, direction in _directions(values, config, policy):
-                intervals.append(
-                    _interval(rows, start + left, start + right, direction, status, policy=policy)
-                )
+    intervals: list[DirectionInterval] = []
+    for rows in instrument_observations(experiment).values():
+        intervals.extend(retrospective_intervals(tuple(rows), config, policy))
     result = DirectionAnnotations(
         experiment_id=experiment.experiment_id,
         policy=policy,

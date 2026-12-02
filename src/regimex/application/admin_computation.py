@@ -10,6 +10,7 @@ from uuid import NAMESPACE_URL, uuid5
 import numpy as np
 from pydantic import JsonValue, RootModel, TypeAdapter
 
+from regimex import __version__
 from regimex.admin_contracts import (
     AdminSpec,
     CatalogBinding,
@@ -51,7 +52,7 @@ from regimex.data_catalog import (
     seal_reference_set,
     validate_reference_membership,
 )
-from regimex.directions import DIRECTION_POLICY, DirectionAnnotations, is_mixed_direction_policy
+from regimex.directions import DirectionAnnotations, exchange_policy, is_mixed_direction_policy
 from regimex.exports import ExportV2
 from regimex.market_export import simulate_export
 from regimex.market_identity import (
@@ -312,9 +313,9 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
                     annotations = drift_annotations(source.export, spec.analysis, policy=policy)
                     annotations.validate_for(grid)
                 else:
-                    annotations = annotate(grid, spec.analysis, policy=DIRECTION_POLICY).model_copy(
-                        update={"policy": policy}
-                    )
+                    annotations = annotate(
+                        grid, spec.analysis, policy=exchange_policy(policy)
+                    ).model_copy(update={"policy": policy})
             else:
                 annotations = annotate(grid, spec.analysis, policy=policy)
             members.append(create_reference_member(member, annotations))
@@ -380,7 +381,8 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
                 verification_runtime=spec.inference_runtime,
                 selection_protocol=spec.selection_protocol,
                 analysis_profile_id=spec.analysis_profile_id,
-                build_id=spec.build_id,
+                # The worker may have been upgraded since the API accepted this run.
+                build_id=__version__,
             )
             with record_training_progress(root) as record:
                 result = train_candidate(

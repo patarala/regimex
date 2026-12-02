@@ -11,7 +11,6 @@ from check_annotation_penalties import FAMILIES, INSTRUMENT, NOISE, PathGrid, ca
 from regimex.contracts import Observation
 from regimex.directions import AnalysisConfig, Direction, DirectionInterval, summarize_interval
 from regimex.evaluation import _metrics, _segment_counts
-from regimex.segmentation import annotate
 from regimex.storage import digest, json_bytes, write_new_file
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -202,7 +201,7 @@ def paired_bounds(groups_by_shape):
 
 
 def score(folder):
-    from refine_trend_pauses import annotate_pauses
+    from refine_trend_pauses import annotate_pauses, baseline_annotations
 
     receipt = json.loads((folder / "freeze.json").read_bytes())
     if receipt != {"protocol": protocol(), "candidate_sha256": digest(CANDIDATE)}:
@@ -213,8 +212,8 @@ def score(folder):
         pairs = []
         for grid, expected in cases:
             variants = (
-                annotate(grid, CONFIG),
-                annotate(grid, lower_penalty),
+                baseline_annotations(grid, CONFIG),
+                baseline_annotations(grid, lower_penalty),
                 annotate_pauses(grid, CONFIG),
             )
             pairs.append([_segment_counts(expected, variant.intervals) for variant in variants])

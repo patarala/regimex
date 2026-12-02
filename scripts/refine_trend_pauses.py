@@ -5,8 +5,20 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from regimex.directions import AnalysisConfig, AnnotationGrid, Direction, DirectionInterval
+from regimex.directions import (
+    PREVIOUS_DIRECTION_POLICY,
+    AnalysisConfig,
+    AnnotationGrid,
+    Direction,
+    DirectionAnnotations,
+    DirectionInterval,
+)
 from regimex.segmentation import _fit, _interval, _log_prices, annotate
+
+
+def baseline_annotations(grid: AnnotationGrid, config: AnalysisConfig) -> DirectionAnnotations:
+    """Reproduce the exchange policy on which the version 1.0 pause experiment was frozen."""
+    return annotate(grid, config, policy=PREVIOUS_DIRECTION_POLICY)
 
 
 @dataclass(frozen=True)
@@ -73,7 +85,7 @@ def _pause(
                 or count < len(side) * config.minimum_price_coverage
             ):
                 break
-            slope, fit = _fit(side)
+            slope, fit = _fit(side, PREVIOUS_DIRECTION_POLICY)
             if fit < config.minimum_directional_fit or sign * slope * (len(side) - 1) < threshold:
                 break
         else:
@@ -83,7 +95,7 @@ def _pause(
 
 def annotate_pauses(grid: AnnotationGrid, config: AnalysisConfig) -> PauseAnnotations:
     """Apply the offline pause candidate to the observed trends in a baseline annotation."""
-    baseline = annotate(grid, config)
+    baseline = baseline_annotations(grid, config)
     by_instrument = {
         item.instrument_id: tuple(
             row for row in grid.observations if row.instrument_id == item.instrument_id
@@ -106,9 +118,30 @@ def annotate_pauses(grid: AnnotationGrid, config: AnalysisConfig) -> PauseAnnota
         start, stop = (run.start + i for i in limits)
         intervals.extend(
             (
-                _interval(rows, run.start, start, run.direction, "observed"),
-                _interval(rows, start, stop, Direction.SIDEWAYS, "observed"),
-                _interval(rows, stop, run.stop, run.direction, "observed"),
+                _interval(
+                    rows,
+                    run.start,
+                    start,
+                    run.direction,
+                    "observed",
+                    policy=PREVIOUS_DIRECTION_POLICY,
+                ),
+                _interval(
+                    rows,
+                    start,
+                    stop,
+                    Direction.SIDEWAYS,
+                    "observed",
+                    policy=PREVIOUS_DIRECTION_POLICY,
+                ),
+                _interval(
+                    rows,
+                    stop,
+                    run.stop,
+                    run.direction,
+                    "observed",
+                    policy=PREVIOUS_DIRECTION_POLICY,
+                ),
             )
         )
     result = baseline.model_copy(update={"intervals": tuple(intervals)})

@@ -9,6 +9,7 @@ from pathlib import Path
 from time import monotonic
 
 import numpy as np
+from snapshot_locations import snapshot_locations
 
 from regimex.application.analysis_computation import snapshot_inputs
 from regimex.backends import adaptive_forest, multiscale_segments, price_segments
@@ -20,7 +21,7 @@ from regimex.data_catalog import (
     create_reference_member,
     validate_reference_membership,
 )
-from regimex.directions import AnalysisConfig, DirectionAnnotations
+from regimex.directions import AnalysisConfig, DirectionAnnotations, is_mixed_direction_policy
 from regimex.evaluation import dense_labels
 from regimex.exports import load_export_v2
 from regimex.model_registry import AdaptiveParameters
@@ -38,8 +39,10 @@ CANDIDATES = {
 }
 
 
-def extract(item, *, folder, feature_sets=("greedy", "multiscale")):
+def extract(item, *, folder, reference_policy, feature_sets=("greedy", "multiscale")):
     member, reference, location = item
+    if member.partition != "train":
+        raise ValueError("Forest feature extraction accepts training members only")
     export = member.bind_export(load_export_v2(folder / location)).export
     labels = DirectionAnnotations.model_validate_json(
         (folder / "annotations" / f"{member.split_group.seed}.json").read_bytes()
@@ -48,6 +51,7 @@ def extract(item, *, folder, feature_sets=("greedy", "multiscale")):
         create_reference_member(member, labels) != reference
         or AnalysisConfig.model_validate(labels.policy_config) != PROFILE
         or labels.reference_kind != "automatic"
+        or labels.policy != reference_policy
     ):
         raise ValueError(f"Unregistered export or training targets for {member.snapshot_id}")
     labels.validate_for(SnapshotGrid.from_export(export), export_sha256=member.export_sha256)
@@ -75,20 +79,26 @@ def train(data: Path, workers: int) -> None:
         or references.content_sha256 != reservation["references_sha256"]["train"]
         or digest(folder / "locations.json") != reservation["locations_sha256"]["train"]
         or references.partition != "train"
+        or references.kind != "automatic"
+        or is_mixed_direction_policy(references.policy)
         or references.analysis_profile != PROFILE
     ):
         raise ValueError("Unexpected training population or reference profile")
     validate_reference_membership(dataset, references)
     members = [m for m in dataset.members if m.partition == "train"]
-    reference_by_source = {ref.source_namespace: ref for ref in references.members}
+    paths = snapshot_locations(locations, members)
     items = [
-        (m, reference_by_source[m.source_namespace], locations[m.source_namespace]) for m in members
+        (m, ref, paths[m.source_namespace, m.snapshot_id])
+        for m, ref in zip(members, references.members, strict=True)
     ]
     tables = {"greedy": [], "multiscale": []}
     started = monotonic()
     with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
         results = pool.map(
-            partial(extract, folder=folder), items, chunksize=2, buffersize=workers * 2
+            partial(extract, folder=folder, reference_policy=references.policy),
+            items,
+            chunksize=2,
+            buffersize=workers * 2,
         )
         for i, result in enumerate(results, 1):
             for name in tables:

@@ -17,7 +17,8 @@ def test_nested_populations_and_fixed_update_contrasts(monkeypatch: pytest.Monke
         return SimpleNamespace(
             step_count=steps,
             instrument_ids=tuple(range(instruments)),
-            source_namespace=str(seed),
+            source_namespace="market",
+            snapshot_id=str(seed),
             split_group=SimpleNamespace(seed=seed),
             partition=partition,
         )

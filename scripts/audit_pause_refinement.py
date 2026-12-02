@@ -11,12 +11,11 @@ import numpy as np
 from check_label_stability import SHORTER_THAN, quantize
 from compare_profile_21 import Corpus
 from compare_tcn_widths import PROFILE
-from refine_trend_pauses import annotate_pauses
+from refine_trend_pauses import annotate_pauses, baseline_annotations
 
 from regimex.data_catalog import SnapshotGrid
 from regimex.directions import DIRECTION_NAMES, DirectionInterval
 from regimex.evaluation import IOU_THRESHOLD, dense_labels, matched_interval_indices
-from regimex.segmentation import annotate
 from regimex.storage import digest, json_bytes, write_new_file
 
 MIXED_192 = "4ff45ca06aa65f3a5fddebb4045ecbb69617f286d4702d5ec67106e42c62e8f7"
@@ -68,9 +67,9 @@ def audit(corpus: Corpus):
         coarser, changed, known = quantize(grid)
         counts.rounded_known_closes += changed
         counts.known_closes += known
-        before, after = annotate(grid, PROFILE), annotate_pauses(grid, PROFILE)
+        before, after = baseline_annotations(grid, PROFILE), annotate_pauses(grid, PROFILE)
         rounded_before, rounded_after = (
-            annotate(coarser, PROFILE),
+            baseline_annotations(coarser, PROFILE),
             annotate_pauses(coarser, PROFILE),
         )
         before.model_copy(update={"intervals": after.intervals}).validate_for(grid)

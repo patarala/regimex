@@ -2,22 +2,37 @@
 
 import argparse
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 from numpy.typing import NDArray
 
 from regimex.contracts import Observation
 from regimex.data_catalog import SnapshotGrid
-from regimex.directions import AnalysisConfig, DirectionInterval, observation_blocks
+from regimex.directions import (
+    DIRECTION_POLICY,
+    DIRECTION_POLICY_3_1,
+    AnalysisConfig,
+    AutomaticPolicy,
+    DirectionInterval,
+    observation_blocks,
+)
 from regimex.exports import load_export_v2
 from regimex.observation_availability import known_no_executions
-from regimex.segmentation import _directions, _interval, _log_prices
+from regimex.segmentation import _directions, _interval, _log_prices, retrospective_intervals
 from regimex.storage import json_bytes, write_new_file
 
 PROFILE = AnalysisConfig(version="2.2")
 CANDIDATES = ("execution-median", "persistence", "combined")
 ACTIVITY_CAPS = {"activity-20": 0.20, "activity-50": 0.50, "activity-80": 0.80}
-METHODS = ("current", "median9", *CANDIDATES, *ACTIVITY_CAPS)
+METHODS = (
+    "current",
+    DIRECTION_POLICY_3_1,
+    DIRECTION_POLICY,
+    "median9",
+    *CANDIDATES,
+    *ACTIVITY_CAPS,
+)
 Floats = NDArray[np.float64]
 
 
@@ -64,6 +79,10 @@ def label_sequence(
     """Compare candidate fits while retaining raw observation statistics and availability."""
     if method not in METHODS:
         raise ValueError(f"Unknown label method {method!r}")
+    if method == "current":
+        return retrospective_intervals(rows, config)
+    if method in (DIRECTION_POLICY_3_1, DIRECTION_POLICY):
+        return retrospective_intervals(rows, config, cast(AutomaticPolicy, method))
     result = []
     for start, stop, status in observation_blocks(rows, config):
         if status != "observed":

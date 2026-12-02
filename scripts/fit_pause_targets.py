@@ -25,7 +25,7 @@ from regimex.model_registry import TCNParameters, TrainingRuntime
 from regimex.storage import output_directory
 
 DATASET = "4ff45ca06aa65f3a5fddebb4045ecbb69617f286d4702d5ec67106e42c62e8f7"
-ANNOTATOR = "49ddef90bf02af7595319006ea8d5e3070bf474c46e72cb435f406a3ba6d5c97"
+ANNOTATOR = "be6dd3c97d54e46a5d896aaed5a89391b69d1b3f699ff54b02b2cf53797b6955"
 PARAMETERS = TCNParameters(channels=48)
 TRAIN_RUNTIME = TrainingRuntime(threads=2)
 

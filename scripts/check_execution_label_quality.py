@@ -134,6 +134,10 @@ def producer_files():
         for name in (
             "directions.py",
             "segmentation.py",
+            "annotation_plateaus.py",
+            "pause_shape_confirmation.py",
+            "trend_pauses.py",
+            "features.py",
             "evaluation.py",
             "interval_agreement.py",
             "observation_availability.py",
@@ -157,8 +161,10 @@ def main():
     args = cli.parse_args()
     if args.crossed and args.steps != "stress":
         cli.error("--crossed applies to stress paths")
-    if args.groups < 1 or args.first_seed < 0 or len(set(args.methods)) != len(args.methods):
-        cli.error("Supply positive groups, a nonnegative seed and distinct methods")
+    if not 0 <= args.first_seed < args.first_seed + args.groups <= 2**32:
+        cli.error("The full seed range must fit unsigned 32-bit generator seeds")
+    if len(set(args.methods)) != len(args.methods):
+        cli.error("Supply distinct methods")
     fingerprints = producer_files()
     records = []
     for index in range(args.groups):
@@ -173,7 +179,7 @@ def main():
             for method in args.methods:
                 actual = label_sequence(rows, method)
                 counts[method] = _segment_counts(truth, actual).tolist()
-            records.append(dict(seed=seed, shape=shape, view=view, counts=counts))
+            records.append(dict(seed=seed, shape=shape, view=view, steps=len(rows), counts=counts))
     report = json_bytes(
         {
             "steps": args.steps,

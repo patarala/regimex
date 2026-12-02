@@ -66,7 +66,11 @@ def test_frozen_challenger_can_be_measured_when_release_wins_validation(
     monkeypatch.setattr(
         trial, "AdaptiveBackend", lambda: SimpleNamespace(load_bundle=lambda *a, **k: None)
     )
-    monkeypatch.setattr(trial, "development", lambda _: (None, None))
+    monkeypatch.setattr(
+        trial,
+        "development",
+        lambda _: (None, {"validation": SimpleNamespace(policy="retrospective-directions/3.0")}),
+    )
     monkeypatch.setattr(trial, "PartitionCorpus", lambda *args: None)
 
     def measure(corpus: object, references: object, models: dict[str, object]) -> None:
@@ -97,7 +101,9 @@ def test_partition_loader_limits_shared_catalog_to_its_own_locations(
     trial: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     roles = ("train", "validation", "test")
-    members = tuple(SimpleNamespace(partition=role, source_namespace=role) for role in roles)
+    members = tuple(
+        SimpleNamespace(partition=role, source_namespace=role, snapshot_id=role) for role in roles
+    )
     dataset = SimpleNamespace(content_sha256="shared", members=members)
     locations = {"validation": "exports/1.json"}
 
@@ -309,3 +315,34 @@ def test_synthetic_confirmation_cannot_certify_an_unknown_seed(trial: ModuleType
     )
     with pytest.raises(ValueError, match="generator seed for every member"):
         confirmation.audit_population(manifest, cohort, None)
+
+
+def test_large_population_member_must_replay_the_reserved_generator_grid(
+    trial: ModuleType, tmp_path: Path
+) -> None:
+    from test_data_catalog import snapshot
+
+    from regimex.data_catalog import create_snapshot_member
+
+    preparation = import_module("prepare_large_direction")
+    member = create_snapshot_member(snapshot(2), "train")
+    row = {
+        "partition": "train",
+        "seed": member.split_group.seed,
+        "steps": member.step_count,
+        "instruments": len(member.instrument_ids),
+    }
+    directory = tmp_path / "train" / "members"
+    directory.mkdir(parents=True)
+    (directory / f"{member.split_group.seed}.json").write_text(member.model_dump_json())
+    assert preparation.registered_member(tmp_path, row) == member
+    with pytest.raises(ValueError, match="reserved seed, partition or grid"):
+        preparation.registered_member(tmp_path, {**row, "steps": member.step_count + 1})
+
+
+def test_missing_frozen_reference_policy_is_detected_before_opening_a_snapshot(
+    trial: ModuleType,
+) -> None:
+    corpus = SimpleNamespace(exchange_policy=None)
+    with pytest.raises(ValueError, match="frozen exchange reference policy"):
+        list(trial.samples(corpus, None))

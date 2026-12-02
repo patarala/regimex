@@ -100,41 +100,44 @@ These paths expose prices and execution counts. They have no order book.
 
 ## Automatic reference labels
 
-The policy `retrospective-directions/3.1` supplies reproducible labels for
-training and evaluating models. It uses the same availability rules as the
-decoder. On each available block it divides log prices into pieces by fitting
-straight lines. Adding a piece incurs a penalty based on the local noise level.
+The exchange policy `retrospective-directions/4.0` fits straight lines to log
+prices on each available block. The price and activity columns serve different
+purposes. A carried close counts toward price coverage, but contributes no
+additional price measurement to the fit. When activity is unknown, the
+annotator can still use the published price. A block with fewer than four
+independent price measurements cannot establish a trend under the default
+profile and receives sideways if its prices otherwise meet the availability rule.
 
-To assign a direction, the policy estimates a slope in each piece. It also
-tries a line with the same slope on both sides of a single price-level change,
-with at least two observed prices per side. The simpler line wins if the
-residual errors agree within roundoff. This lets a price that moves once and
-then stays flat receive a sideways label despite a large end-to-end change.
+The policy penalizes each additional split according to local noise. Within a
+piece it compares a line with a line that can make one abrupt change in level.
+A single move followed by a flat price can therefore receive sideways. A slope
+must explain at least half the price variation under the default profile.
+Neighboring slopes of the same sign contribute their movement over the distance
+between their first and last supporting observations. A cumulative absolute
+log movement of at least `log1p(0.005)` establishes growth or decline.
 
-A slope must explain at least half of the price variation in its fit. Consecutive
-supported slopes of the same sign form a run. The policy adds their fitted log
-movements and assigns growth or decline when the absolute sum reaches
-`log1p(0.005)`. Profile 2.2 fits log price ratios relative to the first
-available price in the block. It accepts movements within floating-point
-roundoff of the threshold so that changing quote units preserves a borderline
-label. Other runs receive sideways.
+The annotator also tests for a horizontal stretch lasting one to two minimum
+interval durations. Inside a trend, executed prices must support the plateau
+and both flanks, and a flat middle must explain the data better than continued
+movement. Between opposite trends it compares a sharp turn with a flat top
+or bottom. Both fits see the same prices. A plateau needs a gain above the
+estimated noise and a middle slope smaller than one quarter of the weaker
+flank. Boundaries remain on the original time grid. Interval statistics use the
+original rows, including carried prices.
 
-The fit tolerance scales with the price variation in each piece. A steady
-rise of `1e-10` can therefore receive a growth label when the movement
-threshold is `1e-11`. Saved references from policy 3.0 retain their original
-labels. That version assigned R² = 0 for within-piece variance sums of at
-most `1e-18`, regardless of the movement threshold.
+New mixed preparations use `exchange-and-drift/2.0`. Exchange snapshots use
+policy 4.0. For a controlled-drift snapshot the service reproduces its latent
+path from the seed, checks the export digest and projects the known directions
+onto the available grid. The projection preserves duration and price-coverage
+constraints and has zero switch penalty. Exchange scores measure agreement
+with retrospective labels. Controlled-drift scores measure recovery of a
+known synthetic direction.
 
-New mixed preparations use the reference policy `exchange-and-drift/1.1`.
-Exchange experiments receive the retrospective labels above. For controlled
-drift, the service reproduces the path from its seed, checks the export digest
-and fits the generator's underlying directions to the available time grid under
-the profile's duration and price-coverage constraints. Policy 1.1 sets the
-switch penalty to zero for these references. Replaying a saved 1.0 job uses
-its original decoder switch penalty.
-A score on the exchange paths measures agreement with the retrospective
-labeling rule. A score on controlled drift measures recovery of a known
-synthetic direction.
+Saved references retain their policy. Exchange policies 3.0 and 3.1 count
+carried closes in the fits. Version 3.0 also uses its original absolute
+variance cutoff. Mixed policies 1.0 and 1.1 both use exchange policy 3.1.
+Only 1.0 applies the prediction switch penalty to its controlled references.
+[Reference policy comparison](evaluations/label-stability.md#execution-aware-reference-policy)
 
 To prepare an independent review with predictions hidden, run the following
 from the checkout with a new output directory.

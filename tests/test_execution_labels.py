@@ -71,7 +71,7 @@ def test_candidate_preserves_original_availability_and_interval_statistics(
     assert [r for r in changed if r.stop <= gap[0]] == [r for r in candidate if r.stop <= gap[0]]
 
 
-def test_stress_views_share_latent_pauses_and_full_activity_uses_the_current_rule(
+def test_stress_views_share_latent_pauses_and_full_activity_uses_the_original_rule(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pytest.importorskip("numpy")
@@ -84,7 +84,7 @@ def test_stress_views_share_latent_pauses_and_full_activity_uses_the_current_rul
     }
     original, truth = cases["stress"]
     assert audit.label_sequence(original, "activity-80") == audit.label_sequence(
-        original, "current"
+        original, "retrospective-directions/3.1"
     )
     spans = [(r.start, r.stop, r.direction) for r in truth]
     for view in ("dense", "sparse"):
@@ -92,3 +92,23 @@ def test_stress_views_share_latent_pauses_and_full_activity_uses_the_current_rul
         assert [(r.start, r.stop, r.direction) for r in reference] == spans
         assert any(r.trade_count == 0 for r in rows)
         assert all(r.last_price == original[r.step].last_price for r in rows if r.trade_count)
+
+
+def test_sparse_plateau_is_recovered_without_extending_an_observation_gap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("numpy")
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    audit = importlib.import_module("check_execution_label_quality")
+    rows, truth = next(
+        (rows, truth)
+        for shape, view, rows, truth in audit.stress_paths(3609702000, 0, crossed=True)
+        if shape == "plateau-32" and view == "sparse"
+    )
+    old = audit.label_sequence(rows, "retrospective-directions/3.1")
+    new = audit.label_sequence(rows, "retrospective-directions/4.0")
+    assert [s.direction for s in old] == ["decline"]
+    assert [s.direction for s in new] == [s.direction for s in truth]
+    assert (truth[1].start, truth[1].stop) == (67, 99)
+    assert abs(new[1].start - truth[1].start) <= 8
+    assert abs(new[1].stop - truth[1].stop) <= 8

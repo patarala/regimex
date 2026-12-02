@@ -54,13 +54,24 @@ def panels(tmp_path: Path) -> tuple[ModuleType, list[Path]]:
     return mod, files
 
 
-@pytest.mark.parametrize("change", ["fingerprint", "counts", "references", "methods"])
+@pytest.mark.parametrize(
+    "change", ["fingerprint", "counts", "references", "methods", "seed", "count", "grid", "steps"]
+)
 def test_label_panel_evidence_must_be_comparable(
     panels: tuple[ModuleType, list[Path]], change: str
 ) -> None:
     mod, files = panels
     data = json.loads(files[0].read_bytes())
     match change:
+        case "seed":
+            data["records"][0]["seed"] = "0"
+        case "count":
+            data["groups"] = True
+        case "grid":
+            data["records"][0]["steps"] = 1024
+        case "steps":
+            for counts in data["records"][0]["counts"].values():
+                counts[:] = [[200, 0, 0]] * 3
         case "fingerprint":
             data["files"]["a.py"] = "b" * 64
         case "counts":
@@ -70,7 +81,9 @@ def test_label_panel_evidence_must_be_comparable(
         case "methods":
             data["methods"] = ["current", "other"]
     write_json(files[0], data)
-    with pytest.raises(ValueError, match=r"implementations|counts|reference intervals|methods"):
+    with pytest.raises(
+        ValueError, match=r"implementations|counts|reference intervals|methods|seed|grid"
+    ):
         mod.compare(files, "combined", "current")
 
 

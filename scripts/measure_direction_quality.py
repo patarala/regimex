@@ -1,12 +1,12 @@
 """Score a saved bundle on the simulator references used in its original fit."""
 
 import argparse
-import json
-from collections import Counter, defaultdict
+from collections import defaultdict
 from pathlib import Path
 from typing import cast
 
 import numpy as np
+from snapshot_locations import snapshot_locations
 
 from regimex.application.analysis_computation import restore_bundle, snapshot_inputs
 from regimex.data_catalog import (
@@ -19,9 +19,10 @@ from regimex.data_catalog import (
     validate_reference_membership,
 )
 from regimex.direction_quality import DirectionQualityReport, GroupCounts, MeasuredCohort
-from regimex.directions import DIRECTION_NAMES, AutomaticPolicy
+from regimex.directions import DIRECTION_NAMES, AutomaticPolicy, is_mixed_direction_policy
 from regimex.evaluation import _segment_counts, probabilities_valid
 from regimex.exports import load_export_v2
+from regimex.json_input import decode_json
 from regimex.model_bundles import MAX_BUNDLE_MANIFEST_BYTES, ModelBundle
 from regimex.model_registry import ArchitectureRegistry, InferenceRuntime
 from regimex.segmentation import DecoderGrid, annotate
@@ -29,24 +30,8 @@ from regimex.storage import digest, json_bytes, read_file, write_new_file
 
 
 def export_paths(index: Path, members: tuple[SnapshotMember, ...]) -> list[Path]:
-    locations = json.loads(index.read_bytes())
-    if not isinstance(locations, dict):
-        raise ValueError("Snapshot locations must be a JSON object keyed by source namespace.")
-    per_source = Counter(member.source_namespace for member in members)
-    paths = []
-    for member in members:
-        namespace, snapshot = member.source_namespace, member.snapshot_id
-        entry = locations.get(namespace)
-        if isinstance(entry, dict):
-            entry = entry.get(snapshot)
-        elif isinstance(entry, str) and per_source[namespace] > 1:
-            raise ValueError(
-                f"Source {namespace!r} has multiple snapshots. Supply a path for each snapshot ID."
-            )
-        if not isinstance(entry, str) or not entry.strip():
-            raise ValueError(f"Missing export path for {namespace!r}, snapshot {snapshot!r}.")
-        paths.append(index.parent / entry)
-    return paths
+    paths = snapshot_locations(decode_json(index.read_bytes()), members)
+    return [index.parent / paths[m.source_namespace, m.snapshot_id] for m in members]
 
 
 def record_group(member, exposures):
@@ -71,6 +56,8 @@ def measure(dataset_path, references_path, locations_path, predictor, bundle, ru
     split = references.partition
     if split not in {"train", "validation"} or references.kind != "automatic":
         raise ValueError("Choose an automatic training or validation reference set.")
+    if is_mixed_direction_policy(references.policy):
+        raise ValueError("The simulator scorer requires an exchange-only reference policy.")
     # ReferenceSet validates the policy against its declared annotation kind.
     policy = cast(AutomaticPolicy, references.policy)
     training = bundle.training

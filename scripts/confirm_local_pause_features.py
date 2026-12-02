@@ -14,12 +14,12 @@ from confirm_pause_targets import score_groups, sequence_counts
 from confirm_tcn_widths import audit_population
 from confirm_training_populations import manifest
 from refine_model_intervals import refine_decoded
-from refine_trend_pauses import annotate_pauses
+from refine_trend_pauses import annotate_pauses, baseline_annotations
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
 from regimex.application.analysis_computation import snapshot_inputs
 from regimex.data_catalog import SnapshotGrid, content_hash
-from regimex.segmentation import annotate, decode
+from regimex.segmentation import decode
 from regimex.storage import output_directory
 
 PER_LENGTH = 48
@@ -134,7 +134,7 @@ def evaluate(corpus, models):
         source = corpus.snapshot(member)
         grid = SnapshotGrid.from_export(source.export)
         inputs = snapshot_inputs(source.export)
-        original = annotate(grid, PROFILE)
+        original = baseline_annotations(grid, PROFILE)
         refined = annotate_pauses(grid, PROFILE)
         probabilities = {
             name: model.predict(inputs, runtime=RUNTIME).reshape(

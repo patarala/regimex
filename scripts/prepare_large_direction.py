@@ -98,6 +98,7 @@ def reserve(
             "version": "direction-large/1",
             "generator_version": GENERATOR_VERSION,
             "analysis_profile": PROFILE.model_dump(mode="json"),
+            "reference_policy": DIRECTION_POLICY,
             "rng": "PCG64",
             "plan_seed": PLAN_SEED,
             "prior_sha256": content_hash(prior),
@@ -138,6 +139,24 @@ def remove_duplicate(output: Path, row: PopulationRow) -> None:
             path.unlink()
 
 
+def registered_member(output: Path, row: PopulationRow) -> SnapshotMember:
+    path = output / row["partition"] / "members" / f"{row['seed']}.json"
+    member = SnapshotMember.model_validate_json(path.read_bytes())
+    if (
+        member.partition,
+        member.split_group.seed,
+        member.step_count,
+        len(member.instrument_ids),
+    ) != (
+        row["partition"],
+        row["seed"],
+        row["steps"],
+        row["instruments"],
+    ):
+        raise ValueError("Snapshot membership differs from the reserved seed, partition or grid")
+    return member
+
+
 def resolve_duplicates(output: Path, rows: list[PopulationRow], prior_keys: set[str]) -> None:
     prior = json.loads((output / "prior.json").read_bytes())
     used_seeds = set(prior["excluded_seeds"]).union(row["seed"] for row in rows)
@@ -147,8 +166,7 @@ def resolve_duplicates(output: Path, rows: list[PopulationRow], prior_keys: set[
     replacements: list[Replacement] = []
     for index, row in enumerate(rows):
         while True:
-            path = output / row["partition"] / "members" / f"{row['seed']}.json"
-            member = SnapshotMember.model_validate_json(path.read_bytes())
+            member = registered_member(output, row)
             keys = {content_hash(k) for k in dataset_identity_keys((member,))}
             duplicates = keys & used_keys
             if not duplicates:
@@ -182,12 +200,7 @@ def resolve_duplicates(output: Path, rows: list[PopulationRow], prior_keys: set[
 
 
 def seal(output: Path, rows: list[PopulationRow], prior_keys: set[str]) -> None:
-    members = tuple(
-        SnapshotMember.model_validate_json(
-            (output / row["partition"] / "members" / f"{row['seed']}.json").read_bytes()
-        )
-        for row in rows
-    )
+    members = tuple(registered_member(output, row) for row in rows)
     if any(content_hash(key) in prior_keys for key in dataset_identity_keys(members)):
         raise ValueError("Generated population overlaps a recorded exposure")
     dataset = seal_dataset("direction-large-v1", members)
@@ -247,12 +260,15 @@ def main() -> None:
     parser.add_argument("--inventory", required=True, type=Path)
     parser.add_argument("--dataset", required=True, type=Path)
     parser.add_argument("--transfer", required=True, type=Path)
-    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--workers", type=int, choices=range(1, 5), default=4)
     args = parser.parse_args()
     rows, prior_keys = reserve(args.output, args.inventory, args.dataset, args.transfer)
     print(f"Reserved {len(rows)} experiments", flush=True)
     with ProcessPoolExecutor(max_workers=args.workers, mp_context=get_context("spawn")) as pool:
-        for index, _ in enumerate(pool.map(partial(generate, output=args.output), rows), start=1):
+        for index, _ in enumerate(
+            pool.map(partial(generate, output=args.output), rows, buffersize=args.workers * 2),
+            start=1,
+        ):
             if index % 96 == 0:
                 print(f"Completed {index}/{len(rows)}", flush=True)
     resolve_duplicates(args.output, rows, prior_keys)

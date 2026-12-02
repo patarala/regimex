@@ -22,6 +22,7 @@ from compare_temporal_architectures import (
 )
 from confirm_training_populations import contrast
 from direction_candidate_bundles import package_candidates
+from snapshot_locations import snapshot_locations
 from train_large_direction import CANDIDATES, SEED
 
 from regimex.application.analysis_computation import snapshot_inputs
@@ -38,7 +39,8 @@ from regimex.data_catalog import (
     create_reference_member,
     validate_reference_membership,
 )
-from regimex.directions import DirectionAnnotations
+from regimex.directions import DirectionAnnotations, is_mixed_direction_policy
+from regimex.exports import load_export_v2
 from regimex.model_bundles import TrainingEvidence
 from regimex.model_contracts import BundleProvenance
 from regimex.model_registry import AdaptiveParameters, SingleFitPolicy, TrainingRuntime
@@ -109,33 +111,51 @@ def development(data):
         )
         validate_reference_membership(dataset, refs[name])
         if (
-            refs[name].partition != name
+            refs[name].kind != "automatic"
+            or is_mixed_direction_policy(refs[name].policy)
+            or refs[name].partition != name
             or refs[name].analysis_profile != PROFILE
             or refs[name].content_sha256 != receipt["references_sha256"][name]
         ):
             raise ValueError(f"Unexpected reference set for {name}")
+    if refs["train"].policy != refs["validation"].policy:
+        raise ValueError("Training and validation use different exchange reference policies")
     return dataset, refs
 
 
 class PartitionCorpus(Corpus):
-    def __init__(self, data, partition, dataset):
+    def __init__(self, data, partition, dataset, exchange_policy=None):
         super().__init__(data / partition, expected_digest=dataset.content_sha256)
+        self.exchange_policy = exchange_policy
         self.members = tuple(m for m in self.dataset.members if m.partition == partition)
         if self.locations.keys() != {m.source_namespace for m in self.members}:
             raise ValueError(f"{partition} snapshot locations differ from the registered split")
+        self.paths = snapshot_locations(self.locations, self.members)
+
+    def snapshot(self, member):
+        path = self.paths[member.source_namespace, member.snapshot_id]
+        return member.bind_export(load_export_v2(self.output / path))
 
 
 def samples(corpus, references):
-    by_key = {r.source_namespace: r for r in references.members} if references else {}
+    if references is None and corpus.exchange_policy is None:
+        raise ValueError("The evaluation requires the frozen exchange reference policy")
+    by_key = (
+        {(r.source_namespace, r.snapshot_id): r for r in references.members} if references else {}
+    )
     for member in corpus.members:
         snapshot = corpus.snapshot(member)
         grid = SnapshotGrid.from_export(snapshot.export)
         if references is None:
-            labels = annotate(grid, PROFILE)
+            labels = annotate(grid, PROFILE, policy=corpus.exchange_policy)
         else:
             path = corpus.output / "annotations" / f"{member.split_group.seed}.json"
             labels = DirectionAnnotations.model_validate_json(path.read_bytes())
-            if create_reference_member(member, labels) != by_key[member.source_namespace]:
+            if (
+                labels.policy != references.policy
+                or create_reference_member(member, labels)
+                != by_key[(member.source_namespace, member.snapshot_id)]
+            ):
                 raise ValueError("Validation annotations differ from the registered references")
         if (
             labels.policy_config != PROFILE.model_dump(mode="json")
@@ -382,6 +402,8 @@ def score_frozen(data, output, control, frozen, *, validation_qualified, evidenc
             selection / "bundle", manifest_sha256=frozen["bundle_sha256"], runtime=RUNTIME
         ),
     }
+    dataset, references = development(data)
+    corpus = PartitionCorpus(data, "test", dataset, references["validation"].policy)
     opening = {"freeze_sha256": digest(freeze_path)}
     opened = output / "opened.json"
     if opened.exists():
@@ -389,8 +411,6 @@ def score_frozen(data, output, control, frozen, *, validation_qualified, evidenc
             raise ValueError("Final evaluation is complete or belongs to another freeze")
     else:
         write_new_file(opened, json_bytes(opening))
-    dataset, _ = development(data)
-    corpus = PartitionCorpus(data, "test", dataset)
     scores, groups = measure(corpus, None, models)
     paired = contrast(groups[CONTROL], groups[name])
     checks = qualification(scores[CONTROL], scores[name], paired)

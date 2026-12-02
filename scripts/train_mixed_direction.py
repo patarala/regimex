@@ -18,6 +18,7 @@ from latent_direction_training import (
     observations,
     recipe,
 )
+from snapshot_locations import snapshot_locations
 from train_large_direction import PROFILE, SEED, extract
 
 from regimex.backends import adaptive_forest, multiscale_segments, price_segments
@@ -28,6 +29,7 @@ from regimex.data_catalog import (
     content_hash,
     validate_reference_membership,
 )
+from regimex.directions import is_mixed_direction_policy
 from regimex.model_registry import AdaptiveParameters
 from regimex.storage import digest, output_directory, write_json
 
@@ -149,6 +151,8 @@ def fit(data, workers):
     if (
         labels.content_sha256 != reserve["references_sha256"]["train"]
         or labels.partition != "train"
+        or labels.kind != "automatic"
+        or is_mixed_direction_policy(labels.policy)
         or labels.analysis_profile != PROFILE
         or dataset.content_sha256 != training_receipt["dataset_sha256"]
         or dataset.content_sha256 != reserve["dataset_sha256"]
@@ -156,10 +160,13 @@ def fit(data, workers):
     ):
         raise ValueError("Native training partition differs from the reserved population")
     validate_reference_membership(dataset, labels)
-    ref = {r.source_namespace: r for r in labels.members}
     locations = json.loads((folder / "locations.json").read_bytes())
     members = [m for m in dataset.members if m.partition == "train"]
-    items = [(m, ref[m.source_namespace], locations[m.source_namespace]) for m in members]
+    paths = snapshot_locations(locations, members)
+    items = [
+        (m, ref, paths[m.source_namespace, m.snapshot_id])
+        for m, ref in zip(members, labels.members, strict=True)
+    ]
     latent_dir = data / "latent-training"
     manifest = json.loads((latent_dir / "manifest.json").read_bytes())
     records = manifest["members"]
@@ -180,7 +187,9 @@ def fit(data, workers):
         raise ValueError("Unexpected or overlapping latent train membership")
     with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
         native = []
-        native_features = partial(extract, folder=folder, feature_sets=("multiscale",))
+        native_features = partial(
+            extract, folder=folder, reference_policy=labels.policy, feature_sets=("multiscale",)
+        )
         for i, block in enumerate(
             pool.map(native_features, items, chunksize=2, buffersize=workers * 2), 1
         ):

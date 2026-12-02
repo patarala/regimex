@@ -3,6 +3,7 @@
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 from uuid import UUID
 
 import pytest
@@ -27,9 +28,11 @@ from regimex.data_catalog import (
 from regimex.directions import (
     DIRECTION_POLICY,
     MIXED_DIRECTION_POLICY,
+    MIXED_DIRECTION_POLICY_1_1,
     PREVIOUS_MIXED_DIRECTION_POLICY,
     AnalysisConfig,
     DirectionAnnotations,
+    MixedDirectionPolicy,
 )
 from regimex.exports import ExportPayloadV2, ExportV2, seal_export
 from regimex.market_identity import DRIFT_SOURCE_ID, drift_seed_group, imported_seed_group
@@ -82,6 +85,9 @@ def test_prediction_switch_penalty_preserves_observable_oracle_boundaries() -> N
     references.validate_for(SnapshotGrid.from_export(export))
     assert references.policy_config == config.model_dump(mode="json")
     assert references.intervals == drift_annotations(export, AnalysisConfig()).intervals
+    assert drift_annotations(export, config, policy=MIXED_DIRECTION_POLICY_1_1).intervals == (
+        references.intervals
+    )
     saved = drift_annotations(export, config, policy=PREVIOUS_MIXED_DIRECTION_POLICY)
     saved.validate_for(SnapshotGrid.from_export(export))
     assert content_hash(saved.model_dump(mode="json")) == (
@@ -256,3 +262,24 @@ def test_oracle_checks_the_actual_observations_when_export_digest_is_stale() -> 
     stale = export.model_copy(update={"observations": (changed, *export.observations[1:])})
     with pytest.raises(ValueError, match="differs from its declared"):
         drift_annotations(stale, AnalysisConfig())
+
+
+@pytest.mark.parametrize("policy", ["exchange-and-drift/1.0", "exchange-and-drift/1.1"])
+def test_historical_mixed_reference_replays_its_exchange_rule(policy: str) -> None:
+    from regimex.directions import exchange_policy, is_mixed_direction_policy
+
+    saved = ReferenceGenerationSpec.model_validate(
+        {"dataset_id": "d", "reference_set_id": "r", "partition": "validation", "policy": policy}
+    )
+    assert saved.saved_policy == policy
+    assert is_mixed_direction_policy(saved.saved_policy)
+    assert exchange_policy(saved.saved_policy) == "retrospective-directions/3.1"
+
+
+def test_oracle_cannot_issue_references_with_an_exchange_policy() -> None:
+    with pytest.raises(ValueError, match="mixed reference policy"):
+        drift_annotations(
+            drift_export(7, 64),
+            AnalysisConfig(),
+            policy=cast(MixedDirectionPolicy, DIRECTION_POLICY),
+        )

@@ -12,17 +12,25 @@ from pydantic import Field, JsonValue, model_validator
 from regimex.contracts import MAX_STEPS, Identifier, Instrument, Observation, StrictModel
 from regimex.observation_availability import known_no_executions
 
-type AutomaticPolicy = Literal["retrospective-directions/3.0", "retrospective-directions/3.1"]
+type AutomaticPolicy = Literal[
+    "retrospective-directions/3.0", "retrospective-directions/3.1", "retrospective-directions/4.0"
+]
 PREVIOUS_DIRECTION_POLICY: Literal["retrospective-directions/3.0"] = "retrospective-directions/3.0"
-DIRECTION_POLICY: Literal["retrospective-directions/3.1"] = "retrospective-directions/3.1"
-type MixedDirectionPolicy = Literal["exchange-and-drift/1.0", "exchange-and-drift/1.1"]
+DIRECTION_POLICY_3_1: Literal["retrospective-directions/3.1"] = "retrospective-directions/3.1"
+DIRECTION_POLICY: Literal["retrospective-directions/4.0"] = "retrospective-directions/4.0"
+type MixedDirectionPolicy = Literal[
+    "exchange-and-drift/1.0", "exchange-and-drift/1.1", "exchange-and-drift/2.0"
+]
 PREVIOUS_MIXED_DIRECTION_POLICY: Literal["exchange-and-drift/1.0"] = "exchange-and-drift/1.0"
-MIXED_DIRECTION_POLICY: Literal["exchange-and-drift/1.1"] = "exchange-and-drift/1.1"
+MIXED_DIRECTION_POLICY_1_1: Literal["exchange-and-drift/1.1"] = "exchange-and-drift/1.1"
+MIXED_DIRECTION_POLICY: Literal["exchange-and-drift/2.0"] = "exchange-and-drift/2.0"
 type ReferencePolicy = AutomaticPolicy | MixedDirectionPolicy
 SAVED_DIRECTION_POLICIES = (
     PREVIOUS_DIRECTION_POLICY,
+    DIRECTION_POLICY_3_1,
     DIRECTION_POLICY,
     PREVIOUS_MIXED_DIRECTION_POLICY,
+    MIXED_DIRECTION_POLICY_1_1,
     MIXED_DIRECTION_POLICY,
 )
 DEFAULT_ANALYSIS_PROFILE = "direction-32/2.2"
@@ -30,7 +38,16 @@ DECODER_VERSION = "duration-viterbi/1.0"
 
 
 def is_mixed_direction_policy(value: str) -> TypeIs[MixedDirectionPolicy]:
-    return value in (PREVIOUS_MIXED_DIRECTION_POLICY, MIXED_DIRECTION_POLICY)
+    return value in (
+        PREVIOUS_MIXED_DIRECTION_POLICY,
+        MIXED_DIRECTION_POLICY_1_1,
+        MIXED_DIRECTION_POLICY,
+    )
+
+
+def exchange_policy(policy: MixedDirectionPolicy) -> AutomaticPolicy:
+    """The exchange component is part of the saved mixed policy, including on retries."""
+    return DIRECTION_POLICY if policy == MIXED_DIRECTION_POLICY else DIRECTION_POLICY_3_1
 
 
 class AnnotationGrid(Protocol):
@@ -47,6 +64,20 @@ class AnnotationGrid(Protocol):
 
     @property
     def observations(self) -> Sequence[Observation]: ...
+
+
+def instrument_observations(experiment: AnnotationGrid) -> dict[str, list[Observation]]:
+    """Collect rows once, preserving instrument and timestamp order on the supplied grid."""
+    grouped: dict[str, list[Observation]] = {
+        item.instrument_id: [] for item in experiment.instruments
+    }
+    if len(grouped) != len(experiment.instruments):
+        raise ValueError("the annotation grid declares an instrument more than once")
+    for row in experiment.observations:
+        if row.instrument_id not in grouped:
+            raise ValueError("an observation belongs to an undeclared instrument")
+        grouped[row.instrument_id].append(row)
+    return grouped
 
 
 class Direction(StrEnum):
@@ -278,9 +309,11 @@ def _validate_interval_availability(
 
 
 def _validate_interval_statistics(
-    interval: DirectionInterval, observations: tuple[Observation, ...]
+    interval: DirectionInterval, observations: tuple[Observation, ...], policy: AutomaticPolicy
 ) -> None:
-    expected = summarize_interval(observations, interval.start, interval.stop).model_dump()
+    expected = summarize_interval(
+        observations, interval.start, interval.stop, policy=policy
+    ).model_dump()
     for name, actual in interval.statistics.model_dump().items():
         value = expected[name]
         if isinstance(actual, float) and isinstance(value, float):
@@ -295,6 +328,7 @@ def _validate_instrument_intervals(
     observations: tuple[Observation, ...],
     step_count: int,
     config: AnalysisConfig,
+    statistics_policy: AutomaticPolicy,
 ) -> None:
     if len(observations) != step_count:
         raise ValueError("observations must cover the complete grid")
@@ -312,7 +346,7 @@ def _validate_instrument_intervals(
         ):
             raise ValueError("adjacent intervals with the same interpretation must be merged")
         _validate_interval_availability(interval, observations, availability[block_index], config)
-        _validate_interval_statistics(interval, observations)
+        _validate_interval_statistics(interval, observations, statistics_policy)
         if interval.stop == availability[block_index][1]:
             block_index += 1
         expected_start = interval.stop
@@ -324,7 +358,8 @@ def _validate_instrument_intervals(
 class DirectionAnnotations(StrictModel):
     schema_version: Literal["3.0"] = "3.0"
     experiment_id: Identifier
-    policy: Identifier = DIRECTION_POLICY
+    # Producers stamp the explicit policy; unversioned documents retain their previous meaning.
+    policy: Identifier = DIRECTION_POLICY_3_1
     policy_config: dict[str, JsonValue] = Field(default_factory=dict)
     reference_kind: Literal["automatic", "human"] = "automatic"
     reviewer: Identifier | None = None
@@ -358,12 +393,19 @@ class DirectionAnnotations(StrictModel):
         if not self.matches_snapshot(experiment.experiment_id, export_sha256):
             raise ValueError("annotations reference a different experiment")
         config = AnalysisConfig.model_validate(self.policy_config)
-        expected_ids = [instrument.instrument_id for instrument in experiment.instruments]
-        if set(expected_ids) != {interval.instrument_id for interval in self.intervals}:
+        grouped = instrument_observations(experiment)
+        by_instrument: dict[str, list[DirectionInterval]] = {}
+        for interval in self.intervals:
+            by_instrument.setdefault(interval.instrument_id, []).append(interval)
+        if grouped.keys() != by_instrument.keys():
             raise ValueError("intervals must cover every instrument and no unknown instruments")
-        for instrument_id in expected_ids:
-            rows = tuple(
-                row for row in experiment.observations if row.instrument_id == instrument_id
+        for instrument_id, rows in grouped.items():
+            _validate_instrument_intervals(
+                by_instrument[instrument_id],
+                tuple(rows),
+                experiment.step_count,
+                config,
+                PREVIOUS_DIRECTION_POLICY
+                if self.policy == PREVIOUS_DIRECTION_POLICY
+                else DIRECTION_POLICY,
             )
-            intervals = [item for item in self.intervals if item.instrument_id == instrument_id]
-            _validate_instrument_intervals(intervals, rows, experiment.step_count, config)

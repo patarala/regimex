@@ -17,7 +17,7 @@ from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
 from regimex.application.analysis_computation import snapshot_inputs
 from regimex.data_catalog import SnapshotGrid, content_hash
 from regimex.evaluation import _segment_counts, matched_interval_indices
-from regimex.segmentation import annotate, decode
+from regimex.segmentation import decode
 from regimex.storage import output_directory
 
 PER_LENGTH = 40
@@ -148,13 +148,13 @@ def sequence_counts(original, refined, predicted):
 
 
 def evaluate(corpus, models):
-    from refine_trend_pauses import annotate_pauses
+    from refine_trend_pauses import annotate_pauses, baseline_annotations
 
     records = []
     for member in corpus.dataset.members:
         source = corpus.snapshot(member)
         grid = SnapshotGrid.from_export(source.export)
-        original, refined = annotate(grid, PROFILE), annotate_pauses(grid, PROFILE)
+        original, refined = baseline_annotations(grid, PROFILE), annotate_pauses(grid, PROFILE)
         inputs = snapshot_inputs(source.export)
         counts = {}
         for name, model in models.items():

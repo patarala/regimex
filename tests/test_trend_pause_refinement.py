@@ -10,7 +10,6 @@ import pytest
 from test_segmentation import experiment
 
 from regimex.directions import AnalysisConfig, Direction
-from regimex.segmentation import annotate
 
 
 @pytest.fixture
@@ -33,7 +32,8 @@ def test_observed_pause_inside_trend(
 ) -> None:
     grid = experiment(ramp_with_pause(sign, scale))
     config = AnalysisConfig()
-    baseline = annotate(grid, config)
+    baseline = candidate.baseline_annotations(grid, config)
+    assert baseline.policy == "retrospective-directions/3.0"
     assert [i.direction for i in baseline.intervals] == [direction]
     result = candidate.annotate_pauses(grid, config)
     assert result.experiment_id == grid.experiment_id
@@ -56,7 +56,10 @@ def test_smooth_trends_and_jumps_preserve_baseline(candidate: ModuleType, value:
     }
     grid = experiment(prices[value])
     config = AnalysisConfig()
-    assert candidate.annotate_pauses(grid, config).intervals == annotate(grid, config).intervals
+    assert (
+        candidate.annotate_pauses(grid, config).intervals
+        == candidate.baseline_annotations(grid, config).intervals
+    )
 
 
 @pytest.mark.parametrize("unavailable", ["insufficient_data", "no_trades"])

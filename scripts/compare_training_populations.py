@@ -104,8 +104,8 @@ def stratified_prefix(members, totals):
         )
         if not 0 <= count <= len(group):
             raise ValueError("Insufficient experiments in a declared training stratum")
-        chosen.update(m.source_namespace for m in group[:count])
-    return tuple(m for m in members if m.source_namespace in chosen)
+        chosen.update((m.source_namespace, m.snapshot_id) for m in group[:count])
+    return tuple(m for m in members if (m.source_namespace, m.snapshot_id) in chosen)
 
 
 def uniform_cohorts(original: DatasetManifest, extra: DatasetManifest):

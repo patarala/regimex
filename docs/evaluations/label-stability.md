@@ -1,5 +1,71 @@
 # Stability of automatic direction labels
 
+## Execution-aware reference policy
+
+We compared retrospective exchange policies 3.1 and 4.0 on fresh paths whose
+directions were specified before drawing noise, ticks and execution times.
+Each length used 32 independent seeds. Four shapes per seed each had a complete
+and a masked view. Another 32 seeds produced eight stress shapes under three
+execution densities. The primary metric was one-to-one interval macro-F1 at
+IoU 0.5. We averaged the nine length/view scores equally.
+
+| Steps or stress view | Price or execution view | Policy 3.1 | Policy 4.0 |
+| --- | --- | ---: | ---: |
+| 256 | Complete | 0.8566 | 0.9595 |
+| 256 | Masked | 0.8416 | 0.9302 |
+| 512 | Complete | 0.7872 | 0.9406 |
+| 512 | Masked | 0.8037 | 0.9273 |
+| 1,024 | Complete | 0.6915 | 0.9572 |
+| 1,024 | Masked | 0.7647 | 0.9707 |
+| Stress | Execution every step | 0.8795 | 0.9256 |
+| Stress | Dense executions | 0.8737 | 0.9233 |
+| Stress | Sparse executions | 0.7373 | 0.8729 |
+
+Across 1,536 views the mean rose from 0.8040 to 0.9341. The paired 95%
+bootstrap interval for the gain was 0.101–0.156 (5,000 draws), resampling whole seeds within
+length and keeping derived views together. Both rules marked the same steps
+unavailable. On 48 fresh order-book simulations the direction changed on
+730 of 32,107 classifiable steps (2.27%). Those simulations have no known
+underlying direction. Sparse 32-step plateaus remain difficult. Of 32 such
+plateaus, policy 3.1 found 13 and added nine false positives. Policy 4.0 found
+12 and added one false positive. With executions at every step the same
+short-plateau comparison improved from 15 matches to 25.
+
+We also applied both exchange rules to 64 fresh controlled-drift exports with
+known directions. The unchanged fitted bundle `routed-experts-20261129` scored
+0.9568 interval macro-F1 against the oracle. The weak reference policies scored
+0.7528 and 0.9398 respectively. Of 36,293 steps where the model recovered the
+oracle direction, the old labels disagreed on 1,687 and the new labels on 630.
+The new rule corrected 1,357 such disagreements and introduced 300. These
+figures describe this diagnostic population and bundle. The training pipeline
+uses the oracle directly when it can verify a native controlled-drift export.
+
+To reproduce the four panels in a fresh directory, run the following from the
+checkout. The `all_views` entry contains the equally weighted point estimates
+and paired interval.
+
+```sh
+out=var/reference-4-comparison
+mkdir -p "$out"
+old=retrospective-directions/3.1
+new=retrospective-directions/4.0
+seed=3658410000
+for steps in 256 512 1024; do
+  uv run --locked --extra ml python scripts/check_execution_label_quality.py \
+    "$out/$steps.json" --steps "$steps" --first-seed "$seed" --groups 32 --methods "$old" "$new"
+  seed=$((seed + 1000))
+done
+uv run --locked --extra ml python scripts/check_execution_label_quality.py \
+  "$out/stress.json" --steps stress --crossed --first-seed "$seed" --groups 32 --methods "$old" "$new"
+uv run --locked --extra ml python scripts/check_label_comparison.py \
+  "$out/256.json" "$out/512.json" "$out/1024.json" "$out/stress.json" --method "$new" --reference "$old"
+```
+
+## Earlier reference policies
+
+The following measurements and comparisons used the exchange policy available
+at the time of each experiment.
+
 The TCN width comparison supplied only 12 sideways intervals
 shorter than 64 steps for training and 10 for validation. These intervals came
 from 19 of the 126 development experiments. A change of at most one tick to the
