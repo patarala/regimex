@@ -73,8 +73,8 @@ pack unpacked under `release/`.
 
 ```sh
 uv run --locked --extra viz regimex report \
-  --input release/examples/1-instrument/snapshot.json --result release/examples/1-instrument/tcn-result.json \
-  --input release/examples/2-instrument/snapshot.json --result release/examples/2-instrument/tcn-result.json \
+  --input release/examples/input-1.json --result release/examples/tcn-1-result.json \
+  --input release/examples/input-2.json --result release/examples/tcn-2-result.json \
   --output var/report
 ```
 
