@@ -138,10 +138,10 @@ def create_queue_app(dsn: str, *, schema: str = "public") -> procrastinate.App:
     )
 
 
-def _connection_options(schema: str) -> str:
+def _connection_options(schema: str, *, idle_transaction_seconds: int = 10) -> str:
     return (
         f"-csearch_path={schema} -cstatement_timeout=10000 "
-        "-cidle_in_transaction_session_timeout=10000 -clock_timeout=5000"
+        f"-cidle_in_transaction_session_timeout={idle_transaction_seconds}s -clock_timeout=5000"
     )
 
 
@@ -195,7 +195,11 @@ class DatabaseRepository:
         engine = create_engine(
             "postgresql+psycopg://",
             creator=lambda: psycopg.connect(
-                self._dsn, options=_connection_options(self.schema), connect_timeout=5
+                self._dsn,
+                # Alembic loads and runs Python revisions between statements while
+                # the transaction holds the schema's migration lock.
+                options=_connection_options(self.schema, idle_transaction_seconds=120),
+                connect_timeout=5,
             ),
         )
         try:

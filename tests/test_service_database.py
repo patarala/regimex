@@ -181,6 +181,37 @@ def test_migrations_are_packaged_explicit_and_idempotent(repository: DatabaseRep
         repository.migrate()
 
 
+def test_migration_has_a_separate_bounded_idle_timeout(
+    repository: DatabaseRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from alembic import command
+    from alembic.config import Config
+
+    query = (
+        "SELECT name,setting::int FROM pg_settings WHERE name IN "
+        "('idle_in_transaction_session_timeout','statement_timeout','lock_timeout')"
+    )
+    with repository.connection() as connection:
+        request_limits = {name: value for name, value in connection.execute(query)}
+    assert request_limits == {
+        "idle_in_transaction_session_timeout": 10_000,
+        "statement_timeout": 10_000,
+        "lock_timeout": 5_000,
+    }
+
+    upgrade = command.upgrade
+    migration_limits: dict[str, int] = {}
+
+    def checked_upgrade(config: Config, revision: str) -> None:
+        rows = config.attributes["connection"].exec_driver_sql(query)
+        migration_limits.update({name: value for name, value in rows})
+        upgrade(config, revision)
+
+    monkeypatch.setattr(command, "upgrade", checked_upgrade)
+    repository.migrate()
+    assert migration_limits == {**request_limits, "idle_in_transaction_session_timeout": 120_000}
+
+
 def test_exact_numeric_results_survive_storage_and_normalization_is_rejected(
     repository: DatabaseRepository,
 ) -> None:
