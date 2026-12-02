@@ -159,8 +159,25 @@ def paired(control, candidate):
     # Sample whole experiments within each length to keep the registered mixture fixed.
     ids, lengths, left = control
     other_ids, other_lengths, right = candidate
-    if ids != other_ids or not np.array_equal(lengths, other_lengths):
+    if (
+        not len(ids)
+        or len(set(ids)) != len(ids)
+        or ids != other_ids
+        or lengths.shape != (len(ids),)
+        or not np.array_equal(lengths, other_lengths)
+        or not np.isin(lengths, LENGTHS).all()
+    ):
         raise ValueError("Paired comparison needs identical experiment membership")
+    if left.shape != (len(ids), 20) or right.shape != left.shape:
+        raise ValueError("Paired comparison needs one count row per experiment")
+    # True positives plus false negatives give the same support for both models.
+    for start in (0, 11):
+        a = left[:, start : start + 9].reshape(-1, 3, 3)
+        b = right[:, start : start + 9].reshape(-1, 3, 3)
+        if not np.array_equal(a[:, :, 0] + a[:, :, 2], b[:, :, 0] + b[:, :, 2]):
+            raise ValueError("Paired reference support differs for the same experiment")
+    if not np.array_equal(left[:, 10], right[:, 10]):
+        raise ValueError("Paired short sideways reference counts differ")
     rng = np.random.default_rng(DRAW_SEED)
     groups = [np.flatnonzero(lengths == size) for size in LENGTHS]
     draws = np.concatenate([rng.choice(g, size=(DRAWS, len(g))) for g in groups], axis=1)
@@ -175,7 +192,7 @@ def paired(control, candidate):
         key: {
             "defined_draws": len(values),
             "interval_95pct": np.quantile(values, [0.025, 0.975]).tolist()
-            if len(values) == DRAWS
+            if len(values) == DRAWS and all(len(g) != 1 for g in groups)
             else None,
         }
         for key, values in differences.items()

@@ -1,5 +1,7 @@
 """Paired direction and availability diagnostics under fixed incomplete-export scenarios."""
 
+from hashlib import sha256
+
 import numpy as np
 from numpy.typing import NDArray
 
@@ -24,7 +26,10 @@ def masked_export(export: ExportV2, scenario: str) -> ExportV2:
         raise ValueError(f"Unknown missing-data scenario: {scenario}")
     payload = export.model_dump(mode="json", exclude={"content_sha256"})
     caps = payload["capabilities"]
-    payload["source"]["snapshot_id"] = f"{export.source.snapshot_id}-{scenario}"
+    variant_id = f"{export.source.snapshot_id}-{scenario}"
+    if len(variant_id) > 128:
+        variant_id = f"{sha256(export.source.snapshot_id.encode()).hexdigest()}-{scenario}"
+    payload["source"]["snapshot_id"] = variant_id
     if scenario == "price_only":
         caps.update(trade_aggregates="unavailable", accepted_order_aggregates="unavailable")
         caps["historical_quotes"].update(
@@ -34,9 +39,10 @@ def masked_export(export: ExportV2, scenario: str) -> ExportV2:
             complete_event_history_sha256=None,
             reconstruction_policy=None,
         )
-    else:
-        caps["execution_prices"] = "partial"
-        if scenario == "execution_gap":
+    elif export.time_grid.step_count > WINDOW[0]:
+        if caps["execution_prices"] == "complete":
+            caps["execution_prices"] = "partial"
+        if scenario == "execution_gap" and caps["trade_aggregates"] == "complete":
             caps["trade_aggregates"] = "partial"
     for row in payload["observations"]:
         if scenario == "price_only":

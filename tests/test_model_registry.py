@@ -567,3 +567,14 @@ def test_adaptive_policy_represents_one_cpu_forest_fit() -> None:
     for invalid in invalid_policies:
         with pytest.raises(ValidationError):
             SingleFitPolicy.model_validate_json(json.dumps({"optimizer": "extra_trees", **invalid}))
+
+
+def test_catalog_presets_are_isolated_from_plugin_and_consumer_mutation() -> None:
+    descriptor = tcn_descriptor()
+    registry = ArchitectureRegistry([descriptor])
+    preset = descriptor.sizes[0].model_copy(deep=True)
+    descriptor.sizes[0].parameters["channels"] = 99
+    assert registry.get("tcn").sizes[0] == preset
+    consumer = registry.get("tcn").describe()
+    consumer.sizes[0].parameters["dilations"] = []
+    assert registry.get("tcn").describe().sizes[0] == preset

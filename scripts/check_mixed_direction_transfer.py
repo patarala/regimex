@@ -56,9 +56,12 @@ def score(phase, output, data, comparison, control, native_bundle):
     if seeds.intersection(m.split_group.seed for m in dataset.members):
         raise ValueError("Controlled and native evaluation populations overlap")
     prior = data / "prior.json"
-    if digest(prior) != replay.read(data / "reservation.json")[
-        "prior_sha256"
-    ] or not seeds.issubset(replay.read(prior)["excluded_seeds"]):
+    reservation = replay.read(data / "reservation.json")
+    if dataset.content_sha256 != reservation["dataset_sha256"]:
+        raise ValueError("Native dataset differs from the reserved population")
+    if digest(prior) != reservation["prior_sha256"] or not seeds.issubset(
+        replay.read(prior)["excluded_seeds"]
+    ):
         raise ValueError("Controlled benchmark groups are missing from the native reservation")
     opening = {"plan_sha256": digest(plan), "dataset_sha256": dataset.content_sha256}
     if phase == "validation":

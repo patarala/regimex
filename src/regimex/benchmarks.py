@@ -180,14 +180,21 @@ class BenchmarkReservation(Record):
             or any(member.source_namespace not in namespaces for member in self.members)
         ):
             raise ValueError("reservation requires a prior complete-history attestation")
-        experiments: set[tuple[str, str]] = set()
-        observations: set[str] = set()
+        identities: set[tuple[str, ...]] = set()
+        seen_seeds: set[int] = set()
         for member in self.members:
-            experiment = (member.source_namespace, member.experiment_id)
-            if experiment in experiments or not observations.isdisjoint(member.observation_hashes):
-                raise ValueError("benchmark contains duplicate experiments or observations")
-            experiments.add(experiment)
-            observations.update(member.observation_hashes)
+            keys = _member_keys(member)
+            repeated_seed = member.seed is not None and (
+                ("seed", str(member.seed)) in identities
+                or (member.seed_namespace is None and member.seed in seen_seeds)
+            )
+            if repeated_seed or not keys.isdisjoint(identities):
+                raise ValueError(
+                    "benchmark contains duplicate experiments or observations, groups or seeds"
+                )
+            identities.update(keys)
+            if member.seed is not None:
+                seen_seeds.add(member.seed)
         if self.selection_started_at is not None and self.selection_started_at <= self.reserved_at:
             raise ValueError("selection must start after benchmark reservation")
         if self.freeze is not None:
@@ -196,8 +203,10 @@ class BenchmarkReservation(Record):
             if self.freeze.training_reference.semantics != self.reference.semantics:
                 raise ValueError("training labels and final references have incompatible semantics")
             if (
-                self.freeze.inventory_attestation.history_sha256 != self.freeze.history_sha256
+                self.freeze.history_count < self.history_count
+                or self.freeze.inventory_attestation.history_sha256 != self.freeze.history_sha256
                 or self.freeze.inventory_attestation.at > self.freeze.at
+                or not namespaces.issubset(self.freeze.inventory_attestation.source_namespaces)
             ):
                 raise ValueError("freeze requires a prior complete-history attestation")
         if self.opened_at is not None and (self.freeze is None or self.opened_at <= self.freeze.at):
@@ -297,10 +306,19 @@ def attest_history(
     )
 
 
-def _require_attestation(registry: BenchmarkRegistry) -> HistoryAttestation:
-    if registry.history_attestation is None:
+def _require_attestation(
+    registry: BenchmarkRegistry, reservation: BenchmarkReservation | None = None
+) -> HistoryAttestation:
+    attestation = registry.history_attestation
+    if attestation is None:
         raise ValueError("complete historical inventory must be explicitly attested")
-    return registry.history_attestation
+    if reservation is not None:
+        required = set(reservation.inventory_attestation.source_namespaces)
+        if reservation.freeze is not None:
+            required.update(reservation.freeze.inventory_attestation.source_namespaces)
+        if not required.issubset(attestation.source_namespaces):
+            raise ValueError("Current inventory must retain the reserved and frozen source scope")
+    return attestation
 
 
 def reserve_benchmark(
@@ -353,10 +371,11 @@ def record_selection_started(
     registry: BenchmarkRegistry, benchmark_id: str, *, at: AwareDatetime
 ) -> BenchmarkRegistry:
     """Record the boundary before callers perform any new model selection."""
-    attestation = _require_attestation(registry)
+    reservation = _reservation(registry, benchmark_id)
+    attestation = _require_attestation(registry, reservation)
     if at < attestation.at:
         raise ValueError("selection start requires a prior complete-history attestation")
-    if _reservation(registry, benchmark_id).selection_started_at is not None:
+    if reservation.selection_started_at is not None:
         raise ValueError("selection start is already recorded")
     return _update_reservation(registry, benchmark_id, selection_started_at=at)
 
@@ -371,8 +390,9 @@ def freeze_choices(
     training_dataset_hashes: tuple[str, ...],
     training_reference: ReferenceProvenance,
 ) -> BenchmarkRegistry:
-    attestation = _require_attestation(registry)
-    if at < attestation.at or _reservation(registry, benchmark_id).freeze is not None:
+    reservation = _reservation(registry, benchmark_id)
+    attestation = _require_attestation(registry, reservation)
+    if at < attestation.at or reservation.freeze is not None:
         raise ValueError("freeze requires a current attestation and previously unfrozen choices")
     freeze = ChoiceFreeze(
         at=at,
@@ -395,8 +415,9 @@ def open_benchmark(
     This function returns no reference data. The application authorizes access
     and commits the exposure before the evaluator reads any final references.
     """
-    attestation = _require_attestation(registry)
-    if at < attestation.at or _reservation(registry, benchmark_id).opened_at is not None:
+    reservation = _reservation(registry, benchmark_id)
+    attestation = _require_attestation(registry, reservation)
+    if at < attestation.at or reservation.opened_at is not None:
         raise ValueError(
             "opening requires a current attestation and a previously unopened benchmark"
         )

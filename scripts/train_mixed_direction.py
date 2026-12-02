@@ -97,6 +97,13 @@ def latent_table(record, *, folder):
         raise ValueError("Latent training file differs from its manifest")
     with np.load(path, allow_pickle=False) as source:
         prices, counts, targets = (source[key] for key in ("prices", "counts", "targets"))
+    expected_steps = LENGTHS[(record["seed"] - FIRST_SEED) % len(LENGTHS)]
+    if record["steps"] != expected_steps or any(
+        values.shape != (expected_steps,) for values in (prices, counts, targets)
+    ):
+        raise ValueError("Latent training grid differs from the registered seed and length")
+    if record["classified_steps"] != int((targets >= 0).sum()):
+        raise ValueError("Latent classified step count differs from the training targets")
     if hashes(prices, counts, targets) != (record["observations_sha256"], record["targets_sha256"]):
         raise ValueError("Unexpected latent training observations or targets")
     rows = observations(prices, counts)
@@ -137,11 +144,13 @@ def fit(data, workers):
     folder = data / "train"
     dataset = DatasetManifest.for_modeling((folder / "dataset.json").read_bytes())
     labels = ReferenceSet.model_validate_json((folder / "references.json").read_bytes())
+    training_receipt = json.loads((folder / "reservation.json").read_bytes())
     reserve = json.loads((data / "reservation.json").read_bytes())
     if (
         labels.content_sha256 != reserve["references_sha256"]["train"]
         or labels.partition != "train"
         or labels.analysis_profile != PROFILE
+        or dataset.content_sha256 != training_receipt["dataset_sha256"]
         or dataset.content_sha256 != reserve["dataset_sha256"]
         or digest(folder / "locations.json") != reserve["locations_sha256"]["train"]
     ):

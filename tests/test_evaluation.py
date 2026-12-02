@@ -638,3 +638,15 @@ def test_unlabeled_source_keeps_its_group_count_without_scoring(both_unlabeled: 
     assert scores.simulator.interval_macro_f1 is None
     assert scores.known_direction and scores.known_direction.group_count == 1
     assert scores.known_direction.interval_macro_f1 == (None if both_unlabeled else 1.0)
+
+
+def test_mixed_report_cannot_count_unmeasured_groups_or_reassign_sources() -> None:
+    reference = intervals(rows(4), [(0, 4, Direction.GROWTH)])
+    data = sequences((reference, reference), ("a", "b"))
+    for groups, sources in (
+        (("a", "b", "c"), ("simulator", "known_direction", "known_direction")),
+        (("b", "a"), ("simulator", "known_direction")),
+    ):
+        mixed = evaluation.MixedIntervalEvaluator(sources, groups)
+        with pytest.raises(ValueError, match="source assignments"):
+            evaluation.report(data, data.references, mixed=mixed)

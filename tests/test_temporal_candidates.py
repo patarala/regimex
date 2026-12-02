@@ -2,6 +2,7 @@
 
 import importlib
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -41,3 +42,42 @@ def test_patch_predictions_preserve_partial_patches_and_sequence_isolation(
             expected = net(observations[index : index + 1, :steps], lengths[index : index + 1])
             torch.testing.assert_close(together[index, :steps], expected[0], rtol=1e-5, atol=2e-6)
             assert not together[index, steps:].count_nonzero()
+
+
+@pytest.fixture
+def temporal_comparison(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    pytest.importorskip("torch")
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    comparison = importlib.import_module("compare_temporal_architectures")
+    monkeypatch.setattr(comparison, "DRAWS", 4)
+    return comparison
+
+
+def test_paired_strata_require_aligned_reference_counts(temporal_comparison: ModuleType) -> None:
+    np = pytest.importorskip("numpy")
+    counts = np.zeros((2, 20), dtype=np.int64)
+    group = (["a", "b"], np.array([256, 512]), counts)
+    wrong = counts.copy()
+    wrong[1, 2] += 1
+    with pytest.raises(ValueError, match="reference support"):
+        temporal_comparison.paired(group, (*group[:2], wrong))
+
+
+def test_unregistered_lengths_cannot_disappear_from_paired_draws(
+    temporal_comparison: ModuleType,
+) -> None:
+    np = pytest.importorskip("numpy")
+    unknown = (["a", "b"], np.array([256, 768]), np.zeros((2, 20), dtype=np.int64))
+    with pytest.raises(ValueError, match="membership"):
+        temporal_comparison.paired(unknown, unknown)
+
+
+def test_paired_interval_needs_independent_draws_in_each_stratum(
+    temporal_comparison: ModuleType,
+) -> None:
+    np = pytest.importorskip("numpy")
+    counts = np.zeros((2, 20), dtype=np.int64)
+    group = (["a", "b"], np.array([256, 512]), counts)
+    assert temporal_comparison.paired(group, group)["interval_macro_f1"]["interval_95pct"] is None
+    single = (["a"], np.array([256]), counts[:1])
+    assert temporal_comparison.paired(single, single)["interval_macro_f1"]["interval_95pct"] is None

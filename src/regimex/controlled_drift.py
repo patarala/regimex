@@ -174,7 +174,7 @@ def drift_annotations(
     steps = export.time_grid.step_count
     seed = drift_seed(export.source.run_id, steps)
     reproduced, directions = _simulate(seed, steps)
-    if export.content_sha256 != reproduced.content_sha256:
+    if export != reproduced:
         raise ValueError("Observation export differs from its declared controlled-drift generator.")
     classes = np.select(
         (directions > 0, directions < 0),

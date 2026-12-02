@@ -64,3 +64,29 @@ def test_flips_and_f1_use_identical_eligible_points_and_count_lost_coverage() ->
     empty = robustness.paired_metrics(reference, pristine, unavailable, window, zero)
     assert empty["common_points"] == 0
     assert empty["pristine_macro_f1"] is None and empty["masked_macro_f1"] is None
+
+
+def test_masked_snapshot_ids_support_full_length_source_identifiers() -> None:
+    from regimex.exports import ExportPayloadV2, seal_export
+    from regimex.market_export import sample_snapshot
+
+    original = sample_snapshot(seed=12, steps=8, instruments=1)
+    ids = []
+    for suffix in ("x", "y"):
+        payload = original.model_dump(exclude={"content_sha256"})
+        payload["source"]["snapshot_id"] = "A" * 127 + suffix
+        export = seal_export(ExportPayloadV2.model_validate(payload))
+        ids.append(robustness.masked_export(export, "price_only").source.snapshot_id)
+    assert ids[0] != ids[1] and max(map(len, ids)) <= 128
+
+
+def test_window_mask_keeps_coverage_on_short_and_unavailable_series() -> None:
+    from regimex.market_export import sample_snapshot
+
+    short = sample_snapshot(seed=12, steps=8, instruments=1)
+    masked = robustness.masked_export(short, "execution_gap")
+    assert masked.capabilities == short.capabilities
+    long = sample_snapshot(seed=12, steps=200, instruments=1)
+    prices = robustness.masked_export(long, "price_only")
+    masked = robustness.masked_export(prices, "execution_gap")
+    assert masked.capabilities.trade_aggregates == "unavailable"

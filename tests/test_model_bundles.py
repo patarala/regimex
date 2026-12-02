@@ -344,6 +344,14 @@ def test_supplemental_training_populations_are_bound_to_inventory(tmp_path: Path
     with pytest.raises(ValidationError, match="leave weight"):
         load({**source, "weight_fraction": 0.75}, {**source, "exports_sha256": "e" * 64})
 
+    with pytest.raises(ValidationError, match="leave weight"):
+        load(
+            *(
+                {**source, "exports_sha256": f"{i + 50:064x}", "weight_fraction": fraction}
+                for i, fraction in enumerate((0.01, 0.29, 0.70))
+            )
+        )
+
 
 def test_parent_model_provenance_includes_all_exposed_datasets(tmp_path: Path) -> None:
     from regimex.model_bundles import ParentModelEvidence

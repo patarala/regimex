@@ -309,7 +309,11 @@ def paired_intervals(control, candidate):
     for key in control:
         delta = candidate[key] - control[key]
         finite = delta[np.isfinite(delta)]
-        differences[key] = np.quantile(finite, [0.025, 0.975]).tolist() if len(finite) else None
+        differences[key] = (
+            np.quantile(finite, [0.025, 0.975]).tolist()
+            if len(finite) == len(delta) and len(finite)
+            else None
+        )
     differences["upper_false_per_1000"] = float(
         np.quantile(candidate["false_per_1000"] - control["false_per_1000"], 0.95)
     )
@@ -322,6 +326,7 @@ def passes_final(control, candidate, paired):
         and candidate["recall"] >= MIN_RECALL
         and paired["upper_false_per_1000"] < 0
         and candidate["precision"] is not None
+        and control["precision"] is not None
         and candidate["precision"] > control["precision"]
     )
 

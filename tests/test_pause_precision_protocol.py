@@ -143,3 +143,15 @@ def test_fixed_replication_rejects_exposed_candidates_and_seed_overlap(
     frozen["finalists"] = ["report", "shape/shape-6"]
     with pytest.raises(ValueError, match="untested"):
         replica.reserve_protocol(tmp_path)
+
+
+def test_final_precision_requires_supported_control(design: ModuleType) -> None:
+    candidate = {"precision": 0.95, "recall": 0.9, "false_per_1000": 0.1}
+    assert not design.passes_final({"precision": None}, candidate, {"upper_false_per_1000": -0.01})
+
+
+def test_paired_precision_requires_every_draw(design: ModuleType) -> None:
+    np = pytest.importorskip("numpy")
+    baseline = {"precision": np.array([0.8, np.nan]), "false_per_1000": np.array([0.1, 0.2])}
+    challenger = {"precision": np.array([0.95, 1.0]), "false_per_1000": np.array([0.1, 0.1])}
+    assert design.paired_intervals(baseline, challenger)["precision"] is None

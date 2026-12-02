@@ -355,3 +355,27 @@ def test_sampled_execution_prices_and_balances_remain_consistent(
             )
             == initial_lots
         )
+
+
+def test_exchange_rejects_fractional_orders_before_reserving_cash() -> None:
+    exchange = Exchange((100,), [Wallet(1000, [10])])
+    with pytest.raises(ValueError, match="integer units"):
+        exchange.submit(0, 0, "buy", 100, 0.5)  # type: ignore[arg-type]
+    assert exchange.next_order == 0 and exchange.wallets[0].reserved_cash == 0
+
+
+def test_exchange_cannot_treat_shared_balances_as_separate_participants() -> None:
+    wallet = Wallet(1000, [10])
+    for wallets in ([wallet, wallet], [wallet, Wallet(1000, wallet.assets)]):
+        with pytest.raises(ValueError, match="independent wallet"):
+            Exchange((100,), wallets)
+
+
+def test_numpy_integer_order_cannot_overflow_the_wallet_reservation() -> None:
+    import numpy as np
+
+    exchange = Exchange((100,), [Wallet(1000, [10])])
+    price = np.int64(2**62)
+    lot_count = np.int64(4)
+    assert not exchange.submit(0, 0, "buy", price, lot_count).accepted  # type: ignore[arg-type]
+    assert exchange.wallets[0].cash == 1000 and exchange.wallets[0].reserved_cash == 0

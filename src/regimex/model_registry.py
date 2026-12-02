@@ -493,7 +493,7 @@ class ArchitectureDescriptor(StrictModel):
             implementation_version=self.implementation_version,
             interface_version=self.interface_version,
             parameter_schema=self.parameters_model.model_json_schema(),
-            sizes=self.sizes,
+            sizes=tuple(size.model_copy(deep=True) for size in self.sizes),
             default_training_policy=self.default_training_policy,
             max_training_seeds=seed_limit,
             max_training_epochs=max_training_epochs if self.trains_by_epoch else None,
@@ -563,7 +563,7 @@ class ArchitectureRegistry:
                 )
             if descriptor.architecture_id in entries:
                 raise RegistryError(f"duplicate architecture ID {descriptor.architecture_id!r}")
-            entries[descriptor.architecture_id] = descriptor
+            entries[descriptor.architecture_id] = descriptor.model_copy(deep=True)
         self._entries = MappingProxyType(entries)
 
     @classmethod

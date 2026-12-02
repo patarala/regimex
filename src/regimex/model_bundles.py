@@ -11,6 +11,7 @@ import os
 import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
+from fractions import Fraction
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal, Self
 
@@ -226,7 +227,7 @@ class TrainingEvidence(StrictModel):
             self.parent_models
         ):
             raise ValueError("each parent model must have a unique manifest")
-        if sum(s.weight_fraction for s in self.additional_training_sources) >= 1:
+        if sum(Fraction(str(s.weight_fraction)) for s in self.additional_training_sources) >= 1:
             raise ValueError(
                 "additional training sources must leave weight for the primary dataset"
             )

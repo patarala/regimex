@@ -360,7 +360,8 @@ def qualification(winner, results, comparisons):
     return {
         "new_validation_winner": winner != CONTROL,
         "gain_over_both_controls": all(
-            comparisons[name]["interval_macro_f1"]["interval_95pct"][0] > 0
+            (interval := comparisons[name]["interval_macro_f1"]["interval_95pct"]) is not None
+            and interval[0] > 0
             for name in (CONTROL, "release-native")
         ),
         "point_f1": selected["point_macro_f1"] is not None

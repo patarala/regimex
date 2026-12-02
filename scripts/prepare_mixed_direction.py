@@ -97,6 +97,9 @@ def prepare_rows(
     prior["identity_keys_sha256"] = sorted(set(prior["identity_keys_sha256"]) | extra_keys)
     initial = json.loads((source / "candidate-plan.json").read_bytes())
     used = set(prior["excluded_seeds"]).union(r["seed"] for r in initial["rows"])
+    population = json.loads((source / "population.json").read_bytes())
+    # A replacement can itself be rejected and disappear from both endpoint manifests.
+    used.update(r["excluded"]["seed"] for r in population["replacements"])
     controlled = {seed for cohort in design.controlled_groups for seed in cohort}
     if len(controlled) != sum(map(len, design.controlled_groups)):
         raise ValueError("Controlled cohorts overlap")

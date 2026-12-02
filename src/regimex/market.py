@@ -84,12 +84,25 @@ class Submission:
     cancelled_lots: int = 0
 
 
+def _integer_unit(value: int) -> int:
+    if type(value) is int:
+        return value
+    if isinstance(value, (int, np.integer)) and not isinstance(value, bool):
+        return int(value)
+    raise ValueError("Exchange quantities and indices must use integer units")
+
+
 class Exchange:
     """All balances use integer tick-lot units; prices and sizes use ticks and lots."""
 
     def __init__(self, initial_prices: tuple[int, ...], wallets: list[Wallet]) -> None:
+        initial_prices = tuple(_integer_unit(price) for price in initial_prices)
         if not initial_prices or any(price <= 0 for price in initial_prices):
             raise ValueError("initial prices must be positive")
+        if len({id(w) for w in wallets}) != len(wallets) or len(
+            {id(w.assets) for w in wallets}
+        ) != len(wallets):
+            raise ValueError("Each participant requires independent wallet balances")
         self.wallets = wallets
         self.last = list(initial_prices)
         self.history: list[list[int]] = [[] for _ in initial_prices]
@@ -97,6 +110,8 @@ class Exchange:
         self.asks: list[list[tuple[int, int, Order]]] = [[] for _ in initial_prices]
         self.next_order = 0
         for wallet in wallets:
+            wallet.cash = _integer_unit(wallet.cash)
+            wallet.assets[:] = [_integer_unit(asset) for asset in wallet.assets]
             if (
                 wallet.cash < 0
                 or len(wallet.assets) != len(initial_prices)
@@ -105,6 +120,7 @@ class Exchange:
                 or any(wallet.reserved_assets)
             ):
                 raise ValueError("initial wallets must contain nonnegative unreserved balances")
+            wallet.reserved_cash = 0
             wallet.reserved_assets = [0] * len(initial_prices)
         self.initial_cash = sum(wallet.cash for wallet in wallets)
         self.initial_assets = [
@@ -123,6 +139,9 @@ class Exchange:
         order.remaining = 0
 
     def submit(self, owner: int, instrument: int, side: Side, price: int, lots: int) -> Submission:
+        owner, instrument, price, lots = (
+            _integer_unit(value) for value in (owner, instrument, price, lots)
+        )
         if (
             not 0 <= owner < len(self.wallets)
             or not 0 <= instrument < len(self.last)

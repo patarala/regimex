@@ -61,6 +61,9 @@ def audit_population(
         old_seeds.update(prior["excluded_seeds"])
         keys.update(prior["identity_keys_sha256"])
     seeds = {m.split_group.seed for m in fresh.members}
+    if None in seeds:
+        raise ValueError("Synthetic confirmation requires a generator seed for every member")
+    old_seeds.discard(None)
     new_keys = {content_hash(k) for k in dataset_identity_keys(fresh.members)}
     if len(seeds) != len(fresh.members) or seeds & old_seeds or keys & new_keys:
         raise ValueError("The confirmation cohort repeats a generator seed or an exposed identity")

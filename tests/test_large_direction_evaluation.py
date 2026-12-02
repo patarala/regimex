@@ -192,3 +192,120 @@ def test_scored_masks_must_match_their_original_reservation(
     (tmp_path / "price_gap" / path.name).write_bytes(path.read_bytes())
     with pytest.raises(ValueError, match="differs from its registered dataset member"):
         list(missing.registered_views([path], [member], variants))
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_transfer_cannot_audit_an_unreserved_native_dataset(
+    trial: ModuleType, tmp_path: Path, mixed: bool
+) -> None:
+    from test_data_catalog import dataset
+
+    module = import_module(
+        "check_mixed_direction_transfer" if mixed else "check_large_direction_transfer"
+    )
+    native, _ = dataset()
+    (tmp_path / "dataset.json").write_text(native.model_dump_json())
+    write_json(tmp_path / "reservation.json", {"dataset_sha256": "3" * 64})
+    write_json(tmp_path / "plan.json", module.protocol() if mixed else module.design())
+    with pytest.raises(ValueError, match="Native dataset differs"):
+        if mixed:
+            module.score("validation", *(tmp_path,) * 5)
+        else:
+            module.score(*(tmp_path,) * 4)
+
+
+def test_mixed_selection_requires_transfer_scores_for_its_reserved_population(
+    trial: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mixed = import_module("evaluate_mixed_direction")
+    write_json(tmp_path / "protocol.json", mixed.protocol())
+    write_json(tmp_path / "plan.json", {"groups": [1, 2]})
+    write_json(tmp_path / "reservation.json", {"dataset_sha256": "1" * 64})
+    write_json(
+        tmp_path / "native-validation.json",
+        {
+            "protocol_sha256": digest(tmp_path / "protocol.json"),
+            "inputs": {},
+            "implementation": {},
+            "weights_sha256": {},
+            "scores": {},
+        },
+    )
+    write_json(
+        tmp_path / "validation.json",
+        {
+            "plan_sha256": digest(tmp_path / "plan.json"),
+            "weights_sha256": {},
+            "dataset_sha256": "2" * 64,
+            "results": {},
+        },
+    )
+    monkeypatch.setattr(mixed, "input_digests", lambda *_: {})
+    monkeypatch.setattr(mixed, "implementation", dict)
+    monkeypatch.setattr(mixed, "weights", lambda *_: {})
+    with pytest.raises(ValueError, match="do not share frozen model and population identities"):
+        mixed.checked_decision(*(tmp_path,) * 5)
+
+
+def test_baseline_common_point_f1_requires_a_classifiable_step(
+    trial: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import numpy as np
+    from test_data_catalog import snapshot
+
+    baseline = import_module("compare_baseline_context")
+    from regimex import export_robustness
+
+    monkeypatch.setattr(export_robustness, "WINDOW", (0, 6))
+    source = export_robustness.masked_export(snapshot(1).export, "execution_gap")
+    model = SimpleNamespace(
+        predict=lambda inputs, runtime: np.tile([1.0, 0.0, 0.0], (inputs.row_count, 1))
+    )
+    score = baseline.compare([(source, baseline.masked_export(source, baseline.GAP))], model)
+    assert score["common_steps"] == 0
+    assert score["pristine_common_point_f1"] is score["gap_common_point_f1"] is None
+
+
+def test_missing_data_counts_known_zero_executions_without_trade_totals(
+    trial: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import numpy as np
+    from test_data_catalog import snapshot
+
+    from regimex.exports import ExportPayloadV2, seal_export
+
+    audit = import_module("evaluate_missing_data")
+    original = snapshot(1).export.model_dump(mode="json", exclude={"content_sha256"})
+    original["observations"][0].update(trade_count=None, trade_volume=None)
+    original["capabilities"]["trade_aggregates"] = "partial"
+    source = seal_export(ExportPayloadV2.model_validate_json(trial.json_bytes(original)))
+    monkeypatch.setattr(audit, "WINDOW", (0, 6))
+    models = {
+        "model": SimpleNamespace(
+            analysis=audit.PROFILE,
+            predict=lambda inputs, runtime: np.tile([1.0, 0.0, 0.0], (inputs.row_count, 1)),
+        )
+    }
+    result = audit.evaluate(
+        [(source, {s: audit.masked_export(source, s) for s in audit.SCENARIOS})], models
+    )
+    for metrics in result["models"]["model"].values():
+        assert sum(metrics["groups"]["window_original_zero"]["pristine"].values()) == 1
+
+
+def test_synthetic_confirmation_cannot_certify_an_unknown_seed(trial: ModuleType) -> None:
+    from test_data_catalog import dataset, snapshot
+
+    from regimex.data_catalog import create_snapshot_member
+
+    confirmation = import_module("confirm_tcn_widths")
+    manifest, _ = dataset()
+    candidate = snapshot(19)
+    missing = candidate.model_copy(
+        update={"split_group": candidate.split_group.model_copy(update={"seed": None})}
+    )
+    cohort = SimpleNamespace(
+        members=(create_snapshot_member(missing, "validation"),), content_sha256="b" * 64
+    )
+    with pytest.raises(ValueError, match="generator seed for every member"):
+        confirmation.audit_population(manifest, cohort, None)

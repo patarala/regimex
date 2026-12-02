@@ -116,8 +116,9 @@ def score(comparison, publication):
     native_score = summary(native[2])
     selected_score = summary(selected[2])
     paired = contrast(native, selected)
+    interval = paired["interval_macro_f1"]["interval_95pct"]
     checks = {
-        "interval_gain": paired["interval_macro_f1"]["interval_95pct"][0] > 0.0,
+        "interval_gain": interval is not None and interval[0] > 0.0,
         "per_class_f1": all(
             selected_score["interval_per_class"][name]["f1"] >= metrics["f1"] - MAX_CLASS_LOSS
             for name, metrics in native_score["interval_per_class"].items()

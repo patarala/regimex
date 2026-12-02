@@ -248,3 +248,11 @@ def test_mixed_preparation_seals_balanced_populations_and_reproducible_reference
         )
         assert actual.intervals == expected.intervals
         assert actual.policy == MIXED_DIRECTION_POLICY
+
+
+def test_oracle_checks_the_actual_observations_when_export_digest_is_stale() -> None:
+    export = drift_export(3, 128)
+    changed = export.observations[0].model_copy(update={"last_price": 123.45})
+    stale = export.model_copy(update={"observations": (changed, *export.observations[1:])})
+    with pytest.raises(ValueError, match="differs from its declared"):
+        drift_annotations(stale, AnalysisConfig())

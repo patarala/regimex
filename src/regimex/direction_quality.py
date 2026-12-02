@@ -44,6 +44,18 @@ class DirectionScore(CohortIdentity):
     measurement_sha256: Sha256
 
 
+def _validate_cells(rows: tuple[CohortIdentity, ...]) -> None:
+    cohorts: set[tuple[Reference, Split]] = set()
+    reference_kinds: dict[str, Reference] = {}
+    for row in rows:
+        cell = (row.reference, row.split)
+        if cell in cohorts:
+            raise ValueError("Each reference and split must have a single direction score.")
+        cohorts.add(cell)
+        if reference_kinds.setdefault(row.reference_sha256, row.reference) != row.reference:
+            raise ValueError("A reference digest cannot identify two different reference types.")
+
+
 class DirectionQualityEvidence(StrictModel):
     metric: IntervalMetric
     bundle_sha256: Sha256
@@ -79,6 +91,11 @@ class DirectionQualityEvidence(StrictModel):
     def validate_for(self, bundle_sha256: str, training: TrainingEvidence) -> None:
         if self.bundle_sha256 != bundle_sha256:
             raise ValueError("Direction scores belong to another bundle.")
+        _validate_cells(self.rows)
+        cohort_splits: dict[str, Split] = {}
+        for row in self.rows:
+            if cohort_splits.setdefault(row.cohort_sha256, row.split) != row.split:
+                raise ValueError("Direction evidence splits contain overlapping groups.")
         train_labels = [training.labels]
         validation_labels = [training.validation_references]
         train = {s.references_sha256 for s in training.additional_training_sources}
@@ -156,18 +173,9 @@ class DirectionQualityReport(StrictModel):
 
     def summarize(self, report_sha256: str) -> DirectionQualityEvidence:
         scores: list[DirectionScore] = []
-        cohorts: set[tuple[Reference, Split]] = set()
+        _validate_cells(self.rows)
         splits: dict[str, Split] = {}
-        reference_kinds: dict[str, Reference] = {}
         for row in self.rows:
-            cell = (row.reference, row.split)
-            if cell in cohorts:
-                raise ValueError("Each reference and split must have a single direction score.")
-            cohorts.add(cell)
-            if reference_kinds.setdefault(row.reference_sha256, row.reference) != row.reference:
-                raise ValueError(
-                    "A reference digest cannot identify two different reference types."
-                )
             groups = sorted(row.groups, key=lambda group: group.group_sha256)
             ids = [group.group_sha256 for group in groups]
             if len(ids) != len(set(ids)):

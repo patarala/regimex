@@ -139,3 +139,83 @@ def test_local_fit_checks_unopened_partitions_before_reading_training_inputs(
     for fit in (mixed.fit, large.train):
         with pytest.raises(ValueError, match=message):
             fit(tmp_path, 1)
+
+
+def test_latent_path_binds_training_census(mixed: ModuleType, tmp_path: Path) -> None:
+    paths = tmp_path / "paths"
+    paths.mkdir()
+    member = mixed.build_path(0, folder=paths)
+    assert mixed.latent_table(member, folder=tmp_path).counts.sum() == member["classified_steps"]
+    with pytest.raises(ValueError, match="classified step count"):
+        mixed.latent_table(
+            {**member, "classified_steps": member["classified_steps"] + 1}, folder=tmp_path
+        )
+
+
+def test_latent_path_binds_seed_length_schedule(mixed: ModuleType, tmp_path: Path) -> None:
+    paths = tmp_path / "paths"
+    paths.mkdir()
+    member = mixed.build_path(0, folder=paths)
+    # Move a fully self-consistent longer path to a seed assigned to the shortest stratum.
+    longer = mixed.build_path(1, folder=paths)
+    path = paths / f"{member['seed']}.npz"
+    (paths / f"{longer['seed']}.npz").replace(path)
+    with pytest.raises(ValueError, match="registered seed and length"):
+        mixed.latent_table({**longer, "seed": member["seed"]}, folder=tmp_path)
+
+
+def test_mixed_fit_checks_native_partition_receipt_before_loading_latent_paths(
+    mixed: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from test_data_catalog import PROFILE, dataset, reference_set
+
+    from regimex.storage import digest, write_json
+
+    monkeypatch.setattr(mixed, "PROFILE", PROFILE)
+    native, sources = dataset()
+    refs = reference_set(native, sources, "train")
+    folder = tmp_path / "train"
+    folder.mkdir()
+    (folder / "dataset.json").write_text(native.model_dump_json())
+    (folder / "references.json").write_text(refs.model_dump_json())
+    write_json(folder / "locations.json", {})
+    write_json(folder / "reservation.json", {"dataset_sha256": "b" * 64})
+    write_json(
+        tmp_path / "reservation.json",
+        {
+            "dataset_sha256": native.content_sha256,
+            "references_sha256": {"train": refs.content_sha256},
+            "locations_sha256": {"train": digest(folder / "locations.json")},
+        },
+    )
+    with pytest.raises(ValueError, match="reserved population"):
+        mixed.fit(tmp_path, 1)
+
+
+def test_next_controlled_round_excludes_intermediate_rejected_seeds(
+    mixed: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from test_data_catalog import dataset
+
+    from regimex.storage import write_json
+
+    from_prior = import_module("build_exposure_index")
+    prepare = import_module("prepare_mixed_direction")
+    monkeypatch.setattr(
+        from_prior, "build", lambda *_: {"identity_keys_sha256": [], "excluded_seeds": [13]}
+    )
+    write_json(tmp_path / "candidate-plan.json", {"rows": [{"seed": 11}]})
+    write_json(
+        tmp_path / "population.json",
+        {
+            "replacements": [
+                {"excluded": {"seed": 11}, "replacement_seed": 12},
+                {"excluded": {"seed": 12}, "replacement_seed": 13},
+            ]
+        },
+    )
+    design = replace(prepare.MIXED, controlled_groups=(range(12, 13),))
+    with pytest.raises(ValueError, match="intersect previously used seeds"):
+        prepare.prepare_rows(tmp_path, tmp_path, dataset()[0], design)

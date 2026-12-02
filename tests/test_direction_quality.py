@@ -302,3 +302,20 @@ def test_offline_scorer_verifies_native_inputs_before_reporting(
     refs_path.write_text(reference_set(manifest, sources, "test").model_dump_json())
     with pytest.raises(ValueError, match="training or validation"):
         measure(*paths, predictor, bundle, None, {})
+
+
+def test_uploaded_summary_checks_cells_and_cohort_split_identity() -> None:
+    evidence = report(cohort()).summarize("3" * 64)
+    row = evidence.rows[0]
+    independent = row.model_copy(update={"split": "independent", "reference_sha256": "4" * 64})
+    for rows, message in (
+        ((row, row), "single direction score"),
+        ((row, independent), "overlapping groups"),
+        (
+            (independent, independent.model_copy(update={"reference": "known_direction"})),
+            "two different reference types",
+        ),
+    ):
+        direct = evidence.model_copy(update={"rows": rows})
+        with pytest.raises(ValueError, match=message):
+            direct.validate_for(evidence.bundle_sha256, training_evidence())

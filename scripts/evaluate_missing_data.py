@@ -35,6 +35,7 @@ from regimex.export_robustness import (
 )
 from regimex.exports import load_export_v2
 from regimex.model_registry import InferenceRuntime
+from regimex.observation_availability import known_no_executions
 from regimex.segmentation import annotate, decode
 from regimex.storage import json_bytes
 
@@ -184,7 +185,7 @@ def evaluate(views, models):
             intervals = [i for i in annotations.intervals if i.instrument_id == info.instrument_id]
             reference.append(dense_states(intervals, len(rows)))
             windows.append([WINDOW[0] <= row.step < WINDOW[1] for row in rows])
-            zeros.append([row.trade_count == 0 and row.trade_volume == 0 for row in rows])
+            zeros.append([known_no_executions(row) for row in rows])
             instruments += 1
         for name, model in models.items():
             series[name]["pristine"].append(predictions(model, inputs))

@@ -265,6 +265,7 @@ class MixedIntervalEvaluator:
 
     def __init__(self, sources: tuple[ReferenceSource, ...], group_ids: tuple[str, ...]) -> None:
         self.sources = sources
+        self.group_ids = group_ids
         self.source_by_group: dict[str, ReferenceSource] = {}
         for source, group in zip(sources, group_ids, strict=True):
             if self.source_by_group.setdefault(group, source) != source:
@@ -730,6 +731,10 @@ def report(
         sequences.info
     ):
         raise ValueError("evaluation cannot repeat an experiment/instrument sequence")
+    if mixed is not None and mixed.group_ids != tuple(
+        info.experiment_id for info in sequences.info
+    ):
+        raise ValueError("Mixed source assignments must align with the evaluation sequences")
     grouped: dict[str, ExperimentCounts] = {}
     grouped_lags: dict[str, list[int]] = {}
     sequence_indices: dict[str, list[int]] = {}

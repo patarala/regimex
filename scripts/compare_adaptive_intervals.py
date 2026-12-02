@@ -305,8 +305,9 @@ def read_freeze(output):
 def qualification(control, winner, paired):
     reference = control["short_sideways_recall"]
     candidate = winner["short_sideways_recall"]
+    interval = paired["interval_macro_f1"]["interval_95pct"]
     return {
-        "positive_interval_gain": paired["interval_macro_f1"]["interval_95pct"][0] > 0,
+        "positive_interval_gain": interval is not None and interval[0] > 0,
         "point_f1": winner["point_macro_f1"] is not None
         and control["point_macro_f1"] is not None
         and winner["point_macro_f1"] >= control["point_macro_f1"] - MARGINS["point_macro_f1"],

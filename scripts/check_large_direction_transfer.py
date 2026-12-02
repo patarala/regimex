@@ -42,9 +42,12 @@ def score(output, comparison, data, control):
     if set(GROUPS).intersection(member.split_group.seed for member in dataset.members):
         raise ValueError("Transfer groups overlap the native population")
     prior = data / "prior.json"
-    if digest(prior) != replay.read(data / "reservation.json")["prior_sha256"] or not set(
-        GROUPS
-    ).issubset(replay.read(prior)["excluded_seeds"]):
+    reservation = replay.read(data / "reservation.json")
+    if dataset.content_sha256 != reservation["dataset_sha256"]:
+        raise ValueError("Native dataset differs from the reserved population")
+    if digest(prior) != reservation["prior_sha256"] or not set(GROUPS).issubset(
+        replay.read(prior)["excluded_seeds"]
+    ):
         raise ValueError("Transfer groups were not reserved in the native exposure inventory")
     freeze = comparison / "selection" / "freeze.json"
     frozen = replay.read(freeze)

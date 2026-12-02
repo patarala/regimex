@@ -426,3 +426,84 @@ def test_reservation_rejects_repeated_members_within_the_same_benchmark(repeat_f
             reference=reference(),
             at=at(10),
         )
+
+
+def test_updated_inventory_still_covers_reserved_source() -> None:
+    name = "fixture-final"
+    narrow = ("recorded", "export")
+    original = (*narrow, "candidate")
+
+    def renew(state: BenchmarkRegistry, scope: tuple[str, ...], step: int) -> BenchmarkRegistry:
+        updated = attest_history(
+            state,
+            source_namespaces=scope,
+            attested_by="reviewer",
+            statement="Rechecked recorded inventory",
+            at=at(step),
+        )
+        return BenchmarkRegistry.model_validate_json(updated.model_dump_json())
+
+    def freeze(state: BenchmarkRegistry, step: int) -> BenchmarkRegistry:
+        return freeze_choices(
+            state,
+            name,
+            at=at(step),
+            choices_sha256="d" * 64,
+            model_artifact_sha256="e" * 64,
+            training_dataset_hashes=("1" * 64,),
+            training_reference=reference(),
+        )
+
+    state = renew(reserved(), narrow, 3)
+    with pytest.raises(ValueError, match="source scope"):
+        record_selection_started(state, name, at=at(4))
+    state = record_selection_started(renew(state, original, 5), name, at=at(6))
+    with pytest.raises(ValueError, match="source scope"):
+        freeze(renew(state, narrow, 7), 8)
+    expanded = (*original, "extra-source")
+    state = freeze(renew(state, expanded, 8), 9)
+    with pytest.raises(ValueError, match="source scope"):
+        open_benchmark(renew(state, original, 10), name, at=at(11))
+    assert open_benchmark(renew(state, expanded, 12), name, at=at(13)).benchmarks[
+        0
+    ].opened_at == at(13)
+
+
+def test_freeze_cannot_restore_an_earlier_inventory_prefix() -> None:
+    state = frozen()
+    older = attest_history(
+        BenchmarkRegistry(history=state.history[:1]),
+        source_namespaces=("recorded", "export", "candidate"),
+        attested_by="reviewer",
+        statement="First dataset only",
+        at=at(1),
+    )
+    data = state.model_dump()
+    attestation = older.history_attestation
+    assert attestation is not None
+    data["benchmarks"][0]["freeze"].update(
+        history_count=1,
+        history_sha256=attestation.history_sha256,
+        inventory_attestation=attestation.model_dump(),
+    )
+    with pytest.raises(ValueError, match="prior complete-history"):
+        BenchmarkRegistry.model_validate(data)
+
+
+@pytest.mark.parametrize("shared", ["group", "scoped_seed", "unscoped_seed"])
+def test_related_experiments_cannot_count_as_independent_benchmark_members(shared: str) -> None:
+    first, second = member("one", 31), member("two", 32)
+    if shared == "group":
+        second = second.model_copy(update={"group_id": first.group_id})
+    else:
+        second = second.model_copy(update={"seed": first.seed, "seed_namespace": "generator"})
+        if shared == "scoped_seed":
+            first = first.model_copy(update={"seed_namespace": "generator"})
+    with pytest.raises(ValueError, match="groups or seeds"):
+        reserve_benchmark(
+            registry(),
+            benchmark_id="new",
+            members=(first, second),
+            reference=reference(),
+            at=at(10),
+        )

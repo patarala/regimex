@@ -208,6 +208,7 @@ def checked_decision(data, output, controlled, control, v1bundle):
         native_record["protocol_sha256"] != digest(output / "protocol.json")
         or native.read(output / "protocol.json") != protocol()
         or transfer["plan_sha256"] != digest(controlled / "plan.json")
+        or transfer["dataset_sha256"] != native.read(data / "reservation.json")["dataset_sha256"]
         or native_record["inputs"] != input_digests(data)
         or native_record["implementation"] != implementation()
         or weights(data, control, v1bundle) != native_record["weights_sha256"]

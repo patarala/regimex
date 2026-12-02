@@ -97,8 +97,12 @@ def compare(exports, model, *, interval_counts=None):
         "changed_directions": int((changed & common).sum()),
         "distant_steps": int(far.sum()),
         "changed_distant": int((changed & far).sum()),
-        "pristine_common_point_f1": scores(reference[common], original[common])["macro_f1"],
-        "gap_common_point_f1": scores(reference[common], incomplete[common])["macro_f1"],
+        "pristine_common_point_f1": scores(reference[common], original[common])["macro_f1"]
+        if common.any()
+        else None,
+        "gap_common_point_f1": scores(reference[common], incomplete[common])["macro_f1"]
+        if common.any()
+        else None,
     }
 
 
