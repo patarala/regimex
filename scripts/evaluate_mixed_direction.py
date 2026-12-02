@@ -141,15 +141,23 @@ def weights(data, control, v1bundle):
 
 
 def validate(data, output, control, v1bundle):
-    if native.read(output / "protocol.json") != protocol() or (output / "selection").exists():
+    plan = output / "protocol.json"
+    plan_sha = digest(plan)
+    if native.read(plan) != protocol() or (output / "selection").exists():
         raise ValueError("Validation is closed or selection policy changed")
     inputs = input_digests(data)
     source = implementation()
     dataset, refs = native.development(data)
     cohort = native.PartitionCorpus(data, "validation", dataset)
+    weight_hashes = weights(data, control, v1bundle)
     models = load_validation_models(data, control, v1bundle)
     scores, _ = native.measure(cohort, refs["validation"], models)
-    if inputs != input_digests(data) or source != implementation():
+    if (
+        inputs != input_digests(data)
+        or source != implementation()
+        or digest(plan) != plan_sha
+        or weight_hashes != weights(data, control, v1bundle)
+    ):
         raise ValueError("Training inputs or implementation changed during native validation")
     write_new_file(
         output / "native-validation.json",
@@ -158,8 +166,8 @@ def validate(data, output, control, v1bundle):
                 "scores": scores,
                 "inputs": inputs,
                 "implementation": source,
-                "weights_sha256": weights(data, control, v1bundle),
-                "protocol_sha256": digest(output / "protocol.json"),
+                "weights_sha256": weight_hashes,
+                "protocol_sha256": plan_sha,
             }
         ),
     )

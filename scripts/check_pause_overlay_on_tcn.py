@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from compare_trend_pauses import counts, slowdown_rate
+from evaluation_receipts import open_evaluation
 from trend_pause_cases import STEPS, Bounds, cases
 
 from regimex.backends.tcn import TCNBackend
@@ -153,7 +154,10 @@ def evaluate_group(index, seed, model, methods):
                 if any(seg.start <= mark.start and mark.stop <= seg.stop for seg in correct_trends)
             ]
             views[name] = eligible, len(marks)
-            views[f"{name} + sideways"] = eligible + sideways, len(marks) + len(sideways)
+            views[f"{name} + sideways"] = (
+                sorted((*eligible, *sideways), key=lambda mark: mark.start),
+                len(marks) + len(sideways),
+            )
         for name, (eligible, total) in views.items():
             matches = matched_interval_indices(list(case.expected), eligible)
             records.append(
@@ -185,18 +189,19 @@ def score(folder, comparison, bundle, name):
         "comparison_freeze_sha256": digest(comparison / "freeze.json"),
         "bundle_sha256": BUNDLES[name],
     }
-    write_new_file(folder / name / "opened.json", json_bytes(receipt))
-    records = []
-    for index, seed in enumerate(protocol()["group_seeds"]):
-        records.extend(evaluate_group(index, seed, model, METHODS))
-    summary = {}
-    for method in dict.fromkeys(row["method"] for row in records):
-        stats = counts([row for row in records if row["method"] == method])
-        summary[method] = {**stats, "false_per_1000_slowdown_steps": slowdown_rate(stats)}
-    write_new_file(
-        folder / name / "results.json", json_bytes({**receipt, "summary": summary, "rows": records})
-    )
-    print(json.dumps(summary, indent=2))
+    with open_evaluation(folder / name, receipt):
+        records = []
+        for index, seed in enumerate(protocol()["group_seeds"]):
+            records.extend(evaluate_group(index, seed, model, METHODS))
+        summary = {}
+        for method in dict.fromkeys(row["method"] for row in records):
+            stats = counts([row for row in records if row["method"] == method])
+            summary[method] = {**stats, "false_per_1000_slowdown_steps": slowdown_rate(stats)}
+        write_new_file(
+            folder / name / "results.json",
+            json_bytes({**receipt, "summary": summary, "rows": records}),
+        )
+        print(json.dumps(summary, indent=2))
 
 
 if __name__ == "__main__":

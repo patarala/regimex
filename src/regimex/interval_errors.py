@@ -43,7 +43,11 @@ class SidewaysEvidence:
 
 def sideways_evidence(probabilities: DoubleArray, decoded: IntArray) -> SidewaysEvidence:
     """Count pointwise network preferences and their overlap with the decoded sideways steps."""
-    if decoded.ndim != 1 or ((decoded < -1) | (decoded >= len(DIRECTION_NAMES))).any():
+    if (
+        decoded.ndim != 1
+        or decoded.dtype.kind not in "iu"
+        or ((decoded < -1) | (decoded >= len(DIRECTION_NAMES))).any()
+    ):
         raise ValueError("Expected one direction index or unavailable status per step")
     probabilities_valid(probabilities, len(decoded))
     maxima = probabilities == probabilities.max(axis=1, keepdims=True)

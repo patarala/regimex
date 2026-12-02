@@ -93,6 +93,14 @@ def test_history_reports_actual_rows_and_keeps_the_first_best_checkpoint(
             "eligible_rows": 15,
         }
     ]
+    path.write_bytes(comparison.json_bytes({"updates": [*rows, rows[0] | {"seed": 41}]}))
+    with pytest.raises(ValueError, match="registered seeds"):
+        comparison.per_seed_history(path, policy)
+    path.write_bytes(
+        comparison.json_bytes({"updates": [rows[0], rows[1] | {"update": 4}, rows[2]]})
+    )
+    with pytest.raises(ValueError, match="Recorded optimizer updates"):
+        comparison.per_seed_history(path, policy)
     path.write_bytes(comparison.json_bytes({"updates": rows[:-1]}))
     with pytest.raises(ValueError, match="Recorded optimizer updates"):
         comparison.per_seed_history(path, policy)

@@ -101,9 +101,7 @@ def quantize(grid: SnapshotGrid) -> tuple[SnapshotGrid, int, int]:
             known += 1
             precision = places[row.instrument_id]
             ticks = Decimal(str(row.last_price)).scaleb(precision)
-            even_ticks = 2 * round(ticks / 2)
-            if even_ticks <= 0:
-                raise ValueError("Rounding to the coarser price grid would produce zero")
+            even_ticks = max(2, 2 * round(ticks / 2))
             if even_ticks != ticks:
                 changed += 1
                 price = float(Decimal(even_ticks).scaleb(-precision))

@@ -204,11 +204,30 @@ def differences(left, right):
 
 
 def score_groups(records):
-    arrays = [
-        np.array([r["counts"][name] for r in records], dtype=np.int64)
-        for name in ("original", "refined")
-    ]
+    if not records or {r["steps"] for r in records} != set(LENGTHS):
+        raise ValueError("All reserved length strata must be represented")
+    if len({r["experiment"] for r in records}) != len(records):
+        raise ValueError("Repeated confirmation experiment")
+    arrays = [np.asarray([r["counts"][name] for r in records]) for name in ("original", "refined")]
+    for counts in arrays:
+        if (
+            counts.shape != (len(records), 24)
+            or counts.dtype.kind not in "iu"
+            or np.any(counts < 0)
+        ):
+            raise ValueError("Expected 24 nonnegative integer interval counts per experiment")
+        if any(
+            np.any(counts[:, matched] > counts[:, total])
+            for matched, total in ((9, 10), (20, 21), (22, 23), (23, 21))
+        ):
+            raise ValueError("Matched or nested pause counts exceed their support")
     left, right = arrays
+    for start in (0, 11):
+        supports = [a[:, start : start + 9 : 3] + a[:, start + 2 : start + 9 : 3] for a in arrays]
+        if not np.array_equal(*supports) or not np.array_equal(
+            left[:, start + 10], right[:, start + 10]
+        ):
+            raise ValueError("Models received different reference intervals")
     if not np.array_equal(left[:, 23], right[:, 23]):
         raise ValueError("Models received different new-pause references")
     a, b = (summaries(x.sum(axis=0)) for x in arrays)
@@ -234,7 +253,7 @@ def score_groups(records):
             key: {
                 "difference": value,
                 "interval_95pct": np.quantile(boot[key], [0.025, 0.975]).tolist()
-                if boot[key]
+                if all(len(g) >= 2 for g in groups) and len(boot[key]) == DRAWS
                 else None,
                 "defined_draws": len(boot[key]),
             }

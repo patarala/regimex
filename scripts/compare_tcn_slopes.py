@@ -356,7 +356,9 @@ def compare(exports: Iterable[ExportV2], models: dict[str, TCNPredictor]) -> Com
         "paired_bootstrap": {
             key: {
                 "draws_with_support": len(draws),
-                "interval_95pct": np.quantile(draws, [0.025, 0.975]).tolist() if draws else None,
+                "interval_95pct": np.quantile(draws, [0.025, 0.975]).tolist()
+                if size >= 2 and len(draws) == len(groups)
+                else None,
             }
             for key, draws in deltas.items()
         },

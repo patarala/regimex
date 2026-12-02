@@ -68,7 +68,8 @@ def dense_labels(intervals: tuple[DirectionSpan, ...], length: int) -> IntArray:
 
 def probabilities_valid(probabilities: DoubleArray, rows: int) -> None:
     if (
-        probabilities.shape != (rows, len(DIRECTION_NAMES))
+        probabilities.dtype.kind not in "fiu"
+        or probabilities.shape != (rows, len(DIRECTION_NAMES))
         or not np.isfinite(probabilities).all()
         or (probabilities < 0).any()
         or (probabilities > 1).any()

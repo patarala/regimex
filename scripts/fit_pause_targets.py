@@ -16,7 +16,7 @@ from compare_training_populations import per_seed_history
 from refine_trend_pauses import PauseAnnotations, annotate_pauses
 
 from regimex.application.training import _references, observation_inputs
-from regimex.backends.tcn import TCNBackend, TCNPredictor
+from regimex.backends.tcn import TCNBackend, TCNPredictor, _validate_state
 from regimex.backends.tcn_update_records import UpdateHistoryRecord
 from regimex.data_catalog import DatasetManifest, LabeledSnapshot, SnapshotGrid
 from regimex.evaluation import dense_labels
@@ -101,9 +101,8 @@ def checked_receipt(output: Path):
 def load_weights(folder: Path, control: TCNPredictor):
     model = deepcopy(control.model)
     with np.load(folder / "weights.npz", allow_pickle=False) as weights:
-        model.load_state_dict(
-            {key: torch.from_numpy(weights[key]) for key in weights.files}, strict=True
-        )
+        state = {key: torch.from_numpy(weights[key]) for key in weights.files}
+        model.load_state_dict(_validate_state(state, control.configuration.parameters))
     return replace(control, model=model)
 
 
@@ -123,7 +122,7 @@ def load_predictors(output: Path, populations: Path):
 
 
 def check_preprocessing(control: TCNPredictor, fitted: TCNPredictor) -> None:
-    for key in ("fill", "mean", "scale"):
+    for key in ("legacy_prices", "legacy_regression", "fill", "mean", "scale"):
         np.testing.assert_array_equal(
             getattr(control.preprocessor, key), getattr(fitted.preprocessor, key)
         )

@@ -26,7 +26,7 @@ from fit_pause_targets import DATASET
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
 from regimex.backends.tcn import TCNBackend
 from regimex.data_catalog import _load_partition, content_hash
-from regimex.evaluation import dense_labels
+from regimex.evaluation import dense_labels, probabilities_valid
 from regimex.storage import json_bytes, output_directory, write_new_file
 
 TRAINING = Path("var/verification/training-populations")
@@ -239,6 +239,9 @@ def check_fit(output):
 
 
 def probability_metrics(y, probabilities):
+    if y.ndim != 1 or y.dtype.kind not in "iu" or np.any(y < -1) or np.any(y >= 3):
+        raise ValueError("Invalid probability-metric targets")
+    probabilities_valid(probabilities, len(y))
     keep = y >= 0
     classes = np.eye(3)[y[keep]]
     observed = probabilities[keep]

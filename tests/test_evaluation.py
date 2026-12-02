@@ -650,3 +650,16 @@ def test_mixed_report_cannot_count_unmeasured_groups_or_reassign_sources() -> No
         mixed = evaluation.MixedIntervalEvaluator(sources, groups)
         with pytest.raises(ValueError, match="source assignments"):
             evaluation.report(data, data.references, mixed=mixed)
+
+
+def test_imaginary_probabilities_cannot_cancel_in_a_valid_row() -> None:
+    with pytest.raises(ValueError, match="invalid class scores"):
+        evaluation.probabilities_valid(np.array([[0.5 + 2j, 0.25 - 2j, 0.25]]), 1)
+
+
+@pytest.mark.parametrize("invalid", [float("nan"), 1.5, True])
+def test_sideways_diagnostic_rejects_nonclass_labels(invalid: float | bool) -> None:
+    from regimex.interval_errors import sideways_evidence
+
+    with pytest.raises(ValueError, match="direction index"):
+        sideways_evidence(np.array([[0.0, 0.0, 1.0]]), np.array([invalid]))

@@ -42,8 +42,13 @@ def test_no_new_reference_leaves_primary_recall_undefined(monkeypatch: pytest.Mo
     labels = intervals(rows(96), [(0, 96, Direction.GROWTH)])
     counts = comparison.sequence_counts(labels, labels, labels).tolist()
     records = [
-        {"steps": size, "counts": {"original": counts, "refined": counts}}
+        {
+            "experiment": f"{size}/{i}",
+            "steps": size,
+            "counts": {"original": counts, "refined": counts},
+        }
         for size in comparison.LENGTHS
+        for i in range(2)
     ]
     monkeypatch.setattr(comparison, "DRAWS", 20)
     scores = comparison.score_groups(records)

@@ -7,7 +7,8 @@ import check_adaptive_gap_transfer as replay
 from check_forest_training_transfer import evaluate_group
 from compare_adaptive_intervals import BUNDLE, BUNDLE_SHA, CONTROL
 from compare_profile_21 import RUNTIME
-from evaluate_large_direction import DATA, OUTPUT
+from evaluate_large_direction import CHALLENGERS, DATA, OUTPUT
+from evaluation_receipts import check_native_selection
 from prepare_large_direction import TRANSFER_SEEDS
 
 from regimex.backends.adaptive import AdaptiveBackend
@@ -51,9 +52,12 @@ def score(output, comparison, data, control):
         raise ValueError("Transfer groups were not reserved in the native exposure inventory")
     freeze = comparison / "selection" / "freeze.json"
     frozen = replay.read(freeze)
+    check_native_selection(data, frozen)
     if frozen["control_bundle_sha256"] != BUNDLE_SHA:
         raise ValueError("The selected comparison uses a different release")
     name = frozen["challenger"]
+    if name not in CHALLENGERS:
+        raise ValueError("Unknown frozen challenger")
     backend = AdaptiveBackend()
     models = {
         CONTROL: backend.load_bundle(control, manifest_sha256=BUNDLE_SHA, runtime=RUNTIME),

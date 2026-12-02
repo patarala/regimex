@@ -74,6 +74,7 @@ def input_digests(data):
 
 def validate(data, output, control, native_bundle):
     plan = output / "protocol.json"
+    plan_sha = digest(plan)
     if native.read(plan) != protocol() or (output / "selection").exists():
         raise ValueError("Ensemble validation is closed or its protocol changed")
     inputs = input_digests(data)
@@ -82,13 +83,13 @@ def validate(data, output, control, native_bundle):
     scores, _ = native.measure_predictions(
         corpus, refs["validation"], ORDER, validation_probabilities(control, native_bundle)
     )
-    if inputs != input_digests(data):
+    if inputs != input_digests(data) or digest(plan) != plan_sha:
         raise ValueError("Registered data changed during ensemble selection")
     write_new_file(
         output / "native-validation.json",
         json_bytes(
             {
-                "protocol_sha256": digest(plan),
+                "protocol_sha256": plan_sha,
                 "parents": PARENTS,
                 "fractions": FRACTIONS,
                 "inputs": inputs,
@@ -140,6 +141,11 @@ def decision(data, output, controlled):
         or binding["validation_sha256"] != digest(transfer_path)
         or binding["reservation_sha256"] != digest(data / "reservation.json")
         or binding["plan_sha256"] != transfer["plan_sha256"]
+        or any(
+            transfer[key] != binding[key]
+            for key in ("dataset_sha256", "reservation_sha256")
+            if key in transfer
+        )
     ):
         raise ValueError("Controlled and native ensemble validations have incompatible identities")
     name, checks = select(observations["scores"], transfer["results"])

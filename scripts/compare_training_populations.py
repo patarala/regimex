@@ -26,7 +26,12 @@ from regimex.data_catalog import (
 )
 from regimex.market_export import sample_snapshot
 from regimex.market_identity import market_seed_group
-from regimex.model_registry import ArchitectureRegistry, FixedUpdatePolicy, TrainingRuntime
+from regimex.model_registry import (
+    ArchitectureRegistry,
+    FixedUpdatePolicy,
+    TCNParameters,
+    TrainingRuntime,
+)
 from regimex.storage import json_bytes, output_directory
 from regimex.terminal_training import register_completed_bundle
 
@@ -233,6 +238,8 @@ def prepare(output: Path, development: Path, exposure: Path) -> None:
 
 def per_seed_history(path: Path, policy: FixedUpdatePolicy):
     history = UpdateHistoryRecord.model_validate_json(path.read_bytes())
+    if {entry.seed for entry in history.updates} != set(policy.seeds):
+        raise ValueError("Recorded training repeats differ from the registered seeds")
     result = []
     for seed in policy.seeds:
         entries = [entry for entry in history.updates if entry.seed == seed]
@@ -241,10 +248,9 @@ def per_seed_history(path: Path, policy: FixedUpdatePolicy):
             for entry in entries
             if entry.validation_segment_macro_f1 is not None
         ]
-        if (
-            len(entries) != policy.updates
-            or tuple(step for step, _ in scores) != policy.validation_updates
-        ):
+        if [entry.update for entry in entries] != list(range(1, policy.updates + 1)) or tuple(
+            step for step, _ in scores
+        ) != policy.validation_updates:
             raise ValueError("Recorded optimizer updates differ from the registered policy")
         step, score = max(scores, key=lambda item: item[1])
         result.append(
@@ -310,13 +316,54 @@ def fit_candidate(directory, name, candidate, plan, registry, destination):
             "fit_statistics": stats.model_dump(mode="json"),
         }
         write(stage / "summary.json", summary)
-    register_completed_bundle(destination / "bundle", fitting.manifest_sha256)
+    return summary
+
+
+def resume_candidate(destination, name, candidate, plan):
+    from regimex.backends.tcn import TCNBackend
+
+    bundle = destination / "bundle"
+    summary = read(destination / "summary.json")
+    predictor = TCNBackend().load_bundle(
+        bundle, manifest_sha256=summary["bundle_sha256"], runtime=RUNTIME
+    )
+    config = predictor.configuration
+    policy = FixedUpdatePolicy.model_validate_json(json_bytes(candidate["policy"]))
+    if (
+        config.parameters != TCNParameters.model_validate(plan["parameters"])
+        or config.training_policy != policy
+        or config.analysis != PROFILE
+        or config.training_runtime != TrainingRuntime.model_validate(plan["training_runtime"])
+    ):
+        raise ValueError("A finished candidate uses a different training configuration")
+    manifest = read(bundle / "manifest.json")
+    training = manifest["training"]
+    if (
+        manifest["model_version_id"] != name
+        or training["dataset_sha256"] != candidate["dataset_sha256"]
+    ):
+        raise ValueError("A finished candidate belongs to a different training run")
+    per_seed = per_seed_history(bundle / "history.json", policy)
+    expected = {
+        "bundle_path": f"{name}/bundle",
+        "dataset_sha256": training["dataset_sha256"],
+        "training_labels_sha256": training["labels"]["content_sha256"],
+        "validation_reference_sha256": training["validation_references"]["content_sha256"],
+        "validation_labels_sha256": plan["validation_labels_sha256"],
+        "selected_checkpoint": read(bundle / "validation.json"),
+        "per_seed": per_seed,
+        "mean_interval_macro_f1": mean(item["interval_macro_f1"] for item in per_seed),
+    }
+    if (
+        any(summary[k] != value for k, value in expected.items())
+        or summary["fit_statistics"]["train_rows"] != candidate["train"]["rows"]
+        or summary["fit_statistics"]["validation_rows"] != plan["validation"]["rows"]
+    ):
+        raise ValueError("A finished summary disagrees with its verified bundle or population")
     return summary
 
 
 def fit(output: Path) -> None:
-
-    from regimex.backends.tcn import TCNBackend
 
     directory, fitted = output / "development", output / "fitted"
     plan_path = directory / "plan.json"
@@ -343,26 +390,11 @@ def fit(output: Path) -> None:
         destination = fitted / name
         candidate = plan["candidates"][name]
         if destination.exists():
-            summary = read(destination / "summary.json")
-            manifest = read(destination / "bundle" / "manifest.json")
-            TCNBackend().load_bundle(
-                destination / "bundle", manifest_sha256=summary["bundle_sha256"], runtime=RUNTIME
-            )
-            if (
-                summary["dataset_sha256"] != candidate["dataset_sha256"]
-                or manifest["training"]["dataset_sha256"] != candidate["dataset_sha256"]
-                or manifest["model_version_id"] != name
-                or summary["per_seed"]
-                != per_seed_history(destination / "bundle" / "history.json", policy_for(name))
-                or summary["mean_interval_macro_f1"]
-                != mean(item["interval_macro_f1"] for item in summary["per_seed"])
-            ):
-                raise ValueError(
-                    "A previously finished candidate differs from the registered comparison"
-                )
+            summary = resume_candidate(destination, name, candidate, plan)
         else:
             print(f"Fitting {name}", flush=True)
             summary = fit_candidate(directory, name, candidate, plan, registry, destination)
+        register_completed_bundle(destination / "bundle", summary["bundle_sha256"])
         results[name] = summary
         print(f"{name} validation {summary['mean_interval_macro_f1']:.4f}", flush=True)
     if (

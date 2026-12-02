@@ -2,12 +2,13 @@
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 import numpy as np
 from check_execution_label_quality import LENGTHS, SHAPES
 from check_execution_labels import METHODS
-from confirm_trend_pauses import STRESS
+from confirm_trend_pauses import STRESS, STRESS_LENGTHS
 
 from regimex.directions import DIRECTION_NAMES
 from regimex.storage import json_bytes
@@ -21,13 +22,82 @@ def macro_f1(counts):
     ).mean(-1)
 
 
+def paired_counts(observations, method, reference, size):
+    limit = max(STRESS_LENGTHS) if size == "stress" else int(size)
+    counts = {}
+    for name in (method, reference):
+        raw = observations.get(name)
+        if not (
+            isinstance(raw, list)
+            and len(raw) == 3
+            and all(
+                isinstance(triple, list)
+                and len(triple) == 3
+                and all(type(value) is int and 0 <= value <= limit for value in triple)
+                for triple in raw
+            )
+        ):
+            raise ValueError(f"Invalid interval counts for {name} in {size}")
+        counts[name] = np.asarray(raw, dtype=np.int64)
+    left, right = counts[method], counts[reference]
+    if not np.array_equal(left[:, 0] + left[:, 2], right[:, 0] + right[:, 2]):
+        raise ValueError("The methods were measured against different reference intervals")
+    return counts
+
+
+# Multinomial weights are int64. Bound the scratch space independently of seed count.
+BOOTSTRAP_WEIGHT_BYTES = 4 * 1024**2
+BOOTSTRAP_DRAWS = 5000
+
+
+def bootstrap_views(groups, shapes, views, methods, random):
+    n = len(groups)
+    counts = {
+        (view, method): np.stack(
+            [sum(groups[seed][shape, view][method] for shape in shapes) for seed in sorted(groups)]
+        )
+        for view in views
+        for method in methods
+    }
+    estimates = {key: np.empty(1 + BOOTSTRAP_DRAWS) for key in counts}
+    for key, matrix in counts.items():
+        estimates[key][0] = macro_f1(matrix.sum(axis=0))
+    probabilities = np.full(n, 1 / n)
+    batch_size = max(1, BOOTSTRAP_WEIGHT_BYTES // (n * np.dtype(np.int64).itemsize))
+    for start in range(0, BOOTSTRAP_DRAWS, batch_size):
+        stop = min(BOOTSTRAP_DRAWS, start + batch_size)
+        # Paired methods and views must use the same draws.
+        weights = random.multinomial(n, probabilities, size=stop - start)
+        for key, matrix in counts.items():
+            pooled = (weights @ matrix.reshape(n, 9)).reshape(-1, 3, 3)
+            estimates[key][1 + start : 1 + stop] = macro_f1(pooled)
+    return {view: np.stack([estimates[view, method] for method in methods]) for view in views}
+
+
 def compare(files, method, reference):
+    if method == reference:
+        raise ValueError("Select two distinct methods")
     panels = {}
+    implementation = None
     for path in files:
         panel = json.loads(path.read_bytes())
         size = panel["steps"]
         if size in panels or panel["class_order"] != list(DIRECTION_NAMES):
             raise ValueError(f"Repeated panel size or incompatible direction order in {path}")
+        hashes = panel["files"]
+        if (
+            not hashes
+            or not isinstance(hashes, dict)
+            or not all(
+                isinstance(h, str) and re.fullmatch(r"[a-f0-9]{64}", h) for h in hashes.values()
+            )
+        ):
+            raise ValueError(f"Invalid producer fingerprints in {path}")
+        if implementation is not None and hashes != implementation:
+            raise ValueError("The panels were generated with different implementations")
+        if not {method, reference}.issubset(panel["methods"]):
+            raise ValueError(f"The requested methods were not measured in {path}")
+        implementation = hashes
         panels[size] = panel
     sizes = (*map(str, LENGTHS), "stress")
     if set(panels) != set(sizes):
@@ -35,6 +105,7 @@ def compare(files, method, reference):
     random = np.random.default_rng(253071)
     seen = set()
     cells = {}
+    supported = {}
     for size in sizes:
         panel = panels[size]
         groups = {}
@@ -43,7 +114,7 @@ def compare(files, method, reference):
             group = groups.setdefault(row["seed"], {})
             if key in group:
                 raise ValueError(f"Repeated shape and view in seed {row['seed']}")
-            group[key] = row["counts"]
+            group[key] = paired_counts(row["counts"], method, reference, size)
         if seen.intersection(groups) or len(groups) != panel["groups"] or not groups:
             raise ValueError(f"Repeated or missing seed groups in {size}")
         seen.update(groups)
@@ -56,26 +127,18 @@ def compare(files, method, reference):
         expected = {(shape, view) for shape in shapes for view in views}
         if any(group.keys() != expected for group in groups.values()):
             raise ValueError(f"Incomplete seed group in {size}")
-        # The same bootstrap draw applies to every shape, view and method within a seed.
-        n = len(groups)
-        weights = random.multinomial(n, np.full(n, 1 / n), size=5000)
-        for view in views:
-            estimates = []
-            for name in (method, reference):
-                counts = np.array(
-                    [
-                        sum(np.array(groups[s][shape, view][name]) for shape in shapes)
-                        for s in sorted(groups)
-                    ]
-                )
-                resampled = (weights @ counts.reshape(n, 9)).reshape(-1, 3, 3)
-                estimates.append(np.r_[macro_f1(counts.sum(0)), macro_f1(resampled)])
-            cells[f"{size}/{view}"] = np.stack(estimates)
+        for view, estimates in bootstrap_views(
+            groups, shapes, views, (method, reference), random
+        ).items():
+            supported[f"{size}/{view}"] = len(groups) >= 2
+            cells[f"{size}/{view}"] = estimates
     aggregates = {
         size: np.mean([cells[f"{size}/{view}"] for view in ("complete", "masked")], axis=0)
         for size in sizes[:-1]
     }
     aggregates["known_drift"] = np.mean(list(aggregates.values()), axis=0)
+    supported.update({size: supported[f"{size}/complete"] for size in sizes[:-1]})
+    supported["known_drift"] = all(supported[size] for size in sizes[:-1])
     results = {}
     for key, (selected, previous) in (cells | aggregates).items():
         delta = selected - previous
@@ -83,7 +146,9 @@ def compare(files, method, reference):
             method: float(selected[0]),
             reference: float(previous[0]),
             "difference": float(delta[0]),
-            "paired_95_percent": np.quantile(delta[1:], [0.025, 0.975]).tolist(),
+            "paired_95_percent": np.quantile(delta[1:], [0.025, 0.975]).tolist()
+            if supported[key]
+            else None,
         }
     return results
 

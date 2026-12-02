@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 
 import check_adaptive_gap_transfer as replay
+from evaluation_receipts import open_evaluation
 
 from regimex.data_catalog import DatasetManifest
 from regimex.directions import DIRECTION_NAMES
@@ -94,28 +95,30 @@ def score(output, comparison, previous, bundle):
     }
     totals = {key: replay.Totals() for key in (CONTROL, winner)}
     predict = load_predictors(comparison, tuple(totals), bundle)
-    write_new_file(output / "opened.json", json_bytes(opening))
-    for index, seed in enumerate(GROUPS):
-        evaluate_group(seed, index, predict, totals)
-    results = {key: value.summary() for key, value in totals.items()}
-    checks = replay.gate(results[CONTROL], results[winner])
-    if (
-        frozen != read_freeze(comparison)
-        or digest(comparison / "freeze.json") != opening["freeze_sha256"]
-        or digest(plan) != opening["plan_sha256"]
-        or replay.read(plan) != design(comparison, previous)
-    ):
-        raise ValueError("Frozen model or transfer population changed during evaluation")
-    result = {
-        **opening,
-        "groups": len(GROUPS),
-        "paired_paths": len(GROUPS) * len(replay.SHAPES) * len(replay.MARKETS),
-        "results": results,
-        "checks": checks,
-        "passed": checks["pooled"] and checks["stability"] and all(checks["per_class"].values()),
-    }
-    write_new_file(output / "results.json", json_bytes(result))
-    print(f"{winner}: transfer checks passed={result['passed']}", flush=True)
+    with open_evaluation(output, opening):
+        for index, seed in enumerate(GROUPS):
+            evaluate_group(seed, index, predict, totals)
+        results = {key: value.summary() for key, value in totals.items()}
+        checks = replay.gate(results[CONTROL], results[winner])
+        if (
+            frozen != read_freeze(comparison)
+            or digest(comparison / "freeze.json") != opening["freeze_sha256"]
+            or digest(plan) != opening["plan_sha256"]
+            or replay.read(plan) != design(comparison, previous)
+        ):
+            raise ValueError("Frozen model or transfer population changed during evaluation")
+        result = {
+            **opening,
+            "groups": len(GROUPS),
+            "paired_paths": len(GROUPS) * len(replay.SHAPES) * len(replay.MARKETS),
+            "results": results,
+            "checks": checks,
+            "passed": checks["pooled"]
+            and checks["stability"]
+            and all(checks["per_class"].values()),
+        }
+        write_new_file(output / "results.json", json_bytes(result))
+        print(f"{winner}: transfer checks passed={result['passed']}", flush=True)
 
 
 if __name__ == "__main__":

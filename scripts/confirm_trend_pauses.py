@@ -26,6 +26,7 @@ STRESS = (
     "plateau-48",
     "pause-before-reversal",
 )
+STRESS_LENGTHS = (224, 320)
 SEED = 731984062
 REPEATS = 16
 DRAWS = 2000
@@ -65,7 +66,7 @@ def protocol():
 
 
 def stress_case(family, sign, sigma, rng):
-    size = int(rng.choice([224, 320]))
+    size = int(rng.choice(STRESS_LENGTHS))
     middle = int(rng.integers(size * 35 // 100, size * 65 // 100))
     width = {"plateau-32": 32, "plateau-48": 48, "pause-before-reversal": 40}.get(family, 48)
     start, stop = middle - width // 2, middle + width // 2

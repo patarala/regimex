@@ -116,6 +116,32 @@ def stress_paths(seed, index, *, crossed=False):
                 yield shape, view, observed, known_intervals(observed, directions)
 
 
+def producer_files():
+    scripts = Path(__file__).parent
+    core = scripts.parent / "src" / "regimex"
+    dependencies = [
+        scripts / name
+        for name in (
+            "check_execution_label_quality.py",
+            "check_execution_labels.py",
+            "check_annotation_penalties.py",
+            "confirm_trend_pauses.py",
+            "latent_direction_training.py",
+        )
+    ]
+    dependencies += [
+        core / name
+        for name in (
+            "directions.py",
+            "segmentation.py",
+            "evaluation.py",
+            "interval_agreement.py",
+            "observation_availability.py",
+        )
+    ]
+    return {path.name: digest(path) for path in (*dependencies, scripts.parent / "uv.lock")}
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("output", type=Path, help="New JSON file for group-level interval counts")
@@ -133,6 +159,7 @@ def main():
         cli.error("--crossed applies to stress paths")
     if args.groups < 1 or args.first_seed < 0 or len(set(args.methods)) != len(args.methods):
         cli.error("Supply positive groups, a nonnegative seed and distinct methods")
+    fingerprints = producer_files()
     records = []
     for index in range(args.groups):
         seed = args.first_seed + index
@@ -147,25 +174,19 @@ def main():
                 actual = label_sequence(rows, method)
                 counts[method] = _segment_counts(truth, actual).tolist()
             records.append(dict(seed=seed, shape=shape, view=view, counts=counts))
-    files = (
-        Path(__file__),
-        Path(__file__).with_name("check_execution_labels.py"),
-        Path(__file__).with_name("confirm_trend_pauses.py"),
-        Path(__file__).with_name("latent_direction_training.py"),
+    report = json_bytes(
+        {
+            "steps": args.steps,
+            "methods": args.methods,
+            "class_order": DIRECTION_NAMES,
+            "groups": args.groups,
+            "files": fingerprints,
+            "records": records,
+        }
     )
-    write_new_file(
-        args.output,
-        json_bytes(
-            dict(
-                steps=args.steps,
-                methods=args.methods,
-                class_order=DIRECTION_NAMES,
-                groups=args.groups,
-                files={f.name: digest(f) for f in files},
-                records=records,
-            )
-        ),
-    )
+    if producer_files() != fingerprints:
+        raise ValueError("The label evaluator changed during scoring")
+    write_new_file(args.output, report)
 
 
 if __name__ == "__main__":

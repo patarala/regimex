@@ -1,13 +1,13 @@
 """Measure transfer from exchange training runs to price paths with known direction changes."""
 
 import argparse
-import json
 from pathlib import Path
 
 import numpy as np
 from compare_profile_21 import RUNTIME
 from compare_temporal_architectures import experiment_counts, summary
 from confirm_trend_pauses import CONFIG, INSTRUMENT, STRESS, stress_case
+from evaluation_receipts import open_evaluation
 
 from regimex.application.training import SharedSelectionEvaluator
 from regimex.exports import ExportInstrument, ExportObservation, InstrumentUnits, ModelTimeGrid
@@ -99,32 +99,47 @@ def examples(family, index):
 def score(output, populations, training):
     from fit_pause_targets import load_predictors
 
+    plan = output / "plan.json"
+    freeze = training / "fitted" / "freeze.json"
+    expected_plan = json_bytes(protocol())
+    if plan.read_bytes() != expected_plan:
+        raise ValueError("The implementation or design changed after reservation")
+    binding = {"plan_sha256": digest(plan), "training_freeze_sha256": digest(freeze)}
     models = load_predictors(training, populations)
-    groups = {name: {} for name in METHODS}
-    for index, family in enumerate(STRESS):
-        evaluation = examples(family, index)
-        for name, model in models.items():
-            probabilities = model.predict(evaluation.inputs, runtime=RUNTIME)
-            _, _, counts = experiment_counts(evaluation, probabilities)
-            groups[name][family] = counts
-    results = {}
-    for name, counts in groups.items():
-        results[name] = {
-            "pooled": summary(np.concatenate(list(counts.values()))),
-            "by_shape": {family: summary(rows) for family, rows in counts.items()},
-            "path_counts": {family: rows.tolist() for family, rows in counts.items()},
-        }
-    write_new_file(
-        output / "results.json",
-        json_bytes(
-            {
-                "plan_sha256": digest(output / "plan.json"),
-                "results": results,
-                "paths": len(STRESS) * REPEATS * 4,
-                "training_freeze_sha256": digest(training / "fitted" / "freeze.json"),
+    if set(models) != set(METHODS):
+        raise ValueError("Both reserved predictors are required")
+    if digest(freeze) != binding["training_freeze_sha256"]:
+        raise ValueError("The training freeze changed while loading predictors")
+    with open_evaluation(output, binding):
+        groups = {name: {} for name in METHODS}
+        for index, family in enumerate(STRESS):
+            evaluation = examples(family, index)
+            for name, model in models.items():
+                probabilities = model.predict(evaluation.inputs, runtime=RUNTIME)
+                _, _, counts = experiment_counts(evaluation, probabilities)
+                groups[name][family] = counts
+        results = {}
+        for name, counts in groups.items():
+            results[name] = {
+                "pooled": summary(np.concatenate(list(counts.values()))),
+                "by_shape": {family: summary(rows) for family, rows in counts.items()},
+                "path_counts": {family: rows.tolist() for family, rows in counts.items()},
             }
-        ),
-    )
+        if (
+            plan.read_bytes() != expected_plan
+            or digest(freeze) != binding["training_freeze_sha256"]
+        ):
+            raise ValueError("The frozen comparison changed during scoring")
+        write_new_file(
+            output / "results.json",
+            json_bytes(
+                {
+                    **binding,
+                    "results": results,
+                    "paths": len(STRESS) * REPEATS * 4,
+                }
+            ),
+        )
 
 
 if __name__ == "__main__":
@@ -139,7 +154,5 @@ if __name__ == "__main__":
     plan = args.output / "plan.json"
     if args.phase == "reserve":
         write_new_file(plan, json_bytes(protocol()))
-    elif json.loads(plan.read_bytes()) != protocol():
-        raise ValueError("The implementation or design changed after reservation")
     else:
         score(args.output, args.populations, args.training)

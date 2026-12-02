@@ -129,7 +129,8 @@ def experiment_counts(evaluation, probabilities):
         evaluation.inputs.info, evaluation.references, decoded, strict=True
     ):
         group = groups.setdefault(info.experiment_id, np.zeros(20, dtype=np.int64))
-        lengths[info.experiment_id] = info.step_count
+        if lengths.setdefault(info.experiment_id, info.step_count) != info.step_count:
+            raise ValueError("Instruments in one experiment have different length strata")
         group[:9] += _segment_counts(reference, prediction).ravel()
         flat = [i for i in reference if i.direction == "sideways"]
         matches = matched_interval_indices(

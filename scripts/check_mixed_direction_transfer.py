@@ -7,6 +7,7 @@ import check_adaptive_gap_transfer as replay
 from check_forest_training_transfer import evaluate_group
 from compare_adaptive_intervals import BUNDLE, BUNDLE_SHA, CONTROL
 from compare_profile_21 import RUNTIME
+from evaluation_receipts import check_native_selection
 
 from regimex.backends.adaptive import AdaptiveBackend
 from regimex.data_catalog import DatasetManifest
@@ -81,6 +82,7 @@ def score(phase, output, data, comparison, control, native_bundle):
     else:
         freeze = selection / "freeze.json"
         frozen = replay.read(freeze)
+        check_native_selection(data, frozen)
         name = frozen["challenger"]
         if name not in (NATIVE_MODEL, *MIXED) or frozen["control_bundle_sha256"] != BUNDLE_SHA:
             raise ValueError("Unexpected final comparison")

@@ -7,6 +7,7 @@ import check_adaptive_gap_transfer as replay
 from check_mixed_direction_transfer import NATIVE_BUNDLE, NATIVE_MODEL, NATIVE_SHA, measure
 from compare_adaptive_intervals import BUNDLE, BUNDLE_SHA, CONTROL
 from compare_profile_21 import RUNTIME
+from evaluation_receipts import check_native_selection
 
 from regimex.backends.adaptive import AdaptiveBackend
 from regimex.data_catalog import DatasetManifest
@@ -52,7 +53,17 @@ def bind_validation(output, data):
     dataset_sha, receipt_sha = checked_population(data)
     results = output / "validation.json"
     plan_sha = digest(output / "plan.json")
-    if replay.read(results)["plan_sha256"] != plan_sha:
+    measured = replay.read(results)
+    binding = output / "population-binding.json"
+    if measured["plan_sha256"] != plan_sha:
+        raise ValueError("The drift validation result belongs to another population")
+    # Completed historical scores can replay an existing binding. New bindings
+    # require the native receipt that was present when the drift paths were scored.
+    legacy_binding = binding.exists() and not {"dataset_sha256", "reservation_sha256"}.intersection(
+        measured
+    )
+    native = measured.get("dataset_sha256"), measured.get("reservation_sha256")
+    if not legacy_binding and native != (dataset_sha, receipt_sha):
         raise ValueError("The drift validation result belongs to another population")
     evidence = {
         "dataset_sha256": dataset_sha,
@@ -60,7 +71,6 @@ def bind_validation(output, data):
         "plan_sha256": plan_sha,
         "validation_sha256": digest(results),
     }
-    binding = output / "population-binding.json"
     if binding.exists():
         if replay.read(binding) != evidence:
             raise ValueError("Registered native population binding has changed")
@@ -72,8 +82,14 @@ def score(phase, output, data, comparison, control, native_bundle):
     plan = output / "plan.json"
     if plan.read_bytes() != json_bytes(design()):
         raise ValueError("Drift benchmark differs from the registered design")
-    checked_population(data)
-    binding = {"plan_sha256": digest(plan), "parents": PARENTS, "fractions": FRACTIONS}
+    dataset_sha, receipt_sha = checked_population(data)
+    binding = {
+        "plan_sha256": digest(plan),
+        "parents": PARENTS,
+        "fractions": FRACTIONS,
+        "dataset_sha256": dataset_sha,
+        "reservation_sha256": receipt_sha,
+    }
     selection = comparison / "selection"
     if phase == "validation":
         from evaluate_ensemble_direction import validation_probabilities
@@ -85,6 +101,7 @@ def score(phase, output, data, comparison, control, native_bundle):
     else:
         freeze = selection / "freeze.json"
         frozen = replay.read(freeze)
+        check_native_selection(data, frozen)
         name = frozen["challenger"]
         if name not in FRACTIONS or frozen["control_bundle_sha256"] != BUNDLE_SHA:
             raise ValueError("The frozen comparison does not match the registered candidates")

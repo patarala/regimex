@@ -244,9 +244,12 @@ def choices(output):
 
 
 def score(output, source):
+    binding = {"selection_sha256": sha256(output / "selection.json")}
+    if (output / "results.json").exists():
+        raise ValueError("Panel confirmation is already complete")
     selected = choices(output)
     receipt, models = checked(output, source)
-    record(output / "opened.json", {"selection_sha256": sha256(output / "selection.json")})
+    record(output / "opened.json", binding)
     corpus = open_corpus(output, receipt, "holdout")
     names = tuple(dict.fromkeys(selected[name] for name in ("historical", *PANELS)))
     groups = predictions(corpus, models, names)
@@ -264,10 +267,12 @@ def score(output, source):
             "pooled": contrast(left, right),
             "1024": contrast(select_length(left, 1024), select_length(right, 1024)),
         }
+    if binding["selection_sha256"] != sha256(output / "selection.json"):
+        raise ValueError("Validation selection changed during confirmation")
     record(
         output / "results.json",
         {
-            "selection_sha256": sha256(output / "selection.json"),
+            **binding,
             "choices": selected,
             "results": results,
             "comparisons": comparisons,
