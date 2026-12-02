@@ -75,14 +75,15 @@ for example `--profile uploads`.
 | --- | --- |
 | `contention` | One owner uploads a 4,096-step, two-instrument export and submits four analyses. The second uploads a 256-step, single-instrument export and submits a short analysis. Poll all five, verify downloads and repeat with the owners swapped. |
 | `burst` | Both owners submit a simultaneous burst using fresh keys. Count explicit HTTP or queue capacity refusals, verify every accepted result, then submit a fresh job for each owner after the queue drains. |
-| `replay` | Repeat an upload, send two concurrent submissions with the same key, replay after completion and verify a single analysis in history. Reuse that key for different input and check the conflict. The second owner's key remains independent. |
+| `replay` | Repeat an upload, send two concurrent submissions with the same key, replay after completion and verify exactly one new entry in the existing snapshot history. Reuse that key for different input and check the conflict. The second owner's key remains independent. |
 | `browse` | Prepare one complete analysis per owner. Two virtual users make 12 visits in total, loading experiment history, analysis details and the HTML report. |
 | `cancel` | Cancel a long analysis, check its terminal state and the absence of published output, and complete a short job for the other owner. A passing run must observe a cancellation. |
 | `uploads` | Concurrently upload a short and a long export for both owners. Repeat the four uploads, check ownership and stable snapshot IDs, then analyse two of the snapshots. |
 
 The runner records the planned seeds, grid sizes and instrument counts in
 `inputs.json` before generating the exports. Each completed input gains its digest
-as soon as it is saved.
+as soon as it is saved. Before submitting work, k6 checks each file against the
+recorded digest, grid size and instrument count.
 Each verified-job marker identifies the scenario, owner and input kind. The runner
 checks those fields before attributing a completion to the scenario. A passing run
 also requires its planned number of iterations and a final idle check for both owners.

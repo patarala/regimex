@@ -451,7 +451,8 @@ An open tab can load Training for the first time hours after the update. Keep br
 module URLs, named exports, shared DOM IDs and session methods compatible with the
 previous release. When renaming one, ship both names until existing tabs have refreshed.
 
-The helper checks the backend addresses, ports and readiness, drains the standby, waits
+Both listeners need positive routing weights when the rollout starts. The helper
+checks the backend addresses, ports and readiness, drains the standby, waits
 for its queued requests and active sessions to finish, then updates it. Before
 updating the primary, the helper checks that the standby passes its HTTP probe
 and has a positive routing weight. A slow connection can delay the

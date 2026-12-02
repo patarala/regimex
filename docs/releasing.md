@@ -10,8 +10,9 @@ The builder puts the tracked source, documentation, wheel and source distributio
 in `release/build/regimex-<version>.zip`, next to a `.zip.sha256` file. Inside
 the archive, `BUILD.json` records the source commit and the checks that verified
 the package files in both distributions against that source. The build also checks
-Python and dependency constraints, CLI and model entry points, licenses and the
-wheel installation manifest (`RECORD`).
+Python and dependency constraints, CLI and model entry points, the wheel
+installation manifest (`RECORD`), and the description and license advertised
+to package installers.
 `SHA256SUMS` lists the payload files and their hashes.
 
 Concurrent builds can share a local output directory. The builder stages both

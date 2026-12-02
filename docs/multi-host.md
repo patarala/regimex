@@ -115,8 +115,9 @@ nondefault port.
 
 On a dedicated test deployment, verify the same login, upload, replayed
 submission and download through two different nodes. The probe creates a
-saved snapshot and analysis under the test account, verifies both copies
-of the report, cancels a second job across replicas and signs out.
+saved snapshot and analysis under the test account. It checks the result against
+the original export, compares the downloaded reports, cancels a second job
+across replicas and verifies that signing out invalidates the session on both.
 Set the shell variables to the public origin,
 two private HTTPS addresses (including ports), trusted CA and test token.
 
