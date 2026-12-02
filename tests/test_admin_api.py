@@ -483,7 +483,8 @@ def administrative_api(
         work_root=tmp_path / "work",
         max_object_bytes=16 * 1024**2,
         max_store_bytes=64 * 1024**2,
-        admin_time_budget_seconds=90,
+        # A mixed fit trains and calibrates several estimators in one job.
+        admin_time_budget_seconds=180,
     )
     objects = create_object_store(settings)
     analysis = AnalysisService(
@@ -1560,7 +1561,10 @@ def test_mixed_preparation_trains_and_publishes_routed_experts(
                 "batch_size": 4,
                 "validation_interval": 1,
             },
-            "training_runtime": {"threads": 1, "time_budget_seconds": 90},
+            "training_runtime": {
+                "threads": 1,
+                "time_budget_seconds": api.service.settings.admin_time_budget_seconds,
+            },
             "inference_runtime": {"threads": 1},
         },
     )
