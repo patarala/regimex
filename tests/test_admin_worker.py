@@ -2,7 +2,9 @@
 
 import ctypes
 import errno
+import json
 import os
+import resource
 import signal
 import subprocess
 import sys
@@ -25,9 +27,44 @@ from regimex.computation_worker import (
 )
 from regimex.data_catalog import NoValidationDirections
 from regimex.process_lifetime import child_finished, stop_child_group
-from regimex.resource_limits import ResourceBudgetExceeded, TimeBudgetExceeded
+from regimex.resource_limits import ResourceBudgetExceeded, ThreadBudgetExceeded, TimeBudgetExceeded
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux child supervision")
+
+
+def test_training_child_starts_at_fit_threads_and_budgets_cpu_for_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OMP_THREAD_LIMIT", "2")
+    limits = ChildLimits(15, 1024**3, 1024**2, 2, initial_threads=1)
+    computation_worker.write_child_request({}, tmp_path, limits)
+    environment = computation_worker.child_environment(tmp_path, limits)
+    assert environment["OMP_THREAD_LIMIT"] == "2"
+    assert {
+        environment[key] for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
+    } == {"1"}
+    script = """
+import os, resource, sys
+from pathlib import Path
+from types import SimpleNamespace
+from regimex.computation_worker import _child_main
+root = Path(sys.argv[1])
+def compute(payload, directory):
+    return {"cpu_seconds": resource.getrlimit(resource.RLIMIT_CPU)[0]}
+sys.modules["regimex.application.model_probe"] = SimpleNamespace(compute=compute)
+request = root / "child-request.json"
+sys.exit(_child_main(request, root, os.getppid(), 1024**3, 15, 1024**2, "model_probe"))
+"""
+    subprocess.run([sys.executable, "-c", script, str(tmp_path)], env=environment, check=True)
+    inherited, _ = resource.getrlimit(resource.RLIMIT_CPU)
+    expected = 30 if inherited == resource.RLIM_INFINITY else min(inherited, 30)
+    assert json.loads((tmp_path / "child-result.json").read_bytes()) == {"cpu_seconds": expected}
+
+    monkeypatch.setenv("OMP_THREAD_LIMIT", "1")
+    with pytest.raises(ThreadBudgetExceeded) as caught:
+        computation_worker.child_environment(tmp_path, limits)
+    failure = computation_worker.resource_failure(caught.value)
+    assert failure is not None and failure.code == "capacity_limit" and not failure.retryable
 
 
 def test_finished_leader_stays_waitable_until_group_cleanup(

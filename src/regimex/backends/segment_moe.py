@@ -63,6 +63,7 @@ from regimex.model_registry import (
 from regimex.resource_limits import ResourceBudgetExceeded
 from regimex.segmentation import DECODER_VERSION
 from regimex.storage import digest, json_bytes, output_directory, write_json
+from regimex.torch_runtime import configure_torch_threads
 
 VERSION = SEGMENT_MOE_VERSION
 PREPROCESSING = "segment-moe-block-standardization/1.0"
@@ -195,7 +196,7 @@ class SegmentMoEPredictor:
     def predict(self, inputs: ObservationInputs, *, runtime: InferenceRuntime) -> DoubleArray:
         InferenceRuntime.model_validate(runtime.model_dump())
         _check_cache_budget(self.model, runtime)
-        torch.set_num_threads(runtime.threads)
+        configure_torch_threads(runtime.threads)
         table = SegmentTable.prepare(inputs, self.analysis, feature_version=self.feature_version)
         return table.standardized(self.scale).predict(self.model, runtime.max_batch_size)
 
@@ -381,6 +382,7 @@ class SegmentMoEBackend:
         assert isinstance(policy, TrainingPolicy)
         TrainingPolicy.model_validate(policy.model_dump())
         TrainingRuntime.model_validate(runtime.model_dump())
+        configure_torch_threads(runtime.threads)
         AnalysisConfig.model_validate(analysis.model_dump())
         if {item.experiment_id for item in training.observations.info} & {
             item.experiment_id for item in validation.info
@@ -395,7 +397,6 @@ class SegmentMoEBackend:
             if time.monotonic() >= deadline:
                 raise ResourceBudgetExceeded("Segment MoE exceeded the training time budget")
 
-        torch.set_num_threads(runtime.threads)
         train = SegmentTable.prepare(training.observations, analysis, check_budget)
         valid = SegmentTable.prepare(validation, analysis, check_budget)
         if not len(train.spans):
@@ -518,6 +519,7 @@ class SegmentMoEBackend:
         self, root: Path, *, manifest_sha256: str, runtime: InferenceRuntime
     ) -> SegmentMoEPredictor:
         InferenceRuntime.model_validate(runtime.model_dump())
+        configure_torch_threads(runtime.threads)
         bundle = verify_model_bundle(
             root,
             manifest_sha256=manifest_sha256,

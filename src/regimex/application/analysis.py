@@ -31,6 +31,7 @@ from regimex.model_bundles import MAX_BUNDLE_MANIFEST_BYTES, ModelBundle
 from regimex.model_registry import RegistryError, canonical_architecture_id
 from regimex.operations import Operation, OperationFailure, Sha256
 from regimex.report_contracts import MAX_REPORT_BYTES, AnalysisReportRecord
+from regimex.resource_limits import require_thread_budget
 from regimex.service_contracts import ModelRecord, StaleAttempt
 from regimex.storage import json_bytes, open_binary_input
 
@@ -145,6 +146,7 @@ def run_analysis(
                 operation.model.inference_policy_sha256,
             ) != (model.bundle_sha256, model.inference_policy_sha256):
                 raise ObjectIntegrityError("operation immutable model differs from its registry")
+            require_thread_budget(model.inference_runtime.threads)
             with (
                 tempfile.TemporaryDirectory(
                     prefix=f"analysis-{operation_id}-", dir=service.work_root

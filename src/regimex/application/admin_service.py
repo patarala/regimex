@@ -113,6 +113,7 @@ from regimex.operations import LaunchSource, OperationFailure
 from regimex.paired_scores import PairedValidationScore, compare_interval_scores
 from regimex.preparation import PreparationPage, PreparationRequest, PreparationView
 from regimex.report_contracts import MAX_REPORT_BYTES
+from regimex.resource_limits import require_thread_budget
 from regimex.service_contracts import (
     CapacityExceeded,
     Conflict,
@@ -1286,7 +1287,9 @@ class AdminService:
                 principal = Principal(
                     owner_id=operation.owner_id, role="admin", token_id=UUID(int=0)
                 )
-                memory, threads = self.settings.admin_memory_budget_bytes, 1
+                memory = self.settings.admin_memory_budget_bytes
+                threads = 1
+                initial_threads = None
                 if isinstance(run.spec, TrainingSpec):
                     runtime = run.spec.training_runtime
                     descriptor = _validate_request(
@@ -1294,10 +1297,15 @@ class AdminService:
                     )
                     self._training_budget(run.spec, trains_by_epoch=descriptor.trains_by_epoch)
                     heartbeat.limit_time_budget(runtime.time_budget_seconds)
-                    memory, threads = runtime.memory_budget_bytes, runtime.threads
+                    memory = runtime.memory_budget_bytes
+                    initial_threads = runtime.threads
+                    threads = max(runtime.threads, run.spec.inference_runtime.threads)
                 root = Path(temporary)
                 beat = heartbeat.poll
                 inputs = self._inputs(principal, run.spec, root, beat)
+                if inputs.model is not None:
+                    threads = inputs.model.inference_runtime.threads
+                require_thread_budget(threads)
                 payload: dict[str, JsonValue] = {
                     "spec": run.spec.model_dump(mode="json"),
                     "run_id": str(run.run_id),
@@ -1320,7 +1328,11 @@ class AdminService:
                     payload,
                     root,
                     limits=ChildLimits(
-                        remaining, memory, self.settings.admin_scratch_budget_bytes, threads
+                        remaining,
+                        memory,
+                        self.settings.admin_scratch_budget_bytes,
+                        threads,
+                        initial_threads=initial_threads,
                     ),
                     heartbeat=beat,
                 )

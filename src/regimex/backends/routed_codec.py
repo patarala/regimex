@@ -58,6 +58,7 @@ from regimex.operations import Sha256
 from regimex.resource_limits import ResourceBudgetExceeded
 from regimex.storage import digest, open_binary_input, output_directory, write_json
 from regimex.temporal import TemporalPreprocessor
+from regimex.torch_runtime import configure_torch_threads
 
 _PREPROCESSING = "routed-expert-standardization/1.0"
 _ROLES: dict[BundleRole, str] = {
@@ -338,6 +339,7 @@ def write_fit(
 
 def load(root: Path, manifest_sha256: str, runtime: InferenceRuntime) -> RoutedPredictor:
     runtime = InferenceRuntime.model_validate(runtime.model_dump())
+    configure_torch_threads(runtime.threads)
     bundle = verify_model_bundle(
         root,
         manifest_sha256=manifest_sha256,

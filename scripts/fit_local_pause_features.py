@@ -31,6 +31,7 @@ from regimex.prediction_inputs import PreparedPredictionInputs
 from regimex.storage import output_directory
 from regimex.temporal import SELECTION_BATCH_SIZE, TCNClassifier, TemporalPreprocessor, predict_tcn
 from regimex.temporal_updates import fit_temporal_updates
+from regimex.torch_runtime import configure_torch_threads
 
 
 def training_protocol():
@@ -111,7 +112,7 @@ class Predictor:
     extra_preprocessor: TemporalPreprocessor
 
     def predict(self, inputs, *, runtime):
-        torch.set_num_threads(runtime.threads)
+        configure_torch_threads(runtime.threads)
         torch.use_deterministic_algorithms(True)
         raw, extras = features(inputs, self.native_preprocessor)
         prepared = extend(raw, extras, self.extra_preprocessor)

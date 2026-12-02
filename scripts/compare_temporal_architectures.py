@@ -38,6 +38,7 @@ from regimex.model_registry import TrainingRuntime
 from regimex.storage import output_directory
 from regimex.temporal import TemporalPreprocessor, predict_tcn
 from regimex.temporal_updates import fit_temporal_updates
+from regimex.torch_runtime import configure_torch_threads
 
 ROOT = Path(__file__).resolve().parents[1]
 LENGTHS = (256, 512, 1024)
@@ -370,6 +371,7 @@ def score(output, development):
     feature_version = freeze.get("feature_version", LEGACY_FEATURE_VERSION)
     if feature_version not in (LEGACY_FEATURE_VERSION, PREVIOUS_FEATURE_VERSION, FEATURE_VERSION):
         raise ValueError("Unrecognized TCN feature version in the frozen comparison")
+    configure_torch_threads(RUNTIME.threads)
     with np.load(dest / "preprocessing.npz", allow_pickle=False) as arrays:
         pre = TemporalPreprocessor(
             arrays["fill"],
@@ -404,7 +406,6 @@ def score(output, development):
         )
     evaluation = evaluator(tuple(samples))
     prepared = prepare_observations(evaluation.inputs, pre)
-    torch.set_num_threads(RUNTIME.threads)
     torch.use_deterministic_algorithms(True)
     counts = {
         "baseline": experiment_counts(

@@ -55,6 +55,7 @@ from regimex.model_registry import (
 from regimex.resource_limits import ResourceBudgetExceeded
 from regimex.segmentation import DecoderGrid
 from regimex.temporal import TCNClassifier, temporal_loss_weights, train_tcn_epoch
+from regimex.torch_runtime import configure_torch_threads
 
 
 def _sequences(training: TrainingInputs, indices: list[int]) -> TrainingInputs:
@@ -197,6 +198,7 @@ def fit(
     parameters = RoutedExpertsParameters.model_validate(parameters.model_dump())
     analysis = AnalysisConfig.model_validate(analysis.model_dump())
     runtime = TrainingRuntime.model_validate(runtime.model_dump())
+    configure_torch_threads(runtime.threads)
     if {r.experiment_id for r in training.observations.info} & {
         r.experiment_id for r in validation.info
     }:
@@ -228,7 +230,6 @@ def fit(
         raise ResourceBudgetExceeded(
             "Routed expert inputs and activations exceed the training memory budget"
         )
-    torch.set_num_threads(runtime.threads)
     torch.use_deterministic_algorithms(True)
     expert, calibration = calibration_split(training)
     segments = SegmentTable.prepare(expert.observations, analysis, check_budget)

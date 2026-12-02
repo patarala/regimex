@@ -47,6 +47,7 @@ from regimex.model_registry import (
 from regimex.prediction_inputs import PreparedPredictionInputs
 from regimex.resource_limits import ResourceBudgetExceeded
 from regimex.temporal import TCNClassifier, TemporalPreprocessor, predict_tcn
+from regimex.torch_runtime import configure_torch_threads
 
 ARCHITECTURE_ID: Final = "routed-experts"
 VERSION: Final = ROUTED_EXPERTS_VERSION
@@ -208,7 +209,7 @@ class RoutedPredictor:
         require_observation_inputs(inputs)
         runtime = InferenceRuntime.model_validate(runtime.model_dump())
         self.check_cache(runtime)
-        torch.set_num_threads(runtime.threads)
+        configure_torch_threads(runtime.threads)
         return self.predictions(
             self.preprocessing.instruments(inputs, self.analysis),
             runtime.max_batch_size,

@@ -24,7 +24,12 @@ from regimex.json_input import decode_json
 from regimex.model_registry import RegistryError
 from regimex.operations import OperationFailure
 from regimex.process_lifetime import bind_to_parent, child_finished, stop_child_group
-from regimex.resource_limits import ResourceBudgetExceeded, TimeBudgetExceeded
+from regimex.resource_limits import (
+    ResourceBudgetExceeded,
+    ThreadBudgetExceeded,
+    TimeBudgetExceeded,
+    require_thread_budget,
+)
 from regimex.storage import json_bytes, open_binary_input
 from regimex.storage_contracts import StorageBusy, StorageQuotaExceeded
 
@@ -70,6 +75,11 @@ def _resource_failure(error: BaseException) -> OperationFailure | None:
     if isinstance(error, TimeBudgetExceeded):
         return OperationFailure(
             code="capacity_limit", message="The computation exceeded its time limit."
+        )
+    if isinstance(error, ThreadBudgetExceeded):
+        return OperationFailure(
+            code="capacity_limit",
+            message="The worker's OpenMP settings cannot provide the requested CPU thread count.",
         )
     if (
         isinstance(error, MemoryError)
@@ -165,6 +175,7 @@ class ChildLimits:
     memory_bytes: int
     scratch_bytes: int
     threads: int
+    initial_threads: int | None = None
 
     def __post_init__(self) -> None:
         if any(
@@ -177,6 +188,10 @@ class ChildLimits:
             )
         ):
             raise ValueError("child computation limits must be positive integers")
+        if self.initial_threads is not None and (
+            type(self.initial_threads) is not int or not 1 <= self.initial_threads <= self.threads
+        ):
+            raise ValueError("initial thread count must fit the child's thread limit")
 
 
 def _scratch_size(root: Path, limit: int) -> int:
@@ -236,6 +251,7 @@ def write_child_request(payload: dict[str, JsonValue], root: Path, limits: Child
 
 
 def child_environment(root: Path, limits: ChildLimits) -> dict[str, str]:
+    require_thread_budget(limits.threads)
     environment = {
         key: value
         for key, value in os.environ.items()
@@ -251,10 +267,9 @@ def child_environment(root: Path, limits: ChildLimits) -> dict[str, str]:
     }
     environment.update(
         {
-            name: str(limits.threads)
+            name: str(limits.initial_threads or limits.threads)
             for name in (
                 "OMP_NUM_THREADS",
-                "OMP_THREAD_LIMIT",
                 "BLIS_NUM_THREADS",
                 "OPENBLAS_NUM_THREADS",
                 "MKL_NUM_THREADS",
@@ -262,6 +277,8 @@ def child_environment(root: Path, limits: ChildLimits) -> dict[str, str]:
             )
         }
     )
+    # Training and verification share one process but can request different thread counts.
+    environment["OMP_THREAD_LIMIT"] = str(limits.threads)
     # Include files created by codecs and scientific libraries in this job's scratch accounting.
     environment["TMPDIR"] = str(root.resolve())
     return environment
@@ -433,7 +450,7 @@ def _child_main(
         return 70
     try:
         set_child_file_and_memory_limits(memory, scratch)
-        cpu_seconds = math.ceil(seconds) * int(os.environ.get("OMP_NUM_THREADS", "1"))
+        cpu_seconds = math.ceil(seconds) * int(os.environ.get("OMP_THREAD_LIMIT", "1"))
         set_child_limit(resource.RLIMIT_CPU, cpu_seconds, cpu_seconds + 1)
         ready = root / "child-process.tmp"
         ready.write_bytes(json_bytes({"pid": os.getpid(), "parent": parent}))

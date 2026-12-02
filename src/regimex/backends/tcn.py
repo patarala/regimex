@@ -69,6 +69,7 @@ from regimex.temporal import (
     temporal_price_features,
 )
 from regimex.temporal_updates import fit_tcn_updates
+from regimex.torch_runtime import configure_torch_threads
 
 ARCHITECTURE_ID = "tcn"
 IMPLEMENTATION_VERSION = TCN_VERSION
@@ -329,7 +330,7 @@ class TCNPredictor:
         if self.numeric_bytes > runtime.model_cache_budget_bytes:
             raise ResourceBudgetExceeded("TCN model exceeds the inference model cache budget")
         # These process-global settings are applied only inside computation workers.
-        torch.set_num_threads(runtime.threads)
+        configure_torch_threads(runtime.threads)
         # Eager operators honor error mode without loading TorchInductor in each fresh worker.
         torch.set_deterministic_debug_mode("error")
         result = np.empty((inputs.row_count, len(DIRECTION_NAMES)), dtype=np.float64)
@@ -457,6 +458,7 @@ class TCNBackend:
             raise TypeError("TCN requires TrainingInputs and TCNParameters")
         TCNParameters.model_validate(parameters.model_dump())
         TrainingRuntime.model_validate(runtime.model_dump())
+        configure_torch_threads(runtime.threads)
         AnalysisConfig.model_validate(analysis.model_dump())
         validate_tcn_policy(policy)
         assert isinstance(policy, (TrainingPolicy, FixedUpdatePolicy))
@@ -697,6 +699,7 @@ class TCNBackend:
         self, root: Path, *, manifest_sha256: str, runtime: InferenceRuntime
     ) -> TCNPredictor:
         InferenceRuntime.model_validate(runtime.model_dump())
+        configure_torch_threads(runtime.threads)
         bundle = verify_model_bundle(
             root,
             manifest_sha256=manifest_sha256,
@@ -766,7 +769,6 @@ class TCNBackend:
             legacy_prices=bundle.feature_version != versions[-1],
         )
         state = _read_state(root / _MEMBERS["weights"], configuration.parameters)
-        torch.set_num_threads(runtime.threads)
         # Loading restores weights; it must not consume the training RNG stream.
         with torch.random.fork_rng(devices=[]):
             model = TCNClassifier(

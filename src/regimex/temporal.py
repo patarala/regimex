@@ -36,6 +36,7 @@ from regimex.prediction_inputs import (
     require_prepared_inputs,
     require_raw_inputs,
 )
+from regimex.torch_runtime import configure_torch_threads
 
 Scorer = SelectionEvaluator
 
@@ -521,7 +522,7 @@ def fit_tcn(
         or policy.optimizer != "adamw"
     ):
         raise ValueError("TCN requires aligned direction targets, features and AdamW policy")
-    torch.set_num_threads(runtime.threads)
+    configure_torch_threads(runtime.threads)
     torch.use_deterministic_algorithms(True)
     class_weights, interval_weights = temporal_loss_weights(
         targets, training.offsets, parameters.interval_weight_power

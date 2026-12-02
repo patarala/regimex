@@ -22,6 +22,7 @@ from regimex.temporal import (
     supervised_batch,
     train_batch,
 )
+from regimex.torch_runtime import configure_torch_threads
 
 
 def fit_tcn_updates(
@@ -85,7 +86,7 @@ def fit_temporal_updates[Network: nn.Module](
         or training.values.shape[1] != validation.values.shape[1]
     ):
         raise ValueError("TCN requires aligned direction targets and prepared features")
-    torch.set_num_threads(runtime.threads)
+    configure_torch_threads(runtime.threads)
     torch.use_deterministic_algorithms(True)
     labels = targets[targets >= 0]
     counts = np.bincount(labels, minlength=3)

@@ -12,7 +12,7 @@ from pathlib import Path
 from subprocess import Popen
 from threading import Event
 from typing import Any, cast
-from unittest.mock import DEFAULT, patch
+from unittest.mock import DEFAULT, MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -46,6 +46,7 @@ from regimex.admin_contracts import (
 from regimex.application.admin_service import AdminService
 from regimex.application.benchmark_service import BenchmarkService
 from regimex.application.service import AnalysisService, materialize_bundle
+from regimex.computation_worker import supervise_child
 from regimex.data_catalog import Partition, ReferencePayload, seal_reference_set
 from regimex.directions import (
     DEFAULT_ANALYSIS_PROFILE,
@@ -250,13 +251,16 @@ def prepared_references(
 
 
 @pytest.mark.parametrize("architecture", ["baseline", "tcn"])
+@patch("regimex.application.admin_service.supervise_child", wraps=supervise_child)
 def test_generic_candidate_evaluate_publish_and_saved_analysis(
+    child: MagicMock,
     admin: tuple[AdminService, Principal],
     architecture: str,
     tmp_path: Path,
 ) -> None:
     service, principal = admin
     dataset, validation = prepared_references(service, principal)
+    inference_threads = 2 if architecture == "tcn" else 1
     training = service.submit_training(
         principal,
         TrainingSpec(
@@ -285,7 +289,7 @@ def test_generic_candidate_evaluate_publish_and_saved_analysis(
                 validation_interval=1,
             ),
             training_runtime=TrainingRuntime(threads=1, time_budget_seconds=120),
-            inference_runtime=InferenceRuntime(threads=1),
+            inference_runtime=InferenceRuntime(threads=inference_threads),
             analysis_profile_id=DEFAULT_ANALYSIS_PROFILE,
             build_id="behavior-fixture",
             benchmark_selection_id="fixture-final-benchmark",
@@ -423,6 +427,10 @@ def test_generic_candidate_evaluate_publish_and_saved_analysis(
     assert final_report["quality_status"] == "validation_only"
     assert final_report["reference_kind"] == "automatic"
     assert final_report["independent"] is False
+    limits_by_run = {call.args[0]["run_id"]: call.kwargs["limits"] for call in child.call_args_list}
+    for run in (training, evaluation, publication, final):
+        assert limits_by_run[str(run.run_id)].threads == inference_threads
+    assert limits_by_run[str(training.run_id)].initial_threads == 1
 
 
 def test_generation_cannot_bypass_snapshot_storage_admission(
@@ -1025,8 +1033,11 @@ def test_long_input_and_output_transfers_keep_the_administrative_lease(
     assert result.operation.attempt == 1
 
 
+@pytest.mark.parametrize("limited_resource", ["epochs", "verification_threads"])
 def test_queued_training_obeys_reduced_worker_computation_limit(
     admin: tuple[AdminService, Principal],
+    limited_resource: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service, owner = admin
     dataset, validation = prepared_references(service, owner)
@@ -1041,17 +1052,24 @@ def test_queued_training_obeys_reduced_worker_computation_limit(
             parameters={},
             policy=TrainingPolicy(optimizer="adamw", epochs=2, seeds=(11,)),
             training_runtime=TrainingRuntime(threads=1, time_budget_seconds=120),
-            inference_runtime=InferenceRuntime(threads=1),
+            inference_runtime=InferenceRuntime(threads=2),
             analysis_profile_id=DEFAULT_ANALYSIS_PROFILE,
             build_id="worker-budget",
             benchmark_selection_id="fixture-final-benchmark",
         ),
         idempotency_key="queued-limit",
     )
-    service.settings = service.settings.model_copy(update={"max_training_epochs": 1})
-    finished = service.run_admin(run.run_id)
+    if limited_resource == "epochs":
+        service.settings = service.settings.model_copy(update={"max_training_epochs": 1})
+    else:
+        monkeypatch.setenv("OMP_THREAD_LIMIT", "1")
+    with patch.object(service, "_materialize_inputs", autospec=True) as materialize:
+        finished = service.run_admin(run.run_id)
+        materialize.assert_not_called()
     assert finished is not None and finished.operation.failure is not None
     assert finished.operation.failure.code == "capacity_limit"
+    if limited_resource == "verification_threads":
+        assert "thread count" in finished.operation.failure.message
     assert finished.operation.state == "failed"
     with pytest.raises(NotFound):
         service.analysis_service.repository.get_model("queued-limit")
