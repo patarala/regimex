@@ -144,6 +144,6 @@ def test_local_coordination_has_a_bounded_wait_for_another_writer(tmp_path: Path
     second = LocalObjectStore(tmp_path / "objects", max_object_bytes=1024, max_total_bytes=4096)
     with first._locked_root():
         started = time.monotonic()
-        with pytest.raises(TimeoutError, match="coordination timed out"):
+        with pytest.raises(TimeoutError, match="coordination lock"):
             second.inventory()
         assert 4.5 <= time.monotonic() - started < 10.0

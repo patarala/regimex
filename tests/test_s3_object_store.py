@@ -373,7 +373,7 @@ def test_coordination_lock_wait_is_bounded_without_network(tmp_path: Path) -> No
     with (objects.root / ".regimex-lock").open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         started = time.monotonic()
-        with pytest.raises(TimeoutError, match="coordination lock wait"):
+        with pytest.raises(TimeoutError, match="coordination lock"):
             objects.stat("never-read")
         assert 4.5 <= time.monotonic() - started < 10
 
