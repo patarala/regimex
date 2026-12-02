@@ -72,7 +72,7 @@ def test_comparison_preserves_downloads_and_escapes_embedded_script(tmp_path: Pa
             "paired-comparisons.json",
         )
     }
-    assert manifest["version"] == "model-comparison/2.6"
+    assert manifest["version"] == "model-comparison/2.7"
     paired = json.loads((target / "paired-comparisons.json").read_text())
     assert paired[0]["reference_model_version_id"] == "baseline"
     assert paired[0]["candidate_model_version_id"] == "tcn"
@@ -109,7 +109,12 @@ const html = fs.readFileSync(path.join(directory, "index.html"), "utf8");
 const expression = /<script id="comparison-data" type="application\/json">([\s\S]*?)<\/script>/;
 const payload = html.match(expression)[1];
 class Element {
-  constructor() { this.textContent = ""; this.value = ""; this.children = []; }
+  constructor() {
+    this.textContent = ""; this.value = ""; this.children = []; this.attributes = new Map();
+  }
+  setAttribute(name, value) { this.attributes.set(name, value); }
+  getAttribute(name) { return this.attributes.get(name) ?? null; }
+  closest(name) { return name === "section" ? this.section : null; }
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
   addEventListener() {}
@@ -121,7 +126,12 @@ class Element {
 }
 const elements = new Map();
 const get = id => {
-  if (!elements.has(id)) elements.set(id, new Element());
+  if (!elements.has(id)) {
+    const region = new Element();
+    region.section = new Element();
+    region.section.setAttribute("aria-labelledby", id + "-heading");
+    elements.set(id, region);
+  }
   return elements.get(id);
 };
 const data = JSON.parse(payload);
@@ -138,6 +148,8 @@ vm.runInNewContext(fs.readFileSync(path.join(directory, "comparison.js"), "utf8"
 });
 console.log(JSON.stringify({
   population: get("population").textContent, note: get("paired-note").textContent,
+  regionRole: get("overview").getAttribute("role"),
+  tableHeading: get("overview").children[0].getAttribute("aria-labelledby"),
   coverage: get("durations").children[0].children[1].children[1].children[6].textContent,
   precision: get("directions").children[0].children[1].children[0].children[1].textContent,
   delta: get("paired").children[0].children[1].children[0].children[1].children[0].textContent,
@@ -148,6 +160,8 @@ console.log(JSON.stringify({
         [node, "-e", script, str(target)], capture_output=True, text=True, check=True, timeout=10
     )
     displayed = json.loads(executed.stdout)
+    assert displayed["regionRole"] == "region"
+    assert displayed["tableHeading"] == "overview-heading"
     assert displayed["coverage"] == ">99.9%"
     assert displayed["precision"] == "—"
     assert float(displayed["delta"]) == -0.00003
@@ -669,3 +683,51 @@ def test_browser_comparison_rejects_an_unsupported_primary_threshold() -> None:
     for value in (first, second):
         cast(dict[str, JsonValue], value["segment_metrics"])["iou_threshold"] = 0.75
     assert compare_interval_scores(first, second).status == "insufficient_evidence"
+
+
+def test_browser_comparison_rejects_conflicting_reference_provenance() -> None:
+    from regimex.paired_scores import compare_interval_scores
+
+    first, second = evaluation("baseline"), evaluation("tcn")
+    for changed in ({"reference_kind": "human"}, {"reference_policy": "other-policy"}):
+        assert (
+            compare_interval_scores(first, {**second, **changed}).status == "different_population"
+        )
+
+
+def test_browser_comparison_checks_saved_draws_against_reported_bounds() -> None:
+    from regimex.paired_scores import _Sampling
+
+    sample = dict(
+        seed=3,
+        experiment_count=2,
+        repetitions=3,
+        confidence_level=0.95,
+        segment_draws_pcg64=[0.0, 0.5, 1.0],
+        segment_macro_f1_percentile_interval=[0, 0],
+    )
+    with pytest.raises(ValueError, match="cached draws"):
+        _Sampling.model_validate(sample)
+    with pytest.raises(ValueError):
+        _Sampling.model_validate({**sample, "segment_draws_pcg64": [False, 0.5, 1.0]})
+
+
+def test_fragmentation_median_agrees_with_short_interval_majority() -> None:
+    from regimex.comparison import _LengthSummary
+
+    # Lengths 1, 1, 2, 8.
+    values = {
+        "interval_count": 4,
+        "minimum_steps": 1,
+        "median_steps": 1.5,
+        "maximum_steps": 8,
+        "one_or_two_step_fraction": 0.75,
+    }
+    assert _LengthSummary.model_validate(values).covers_steps(12)
+    with pytest.raises(ValueError, match="short interval fraction"):
+        _LengthSummary.model_validate({**values, "median_steps": 6})
+    # Lengths 1, 2, 3, 10.
+    tied = {**values, "median_steps": 2.5, "maximum_steps": 10, "one_or_two_step_fraction": 0.5}
+    assert _LengthSummary.model_validate(tied).covers_steps(16)
+    with pytest.raises(ValueError, match="short interval fraction"):
+        _LengthSummary.model_validate({**tied, "median_steps": 9})

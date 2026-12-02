@@ -1,15 +1,19 @@
 """Calibrate trend pause detectors, freeze the report choice, then score new groups."""
 
 import argparse
+import hashlib
 import json
+from collections import defaultdict
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
+from evaluation_receipts import open_evaluation
 from refine_trend_pauses import _pause
 from trend_pause_cases import CONFIG, MARKETS, STEPS, Bounds, cases
 
 from regimex.evaluation import matched_interval_indices
+from regimex.json_input import decode_json
 from regimex.segmentation import _log_prices
 from regimex.storage import digest, json_bytes, write_new_file
 
@@ -186,23 +190,43 @@ def choose(options, stats):
     return min(options, key=order)
 
 
-def calibrate(folder):
-    options = grid()
-    detector_hash = digest(DETECTOR)
-    rows = evaluate("development", options)
-    if detector_hash != digest(DETECTOR):
-        raise ValueError("Detector changed during calibration")
-    stats = {m.name: counts([r for r in rows if r["method"] == m.name]) for m in options}
+def checked_plan(folder):
+    path = folder / "plan.json"
+    data = path.read_bytes()
+    if json_bytes(decode_json(data)["protocol"]) != json_bytes(protocol()):
+        raise ValueError("The protocol differs from the reservation")
+    return hashlib.sha256(data).hexdigest()
+
+
+def selection(options, stats):
     single = choose([m for m in options if m.name.startswith("single")], stats)
     relative = choose([m for m in options if m.name.startswith("relative")], stats)
     absolute = choose([m for m in options if m.limit is not None], stats)
     candidate = choose([relative, absolute], stats)
-    settings = {
-        "plan_sha256": digest(folder / "plan.json"),
-        "detector_sha256": digest(DETECTOR),
-        "development": stats,
+    return {
         "methods": [asdict(m) for m in (options[0], single, relative, absolute)],
         "release": candidate.name if slowdown_rate(stats[candidate.name]) <= BUDGET else None,
+    }
+
+
+def calibrate(folder):
+    version = checked_plan(folder)
+    detector_hash = digest(DETECTOR)
+    if (folder / "freeze.json").exists() or (folder / "opened.json").exists():
+        raise FileExistsError("Development already recorded")
+    options = grid()
+    rows = evaluate("development", options)
+    if detector_hash != digest(DETECTOR) or version != checked_plan(folder):
+        raise ValueError("The reservation or detector changed during calibration")
+    by_method = defaultdict(list)
+    for row in rows:
+        by_method[row["method"]].append(row)
+    stats = {m.name: counts(by_method[m.name]) for m in options}
+    settings = {
+        "plan_sha256": version,
+        "detector_sha256": detector_hash,
+        "development": stats,
+        **selection(options, stats),
     }
     write_new_file(folder / "freeze.json", json_bytes(settings))
     print(json.dumps({key: settings[key] for key in ("methods", "release")}, indent=2), flush=True)
@@ -213,12 +237,12 @@ def paired_intervals(rows, methods):
     rng = np.random.default_rng(19702)
     groups = sorted({r["group"] for r in rows})
     samples = rng.integers(len(groups), size=(2000, len(groups)))
+    by_group = defaultdict(list)
+    for row in rows:
+        by_group[row["method"], row["group"]].append(row)
     draws = {}
     for method in methods:
-        groups_stats = [
-            counts([r for r in rows if r["group"] == group and r["method"] == method.name])
-            for group in groups
-        ]
+        groups_stats = [counts(by_group[method.name, group]) for group in groups]
         metrics = [
             [
                 stats["matched"] / stats["expected"],
@@ -244,25 +268,37 @@ def paired_intervals(rows, methods):
 
 
 def score(folder):
-    freeze = json.loads((folder / "freeze.json").read_bytes())
-    if freeze["plan_sha256"] != digest(folder / "plan.json") or freeze["detector_sha256"] != digest(
-        DETECTOR
+    freeze_file = folder / "freeze.json"
+    freeze_bytes = freeze_file.read_bytes()
+    fingerprint = hashlib.sha256(freeze_bytes).hexdigest()
+    freeze = decode_json(freeze_bytes)
+    expected = selection(grid(), freeze["development"])
+    if (
+        freeze["plan_sha256"] != checked_plan(folder)
+        or freeze["detector_sha256"] != digest(DETECTOR)
+        or any(json_bytes(freeze[key]) != json_bytes(value) for key, value in expected.items())
     ):
-        raise ValueError("The plan or detector differs from the frozen version")
+        raise ValueError("The plan, detector or selection differs from the frozen version")
     methods = [Method(**m) for m in freeze["methods"]]
     absolute = methods[-1]
     methods.append(Method("absolute-known-tick", absolute.gain, absolute.limit, True))
-    write_new_file(
-        folder / "opened.json", json_bytes({"freeze_sha256": digest(folder / "freeze.json")})
-    )
-    rows = evaluate("final", methods)
-    result = {
-        "freeze_sha256": digest(folder / "freeze.json"),
-        "summary": {m.name: counts([r for r in rows if r["method"] == m.name]) for m in methods},
-        "paired_95pct": paired_intervals(rows, methods),
-        "rows": rows,
-    }
-    write_new_file(folder / "results.json", json_bytes(result))
+    with open_evaluation(folder, {"freeze_sha256": fingerprint}):
+        rows = evaluate("final", methods)
+        result = {
+            "freeze_sha256": fingerprint,
+            "summary": {
+                m.name: counts([r for r in rows if r["method"] == m.name]) for m in methods
+            },
+            "paired_95pct": paired_intervals(rows, methods),
+            "rows": rows,
+        }
+        if (
+            digest(freeze_file) != fingerprint
+            or checked_plan(folder) != freeze["plan_sha256"]
+            or digest(DETECTOR) != freeze["detector_sha256"]
+        ):
+            raise ValueError("The inputs changed during confirmation")
+        write_new_file(folder / "results.json", json_bytes(result))
     print(json.dumps(result["summary"], indent=2))
 
 
@@ -274,8 +310,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.phase == "reserve":
         reserve(args.output, args.exclude_seeds)
-    elif json.loads((args.output / "plan.json").read_bytes())["protocol"] != protocol():
-        raise ValueError("The protocol differs from the reservation")
     elif args.phase == "calibrate":
         calibrate(args.output)
     else:

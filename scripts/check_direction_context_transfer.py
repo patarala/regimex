@@ -18,10 +18,10 @@ from compare_direction_context import protocol as native_protocol
 
 from regimex.data_catalog import DatasetManifest, content_hash
 from regimex.directions import DIRECTION_NAMES, Direction, observation_blocks
-from regimex.evaluation import _metrics, _segment_counts, dense_labels
+from regimex.evaluation import _metrics, _segment_counts, dense_labels, probabilities_valid
 from regimex.exports import ExportInstrument, ExportObservation, InstrumentUnits, ModelTimeGrid
 from regimex.model_contracts import ObservationInputs, PredictionSequenceInfo
-from regimex.segmentation import _interval, decode
+from regimex.segmentation import DecoderGrid, _interval
 from regimex.storage import digest, json_bytes, write_new_file
 
 STEPS = 448
@@ -279,14 +279,18 @@ def score(folder, comparison):
         cases = list(paths(seed, index))
         inputs = inputs_for(cases)
         expected = [references(case) for case in cases]
+        grids = [DecoderGrid(case.rows, PROFILE) for case in cases]
         probabilities_by_method = predict(inputs)
+        if probabilities_by_method.keys() != set(methods):
+            raise ValueError("Controlled predictions differ from the frozen methods")
         for name in methods:
+            probabilities_valid(probabilities_by_method[name], inputs.row_count)
             probabilities = probabilities_by_method[name].reshape(
                 len(cases), STEPS, len(DIRECTION_NAMES)
             )
             full = {}
-            for case, truth, prob in zip(cases, expected, probabilities, strict=True):
-                decoded = decode(prob, case.rows, PROFILE)
+            for case, truth, prob, grid in zip(cases, expected, probabilities, grids, strict=True):
+                decoded = grid.spans_from_validated(prob)
                 counts = _segment_counts(truth, decoded)
                 for key in ("pooled", case.view, case.market, case.shape):
                     totals[name, key] += counts

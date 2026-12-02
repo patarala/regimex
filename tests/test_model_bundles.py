@@ -400,3 +400,29 @@ def test_manifest_must_have_one_unambiguous_model_identity(tmp_path: Path) -> No
     )
     with pytest.raises(BundleIntegrityError, match="ambiguous JSON"):
         verify(root)
+
+
+def test_verified_json_member_cannot_contain_duplicate_nested_settings(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    path.write_bytes(b'{"params":{"width":2,"width":7}}')
+    with pytest.raises(ValueError, match="Duplicate JSON field"):
+        read_bundle_json(path, RootModel[dict[str, dict[str, int]]])
+
+
+def test_bundle_member_prefix_and_dag_ancestry_are_unambiguous(tmp_path: Path) -> None:
+    from regimex.model_bundles import ParentModelEvidence
+
+    model = bundle(tmp_path / "model")
+    first, *rest = model.members
+    for prefix in ("manifest.json", rest[0].path):
+        invalid = first.model_copy(update={"path": f"{prefix}/weights"})
+        with pytest.raises(ValidationError, match="required file as a directory"):
+            ModelBundle.model_validate({**model.model_dump(), "members": (invalid, *rest)})
+    parent = ParentModelEvidence.from_bundle(model, "a" * 64)
+    ancestor = parent.model_copy(update={"manifest_sha256": "b" * 64})
+    other = parent.model_copy(update={"manifest_sha256": "c" * 64, "parent_models": (ancestor,)})
+    training = {**model.training.model_dump(), "parent_models": (ancestor, other)}
+    assert TrainingEvidence.model_validate(training).parent_models == (ancestor, other)
+    conflicting = ancestor.model_copy(update={"dataset_sha256": "f" * 64})
+    with pytest.raises(ValidationError, match="conflicting training evidence"):
+        TrainingEvidence.model_validate({**training, "parent_models": (conflicting, other)})

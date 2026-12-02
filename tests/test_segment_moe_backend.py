@@ -32,6 +32,9 @@ def test_workspace_fit_records_epochs_and_restores_identical_probabilities(tmp_p
     targets = np.repeat(np.arange(3), 64).astype(np.int64)
     targets[::13] = -1
     params = SegmentMoEParameters(hidden_width=12)
+    table = SegmentTable.prepare(validation, AnalysisConfig())
+    with pytest.raises(ValueError, match="positive integer"):
+        table.predict(SegmentMoE(12), -1)
     assert configured_parameter_count("segment-moe", params.model_dump(mode="json")) == sum(
         p.numel() for p in SegmentMoE(12).parameters()
     )

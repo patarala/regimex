@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 from pydantic import JsonValue
+from snapshot_locations import snapshot_locations
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan, SplitPolicy
 from regimex.application.admin_computation import _generation
@@ -35,8 +36,14 @@ from regimex.data_catalog import (
     seal_dataset,
     seal_reference_set,
 )
-from regimex.directions import DIRECTION_POLICY, AnalysisConfig, DirectionAnnotations
+from regimex.directions import (
+    DIRECTION_POLICY,
+    AnalysisConfig,
+    AutomaticPolicy,
+    DirectionAnnotations,
+)
 from regimex.exports import load_export_v2
+from regimex.json_input import decode_json
 from regimex.model_registry import (
     ArchitectureRegistry,
     FixedUpdatePolicy,
@@ -159,7 +166,9 @@ class Corpus:
     def __init__(self, output: Path, *, expected_digest: str = DATASET_SHA256) -> None:
         self.output = output
         self.dataset = DatasetManifest.for_modeling((output / "dataset.json").read_bytes())
-        self.locations = json.loads((output / "locations.json").read_bytes())
+        self.locations = snapshot_locations(
+            decode_json((output / "locations.json").read_bytes()), self.dataset.members
+        )
         reservation = json.loads((output / "reservation.json").read_bytes())
         if (
             reservation["dataset_sha256"] != self.dataset.content_sha256
@@ -169,19 +178,25 @@ class Corpus:
 
     def snapshot(self, member: SnapshotMember) -> SourceSnapshot:
         return member.bind_export(
-            load_export_v2(self.output / self.locations[member.source_namespace])
+            load_export_v2(
+                self.output / self.locations[member.source_namespace, member.snapshot_id]
+            )
         )
 
     def references(
-        self, partition: Partition, *, profile: AnalysisConfig = PROFILE
-    ) -> tuple[ReferenceSet, dict[str, DirectionAnnotations]]:
-        annotations: dict[str, DirectionAnnotations] = {}
+        self,
+        partition: Partition,
+        *,
+        profile: AnalysisConfig = PROFILE,
+        policy: AutomaticPolicy = DIRECTION_POLICY,
+    ) -> tuple[ReferenceSet, dict[tuple[str, str], DirectionAnnotations]]:
+        annotations: dict[tuple[str, str], DirectionAnnotations] = {}
         members = []
         for member in self.dataset.members:
             if member.partition == partition:
                 export = self.snapshot(member).export
-                annotation = annotate(SnapshotGrid.from_export(export), profile)
-                annotations[member.source_namespace] = annotation
+                annotation = annotate(SnapshotGrid.from_export(export), profile, policy=policy)
+                annotations[member.source_namespace, member.snapshot_id] = annotation
                 members.append(create_reference_member(member, annotation))
         references = seal_reference_set(
             ReferencePayload(
@@ -189,7 +204,7 @@ class Corpus:
                 dataset_sha256=self.dataset.content_sha256,
                 partition=partition,
                 kind="automatic",
-                policy=DIRECTION_POLICY,
+                policy=policy,
                 semantics=DirectionSemantics(
                     profile_sha256=analysis_profile_hash(profile), decoder_version=DECODER_VERSION
                 ),
@@ -222,7 +237,7 @@ def fit(output):
         train,
         validation,
         snapshot_reader=corpus.snapshot,
-        reference_reader=lambda _, m: labels[m.source_namespace],
+        reference_reader=lambda _, m: labels[m.source_namespace, m.snapshot_id],
     )
     manifests = {}
     for name, req in requests.items():
@@ -279,7 +294,7 @@ def score(output):
         corpus.dataset,
         references,
         snapshot_reader=corpus.snapshot,
-        reference_reader=lambda _, m: annotations[m.source_namespace],
+        reference_reader=lambda _, m: annotations[m.source_namespace, m.snapshot_id],
     )
     result = {}
     for length in (*LENGTHS, None):

@@ -36,7 +36,12 @@ from regimex.segmentation import DecoderGrid
 
 
 def _simulate(seed: int, steps: int) -> tuple[ExportV2, NDArray[np.int64]]:
-    if not 64 <= steps <= MAX_STEPS or not 0 <= seed < 2**32:
+    if (
+        type(seed) is not int
+        or type(steps) is not int
+        or not 64 <= steps <= MAX_STEPS
+        or not 0 <= seed < 2**32
+    ):
         raise ValueError("Controlled drift requires 64 to 4096 steps and a 32-bit seed.")
     rng = np.random.Generator(np.random.PCG64(seed))
     # Boundaries fall on cells at least 32 steps wide, also when the grid has a partial cell.

@@ -10,7 +10,7 @@ from check_execution_labels import METHODS, PROFILE, label_sequence
 from confirm_trend_pauses import STRESS, stress_case
 from latent_direction_training import observations
 
-from regimex.directions import DIRECTION_NAMES, Direction, observation_blocks
+from regimex.directions import DIRECTION_NAMES, DIRECTION_POLICY, Direction, observation_blocks
 from regimex.evaluation import _segment_counts
 from regimex.segmentation import _interval
 from regimex.storage import digest, json_bytes, write_new_file
@@ -163,8 +163,9 @@ def main():
         cli.error("--crossed applies to stress paths")
     if not 0 <= args.first_seed < args.first_seed + args.groups <= 2**32:
         cli.error("The full seed range must fit unsigned 32-bit generator seeds")
-    if len(set(args.methods)) != len(args.methods):
-        cli.error("Supply distinct methods")
+    resolved = {name: DIRECTION_POLICY if name == "current" else name for name in args.methods}
+    if len(set(resolved.values())) != len(args.methods):
+        cli.error("Supply distinct methods; current denotes the active automatic label policy")
     fingerprints = producer_files()
     records = []
     for index in range(args.groups):
@@ -184,6 +185,7 @@ def main():
         {
             "steps": args.steps,
             "methods": args.methods,
+            "resolved_methods": resolved,
             "class_order": DIRECTION_NAMES,
             "groups": args.groups,
             "first_seed": args.first_seed,

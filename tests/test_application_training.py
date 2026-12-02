@@ -579,3 +579,20 @@ def test_worker_evaluates_a_separate_pinned_validation_population(tmp_path: Path
     path = tmp_path / "output/evaluation.json"
     assert result == {"report_path": "output/evaluation.json", "report_sha256": digest(path)}
     assert json.loads(path.read_bytes())["dataset_sha256"] == dataset.manifest.content_sha256
+
+
+def test_mixed_checkpoint_checks_source_alignment_before_selection() -> None:
+    from regimex.evaluation import MixedIntervalEvaluator
+    from regimex.mixed_scores import ReferenceSource
+
+    data, _ = prepared_data()
+    samples = (*data.train, *data.validation)
+    inputs = observation_inputs(samples)
+    identities = tuple(info.experiment_id for info in inputs.info)
+    source: ReferenceSource = "simulator"
+    sources = (source,) * len(identities)
+    mixed = MixedIntervalEvaluator(sources, identities[::-1])
+    with pytest.raises(ValueError, match="align"):
+        SharedSelectionEvaluator(
+            inputs, tuple(s.annotations.intervals for s in samples), PROFILE, "automatic", mixed
+        )

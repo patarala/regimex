@@ -1,14 +1,14 @@
 """Paired interval F1 from saved validation counts, with no model runtime dependency."""
 
 from collections.abc import Iterator, Sequence
-from math import ceil
+from math import ceil, isclose
 from operator import itemgetter
 from random import Random
 from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from regimex.contracts import StrictModel
+from regimex.contracts import Identifier, StrictModel
 from regimex.mixed_scores import MIXED_SELECTION_PROTOCOL, MixedSelectionProtocol
 from regimex.operations import Sha256
 
@@ -30,7 +30,7 @@ class _Recorded(BaseModel):
 
 
 class _Experiment(_Recorded):
-    experiment_id: str
+    experiment_id: Identifier
     reference_source: Literal["simulator", "known_direction"] | None = None
     reference_grid_sha256: Sha256
     segment_counts: tuple[Counts, Counts, Counts]
@@ -44,16 +44,22 @@ class _Metric(_Recorded):
 class _Sampling(_Recorded):
     seed: Count
     experiment_count: Annotated[int, Field(gt=0, strict=True)] | None = None
-    repetitions: Annotated[int, Field(ge=1, le=1000)]
-    confidence_level: Annotated[float, Field(ge=0.95, le=0.95)]
-    segment_draws_pcg64: tuple[Annotated[float, Field(ge=0, le=1)], ...] | None = None
+    repetitions: Annotated[int, Field(ge=1, le=1000, strict=True)]
+    confidence_level: Annotated[float, Field(ge=0.95, le=0.95, strict=True)]
+    segment_draws_pcg64: tuple[Annotated[float, Field(ge=0, le=1, strict=True)], ...] | None = None
+    segment_macro_f1_percentile_interval: tuple[float, float] | None = None
 
     @model_validator(mode="after")
     def complete_draws(self) -> Self:
-        if self.segment_draws_pcg64 is not None and len(self.segment_draws_pcg64) != (
-            0 if self.experiment_count == 1 else self.repetitions
-        ):
-            raise ValueError("saved bootstrap draws must cover every repetition")
+        if self.segment_draws_pcg64 and self.segment_macro_f1_percentile_interval is not None:
+            measured = _percentile_interval(sorted(self.segment_draws_pcg64))
+            if any(
+                not isclose(saved, calculated, rel_tol=0, abs_tol=1e-12)
+                for saved, calculated in zip(
+                    self.segment_macro_f1_percentile_interval, measured, strict=True
+                )
+            ):
+                raise ValueError("cached draws do not reproduce the reported interval")
         return self
 
 
@@ -63,9 +69,11 @@ class _Evidence(_Recorded):
     evaluation_version: Literal["2.3", "2.4", "2.5"]
     dataset_sha256: Sha256
     reference_sha256: Sha256
+    reference_policy: Identifier | None = None
+    reference_kind: Literal["automatic", "human"] | None = None
     analysis_profile_sha256: Sha256
     decoder_version: str
-    experiment_count: Annotated[int, Field(gt=0)]
+    experiment_count: Annotated[int, Field(gt=0, strict=True)]
     segment_metrics: _Metric
     confidence_intervals: _Sampling
     experiment_statistics: tuple[_Experiment, ...]
@@ -74,6 +82,11 @@ class _Evidence(_Recorded):
     def complete_population(self) -> Self:
         if self.confidence_intervals.experiment_count not in (None, self.experiment_count):
             raise ValueError("bootstrap population differs from the scored experiments")
+        draws = self.confidence_intervals.segment_draws_pcg64
+        if draws is not None and len(draws) != (
+            self.confidence_intervals.repetitions if self.experiment_count > 1 else 0
+        ):
+            raise ValueError("saved draws do not cover the evaluation population")
         ids = {row.experiment_id for row in self.experiment_statistics}
         if len(ids) != self.experiment_count or len(ids) != len(self.experiment_statistics):
             raise ValueError("incomplete validation population")
@@ -91,6 +104,17 @@ class PairedValidationScore(StrictModel):
     scores: tuple[float, float] | None = None
     delta: float | None = None
     percentile_interval: tuple[float, float] | None = None
+
+
+def _percentile_interval(ordered: Sequence[float]) -> tuple[float, float]:
+    # Interpolate both tails at the same distance from their nearest endpoint.
+    position = (len(ordered) - 1) * 0.025
+    low, high = int(position), ceil(position)
+    fraction = position - low
+    return (
+        ordered[low] + fraction * (ordered[high] - ordered[low]),
+        ordered[-low - 1] + fraction * (ordered[-high - 1] - ordered[-low - 1]),
+    )
 
 
 def _score_counts(columns: list[tuple[list[int], list[int]]], sample: Sequence[int]) -> float:
@@ -125,6 +149,8 @@ def compare_interval_scores(
     fields = (
         "dataset_sha256",
         "reference_sha256",
+        "reference_policy",
+        "reference_kind",
         "analysis_profile_sha256",
         "decoder_version",
         "segment_metrics",
@@ -204,16 +230,7 @@ def compare_interval_scores(
                     values.append(second_score - first_score)
                 values.sort()
 
-    interval = None
-    if values:
-        # Interpolate both tails at the same distance from their nearest endpoint.
-        position = (len(values) - 1) * 0.025
-        low, high = int(position), ceil(position)
-        fraction = position - low
-        interval = (
-            values[low] + fraction * (values[high] - values[low]),
-            values[-low - 1] + fraction * (values[-high - 1] - values[-low - 1]),
-        )
+    interval = _percentile_interval(values) if values else None
     return PairedValidationScore(
         status="available",
         selection_protocol=MIXED_SELECTION_PROTOCOL if equal_source else None,

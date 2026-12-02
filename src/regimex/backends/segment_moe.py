@@ -160,6 +160,8 @@ class SegmentTable:
     def predict(
         self, network: nn.Module, batch_size: int, check_budget: Callable[[], None] | None = None
     ) -> DoubleArray:
+        if type(batch_size) is not int or batch_size <= 0:
+            raise ValueError("Segment inference batch size must be a positive integer")
         # The decoder determines availability. Uniform scores keep every original step aligned.
         result = np.full((self.row_count, 3), 1 / 3, dtype=np.float64)
         device = next(network.parameters()).device

@@ -464,3 +464,24 @@ def test_unknown_generator_version_cannot_be_recorded_as_a_native_run() -> None:
             run_id="B",
             generator_version="999",
         )
+
+
+def test_sampled_instrument_count_cannot_be_a_boolean_recipe() -> None:
+    from regimex.market_export import sample_snapshot
+
+    with pytest.raises(ValueError, match="instruments"):
+        sample_snapshot(seed=11, steps=32, instruments=True)
+
+
+def test_accepted_orders_cannot_emit_unrepresentable_base_asset_volume() -> None:
+    seller = ParticipantProfile(
+        count=1,
+        buy_probability=0,
+        hold_probability=0,
+        sell_probability=1,
+        volume_lots=(2, 2),
+        cash=0,
+    )
+    config = MarketConfig(lot_size=1e308, profiles=(seller,), test_participant=seller)
+    with pytest.raises(ValueError, match="observation exceeds"):
+        simulate(config, seed=10, steps=1)

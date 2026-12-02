@@ -129,6 +129,11 @@ def test_router_calibration_does_not_score_unlabeled_parts_of_an_instrument() ->
     labels = np.r_[np.ones(8, dtype=np.int64), np.full(16, -1), np.ones(8, dtype=np.int64)]
     reference = _references(labels, rows[0].instrument_id)
     temporal = np.tile([0.0, 1.0, 0.0], (32, 1))
+    np.testing.assert_array_equal(
+        action_utilities(reference, decoder, temporal, temporal), np.zeros(5)
+    )
+    with pytest.raises(ValueError, match="invalid class scores"):
+        action_utilities(reference, decoder, temporal[:-1], temporal[:-1])
     segment = temporal.copy()
     segment[8:24] = [0.0, 0.0, 1.0]
     np.testing.assert_array_equal(

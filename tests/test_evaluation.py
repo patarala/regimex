@@ -702,3 +702,45 @@ def test_bootstrap_retains_the_original_experiment_draw_sequence(size: int, draw
         == result["typed_boundary_f1_undefined_draws"]
         == draws
     )
+
+
+def test_point_scores_accept_unsigned_indices_and_reject_boolean_indicators() -> None:
+    labels = np.array([0, 1, 2], dtype=np.uint64)
+    assert evaluation.scores(labels, labels)["macro_f1"] == 1
+    with pytest.raises(ValueError, match="target arrays"):
+        evaluation.scores(labels.astype(bool), labels.astype(bool))
+
+
+def test_report_rejects_fractional_offsets_and_boolean_targets() -> None:
+    from dataclasses import replace
+
+    ref = intervals(rows(4), [(0, 4, Direction.SIDEWAYS)])
+    data = sequences((ref, ref))
+    for malformed in (
+        replace(data, offsets=np.array([0, 4.9, 8])),
+        replace(data, labels=data.labels.astype(bool)),
+    ):
+        with pytest.raises(ValueError, match="complete sequences"):
+            evaluation.report(malformed, (ref, ref))
+
+
+def test_boolean_sampling_options_are_not_counts_or_thresholds() -> None:
+    with pytest.raises(ValueError, match="nonnegative integer"):
+        evaluation._bootstrap({}, False)
+    with pytest.raises(ValueError, match="IoU threshold"):
+        evaluation.matched_interval_indices([], [], iou_threshold=True)
+
+
+def test_checkpoint_cannot_score_other_instruments_or_shortened_grids() -> None:
+    original = intervals(rows(32), [(0, 32, Direction.GROWTH)])
+    for estimate in (
+        (original[0].model_copy(update={"instrument_id": "OTHER/USD"}),),
+        (original[0].model_copy(update={"stop": 31}),),
+    ):
+        for measure in (
+            evaluation.segment_macro_f1,
+            evaluation.segment_checkpoint_scores,
+            evaluation.MixedIntervalEvaluator(("simulator",), ("group",)).measure,
+        ):
+            with pytest.raises(ValueError, match="evaluation intervals"):
+                measure((original,), (estimate,))

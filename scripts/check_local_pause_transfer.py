@@ -1,13 +1,13 @@
 """Score frozen pause classifiers on independent paths with analytically defined directions."""
 
 import argparse
-import json
 from pathlib import Path
 
 import numpy as np
 from check_pause_target_transfer import examples
 from compare_profile_21 import RUNTIME
 from confirm_trend_pauses import CONFIG, STRESS
+from evaluation_receipts import open_evaluation
 from refine_model_intervals import refine_decoded
 
 from regimex.directions import DIRECTION_NAMES
@@ -66,8 +66,18 @@ def evaluate(data, models):
             wins = {}
             for name, values in probabilities.items():
                 window = values[start + pause.start : start + pause.stop]
-                wins[name] = int(np.count_nonzero(window.argmax(axis=1) == sideways))
-            signal.append({"width": pause.stop - pause.start, "winning_steps": wins})
+                other = np.max(np.delete(window, sideways, axis=1), axis=1)
+                wins[name] = int(np.count_nonzero(window[:, sideways] > other))
+            signal.append(
+                {
+                    "experiment_id": info.experiment_id,
+                    "instrument_id": info.instrument_id,
+                    "start": pause.start,
+                    "stop": pause.stop,
+                    "width": pause.stop - pause.start,
+                    "winning_steps": wins,
+                }
+            )
         start += info.step_count
     return np.array(counts), signal
 
@@ -93,11 +103,14 @@ def paired(groups):
     pooled = np.zeros((DRAWS, len(METHODS), 3, 3), dtype=np.int64)
     pause_counts = np.zeros((DRAWS, len(METHODS), 3), dtype=np.int64)
     for shape, rows in groups.items():
-        draws = rng.integers(len(rows), size=(DRAWS, len(rows)))
-        sample = rows[draws].sum(axis=1)
-        pooled += sample
-        if shape in PAUSES:
-            pause_counts += sample[:, :, 0]
+        batch_size = max(1, (4 * 1024**2) // rows.nbytes)
+        for start in range(0, DRAWS, batch_size):
+            stop = min(start + batch_size, DRAWS)
+            draws = rng.integers(len(rows), size=(stop - start, len(rows)))
+            sample = rows[draws].sum(axis=1)
+            pooled[start:stop] += sample
+            if shape in PAUSES:
+                pause_counts[start:stop] += sample[:, :, 0]
     tp, fp, fn = pooled.transpose(3, 0, 1, 2)
     denominator = 2 * tp + fp + fn
     f1 = np.divide(
@@ -117,33 +130,46 @@ def paired(groups):
 def score(output, training, populations, previous):
     from fit_local_pause_features import load_predictors
 
+    plan = output / "plan.json"
+    freeze = training / "fitted" / "freeze.json"
+    expected_plan = json_bytes(protocol())
+    if plan.read_bytes() != expected_plan:
+        raise ValueError("The implementation or design differs from the reservation")
+    binding = {"plan_sha256": digest(plan), "training_freeze_sha256": digest(freeze)}
     models = load_predictors(training, populations, previous)
     if set(models) != {"control", "candidate"}:
         raise ValueError("Both trained models are required")
-    counts = {}
-    signals = {}
-    for shape, batches in protocol()["cases"].items():
-        grouped, hits = [], []
-        for index in batches:
-            rows, wins = evaluate(examples(shape, index), models)
-            grouped.append(rows)
-            hits.extend(wins)
-        counts[shape] = np.concatenate(grouped)
-        signals[shape] = hits
-    write_new_file(
-        output / "results.json",
-        json_bytes(
-            {
-                "plan_sha256": digest(output / "plan.json"),
-                "training_freeze_sha256": digest(training / "fitted" / "freeze.json"),
-                "methods": list(METHODS),
-                "results": metric_rows(counts),
-                "paired_95pct_vs_control": paired(counts),
-                "raw_signals": signals,
-                "path_counts": {shape: rows.tolist() for shape, rows in counts.items()},
-            }
-        ),
-    )
+    if digest(freeze) != binding["training_freeze_sha256"]:
+        raise ValueError("The frozen training changed while restoring models")
+    with open_evaluation(output, binding):
+        counts = {}
+        signals = {}
+        for shape, batches in protocol()["cases"].items():
+            grouped, hits = [], []
+            for index in batches:
+                rows, wins = evaluate(examples(shape, index), models)
+                grouped.append(rows)
+                hits.extend({**win, "batch": index} for win in wins)
+            counts[shape] = np.concatenate(grouped)
+            signals[shape] = hits
+        if (
+            plan.read_bytes() != expected_plan
+            or digest(freeze) != binding["training_freeze_sha256"]
+        ):
+            raise ValueError("The plan or frozen training changed during scoring")
+        write_new_file(
+            output / "results.json",
+            json_bytes(
+                {
+                    **binding,
+                    "methods": list(METHODS),
+                    "results": metric_rows(counts),
+                    "paired_95pct_vs_control": paired(counts),
+                    "raw_signals": signals,
+                    "path_counts": {shape: rows.tolist() for shape, rows in counts.items()},
+                }
+            ),
+        )
 
 
 if __name__ == "__main__":
@@ -158,7 +184,5 @@ if __name__ == "__main__":
     plan = args.output / "plan.json"
     if args.phase == "reserve":
         write_new_file(plan, json_bytes(protocol()))
-    elif json.loads(plan.read_bytes()) != protocol():
-        raise ValueError("The implementation or design differs from the reservation")
     else:
         score(args.output, args.training, args.populations, args.previous)

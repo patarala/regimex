@@ -44,3 +44,12 @@ def test_price_reflection_exchanges_direction_and_preserves_shape(training: Modu
     original[:, training._SIGNED] *= -1
     np.testing.assert_allclose(original, reflected, atol=1e-10)
     assert training._REFLECTED_CLASSES.tolist() == [0, 2, 1]
+
+
+def test_stratified_sampling_is_scale_invariant_near_float_limits(training: ModuleType) -> None:
+    import numpy as np
+
+    labels = np.repeat(np.arange(3), 5)
+    regular = training._sample(labels, np.ones(15))
+    for scale in (np.finfo(float).max, np.nextafter(0.0, 1.0)):
+        np.testing.assert_array_equal(training._sample(labels, np.full(15, scale)), regular)

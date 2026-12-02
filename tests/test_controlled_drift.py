@@ -283,3 +283,10 @@ def test_oracle_cannot_issue_references_with_an_exchange_policy() -> None:
             AnalysisConfig(),
             policy=cast(MixedDirectionPolicy, DIRECTION_POLICY),
         )
+
+
+def test_drift_rejects_seed_that_cannot_round_trip_in_run_identity() -> None:
+    from regimex.controlled_drift import drift_export
+
+    with pytest.raises(ValueError, match="32-bit seed"):
+        drift_export(True, 64)

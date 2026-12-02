@@ -112,3 +112,34 @@ def test_sparse_plateau_is_recovered_without_extending_an_observation_gap(
     assert (truth[1].start, truth[1].stop) == (67, 99)
     assert abs(new[1].start - truth[1].start) <= 8
     assert abs(new[1].stop - truth[1].stop) <= 8
+
+
+def test_label_audit_rejects_comparing_current_with_its_version(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import sys
+
+    from regimex.directions import DIRECTION_POLICY
+
+    pytest.importorskip("numpy")
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    audit = importlib.import_module("check_execution_label_quality")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "audit",
+            str(tmp_path / "result.json"),
+            "--steps",
+            "stress",
+            "--first-seed",
+            "1",
+            "--methods",
+            "current",
+            DIRECTION_POLICY,
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        audit.main()
+    assert exc.value.code == 2
+    assert not (tmp_path / "result.json").exists()

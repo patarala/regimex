@@ -147,7 +147,9 @@ def load_evaluation(corpus, partitions):
                 corpus.dataset,
                 refs,
                 snapshot_reader=corpus.snapshot,
-                reference_reader=lambda _, member, table=labels: table[member.source_namespace],
+                reference_reader=lambda _, member, table=labels: table[
+                    member.source_namespace, member.snapshot_id
+                ],
             )
         )
     evaluation = evaluator(tuple(samples))

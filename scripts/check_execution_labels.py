@@ -15,6 +15,7 @@ from regimex.directions import (
     AnalysisConfig,
     AutomaticPolicy,
     DirectionInterval,
+    instrument_observations,
     observation_blocks,
 )
 from regimex.exports import load_export_v2
@@ -129,13 +130,10 @@ def main() -> None:
     export = load_export_v2(args.export)
     grid = SnapshotGrid.from_export(export)
     intervals = []
-    for instrument in grid.instruments:
-        rows = tuple(
-            row for row in grid.observations if row.instrument_id == instrument.instrument_id
-        )
-        intervals.extend(label_sequence(rows, args.method))
+    for rows in instrument_observations(grid).values():
+        intervals.extend(label_sequence(tuple(rows), args.method))
     report = {
-        "method": args.method,
+        "method": DIRECTION_POLICY if args.method == "current" else args.method,
         "profile": PROFILE.model_dump(mode="json"),
         "export_sha256": export.content_sha256,
         "intervals": [i.model_dump(mode="json") for i in intervals],

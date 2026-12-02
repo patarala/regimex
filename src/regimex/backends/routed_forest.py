@@ -11,6 +11,7 @@ from pydantic import Field
 
 from regimex.contracts import StrictModel
 from regimex.directions import DIRECTION_NAMES, DirectionSpan
+from regimex.evaluation import probabilities_valid
 from regimex.exports import ExportObservation
 from regimex.features import DoubleArray, IntArray, log_price_changes
 from regimex.interval_agreement import matched_iou_sum
@@ -113,6 +114,10 @@ def action_utilities(
     temporal: DoubleArray,
 ) -> DoubleArray:
     """Continuous matched interval overlap, pooled across supported directions."""
+    if np.array_equal(segment, temporal):
+        probabilities_valid(segment, len(decoder.observations))
+        # Every routing action gives the same distribution, so all centered utilities are zero.
+        return np.zeros(len(MIXTURE_WEIGHTS), dtype=np.float64)
     expected = [[s for s in reference if s.direction == name] for name in DIRECTION_NAMES]
     windows: list[tuple[int, int]] = []
     for span in reference:

@@ -159,6 +159,10 @@ class SharedSelectionEvaluator:
     def __post_init__(self) -> None:
         if self.reference_kind not in {"automatic", "human"}:
             raise ValueError("unknown reference kind")
+        if self.mixed is not None and self.mixed.group_ids != tuple(
+            info.experiment_id for info in self.inputs.info
+        ):
+            raise ValueError("Mixed source assignments must align with the evaluation sequences")
         for info, intervals in zip(self.inputs.info, self.references, strict=True):
             validate_interval_grid(intervals, info.instrument_id, info.step_count)
         object.__setattr__(
@@ -217,16 +221,8 @@ class SharedSelectionEvaluator:
             )
         return metrics
 
-    def _checkpoint_spans(
-        self, probabilities: DoubleArray
-    ) -> tuple[tuple[DirectionSpan, ...], ...]:
-        _, predicted = self._decode(probabilities, with_statistics=False)
-        for info, intervals in zip(self.inputs.info, predicted, strict=True):
-            validate_interval_grid(intervals, info.instrument_id, info.step_count)
-        return predicted
-
     def checkpoint_scores(self, probabilities: DoubleArray) -> CheckpointScores:
-        spans = self._checkpoint_spans(probabilities)
+        _, spans = self._decode(probabilities, with_statistics=False)
         if self.mixed is None:
             return segment_checkpoint_scores(self.references, spans)
         summary, agreement = self.mixed.measure(self.references, spans, with_agreement=True)
@@ -242,7 +238,7 @@ class SharedSelectionEvaluator:
         return summary.equal_source_macro_f1
 
     def selection(self, probabilities: DoubleArray) -> tuple[float, MixedIntervalScores | None]:
-        spans = self._checkpoint_spans(probabilities)
+        _, spans = self._decode(probabilities, with_statistics=False)
         if self.mixed is None:
             return segment_macro_f1(self.references, spans), None
         summary, _ = self.mixed.measure(self.references, spans)

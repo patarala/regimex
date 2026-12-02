@@ -111,7 +111,7 @@ def test_heldout_opening_and_source_validation(
     selected = results["selected"]
     assert results["adopted"] and results["results"][selected]["overall"]["precision"] == 1
     assert results["results"][selected]["market"]["sparse"]["all_three"] == 2
-    with pytest.raises(FileExistsError):
+    with pytest.raises(ValueError, match="already been scored"):
         design.confirm(tmp_path, workers=1)
     with pytest.raises(FileExistsError):
         design.develop(tmp_path, workers=1)

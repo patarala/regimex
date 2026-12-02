@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 from compare_trend_pauses import counts
 from compare_trend_pauses import protocol as previous_protocol
+from evaluation_receipts import open_evaluation
 from trend_pause_cases import CONFIG, MARKETS, STEPS, cases
 
 from regimex.evaluation import matched_interval_indices
@@ -174,7 +175,7 @@ def evaluate(phase, requested, workers):
     if workers == 1:
         return [row for group in groups for row in run(group)]
     with ProcessPoolExecutor(max_workers=workers) as executor:
-        return [row for batch in executor.map(run, groups) for row in batch]
+        return [row for batch in executor.map(run, groups, buffersize=2 * workers) for row in batch]
 
 
 def summarize(rows):
@@ -200,8 +201,13 @@ def group_draws(rows):
     summaries = (summarize(grouped[group]) for group in sorted(grouped))
     group_counts = np.array([[stats[name] for name in columns] for stats in summaries])
     rng = np.random.default_rng(BOOTSTRAP_SEED)
-    sampled = rng.integers(len(group_counts), size=(BOOTSTRAP_DRAWS, len(group_counts)))
-    matched, found, expected, false, steps = group_counts[sampled].sum(axis=1).T
+    totals = np.empty((BOOTSTRAP_DRAWS, len(columns)), dtype=np.int64)
+    batch_size = max(1, (4 * 1024**2) // group_counts.nbytes)
+    for start in range(0, BOOTSTRAP_DRAWS, batch_size):
+        stop = min(start + batch_size, BOOTSTRAP_DRAWS)
+        sampled = rng.integers(len(group_counts), size=(stop - start, len(group_counts)))
+        totals[start:stop] = group_counts[sampled].sum(axis=1)
+    matched, found, expected, false, steps = totals.T
     return {
         "precision": np.divide(matched, found, out=np.full(len(found), np.nan), where=found > 0),
         "recall": matched / expected,
@@ -334,39 +340,46 @@ def passes_final(control, candidate, paired):
 def confirm(folder, workers):
     frozen = read_freeze(folder)
     fingerprint = digest(folder / "freeze.json")
-    write_new_file(folder / "opened.json", json_bytes({"freeze_sha256": fingerprint}))
-    rows = evaluate("final", frozen["finalists"], workers)
-    if read_freeze(folder) != frozen:
-        raise ValueError("The freeze changed during confirmation")
-    results, paired = {}, {}
-    control_draws = group_draws([r for r in rows if r["method"] == CONTROL])
-    for method in frozen["finalists"]:
-        subset = [r for r in rows if r["method"] == method]
-        by_market = {m: summarize([r for r in subset if r["market"] == m]) for m in MARKETS}
-        severity = {}
-        for level in ("near-flat", "moderate"):
-            slow = [r for r in subset if r["severity"] == level and "slowdown" in r["shape"]]
-            severity[level] = {"false": sum(r["found"] for r in slow), "steps": len(slow) * STEPS}
-        results[method] = {"overall": summarize(subset), "market": by_market, "slowdowns": severity}
-        if method != CONTROL:
-            paired[method] = paired_intervals(control_draws, group_draws(subset))
-    winner = frozen["selected"]
-    adopted = winner != CONTROL and passes_final(
-        results[CONTROL]["overall"], results[winner]["overall"], paired[winner]
-    )
-    write_new_file(
-        folder / "results.json",
-        json_bytes(
-            {
-                "freeze_sha256": fingerprint,
-                "selected": winner,
-                "adopted": adopted,
-                "results": results,
-                "paired": paired,
-                "rows": rows,
+    with open_evaluation(folder, {"freeze_sha256": fingerprint}):
+        rows = evaluate("final", frozen["finalists"], workers)
+        if read_freeze(folder) != frozen:
+            raise ValueError("The freeze changed during confirmation")
+        results, paired = {}, {}
+        control_draws = group_draws([r for r in rows if r["method"] == CONTROL])
+        for method in frozen["finalists"]:
+            subset = [r for r in rows if r["method"] == method]
+            by_market = {m: summarize([r for r in subset if r["market"] == m]) for m in MARKETS}
+            severity = {}
+            for level in ("near-flat", "moderate"):
+                slow = [r for r in subset if r["severity"] == level and "slowdown" in r["shape"]]
+                severity[level] = {
+                    "false": sum(r["found"] for r in slow),
+                    "steps": len(slow) * STEPS,
+                }
+            results[method] = {
+                "overall": summarize(subset),
+                "market": by_market,
+                "slowdowns": severity,
             }
-        ),
-    )
+            if method != CONTROL:
+                paired[method] = paired_intervals(control_draws, group_draws(subset))
+        winner = frozen["selected"]
+        adopted = winner != CONTROL and passes_final(
+            results[CONTROL]["overall"], results[winner]["overall"], paired[winner]
+        )
+        write_new_file(
+            folder / "results.json",
+            json_bytes(
+                {
+                    "freeze_sha256": fingerprint,
+                    "selected": winner,
+                    "adopted": adopted,
+                    "results": results,
+                    "paired": paired,
+                    "rows": rows,
+                }
+            ),
+        )
 
 
 def main():
@@ -377,8 +390,8 @@ def main():
     parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args()
     folder = args.output
-    if args.workers < 1:
-        parser.error("--workers must be positive")
+    if not 1 <= args.workers <= 4:
+        parser.error("--workers must be between 1 and 4")
     if args.phase == "reserve":
         reserve(folder, args.exclude_seeds)
     elif args.phase == "develop":

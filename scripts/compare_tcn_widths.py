@@ -84,7 +84,7 @@ def training_data(corpus: Corpus) -> RawTrainingData:
         train,
         validation,
         snapshot_reader=corpus.snapshot,
-        reference_reader=lambda _, member: annotations[member.source_namespace],
+        reference_reader=lambda _, member: annotations[member.source_namespace, member.snapshot_id],
     )
 
 

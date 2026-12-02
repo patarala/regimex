@@ -99,7 +99,7 @@ def test_freeze_checks_sources_and_one_time_opening(
     result = json.loads((tmp_path / "results.json").read_bytes())
     assert result["passed_primary"]
     assert result["scores"]["alternative"]["median_absolute_onset_errors"] == 3
-    with pytest.raises(FileExistsError):
+    with pytest.raises(ValueError, match="already been scored"):
         recovery.confirm(tmp_path, workers=1)
 
 

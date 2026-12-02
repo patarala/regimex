@@ -228,6 +228,10 @@ class TrainingEvidence(StrictModel):
             self.parent_models
         ):
             raise ValueError("each parent model must have a unique manifest")
+        parents_by_digest: dict[str, ParentModelEvidence] = {}
+        for parent in self.iter_parent_models():
+            if parents_by_digest.setdefault(parent.manifest_sha256, parent) != parent:
+                raise ValueError("a parent manifest cannot identify conflicting training evidence")
         if sum(Fraction(str(s.weight_fraction)) for s in self.additional_training_sources) >= 1:
             raise ValueError(
                 "additional training sources must leave weight for the primary dataset"
@@ -280,7 +284,14 @@ class ModelBundle(StrictModel):
 
     @model_validator(mode="after")
     def complete_bundle(self) -> Self:
-        if len({member.path for member in self.members}) != len(self.members):
+        paths = {member.path for member in self.members}
+        if any(
+            str(directory) in paths or directory == PurePosixPath("manifest.json")
+            for path in paths
+            for directory in PurePosixPath(path).parents
+        ):
+            raise ValueError("bundle paths cannot use a required file as a directory")
+        if len(paths) != len(self.members):
             raise ValueError("bundle member paths must be unique")
         roles = [member.role for member in self.members]
         if set(roles) != REQUIRED_ROLES or len(roles) != len(REQUIRED_ROLES):
@@ -304,7 +315,9 @@ def _read_json_bytes(descriptor: int, limit: int) -> bytes:
 def read_bundle_json[T: BaseModel](path: Path, record: type[T], *, limit: int = 1 << 20) -> T:
     """Read a verified bundle member within its codec's size limit."""
     with _directory(path.parent) as parent, _regular_file(parent, path.name) as descriptor:
-        return record.model_validate_json(_read_json_bytes(descriptor, limit))
+        data = _read_json_bytes(descriptor, limit)
+        decode_json(data)
+        return record.model_validate_json(data)
 
 
 def verify_model_bundle(

@@ -84,6 +84,13 @@ class Submission:
     cancelled_lots: int = 0
 
 
+def _observed_units(count: int, unit: Fraction) -> float:
+    try:
+        return float(count * unit)
+    except OverflowError as exc:
+        raise ValueError("Simulated observation exceeds the supported numeric range") from exc
+
+
 def _integer_unit(value: int) -> int:
     if type(value) is int:
         return value
@@ -477,17 +484,17 @@ def simulate(
                 Observation(
                     instrument_id=instrument_info.instrument_id,
                     step=step,
-                    last_price=float(exchange.last[i] * price_unit),
+                    last_price=_observed_units(exchange.last[i], price_unit),
                     trade_count=counts[i][0],
-                    trade_volume=float(volumes[i][0] * volume_unit),
+                    trade_volume=_observed_units(volumes[i][0], volume_unit),
                     buy_order_count=counts[i][1],
-                    buy_order_volume=float(volumes[i][1] * volume_unit),
+                    buy_order_volume=_observed_units(volumes[i][1], volume_unit),
                     sell_order_count=counts[i][2],
-                    sell_order_volume=float(volumes[i][2] * volume_unit),
-                    best_bid=float(exchange.bids[i][0][2].price * price_unit)
+                    sell_order_volume=_observed_units(volumes[i][2], volume_unit),
+                    best_bid=_observed_units(exchange.bids[i][0][2].price, price_unit)
                     if exchange.bids[i]
                     else None,
-                    best_ask=float(exchange.asks[i][0][2].price * price_unit)
+                    best_ask=_observed_units(exchange.asks[i][0][2].price, price_unit)
                     if exchange.asks[i]
                     else None,
                 )

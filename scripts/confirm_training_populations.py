@@ -233,7 +233,9 @@ def score(output: Path) -> None:
                 holdout.dataset,
                 references,
                 snapshot_reader=holdout.snapshot,
-                reference_reader=lambda _, m, annotations=labels: annotations[m.source_namespace],
+                reference_reader=lambda _, m, annotations=labels: annotations[
+                    m.source_namespace, m.snapshot_id
+                ],
             )
         )
     evaluation = evaluator(tuple(samples))

@@ -47,14 +47,17 @@ class DirectionScore(CohortIdentity):
 
 def _validate_cells(rows: tuple[CohortIdentity, ...]) -> None:
     cohorts: set[tuple[Reference, Split]] = set()
-    reference_kinds: dict[str, Reference] = {}
+    reference_cells: dict[str, tuple[Reference, Split]] = {}
     for row in rows:
         cell = (row.reference, row.split)
         if cell in cohorts:
             raise ValueError("Each reference and split must have a single direction score.")
         cohorts.add(cell)
-        if reference_kinds.setdefault(row.reference_sha256, row.reference) != row.reference:
+        previous = reference_cells.setdefault(row.reference_sha256, cell)
+        if previous[0] != row.reference:
             raise ValueError("A reference digest cannot identify two different reference types.")
+        if previous[1] != row.split:
+            raise ValueError("The same reference digest cannot belong to multiple splits.")
 
 
 class DirectionQualityEvidence(StrictModel):

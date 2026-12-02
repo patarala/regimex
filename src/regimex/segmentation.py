@@ -296,11 +296,19 @@ def _plateaus(
     pause = next(pauses, None)
     split = []
 
+    known_prefix: list[int] | None = None
+
     def eligible(start: int, stop: int) -> bool:
-        known = sum(row.last_price is not None for row in rows[start:stop])
+        nonlocal known_prefix
+        if stop - start < config.min_duration:
+            return False
+        if known_prefix is None:
+            known_prefix = [0]
+            for row in rows:
+                known_prefix.append(known_prefix[-1] + (row.last_price is not None))
+        known = known_prefix[stop] - known_prefix[start]
         return (
-            stop - start >= config.min_duration
-            and known >= config.minimum_observations
+            known >= config.minimum_observations
             and known / (stop - start) >= config.minimum_price_coverage
         )
 

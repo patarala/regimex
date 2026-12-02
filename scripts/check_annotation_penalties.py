@@ -8,7 +8,13 @@ from pathlib import Path
 import numpy as np
 
 from regimex.contracts import Instrument, Observation
-from regimex.directions import AnalysisConfig, Direction, DirectionInterval, summarize_interval
+from regimex.directions import (
+    DIRECTION_POLICY,
+    AnalysisConfig,
+    Direction,
+    DirectionInterval,
+    summarize_interval,
+)
 from regimex.evaluation import _metrics, _segment_counts
 from regimex.segmentation import annotate
 from regimex.storage import write_new_file
@@ -105,6 +111,7 @@ def check():
                         )
                         totals[penalty][family] += _segment_counts(expected, actual.intervals)
     return {
+        "reference_policy": DIRECTION_POLICY,
         "profile": "2.2",
         "steps": STEPS,
         "stationary_log_noise_sd": list(NOISE),

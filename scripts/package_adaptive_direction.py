@@ -112,13 +112,15 @@ def references(corpus, parts, target, dataset):
                     corpus.dataset,
                     labels,
                     snapshot_reader=corpus.snapshot,
-                    reference_reader=lambda _, m, table=annotations: table[m.source_namespace],
+                    reference_reader=lambda _, m, table=annotations: table[
+                        m.source_namespace, m.snapshot_id
+                    ],
                 )
             )
         else:
             for member in corpus.dataset.members:
                 if member.partition == part:
-                    intervals = annotations[member.source_namespace].intervals
+                    intervals = annotations[member.source_namespace, member.snapshot_id].intervals
                     for instrument in member.instrument_ids:
                         series = tuple(i for i in intervals if i.instrument_id == instrument)
                         dense.append(dense_labels(series, member.step_count))

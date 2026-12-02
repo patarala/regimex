@@ -815,3 +815,22 @@ def test_annotation_is_deterministic_without_generator_metadata() -> None:
     first = segmentation.annotate(data)
     second = segmentation.annotate(data)
     assert first.model_dump_json() == second.model_dump_json()
+
+
+def test_tiny_observed_volume_cannot_be_reported_as_zero() -> None:
+    data = experiment([100.0] * 64)
+    data = replace(
+        data,
+        observations=tuple(
+            row.model_copy(update={"trade_volume": 1e-16}) for row in data.observations
+        ),
+    )
+    result = segmentation.annotate(data)
+    (item,) = result.intervals
+    assert item.statistics.trade_volume is not None and item.statistics.trade_volume > 0
+    statistics = item.statistics.model_copy(update={"trade_volume": 0.0})
+    altered = result.model_copy(
+        update={"intervals": (item.model_copy(update={"statistics": statistics}),)}
+    )
+    with pytest.raises(ValueError, match="trade_volume"):
+        altered.validate_for(data)

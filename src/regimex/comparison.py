@@ -30,7 +30,7 @@ from regimex.score_contracts import (
 )
 from regimex.storage import content_hash, digest, output_directory, write_json
 
-COMPARISON_VERSION = "model-comparison/2.6"
+COMPARISON_VERSION = "model-comparison/2.7"
 
 
 class _IntervalAgreement(MetricRecord):
@@ -166,6 +166,12 @@ class _LengthSummary(MetricRecord):
                 not math.isclose(short, nearest_count, rel_tol=0, abs_tol=math.ulp(short))
                 or (nearest_count > 0) != (self.minimum_steps <= 2)
                 or (nearest_count == self.interval_count) != (self.maximum_steps <= 2)
+                or (2 * nearest_count > self.interval_count and middle > 2)
+                or (2 * nearest_count < self.interval_count and middle < 3)
+                or (
+                    2 * nearest_count == self.interval_count
+                    and not self.minimum_steps + 3 <= 2 * middle <= 2 + self.maximum_steps
+                )
             ):
                 raise ValueError(
                     "short interval fraction disagrees with duration counts or extrema"

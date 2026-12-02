@@ -321,7 +321,8 @@ def _validate_interval_statistics(
     for name, actual in interval.statistics.model_dump().items():
         value = expected[name]
         if isinstance(actual, float) and isinstance(value, float):
-            if not math.isclose(actual, value, rel_tol=1e-10, abs_tol=1e-12):
+            absolute_tolerance = 0.0 if name == "trade_volume" else 1e-12
+            if not math.isclose(actual, value, rel_tol=1e-10, abs_tol=absolute_tolerance):
                 raise ValueError(f"interval statistic {name} does not match observations")
         elif actual != value:
             raise ValueError(f"interval statistic {name} does not match observations")

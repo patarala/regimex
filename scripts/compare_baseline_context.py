@@ -24,10 +24,10 @@ from regimex.data_catalog import (
     create_snapshot_member,
     load_training_data,
 )
-from regimex.evaluation import _metrics, _segment_counts, scores
+from regimex.evaluation import _metrics, _segment_counts, probabilities_valid, scores
 from regimex.export_robustness import NO_TRADES, WINDOW, masked_export
 from regimex.model_registry import ArchitectureRegistry, SummaryMode
-from regimex.segmentation import annotate, decode
+from regimex.segmentation import DecoderGrid, annotate
 from regimex.storage import json_bytes
 from regimex.terminal_training import register_completed_bundle
 
@@ -64,13 +64,16 @@ def compare(exports, model, *, interval_counts=None):
         for name, source, states in (("pristine", export, pristine), (GAP, gap, masked)):
             inputs = snapshot_inputs(source)
             probabilities = model.predict(inputs, runtime=RUNTIME)
+            probabilities_valid(probabilities, inputs.row_count)
             experiment[name] = np.zeros((3, 3), dtype=np.int64)
             offset = 0
             for info, rows in zip(inputs.info, inputs.observations, strict=True):
                 reference = tuple(
                     i for i in labels.intervals if i.instrument_id == info.instrument_id
                 )
-                predicted = decode(probabilities[offset : offset + len(rows)], rows, PROFILE)
+                predicted = DecoderGrid(rows, PROFILE).spans_from_validated(
+                    probabilities[offset : offset + len(rows)]
+                )
                 offset += len(rows)
                 experiment[name] += _segment_counts(reference, predicted)
                 states.append(dense_states(predicted, len(rows)))
@@ -200,12 +203,12 @@ def fit(corpus_path, output):
         train,
         val,
         snapshot_reader=corpus.snapshot,
-        reference_reader=lambda _, m: annotations[m.source_namespace],
+        reference_reader=lambda _, m: annotations[m.source_namespace, m.snapshot_id],
     )
     pairs, variants = [], []
-    members = {m.source_namespace: m for m in corpus.dataset.members}
+    members = {(m.source_namespace, m.snapshot_id): m for m in corpus.dataset.members}
     for item in data.validation:
-        member = members[item.source_namespace]
+        member = members[item.source_namespace, item.snapshot_id]
         gap = masked_export(item.export, GAP)
         pairs.append((item.export, gap))
         source = SourceSnapshot(

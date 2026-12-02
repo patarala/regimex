@@ -107,7 +107,7 @@ def confirm(fitted: Path, exposure: Path | None) -> None:
         corpus.dataset,
         refs,
         snapshot_reader=corpus.snapshot,
-        reference_reader=lambda _, member: labels[member.source_namespace],
+        reference_reader=lambda _, member: labels[member.source_namespace, member.snapshot_id],
     )
     lengths = [s.export.time_grid.step_count for s in samples]
     if len(samples) != 64 or lengths.count(256) != 32 or lengths.count(512) != 32:

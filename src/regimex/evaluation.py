@@ -111,14 +111,21 @@ def _metrics(counts: IntArray) -> dict[str, JsonValue]:
 
 def _point_table(labels: IntArray, predicted: IntArray) -> IntArray:
     """Count (reference, prediction) pairs. Row and column zero represent unavailable steps."""
-    if labels.shape != predicted.shape or labels.ndim != 1:
+    if (
+        labels.shape != predicted.shape
+        or labels.ndim != 1
+        or labels.dtype.kind not in "iu"
+        or predicted.dtype.kind not in "iu"
+    ):
         raise ValueError("metrics require matching one-dimensional target arrays")
     if ((labels < -1) | (labels >= len(DIRECTION_NAMES))).any() or (
         (predicted < -1) | (predicted >= len(DIRECTION_NAMES))
     ).any():
         raise ValueError("metric targets must be direction indices or -1 for unavailable")
     width = len(DIRECTION_NAMES) + 1
-    bins = (labels + 1) * width + (predicted + 1)
+    bins = (labels.astype(np.intp, copy=False) + 1) * width + (
+        predicted.astype(np.intp, copy=False) + 1
+    )
     return np.bincount(bins, minlength=width * width).reshape(width, width)
 
 
@@ -163,7 +170,7 @@ def matched_interval_indices(
     iou_threshold: float = IOU_THRESHOLD,
 ) -> dict[int, int]:
     """Match two ordered, disjoint interval lists for one instrument and direction."""
-    if not 0 < iou_threshold <= 1:
+    if isinstance(iou_threshold, (bool, np.bool_)) or not 0 < iou_threshold <= 1:
         raise ValueError("interval IoU threshold must be greater than zero and at most one")
     matches: dict[int, int] = {}
     left = right = 0
@@ -230,6 +237,21 @@ def _interval_agreement(overlap: DoubleArray, counts: IntArray) -> dict[str, Jso
     }
 
 
+def _aligned_sequences(
+    references: tuple[tuple[DirectionSpan, ...], ...],
+    predictions: tuple[tuple[DirectionSpan, ...], ...],
+) -> Iterator[tuple[tuple[DirectionSpan, ...], tuple[DirectionSpan, ...]]]:
+    if not references:
+        raise ValueError("Checkpoint scoring requires at least one instrument sequence")
+    for reference, predicted in zip(references, predictions, strict=True):
+        if not reference:
+            raise ValueError("Checkpoint scoring requires complete reference grids")
+        instrument, steps = reference[0].instrument_id, reference[-1].stop
+        validate_interval_grid(reference, instrument, steps)
+        validate_interval_grid(predicted, instrument, steps)
+        yield reference, predicted
+
+
 def segment_macro_f1(
     references: tuple[tuple[DirectionSpan, ...], ...],
     predictions: tuple[tuple[DirectionSpan, ...], ...],
@@ -238,7 +260,7 @@ def segment_macro_f1(
 ) -> float:
     """Score complete decoded sequences using the pooled counts from the full report."""
     counts = np.zeros((len(DIRECTION_NAMES), 3), dtype=np.int64)
-    for reference, predicted in zip(references, predictions, strict=True):
+    for reference, predicted in _aligned_sequences(references, predictions):
         counts += _segment_counts(reference, predicted, iou_threshold=iou_threshold)
     return interval_macro_f1(counts.tolist())
 
@@ -250,7 +272,7 @@ def segment_checkpoint_scores(
     """Pool decoded intervals across the validation set for both checkpoint measurements."""
     counts = np.zeros((len(DIRECTION_NAMES), 3), dtype=np.int64)
     overlap = np.zeros(len(DIRECTION_NAMES), dtype=np.float64)
-    for reference, predicted in zip(references, predictions, strict=True):
+    for reference, predicted in _aligned_sequences(references, predictions):
         counts += _segment_counts(reference, predicted, overlap=overlap)
     agreement = _interval_agreement(overlap, counts)
     return CheckpointScores(
@@ -288,7 +310,9 @@ class MixedIntervalEvaluator:
             for source in REFERENCE_SOURCES
         }
         overlap = np.zeros(len(DIRECTION_NAMES), dtype=np.float64) if with_agreement else None
-        for source, reference, predicted in zip(self.sources, references, predictions, strict=True):
+        for source, (reference, predicted) in zip(
+            self.sources, _aligned_sequences(references, predictions), strict=True
+        ):
             counts[source] += _segment_counts(reference, predicted, overlap=overlap)
         agreement = (
             _interval_agreement(overlap, counts["simulator"] + counts["known_direction"])
@@ -505,10 +529,10 @@ def point_macro_f1_from_counts(counts: IntArray) -> float:
 def _bootstrap(
     grouped: dict[str, ExperimentCounts], repetitions: int, *, keep_segment_draws: bool = False
 ) -> dict[str, JsonValue] | None:
+    if type(repetitions) is not int or repetitions < 0:
+        raise ValueError("bootstrap repetitions must be a nonnegative integer")
     if repetitions == 0:
         return None
-    if repetitions < 0:
-        raise ValueError("bootstrap repetitions must be nonnegative")
     groups = [grouped[key] for key in sorted(grouped)]
     if not groups:
         raise ValueError("bootstrap requires at least one experiment")
@@ -608,7 +632,12 @@ def paired_bootstrap(
     index_samples: Iterator[list[int]] | None = None,
 ) -> dict[str, JsonValue]:
     """Compare aggregate-count scores using identical resampled experiments."""
-    if not reference or reference.keys() != candidate.keys() or repetitions < 1:
+    if (
+        not reference
+        or reference.keys() != candidate.keys()
+        or type(repetitions) is not int
+        or repetitions < 1
+    ):
         raise ValueError("paired comparison requires aligned experiments and positive repetitions")
     identifiers = sorted(reference)
     for identifier in identifiers:
@@ -743,6 +772,9 @@ def report(
     if (
         len(predictions) != len(sequences.info)
         or len(sequences.references) != len(sequences.info)
+        or sequences.offsets.dtype.kind not in "iu"
+        or sequences.labels.ndim != 1
+        or sequences.labels.dtype.kind not in "iu"
         or sequences.offsets.shape != (len(sequences.info) + 1,)
         or sequences.offsets[0] != 0
         or sequences.offsets[-1] != len(sequences.labels)

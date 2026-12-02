@@ -188,7 +188,9 @@ def predictions(corpus, models, names):
                 corpus.dataset,
                 refs,
                 snapshot_reader=corpus.snapshot,
-                reference_reader=lambda _, m, labels=labels: labels[m.source_namespace],
+                reference_reader=lambda _, m, labels=labels: labels[
+                    m.source_namespace, m.snapshot_id
+                ],
             )
         )
     evaluation = evaluator(tuple(samples))

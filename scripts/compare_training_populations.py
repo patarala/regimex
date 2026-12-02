@@ -170,7 +170,7 @@ def prepare(output: Path, development: Path, exposure: Path) -> None:
     }
 
     def snapshot(member: SnapshotMember):
-        corpus = base if member.source_namespace in base.locations else extra
+        corpus = base if (member.source_namespace, member.snapshot_id) in base.locations else extra
         return corpus.snapshot(member)
 
     cohorts["mixed-96-enriched"], enrichment = enrich_short_sideways(
@@ -190,11 +190,17 @@ def prepare(output: Path, development: Path, exposure: Path) -> None:
         folder = directory / population
         folder.mkdir(parents=True, exist_ok=True)
         record(folder / "dataset.json", dataset.model_dump(mode="json"))
+        by_source = {}
+        for member in dataset.members:
+            identity = (member.source_namespace, member.snapshot_id)
+            by_source.setdefault(member.source_namespace, {})[member.snapshot_id] = os.path.relpath(
+                locations[identity], folder
+            )
         record(
             folder / "locations.json",
             {
-                m.source_namespace: os.path.relpath(locations[m.source_namespace], folder)
-                for m in dataset.members
+                source: next(iter(paths.values())) if len(paths) == 1 else paths
+                for source, paths in by_source.items()
             },
         )
         record(folder / "reservation.json", {"dataset_sha256": dataset.content_sha256})

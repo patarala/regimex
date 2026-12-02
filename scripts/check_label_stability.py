@@ -14,7 +14,7 @@ from compare_profile_21 import Corpus
 from compare_tcn_widths import DATASET_SHA256, POPULATIONS, PROFILE, generate
 
 from regimex.data_catalog import SnapshotGrid
-from regimex.directions import DIRECTION_NAMES, DirectionAnnotations
+from regimex.directions import DIRECTION_NAMES, DIRECTION_POLICY, DirectionAnnotations
 from regimex.evaluation import IOU_THRESHOLD, dense_labels, matched_interval_indices
 from regimex.segmentation import annotate
 
@@ -153,6 +153,7 @@ def audit(corpus: Corpus) -> dict:
 
     return {
         "dataset_sha256": corpus.dataset.content_sha256,
+        "reference_policy": DIRECTION_POLICY,
         "profile": PROFILE.model_dump(mode="json"),
         "experiments": dict(experiments),
         "instrument_sequences": instruments,

@@ -20,7 +20,7 @@ from regimex.evaluation import (
     probabilities_valid,
 )
 from regimex.json_input import decode_json
-from regimex.segmentation import decode
+from regimex.segmentation import DecoderGrid
 from regimex.storage import digest, json_bytes, write_new_file
 
 GROUPS = tuple(range(3_683_710_400, 3_683_710_432))
@@ -238,6 +238,7 @@ def evaluate_group(seed, index, predict, totals):
     cases = list(pairs(seed, index))
     views = [view for full, masked, _ in cases for view in (full, masked)]
     expected = [references(view) for view in views]
+    grids = [DecoderGrid(view.rows, PROFILE) for view in views]
     scores = predict(inputs_for(views))
     if scores.keys() != totals.keys():
         raise ValueError("Controlled predictions differ from the registered model list")
@@ -247,7 +248,7 @@ def evaluate_group(seed, index, predict, totals):
         for i, (full, masked, gap) in enumerate(cases):
             decoded = []
             for j, view in enumerate((full, masked), start=2 * i):
-                intervals = decode(probabilities[j], view.rows, PROFILE)
+                intervals = grids[j].spans_from_validated(probabilities[j])
                 counters.add_view(view, expected[j], intervals)
                 decoded.append(dense_labels(intervals, STEPS))
             for band, count in changed_steps(*decoded, gap).items():

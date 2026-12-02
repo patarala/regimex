@@ -39,7 +39,7 @@ def _sample_profile(
 
 def sample_market(seed: int, instrument_count: int) -> MarketConfig:
     """Draw participant profiles and initial prices from a seed."""
-    if instrument_count not in (1, 2):
+    if type(instrument_count) is not int or instrument_count not in (1, 2):
         raise ValueError("one or two instruments are required")
     seed_sequence = np.random.SeedSequence([seed, _CONFIGURATION_STREAM])
     rng = np.random.Generator(np.random.PCG64(seed_sequence))

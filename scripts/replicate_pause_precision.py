@@ -17,6 +17,7 @@ from confirm_pause_precision import (
     read_freeze,
     summarize,
 )
+from evaluation_receipts import open_evaluation
 from trend_pause_cases import MARKETS, STEPS
 
 from regimex.storage import digest, json_bytes, write_new_file
@@ -78,48 +79,52 @@ def confirm(folder, previous, workers):
     if plan != reserve_protocol(previous):
         raise ValueError("The reserved comparison changed")
     sha = digest(plan_file)
-    write_new_file(folder / "opened.json", json_bytes({"plan_sha256": sha}))
+    with open_evaluation(folder, {"plan_sha256": sha}):
+        groups = enumerate(plan["group_seeds"])
+        run = partial(measure_group, requested=plan["methods"])
+        if workers == 1:
+            rows = [row for group in groups for row in run(group)]
+        else:
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                rows = [
+                    row for batch in pool.map(run, groups, buffersize=2 * workers) for row in batch
+                ]
+        if sha != digest(plan_file) or plan != reserve_protocol(previous):
+            raise ValueError("The cohort or implementations changed while scoring")
 
-    groups = enumerate(plan["group_seeds"])
-    run = partial(measure_group, requested=plan["methods"])
-    if workers == 1:
-        rows = [row for group in groups for row in run(group)]
-    else:
-        with ProcessPoolExecutor(max_workers=workers) as pool:
-            rows = [row for batch in pool.map(run, groups) for row in batch]
-    if sha != digest(plan_file) or plan != reserve_protocol(previous):
-        raise ValueError("The cohort or implementations changed while scoring")
-
-    results, draws = {}, {}
-    for method in plan["methods"]:
-        subset = [r for r in rows if r["method"] == method]
-        draw = group_draws(subset)
-        draws[method] = draw
-        slowdowns = {}
-        for level in ("near-flat", "moderate"):
-            slow = [r for r in subset if "slowdown" in r["shape"] and r["severity"] == level]
-            slowdowns[level] = {"false": sum(r["found"] for r in slow), "steps": len(slow) * STEPS}
-        results[method] = {
-            "overall": summarize(subset),
-            "market": {m: summarize([r for r in subset if r["market"] == m]) for m in MARKETS},
-            "slowdowns": slowdowns,
-            "upper_false_per_1000": float(np.quantile(draw["false_per_1000"], 0.95)),
-            "recall_95pct": np.quantile(draw["recall"], [0.025, 0.975]).tolist(),
-        }
-    paired = paired_intervals(draws[CONTROL], draws[CANDIDATE])
-    adopted = passes_final(results[CONTROL]["overall"], results[CANDIDATE]["overall"], paired)
-    write_new_file(
-        folder / "results.json",
-        json_bytes(
-            {
-                "plan_sha256": sha,
-                "adopted": adopted,
-                "results": results,
-                "paired": paired,
-                "rows": rows,
+        results, draws = {}, {}
+        for method in plan["methods"]:
+            subset = [r for r in rows if r["method"] == method]
+            draw = group_draws(subset)
+            draws[method] = draw
+            slowdowns = {}
+            for level in ("near-flat", "moderate"):
+                slow = [r for r in subset if "slowdown" in r["shape"] and r["severity"] == level]
+                slowdowns[level] = {
+                    "false": sum(r["found"] for r in slow),
+                    "steps": len(slow) * STEPS,
+                }
+            results[method] = {
+                "overall": summarize(subset),
+                "market": {m: summarize([r for r in subset if r["market"] == m]) for m in MARKETS},
+                "slowdowns": slowdowns,
+                "upper_false_per_1000": float(np.quantile(draw["false_per_1000"], 0.95)),
+                "recall_95pct": np.quantile(draw["recall"], [0.025, 0.975]).tolist(),
             }
-        ),
-    )
+        paired = paired_intervals(draws[CONTROL], draws[CANDIDATE])
+        adopted = passes_final(results[CONTROL]["overall"], results[CANDIDATE]["overall"], paired)
+        write_new_file(
+            folder / "results.json",
+            json_bytes(
+                {
+                    "plan_sha256": sha,
+                    "adopted": adopted,
+                    "results": results,
+                    "paired": paired,
+                    "rows": rows,
+                }
+            ),
+        )
 
 
 def main():
@@ -129,8 +134,8 @@ def main():
     parser.add_argument("--previous", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args()
-    if args.workers < 1:
-        parser.error("--workers must be positive")
+    if not 1 <= args.workers <= 4:
+        parser.error("--workers must be between 1 and 4")
     if args.phase == "reserve":
         write_new_file(args.output / "plan.json", json_bytes(reserve_protocol(args.previous)))
     else:

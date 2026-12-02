@@ -25,13 +25,18 @@ from regimex.data_catalog import (
     load_training_data,
     seal_dataset,
 )
-from regimex.evaluation import _metrics, _segment_counts, matched_interval_indices
+from regimex.evaluation import (
+    _metrics,
+    _segment_counts,
+    matched_interval_indices,
+    probabilities_valid,
+)
 from regimex.exports import ExportV2, load_export_v2
 from regimex.features import IntArray
 from regimex.model_bundles import ModelBundle
 from regimex.model_registry import ArchitectureRegistry, TCNParameters
 from regimex.operations import Sha256
-from regimex.segmentation import annotate, decode
+from regimex.segmentation import DecoderGrid, annotate
 from regimex.storage import json_bytes
 from regimex.terminal_training import register_completed_bundle
 
@@ -244,7 +249,7 @@ def fit(output: Path, corpus: Corpus) -> None:
         training,
         validation,
         snapshot_reader=corpus.snapshot,
-        reference_reader=lambda _, member: labels[member.source_namespace],
+        reference_reader=lambda _, member: labels[member.source_namespace, member.snapshot_id],
     )
     req = request("tcn", "tcn-slopes-" + content_hash(plan))
     req = req.model_copy(
@@ -314,16 +319,18 @@ def compare(exports: Iterable[ExportV2], models: dict[str, TCNPredictor]) -> Com
     for export in exports:
         inputs = snapshot_inputs(export)
         annotation = annotate(SnapshotGrid.from_export(export), PROFILE)
+        grids = [DecoderGrid(rows, PROFILE) for rows in inputs.observations]
         for name, model in models.items():
             probabilities = model.predict(inputs, runtime=RUNTIME)
+            probabilities_valid(probabilities, inputs.row_count)
             offset = 0
             # Counts per experiment keep correlated instruments together in the bootstrap.
             totals = np.zeros(11, dtype=np.int64)
-            for info, rows in zip(inputs.info, inputs.observations, strict=True):
+            for info, rows, grid in zip(inputs.info, inputs.observations, grids, strict=True):
                 expected = tuple(
                     i for i in annotation.intervals if i.instrument_id == info.instrument_id
                 )
-                predicted = decode(probabilities[offset : offset + len(rows)], rows, PROFILE)
+                predicted = grid.spans_from_validated(probabilities[offset : offset + len(rows)])
                 offset += len(rows)
                 totals[:9] += _segment_counts(expected, predicted).ravel()
                 sideways = [i for i in expected if i.direction == "sideways"]

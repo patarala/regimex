@@ -19,6 +19,7 @@ from confirm_pause_precision import (
 from confirm_pause_precision import (
     protocol as precision_protocol,
 )
+from evaluation_receipts import open_evaluation
 from replicate_pause_precision import FIRST_SEED, GROUPS, TCN_COHORTS, schedule_seeds
 from trend_pause_cases import CONFIG, MARKETS, cases
 
@@ -153,7 +154,7 @@ def evaluate(phase, requested, workers):
         batches = map(run, items)
         return [row for batch in batches for row in batch]
     with ProcessPoolExecutor(max_workers=workers) as pool:
-        return [row for batch in pool.map(run, items) for row in batch]
+        return [row for batch in pool.map(run, items, buffersize=2 * workers) for row in batch]
 
 
 def metrics(rows):
@@ -244,36 +245,36 @@ def confirm(folder, workers):
     frozen = read_freeze(folder)
     winner = frozen["winner"]
     sha = digest(folder / "freeze.json")
-    write_new_file(folder / "opened.json", json_bytes({"freeze_sha256": sha}))
-    by_method = defaultdict(list)
-    for row in evaluate("final", [CONTROL, winner], workers):
-        by_method[row["method"]].append(row)
-    scores = {m: metrics(rows) for m, rows in by_method.items()}
-    by_market = {
-        m: {market: metrics([r for r in rows if r["market"] == market]) for market in MARKETS}
-        for m, rows in by_method.items()
-    }
-    control, selected = (group_draws(by_method[m]) for m in (CONTROL, winner))
-    paired = paired_intervals(control, selected)
-    paired["lower_recall"] = float(np.quantile(selected["recall"] - control["recall"], 0.05))
-    if digest(folder / "freeze.json") != sha or read_freeze(folder) != frozen:
-        raise ValueError("The freeze changed while scoring confirmation")
-    write_new_file(
-        folder / "results.json",
-        json_bytes(
-            {
-                "freeze_sha256": sha,
-                "winner": winner,
-                "scores": scores,
-                "by_market": by_market,
-                "paired": paired,
-                "passed_primary": passes_final(
-                    frozen["qualified"], scores[CONTROL], scores[winner], paired
-                ),
-                "rows": by_method,
-            }
-        ),
-    )
+    with open_evaluation(folder, {"freeze_sha256": sha}):
+        by_method = defaultdict(list)
+        for row in evaluate("final", [CONTROL, winner], workers):
+            by_method[row["method"]].append(row)
+        scores = {m: metrics(rows) for m, rows in by_method.items()}
+        by_market = {
+            m: {market: metrics([r for r in rows if r["market"] == market]) for market in MARKETS}
+            for m, rows in by_method.items()
+        }
+        control, selected = (group_draws(by_method[m]) for m in (CONTROL, winner))
+        paired = paired_intervals(control, selected)
+        paired["lower_recall"] = float(np.quantile(selected["recall"] - control["recall"], 0.05))
+        if digest(folder / "freeze.json") != sha or read_freeze(folder) != frozen:
+            raise ValueError("The freeze changed while scoring confirmation")
+        write_new_file(
+            folder / "results.json",
+            json_bytes(
+                {
+                    "freeze_sha256": sha,
+                    "winner": winner,
+                    "scores": scores,
+                    "by_market": by_market,
+                    "paired": paired,
+                    "passed_primary": passes_final(
+                        frozen["qualified"], scores[CONTROL], scores[winner], paired
+                    ),
+                    "rows": by_method,
+                }
+            ),
+        )
 
 
 def main():
@@ -283,8 +284,8 @@ def main():
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--exclude-seeds", type=Path, action="append", default=[])
     args = parser.parse_args()
-    if args.workers < 1:
-        parser.error("--workers must be positive")
+    if not 1 <= args.workers <= 4:
+        parser.error("--workers must be between 1 and 4")
     if args.phase == "reserve":
         reserve(args.output, args.exclude_seeds)
     elif args.phase == "develop":

@@ -3,9 +3,8 @@
 import argparse
 import gzip
 import hashlib
-import json
 import math
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from regimex.benchmarks import DirectionSemantics
@@ -17,6 +16,7 @@ from regimex.direction_quality import (
     MeasuredCohort,
 )
 from regimex.directions import DECODER_VERSION, DIRECTION_NAMES, AnalysisConfig
+from regimex.json_input import decode_json
 from regimex.model_bundles import ParentModelEvidence, ReferenceIdentity, TrainingEvidence
 from regimex.storage import content_hash, json_bytes, output_directory, write_new_file
 
@@ -37,7 +37,7 @@ def verified_bytes(path: Path, expected: str) -> bytes:
 
 
 def verified_json(path: Path, expected: str):
-    return json.loads(verified_bytes(path, expected))
+    return decode_json(verified_bytes(path, expected))
 
 
 def reference(name, labeled_files_sha256, semantics):
@@ -54,6 +54,8 @@ def expert_lineage(root, parents, semantics):
     corpus = verified_json(root / "expanded-training-20261129/corpus-digests.json", EXPERT_CORPUS)
     if Counter(row[0] for row in corpus) != {"train": 6144, "validation": 224}:
         raise ValueError("Incomplete expert corpus")
+    if any(len({row[column] for row in corpus}) != len(corpus) for column in (3, 4)):
+        raise ValueError("The expert corpus repeats an experiment or observation identity")
     # These archived records bind both observations and labels. Do not deserialize their pickles.
     refs = {
         split: reference(
@@ -102,6 +104,11 @@ def calibration_evidence(root, metadata):
     ):
         raise ValueError("Calibration receipts identify different fitted components")
     audit = verified_json(originals / "data-audit.json", binding["audit_sha256"])
+    if any(
+        audit[field] is not True
+        for field in ("complete", "exact_disjoint", "moving_signal_disjoint")
+    ):
+        raise ValueError("Calibration requires a completed disjointness audit")
     groups = verified_json(originals / "groups.json", audit["manifest_sha256"])["train"]
     retired_pin = calibration["sources"]["retired_listing"]
     retired = verified_json(
@@ -125,8 +132,51 @@ def interval_counts(counts):
             ref, predicted
         ):
             raise ValueError("Inconsistent archived interval counts")
+        strict, overlap = row[3:]
+        if (
+            type(strict) is not int
+            or not 0 <= strict <= matched
+            or type(overlap) not in (int, float)
+            or not math.isfinite(overlap)
+            or not max(0.5 * matched, 0.75 * strict) - 1e-12
+            <= overlap
+            <= min(ref, predicted) + 1e-12
+        ):
+            raise ValueError("Archived strict and overlap counts contradict the matched intervals")
         result.append((matched, predicted - matched, ref - matched))
     return tuple(result)
+
+
+def _check_reference_grid(truth, group, counts):
+    supports = Counter()
+    sequence_count = 0
+    for intervals in truth if group["domain"] == "drift" else (truth,):
+        ends = defaultdict(int)
+        for span in intervals:
+            instrument = span["instrument_id"]
+            start, stop = span["start"], span["stop"]
+            if (
+                type(start) is not int
+                or type(stop) is not int
+                or start != ends[instrument]
+                or not start < stop <= group["length"]
+            ):
+                raise ValueError("Archived references do not cover the original grid")
+            ends[instrument] = stop
+            direction = span["direction"]
+            if direction is not None:
+                if direction not in DIRECTION_NAMES:
+                    raise ValueError("Unknown archived reference direction")
+                supports[direction] += 1
+        if not ends or any(stop != group["length"] for stop in ends.values()):
+            raise ValueError("Archived references do not cover the original grid")
+        sequence_count += len(ends)
+    if sequence_count != group["sequences"] or sequence_count * group["length"] != group["steps"]:
+        raise ValueError("Archived reference population differs from its cohort")
+    if any(
+        supports[name] != tp + fn for name, (tp, _, fn) in zip(DIRECTION_NAMES, counts, strict=True)
+    ):
+        raise ValueError("Archived reference intervals disagree with scored support")
 
 
 def measured_rows(folder, groups, records, split):
@@ -144,7 +194,7 @@ def measured_rows(folder, groups, records, split):
     counts = {domain: [] for domain in DOMAINS}
     references = {domain: [] for domain in DOMAINS}
     for line in records.splitlines():
-        score = json.loads(line)
+        score = decode_json(line)
         if score["model"] != CHOICE:
             continue
         domain, seed = score["domain"], score["seed"]
@@ -157,13 +207,13 @@ def measured_rows(folder, groups, records, split):
             folder / "panels" / split / f"{domain}-{score['length']}-{seed}.json.gz",
             group["sha256"],
         )
-        observed = json.loads(gzip.decompress(data))
+        observed = decode_json(gzip.decompress(data))
         truth = observed["truth"] if domain == "exchange" else [s["truth"] for s in observed]
+        measured = interval_counts(score["counts"])
+        _check_reference_grid(truth, group, measured)
         identity = group["observation_identity_sha256"]
         references[domain].append((identity, content_hash(truth)))
-        counts[domain].append(
-            GroupCounts(group_sha256=identity, counts=interval_counts(score["counts"]))
-        )
+        counts[domain].append(GroupCounts(group_sha256=identity, counts=measured))
     if roster:
         raise ValueError("Scores missing for a sealed group")
     return tuple(
@@ -186,8 +236,13 @@ def checked_scores(rows, report_scores, protocol_pin):
         rows=rows,
     )
     summary = report.summarize(content_hash(report.model_dump(mode="json")))
+    if {row.reference for row in summary.rows} != {"simulator", "known_direction"} or len(
+        {row.split for row in summary.rows}
+    ) != 1:
+        raise ValueError("Domain scores require both references on the same split")
     scores = {
-        domain: row.interval_macro_f1 for domain, row in zip(DOMAINS, summary.rows, strict=True)
+        "exchange" if row.reference == "simulator" else "drift": row.interval_macro_f1
+        for row in summary.rows
     }
     scores["balanced"] = sum(scores.values()) / 2
     for name, actual in scores.items():

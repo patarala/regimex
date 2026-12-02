@@ -40,6 +40,7 @@ from regimex.contracts import StrictModel
 from regimex.data_catalog import analysis_profile_hash, content_hash
 from regimex.directions import DECODER_VERSION, DIRECTION_NAMES, AnalysisConfig
 from regimex.features import DoubleArray, IntArray
+from regimex.json_input import decode_json
 from regimex.model_bundles import (
     BundleMember,
     BundleRole,
@@ -418,7 +419,7 @@ def import_portable_bundle(
         raw = stream.read((128 << 10) + 1)
     if len(raw) > 128 << 10 or hashlib.sha256(raw).hexdigest() != portable_manifest_sha256:
         raise ValueError("Portable routed expert manifest digest differs")
-    metadata = json.loads(raw)
+    metadata = decode_json(raw)
     if (
         metadata["codec"] != "regimex-retrospective-guarded-routing/1"
         or metadata["choice"] != "calibrated-trees"

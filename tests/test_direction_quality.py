@@ -74,6 +74,10 @@ def test_each_group_belongs_to_one_split_and_once_per_reference() -> None:
     for bad, reason in (
         ((row, row), "single direction score"),
         (
+            (row, row.model_copy(update={"split": "independent", "cohort_sha256": "9" * 64})),
+            "multiple splits",
+        ),
+        (
             (row, other.model_copy(update={"reference_sha256": row.reference_sha256})),
             "reference types",
         ),
@@ -197,7 +201,7 @@ def test_equal_reference_weights_bind_both_validation_rows_and_their_mean() -> N
     with pytest.raises(ValueError, match="overlaps training"):
         fitted = seed.labels.model_copy(update={"content_sha256": drift.reference_sha256})
         check(drift, exchange, provenance=training.model_copy(update={"labels": fitted}))
-    with pytest.raises(ValueError, match="Independent scores refer"):
+    with pytest.raises(ValueError, match="multiple splits"):
         distinct = drift.groups[0].model_copy(update={"group_sha256": "c" * 64})
         check(
             drift,
@@ -321,6 +325,10 @@ def test_uploaded_summary_checks_cells_and_cohort_split_identity() -> None:
     independent = row.model_copy(update={"split": "independent", "reference_sha256": "4" * 64})
     for rows, message in (
         ((row, row), "single direction score"),
+        (
+            (row, row.model_copy(update={"split": "independent", "cohort_sha256": "9" * 64})),
+            "multiple splits",
+        ),
         ((row, independent), "overlapping groups"),
         (
             (independent, independent.model_copy(update={"reference": "known_direction"})),
@@ -360,3 +368,41 @@ def test_supplement_cannot_discard_verified_selection_aggregation() -> None:
     expanded = first.model_copy(update={"rows": (*first.rows, extra)})
     with pytest.raises(Conflict):
         _merge_direction_quality(aggregate, expanded)
+
+
+def test_scientific_corpus_replays_multiple_snapshots_under_their_recorded_policy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import importlib
+
+    pytest.importorskip("torch")
+    from test_data_catalog import PROFILE, dataset, snapshot
+
+    from regimex.data_catalog import create_snapshot_member, seal_dataset
+
+    original, sources = dataset()
+    fourth = snapshot(3)
+    manifest = seal_dataset(
+        original.dataset_id, (*original.members, create_snapshot_member(fourth, "train"))
+    )
+    locations: dict[str, dict[str, str]] = {}
+    for source in (*sources, fourth):
+        name = f"{source.export.source.snapshot_id}.json"
+        locations.setdefault(source.source_namespace, {})[source.export.source.snapshot_id] = name
+        (tmp_path / name).write_text(source.export.model_dump_json())
+    (tmp_path / "locations.json").write_bytes(json_bytes(locations))
+    (tmp_path / "reservation.json").write_bytes(
+        json_bytes({"dataset_sha256": manifest.content_sha256})
+    )
+    (tmp_path / "dataset.json").write_text(manifest.model_dump_json())
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    corpus = importlib.import_module("compare_profile_21").Corpus(
+        tmp_path, expected_digest=manifest.content_sha256
+    )
+    refs, labels = corpus.references("train", profile=PROFILE, policy=PREVIOUS_DIRECTION_POLICY)
+    assert refs.policy == PREVIOUS_DIRECTION_POLICY
+    assert len(labels) == len(refs.members) == 2
+    for member in refs.members:
+        assert (
+            labels[member.source_namespace, member.snapshot_id].experiment_id == member.snapshot_id
+        )

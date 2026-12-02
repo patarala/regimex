@@ -15,7 +15,7 @@ from plotly.subplots import make_subplots
 from regimex.application.training import _references, observation_inputs
 from regimex.backends.tcn import TCNBackend
 from regimex.data_catalog import _load_partition
-from regimex.directions import DIRECTION_NAMES
+from regimex.directions import DIRECTION_NAMES, is_exchange_direction_policy
 from regimex.evaluation import dense_labels
 from regimex.interval_errors import Outcome, sideways_evidence, sideways_intervals
 from regimex.model_bundles import ModelBundle
@@ -205,10 +205,13 @@ def diagnose(corpus_path, output):
     root = corpus_path / "tcn"
     model = TCNBackend().load_bundle(root, manifest_sha256=bundle_digest, runtime=RUNTIME)
     manifest = ModelBundle.model_validate_json((root / "manifest.json").read_bytes())
-    references, annotations = corpus.references("validation")
+    policy = manifest.training.validation_references.policy
+    if not is_exchange_direction_policy(policy):
+        raise ValueError("This diagnostic requires automatic exchange references")
+    references, annotations = corpus.references("validation", policy=policy)
     if (
         model.analysis != PROFILE
-        or corpus.dataset.content_sha256 != manifest.training.dataset_sha256
+        or corpus.dataset.content_sha256 != manifest.training.validation_population_sha256
         or references.content_sha256 != manifest.training.validation_references.content_sha256
     ):
         raise ValueError("The model profile, dataset or validation reference digest differs")
@@ -216,7 +219,7 @@ def diagnose(corpus_path, output):
         corpus.dataset,
         references,
         snapshot_reader=corpus.snapshot,
-        reference_reader=lambda _, member: annotations[member.source_namespace],
+        reference_reader=lambda _, member: annotations[member.source_namespace, member.snapshot_id],
     )
     inputs = observation_inputs(samples)
     probabilities = model.predict(inputs, runtime=RUNTIME)

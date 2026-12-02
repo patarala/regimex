@@ -7,9 +7,17 @@ from pathlib import Path
 
 import numpy as np
 from check_annotation_penalties import FAMILIES, INSTRUMENT, NOISE, PathGrid, case
+from evaluation_receipts import open_evaluation
+from refine_trend_pauses import PauseAnnotations
 
 from regimex.contracts import Observation
-from regimex.directions import AnalysisConfig, Direction, DirectionInterval, summarize_interval
+from regimex.directions import (
+    PREVIOUS_DIRECTION_POLICY,
+    AnalysisConfig,
+    Direction,
+    DirectionInterval,
+    summarize_interval,
+)
 from regimex.evaluation import _metrics, _segment_counts
 from regimex.storage import digest, json_bytes, write_new_file
 
@@ -40,6 +48,8 @@ def protocol():
         "src/regimex/directions.py",
         "src/regimex/segmentation.py",
         "src/regimex/evaluation.py",
+        "src/regimex/interval_agreement.py",
+        "src/regimex/observation_availability.py",
         "uv.lock",
     )
     return {
@@ -49,6 +59,11 @@ def protocol():
         "repeats_per_sign_and_noise": REPEATS,
         "families": {"replication": list(FAMILIES), "stress": list(STRESS)},
         "methods": list(METHODS),
+        "reference_policies": {
+            "current": PREVIOUS_DIRECTION_POLICY,
+            "lower-penalty": PREVIOUS_DIRECTION_POLICY,
+            "refined": PauseAnnotations.policy,
+        },
         "profile": CONFIG.model_dump(mode="json"),
         "primary": "Interval macro-F1 and recall of pauses shorter than 64 steps.",
         "controls": (
@@ -201,11 +216,23 @@ def paired_bounds(groups_by_shape):
 
 
 def score(folder):
+    frozen = folder / "freeze.json"
+    frozen_digest = digest(frozen)
+    receipt = json.loads(frozen.read_bytes())
+    design = protocol()
+    if json_bytes(json.loads((folder / "plan.json").read_bytes())) != json_bytes(
+        design
+    ) or json_bytes(receipt) != json_bytes(
+        {"protocol": design, "candidate_sha256": digest(CANDIDATE)}
+    ):
+        raise ValueError("The design or candidate differs from the freeze")
+    with open_evaluation(folder, {"freeze_sha256": frozen_digest}):
+        _score_frozen(folder, frozen_digest)
+
+
+def _score_frozen(folder, frozen_digest):
     from refine_trend_pauses import annotate_pauses, baseline_annotations
 
-    receipt = json.loads((folder / "freeze.json").read_bytes())
-    if receipt != {"protocol": protocol(), "candidate_sha256": digest(CANDIDATE)}:
-        raise ValueError("The design or candidate differs from the freeze")
     suites = {"replication": {}, "stress": {}}
     lower_penalty = CONFIG.model_copy(update={"boundary_penalty": 4.0})
     for suite, family, cases in groups():
@@ -218,7 +245,7 @@ def score(folder):
             )
             pairs.append([_segment_counts(expected, variant.intervals) for variant in variants])
         suites[suite][family] = np.asarray(pairs, dtype=np.int64)
-    output = {"freeze_sha256": digest(folder / "freeze.json"), "suites": {}}
+    output = {"freeze_sha256": frozen_digest, "suites": {}}
     for suite, counts in suites.items():
         output["suites"][suite] = {
             "scores": scores(counts),
@@ -229,6 +256,8 @@ def score(folder):
             },
             "counts_by_path": {name: rows.tolist() for name, rows in counts.items()},
         }
+    if digest(folder / "freeze.json") != frozen_digest:
+        raise ValueError("The freeze changed while scoring")
     write_new_file(folder / "results.json", json_bytes(output))
 
 

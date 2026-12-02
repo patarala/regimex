@@ -32,6 +32,7 @@ def _sample(targets: Ints, weights: Floats) -> Ints:
         targets.ndim != 1
         or targets.dtype != np.int64
         or weights.shape != targets.shape
+        or weights.dtype.kind not in "fiu"
         or not np.isfinite(weights).all()
         or np.any((targets < -1) | (targets > 2))
         or np.any(weights[targets == -1] != 0)
@@ -44,11 +45,18 @@ def _sample(targets: Ints, weights: Floats) -> Ints:
         rows = np.flatnonzero(targets == target)
         if not len(rows):
             raise ValueError("Training requires all three directions")
-        cumulative = weights[rows].cumsum()
+        values = weights[rows].astype(np.float64, copy=False)
+        # Uniformly rescaling a class leaves every sampling stratum unchanged. Use
+        # normalized units only when the total might overflow or its mean underflow.
+        largest = values.max()
+        if largest >= np.finfo(np.float64).max / len(rows) or largest < np.finfo(np.float64).tiny:
+            values = values / largest
+        cumulative = values.cumsum()
         # One draw in each equal-mass stratum gives low-variance integer
         # multiplicities and preserves the total number of examples of this class.
         positions = (np.arange(len(rows)) + rng.random()) * (cumulative[-1] / len(rows))
-        samples.append(rows[cumulative.searchsorted(positions, side="right")])
+        indices = cumulative.searchsorted(positions, side="right")
+        samples.append(rows[np.minimum(indices, len(rows) - 1)])
     return np.concatenate(samples)
 
 

@@ -89,6 +89,7 @@ def compare(files, method, reference):
         raise ValueError("Select two distinct methods")
     panels = {}
     implementation = None
+    resolved_pair = None
     for path in files:
         panel = decode_json(path.read_bytes())
         size = panel["steps"]
@@ -110,6 +111,18 @@ def compare(files, method, reference):
             raise ValueError(f"Invalid panel methods in {path}")
         if len(set(methods)) != len(methods) or not {method, reference}.issubset(methods):
             raise ValueError(f"The requested methods were not measured in {path}")
+        resolved = panel.get("resolved_methods")
+        if resolved is not None:
+            if (
+                not isinstance(resolved, dict)
+                or set(resolved) != set(methods)
+                or any(not isinstance(value, str) or not value for value in resolved.values())
+            ):
+                raise ValueError("The panel must identify the implementation of each method")
+            pair = resolved[method], resolved[reference]
+            if pair[0] == pair[1] or (resolved_pair is not None and pair != resolved_pair):
+                raise ValueError("Comparison requires two distinct and consistent label methods")
+            resolved_pair = pair
         implementation = hashes
         panels[size] = panel
     sizes = (*map(str, LENGTHS), "stress")
