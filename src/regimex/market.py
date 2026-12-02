@@ -57,7 +57,7 @@ class Wallet:
     reserved_assets: list[int] = field(default_factory=list)
 
 
-@dataclass
+@dataclass(slots=True)
 class Order:
     identifier: int
     owner: int
@@ -67,7 +67,7 @@ class Order:
     remaining: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Trade:
     maker: int
     taker: int
@@ -411,19 +411,20 @@ def simulate(
     if generator_version not in ("4.0", GENERATOR_VERSION):
         raise ValueError("Unsupported market generator version")
     order_price = _order_price_v4_0 if generator_version == "4.0" else _order_price
-    profiles = [profile for profile in config.profiles for _ in range(profile.count)]
-    profiles.append(config.test_participant)
+    groups = (*config.profiles, config.test_participant)
+    profiles = [profile for profile in groups for _ in range(profile.count)]
     if isinstance(steps, (bool, np.bool_)) or not isinstance(steps, (int, np.integer)) or steps < 1:
         raise ValueError("Simulation steps must be a positive integer")
     steps = operator.index(steps)
     if record_events and steps * len(profiles) > 100_000:
         raise ValueError("event journaling supports at most 100000 events per experiment")
     instruments = market_instruments(config, seed)
+    opening_cash = {profile.cash: config.cash_units(profile.cash) for profile in groups}
     exchange = Exchange(
         tuple(config.price_ticks(price) for price in config.initial_prices),
         [
             Wallet(
-                config.cash_units(profile.cash),
+                opening_cash[profile.cash],
                 [profile.asset_lots] * len(instruments),
             )
             for profile in profiles

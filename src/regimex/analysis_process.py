@@ -185,8 +185,6 @@ def _serve(channel: socket.socket, parent: int, memory: int, scratch: int) -> in
             soft_cpu = math.ceil(time.process_time()) + seconds * threads
             if inherited_cpu != resource.RLIM_INFINITY:
                 soft_cpu = min(soft_cpu, inherited_cpu)
-            if hard_cpu != resource.RLIM_INFINITY:
-                soft_cpu = min(soft_cpu, hard_cpu)
             resource.setrlimit(resource.RLIMIT_CPU, (soft_cpu, hard_cpu))
             os.environ["TMPDIR"] = location
             tempfile.tempdir = location

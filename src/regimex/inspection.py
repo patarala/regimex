@@ -3,7 +3,8 @@
 import hashlib
 import math
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from statistics import fmean, pstdev
 
 from pydantic import JsonValue
@@ -199,7 +200,7 @@ def _model_identity(result: AnalysisResult) -> dict[str, JsonValue]:
 class Inspection:
     summary: dict[str, object]
     samples: tuple[Series, ...]
-    result_order: tuple[int, ...] = field(compare=False, repr=False)
+    result_order: tuple[int, ...] = dataclass_field(compare=False, repr=False)
 
 
 def _distribution(values: list[float]) -> dict[str, object]:
