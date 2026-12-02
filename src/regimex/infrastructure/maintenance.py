@@ -5,6 +5,7 @@ access. Callers still require stopped services and exclusive store access. A
 retention caller must commit durable version fences before external deletion.
 """
 
+import hashlib
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -80,6 +81,21 @@ def _schema(schema: str) -> str:
     if _SCHEMA.fullmatch(schema) is None:
         raise ValueError("Maintenance requires a bounded lowercase PostgreSQL schema identifier.")
     return schema
+
+
+def service_application_name(schema: str) -> str:
+    name = "regimex:" + _schema(schema)
+    # PostgreSQL truncates application_name to 63 bytes.
+    return name if len(name) <= 63 else "regimex:" + hashlib.sha256(name.encode()).hexdigest()[:32]
+
+
+def guard_migration(connection: Connection, schema: str) -> None:
+    result = connection.execute(
+        "SELECT pg_try_advisory_xact_lock_shared(hashtextextended(%s,0))",
+        (_schema(schema) + ":regimex-offline-maintenance",),
+    ).fetchone()
+    if result != (True,):
+        raise Conflict("Complete offline maintenance before applying database migrations.")
 
 
 def maintenance_lock(connection: Connection, schema: str) -> None:
@@ -165,7 +181,8 @@ def quiescent_transaction(
             raise Conflict("Maintenance requires every active queue delivery to stop.")
         if connection.execute(
             "SELECT 1 FROM pg_stat_activity WHERE datname=current_database() "
-            "AND pid<>pg_backend_pid() AND application_name='regimex' LIMIT 1"
+            "AND pid<>pg_backend_pid() AND application_name IN ('regimex',%s) LIMIT 1",
+            (service_application_name(schema),),
         ).fetchone():
             raise Conflict("Regimex database sessions remain; stop every service process.")
         yield

@@ -8,7 +8,7 @@ from typing import cast
 from uuid import NAMESPACE_URL, uuid5
 
 import numpy as np
-from pydantic import JsonValue, RootModel, TypeAdapter
+from pydantic import JsonValue, RootModel
 
 from regimex import __version__
 from regimex.admin_contracts import (
@@ -22,6 +22,7 @@ from regimex.admin_contracts import (
     TrainingSpec,
 )
 from regimex.application.analysis_computation import restore_predictor
+from regimex.application.scratch import private_computation_file
 from regimex.application.training import (
     SharedSelectionEvaluator,
     TrainingRequest,
@@ -71,7 +72,6 @@ from regimex.service_contracts import ModelRecord
 from regimex.storage import json_bytes
 
 _SPEC = RootModel[AdminSpec]
-_DICT = TypeAdapter(dict[str, JsonValue])
 
 
 def _parse[T: StrictModel](value: JsonValue, model: type[T]) -> T:
@@ -79,7 +79,9 @@ def _parse[T: StrictModel](value: JsonValue, model: type[T]) -> T:
 
 
 def _object(value: JsonValue) -> dict[str, JsonValue]:
-    return _DICT.validate_json(json_bytes(value))
+    if not isinstance(value, dict):
+        raise ValueError("expected a computation input object")
+    return value
 
 
 def _items(value: JsonValue) -> list[JsonValue]:
@@ -89,17 +91,7 @@ def _items(value: JsonValue) -> list[JsonValue]:
 
 
 def _path(root: Path, value: JsonValue) -> Path:
-    if (
-        not isinstance(value, str)
-        or not value
-        or Path(value).is_absolute()
-        or ".." in Path(value).parts
-    ):
-        raise ValueError("computation paths must remain inside the private scratch directory")
-    path = root / value
-    if path.is_symlink() or not path.is_file():
-        raise ValueError("computation inputs must be materialized regular files")
-    return path
+    return private_computation_file(root, value, directory="input")
 
 
 def _snapshot_reader(
@@ -354,7 +346,10 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
             namespace, snapshot_id = item["source_namespace"], item["snapshot_id"]
             if not isinstance(namespace, str) or not isinstance(snapshot_id, str):
                 raise ValueError("annotation input requires namespace and snapshot identity")
-            annotation_paths[(namespace, snapshot_id)] = _path(root, item["path"])
+            identity = (namespace, snapshot_id)
+            if identity in annotation_paths:
+                raise ValueError("Duplicate materialized annotation for a snapshot.")
+            annotation_paths[identity] = _path(root, item["path"])
 
         def reference_reader(
             references: ReferenceSet, member: ReferenceMember
@@ -395,7 +390,10 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
                 )
             return {"candidate": result.model_dump(mode="json"), "bundle_path": "output/bundle"}
         reference_set = sets[0].references
-        if reference_set.partition != spec.partition:
+        if (
+            reference_set.reference_set_id != spec.reference_set_id
+            or reference_set.partition != spec.partition
+        ):
             raise ValueError("evaluation references differ from the requested partition")
         validate_reference_membership(dataset.manifest, reference_set)
         samples = _load_partition(

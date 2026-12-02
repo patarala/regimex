@@ -90,3 +90,20 @@ def test_progress_spool_stops_writing_at_the_preview_budget(
     rows, offset = progress._read_batch(tmp_path / progress.PROGRESS_FILENAME, 0)
     assert [row["epoch"] for row in rows] == [1, 2]
     assert offset == (tmp_path / progress.PROGRESS_FILENAME).stat().st_size
+
+
+def test_final_drain_recovers_an_unacknowledged_measurement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    psycopg = pytest.importorskip("psycopg")
+    monkeypatch.setattr(progress, "_POLL_SECONDS", 60)
+    received = []
+
+    def append(start: int, rows: list[dict[str, JsonValue]]) -> None:
+        received.append((start, rows))
+        if len(received) == 1:
+            raise psycopg.OperationalError("lost final acknowledgement")
+
+    with progress.relay_training_progress(tmp_path, uuid4(), append):
+        (tmp_path / progress.PROGRESS_FILENAME).write_bytes(b'{"epoch":1}\n')
+    assert received == [(1, [{"epoch": 1}])] * 2

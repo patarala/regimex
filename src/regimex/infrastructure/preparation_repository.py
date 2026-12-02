@@ -60,9 +60,26 @@ class PreparationRepository:
         ) = row
         operation = _checked_operation((document, *columns))
         kind = "generation" if stage in ("development", "final") else "reference"
-        if operation.owner_id != owner or operation.kind != kind:
+        if (
+            operation.owner_id != owner
+            or operation.kind != kind
+            or operation.resource_id != str(operation.operation_id)
+        ):
             raise Conflict("The preparation stage does not belong to its registered operation.")
         saved = _OUTPUTS.validate_python(outputs)
+        if stage not in STAGES:
+            raise Conflict("The preparation has an unknown stage.")
+        completed = set(STAGES[: STAGES.index(stage)])
+        if stage == "test" and operation.state == "succeeded" and stage in saved:
+            completed.add("test")
+        if saved.keys() != completed:
+            raise Conflict("Preparation outputs differ from its completed stages.")
+        if benchmark is not None and (
+            "test" not in saved
+            or benchmark
+            != selection_id(operation.owner_id, saved["development"], saved["final"], saved["test"])
+        ):
+            raise Conflict("The preparation selection differs from its completed datasets.")
         return PreparationView.model_validate(
             {
                 "preparation_id": preparation_id,

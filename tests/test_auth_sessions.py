@@ -405,3 +405,17 @@ def test_bearer_authentication_accepts_multiple_ascii_separator_spaces(
         )
         for invalid in ("Bearer " + context.token + " fragment", "Bearer\t" + context.token):
             assert client.get("/protected", headers={"Authorization": invalid}).status_code == 401
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://service.example:",
+        "https://service.example?",
+        "https://service.example#",
+        "https://[::1]extra",
+    ],
+)
+def test_origin_rejects_discarded_components(origin: str) -> None:
+    with pytest.raises(ValidationError, match="origin"):
+        AuthPolicy(public_origin=origin)

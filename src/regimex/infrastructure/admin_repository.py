@@ -51,6 +51,7 @@ from regimex.infrastructure.database import (
     DatabaseRepository,
     _checked_operation,
     _snapshot_record,
+    stream_rows,
 )
 from regimex.infrastructure.intake_repository import IntakeReceipts, IntakeRequest
 from regimex.infrastructure.object_store import ObjectInfo
@@ -328,6 +329,20 @@ class AdminRepository:
         limit: int = 100,
         offset: int = 0,
     ) -> tuple[DatasetRecord, ...]:
+        return tuple(
+            self.iter_datasets(
+                principal, development_only=development_only, limit=limit, offset=offset
+            )
+        )
+
+    def iter_datasets(
+        self,
+        principal: Principal,
+        *,
+        development_only: bool = False,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> Iterator[DatasetRecord]:
         self.database._admin(principal)
         self.database._page(limit, offset)
         with self.database.connection() as connection:
@@ -338,11 +353,13 @@ class AdminRepository:
                     "WHERE h.dataset_id=d.dataset_id AND h.owner_id=d.owner_id "
                     "AND h.dataset_sha256=d.content_sha256)"
                 )
-            rows = connection.execute(
+            with stream_rows(
+                connection,
                 query + " ORDER BY d.dataset_id LIMIT %s OFFSET %s",
                 (principal.owner_id, limit, offset),
-            ).fetchall()
-            return tuple(_dataset_record(row) for row in rows)
+            ) as rows:
+                for row in rows:
+                    yield _dataset_record(row)
 
     def _add_dataset(
         self,
@@ -481,6 +498,21 @@ class AdminRepository:
         offset: int = 0,
         allow_test: bool = False,
     ) -> tuple[ReferenceSetRecord, ...]:
+        return tuple(
+            self.iter_reference_sets(
+                principal, dataset_id=dataset_id, allow_test=allow_test, limit=limit, offset=offset
+            )
+        )
+
+    def iter_reference_sets(
+        self,
+        principal: Principal,
+        *,
+        dataset_id: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+        allow_test: bool = False,
+    ) -> Iterator[ReferenceSetRecord]:
         self.database._admin(principal)
         self.database._page(limit, offset)
         with self.database.connection() as connection:
@@ -497,10 +529,13 @@ class AdminRepository:
                 values.append(dataset_id)
             if not allow_test:
                 query += " AND partition != 'test'"
-            rows = connection.execute(
-                query + " ORDER BY reference_set_id LIMIT %s OFFSET %s", [*values, limit, offset]
-            ).fetchall()
-            return tuple(_reference_record(row, allow_test=allow_test) for row in rows)
+            with stream_rows(
+                connection,
+                query + " ORDER BY reference_set_id LIMIT %s OFFSET %s",
+                [*values, limit, offset],
+            ) as rows:
+                for row in rows:
+                    yield _reference_record(row, allow_test=allow_test)
 
     def _add_reference_set(
         self,
@@ -980,6 +1015,22 @@ class AdminRepository:
                         " AND r.request->>'dataset_id'=%s AND r.request->>'reference_set_id'=%s"
                     )
                     values.extend((training.dataset_id, training.validation_reference_set_id))
+                else:
+                    query += (
+                        " AND EXISTS (SELECT 1 FROM regimex_evaluation_requests ev "
+                        "JOIN regimex_datasets d ON d.dataset_id=ev.dataset_id "
+                        "JOIN regimex_reference_sets rs ON rs.reference_set_id=ev.reference_set_id "
+                        "WHERE ev.operation_id=r.operation_id AND d.owner_id=o.owner_id "
+                        "AND rs.owner_id=d.owner_id AND rs.dataset_id=d.dataset_id "
+                        "AND rs.partition='validation' AND d.content_sha256=%s "
+                        "AND rs.content_sha256=%s)"
+                    )
+                    values.extend(
+                        (
+                            training.evidence.validation_population_sha256,
+                            training.evidence.validation_references.content_sha256,
+                        )
+                    )
                 query += ")"
                 if (
                     include_final
@@ -1433,15 +1484,22 @@ class AdminRepository:
         with self.database.connection() as connection:
             row = connection.execute(
                 "SELECT e.document->'report',obj.object_key,obj.sha256,obj.size_bytes,"
-                "obj.version_id FROM regimex_evaluation_records e "
+                "obj.version_id,r.output->>'report_sha256',r.output->>'evaluation_run_id' "
+                "FROM regimex_evaluation_records e "
                 "JOIN regimex_objects obj ON obj.object_key=e.report_key "
-                "WHERE e.run_id=%s AND e.owner_id=%s",
+                "JOIN regimex_admin_runs r ON r.operation_id=e.run_id AND r.kind='evaluation' "
+                "JOIN regimex_operations o ON o.operation_id=r.operation_id "
+                "WHERE e.run_id=%s AND e.owner_id=%s AND o.owner_id=e.owner_id "
+                "AND o.kind='evaluation' AND o.state='succeeded'",
                 (run_id, principal.owner_id),
             ).fetchone()
         if row is None:
             raise NotFound()
         report = ObjectInfo.model_validate(row[0])
-        if (report.key, report.sha256, report.size_bytes, report.version_id) != row[1:]:
+        if (report.key, report.sha256, report.size_bytes, report.version_id) != row[1:5] or (
+            report.sha256,
+            str(run_id),
+        ) != row[5:]:
             raise Conflict("The evaluation report differs from the registered object generation.")
         return report
 
@@ -1471,6 +1529,8 @@ class AdminRepository:
             "JOIN regimex_reference_sets r ON r.reference_set_id=e.reference_set_id "
             "JOIN regimex_datasets d ON d.dataset_id=e.dataset_id "
             "WHERE e.owner_id=%s AND e.model_version_id=%s AND r.partition='validation' "
+            "AND o.owner_id=e.owner_id AND o.kind='evaluation' AND o.state='succeeded' "
+            "AND r.owner_id=e.owner_id AND d.owner_id=e.owner_id AND r.dataset_id=e.dataset_id "
         )
         parameters: list[object] = [principal.owner_id, training.model_version_id]
         if isinstance(training, ImportedTrainingSpec):
@@ -1487,8 +1547,7 @@ class AdminRepository:
             parameters.extend((training.dataset_id, training.validation_reference_set_id))
         with self.database.connection() as connection:
             row = connection.execute(
-                query
-                + "ORDER BY (o.document->>'updated_at')::timestamptz DESC,e.run_id DESC LIMIT 1",
+                query + "ORDER BY (o.document->>'created_at')::timestamptz,e.run_id LIMIT 1",
                 parameters,
             ).fetchone()
         return None if row is None else (cast(UUID, row[0]), cast(str, row[1]))
@@ -1497,6 +1556,12 @@ class AdminRepository:
         self, run_id: UUID, token: UUID, evaluation: EvaluationRecord
     ) -> AdminRunRecord:
         evaluation = EvaluationRecord.model_validate_json(evaluation.model_dump_json())
+        if evaluation.report.size_bytes > MAX_REPORT_BYTES:
+            raise CapacityExceeded("The evaluation report exceeds its byte limit.")
+        if "validation_examples" in evaluation.metrics:
+            raise Conflict(
+                "Validation examples belong in the private report, outside published metrics."
+            )
         self._bounded(evaluation.metrics, limit=MAX_REPORT_BYTES, description="Evaluation metrics")
         with self._active_run(run_id, token, "evaluation") as (connection, run):
             assert isinstance(run.spec, EvaluationSpec)

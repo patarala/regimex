@@ -1049,3 +1049,18 @@ def test_queued_training_obeys_reduced_worker_computation_limit(
     assert finished.operation.state == "failed"
     with pytest.raises(NotFound):
         service.analysis_service.repository.get_model("queued-limit")
+
+
+def test_private_computation_file_checks_every_directory_component(tmp_path: Path) -> None:
+    from regimex.application.scratch import private_computation_file
+
+    root = tmp_path / "attempt"
+    files = root / "input"
+    files.mkdir(parents=True)
+    (files / "rows").write_bytes(b"observations")
+    assert private_computation_file(root, "input/rows", directory="input") == files / "rows"
+    (root / "output").symlink_to(files, target_is_directory=True)
+    with pytest.raises(ValueError, match="symbolic link"):
+        private_computation_file(root, "output/rows", directory="output")
+    with pytest.raises(ValueError, match="output directory"):
+        private_computation_file(root, "input/rows", directory="output")

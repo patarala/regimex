@@ -518,3 +518,16 @@ def test_snapshot_over_store_object_limit_does_not_reserve_quota(
     with pytest.raises(CapacityExceeded):
         application.create_snapshot(principal(), export())
     assert application.storage_usage(principal()).reserved_bytes == 0
+
+
+def test_external_account_cannot_inherit_an_unattached_storage_charge(
+    database: DatabaseRepository,
+) -> None:
+    from regimex.infrastructure.storage_quotas import record_owned_object
+    from regimex.service_contracts import Conflict
+
+    info = object_info("orphaned/a", 1)
+    with database.connection() as connection:
+        record_owned_object(connection, "retained-owner", "sim", info)
+    with pytest.raises(Conflict, match="retained resources"):
+        database.create_token("retained-owner", "integration", source_namespace="sim")

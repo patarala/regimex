@@ -4,7 +4,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from itertools import batched
+from itertools import batched, islice
 from pathlib import Path
 from typing import Protocol
 from uuid import UUID, uuid4
@@ -134,7 +134,12 @@ class RetentionService:
             ),
         ):
             created_at = self.clock()
-            cutoff = created_at - timedelta(seconds=grace_seconds)
+            try:
+                cutoff = created_at - timedelta(seconds=grace_seconds)
+            except OverflowError as exc:
+                raise ValueError(
+                    "The grace period exceeds the retention clock's date range."
+                ) from exc
             inventory = sorted(
                 (
                     item
@@ -143,22 +148,12 @@ class RetentionService:
                 ),
                 key=lambda item: (item.key, item.version_id),
             )
-            multipart = sorted(
-                (
-                    item
-                    for item in self.store.list_multipart_uploads()
-                    if item.initiated_at < cutoff
-                ),
-                key=lambda item: (item.key, item.upload_id),
-            )
             objects: list[OrphanObject] = []
             uploads: list[IncompleteUpload] = []
             verified_bytes = 0
             over_budget = False
             for version in self._unprotected(connection, inventory, deadline):
                 self._check_time(deadline)
-                if len(objects) >= self.limits.max_plan_entries:
-                    break
                 if verified_bytes + version.size_bytes > self.limits.max_verified_bytes:
                     over_budget = True
                     continue
@@ -171,11 +166,21 @@ class RetentionService:
                 ):
                     raise ObjectIntegrityError("Object inventory changed during verification.")
                 objects.append(OrphanObject(object=info, last_modified=version.last_modified))
-            for upload in self._unprotected(connection, multipart, deadline):
-                self._check_time(deadline)
-                if len(objects) + len(uploads) >= self.limits.max_plan_entries:
+                if len(objects) == self.limits.max_plan_entries:
                     break
-                uploads.append(upload)
+            remaining = self.limits.max_plan_entries - len(objects)
+            if remaining:
+                multipart = sorted(
+                    (
+                        item
+                        for item in self.store.list_multipart_uploads()
+                        if item.initiated_at < cutoff
+                    ),
+                    key=lambda item: (item.key, item.upload_id),
+                )
+                for upload in islice(self._unprotected(connection, multipart, deadline), remaining):
+                    self._check_time(deadline)
+                    uploads.append(upload)
             if over_budget and not objects and not uploads:
                 raise CapacityExceeded("Orphan verification exceeds its byte limit.")
             payload = OrphanPlanPayload(
@@ -336,6 +341,7 @@ class RetentionService:
                         frozenset(item.key for item in inventory if not item.is_delete_marker)
                         | frozenset(item.key for item in multipart),
                         created_before=plan.cutoff_at,
+                        checkpoint=lambda: self._check_time(deadline),
                     )
             return self._receipt(connection, plan)
 

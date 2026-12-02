@@ -473,6 +473,10 @@ def test_old_validation_duplicates_choose_the_earliest_successful_run(
     assert repository.submit(principal(), spec, idempotency_key="first").run_id == pending.run_id
     (training,) = repository.list_runs(principal(), kind="training")
     assert isinstance(training.spec, TrainingSpec)
+    assert repository.saved_validation_identity(principal(), training.spec) == (
+        first_success.run_id,
+        first_success.report.sha256,
+    )
     actions = repository.list_runs(principal(), training=training.spec)
     assert {row.run_id for row in actions} == {
         first_success.run_id,
@@ -1864,6 +1868,19 @@ def test_registered_evaluation_and_report_metadata_are_checked(repository: Admin
     evaluation = evaluated(repository, dataset, model)
     with repository.database.connection() as connection:
         connection.execute(
+            "UPDATE regimex_admin_runs SET output=jsonb_set(output::jsonb,"
+            "'{report_sha256}',to_jsonb(%s::text))::json WHERE operation_id=%s",
+            ("0" * 64, evaluation.run_id),
+        )
+    with pytest.raises(Conflict, match="generation"):
+        repository.evaluation_report_object(principal(), evaluation.run_id)
+    with repository.database.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_admin_runs SET output=jsonb_set(output::jsonb,"
+            "'{report_sha256}',to_jsonb(%s::text))::json WHERE operation_id=%s",
+            (evaluation.report.sha256, evaluation.run_id),
+        )
+        connection.execute(
             "UPDATE regimex_objects SET version_id='changed' WHERE object_key=%s",
             (evaluation.report.key,),
         )
@@ -1876,6 +1893,41 @@ def test_registered_evaluation_and_report_metadata_are_checked(repository: Admin
         repository.evaluation_report_object(principal(), evaluation.run_id)
     with pytest.raises(Conflict, match="registered"):
         repository.get_evaluation(principal(), evaluation.run_id)
+
+
+def test_imported_action_history_matches_the_original_validation_population(
+    repository: AdminRepository, tmp_path: Path
+) -> None:
+    from test_model_bundles import bundle
+    from test_training_metrics import imported_spec
+
+    dataset, model = trained(repository)
+    validation = evaluated(repository, dataset, model)
+    other = reference_record(dataset, "validation", "alternative")
+    repository.add_reference_set(principal(), other)
+    evaluated(repository, dataset, model, key="alternative", reference_set_id="alternative")
+    manifest = bundle(tmp_path / "import")
+    evidence = manifest.training.model_copy(
+        update={
+            "validation_dataset_sha256": dataset.manifest.content_sha256,
+            "validation_references": manifest.training.validation_references.model_copy(
+                update={"content_sha256": validation.reference_sha256}
+            ),
+        }
+    )
+    imported = imported_spec(
+        manifest.model_copy(
+            update={"training": evidence, "model_version_id": model.model_version_id}
+        ),
+        "baseline",
+        TrainingPolicy(optimizer="lbfgs"),
+    )
+    actions = repository.list_runs(principal(), training=imported)
+    assert [run.run_id for run in actions] == [validation.run_id]
+    assert repository.saved_validation_identity(principal(), imported) == (
+        validation.run_id,
+        validation.report.sha256,
+    )
 
 
 def test_preparation_view_checks_stage_job_and_admin_run_identity(
@@ -1906,3 +1958,29 @@ def test_preparation_view_checks_stage_job_and_admin_run_identity(
         preparations.get(principal(), view.preparation_id)
     with pytest.raises(Conflict, match="registered run"):
         repository.get_run(principal(), view.operation_id)
+
+
+def test_preparation_does_not_expose_outputs_from_an_incomplete_stage(
+    repository: AdminRepository,
+) -> None:
+    from psycopg.types.json import Jsonb
+
+    from regimex.infrastructure.preparation_repository import PreparationRepository
+    from regimex.preparation import PreparationRequest
+
+    preparations = PreparationRepository(repository)
+    view = preparations.start(
+        principal(),
+        uuid4(),
+        PreparationRequest(development=3, final=3, steps=64),
+        launch_source=None,
+        max_experiments=30,
+        max_pending=5,
+    )
+    with repository.database.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_training_preparations SET outputs=%s WHERE operation_id=%s",
+            (Jsonb({"test": "uncommitted-labels"}), view.operation_id),
+        )
+    with pytest.raises(Conflict, match="completed stages"):
+        preparations.get(principal(), view.preparation_id)

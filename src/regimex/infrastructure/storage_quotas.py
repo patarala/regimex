@@ -5,6 +5,7 @@ remain charged: their bytes might exist even when the caller saw an error.
 Only offline maintenance with a complete inventory can release absent objects.
 """
 
+from collections.abc import Callable
 from datetime import datetime
 from itertools import batched
 from typing import TYPE_CHECKING, cast
@@ -182,6 +183,7 @@ def release_absent_reservations(
     existing_keys: frozenset[str],
     *,
     created_before: datetime,
+    checkpoint: Callable[[], None] | None = None,
 ) -> int:
     """Use only under offline maintenance after a complete object/MPU inventory.
 
@@ -202,9 +204,13 @@ def release_absent_reservations(
             (created_before,),
         )
         for page in batched(cursor, 1000, strict=False):
+            if checkpoint is not None:
+                checkpoint()
             absent = [key for (key,) in page if key not in existing_keys]
             if absent:
                 released += connection.execute(
                     "DELETE FROM regimex_storage_reservations WHERE object_key=ANY(%s)", (absent,)
                 ).rowcount
+    if checkpoint is not None:
+        checkpoint()
     return released

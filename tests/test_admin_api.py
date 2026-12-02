@@ -1633,3 +1633,55 @@ def test_ambiguous_training_json_is_rejected_before_intake(admin_boundary: TestC
     )
     assert response.status_code == 422
     assert response.json()["error"]["details"][0]["type"] == "json_invalid"
+
+
+def test_catalog_identifiers_round_trip_and_final_metadata_stays_sealed(
+    administrative_api: AdministrativeAPI,
+) -> None:
+    from test_admin_repository import dataset_records, reference_record
+
+    api = administrative_api
+    repository = api.service.repository
+    principal = repository.database.authenticate(api.token)
+    dataset, snapshots, bindings = dataset_records("../東京/#p?100%", owner=principal.owner_id)
+    for snapshot in snapshots:
+        repository.database.add_snapshot(snapshot)
+    repository.add_dataset(principal, dataset, bindings=bindings)
+    validation = reference_record(dataset, "validation", "../labels/?r#")
+    final = reference_record(dataset, "test", "./final/labels")
+    for record in (validation, final):
+        repository.add_reference_set(principal, record)
+    for resource, key, identifier in (
+        ("datasets", "dataset_id", dataset.dataset_id),
+        ("reference-sets", "reference_set_id", validation.references.reference_set_id),
+    ):
+        listing = api.client.get(f"/api/v1/{resource}", headers=api.headers)
+        assert listing.status_code == 200
+        link = listing.json()["items"][0]["manifest_url"]
+        assert api.client.get(link, headers=api.headers).json()[key] == identifier
+        detail = api.client.get(
+            f"/api/v1/catalog/{resource}", params={key: identifier}, headers=api.headers
+        )
+        assert detail.json()["manifest_url"] == link
+    page = api.client.get(
+        "/api/v1/catalog/reference-sets/annotations",
+        params={
+            "reference_set_id": validation.references.reference_set_id,
+            "limit": 1,
+            "offset": 1,
+        },
+        headers=api.headers,
+    )
+    assert page.status_code == 200 and page.json() == []
+    params = {"reference_set_id": final.references.reference_set_id}
+    metadata = api.client.get(
+        "/api/v1/benchmarks/reference-sets/metadata", params=params, headers=api.headers
+    )
+    assert metadata.status_code == 200
+    assert metadata.json()["manifest_url"] is None and metadata.json()["annotations_sealed"]
+    assert (
+        api.client.get(
+            "/api/v1/catalog/reference-sets/manifest", params=params, headers=api.headers
+        ).status_code
+        == 403
+    )

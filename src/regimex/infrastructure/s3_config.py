@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from pydantic import ConfigDict, Field, model_validator
 
 from regimex.contracts import StrictModel
+from regimex.http_origin import parse_http_origin
 from regimex.infrastructure.object_inventory import IncompleteUpload, StoredVersion
 from regimex.infrastructure.object_store import _absolute_parts, _key_parts
 
@@ -46,26 +47,8 @@ class S3Config(StrictModel):
 
     @model_validator(mode="after")
     def checked_deployment(self) -> Self:
-        try:
-            url = urlsplit(self.endpoint_url)
-            port = url.port
-        except ValueError:
-            raise ValueError("S3 endpoint is not a valid origin") from None
-        if (
-            not url.hostname
-            or url.username is not None
-            or url.password is not None
-            or url.path not in ("", "/")
-            or url.query
-            or url.fragment
-            or "\\" in url.netloc
-            or any(
-                character.isspace() or ord(character) < 32 or ord(character) == 127
-                for character in self.endpoint_url
-            )
-            or port == 0
-        ):
-            raise ValueError("S3 endpoint must be a plain origin without credentials")
+        url = parse_http_origin(self.endpoint_url)
+        assert url.hostname is not None
         if url.scheme == "http":
             try:
                 loopback = ipaddress.ip_address(url.hostname).is_loopback
@@ -73,8 +56,6 @@ class S3Config(StrictModel):
                 loopback = False
             if not self.allow_loopback_http or not loopback:
                 raise ValueError("HTTP S3 requires explicitly enabled literal loopback")
-        elif url.scheme != "https":
-            raise ValueError("remote S3 endpoints require HTTPS")
         _key_parts(self.prefix)
         if len(self.prefix.encode("utf-8")) > 1022:
             raise ValueError("S3 prefix must leave room for a relative object key")

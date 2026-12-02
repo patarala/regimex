@@ -2,9 +2,10 @@
 
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from typing import Annotated, Literal, Protocol, Self
+from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, Header, Query, Request, Response
@@ -147,6 +148,10 @@ class AdminAPIService(Protocol):
         self, principal: Principal, run_id: UUID, *, attempt: int | None, after: int
     ) -> TrainingProgress: ...
 
+    def get_final_reference_metadata(
+        self, principal: Principal, reference_set_id: str
+    ) -> ReferenceSetRecord: ...
+
     def import_final_references(
         self,
         principal: Principal,
@@ -249,32 +254,35 @@ class AdminAPIService(Protocol):
 
     def get_dataset(self, principal: Principal, dataset_id: str) -> DatasetRecord: ...
 
-    def list_datasets(
+    def iter_datasets(
         self,
         principal: Principal,
         *,
         development_only: bool = False,
         limit: int = 100,
         offset: int = 0,
-    ) -> tuple[DatasetRecord, ...]: ...
+    ) -> Iterator[DatasetRecord]: ...
 
     def get_reference_set(
         self, principal: Principal, reference_set_id: str
     ) -> ReferenceSetRecord: ...
 
-    def list_reference_sets(
+    def iter_reference_sets(
         self,
         principal: Principal,
         *,
         dataset_id: str | None = None,
         limit: int = 100,
         offset: int = 0,
-    ) -> tuple[ReferenceSetRecord, ...]: ...
+    ) -> Iterator[ReferenceSetRecord]: ...
 
     def get_reference_annotations(
         self,
         principal: Principal,
         reference_set_id: str,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> tuple[DirectionAnnotations, ...]: ...
 
     def get_evaluation(self, principal: Principal, run_id: UUID) -> EvaluationRecord: ...
@@ -516,7 +524,7 @@ class ReferenceView(StrictModel):
     created_at: AwareDatetime
     annotations_sealed: bool
     current_training_profile: bool
-    manifest_url: str
+    manifest_url: str | None
 
 
 class ReferencePage(StrictModel):
@@ -591,6 +599,13 @@ def _run(record: AdminRunRecord, *, include_final: bool = False) -> AdminRunView
     )
 
 
+def _catalog_manifest(
+    resource: Literal["datasets", "reference-sets"], key: str, identity: str
+) -> str:
+    # ASGI decodes slashes before path matching. The query route also preserves dot segments.
+    return f"/api/v1/catalog/{resource}/manifest?{urlencode({key: identity})}"
+
+
 def _dataset(record: DatasetRecord) -> DatasetView:
     counts = dict.fromkeys(("train", "validation", "test"), 0)
     for member in record.manifest.members:
@@ -602,7 +617,7 @@ def _dataset(record: DatasetRecord) -> DatasetView:
         snapshot_count=len(record.snapshot_ids),
         partitions=counts,
         created_at=record.created_at,
-        manifest_url=f"/api/v1/datasets/{record.dataset_id}/manifest",
+        manifest_url=_catalog_manifest("datasets", "dataset_id", record.dataset_id),
     )
 
 
@@ -621,7 +636,11 @@ def _reference(record: ReferenceSetRecord) -> ReferenceView:
         created_at=record.created_at,
         annotations_sealed=references.partition == "test",
         current_training_profile=references.semantics == CURRENT_TRAINING_SEMANTICS,
-        manifest_url=f"/api/v1/reference-sets/{references.reference_set_id}/manifest",
+        manifest_url=_catalog_manifest(
+            "reference-sets", "reference_set_id", references.reference_set_id
+        )
+        if references.partition != "test"
+        else None,
     )
 
 
@@ -739,7 +758,7 @@ def install_admin_routes(
         return DatasetPage(
             items=tuple(
                 _dataset(item)
-                for item in service.list_datasets(
+                for item in service.iter_datasets(
                     identity, development_only=development_only, limit=limit, offset=offset
                 )
             ),
@@ -748,10 +767,12 @@ def install_admin_routes(
             max_generation_experiments=service.max_generation_experiments,
         )
 
+    @app.get("/api/v1/catalog/datasets")
     @app.get("/api/v1/datasets/{dataset_id}")
     def get_dataset(dataset_id: RegistryIdentifier, identity: Identity) -> DatasetView:
         return _dataset(service.get_dataset(identity, dataset_id))
 
+    @app.get("/api/v1/catalog/datasets/manifest")
     @app.get("/api/v1/datasets/{dataset_id}/manifest")
     def dataset_manifest(dataset_id: RegistryIdentifier, identity: Identity) -> DatasetManifest:
         return service.get_dataset(identity, dataset_id).manifest
@@ -821,7 +842,7 @@ def install_admin_routes(
         return ReferencePage(
             items=tuple(
                 _reference(item)
-                for item in service.list_reference_sets(
+                for item in service.iter_reference_sets(
                     identity, dataset_id=dataset_id, limit=limit, offset=offset
                 )
             ),
@@ -829,21 +850,29 @@ def install_admin_routes(
             offset=offset,
         )
 
+    @app.get("/api/v1/catalog/reference-sets")
     @app.get("/api/v1/reference-sets/{reference_set_id}")
     def get_references(reference_set_id: RegistryIdentifier, identity: Identity) -> ReferenceView:
         return _reference(service.get_reference_set(identity, reference_set_id))
 
+    @app.get("/api/v1/catalog/reference-sets/manifest")
     @app.get("/api/v1/reference-sets/{reference_set_id}/manifest")
     def reference_manifest(
         reference_set_id: RegistryIdentifier, identity: Identity
     ) -> ReferenceSet:
         return service.get_reference_set(identity, reference_set_id).references
 
+    @app.get("/api/v1/catalog/reference-sets/annotations")
     @app.get("/api/v1/reference-sets/{reference_set_id}/annotations")
     def reference_annotations(
-        reference_set_id: RegistryIdentifier, identity: Identity
+        reference_set_id: RegistryIdentifier,
+        identity: Identity,
+        limit: Annotated[int | None, Query(ge=1, le=100)] = None,
+        offset: Offset = 0,
     ) -> tuple[DirectionAnnotations, ...]:
-        return service.get_reference_annotations(identity, reference_set_id)
+        return service.get_reference_annotations(
+            identity, reference_set_id, limit=limit, offset=offset
+        )
 
     @app.post(
         "/api/v1/training-runs", status_code=202, openapi_extra=json_body_schema(TrainingRunRequest)

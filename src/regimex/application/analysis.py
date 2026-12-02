@@ -16,7 +16,6 @@ from uuid import UUID
 import psycopg
 from pydantic import Field, JsonValue
 
-from regimex.analysis_result import AnalysisResult
 from regimex.application.attempt_supervision import AttemptSupervisor
 from regimex.application.model_cache import CachedBundleIntegrityError, pinned_bundle
 from regimex.application.service import AnalysisService
@@ -29,7 +28,7 @@ from regimex.computation_worker import (
 from regimex.contracts import MAX_INPUT_BYTES, StrictModel
 from regimex.infrastructure.object_store import ObjectIntegrityError
 from regimex.model_bundles import MAX_BUNDLE_MANIFEST_BYTES, ModelBundle
-from regimex.model_registry import RegistryError
+from regimex.model_registry import RegistryError, canonical_architecture_id
 from regimex.operations import Operation, OperationFailure, Sha256
 from regimex.report_contracts import MAX_REPORT_BYTES, AnalysisReportRecord
 from regimex.service_contracts import ModelRecord, StaleAttempt
@@ -220,17 +219,21 @@ def run_analysis(
                 )
                 heartbeat.check("verifying")
                 result_bytes = _read_output(result_path, MAX_INPUT_BYTES, files.result_sha256)
-                result = AnalysisResult.model_validate_json(result_bytes)
+                from regimex.application.report import validate_analysis_result
+
+                _, result = validate_analysis_result(
+                    export, result_bytes, result_sha256=files.result_sha256
+                )
                 if (
                     result.analysis_id != analysis.analysis_id
                     or result.snapshot_id != snapshot.snapshot_id
                     or result.model != operation.model
                     or result.inference_runtime != model.inference_runtime
+                    or canonical_architecture_id(result.architecture_id)
+                    != descriptor.architecture_id
+                    or result.implementation_version != descriptor.implementation_version
                 ):
                     raise ObjectIntegrityError("computed result differs from the claimed analysis")
-                from regimex.application.report import validate_analysis_result
-
-                validate_analysis_result(export, result, result_sha256=files.result_sha256)
                 path = root / "analysis-report.html"
                 _verify_report(path, files.report_sha256, heartbeat.poll)
                 heartbeat.check("committing")

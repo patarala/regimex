@@ -25,9 +25,11 @@ def _has_resources(connection: Connection, owner_id: str) -> bool:
             "SELECT owner_id FROM regimex_datasets WHERE owner_id=%s UNION ALL "
             "SELECT owner_id FROM regimex_reference_sets WHERE owner_id=%s UNION ALL "
             "SELECT owner_id FROM regimex_publication_audit WHERE owner_id=%s UNION ALL "
-            "SELECT owner_id FROM regimex_orphan_plans WHERE owner_id=%s"
+            "SELECT owner_id FROM regimex_orphan_plans WHERE owner_id=%s UNION ALL "
+            "SELECT owner_id FROM regimex_deletion_plans WHERE owner_id=%s UNION ALL "
+            "SELECT owner_id FROM regimex_storage_reservations WHERE owner_id=%s"
             ") retained LIMIT 1",
-            (owner_id,) * 6,
+            (owner_id,) * 8,
         ).fetchone()
         is not None
     )

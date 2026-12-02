@@ -326,9 +326,15 @@ dataset and model identities are preserved. The target gets
 a new maintenance identity, so cleanup plans from the original installation
 cannot be applied there.
 
+Schema migrations and offline maintenance exclude each other. The session check distinguishes
+services running in different schemas of the same PostgreSQL database. Older service processes
+use an unqualified connection name and must all be stopped.
+
 New backups use UTC when hashing database timestamps and can be restored across
 server time zones. For an archive without `evidence_timezone`, use the time
-zone of its source connection during restoration.
+zone of its source connection during restoration. A manifest with `evidence_documents: "stored"`
+checks the original JSON fields, including omitted optional fields. Restore only replaces the
+storage generation identifiers in those documents.
 
 For offline backup and restore, the overall time limit also covers S3 inventory
 requests, downloads, uploads and verification. On timeout the command stops the

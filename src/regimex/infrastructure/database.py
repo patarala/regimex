@@ -25,6 +25,7 @@ from regimex.contracts import MAX_INPUT_BYTES
 from regimex.infrastructure.attempt_history import retire_progress
 from regimex.infrastructure.heartbeat_connection import HeartbeatConnection
 from regimex.infrastructure.history_repository import analysis_filters, analysis_scope, search_text
+from regimex.infrastructure.maintenance import guard_migration, service_application_name
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.operations import (
     OPERATION_VERSION,
@@ -194,7 +195,7 @@ class DatabaseRepository:
         with connect(
             self._dsn,
             options=_connection_options(self.schema),
-            application_name="regimex",
+            application_name=service_application_name(self.schema),
             connect_timeout=5,
         ) as connection:
             # Check before opening the caller's transaction so maintenance can
@@ -233,6 +234,13 @@ class DatabaseRepository:
         )
         try:
             with engine.begin() as connection:
+                guard_migration(
+                    cast(
+                        psycopg.Connection[tuple[object, ...]],
+                        connection.connection.driver_connection,
+                    ),
+                    self.schema,
+                )
                 connection.exec_driver_sql(
                     "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                     (f"regimex-migration:{self.schema}",),
@@ -280,11 +288,16 @@ class DatabaseRepository:
                     ('regimex_objects','INSERT'), ('regimex_snapshots','INSERT'),
                     ('regimex_analyses','INSERT'), ('regimex_analyses','UPDATE'),
                     ('regimex_operations','INSERT'), ('regimex_operations','UPDATE'),
-                    ('regimex_deliveries','INSERT'), ('procrastinate_jobs','INSERT'),
+                    ('regimex_deliveries','INSERT'),
+                    ('regimex_storage_reservations','INSERT'),
+                    ('regimex_storage_reservations','UPDATE'),
+                    ('regimex_object_version_claims','INSERT'),
+                    ('regimex_object_version_claims','UPDATE'),
+                    ('procrastinate_jobs','INSERT'),
                     ('procrastinate_events','INSERT')
                 ) AS intake(relation, privilege)
                 WHERE has_table_privilege(to_regclass(format('%%I.%%I', %s::text, relation)),
-                                          privilege) IS FALSE
+                                          privilege) IS NOT TRUE
             ) AND NOT EXISTS (
                 SELECT 1 FROM (VALUES ('procrastinate_jobs'), ('procrastinate_events')) AS q(name)
                 CROSS JOIN LATERAL (
@@ -1002,12 +1015,17 @@ class DatabaseRepository:
             return self._analysis(connection, operation_id)
 
     def get_analysis(self, principal: Principal, analysis_id: UUID) -> AnalysisRecord:
+        return self.analysis_with_summary(principal, analysis_id)[0]
+
+    def analysis_with_summary(
+        self, principal: Principal, analysis_id: UUID
+    ) -> tuple[AnalysisRecord, AnalysisSummary]:
         with self.connection() as connection:
             summary = self._summary(connection, principal, analysis_id)
             record = self._analysis(connection, summary.operation.operation_id)
-            if record.analysis_id != analysis_id:
+            if record.analysis_id != analysis_id or record.snapshot_id != summary.snapshot_id:
                 raise Conflict("The stored job does not belong to the requested analysis.")
-            return record
+            return record, summary
 
     @staticmethod
     def snapshot_and_latest_analysis(
@@ -1406,7 +1424,7 @@ class DatabaseRepository:
         """Recover through a known cutoff, or measure lease age against the database clock."""
         if (stale_before is None) == (stale_after is None):
             raise ValueError("supply a recovery cutoff or lease age")
-        if not 1 <= limit <= 1000:
+        if type(limit) is not int or not 1 <= limit <= 1000:
             raise ValueError("recovery limit must be 1..1000")
         if stale_after is not None and stale_after < timedelta(0):
             raise ValueError("stale age must not be negative")
@@ -1466,7 +1484,7 @@ class DatabaseRepository:
         application attempt before requeue, preventing unlimited repair loops.
         Delivery IDs remain when queue retention removes their corresponding jobs.
         """
-        if not 1 <= limit <= 1000:
+        if type(limit) is not int or not 1 <= limit <= 1000:
             raise ValueError("recovery limit must be 1..1000")
         if stalled_worker_seconds is not None and stalled_worker_seconds < 1:
             raise ValueError("worker timeout must be positive")

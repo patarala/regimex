@@ -876,3 +876,45 @@ def test_plan_and_event_contracts_check_combined_inventory() -> None:
             status="mpu_aborted",
             occurred_at=now,
         )
+
+
+def test_maintenance_is_exclusive_with_migration_but_scoped_to_its_schema(context: Context) -> None:
+    import psycopg
+
+    from regimex.infrastructure.maintenance import service_application_name
+
+    database = context.repository.database
+    with (
+        context.repository.maintenance(context.principal, stopped()),
+        pytest.raises(Conflict, match="maintenance"),
+    ):
+        database.migrate()
+    other = "other_" + uuid4().hex
+    with psycopg.connect(database._dsn, application_name=service_application_name(other)):
+        context.service.plan(context.principal, attestation=stopped())
+    # Existing untagged deployments still block maintenance across schemas.
+    with (
+        psycopg.connect(database._dsn, application_name="regimex"),
+        pytest.raises(Conflict, match="sessions remain"),
+    ):
+        context.service.plan(context.principal, attestation=stopped())
+
+
+def test_full_object_plan_does_not_depend_on_multipart_inventory(
+    context: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    candidate = upload(context, "orphan")
+    service = RetentionService(
+        context.repository,
+        context.store,
+        clock=context.clock,
+        limits=RetentionLimits(max_plan_entries=1),
+    )
+    monkeypatch.setattr(
+        context.store,
+        "list_multipart_uploads",
+        lambda: pytest.fail("No space for multipart candidates"),
+    )
+    assert service.plan(context.principal, attestation=stopped()).objects[0].object == candidate
+    with pytest.raises(ValueError, match="date range"):
+        service.plan(context.principal, attestation=stopped(), grace_seconds=10**100)

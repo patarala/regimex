@@ -77,6 +77,9 @@ class BackupManifest(StrictModel):
     objects: Annotated[tuple[ObjectInfo, ...], Field(max_length=100_000)]
     tables: Annotated[dict[str, TableEvidence], Field(min_length=1, max_length=1000)]
     evidence_timezone: Literal["UTC"] | None = None
+    evidence_documents: Literal["stored"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     source_maintenance_identity: MaintenanceIdentity
     scope: Literal["all_registered_objects"] = "all_registered_objects"
 

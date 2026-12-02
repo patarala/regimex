@@ -9,6 +9,7 @@ from uuid import UUID
 from pydantic import AnyHttpUrl, AwareDatetime, ConfigDict, Field, SecretStr, model_validator
 
 from regimex.contracts import Identifier, StrictModel
+from regimex.http_origin import parse_http_origin
 from regimex.service_contracts import Principal
 
 ExternalIdentifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9._:@-]{1,128}$")]
@@ -16,24 +17,9 @@ MAX_LOGIN_BYTES = 1024
 
 
 def canonical_origin(value: str) -> str:
-    try:
-        parsed = urlsplit(value)
-        port = parsed.port
-    except ValueError:
-        raise ValueError("The public origin must be a valid HTTP(S) origin.") from None
-    if (
-        parsed.scheme not in {"https", "http"}
-        or not parsed.hostname
-        or "\\" in parsed.netloc
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.path not in {"", "/"}
-        or parsed.query
-        or parsed.fragment
-        or any(ord(char) <= 32 or ord(char) == 127 for char in value)
-        or port == 0
-    ):
-        raise ValueError("The public origin must not contain credentials, paths or controls.")
+    parsed = parse_http_origin(value)
+    port = parsed.port
+    assert parsed.hostname is not None
     host = parsed.hostname.lower()
     if ":" in host:
         host = f"[{ipaddress.IPv6Address(host).compressed}]"

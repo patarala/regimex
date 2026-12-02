@@ -5,6 +5,15 @@ Start the service using the [usage guide](usage.md). Open `/docs`, select
 Resource paths in this guide are relative to `/api/v1`. Health checks use
 `/health` at the server root.
 
+Catalog links carry dataset and reference-set identifiers as query parameters, including
+identifiers containing slashes or other reserved characters. To resolve an identifier directly,
+use `GET /catalog/datasets?dataset_id=…` or `GET /catalog/reference-sets?reference_set_id=…`.
+Follow the returned `manifest_url` for the manifest. For a sealed test reference set, its
+benchmark metadata URL is available in the import response's `Location` and `manifest_url` is null.
+Download large training or validation annotation sets in pages using
+`GET /catalog/reference-sets/annotations?reference_set_id=…&limit=20&offset=0`.
+Each page is a JSON array in manifest order. Omitting both pagination parameters returns the full set.
+
 ## Authentication and request rules
 
 Send a bearer token for API calls. The browser sends `{"token":"…"}` as JSON
@@ -413,7 +422,7 @@ administrator:
 | `GET /training-runs/{id}/metrics` | Selected seed, validation interval macro-F1 and the history saved by the backend. Returns `409` until the run succeeds. |
 | `GET /training-runs/{id}/validation-score` | Model version and verified validation interval macro-F1. Mixed fits also identify the checkpoint selection protocol. |
 | `GET /training-runs/{id}/validation-comparison?other_run_id=UUID` | Paired interval macro-F1 difference (other minus first) for the owner's saved validation evaluations. Returns a 95% percentile interval for matching populations with at least two experiments, or a reason it is unavailable. |
-| `GET /training-runs/{id}/actions` | Paginated validation evaluations on the run's references and publication jobs for its model. `include_final=true` also returns test evaluations of that model on the run's reserved benchmark, identified by `final_benchmark_id`. |
+| `GET /training-runs/{id}/actions` | Paginated validation evaluations on the run's references and publication jobs for its model. An imported run matches the validation population and reference digests recorded in its bundle. `include_final=true` also returns test evaluations of that model on the run's reserved benchmark, identified by `final_benchmark_id`. |
 
 Send `{"run_ids":["RUN_UUID"],"archived":true}` to archive a selection, or
 set `archived` to `false` to restore it. Success returns `204`. Every ID must

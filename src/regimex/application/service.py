@@ -510,6 +510,10 @@ class AnalysisService:
                 first_sha256=first.operation.result_sha256,
                 second_sha256=second.operation.result_sha256,
             ).html
+        except ObjectCapacityError as exc:
+            raise ServiceError(
+                "capacity_limit", "The comparison exceeds the report size limit.", 413
+            ) from exc
         except ValueError as exc:
             raise ObjectIntegrityError(
                 "Saved analyses failed comparison integrity checks."
@@ -536,7 +540,7 @@ class AnalysisService:
     def _verified_result(
         self, principal: Principal, analysis_id: UUID
     ) -> tuple[bytes, AnalysisResult]:
-        record = self.get_analysis(principal, analysis_id)
+        record, summary = self.repository.analysis_with_summary(principal, analysis_id)
         if record.operation.state != "succeeded" or record.result is None:
             raise Conflict("The analysis has no committed successful result.")
         if record.result.get("result_version") != "2.0":
@@ -548,14 +552,25 @@ class AnalysisService:
         ):
             raise ObjectIntegrityError("analysis result bytes differ from the committed result")
         result = AnalysisResult.model_validate_json(payload)
-        snapshot = self.get_snapshot(principal, record.snapshot_id)
         if (
             result.analysis_id != analysis_id
             or result.snapshot_id != record.snapshot_id
-            or result.snapshot_sha256 != snapshot.content_sha256
+            or result.snapshot_sha256 != summary.snapshot_sha256
             or result.model != record.operation.model
+            or hashlib.sha256(
+                json_bytes(result.inference_runtime.model_dump(mode="json"))
+            ).hexdigest()
+            != result.model.inference_policy_sha256
+            or (
+                summary.step_count is not None
+                and (
+                    result.time_grid.step_count != summary.step_count
+                    or tuple(item.instrument_id for item in result.instruments)
+                    != summary.instrument_ids
+                )
+            )
             or (result.source.source_id, result.source.run_id, result.source.snapshot_id)
-            != (snapshot.source_id, snapshot.run_id, snapshot.source_snapshot_id)
+            != (summary.source_id, summary.run_id, summary.source_snapshot_id)
         ):
             raise ObjectIntegrityError("analysis result identity differs from its resource")
         return payload, result

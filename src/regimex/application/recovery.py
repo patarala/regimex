@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable
+from copy import deepcopy
 from datetime import UTC, datetime
 from functools import wraps
 from pathlib import Path
@@ -37,6 +38,7 @@ from regimex.infrastructure.maintenance import (
 )
 from regimex.infrastructure.object_store import LocalObjectStore, ObjectInfo, ObjectStore
 from regimex.infrastructure.s3_object_store import S3ObjectStore
+from regimex.json_input import decode_json
 from regimex.process_lifetime import child_finished, stop_child_group
 from regimex.recovery_contracts import (
     RECOVERY_REVISION,
@@ -312,9 +314,16 @@ def _rewrite_document(
     document: dict[str, JsonValue],
     replacements: dict[str, ObjectInfo],
     old: dict[str, ObjectInfo],
+    *,
+    preserve_fields: bool = True,
 ) -> dict[str, JsonValue]:
     model = _VERSION_FIELDS[table][1]
-    result = _json_object(model.model_validate_json(json_bytes(document)).model_dump(mode="json"))
+    validated = model.model_validate_json(json_bytes(document))
+    # A restore only rotates object generations. Preserve field omission and the
+    # original JSON number types, including in checksummed historical evidence.
+    result = (
+        deepcopy(document) if preserve_fields else _json_object(validated.model_dump(mode="json"))
+    )
     locations: list[tuple[dict[str, JsonValue], str]] = []
     if table in {"regimex_snapshots", "regimex_analysis_reports"}:
         locations = [(result, "object")]
@@ -322,7 +331,7 @@ def _rewrite_document(
         members = _object(result["members"])
         locations = [(result, "manifest"), *((members, key) for key in members)]
     elif table == "regimex_datasets":
-        if result["generation_provenance"] is not None:
+        if result.get("generation_provenance") is not None:
             locations = [(result, "generation_provenance")]
     elif table == "regimex_reference_sets":
         locations = [(_object(item), "object") for item in _list(result["annotations"])]
@@ -333,7 +342,7 @@ def _rewrite_document(
         if info.key not in old or old[info.key] != info:
             raise ValueError("An embedded object reference differs from the backup object ledger.")
         container[key] = replacements[info.key].model_dump(mode="json")
-    return _json_object(model.model_validate_json(json_bytes(result)).model_dump(mode="json"))
+    return result
 
 
 def _table_evidence(
@@ -346,6 +355,7 @@ def _table_evidence(
     deadline: float,
     added_claims: frozenset[tuple[str, str]] = frozenset(),
     pending_restore: bool = False,
+    preserve_fields: bool = True,
 ) -> dict[str, TableEvidence]:
     # Sorting row digests makes the checksum independent of row order without
     # keeping every analysis document in memory.
@@ -432,17 +442,23 @@ def _table_evidence(
                     row["document"] = portable[info.key].model_dump(mode="json")
                 elif table in _VERSION_FIELDS:
                     row["document"] = _rewrite_document(
-                        table, _object(row["document"]), portable, old
+                        table,
+                        _object(row["document"]),
+                        portable,
+                        old,
+                        preserve_fields=preserve_fields,
                     )
                 elif table == "regimex_maintenance_identity":
                     # Restore issues a new installation ID. The manifest records
                     # the source ID separately when verifying the database copy.
                     row = {"singleton": row["singleton"], "physical_identity": "portable"}
                 hashes.append(hashlib.sha256(json_bytes(row)).digest())
+        check_deadline(deadline)
         hashes.sort()
         checksum = hashlib.sha256()
-        for row_hash in hashes:
-            checksum.update(row_hash)
+        for start in range(0, len(hashes), 8192):
+            check_deadline(deadline)
+            checksum.update(b"".join(hashes[start : start + 8192]))
         evidence[table] = TableEvidence(rows=len(hashes), portable_sha256=checksum.hexdigest())
     return evidence
 
@@ -555,6 +571,7 @@ def backup_service(
         objects=objects,
         tables=table_evidence,
         evidence_timezone="UTC",
+        evidence_documents="stored",
         source_maintenance_identity=source_identity,
     )
     data = json_bytes(manifest.model_dump(mode="json"))
@@ -656,9 +673,12 @@ def restore_service(
 ) -> RestoreReceipt:
     attestation = _attestation(attestation)
     deadline = time.monotonic() + limits.timeout_seconds
+    if (backup / "objects").is_symlink():
+        raise ValueError("The archive object directory cannot be a symbolic link.")
     data = _read(backup / "manifest.json", limits.max_manifest_bytes)
     if hashlib.sha256(data).hexdigest() != expected_manifest_sha256:
         raise ValueError("The backup manifest differs from the trusted external digest.")
+    decode_json(data)
     manifest = BackupManifest.model_validate_json(data)
     schema = _schema(manifest.schema_name)
     if any(table.rows > limits.max_rows_per_table for table in manifest.tables.values()):
@@ -776,6 +796,7 @@ def restore_service(
                     limits,
                     expected_revision=manifest.migration_revision,
                     pending_restore=True,
+                    preserve_fields=manifest.evidence_documents == "stored",
                     deadline=deadline,
                 )
                 != manifest.tables
@@ -851,6 +872,7 @@ def restore_service(
                 expected_revision=manifest.migration_revision,
                 added_claims=added_claims,
                 pending_restore=True,
+                preserve_fields=manifest.evidence_documents == "stored",
                 deadline=deadline,
             )
             if current != manifest.tables:

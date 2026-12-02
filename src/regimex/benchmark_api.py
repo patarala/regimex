@@ -71,6 +71,10 @@ class BenchmarkAPIService(Protocol):
 
 
 class FinalEvaluationService(Protocol):
+    def get_final_reference_metadata(
+        self, principal: Principal, reference_set_id: str
+    ) -> ReferenceSetRecord: ...
+
     def import_final_references(
         self,
         principal: Principal,
@@ -205,10 +209,15 @@ def install_benchmark_routes(
             idempotency_key=idempotency_key,
             request_sha256=fingerprint,
         )
-        response.headers["Location"] = (
-            f"/api/v1/reference-sets/{record.references.reference_set_id}"
-        )
+        query = urlencode({"reference_set_id": record.references.reference_set_id})
+        response.headers["Location"] = f"/api/v1/benchmarks/reference-sets/metadata?{query}"
         return _reference(record)
+
+    @app.get("/api/v1/benchmarks/reference-sets/metadata")
+    def final_reference_metadata(
+        reference_set_id: RegistryIdentifier, identity: Identity
+    ) -> ReferenceView:
+        return _reference(administration.get_final_reference_metadata(identity, reference_set_id))
 
     @app.post(
         "/api/v1/benchmarks/history/datasets", openapi_extra=json_body_schema(DatasetHistoryRequest)

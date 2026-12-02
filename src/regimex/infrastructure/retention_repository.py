@@ -200,7 +200,12 @@ class RetentionRepository:
     def events(
         connection: Connection, plan_id: UUID, *, after_event_id: int, limit: int
     ) -> tuple[tuple[CleanupEvent, ...], int | None]:
-        if after_event_id < 0 or not 1 <= limit <= 1000:
+        if (
+            type(after_event_id) is not int
+            or after_event_id < 0
+            or type(limit) is not int
+            or not 1 <= limit <= 1000
+        ):
             raise ValueError("Use a nonnegative event cursor and a page size between 1 and 1000.")
         rows = connection.execute(
             "SELECT event_id,kind,object_key,identity,status,occurred_at "

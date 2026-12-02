@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import JsonValue, TypeAdapter
 
@@ -21,16 +21,18 @@ from regimex.admin_contracts import (
     ReferenceSetRecord,
     TrainingSpec,
 )
+from regimex.application.scratch import private_computation_file
 from regimex.application.service import AnalysisService
 from regimex.application.training_metrics import build_training_metrics
-from regimex.contracts import StrictModel
+from regimex.contracts import MAX_INPUT_BYTES, StrictModel
 from regimex.data_catalog import (
     SourceSnapshot,
+    analysis_profile_hash,
     content_hash,
     create_snapshot_member,
     validate_reference_membership,
 )
-from regimex.directions import DirectionAnnotations
+from regimex.directions import AnalysisConfig, DirectionAnnotations
 from regimex.exports import ExportV2
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.market_identity import DRIFT_SOURCE_ID
@@ -38,7 +40,7 @@ from regimex.model_bundles import verify_model_bundle
 from regimex.model_registry import configured_parameter_count
 from regimex.report_contracts import MAX_REPORT_BYTES
 from regimex.service_contracts import CapacityExceeded, ModelRecord, Principal, SnapshotRecord
-from regimex.storage import digest, json_bytes
+from regimex.storage import digest, json_bytes, read_file
 
 _METRICS = TypeAdapter(dict[str, JsonValue])
 
@@ -63,17 +65,7 @@ def _list(value: JsonValue) -> list[JsonValue]:
 
 
 def _result_path(root: Path, value: JsonValue) -> Path:
-    if (
-        not isinstance(value, str)
-        or Path(value).is_absolute()
-        or ".." in Path(value).parts
-        or not value.startswith("output/")
-    ):
-        raise ValueError("computation output path must remain under its private output directory")
-    path = root / value
-    if path.is_symlink() or not path.is_file():
-        raise ValueError("computation output must be a regular file")
-    return path
+    return private_computation_file(root, value, directory="output")
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,7 +112,7 @@ class AdminResultCommitter:
             return self._training(spec, result)
         if isinstance(spec, EvaluationSpec):
             return self._evaluation(spec, result)
-        if result != {"verified": True}:
+        if result.keys() != {"verified"} or result["verified"] is not True:
             raise ValueError("publication requires a successful saved-model verification")
         self.heartbeat()
         return self.repository.complete_publication(self.run.run_id, self._token)
@@ -130,7 +122,11 @@ class AdminResultCommitter:
 
         manifest = _model(result["manifest"], DatasetManifest)
         entries = _list(result["snapshots"])
-        if manifest.dataset_id != spec.dataset_id or len(entries) != spec.plan.experiment_count:
+        if (
+            manifest.dataset_id != spec.dataset_id
+            or len(entries) != spec.plan.experiment_count
+            or len(manifest.members) != len(entries)
+        ):
             raise ValueError("generation output identity or experiment count differs")
         snapshots = []
         bindings = []
@@ -138,7 +134,18 @@ class AdminResultCommitter:
             item = _dict(raw)
             binding = _model(item["binding"], CatalogBinding)
             path = _result_path(self.root, item["path"])
-            export = ExportV2.model_validate_json(path.read_bytes())
+            export = ExportV2.model_validate_json(read_file(path, MAX_INPUT_BYTES))
+            owner = self.principal.owner_id
+            if (
+                item.get("snapshot_id") != str(binding.snapshot_id)
+                or binding.snapshot_id
+                != uuid5(NAMESPACE_URL, f"regimex-snapshot:{owner}:{export.source.run_id}")
+                or binding.source_namespace
+                != content_hash([owner, export.source.source_id, export.source.run_id])
+            ):
+                raise ValueError("Generated snapshot binding differs from its source run.")
+            if export.time_grid.step_count != spec.plan.step_count:
+                raise ValueError("Generated snapshot differs from the requested time grid.")
             expected_version: str | None = spec.saved_generator_version
             if (
                 export.source.source_id == DRIFT_SOURCE_ID
@@ -236,10 +243,16 @@ class AdminResultCommitter:
         ):
             item = _dict(raw)
             annotations = DirectionAnnotations.model_validate_json(
-                _result_path(self.root, item["path"]).read_bytes()
+                read_file(_result_path(self.root, item["path"]), MAX_INPUT_BYTES)
             )
             if (
-                annotations.policy != references.policy
+                item.get("source_namespace") != reference_member.source_namespace
+                or item.get("snapshot_id") != reference_member.snapshot_id
+                or not annotations.matches_snapshot(
+                    reference_member.snapshot_id, reference_member.export_sha256
+                )
+                or AnalysisConfig.model_validate(annotations.policy_config) != spec.analysis
+                or annotations.policy != references.policy
                 or content_hash(annotations.model_dump(mode="json"))
                 != reference_member.annotations_sha256
             ):
@@ -267,7 +280,7 @@ class AdminResultCommitter:
         from regimex.application.training import CandidateTrainingResult
 
         candidate = _model(result["candidate"], CandidateTrainingResult)
-        bundle_root = self.root / "output/bundle"
+        bundle_root = _result_path(self.root, "output/bundle/manifest.json").parent
         descriptor = self.analysis_service.registry.get(spec.architecture_id)
         bundle_manifest = verify_model_bundle(
             bundle_root,
@@ -276,8 +289,27 @@ class AdminResultCommitter:
             implementation_version=descriptor.implementation_version,
         )
         dataset = self.repository.get_dataset(self.principal, spec.dataset_id)
+        train_refs = self.repository.get_reference_set(self.principal, spec.labels_reference_set_id)
+        validation_refs = self.repository.get_reference_set(
+            self.principal, spec.validation_reference_set_id
+        )
+        evidence = bundle_manifest.training
         if (
-            bundle_manifest.model_version_id != spec.model_version_id
+            candidate.dataset_sha256 != dataset.manifest.content_sha256
+            or candidate.validation_reference_sha256 != validation_refs.references.content_sha256
+            or candidate.training_runtime != spec.training_runtime
+            or candidate.verification_runtime != spec.inference_runtime
+            or evidence.seeds != spec.policy.seeds
+            or evidence.split_manifest_sha256 != dataset.manifest.split_manifest_sha256
+            or evidence.labels != train_refs.references.identity()
+            or evidence.validation_references != validation_refs.references.identity()
+            or evidence.validation_population_sha256 != dataset.manifest.content_sha256
+            or bundle_manifest.analysis_profile != spec.analysis_profile_id
+            or bundle_manifest.analysis_profile_sha256
+            != analysis_profile_hash(validation_refs.references.analysis_profile)
+            or bundle_manifest.decoder_version
+            != validation_refs.references.semantics.decoder_version
+            or bundle_manifest.model_version_id != spec.model_version_id
             or (
                 bundle_manifest.training.mixed_validation.protocol
                 if bundle_manifest.training.mixed_validation
@@ -292,6 +324,17 @@ class AdminResultCommitter:
             or bundle_manifest.training.run_id != str(self.run.run_id)
         ):
             raise ValueError("candidate bundle provenance differs from the training operation")
+        row_counts = {"train": 0, "validation": 0}
+        for member in dataset.manifest.members:
+            if member.partition in row_counts:
+                row_counts[member.partition] += member.step_count * len(member.instrument_ids)
+        if (candidate.fit_statistics.train_rows, candidate.fit_statistics.validation_rows) != (
+            row_counts["train"],
+            row_counts["validation"],
+        ):
+            raise ValueError(
+                "Candidate row counts differ from the training and validation partitions."
+            )
         metrics = build_training_metrics(
             spec,
             bundle_manifest,
@@ -350,6 +393,24 @@ class AdminResultCommitter:
         del data
         if content_hash(metrics) != expected:
             raise ValueError("Evaluation report differs from the computed metrics.")
+        expected_identity = {
+            "scope": "fixed_model_validation"
+            if spec.partition == "validation"
+            else "controlled_final_benchmark",
+            "benchmark_id": spec.benchmark_id,
+            "model_version_id": model.model_version_id,
+            "bundle_sha256": model.bundle_sha256,
+            "dataset_sha256": dataset.manifest.content_sha256,
+            "reference_sha256": evaluation_refs.references.content_sha256,
+            "reference_policy": evaluation_refs.references.policy,
+            "analysis_profile_sha256": evaluation_refs.references.semantics.profile_sha256,
+            "decoder_version": evaluation_refs.references.semantics.decoder_version,
+            "inference_runtime": model.inference_runtime.model_dump(mode="json"),
+        }
+        if any(
+            key not in metrics or metrics[key] != value for key, value in expected_identity.items()
+        ):
+            raise ValueError("Evaluation report provenance differs from the requested evaluation.")
         if spec.partition != "validation" and "validation_examples" in metrics:
             raise ValueError("only validation reports can contain missed interval examples")
         info = self.analysis_service.store.put(

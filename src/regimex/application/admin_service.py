@@ -1,8 +1,7 @@
 """Administrative lifecycle use cases; scientific imports stay in child processes."""
 
-import json
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -92,6 +91,7 @@ from regimex.infrastructure.object_store import (
     ObjectIntegrityError,
 )
 from regimex.infrastructure.preparation_repository import PreparationRepository
+from regimex.json_input import decode_json
 from regimex.market_config import GENERATOR_VERSION
 from regimex.market_identity import (
     DRIFT_SOURCE_ID,
@@ -112,6 +112,7 @@ from regimex.model_registry import (
 from regimex.operations import LaunchSource, OperationFailure
 from regimex.paired_scores import PairedValidationScore, compare_interval_scores
 from regimex.preparation import PreparationPage, PreparationRequest, PreparationView
+from regimex.report_contracts import MAX_REPORT_BYTES
 from regimex.service_contracts import (
     CapacityExceeded,
     Conflict,
@@ -722,8 +723,28 @@ class AdminService:
             principal, development_only=development_only, limit=limit, offset=offset
         )
 
+    def iter_datasets(
+        self,
+        principal: Principal,
+        *,
+        development_only: bool = False,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> Iterator[DatasetRecord]:
+        return self.repository.iter_datasets(
+            principal, development_only=development_only, limit=limit, offset=offset
+        )
+
     def get_reference_set(self, principal: Principal, reference_set_id: str) -> ReferenceSetRecord:
         return self.repository.get_reference_set(principal, reference_set_id)
+
+    def get_final_reference_metadata(
+        self, principal: Principal, reference_set_id: str
+    ) -> ReferenceSetRecord:
+        record = self.repository.get_reference_set(principal, reference_set_id, allow_test=True)
+        if record.references.partition != "test":
+            raise NotFound()
+        return record
 
     def list_reference_sets(
         self,
@@ -734,6 +755,18 @@ class AdminService:
         offset: int = 0,
     ) -> tuple[ReferenceSetRecord, ...]:
         return self.repository.list_reference_sets(
+            principal, dataset_id=dataset_id, limit=limit, offset=offset
+        )
+
+    def iter_reference_sets(
+        self,
+        principal: Principal,
+        *,
+        dataset_id: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> Iterator[ReferenceSetRecord]:
+        return self.repository.iter_reference_sets(
             principal, dataset_id=dataset_id, limit=limit, offset=offset
         )
 
@@ -1009,30 +1042,62 @@ class AdminService:
         )
 
     def get_reference_annotations(
-        self, principal: Principal, reference_set_id: str
+        self,
+        principal: Principal,
+        reference_set_id: str,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> tuple[DirectionAnnotations, ...]:
+        self.repository.database._page(1 if limit is None else limit, offset)
         record = self.get_reference_set(principal, reference_set_id)
         if record.references.partition == "test":
             raise Forbidden("Final reference contents remain sealed.")
         result = []
+        end = None if limit is None else offset + limit
+        selected = zip(
+            record.annotations[offset:end], record.references.members[offset:end], strict=True
+        )
         with tempfile.TemporaryDirectory(
             prefix="reference-read-", dir=self.analysis_service.work_root
         ) as temporary:
             path = Path(temporary) / "annotation.json"
-            for item in record.annotations:
+            for item, member in selected:
+                if item.object.size_bytes > MAX_INPUT_BYTES:
+                    raise ObjectIntegrityError("Stored annotation exceeds the input size limit.")
                 materialize_object(self.analysis_service.store, item.object, path)
-                result.append(DirectionAnnotations.model_validate_json(path.read_bytes()))
+                annotation = DirectionAnnotations.model_validate_json(path.read_bytes())
+                if (
+                    not annotation.matches_snapshot(member.snapshot_id, member.export_sha256)
+                    or annotation.policy != record.references.policy
+                    or annotation.reference_kind != record.references.kind
+                    or annotation.reviewer != record.references.reviewer
+                    or AnalysisConfig.model_validate(annotation.policy_config)
+                    != record.references.analysis_profile
+                ):
+                    raise ObjectIntegrityError(
+                        "Stored annotations differ from their registered reference set."
+                    )
+                result.append(annotation)
                 path.unlink()
         return tuple(result)
 
     def read_evaluation_report(self, principal: Principal, run_id: UUID) -> dict[str, JsonValue]:
         report = self.repository.evaluation_report_object(principal, run_id)
+        if report.size_bytes > MAX_REPORT_BYTES:
+            raise ObjectIntegrityError("Stored evaluation report exceeds its size limit.")
         with tempfile.TemporaryDirectory(
             prefix="evaluation-read-", dir=self.analysis_service.work_root
         ) as temporary:
             path = Path(temporary) / "evaluation.json"
             materialize_object(self.analysis_service.store, report, path)
-            return cast(dict[str, JsonValue], json.loads(path.read_bytes()))
+            try:
+                document = decode_json(path.read_bytes())
+                if not isinstance(document, dict):
+                    raise ValueError("Expected an evaluation object.")
+                return cast(dict[str, JsonValue], document)
+            except ValueError as exc:
+                raise ObjectIntegrityError("Stored evaluation report is invalid.") from exc
 
     def _inputs(
         self, principal: Principal, spec: AdminSpec, root: Path, beat: Callable[[], None]

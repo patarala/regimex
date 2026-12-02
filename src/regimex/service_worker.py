@@ -13,6 +13,7 @@ from procrastinate.jobs import Job
 
 from regimex.application.service import AnalysisService
 from regimex.infrastructure.database import DatabaseRepository
+from regimex.infrastructure.maintenance import service_application_name
 from regimex.service_settings import ServiceSettings
 
 if TYPE_CHECKING:
@@ -64,7 +65,7 @@ def create_worker_app(
     connector = procrastinate.PsycopgConnector(
         conninfo=settings.database_dsn.get_secret_value(),
         kwargs={
-            "application_name": "regimex",
+            "application_name": service_application_name(settings.database_schema),
             "options": f"-csearch_path={settings.database_schema} -cstatement_timeout=10000",
             "connect_timeout": 5,
         },

@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from threading import Event, Thread
-from time import monotonic
+from time import monotonic, sleep
 from typing import BinaryIO
 from uuid import UUID
 
@@ -106,6 +106,8 @@ def relay_training_progress(
             # rows, limiting how long a busy database can delay retiring the attempt.
             if stop.wait(delay) and drain_until is None:
                 drain_until = monotonic() + _FINAL_DRAIN_SECONDS
+            if drain_until is not None and monotonic() >= drain_until:
+                return
             try:
                 if not rows:
                     rows, end = _read_batch(path, offset)
@@ -120,6 +122,11 @@ def relay_training_progress(
                 if delay != _RETRY_SECONDS:
                     _LOG.warning("Live training metrics temporarily unavailable for run %s", run_id)
                 delay = _RETRY_SECONDS
+                if drain_until is not None:
+                    # stop is already set, so Event.wait() would spin on a down database.
+                    # Retry a lost acknowledgement with the same cursor within the drain budget.
+                    sleep(min(0.1, max(0, drain_until - monotonic())))
+                    continue
             except StaleAttempt:
                 return
             except OSError, ValueError, psycopg.Error, ServiceError:
