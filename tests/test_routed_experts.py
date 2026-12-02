@@ -134,6 +134,8 @@ def test_router_calibration_does_not_score_unlabeled_parts_of_an_instrument() ->
     )
     with pytest.raises(ValueError, match="invalid class scores"):
         action_utilities(reference, decoder, temporal[:-1], temporal[:-1])
+    with pytest.raises(ValueError, match="invalid class scores"):
+        action_utilities(reference, decoder, temporal, temporal.astype(bool))
     segment = temporal.copy()
     segment[8:24] = [0.0, 0.0, 1.0]
     np.testing.assert_array_equal(

@@ -112,8 +112,9 @@ draw. Estimating a paired interval requires at least two experiments per source.
 Offline comparison reports present the same equal-source difference by default
 when both evaluations use it. Choose **Pooled interval macro-F1** to compare
 the scores obtained from all interval counts together. Other pairs use the
-pooled score. The paired interval
-describes variation across validation experiments with these weights and labels.
+pooled score. Both interfaces draw the same experiment indices for both models
+from their per-experiment counts. Saving marginal bootstrap draws in an
+evaluation does not affect the paired interval.
 
 ## Compare models
 

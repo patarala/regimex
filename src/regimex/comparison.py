@@ -594,12 +594,7 @@ def _paired_comparison(reference: _Evaluation, candidate: _Evaluation) -> dict[s
             counts(candidate),
             repetitions=reference.confidence_intervals.repetitions,
             seed=reference.confidence_intervals.seed,
-            index_samples=None
-            if (
-                reference.confidence_intervals.segment_draws_pcg64 is not None
-                and candidate.confidence_intervals.segment_draws_pcg64 is not None
-            )
-            else paired_draws(
+            index_samples=paired_draws(
                 reference.experiment_count,
                 reference.confidence_intervals.repetitions,
                 reference.confidence_intervals.seed,

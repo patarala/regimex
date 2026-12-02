@@ -44,9 +44,10 @@ comparison above averaged three checkpoint scores per width.
 | TCN, 64 channels | 47 | Update 32 | 0.6893 |
 
 The 48-channel model scored highest again. Its advantage over the 32-channel
-model was 0.0691. The paired 95% bootstrap interval ranged from −0.0109 to
-+0.1544, allowing either model to lead on another sample. The interval uses
-2,000 draws of whole experiments with seed 1729 and keeps every instrument
+model was 0.0691. The paired 95% bootstrap interval ranges from −0.0085 to
++0.1559 when each draw retains the design of 32 experiments per length.
+The original pooled resampling gave −0.0109 to +0.1544. Both calculations
+use 2,000 draws of whole experiments with seed 1729 and keep every instrument
 with its experiment. It describes sampling uncertainty for these two frozen
 models on this simulator.
 

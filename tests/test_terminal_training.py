@@ -213,7 +213,9 @@ def test_external_evidence_rejects_ambiguous_json(tmp_path: Path, data: bytes) -
         read_evidence_file(path)
 
 
-@pytest.mark.parametrize("detail", ["class_counts", "short_rate", "probabilities", "stratum"])
+@pytest.mark.parametrize(
+    "detail", ["class_counts", "short_rate", "probabilities", "stratum", "integer_score"]
+)
 def test_full_native_report_cannot_hide_conflicting_diagnostics(
     tmp_path: Path, detail: str
 ) -> None:
@@ -227,6 +229,7 @@ def test_full_native_report_cannot_hide_conflicting_diagnostics(
     bad: dict[str, dict[str, object]] = {
         "class_counts": {"interval_per_class": per_class},
         "short_rate": {"short_sideways_recall": 0.0},
+        "integer_score": {"sideways_precision": 10**500},
         "probabilities": {"probabilities": {"rows": 1, "brier": 0.0, "log_loss": 0.0}},
         "stratum": {
             "by_length": {"256": {"interval_macro_f1": 1.0, "interval_per_class": per_class}}

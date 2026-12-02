@@ -131,10 +131,10 @@ def action_utilities(
             )
         end = span.stop
     probabilities_valid(segment, length)
+    probabilities_valid(temporal, length)
     if np.array_equal(segment, temporal):
         # Every routing action gives the same distribution, so all centered utilities are zero.
         return np.zeros(len(MIXTURE_WEIGHTS), dtype=np.float64)
-    probabilities_valid(temporal, length)
     expected = [[s for s in reference if s.direction == name] for name in DIRECTION_NAMES]
     windows: list[tuple[int, int]] = []
     for span in reference:

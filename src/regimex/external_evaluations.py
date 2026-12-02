@@ -2,6 +2,7 @@
 
 import hashlib
 import math
+import sys
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -133,8 +134,7 @@ def _check_native_counts(
             if (
                 not support
                 or type(value) not in (int, float)
-                or not math.isfinite(value)
-                or not 0 <= value <= maximum
+                or not 0 <= value <= min(maximum, sys.float_info.max)
             ):
                 raise ValueError("Invalid native probability score")
 
@@ -165,6 +165,7 @@ def _check_fraction(value: object, numerator: int, denominator: int) -> None:
         denominator == 0
         or isinstance(value, bool)
         or not isinstance(value, (int, float))
+        or not 0 <= value <= 1
         or not math.isclose(value, numerator / denominator, abs_tol=1e-12)
     ):
         raise ValueError("Rate disagrees with its supporting counts")

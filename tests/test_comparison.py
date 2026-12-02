@@ -362,6 +362,14 @@ def test_paired_download_is_invariant_to_experiment_order_and_negates_on_swap(
     from regimex.paired_scores import compare_interval_scores
 
     web = compare_interval_scores(first, second)
+    if saved_draws:
+        expected = compare_interval_scores(first, first)
+        reordered = copy.deepcopy(first)
+        sampling = cast(dict[str, JsonValue], reordered["confidence_intervals"])
+        cast(list[JsonValue], sampling["segment_draws_pcg64"]).reverse()
+        assert compare_interval_scores(first, reordered) == expected
+        sampling.pop("segment_draws_pcg64")
+        assert compare_interval_scores(first, reordered) == expected
     assert web.status == "available" and web.experiment_count == 3
     interval_score = forward["metrics"]["segment_macro_f1"]
     assert web.delta == pytest.approx(interval_score["delta"])

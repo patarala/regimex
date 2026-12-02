@@ -13,7 +13,7 @@ from regimex.backends.baseline import BaselineBackend
 from regimex.backends.tcn import TCNBackend
 from regimex.backends.tcn_update_records import UpdateHistoryRecord
 from regimex.data_catalog import DatasetManifest, RawTrainingData, load_training_data, seal_dataset
-from regimex.directions import AnalysisConfig
+from regimex.directions import PREVIOUS_DIRECTION_POLICY, AnalysisConfig
 from regimex.model_registry import ArchitectureRegistry, FixedUpdatePolicy, TrainingRuntime
 from regimex.storage import json_bytes
 from regimex.terminal_training import register_completed_bundle
@@ -76,8 +76,12 @@ def best_checkpoints(model_dir: Path) -> list[dict[str, int | float]]:
 
 
 def training_data(corpus: Corpus) -> RawTrainingData:
-    train, training_labels = corpus.references("train", profile=PROFILE)
-    validation, validation_labels = corpus.references("validation", profile=PROFILE)
+    train, training_labels = corpus.references(
+        "train", profile=PROFILE, policy=PREVIOUS_DIRECTION_POLICY
+    )
+    validation, validation_labels = corpus.references(
+        "validation", profile=PROFILE, policy=PREVIOUS_DIRECTION_POLICY
+    )
     annotations = training_labels | validation_labels
     return load_training_data(
         corpus.dataset,
@@ -129,6 +133,7 @@ def compare(output: Path) -> None:
         output / "plan.json",
         {
             "widths": list(WIDTHS),
+            "reference_policy": PREVIOUS_DIRECTION_POLICY,
             "comparison_script_sha256": sha256(Path(__file__)),
             "dataset_sha256": DATASET_SHA256,
             "populations": [p.model_dump(mode="json") for p in POPULATIONS],

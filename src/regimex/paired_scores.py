@@ -258,15 +258,11 @@ def compare_interval_scores(
     else:
         scores = scores_for(population)
         if size > 1:
-            left_draws = sampling.segment_draws_pcg64
-            right_draws = b.confidence_intervals.segment_draws_pcg64
-            if left_draws is not None and right_draws is not None:
-                values = sorted(y - x for x, y in zip(left_draws, right_draws, strict=True))
-            else:
-                for sample in paired_draws(size, sampling.repetitions, sampling.seed):
-                    first_score, second_score = scores_for(sample)
-                    values.append(second_score - first_score)
-                values.sort()
+            # Marginal draw vectors do not record which experiments formed each draw.
+            for sample in paired_draws(size, sampling.repetitions, sampling.seed):
+                first_score, second_score = scores_for(sample)
+                values.append(second_score - first_score)
+            values.sort()
 
     interval = _percentile_interval(values) if values else None
     return PairedValidationScore(
