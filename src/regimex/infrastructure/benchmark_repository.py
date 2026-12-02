@@ -13,6 +13,7 @@ from regimex.benchmark_contracts import (
     FinalEvaluationGrant,
     FrozenChoice,
     RegistryState,
+    benchmark_member,
     dataset_identity_keys,
     require_selection_dataset,
 )
@@ -58,24 +59,25 @@ class BenchmarkRepository:
         keys: set[tuple[str, ...]],
         inventory: Literal["reserved", "history"],
     ) -> bool:
-        catalog = (
-            "regimex_benchmark_bindings"
-            if inventory == "reserved"
-            else "regimex_benchmark_history_datasets"
-        )
+        if inventory == "reserved":
+            catalog = "regimex_benchmark_bindings"
+            digest = sql.SQL("c.document->>'dataset_sha256'")
+        else:
+            catalog = "regimex_benchmark_history_datasets"
+            digest = sql.SQL("c.dataset_sha256")
         # A manifest can describe 10,000 snapshots. Fetch the next only after checking this one.
         with connection.cursor(name="regimex_dataset_overlap") as rows:
             rows.itersize = 1
             rows.execute(
                 sql.SQL(
-                    f"SELECT {_DATASET_COLUMNS},c.owner_id FROM {{}} c "
+                    f"SELECT {_DATASET_COLUMNS},c.owner_id,{{}} FROM {{}} c "
                     "JOIN regimex_datasets d USING(dataset_id)"
-                ).format(sql.Identifier(catalog))
+                ).format(digest, sql.Identifier(catalog))
             )
             for row in rows:
-                previous = _dataset_record(row[:-1])
-                if previous.owner_id != row[-1]:
-                    raise Conflict("The dataset belongs to another benchmark catalog owner.")
+                previous = _dataset_record(row[:-2])
+                if previous.owner_id != row[-2] or previous.manifest.content_sha256 != row[-1]:
+                    raise Conflict("The dataset differs from its benchmark catalog binding.")
                 if exposure_keys_overlap(keys, dataset_identity_keys(previous.manifest.members)):
                     return True
         return False
@@ -83,6 +85,7 @@ class BenchmarkRepository:
     def get_registry(self, principal: Principal) -> RegistryState:
         self.database._admin(principal)
         with self.database.connection() as connection:
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             return self.load(connection)
 
     def change(self, principal: Principal, transition: Transition) -> RegistryState:
@@ -184,13 +187,20 @@ class BenchmarkRepository:
             )
 
     @staticmethod
-    def require_reserved_seed_groups(connection: Connection, view: BenchmarkView) -> None:
-        dataset = AdminRepository._dataset(
+    def require_reserved_seed_groups(
+        connection: Connection, view: BenchmarkView, dataset: DatasetRecord | None = None
+    ) -> None:
+        dataset = dataset or AdminRepository._dataset(
             connection, view.binding.owner_id, view.binding.dataset_id
         )
         if dataset.manifest.content_sha256 != view.binding.dataset_sha256:
             raise Conflict("The reserved split differs from its benchmark dataset.")
         require_selection_dataset(dataset.manifest)
+        reserved = tuple(
+            benchmark_member(item) for item in dataset.manifest.members if item.partition == "test"
+        )
+        if reserved != view.reservation.members:
+            raise Conflict("The reserved test population differs from the benchmark dataset.")
 
     @staticmethod
     def _selection_is_open(reservation: BenchmarkReservation) -> bool:
@@ -213,7 +223,8 @@ class BenchmarkRepository:
             dataset.owner_id == owner_id
             and row == (dataset.manifest.content_sha256,)
             and any(
-                item.dataset_sha256 == dataset.manifest.content_sha256
+                (item.dataset_id, item.dataset_sha256)
+                == (dataset.dataset_id, dataset.manifest.content_sha256)
                 for item in state.registry.history
             )
         )
@@ -241,7 +252,8 @@ class BenchmarkRepository:
                 return ()
             with stream_rows(
                 connection,
-                f"SELECT b.benchmark_id,c.benchmark_id,{_DATASET_COLUMNS} "
+                "SELECT b.benchmark_id,c.benchmark_id,b.document->>'dataset_sha256',"
+                f"{_DATASET_COLUMNS} "
                 "FROM regimex_benchmark_bindings b JOIN regimex_datasets d "
                 "ON d.dataset_id=b.dataset_id AND d.owner_id=b.owner_id "
                 "LEFT JOIN regimex_benchmark_choices c ON c.benchmark_id=b.benchmark_id "
@@ -249,10 +261,12 @@ class BenchmarkRepository:
                 (principal.owner_id, candidates),
             ) as rows:
                 eligible = []
-                for benchmark_id, frozen_id, *dataset_row in rows:
+                for benchmark_id, frozen_id, registered_digest, *dataset_row in rows:
                     if frozen_id is not None:
                         raise Conflict("The benchmark freeze and immutable model binding disagree.")
                     reserved = _dataset_record(tuple(dataset_row))
+                    if reserved.manifest.content_sha256 != registered_digest:
+                        raise Conflict("The reserved split differs from its benchmark dataset.")
                     if reserved.manifest.has_modeling_groups:
                         eligible.append(str(benchmark_id))
             return tuple(eligible)
@@ -366,6 +380,7 @@ class BenchmarkRepository:
             raise Forbidden(
                 "Final evaluation differs from its frozen model, dataset or references."
             )
+        cls.require_reserved_seed_groups(connection, view, dataset)
         return FinalEvaluationGrant(
             **binding.model_dump(exclude={"partition"}),
             model_version_id=frozen.model_version_id,

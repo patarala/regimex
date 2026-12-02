@@ -30,6 +30,7 @@ from regimex.benchmarks import (
     DirectionSemantics,
     PartitionMembership,
     ReferenceProvenance,
+    _member_keys,
     attest_history,
     freeze_choices,
     open_benchmark,
@@ -127,7 +128,13 @@ class BenchmarkService:
             "WHERE dataset_id=%s AND owner_id=%s",
             (dataset_id, principal.owner_id),
         ).fetchone()
-        if existing == (dataset.manifest.content_sha256,):
+        if existing is not None:
+            if existing != (dataset.manifest.content_sha256,) or not any(
+                (entry.dataset_id, entry.dataset_sha256)
+                == (dataset.dataset_id, dataset.manifest.content_sha256)
+                for entry in state.registry.history
+            ):
+                raise Conflict("The development history differs from its catalog binding.")
             return state
         keys = dataset_identity_keys(dataset.manifest.members)
         if self.repository.overlaps_registered_datasets(connection, keys, "reserved"):
@@ -141,9 +148,24 @@ class BenchmarkService:
                 for member in dataset.manifest.members
             ),
         )
-        registry = register_history(state.registry, history)
-        # Append first so the immutable source-run binding can reference its
-        # exact journal revision. The enclosing transaction commits both.
+        prior = next(
+            (
+                entry
+                for entry in state.registry.history
+                if entry.dataset_sha256 == history.dataset_sha256
+            ),
+            None,
+        )
+        if prior is not None and (prior.dataset_id, prior.memberships) != (
+            dataset_id,
+            history.memberships,
+        ):
+            raise Conflict("The imported exposure history differs from the local dataset.")
+        registry = (
+            state.registry if prior is not None else register_history(state.registry, history)
+        )
+        # Bind the local source runs to a revision containing the exposure event.
+        # An exposure already imported from outside needs no new journal event.
         updated = self.repository.append(connection, state, registry)
         connection.execute(
             "INSERT INTO regimex_benchmark_history_datasets "
@@ -178,6 +200,9 @@ class BenchmarkService:
                     raise Conflict(
                         "An imported history identity already has other immutable metadata."
                     )
+            keys = {key for row in history.memberships for key in _member_keys(row.member)}
+            if self.repository.overlaps_registered_datasets(connection, keys, "reserved"):
+                raise Conflict("Imported exposure history overlaps a reserved benchmark dataset.")
             return register_history(state.registry, history)
 
         return self._change(principal, transition)
@@ -310,6 +335,7 @@ class BenchmarkService:
     ) -> TrainingInventorySummary:
         self.database._admin(principal)
         with self.database.connection() as connection:
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             state = self.repository.load(connection)
             development = self.admin_repository._dataset(connection, principal.owner_id, dataset_id)
             final = self.admin_repository._dataset(connection, principal.owner_id, final_dataset_id)
@@ -338,11 +364,15 @@ class BenchmarkService:
             )
             if prior is not None:
                 view = self.repository.view(connection, state, principal.owner_id, benchmark_id)
+                development = self.admin_repository._dataset(
+                    connection, principal.owner_id, request.dataset_id
+                )
                 if (
                     view.binding.dataset_id != request.final_dataset_id
                     or view.binding.reference_set_id != request.final_reference_set_id
                     or not any(
-                        item.dataset_id == request.dataset_id
+                        (item.dataset_id, item.dataset_sha256)
+                        == (development.dataset_id, development.manifest.content_sha256)
                         for item in state.registry.history[: prior.history_count]
                     )
                     or prior.selection_started_at is None
@@ -351,6 +381,7 @@ class BenchmarkService:
                 if prior.freeze is not None or prior.opened_at is not None:
                     raise Conflict("This benchmark has completed model selection.")
                 self.repository.require_inventory_scope(state, view)
+                self.repository.require_reserved_seed_groups(connection, view)
                 if prior.reference.semantics != CURRENT_TRAINING_SEMANTICS:
                     raise Conflict("This benchmark uses an earlier training profile.")
                 return view
@@ -428,6 +459,7 @@ class BenchmarkService:
         def transition(connection: Connection, state: RegistryState) -> BenchmarkRegistry:
             view = self.repository.view(connection, state, principal.owner_id, benchmark_id)
             self.repository.require_inventory_scope(state, view)
+            self.repository.require_reserved_seed_groups(connection, view)
             active = connection.execute(
                 "SELECT 1 FROM regimex_admin_runs a JOIN regimex_operations o "
                 "ON a.operation_id=o.operation_id WHERE a.kind='training' "
@@ -511,6 +543,7 @@ class BenchmarkService:
         def transition(connection: Connection, state: RegistryState) -> BenchmarkRegistry:
             view = self.repository.view(connection, state, principal.owner_id, benchmark_id)
             self.repository.require_inventory_scope(state, view)
+            self.repository.require_reserved_seed_groups(connection, view)
             return open_benchmark(state.registry, benchmark_id, at=_event_time(state.registry))
 
         self._change(principal, transition)

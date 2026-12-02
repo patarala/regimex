@@ -26,7 +26,7 @@ from regimex.admin_contracts import (
     ReferenceSetRecord,
     TrainingSpec,
 )
-from regimex.benchmark_contracts import TrainingPreparation
+from regimex.benchmark_contracts import TrainingPreparation, benchmark_member
 from regimex.benchmarks import (
     BenchmarkMember,
     DatasetHistory,
@@ -1000,3 +1000,44 @@ def test_benchmark_cards_bind_reservation_and_freeze_to_catalog_rows(
                     connection, service.repository.load(connection), principal().owner_id, "fresh"
                 )
             connection.rollback()
+
+
+def test_exposure_import_after_reservation_checks_unexposed_partitions(
+    service: BenchmarkService, tmp_path: Path
+) -> None:
+    owner = principal()
+    _, final = reserved(service, tmp_path)
+    prior = service.get_registry(owner)
+    member = next(item for item in final.manifest.members if item.partition == "train")
+    history = DatasetHistory(
+        dataset_id="outside",
+        dataset_sha256="c" * 64,
+        recorded_at=datetime.now(UTC),
+        memberships=(PartitionMembership(partition="external", member=benchmark_member(member)),),
+    )
+    with pytest.raises(Conflict, match="overlaps"):
+        service.import_history(owner, history)
+    assert service.get_registry(owner) == prior
+
+
+def test_imported_history_can_bind_identical_local_dataset_without_duplicate_exposure(
+    service: BenchmarkService, tmp_path: Path
+) -> None:
+    owner = principal()
+    local = dataset(service, tmp_path, "returning", 1)
+    history = DatasetHistory(
+        dataset_id=local.dataset_id,
+        dataset_sha256=local.manifest.content_sha256,
+        recorded_at=datetime.now(UTC),
+        memberships=tuple(
+            PartitionMembership(partition=item.partition, member=benchmark_member(item))
+            for item in local.manifest.members
+        ),
+    )
+    imported = service.import_history(owner, history)
+    assert service.register_dataset_history(owner, local.dataset_id) == imported
+    assert service.register_dataset_history(owner, local.dataset_id) == imported
+    with service.database.connection() as connection:
+        assert connection.execute(
+            "SELECT dataset_id FROM regimex_benchmark_history_datasets"
+        ).fetchall() == [(local.dataset_id,)]
