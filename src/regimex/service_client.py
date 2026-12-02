@@ -159,7 +159,7 @@ async def _checked_body(
                 message += " " + detail
         raise RuntimeError(message)
     if actual_type != media_type:
-        raise ValueError(f"Expected a {media_type} response from the service.")
+        raise ValueError(f"Expected the service to return Content-Type {media_type}.")
     if attachment is not None:
         disposition = Message()
         disposition["Content-Disposition"] = response.headers.get("content-disposition", "")

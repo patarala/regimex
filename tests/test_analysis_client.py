@@ -930,3 +930,34 @@ def test_ca_file_is_applied_to_the_service_connection(
 
     asyncio.run(open_service())
     assert ca in contexts
+
+
+@pytest.mark.parametrize(
+    ("headers", "message"),
+    [
+        (
+            [("Content-Type", "application/json; charset=utf-8"), ("Content-Type", "text/html")],
+            "Content-Type application/json",
+        ),
+        (
+            [
+                ("Content-Type", "application/json"),
+                ("Transfer-Encoding", "chunked"),
+                ("Content-Length", "2"),
+            ],
+            "conflicting message lengths",
+        ),
+    ],
+)
+def test_ambiguous_status_responses_cannot_authorize_downloads(
+    command: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    headers: list[tuple[str, str]],
+    message: str,
+) -> None:
+    def ambiguous(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, headers=headers, stream=httpx2.ByteStream(b"{}"))
+
+    mock_http(monkeypatch, ambiguous)
+    result = CliRunner().invoke(app, [*command, "--analysis-id", ANALYSIS_ID])
+    assert result.exit_code == 1 and message in result.output
