@@ -103,23 +103,28 @@ class Exchange:
             {id(w.assets) for w in wallets}
         ) != len(wallets):
             raise ValueError("Each participant requires independent wallet balances")
-        self.wallets = wallets
+        self.wallets = wallets.copy()
         self.last = list(initial_prices)
         self.history: list[list[int]] = [[] for _ in initial_prices]
         self.bids: list[list[tuple[int, int, Order]]] = [[] for _ in initial_prices]
         self.asks: list[list[tuple[int, int, Order]]] = [[] for _ in initial_prices]
         self.next_order = 0
+        balances = []
         for wallet in wallets:
-            wallet.cash = _integer_unit(wallet.cash)
-            wallet.assets[:] = [_integer_unit(asset) for asset in wallet.assets]
+            cash = _integer_unit(wallet.cash)
+            assets = [_integer_unit(asset) for asset in wallet.assets]
             if (
-                wallet.cash < 0
-                or len(wallet.assets) != len(initial_prices)
-                or any(value < 0 for value in wallet.assets)
+                cash < 0
+                or len(assets) != len(initial_prices)
+                or any(value < 0 for value in assets)
                 or wallet.reserved_cash
                 or any(wallet.reserved_assets)
             ):
                 raise ValueError("initial wallets must contain nonnegative unreserved balances")
+            balances.append((cash, assets))
+        for wallet, (cash, assets) in zip(wallets, balances, strict=True):
+            wallet.cash = cash
+            wallet.assets[:] = assets
             wallet.reserved_cash = 0
             wallet.reserved_assets = [0] * len(initial_prices)
         self.initial_cash = sum(wallet.cash for wallet in wallets)
@@ -395,6 +400,8 @@ def simulate(
     record_events: bool = False,
     generator_version: GeneratorVersion = GENERATOR_VERSION,
 ) -> MarketRun:
+    if generator_version not in ("4.0", GENERATOR_VERSION):
+        raise ValueError("Unsupported market generator version")
     order_price = _order_price_v4_0 if generator_version == "4.0" else _order_price
     profiles = [profile for profile in config.profiles for _ in range(profile.count)]
     profiles.append(config.test_participant)
@@ -412,6 +419,9 @@ def simulate(
             )
             for profile in profiles
         ],
+    )
+    history_depth = max(
+        (p.trend_window_trades + 1 for p in profiles if p.strategy == "trend"), default=0
     )
     rngs = [
         np.random.Generator(np.random.PCG64(np.random.SeedSequence([seed, i])))
@@ -458,6 +468,11 @@ def simulate(
             counts[instrument][0] += len(result.trades)
             volumes[instrument][0] += sum(trade.lots for trade in result.trades)
         for i, instrument_info in enumerate(instruments):
+            # Strategies only read the latest trade and their own lag. Trim in batches
+            # to keep long simulations bounded without moving the buffer after each fill.
+            history = exchange.history[i]
+            if len(history) > 2 * history_depth:
+                del history[: len(history) - history_depth]
             observations.append(
                 Observation(
                     instrument_id=instrument_info.instrument_id,

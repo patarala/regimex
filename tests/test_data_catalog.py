@@ -839,3 +839,17 @@ def test_valid_raw_training_data_preserves_independent_reference_sources_on_reva
     assert revalidated.labels.kind == "automatic"
     assert revalidated.validation_references.kind == "human"
     assert RawTrainingData.model_validate_json(original.model_dump_json()) == original
+
+
+def test_duplicate_training_observations_cannot_cross_expert_calibration_groups() -> None:
+    original = raw_training_data()
+    first = original.train[0]
+    alias = first.model_copy(update={"source_namespace": "another-upload"})
+    same = original.model_copy(
+        update={"train": (first, alias), "training_groups": ("a" * 64, "a" * 64)}
+    )
+    assert RawTrainingData.model_validate(same).train == (first, alias)
+    with pytest.raises(ValueError, match="calibration group"):
+        RawTrainingData.model_validate(
+            same.model_copy(update={"training_groups": ("a" * 64, "b" * 64)})
+        )

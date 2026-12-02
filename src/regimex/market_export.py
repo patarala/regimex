@@ -1,6 +1,8 @@
 """Produce sealed observation exports from the native market simulator."""
 
-from regimex.contracts import Producer
+from pydantic import TypeAdapter
+
+from regimex.contracts import Producer, Seed
 from regimex.exports import (
     ExportInstrument,
     ExportObservation,
@@ -19,6 +21,8 @@ from regimex.market_config import GENERATOR_VERSION, GeneratorVersion, MarketCon
 from regimex.market_identity import sampled_configuration, sampled_run_id
 from regimex.market_sampling import sample_market
 
+_SEED = TypeAdapter(Seed)
+
 
 def simulate_export(
     market: MarketConfig,
@@ -29,30 +33,33 @@ def simulate_export(
     run_id: str,
     generator_version: GeneratorVersion = GENERATOR_VERSION,
 ) -> tuple[ExportV2, MarketAudit]:
+    seed = _SEED.validate_python(seed, strict=True)
+    time_grid = ModelTimeGrid(
+        origin=0.0,
+        unit="simulation_step",
+        bin_width=1.0,
+        completed_horizon=steps,
+        step_count=steps,
+        interval_bounds="[start,stop)",
+        terminal_bin="full_bins_only",
+    )
+    source = SourceIdentity(
+        source_id="regimex-exchange",
+        source_version=generator_version,
+        configuration_id=configuration_id,
+        run_id=run_id,
+        snapshot_id=run_id,
+        state_revision="completed-1",
+        run_status="completed",
+        consistency="atomic_completed_snapshot",
+    )
     run = simulate(market, seed, steps, generator_version=generator_version)
     export = seal_export(
         ExportPayloadV2(
             schema_version="2.1",
-            source=SourceIdentity(
-                source_id="regimex-exchange",
-                source_version=generator_version,
-                configuration_id=configuration_id,
-                run_id=run_id,
-                snapshot_id=run_id,
-                state_revision="completed-1",
-                run_status="completed",
-                consistency="atomic_completed_snapshot",
-            ),
+            source=source,
             producer=Producer(name="regimex-exchange", version=generator_version),
-            time_grid=ModelTimeGrid(
-                origin=0.0,
-                unit="simulation_step",
-                bin_width=1.0,
-                completed_horizon=float(steps),
-                step_count=steps,
-                interval_bounds="[start,stop)",
-                terminal_bin="full_bins_only",
-            ),
+            time_grid=time_grid,
             capabilities=SourceCapabilities(
                 execution_prices="complete",
                 trade_aggregates="complete",

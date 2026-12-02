@@ -379,3 +379,88 @@ def test_numpy_integer_order_cannot_overflow_the_wallet_reservation() -> None:
     lot_count = np.int64(4)
     assert not exchange.submit(0, 0, "buy", price, lot_count).accepted  # type: ignore[arg-type]
     assert exchange.wallets[0].cash == 1000 and exchange.wallets[0].reserved_cash == 0
+
+
+def test_exchange_order_ownership_survives_reordering_the_callers_wallet_list() -> None:
+    wallets = [Wallet(1000, [10]), Wallet(1000, [10])]
+    seller, buyer = wallets
+    exchange = Exchange((100,), wallets)
+    exchange.submit(0, 0, "sell", 99, 2)
+    wallets.reverse()
+    exchange.submit(1, 0, "buy", 100, 2)
+    assert (seller.assets, seller.cash) == ([8], 1198)
+    assert (buyer.assets, buyer.cash) == ([12], 802)
+    exchange.check_invariants()
+
+
+def test_rejected_exchange_initialization_does_not_change_supplied_balances() -> None:
+    first = Wallet(42, [2])
+    with pytest.raises(ValueError, match="nonnegative"):
+        Exchange((5,), [first, Wallet(-1, [2])])
+    assert first == Wallet(42, [2])
+
+
+def test_market_simulation_discards_trades_older_than_every_strategy_lookback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from regimex import market
+
+    seller = ParticipantProfile(
+        count=1,
+        buy_probability=0,
+        sell_probability=1,
+        hold_probability=0,
+        volume_lots=(1, 1),
+        price_offset_bps=(0, 0),
+    )
+    buyer = seller.model_copy(update={"buy_probability": 1.0, "sell_probability": 0.0})
+    trend = ParticipantProfile(count=1, strategy="trend", trend_window_trades=2)
+    original = market.trend_action
+    sizes = []
+
+    def action(history: list[int], window: int, threshold: float) -> market.Side | None:
+        sizes.append(len(history))
+        return original(history, window, threshold)
+
+    monkeypatch.setattr(market, "trend_action", action)
+    run = simulate(MarketConfig(profiles=(seller, buyer), test_participant=trend), 567, 64)
+    assert run.audit.trades == 64
+    assert max(sizes) < 10
+    assert all(row.last_price == 100 for row in run.observations)
+
+
+def test_native_sample_seed_must_be_representable_in_its_split_group() -> None:
+    from regimex.market_export import sample_snapshot
+
+    with pytest.raises(ValueError):
+        sample_snapshot(seed=2**32, steps=3, instruments=1)
+
+
+@pytest.mark.parametrize("metadata", [{"steps": 4097}, {"configuration_id": ""}])
+def test_bad_export_metadata_is_rejected_before_market_simulation(
+    monkeypatch: pytest.MonkeyPatch, metadata: dict[str, object]
+) -> None:
+    from importlib import import_module
+
+    mod = import_module("regimex.market_export")
+    monkeypatch.setattr(
+        mod, "simulate", lambda *a, **k: pytest.fail("Simulated an unexportable configuration")
+    )
+    arguments = {"steps": 2, "seed": 24, "configuration_id": "config", "run_id": "run"} | metadata
+    with pytest.raises(ValueError):
+        mod.simulate_export(MarketConfig(), **arguments)
+
+
+def test_unknown_generator_version_cannot_be_recorded_as_a_native_run() -> None:
+    from importlib import import_module
+
+    mod = import_module("regimex.market_export")
+    with pytest.raises(ValueError, match="generator version"):
+        mod.simulate_export(
+            MarketConfig(),
+            seed=17,
+            steps=2,
+            configuration_id="A",
+            run_id="B",
+            generator_version="999",
+        )

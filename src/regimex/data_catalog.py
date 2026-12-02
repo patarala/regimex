@@ -404,6 +404,7 @@ class RawTrainingData(CatalogRecord):
         identities: set[tuple[str, str]] = set()
         partition_by_run: dict[tuple[str, str, str], str] = {}
         partition_by_digest: dict[str, str] = {}
+        calibration_by_key: dict[tuple[str, ...], str] = {}
         for partition, samples, identity in (
             ("train", self.train, self.labels),
             ("validation", self.validation, self.validation_references),
@@ -411,7 +412,7 @@ class RawTrainingData(CatalogRecord):
             identity = ReferenceIdentity.model_validate_json(identity.model_dump_json())
             if identity.direction_semantics_sha256 != semantics_sha256:
                 raise ValueError("training reference identity has incompatible direction semantics")
-            for sample in samples:
+            for index, sample in enumerate(samples):
                 export = ExportV2.model_validate_json(sample.export.model_dump_json())
                 annotation_data = sample.annotations.model_dump(mode="json")
                 annotation_data["policy_config"] = annotation_data.pop("analysis_profile")
@@ -445,7 +446,15 @@ class RawTrainingData(CatalogRecord):
                 if partition == "validation" and previous == "validation":
                     raise ValueError("Validation requires one snapshot per independent run.")
                 partition_by_run[run] = partition
-                _record_observations(partition_by_digest, partition, observation_hashes(export))
+                observations = observation_hashes(export)
+                _record_observations(partition_by_digest, partition, observations)
+                if partition == "train" and self.training_groups is not None:
+                    group = self.training_groups[index]
+                    keys = [("run", *run), *(("observations", h) for h in observations)]
+                    if any(calibration_by_key.setdefault(key, group) != group for key in keys):
+                        raise ValueError(
+                            "Related training snapshots require one calibration group."
+                        )
         return self
 
 
