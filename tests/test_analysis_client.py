@@ -874,3 +874,9 @@ def test_download_retry_replaces_all_partial_bytes(
     result = CliRunner().invoke(app, [*command, "--analysis-id", ANALYSIS_ID])
     assert result.exit_code == 0, result.output
     assert reports == 2 and (tmp_path / "report.html").read_bytes() == HTML
+
+
+def test_cli_rejects_an_oversized_credential_before_sending_it() -> None:
+    assert service_client.decode_token(b"x" * 1024 + b"\n") == "x" * 1024
+    with pytest.raises(ValueError, match="1024"):
+        service_client.decode_token(b"x" * 1025)

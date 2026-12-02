@@ -25,6 +25,7 @@ from regimex.contracts import (
     Producer,
     StrictModel,
 )
+from regimex.json_input import decode_json
 from regimex.observation_availability import known_no_executions
 
 SHA256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -348,4 +349,5 @@ def load_export_v2(path: Path) -> ExportV2:
 def parse_export_v2(data: bytes) -> ExportV2:
     if len(data) > MAX_INPUT_BYTES:
         raise ValueError("export exceeds the 16 MiB input size limit")
+    decode_json(data)
     return ExportV2.model_validate_json(data)

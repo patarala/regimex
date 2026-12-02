@@ -9,11 +9,22 @@ from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
+from regimex.json_input import decode_json
+
 
 def json_body[T: BaseModel](
     model: type[T], *, validate: Callable[[bytes], T] | None = None
 ) -> Callable[[Request], Awaitable[T]]:
-    validate_json = validate or model.model_validate_json
+    def validate_json(body: bytes) -> T:
+        if validate is not None:
+            return validate(body)
+        try:
+            decode_json(body)
+        except ValueError as error:
+            raise RequestValidationError(
+                [{"loc": ("body",), "type": "json_invalid", "msg": "Invalid or ambiguous JSON."}]
+            ) from error
+        return model.model_validate_json(body)
 
     async def parse(request: Request) -> T:
         content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()

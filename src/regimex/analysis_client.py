@@ -57,6 +57,8 @@ class _Analysis(BaseModel):
     def same_resource(self) -> Self:
         if self.job.resource_id != self.analysis_id:
             raise ValueError("The operation must belong to the analysis.")
+        if self.job.state != "succeeded" and (self.report_available or self.result_available):
+            raise ValueError("The service advertised output before the analysis succeeded.")
         if bool(self.instrument_ids) != (self.step_count is not None) or len(
             set(self.instrument_ids)
         ) != len(self.instrument_ids):

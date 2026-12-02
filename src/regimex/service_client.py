@@ -2,7 +2,6 @@
 
 import asyncio
 import ipaddress
-import json
 import ssl
 import time
 from collections.abc import AsyncIterator
@@ -20,6 +19,7 @@ import httpx2
 from pydantic import ValidationError
 
 from regimex.auth_contracts import canonical_origin
+from regimex.json_input import decode_json
 from regimex.storage import read_file
 
 _request_deadline = ContextVar[float | None]("regimex_cli_deadline", default=None)
@@ -46,6 +46,8 @@ def read_token(path: Path) -> str:
 
 def decode_token(raw: bytes) -> str:
     token = raw.strip()
+    if len(token) > 1024:
+        raise ValueError("The bearer token exceeds the service's 1024-character limit.")
     if not token or not all(33 <= byte <= 126 for byte in token):
         raise ValueError("The token file must contain a single ASCII bearer token.")
     return token.decode("ascii")
@@ -57,7 +59,7 @@ def display_text(text: str) -> str:
 
 def _service_error(body: bytes) -> str:
     try:
-        error = json.loads(body)["error"]
+        error = decode_json(body)["error"]
     except ValueError, KeyError, TypeError, RecursionError:
         return ""
     if not isinstance(error, dict) or not isinstance(error.get("message"), str):
@@ -163,7 +165,13 @@ async def _checked_body(
         return b""
     buffer = BytesIO()
     await _read_response(response, limit, buffer)
-    return buffer.getvalue()
+    body = buffer.getvalue()
+    if media_type == "application/json":
+        try:
+            decode_json(body)
+        except ValueError as error:
+            raise ValueError("The service returned invalid or ambiguous JSON.") from error
+    return body
 
 
 async def request(

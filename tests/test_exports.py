@@ -459,3 +459,12 @@ def test_export_schema_contains_no_supervision_or_generator_inputs() -> None:
         "content_sha256",
     }
     assert schema["additionalProperties"] is False
+
+
+def test_digest_bound_snapshot_rejects_two_values_for_one_field() -> None:
+    from regimex.exports import parse_export_v2
+
+    document = seal_export(validated(payload())).model_dump_json().encode()
+    ambiguous = b'{"content_sha256":"stale",' + document[1:]
+    with pytest.raises(ValueError, match="Duplicate JSON field"):
+        parse_export_v2(ambiguous)

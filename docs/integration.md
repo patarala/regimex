@@ -9,6 +9,8 @@ file directly in the Regimex workspace.
 Send a schema 2.1 export as `application/json`. A file can contain up to 16 MiB,
 4,096 time bins and one or two instruments sharing a time grid and quote asset.
 The 16 MiB limit applies to both the request body and the canonical stored JSON.
+Send each JSON property once. Repeating a field, including inside an observation,
+returns HTTP 422 even when the last value matches the digest.
 
 - Give each completed run and snapshot a stable identity. Include the source
   version, instrument units and precision.

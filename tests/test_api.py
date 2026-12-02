@@ -1438,3 +1438,14 @@ def test_login_body_limit_is_applied_before_collecting_the_request() -> None:
         assert b"1,024-byte limit" in sent[1]["body"]
 
     asyncio.run(exercise())
+
+
+def test_validation_rejects_conflicting_snapshot_digests(boundary_client: TestClient) -> None:
+    body = export_fixture().model_dump_json().encode()
+    response = boundary_client.post(
+        "/api/v1/validate",
+        content=b'{"content_sha256":"stale",' + body[1:],
+        headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_data"
