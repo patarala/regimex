@@ -14,11 +14,22 @@ from regimex.backends.tcn import TCNBackend
 from regimex.backends.tcn_update_records import UpdateHistoryRecord
 from regimex.data_catalog import DatasetManifest, RawTrainingData, load_training_data, seal_dataset
 from regimex.directions import PREVIOUS_DIRECTION_POLICY, AnalysisConfig
-from regimex.model_registry import ArchitectureRegistry, FixedUpdatePolicy, TrainingRuntime
+from regimex.model_registry import (
+    BASELINE_DEFAULT_POLICY,
+    ArchitectureRegistry,
+    FixedUpdatePolicy,
+    LogisticParameters,
+    SummaryMode,
+    TCNParameters,
+    TrainingRuntime,
+)
 from regimex.storage import json_bytes
 from regimex.terminal_training import register_completed_bundle
 
 WIDTHS = (16, 32, 48, 64)
+BASELINE_PARAMETERS = LogisticParameters(
+    regularization=(0.1, 1.0, 10.0), context_sizes=(32, 128), summaries=SummaryMode.LOCAL_AND_GLOBAL
+)
 PROFILE = AnalysisConfig(version="2.2")
 PROFILE_ID = f"direction-32/{PROFILE.version}"
 DATASET_SHA256 = "cb5335b8217b9326ddbb4737d6f1f7653e91110d36b23ab334389a0d57f77062"
@@ -33,6 +44,18 @@ POPULATIONS = tuple(
     )
     for length in (256, 512)
 )
+
+
+def width_parameters(channels: int) -> TCNParameters:
+    """The published width experiment held the other architecture choices fixed."""
+    return TCNParameters(
+        side_slopes=False,
+        channels=channels,
+        dilations=(1, 2, 4, 8, 16, 32, 64, 128),
+        dropout=0.15,
+        smoothing=0.05,
+        interval_weight_power=0.0,
+    )
 
 
 def generate(
@@ -99,8 +122,8 @@ def baseline_reference(
         run_id="baseline-reference",
         model_version_id="baseline-reference",
         architecture_id="baseline",
-        parameters={},
-        policy=registry.get("baseline").default_training_policy,
+        parameters=BASELINE_PARAMETERS.model_dump(mode="json"),
+        policy=BASELINE_DEFAULT_POLICY,
         training_runtime=TrainingRuntime(threads=2),
         verification_runtime=RUNTIME,
         analysis_profile_id=PROFILE_ID,
@@ -154,7 +177,7 @@ def compare(output: Path) -> None:
             run_id=identifier,
             model_version_id=identifier,
             architecture_id="tcn",
-            parameters={"channels": width},
+            parameters=width_parameters(width).model_dump(mode="json"),
             policy=POLICY,
             training_runtime=TrainingRuntime(threads=2),
             verification_runtime=RUNTIME,

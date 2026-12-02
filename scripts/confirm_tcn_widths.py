@@ -9,7 +9,16 @@ from statistics import mean
 
 import numpy as np
 from compare_profile_21 import RUNTIME, sha256, write
-from compare_tcn_widths import DATASET_SHA256, POLICY, PROFILE, WIDTHS, best_checkpoints, generate
+from compare_tcn_widths import (
+    BASELINE_PARAMETERS,
+    DATASET_SHA256,
+    POLICY,
+    PROFILE,
+    WIDTHS,
+    best_checkpoints,
+    generate,
+    width_parameters,
+)
 from evaluation_receipts import open_evaluation, read_inventory
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan, SplitPolicy
@@ -22,6 +31,7 @@ from regimex.directions import is_exchange_direction_policy
 from regimex.evaluation import paired_bootstrap
 from regimex.json_input import decode_json
 from regimex.model_bundles import ModelBundle
+from regimex.model_registry import BASELINE_DEFAULT_POLICY
 from regimex.storage import output_directory
 
 POPULATIONS = tuple(
@@ -39,12 +49,18 @@ CONFIRMATION_SHA256 = "33826a9c877dd4da6215fcb8b6a602ccc1eab18f87d6ca5f0b41c0bc2
 def check_selection(folder: Path, receipt: dict, model, manifest: ModelBundle) -> None:
     evidence = manifest.training
     if manifest.architecture_id == "baseline":
+        if (
+            model.configuration.parameters != BASELINE_PARAMETERS
+            or model.configuration.training_policy != BASELINE_DEFAULT_POLICY
+        ):
+            raise ValueError("Width comparison requires its registered baseline recipe")
         if receipt["interval_macro_f1"] != evidence.validation_segment_macro_f1:
             raise ValueError("Baseline receipt disagrees with the verified selection")
         return
     width = model.configuration.parameters.channels
     if (
         folder.name != f"tcn-{width}-channels"
+        or model.configuration.parameters != width_parameters(width)
         or receipt["channels"] != width
         or model.configuration.training_policy != POLICY
     ):

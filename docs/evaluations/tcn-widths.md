@@ -48,18 +48,32 @@ model was 0.0691. The paired 95% bootstrap interval ranges from −0.0085 to
 +0.1559 when each draw retains the design of 32 experiments per length.
 The original pooled resampling gave −0.0109 to +0.1544. Both calculations
 use 2,000 draws of whole experiments with seed 1729 and keep every instrument
-with its experiment. It describes sampling uncertainty for these two frozen
-models on this simulator.
+with its experiment. The intervals describe sampling uncertainty for these
+two frozen models on this simulator.
 
-Run the published recipe at revision `8c9bb32` with generator 4.0 and
-automatic reference policy 3.0. Pass an unused directory to the first command.
-It saves the training and validation data, plans, bundles and per-seed
-scores. The second command verifies the frozen bundles and evaluates them on
-the independent cohort. It checks for overlap with the first corpus before
-reading annotations. Pass `--exposure-index PATH` to include additional known
-seeds and identity hashes in this check.
+## Reproduce the comparison
+
+At revision `8c9bb32`, these commands fit the original models with generator
+4.0 and automatic reference policy 3.0, then compute the **pooled** interval.
+Use a new fit directory. Keep it to reproduce the second calculation with the
+same five models.
 
 ```sh
 uv run --locked --extra ml python scripts/compare_tcn_widths.py var/tcn-widths
 uv run --locked --extra ml python scripts/confirm_tcn_widths.py var/tcn-widths
+```
+
+For the **length-stratified** interval, run the current confirmation script
+against a fresh copy of the fitted bundles, validation receipts and development
+manifest. Set `fit` to the absolute path of the original fit. The script
+verifies the models, checks for overlap with the development data and applies
+their recorded label policy to the independent cohort. If you have an additional
+inventory of previously used seeds and observations, pass `--exposure-index PATH`.
+
+```sh
+fit=/path/to/original/tcn-widths
+replay=var/tcn-widths-stratified
+mkdir "$replay"
+cp -R "$fit/dataset.json" "$fit/baseline" "$fit"/tcn-*-channels "$fit"/*-validation.json "$replay/"
+uv run --locked --extra ml python scripts/confirm_tcn_widths.py "$replay"
 ```

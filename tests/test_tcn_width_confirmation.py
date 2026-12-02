@@ -10,6 +10,7 @@ import pytest
 
 from regimex.data_catalog import DatasetManifest, create_snapshot_member
 from regimex.directions import PREVIOUS_DIRECTION_POLICY
+from regimex.model_registry import BASELINE_DEFAULT_POLICY, LogisticParameters, TCNParameters
 from regimex.storage import digest
 
 
@@ -57,11 +58,16 @@ def test_selected_reference_policy_and_training_population_are_replayed(
             "split_manifest_sha256": development.split_manifest_sha256,
         }
     )
+    baseline_config = SimpleNamespace(
+        parameters=comparison.BASELINE_PARAMETERS, training_policy=BASELINE_DEFAULT_POLICY
+    )
     monkeypatch.setattr(comparison, "WIDTHS", ())
     monkeypatch.setattr(
         comparison.BaselineBackend,
         "load_bundle",
-        lambda *a, **kw: SimpleNamespace(analysis=comparison.PROFILE),
+        lambda *a, **kw: SimpleNamespace(
+            analysis=comparison.PROFILE, configuration=baseline_config
+        ),
     )
 
     def write_model(changes: dict[str, str]) -> None:
@@ -79,6 +85,10 @@ def test_selected_reference_policy_and_training_population_are_replayed(
 
     write_model({})
     assert comparison.load_models(tmp_path, development)[2] == PREVIOUS_DIRECTION_POLICY
+    baseline_config.parameters = LogisticParameters(context_sizes=(8, 16))
+    with pytest.raises(ValueError, match="baseline recipe"):
+        comparison.load_models(tmp_path, development)
+    baseline_config.parameters = comparison.BASELINE_PARAMETERS
     for changes in ({"validation_dataset_sha256": "a" * 64}, {"split_manifest_sha256": "b" * 64}):
         write_model(changes)
         with pytest.raises(ValueError, match="development population"):
@@ -95,7 +105,7 @@ def test_width_receipt_reconciles_best_checkpoint_and_seed_mean(
     monkeypatch.setattr(comparison, "best_checkpoints", lambda _: scores)
     model = SimpleNamespace(
         configuration=SimpleNamespace(
-            parameters=SimpleNamespace(channels=32), training_policy=comparison.POLICY
+            parameters=comparison.width_parameters(32), training_policy=comparison.POLICY
         )
     )
     manifest = SimpleNamespace(
@@ -111,6 +121,12 @@ def test_width_receipt_reconciles_best_checkpoint_and_seed_mean(
             model,
             manifest,
         )
+    model.configuration.parameters = TCNParameters(
+        channels=32, side_slopes=True, dilations=(1, 3), dropout=0.8, interval_weight_power=1
+    )
+    with pytest.raises(ValueError, match="registered architecture"):
+        comparison.check_selection(Path("tcn-32-channels"), receipt, model, manifest)
+    model.configuration.parameters = comparison.width_parameters(32)
     manifest.training.selected_seed = 47
     with pytest.raises(ValueError, match="validation checkpoints"):
         comparison.check_selection(Path("tcn-32-channels"), receipt, model, manifest)
