@@ -1,0 +1,699 @@
+{
+  "$defs": {
+    "AnalysisConfig": {
+      "additionalProperties": false,
+      "description": "Versioned analysis scale; thresholds are provisional annotation conventions.\n\nThe fit penalty is boundary_penalty * log(block length) * noise_scale**2,\nwhere noise_scale is the robust scale of adjacent log returns, floored at\nnoise_floor. minimum_relative_change applies to a fitted sustained trend.\nShort missing spans and trading pauses remain inside intervals and lower\ntheir coverage.",
+      "properties": {
+        "boundary_penalty": {
+          "default": 8.0,
+          "exclusiveMinimum": 0,
+          "title": "Boundary Penalty",
+          "type": "number"
+        },
+        "decoder_switch_penalty": {
+          "default": 3.0,
+          "minimum": 0,
+          "title": "Decoder Switch Penalty",
+          "type": "number"
+        },
+        "min_duration": {
+          "default": 32,
+          "maximum": 4096,
+          "minimum": 2,
+          "title": "Min Duration",
+          "type": "integer"
+        },
+        "minimum_directional_fit": {
+          "default": 0.5,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Minimum Directional Fit",
+          "type": "number"
+        },
+        "minimum_observations": {
+          "default": 4,
+          "maximum": 4096,
+          "minimum": 2,
+          "title": "Minimum Observations",
+          "type": "integer"
+        },
+        "minimum_price_coverage": {
+          "default": 0.8,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Minimum Price Coverage",
+          "type": "number"
+        },
+        "minimum_relative_change": {
+          "default": 0.005,
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Minimum Relative Change",
+          "type": "number"
+        },
+        "noise_floor": {
+          "default": 0.001,
+          "exclusiveMinimum": 0,
+          "title": "Noise Floor",
+          "type": "number"
+        },
+        "version": {
+          "default": "2.2",
+          "enum": [
+            "2.0",
+            "2.1",
+            "2.2"
+          ],
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "title": "AnalysisConfig",
+      "type": "object"
+    },
+    "Direction": {
+      "enum": [
+        "sideways",
+        "growth",
+        "decline"
+      ],
+      "title": "Direction",
+      "type": "string"
+    },
+    "DirectionInterval": {
+      "additionalProperties": false,
+      "properties": {
+        "direction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Direction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "instrument_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Instrument Id",
+          "type": "string"
+        },
+        "start": {
+          "exclusiveMaximum": 4096,
+          "minimum": 0,
+          "title": "Start",
+          "type": "integer"
+        },
+        "statistics": {
+          "$ref": "#/$defs/IntervalStatistics"
+        },
+        "status": {
+          "enum": [
+            "observed",
+            "no_trades",
+            "insufficient_data"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "stop": {
+          "exclusiveMinimum": 0,
+          "maximum": 4096,
+          "title": "Stop",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "instrument_id",
+        "start",
+        "stop",
+        "direction",
+        "status",
+        "statistics"
+      ],
+      "title": "DirectionInterval",
+      "type": "object"
+    },
+    "ExportInstrument": {
+      "additionalProperties": false,
+      "properties": {
+        "base_asset": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Base Asset",
+          "type": "string"
+        },
+        "initial_price": {
+          "exclusiveMinimum": 0,
+          "title": "Initial Price",
+          "type": "number"
+        },
+        "instrument_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Instrument Id",
+          "type": "string"
+        },
+        "quote_asset": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Quote Asset",
+          "type": "string"
+        },
+        "units": {
+          "$ref": "#/$defs/InstrumentUnits"
+        }
+      },
+      "required": [
+        "instrument_id",
+        "base_asset",
+        "quote_asset",
+        "initial_price",
+        "units"
+      ],
+      "title": "ExportInstrument",
+      "type": "object"
+    },
+    "InferenceRuntime": {
+      "additionalProperties": false,
+      "properties": {
+        "device": {
+          "const": "cpu",
+          "default": "cpu",
+          "title": "Device",
+          "type": "string"
+        },
+        "max_batch_size": {
+          "default": 16,
+          "maximum": 4096,
+          "minimum": 1,
+          "title": "Max Batch Size",
+          "type": "integer"
+        },
+        "model_cache_budget_bytes": {
+          "default": 536870912,
+          "minimum": 1,
+          "title": "Model Cache Budget Bytes",
+          "type": "integer"
+        },
+        "threads": {
+          "default": 2,
+          "maximum": 256,
+          "minimum": 1,
+          "title": "Threads",
+          "type": "integer"
+        }
+      },
+      "title": "InferenceRuntime",
+      "type": "object"
+    },
+    "InstrumentUnits": {
+      "additionalProperties": false,
+      "description": "Asset identifiers on the instrument determine the actual unit names.",
+      "properties": {
+        "price_decimal_places": {
+          "maximum": 18,
+          "minimum": 0,
+          "title": "Price Decimal Places",
+          "type": "integer"
+        },
+        "price_unit": {
+          "const": "quote_asset_per_base_asset",
+          "title": "Price Unit",
+          "type": "string"
+        },
+        "volume_decimal_places": {
+          "maximum": 18,
+          "minimum": 0,
+          "title": "Volume Decimal Places",
+          "type": "integer"
+        },
+        "volume_unit": {
+          "const": "base_asset",
+          "title": "Volume Unit",
+          "type": "string"
+        }
+      },
+      "required": [
+        "price_unit",
+        "volume_unit",
+        "price_decimal_places",
+        "volume_decimal_places"
+      ],
+      "title": "InstrumentUnits",
+      "type": "object"
+    },
+    "IntervalStatistics": {
+      "additionalProperties": false,
+      "description": "Observed totals, adjacent one-step returns, and explicit coverage.\n\nPrice change uses the first and last available prices at the reported steps.\nReturn standard deviation uses population normalization and only adjacent\nobserved prices; it is absent when fewer than two returns are available.\nTrade totals include known values only and are absent at zero coverage.\nA percentage or volume total outside the finite float range is also null.\nThe price endpoints and volume coverage remain available in that case.",
+      "properties": {
+        "first_price_step": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "First Price Step"
+        },
+        "last_price_step": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Last Price Step"
+        },
+        "longest_no_trade_run": {
+          "minimum": 0,
+          "title": "Longest No Trade Run",
+          "type": "integer"
+        },
+        "price_change_percent": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Price Change Percent"
+        },
+        "price_coverage": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Price Coverage",
+          "type": "number"
+        },
+        "return_count": {
+          "minimum": 0,
+          "title": "Return Count",
+          "type": "integer"
+        },
+        "return_std": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Return Std"
+        },
+        "trade_active_fraction": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Trade Active Fraction"
+        },
+        "trade_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Trade Count"
+        },
+        "trade_count_coverage": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Trade Count Coverage",
+          "type": "number"
+        },
+        "trade_volume": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Trade Volume"
+        },
+        "trade_volume_coverage": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Trade Volume Coverage",
+          "type": "number"
+        }
+      },
+      "required": [
+        "price_change_percent",
+        "first_price_step",
+        "last_price_step",
+        "return_std",
+        "return_count",
+        "trade_count",
+        "trade_volume",
+        "trade_active_fraction",
+        "price_coverage",
+        "trade_count_coverage",
+        "trade_volume_coverage",
+        "longest_no_trade_run"
+      ],
+      "title": "IntervalStatistics",
+      "type": "object"
+    },
+    "ModelTimeGrid": {
+      "additionalProperties": false,
+      "description": "Bin k spans [origin + k * width, min(origin + (k + 1) * width, horizon)).\n\nHorizon is an absolute coordinate in the declared model-time unit. Every bin\nis exported, including leading, internal, and trailing inactivity. A partial\nfinal bin is allowed only under the explicit include_partial_bin policy.",
+      "properties": {
+        "bin_width": {
+          "exclusiveMinimum": 0,
+          "title": "Bin Width",
+          "type": "number"
+        },
+        "completed_horizon": {
+          "title": "Completed Horizon",
+          "type": "number"
+        },
+        "interval_bounds": {
+          "const": "[start,stop)",
+          "title": "Interval Bounds",
+          "type": "string"
+        },
+        "origin": {
+          "title": "Origin",
+          "type": "number"
+        },
+        "step_count": {
+          "maximum": 4096,
+          "minimum": 1,
+          "title": "Step Count",
+          "type": "integer"
+        },
+        "terminal_bin": {
+          "enum": [
+            "full_bins_only",
+            "include_partial_bin"
+          ],
+          "title": "Terminal Bin",
+          "type": "string"
+        },
+        "unit": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Unit",
+          "type": "string"
+        }
+      },
+      "required": [
+        "origin",
+        "unit",
+        "bin_width",
+        "completed_horizon",
+        "step_count",
+        "interval_bounds",
+        "terminal_bin"
+      ],
+      "title": "ModelTimeGrid",
+      "type": "object"
+    },
+    "PredictionSequence": {
+      "additionalProperties": false,
+      "description": "Predictions preserve every input bin, including unavailable price periods.",
+      "properties": {
+        "instrument_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Instrument Id",
+          "type": "string"
+        },
+        "intervals": {
+          "items": {
+            "$ref": "#/$defs/DirectionInterval"
+          },
+          "maxItems": 4096,
+          "minItems": 1,
+          "title": "Intervals",
+          "type": "array"
+        },
+        "probabilities": {
+          "items": {
+            "maxItems": 3,
+            "minItems": 3,
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array"
+          },
+          "maxItems": 4096,
+          "minItems": 1,
+          "title": "Probabilities",
+          "type": "array"
+        }
+      },
+      "required": [
+        "instrument_id",
+        "probabilities",
+        "intervals"
+      ],
+      "title": "PredictionSequence",
+      "type": "object"
+    },
+    "ResolvedModel": {
+      "additionalProperties": false,
+      "description": "Capture the concrete deployment at intake, before publication can change it.",
+      "properties": {
+        "bundle_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Bundle Sha256",
+          "type": "string"
+        },
+        "inference_policy_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Inference Policy Sha256",
+          "type": "string"
+        },
+        "model_version_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Model Version Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model_version_id",
+        "bundle_sha256",
+        "inference_policy_sha256"
+      ],
+      "title": "ResolvedModel",
+      "type": "object"
+    },
+    "SourceIdentity": {
+      "additionalProperties": false,
+      "properties": {
+        "configuration_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Configuration Id",
+          "type": "string"
+        },
+        "consistency": {
+          "const": "atomic_completed_snapshot",
+          "title": "Consistency",
+          "type": "string"
+        },
+        "run_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Run Id",
+          "type": "string"
+        },
+        "run_status": {
+          "const": "completed",
+          "title": "Run Status",
+          "type": "string"
+        },
+        "snapshot_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Snapshot Id",
+          "type": "string"
+        },
+        "source_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Source Id",
+          "type": "string"
+        },
+        "source_version": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Source Version",
+          "type": "string"
+        },
+        "state_revision": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "State Revision",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_id",
+        "source_version",
+        "configuration_id",
+        "run_id",
+        "snapshot_id",
+        "state_revision",
+        "run_status",
+        "consistency"
+      ],
+      "title": "SourceIdentity",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "analysis": {
+      "$ref": "#/$defs/AnalysisConfig"
+    },
+    "analysis_id": {
+      "format": "uuid",
+      "title": "Analysis Id",
+      "type": "string"
+    },
+    "analysis_profile_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Analysis Profile Id",
+      "type": "string"
+    },
+    "architecture_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Architecture Id",
+      "type": "string"
+    },
+    "class_names": {
+      "maxItems": 3,
+      "minItems": 3,
+      "prefixItems": [
+        {
+          "const": "sideways",
+          "type": "string"
+        },
+        {
+          "const": "growth",
+          "type": "string"
+        },
+        {
+          "const": "decline",
+          "type": "string"
+        }
+      ],
+      "title": "Class Names",
+      "type": "array"
+    },
+    "decoder_version": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Decoder Version",
+      "type": "string"
+    },
+    "implementation_version": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Implementation Version",
+      "type": "string"
+    },
+    "inference_runtime": {
+      "$ref": "#/$defs/InferenceRuntime"
+    },
+    "instruments": {
+      "items": {
+        "$ref": "#/$defs/ExportInstrument"
+      },
+      "maxItems": 2,
+      "minItems": 1,
+      "title": "Instruments",
+      "type": "array"
+    },
+    "model": {
+      "$ref": "#/$defs/ResolvedModel"
+    },
+    "result_version": {
+      "const": "2.0",
+      "default": "2.0",
+      "title": "Result Version",
+      "type": "string"
+    },
+    "sequences": {
+      "items": {
+        "$ref": "#/$defs/PredictionSequence"
+      },
+      "maxItems": 2,
+      "minItems": 1,
+      "title": "Sequences",
+      "type": "array"
+    },
+    "snapshot_id": {
+      "format": "uuid",
+      "title": "Snapshot Id",
+      "type": "string"
+    },
+    "snapshot_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Snapshot Sha256",
+      "type": "string"
+    },
+    "source": {
+      "$ref": "#/$defs/SourceIdentity"
+    },
+    "time_grid": {
+      "$ref": "#/$defs/ModelTimeGrid"
+    }
+  },
+  "required": [
+    "analysis_id",
+    "snapshot_id",
+    "snapshot_sha256",
+    "source",
+    "model",
+    "architecture_id",
+    "implementation_version",
+    "decoder_version",
+    "analysis_profile_id",
+    "analysis",
+    "inference_runtime",
+    "class_names",
+    "time_grid",
+    "instruments",
+    "sequences"
+  ],
+  "title": "AnalysisResult",
+  "type": "object"
+}

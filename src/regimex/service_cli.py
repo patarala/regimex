@@ -250,7 +250,7 @@ def register_model(
         from regimex.model_registry import InferenceRuntime, read_inference_runtime
         from regimex.operations import LaunchSource
         from regimex.service_bootstrap import create_service
-        from regimex.service_client import read_token
+        from regimex.service_client import display_text, read_token
         from regimex.storage import read_file
 
         if expected_previous is not None and not activate:
@@ -300,7 +300,7 @@ def register_model(
             if direction_quality
             else None,
         )
-        typer.echo(f"Registered {model.model_version_id} ({model.bundle_sha256}).")
+        typer.echo(f"Registered {display_text(model.model_version_id)} ({model.bundle_sha256}).")
         run = AdminRepository(service.repository).get_training_run_for_model(
             principal, model.model_version_id
         )
@@ -390,14 +390,14 @@ def activate_model(
 
     def action() -> None:
         from regimex.service_bootstrap import create_service
-        from regimex.service_client import read_token
+        from regimex.service_client import display_text, read_token
 
         service = create_service(ServiceSettings.from_env())
         principal = service.authenticate(read_token(token_file))
         model = service.activate_model(
             principal, model_version_id, expected_previous=expected_previous
         )
-        typer.echo(f"Activated {model.model_version_id} ({model.bundle_sha256}).")
+        typer.echo(f"Activated {display_text(model.model_version_id)} ({model.bundle_sha256}).")
 
     _execute(action)
 

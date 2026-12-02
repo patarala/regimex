@@ -65,6 +65,7 @@ def schema_command(output: OutputPath) -> None:
     """Write the supported observation and service JSON Schemas."""
 
     def action() -> None:
+        from regimex.analysis_result import AnalysisResult
         from regimex.data_catalog import DatasetManifest, ReferenceSet, SourceSnapshot
         from regimex.directions import DirectionAnnotations
         from regimex.exports import ExportV2
@@ -73,6 +74,7 @@ def schema_command(output: OutputPath) -> None:
         from regimex.operations import Operation
 
         models: tuple[tuple[str, type[StrictModel]], ...] = (
+            ("analysis-result", AnalysisResult),
             ("annotations", DirectionAnnotations),
             ("experiment-v2", ExportV2),
             ("architecture", ArchitectureInfo),
@@ -98,9 +100,10 @@ def validate_command(input_path: InputPath) -> None:
 
     def action() -> None:
         from regimex.exports import load_export_v2
+        from regimex.service_client import display_text
 
         export = load_export_v2(input_path)
-        typer.echo(f"Valid snapshot: {export.source.snapshot_id}")
+        typer.echo(f"Valid snapshot: {display_text(export.source.snapshot_id)}")
 
     _execute(action)
 

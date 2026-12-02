@@ -101,6 +101,9 @@ In Connections, the last-used timestamp of an integration key updates at most on
 
 The delivery response is an `application/zip` attachment with uncompressed
 members. `analysis.json` contains the scoped analysis detail (up to 128 KiB).
+The [analysis result schema](../schemas/analysis-result.schema.json) describes the
+classification returned by the API and the ZIP download.
+
 `result.json` contains the exact canonical bytes of the saved result (up to
 16 MiB). `report.html` is present only when requested and is limited to 16 MiB.
 Verify the analysis ID, snapshot ID, source, run and snapshot digest against the

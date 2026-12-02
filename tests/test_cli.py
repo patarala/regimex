@@ -201,6 +201,7 @@ def test_schema_export_stays_lightweight_and_excludes_previous_format(tmp_path: 
     exported_names = {path.name for path in output.iterdir()}
     assert exported_names == {path.name for path in published.iterdir()}
     assert exported_names == {
+        "analysis-result.schema.json",
         "annotations.schema.json",
         "experiment-v2.schema.json",
         "architecture.schema.json",

@@ -97,6 +97,7 @@ def test_register_model_inference_runtime(
     token = tmp_path / "admin.token"
     token.write_text("fixture")
     service = Mock()
+    service.register_bundle.return_value.model_version_id = "fixture\nmodel"
     monkeypatch.setattr(service_bootstrap, "create_service", lambda settings: service)
     monkeypatch.setattr(AdminRepository, "get_training_run_for_model", Mock(return_value=None))
     options = [
@@ -169,6 +170,7 @@ def test_register_model_imports_selected_final_report(
         },
     )
     service = Mock()
+    service.register_bundle.return_value.model_version_id = "fixture\nmodel"
     monkeypatch.setattr(service_bootstrap, "create_service", lambda settings: service)
     find_run = Mock(return_value=Mock(run_id="f6aea2bc-ef47-46c9-b39a-1a80ba058e31"))
     monkeypatch.setattr(AdminRepository, "get_training_run_for_model", find_run)
@@ -191,6 +193,7 @@ def test_register_model_imports_selected_final_report(
     env = {"REGIMEX_DATABASE_DSN": "dbname=not_connected"}
     result = CliRunner().invoke(app, args, env=env)
     assert result.exit_code == 0, result.output
+    assert "Registered fixture model (" in result.stdout
     assert "/training/f6aea2bc-ef47-46c9-b39a-1a80ba058e31" in result.stdout
     find_run.assert_called_once_with(
         service.authenticate.return_value, service.register_bundle.return_value.model_version_id
