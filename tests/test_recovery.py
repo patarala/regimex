@@ -1073,6 +1073,8 @@ def test_mid_rebind_failure_rolls_back_and_cannot_be_served_or_reseeded(
         document: dict[str, JsonValue],
         replacements: dict[str, ObjectInfo],
         old: dict[str, ObjectInfo],
+        *,
+        preserve_fields: bool = True,
     ) -> dict[str, JsonValue]:
         if table == "regimex_snapshots" and any(
             replacements[key].version_id != info.version_id
@@ -1080,7 +1082,7 @@ def test_mid_rebind_failure_rolls_back_and_cannot_be_served_or_reseeded(
             for key, info in old.items()
         ):
             raise ValueError("injected failure before resource visibility")
-        return original(table, document, replacements, old)
+        return original(table, document, replacements, old, preserve_fields=preserve_fields)
 
     monkeypatch.setattr(recovery, "_rewrite_document", fail_after_ledger_change)
     with pytest.raises(ValueError, match="injected"):
