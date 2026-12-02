@@ -263,7 +263,8 @@ def inspect_snapshots(
                 raise ValueError("Ambiguous snapshot identifier. Select its export SHA-256.")
             if matches:
                 experiment_id = matches[0]
-    if experiment_id not in names and experiment_id in digests:
+    elif experiment_id in digests:
+        # External snapshot IDs may themselves look like another export's digest.
         experiment_id = names[digests.index(experiment_id)]
     if dataset is not None:
         dataset = DatasetManifest.model_validate_json(dataset.model_dump_json())

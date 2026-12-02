@@ -139,6 +139,21 @@ def test_unique_experiment_can_be_selected_by_its_export_digest() -> None:
     )
 
 
+def test_export_digest_takes_precedence_over_a_matching_external_name() -> None:
+    first, second = source(0), source(1)
+    data = second.export.model_dump(mode="json", exclude={"content_sha256"})
+    data["source"]["snapshot_id"] = first.export.content_sha256
+    second = second.model_copy(
+        update={"export": seal_export(ExportPayloadV2.model_validate_json(json.dumps(data)))}
+    )
+    sources = (first, second)
+    for expected in sources:
+        selected = inspect_snapshots(
+            sources, results=predictions(sources), experiment_id=expected.export.content_sha256
+        )
+        assert selected.samples[0].source["run_id"] == expected.export.source.run_id
+
+
 def test_only_selected_report_series_stay_in_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     from regimex import inspection
 

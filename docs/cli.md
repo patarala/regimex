@@ -82,6 +82,7 @@ Choose a new or empty output directory. Open `var/report/index.html` and keep
 the directory together when sharing it. For larger sets, `--samples` controls
 how many experiments appear in the report (default 12, maximum 100). To inspect
 one experiment, pass its snapshot ID or export SHA-256 with `--experiment`.
+An exact export digest takes precedence if another snapshot uses it as a name.
 
 ## Choose where training runs
 
