@@ -22,6 +22,7 @@ from regimex.benchmark_contracts import (
     TrainingPreparation,
     benchmark_member,
     dataset_identity_keys,
+    matches_recorded_member,
     require_selection_dataset,
 )
 from regimex.benchmarks import (
@@ -156,9 +157,14 @@ class BenchmarkService:
             ),
             None,
         )
-        if prior is not None and (prior.dataset_id, prior.memberships) != (
-            dataset_id,
-            history.memberships,
+        if prior is not None and (
+            prior.dataset_id != dataset_id
+            or len(prior.memberships) != len(history.memberships)
+            or not all(
+                saved.partition == expected.partition
+                and matches_recorded_member(saved.member, expected.member)
+                for saved, expected in zip(prior.memberships, history.memberships, strict=True)
+            )
         ):
             raise Conflict("The imported exposure history differs from the local dataset.")
         registry = (

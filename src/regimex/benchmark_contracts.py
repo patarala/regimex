@@ -37,6 +37,14 @@ def benchmark_member(member: SnapshotMember) -> BenchmarkMember:
     )
 
 
+def matches_recorded_member(saved: BenchmarkMember, expected: BenchmarkMember) -> bool:
+    # Early journals omitted the seed namespace. The group digest already
+    # binds that namespace, and their original attestation must stay intact.
+    if saved.seed_namespace is None and expected.seed_namespace is not None:
+        expected = expected.model_copy(update={"seed_namespace": None})
+    return saved == expected
+
+
 def dataset_identity_keys(members: tuple[SnapshotMember, ...]) -> set[tuple[str, ...]]:
     return {
         key

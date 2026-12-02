@@ -15,6 +15,7 @@ from regimex.benchmark_contracts import (
     RegistryState,
     benchmark_member,
     dataset_identity_keys,
+    matches_recorded_member,
     require_selection_dataset,
 )
 from regimex.benchmarks import (
@@ -199,7 +200,11 @@ class BenchmarkRepository:
         reserved = tuple(
             benchmark_member(item) for item in dataset.manifest.members if item.partition == "test"
         )
-        if reserved != view.reservation.members:
+        recorded = view.reservation.members
+        if len(reserved) != len(recorded) or not all(
+            matches_recorded_member(saved, expected)
+            for saved, expected in zip(recorded, reserved, strict=True)
+        ):
             raise Conflict("The reserved test population differs from the benchmark dataset.")
 
     @staticmethod

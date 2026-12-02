@@ -38,6 +38,7 @@ from regimex.data_catalog import (
     Partition,
     ReferenceMember,
     ReferencePayload,
+    SnapshotMember,
     SourceSnapshot,
     SplitGroup,
     analysis_profile_hash,
@@ -642,6 +643,37 @@ def test_old_native_manifests_remain_readable_but_cannot_enter_new_selection(
     assert service.get_benchmark(owner, "fresh").binding.dataset_id == final.dataset_id
 
 
+def test_old_reservation_keeps_its_original_seed_scope_and_exact_test_members(
+    service: BenchmarkService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def historical_member(member: SnapshotMember) -> BenchmarkMember:
+        return benchmark_member(member).model_copy(update={"seed_namespace": None})
+
+    with monkeypatch.context() as previous:
+        previous.setattr(
+            "regimex.application.benchmark_service.benchmark_member", historical_member
+        )
+        _, final = reserved(service, tmp_path)
+
+    view = service.start_selection(principal(), "fresh")
+    saved = view.reservation.members[0]
+    assert saved.seed is not None and saved.seed_namespace is None
+    assert "seed_namespace" not in saved.model_dump(mode="json")
+    with service.database.connection() as connection:
+        for replacement in (
+            (),
+            (saved.model_copy(update={"seed": saved.seed + 1}),),
+            (saved.model_copy(update={"seed_namespace": "another-generator"}),),
+            (saved.model_copy(update={"observation_hashes": ("0" * 64,)}),),
+            (saved.model_copy(update={"group_id": "another-group"}),),
+        ):
+            reservation = view.reservation.model_copy(update={"members": replacement})
+            with pytest.raises(Conflict, match="reserved test population"):
+                service.repository.require_reserved_seed_groups(
+                    connection, view.model_copy(update={"reservation": reservation}), final
+                )
+
+
 def test_training_intake_and_freeze_share_a_transactional_gate(
     service: BenchmarkService, tmp_path: Path
 ) -> None:
@@ -1020,21 +1052,36 @@ def test_exposure_import_after_reservation_checks_unexposed_partitions(
     assert service.get_registry(owner) == prior
 
 
+@pytest.mark.parametrize("recorded", ["current", "unscoped", "moved-partition"])
 def test_imported_history_can_bind_identical_local_dataset_without_duplicate_exposure(
-    service: BenchmarkService, tmp_path: Path
+    service: BenchmarkService, tmp_path: Path, recorded: str
 ) -> None:
     owner = principal()
     local = dataset(service, tmp_path, "returning", 1)
+
+    def recorded_member(item: SnapshotMember) -> PartitionMembership:
+        member = benchmark_member(item)
+        if recorded != "current":
+            member = member.model_copy(update={"seed_namespace": None})
+        partition = (
+            "external"
+            if recorded == "moved-partition" and item.partition == "train"
+            else item.partition
+        )
+        return PartitionMembership(partition=partition, member=member)
+
     history = DatasetHistory(
         dataset_id=local.dataset_id,
         dataset_sha256=local.manifest.content_sha256,
         recorded_at=datetime.now(UTC),
-        memberships=tuple(
-            PartitionMembership(partition=item.partition, member=benchmark_member(item))
-            for item in local.manifest.members
-        ),
+        memberships=tuple(recorded_member(item) for item in local.manifest.members),
     )
     imported = service.import_history(owner, history)
+    if recorded == "moved-partition":
+        with pytest.raises(Conflict, match="imported exposure history differs"):
+            service.register_dataset_history(owner, local.dataset_id)
+        assert service.get_registry(owner) == imported
+        return
     assert service.register_dataset_history(owner, local.dataset_id) == imported
     assert service.register_dataset_history(owner, local.dataset_id) == imported
     with service.database.connection() as connection:
