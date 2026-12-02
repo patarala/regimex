@@ -80,6 +80,13 @@ def winner_counts(primary, winner, control):
     saved = primary["experiment_counts"][winner]
     if set(saved) != set(ids):
         raise ValueError("Cannot pair different experiment identities")
+    if any(
+        not isinstance(saved[key], list)
+        or len(saved[key]) != 20
+        or any(type(n) is not int or not 0 <= n <= 2 * length for n in saved[key])
+        for key, length in zip(ids, lengths.tolist(), strict=True)
+    ):
+        raise ValueError("Invalid closed winner counts")
     rows = np.array([saved[i] for i in ids])
     if rows.shape != (len(ids), 20) or rows.dtype.kind != "i" or np.any(rows < 0):
         raise ValueError("Invalid closed winner counts")

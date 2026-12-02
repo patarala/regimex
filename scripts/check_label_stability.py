@@ -116,7 +116,7 @@ def audit(corpus: Corpus) -> dict:
     agreements = {
         name: Agreement() for name in ("two_tick_prices", "remove_tail", *MOVEMENT_THRESHOLDS)
     }
-    known = changed = instruments = short_sideways_experiments = 0
+    known = changed = instruments = short_sideways_experiments = tail_experiments = 0
     for member in corpus.dataset.members:
         if member.partition not in {"train", "validation"}:
             continue
@@ -139,12 +139,14 @@ def audit(corpus: Corpus) -> dict:
         )
 
         cut = grid.step_count - TAIL
-        prefix = replace(
-            grid,
-            observations=tuple(row for row in grid.observations if row.step < cut),
-            step_count=cut,
-        )
-        agreements["remove_tail"].compare(original, annotate(prefix, PROFILE), grid, cut - TAIL)
+        if cut > TAIL:
+            tail_experiments += 1
+            prefix = replace(
+                grid,
+                observations=tuple(row for row in grid.observations if row.step < cut),
+                step_count=cut,
+            )
+            agreements["remove_tail"].compare(original, annotate(prefix, PROFILE), grid, cut - TAIL)
         for scenario, threshold in MOVEMENT_THRESHOLDS.items():
             config = PROFILE.model_copy(update={"minimum_relative_change": threshold})
             agreements[scenario].compare(original, annotate(grid, config), grid, grid.step_count)
@@ -161,6 +163,7 @@ def audit(corpus: Corpus) -> dict:
         "shorter_than_steps": SHORTER_THAN,
         "minimum_match_iou": IOU_THRESHOLD,
         "tail_removed_steps": TAIL,
+        "tail_scored_experiments": tail_experiments,
         "guard_before_cut_steps": TAIL,
         "movement_thresholds": MOVEMENT_THRESHOLDS,
         "scenarios": {name: asdict(counts) for name, counts in agreements.items()},

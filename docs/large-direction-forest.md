@@ -216,7 +216,7 @@ uv run --locked --extra ml python scripts/prepare_large_direction.py \
   var/verification/direction-large-v1 \
   --inventory var/verification/forest-training-mix/prior.json \
   --dataset var/verification/forest-training-mix/dataset.json \
-  --transfer var/verification/forest-training-transfer/plan.json --workers 5
+  --transfer var/verification/forest-training-transfer/plan.json --workers 4
 ```
 
 To reproduce the mixed-supervision comparison, use revision `a539a90`,
@@ -224,11 +224,13 @@ the first comparison's data and selected bundle, and the control bundle. The com
 regenerate the two training sources, fit all three models and stop after joint
 validation, as in the reported comparison. If using the `direction-mixed-v2`
 data archive, unpack it under `var/verification` and start at the register step.
-The archive includes the 1,152 labeled paths.
+The archive includes the 1,152 labeled paths. Fresh native validation and test
+markets use the exchange version recorded in the source reservation. Validation
+labels follow the same policy as the retained training labels.
 
 ```sh
 data=var/verification/direction-mixed-v2
-run prepare_mixed_direction "$data" --workers 5
+run prepare_mixed_direction "$data" --workers 4
 run train_mixed_direction prepare "$data" --workers 3
 run evaluate_mixed_direction register
 run check_mixed_direction_transfer reserve
@@ -244,7 +246,7 @@ It fits no additional trees. Freeze packages the chosen blend and verifies
 that the restored bundle reproduces the selected probabilities.
 
 ```sh
-run prepare_ensemble_direction var/verification/direction-ensemble-v3 --workers 5
+run prepare_ensemble_direction var/verification/direction-ensemble-v3 --workers 4
 run evaluate_ensemble_direction register
 run check_ensemble_direction_transfer reserve
 run evaluate_ensemble_direction validate

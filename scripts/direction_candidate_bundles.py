@@ -41,6 +41,21 @@ def package_candidates(data: Path, comparison: Path, *, mixed: bool, explicit: b
         mixed and selected == joint.V1 and frozen["bundle_sha256"] == joint.V1_SHA
     ):
         raise ValueError("Unknown frozen challenger")
+    dataset, refs = native.development(data)
+
+    def verify_population(bundle, name):
+        training = bundle.training
+        if (
+            training.dataset_sha256 != dataset.content_sha256
+            or training.split_manifest_sha256 != dataset.split_manifest_sha256
+            or training.validation_population_sha256 != dataset.content_sha256
+            or training.labels != refs["train"].identity()
+            or training.validation_references != refs["validation"].identity()
+        ):
+            raise ValueError(f"Candidate {name} has different training or validation provenance")
+
+    if selected in candidates:
+        verify_population(model, selected)
     if selected in candidates and (
         next(member.sha256 for member in model.members if member.role == "weights")
         != expected[f"fitted/{selected}.npz"]
@@ -49,7 +64,6 @@ def package_candidates(data: Path, comparison: Path, *, mixed: bool, explicit: b
     ):
         raise ValueError("Selected bundle differs from the original fit or validation")
     register_completed_bundle(selection / "bundle", frozen["bundle_sha256"])
-    dataset, refs = native.development(data)
     corpus = native.PartitionCorpus(data, "validation", dataset)
     for name in candidates:
         if name == selected:
@@ -108,5 +122,6 @@ def package_candidates(data: Path, comparison: Path, *, mixed: bool, explicit: b
             != binding["validation_segment_macro_f1"]
         ):
             raise ValueError(f"Saved bundle no longer matches the candidate {name}")
+        verify_population(manifest, name)
         print(f"Packaged {name}: {bundle} ({sha})", flush=True)
         register_completed_bundle(bundle, sha)

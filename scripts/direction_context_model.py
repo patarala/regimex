@@ -1,5 +1,6 @@
 """Learn direction from price movement across centered and offset windows."""
 
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,6 +31,26 @@ def _line(xx: FloatArray, xy: FloatArray, yy: FloatArray) -> tuple[FloatArray, F
     return slope, np.maximum(0.0, yy - slope * xy)
 
 
+def _rolling_argmax(values: FloatArray, width: int) -> IntArray:
+    """Return each window's first maximum without materializing overlapping windows."""
+    windows = len(values) - width + 1
+    # NumPy is faster on small spans; its argmax copies the strided view to contiguous memory.
+    if windows * width * values.itemsize <= 1024**2:
+        return np.argmax(np.lib.stride_tricks.sliding_window_view(values, width), axis=1)
+    candidates: deque[int] = deque()
+    largest = np.empty(windows, dtype=np.int64)
+    for index, value in enumerate(values):
+        start = index - width + 1
+        if candidates and candidates[0] < start:
+            candidates.popleft()
+        while candidates and values[candidates[-1]] < value:
+            candidates.pop()
+        candidates.append(index)
+        if start >= 0:
+            largest[start] = candidates[0] - start
+    return largest
+
+
 def _window_features(
     prefix: FloatArray, prices: FloatArray, width: int, unit: float, minimum_coverage: float
 ) -> tuple[FloatArray, FloatArray]:
@@ -43,7 +64,7 @@ def _window_features(
 
     if width >= 4:
         changes = np.nan_to_num(np.abs(np.diff(prices)), nan=-1)
-        largest = np.argmax(np.lib.stride_tricks.sliding_window_view(changes, width - 1), axis=1)
+        largest = _rolling_argmax(changes, width - 1)
         for split in (
             first + largest + 1,
             first + width // 4,
@@ -73,7 +94,7 @@ def _window_features(
     )
     rmse = np.sqrt(residual / np.maximum(window.n, 1))
     values = np.column_stack((signed, np.abs(signed), np.arcsinh(rmse / unit), window.n / width))
-    return values, np.where(window.n >= max(2, minimum_coverage * width), rmse, np.inf)
+    return values, np.where((window.n >= 2) & (window.n / width >= minimum_coverage), rmse, np.inf)
 
 
 def features(rows: tuple[Observation, ...], config: AnalysisConfig) -> FloatArray:

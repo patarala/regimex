@@ -44,7 +44,7 @@ from regimex.exports import load_export_v2
 from regimex.model_bundles import TrainingEvidence
 from regimex.model_contracts import BundleProvenance
 from regimex.model_registry import AdaptiveParameters, SingleFitPolicy, TrainingRuntime
-from regimex.segmentation import annotate
+from regimex.segmentation import DECODER_VERSION, annotate
 from regimex.storage import digest, json_bytes, output_directory, write_json, write_new_file
 from regimex.terminal_training import register_frozen_selection
 
@@ -111,7 +111,8 @@ def development(data):
         )
         validate_reference_membership(dataset, refs[name])
         if (
-            refs[name].kind != "automatic"
+            refs[name].semantics.decoder_version != DECODER_VERSION
+            or refs[name].kind != "automatic"
             or is_mixed_direction_policy(refs[name].policy)
             or refs[name].partition != name
             or refs[name].analysis_profile != PROFILE
@@ -186,12 +187,18 @@ def measure(corpus, references, models):
 
 
 def measure_predictions(corpus, references, names, predict):
+    names = tuple(names)
+    if not names or len(set(names)) != len(names) or not corpus.members:
+        raise ValueError("Scoring requires a nonempty population and distinct candidate names")
     counts = {name: {} for name in names}
     losses = {name: np.zeros(3) for name in names}
     for index, chunk in enumerate(batched(samples(corpus, references), 8, strict=False), start=1):
         batch = evaluator(chunk)
         labels = targets(batch)
-        for name, probabilities in predict(batch.inputs).items():
+        predictions = predict(batch.inputs)
+        if set(predictions) != set(names):
+            raise ValueError("Batch predictions do not match the reserved candidate list")
+        for name, probabilities in predictions.items():
             ids, _, values = experiment_counts(batch, probabilities)
             if counts[name].keys() & ids:
                 raise ValueError("An experiment was scored more than once")
@@ -213,7 +220,9 @@ def measure_predictions(corpus, references, names, predict):
         rows, brier, log_loss = losses[name]
         scores[name] = {
             **summary(values),
-            "by_length": {str(n): summary(values[lengths == n]) for n in LENGTHS},
+            "by_length": {
+                str(n): summary(values[lengths == n]) for n in LENGTHS if np.any(lengths == n)
+            },
             "probabilities": {
                 "rows": int(rows),
                 "brier": brier / rows if rows else None,

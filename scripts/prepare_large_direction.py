@@ -28,7 +28,8 @@ from regimex.data_catalog import (
     seal_reference_set,
     validate_reference_membership,
 )
-from regimex.directions import DIRECTION_POLICY, AnalysisConfig
+from regimex.directions import DIRECTION_POLICY, AnalysisConfig, AutomaticPolicy
+from regimex.market_config import GeneratorVersion
 from regimex.market_export import sample_snapshot
 from regimex.market_identity import market_seed_group
 from regimex.market_sampling import GENERATOR_VERSION
@@ -108,11 +109,22 @@ def reserve(
     return rows, set(prior["identity_keys_sha256"])
 
 
-def generate(row: PopulationRow, *, output: Path) -> None:
+def generate(
+    row: PopulationRow,
+    *,
+    output: Path,
+    policy: AutomaticPolicy = DIRECTION_POLICY,
+    generator_version: GeneratorVersion = GENERATOR_VERSION,
+) -> None:
     role, seed = row["partition"], row["seed"]
     folder = output / role
     filename = f"{seed}.json"
-    export = sample_snapshot(seed=seed, steps=row["steps"], instruments=row["instruments"])
+    export = sample_snapshot(
+        seed=seed,
+        steps=row["steps"],
+        instruments=row["instruments"],
+        generator_version=generator_version,
+    )
     snapshot = SourceSnapshot(
         source_namespace=f"dir-large-{seed}",
         split_group=market_seed_group(seed),
@@ -122,7 +134,7 @@ def generate(row: PopulationRow, *, output: Path) -> None:
     publish(folder / "exports" / filename, export.model_dump(mode="json"))
     if role != "test":
         grid = SnapshotGrid.from_export(export)
-        annotation = annotate(grid, PROFILE)
+        annotation = annotate(grid, PROFILE, policy=policy)
         annotation.validate_for(grid, export_sha256=member.export_sha256)
         reference = create_reference_member(member, annotation)
         publish(folder / "annotations" / filename, annotation.model_dump(mode="json"))

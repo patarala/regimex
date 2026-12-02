@@ -1,7 +1,6 @@
 """Reserve fresh market validation and test cohorts for the ensemble comparison."""
 
 import argparse
-import json
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
 from multiprocessing import get_context
@@ -11,9 +10,11 @@ import numpy as np
 from latent_direction_training import observations
 from prepare_mixed_direction import NativeRound, prepare
 
-from regimex.contracts import Observation
-from regimex.data_catalog import content_hash
+from regimex.data_catalog import content_hash, observation_fingerprint
 from regimex.storage import digest
+
+# All three fitted mixtures bind this same supplemental training population.
+LATENT_MANIFEST_SHA256 = "548e7cbd900237fd9d6918460976c1b9140231c92a98124a9c4155c46340e66c"
 
 ENSEMBLE = NativeRound(
     "78108a9fdb1ac0cf757a046f8bb7b07e7c89365bc5d919a612e1f9e578e51704",
@@ -23,19 +24,6 @@ ENSEMBLE = NativeRound(
     "direction-ensemble-v3",
     "ensemble-native",
 )
-
-
-def observation_fingerprint(rows: tuple[Observation, ...]) -> str:
-    """Match the catalog's whole-instrument observations/1.0 hash for a non-export source."""
-    fields = Observation.model_fields.keys() - {"instrument_id"}
-    values = []
-    for row in rows:
-        observed = {name: getattr(row, name) for name in fields}
-        for name, value in observed.items():
-            if isinstance(value, float) and value == 0:
-                observed[name] = 0.0
-        values.append(observed)
-    return content_hash({"version": "observations/1.0", "rows": values})
 
 
 def latent_fingerprint(record, *, folder):
@@ -60,9 +48,14 @@ def controlled_fingerprints(item):
 def added_exposures(source: Path, workers: int) -> frozenset[str]:
     from check_large_direction_transfer import GROUPS as first_transfer
     from check_mixed_direction_transfer import GROUPS as second_transfer
+    from train_mixed_direction import verified_latent_manifest
 
     folder = source / "latent-training"
-    records = json.loads((folder / "manifest.json").read_bytes())["members"]
+    if workers not in range(1, 5):
+        raise ValueError("Exposure indexing requires one to four worker processes")
+    if digest(folder / "manifest.json") != LATENT_MANIFEST_SHA256:
+        raise ValueError("Earlier latent exposure inventory differs from the fitted mixtures")
+    records = verified_latent_manifest(folder, require_current_recipe=False)["members"]
     controls = [
         item
         for cohort in (first_transfer, second_transfer["validation"], second_transfer["test"])
@@ -70,9 +63,14 @@ def added_exposures(source: Path, workers: int) -> frozenset[str]:
     ]
     with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
         fingerprints = set(
-            pool.map(partial(latent_fingerprint, folder=folder), records, chunksize=8)
+            pool.map(
+                partial(latent_fingerprint, folder=folder),
+                records,
+                chunksize=8,
+                buffersize=2 * workers,
+            )
         )
-        for sample in pool.map(controlled_fingerprints, controls):
+        for sample in pool.map(controlled_fingerprints, controls, buffersize=2 * workers):
             fingerprints.update(sample)
     print(f"Indexed {len(fingerprints)} earlier latent and controlled paths", flush=True)
     return frozenset(content_hash(("observation", fingerprint)) for fingerprint in fingerprints)
@@ -82,7 +80,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--source", type=Path, default=Path("var/verification/direction-mixed-v2"))
-    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--workers", type=int, choices=range(1, 5), default=4)
     args = parser.parse_args()
     keys = added_exposures(args.source, args.workers)
     prepare(args.source, args.output, args.workers, ENSEMBLE, keys)

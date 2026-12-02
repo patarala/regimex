@@ -104,6 +104,12 @@ def latent_table(record, *, folder):
         values.shape != (expected_steps,) for values in (prices, counts, targets)
     ):
         raise ValueError("Latent training grid differs from the registered seed and length")
+    if targets.dtype.kind not in "iu" or not np.isin(targets, (-1, 0, 1, 2)).all():
+        raise ValueError("Latent targets must be integer direction indices or -1")
+    if prices.dtype.kind != "f" or np.isinf(prices).any() or np.any(prices <= 0):
+        raise ValueError("Latent prices must be positive finite values or NaN")
+    if counts.dtype.kind not in "iu" or np.any(counts < -1):
+        raise ValueError("Latent execution counts must be nonnegative integers or -1")
     if record["classified_steps"] != int((targets >= 0).sum()):
         raise ValueError("Latent classified step count differs from the training targets")
     if hashes(prices, counts, targets) != (record["observations_sha256"], record["targets_sha256"]):
@@ -124,6 +130,8 @@ def class_totals(tables, field):
 
 def mixture(native, latent, fraction):
     """Keep the class prior fixed while changing each source's share of every class."""
+    if not 0 < fraction < 1:
+        raise ValueError("Mixed training requires a nonzero share for both sources")
     combined_counts = class_totals(native, "counts") + class_totals(latent, "counts")
     output = []
     for rows, share in ((native, 1 - fraction), (latent, fraction)):
@@ -140,6 +148,33 @@ def mixture(native, latent, fraction):
             for row in rows
         )
     return output
+
+
+def verified_latent_manifest(latent_dir, *, require_current_recipe):
+    manifest = json.loads((latent_dir / "manifest.json").read_bytes())
+    records = manifest["members"]
+    seeds = [r["seed"] for r in records]
+    if (
+        seeds != list(range(FIRST_SEED, FIRST_SEED + PATHS))
+        or manifest["source_id"] != SOURCE_ID
+        or manifest["experiment_count"] != len(records)
+        or (require_current_recipe and manifest["recipe_sha256"] != content_hash(recipe()))
+        or manifest["recipe_sha256"] != digest(latent_dir / "recipe.json")
+        or manifest["classified_steps"] != sum(r["classified_steps"] for r in records)
+        or manifest["exports_sha256"]
+        != content_hash([(r["seed"], r["observations_sha256"]) for r in records])
+        or manifest["references_sha256"]
+        != content_hash([(r["seed"], r["targets_sha256"]) for r in records])
+        or any(
+            type(r["seed"]) is not int
+            or r["steps"] != LENGTHS[i % len(LENGTHS)]
+            or type(r["classified_steps"]) is not int
+            or not 0 <= r["classified_steps"] <= r["steps"]
+            for i, r in enumerate(records)
+        )
+    ):
+        raise ValueError("Unexpected latent training membership")
+    return manifest
 
 
 def fit(data, workers):
@@ -168,23 +203,10 @@ def fit(data, workers):
         for m, ref in zip(members, labels.members, strict=True)
     ]
     latent_dir = data / "latent-training"
-    manifest = json.loads((latent_dir / "manifest.json").read_bytes())
+    manifest = verified_latent_manifest(latent_dir, require_current_recipe=True)
     records = manifest["members"]
-    seeds = [r["seed"] for r in records]
-    if (
-        seeds != list(range(FIRST_SEED, FIRST_SEED + PATHS))
-        or manifest["source_id"] != SOURCE_ID
-        or manifest["experiment_count"] != len(records)
-        or manifest["recipe_sha256"] != content_hash(recipe())
-        or manifest["recipe_sha256"] != digest(latent_dir / "recipe.json")
-        or manifest["classified_steps"] != sum(r["classified_steps"] for r in records)
-        or manifest["exports_sha256"]
-        != content_hash([(r["seed"], r["observations_sha256"]) for r in records])
-        or manifest["references_sha256"]
-        != content_hash([(r["seed"], r["targets_sha256"]) for r in records])
-        or set(seeds).intersection(m.split_group.seed for m in dataset.members)
-    ):
-        raise ValueError("Unexpected or overlapping latent train membership")
+    if {r["seed"] for r in records}.intersection(m.split_group.seed for m in dataset.members):
+        raise ValueError("Overlapping native and latent training seeds")
     with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
         native = []
         native_features = partial(

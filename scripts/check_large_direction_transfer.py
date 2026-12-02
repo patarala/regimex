@@ -8,7 +8,7 @@ from check_forest_training_transfer import evaluate_group
 from compare_adaptive_intervals import BUNDLE, BUNDLE_SHA, CONTROL
 from compare_profile_21 import RUNTIME
 from evaluate_large_direction import CHALLENGERS, DATA, OUTPUT
-from evaluation_receipts import check_native_selection
+from evaluation_receipts import check_native_selection, open_evaluation
 from prepare_large_direction import TRANSFER_SEEDS
 
 from regimex.backends.adaptive import AdaptiveBackend
@@ -72,32 +72,30 @@ def score(output, comparison, data, control):
         "challenger": name,
         "bundle_sha256": frozen["bundle_sha256"],
     }
-    opened = output / "opened.json"
-    if opened.exists():
-        if replay.read(opened) != opening or (output / "results.json").exists():
-            raise ValueError("Transfer scoring is complete or belongs to a different selection")
-    else:
-        write_new_file(opened, json_bytes(opening))
+    with open_evaluation(output, opening):
 
-    def predict(inputs):
-        return {key: model.predict(inputs, runtime=RUNTIME) for key, model in models.items()}
+        def predict(inputs):
+            return {key: model.predict(inputs, runtime=RUNTIME) for key, model in models.items()}
 
-    totals = {key: replay.Totals() for key in models}
-    for index, seed in enumerate(GROUPS):
-        evaluate_group(seed, index, predict, totals)
-    results = {key: counters.summary() for key, counters in totals.items()}
-    checks = replay.gate(results[CONTROL], results[name])
-    if digest(freeze) != opening["freeze_sha256"] or digest(plan) != opening["plan_sha256"]:
-        raise ValueError("Selection or transfer plan changed during scoring")
-    result = {
-        **opening,
-        "groups": len(GROUPS),
-        "paired_paths": len(GROUPS) * len(replay.SHAPES) * len(replay.MARKETS),
-        "results": results,
-        "checks": checks,
-        "passed": checks["pooled"] and checks["stability"] and all(checks["per_class"].values()),
-    }
-    write_new_file(output / "results.json", json_bytes(result))
+        totals = {key: replay.Totals() for key in models}
+        for index, seed in enumerate(GROUPS):
+            evaluate_group(seed, index, predict, totals)
+        results = {key: counters.summary() for key, counters in totals.items()}
+        checks = replay.gate(results[CONTROL], results[name])
+        if digest(freeze) != opening["freeze_sha256"] or digest(plan) != opening["plan_sha256"]:
+            raise ValueError("Selection or transfer plan changed during scoring")
+        result = {
+            **opening,
+            "groups": len(GROUPS),
+            "paired_paths": len(GROUPS) * len(replay.SHAPES) * len(replay.MARKETS),
+            "results": results,
+            "checks": checks,
+            "passed": checks["pooled"]
+            and checks["stability"]
+            and all(checks["per_class"].values()),
+        }
+        write_new_file(output / "results.json", json_bytes(result))
+
     register_frozen_selection(comparison, controlled_final=output / "results.json")
     print(f"{name} passed transfer checks: {result['passed']}", flush=True)
 

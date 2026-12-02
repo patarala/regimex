@@ -6,7 +6,7 @@ requests only training labels and validation references; a final evaluator needs
 a separate, authorized path. Content hashes establish identity, not authenticity.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Annotated, Literal, Self
 
@@ -66,22 +66,24 @@ def observation_hashes(export: ExportV2) -> tuple[str, ...]:
     exact complete sequences, not shifted or differently sampled partial windows;
     source run/group identities prevent splitting windows of the same run.
     """
-    hashes = []
-    for instrument in export.instruments:
-        rows = []
-        for row in export.observations:
-            if row.instrument_id != instrument.instrument_id:
-                continue
-            values = {name: getattr(row, name) for name in Observation.model_fields}
-            del values["instrument_id"]
-            normalized = {
-                name: (0.0 if value == 0 else value) if isinstance(value, float) else value
-                for name, value in values.items()
-            }
-            rows.append(normalized)
-        # Names and external IDs do not contribute to the observation fingerprint.
-        hashes.append(content_hash({"version": "observations/1.0", "rows": rows}))
-    return tuple(sorted(hashes))
+    rows_by_instrument: dict[str, list[Observation]] = {
+        item.instrument_id: [] for item in export.instruments
+    }
+    for row in export.observations:
+        rows_by_instrument[row.instrument_id].append(row)
+    return tuple(sorted(observation_fingerprint(rows) for rows in rows_by_instrument.values()))
+
+
+def observation_fingerprint(rows: Iterable[Observation]) -> str:
+    fields = Observation.model_fields.keys() - {"instrument_id"}
+    values = []
+    for row in rows:
+        observed = {name: getattr(row, name) for name in fields}
+        for name, value in observed.items():
+            if isinstance(value, float) and value == 0:
+                observed[name] = 0.0
+        values.append(observed)
+    return content_hash({"version": "observations/1.0", "rows": values})
 
 
 class SnapshotMember(CatalogRecord):

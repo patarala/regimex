@@ -88,8 +88,10 @@ def compute_features(rows: tuple[Observation, ...], *, legacy_prices: bool = Fal
                 ask, bid = row.best_ask / maximum, row.best_bid / maximum
                 values[step, 10] = (ask - bid) / ((ask + bid) / 2)
     np.log1p(values[:, 2:8], out=values[:, 2:8])
-    masks = np.isnan(values).astype(np.float64)
-    return np.concatenate((values, masks), axis=1).astype(np.float32)
+    result = np.empty((len(rows), len(FEATURE_NAMES)), dtype=np.float32)
+    result[:, : len(NUMERIC_NAMES)] = values
+    np.isnan(values, out=result[:, len(NUMERIC_NAMES) :])
+    return result
 
 
 @dataclass(frozen=True)

@@ -37,6 +37,10 @@ DEFAULT_ANALYSIS_PROFILE = "direction-32/2.2"
 DECODER_VERSION = "duration-viterbi/1.0"
 
 
+def is_exchange_direction_policy(value: str) -> TypeIs[AutomaticPolicy]:
+    return value in (PREVIOUS_DIRECTION_POLICY, DIRECTION_POLICY_3_1, DIRECTION_POLICY)
+
+
 def is_mixed_direction_policy(value: str) -> TypeIs[MixedDirectionPolicy]:
     return value in (
         PREVIOUS_MIXED_DIRECTION_POLICY,

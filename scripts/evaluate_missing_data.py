@@ -23,7 +23,13 @@ from regimex.data_catalog import (
     content_hash,
     create_snapshot_member,
 )
-from regimex.directions import DIRECTION_NAMES, AnalysisConfig
+from regimex.directions import (
+    DIRECTION_NAMES,
+    PREVIOUS_DIRECTION_POLICY,
+    AnalysisConfig,
+    is_exchange_direction_policy,
+)
+from regimex.evaluation import probabilities_valid, validate_interval_grid
 from regimex.export_robustness import (
     INSUFFICIENT,
     NO_TRADES,
@@ -34,10 +40,11 @@ from regimex.export_robustness import (
     statuses,
 )
 from regimex.exports import load_export_v2
+from regimex.model_bundles import ModelBundle
 from regimex.model_registry import InferenceRuntime
 from regimex.observation_availability import known_no_executions
 from regimex.segmentation import annotate, decode
-from regimex.storage import json_bytes
+from regimex.storage import json_bytes, output_directory, write_new_file
 
 DATASET_SHA256 = "a8f58746e20f3a55809233e0c18671aaf700e257b489b470e3966d68c3657d79"
 GENERATION = GenerationSpec(
@@ -71,14 +78,27 @@ def registered_views(paths, members, variants, *, scenarios=SCENARIOS):
     batches = batched(variants, len(scenarios), strict=True)
     for path, member, group in zip(paths, members, batches, strict=True):
         pristine = member.bind_export(load_export_v2(path)).export
-        masked = {
-            scenario: variant.bind_export(load_export_v2(path.parent / scenario / path.name)).export
-            for scenario, variant in zip(scenarios, group, strict=True)
-        }
+        masked = {}
+        for scenario, variant in zip(scenarios, group, strict=True):
+            if (
+                variant.source_namespace != member.source_namespace
+                or variant.source_id != member.source_id
+                or variant.run_id != member.run_id
+                or variant.split_group != member.split_group
+                or variant.partition != member.partition
+                or variant.instrument_ids != member.instrument_ids
+                or variant.step_count != member.step_count
+            ):
+                raise ValueError(
+                    "Masked and original views must belong to the same experiment and grid"
+                )
+            masked[scenario] = variant.bind_export(
+                load_export_v2(path.parent / scenario / path.name)
+            ).export
         yield pristine, masked
 
 
-def prepare(output, bundles, history):
+def _prepare(output, bundles, history, policy):
     index_bytes = history.read_bytes() if history else None
     freeze = json.loads((bundles / "freeze.json").read_bytes())
     protocol = {
@@ -88,6 +108,7 @@ def prepare(output, bundles, history):
         "bundles": freeze["bundles"],
         "window": WINDOW,
         "scenarios": SCENARIOS,
+        "reference_policy": policy,
         "reference": "Automatic direction-32/2.1 intervals on each pristine instrument",
         "metrics": [
             "Common reference-eligible direction coverage: point macro-F1 and changed directions",
@@ -100,7 +121,6 @@ def prepare(output, bundles, history):
             **{name: version(name) for name in ("numpy", "scikit-learn", "torch")},
         },
     }
-    output.mkdir(parents=True)
     (output / "protocol.json").write_bytes(json_bytes(protocol))
     generated = _generation(GENERATION, output, "incomplete-exports")
     dataset = DatasetManifest.for_modeling(json_bytes(generated["manifest"]))
@@ -144,24 +164,32 @@ def prepare(output, bundles, history):
         )
     (output / "dataset.json").write_bytes(json_bytes(generated["manifest"]))
     (output / "reservation.json").write_bytes(json_bytes(receipt))
-    return freeze["bundles"], registered_views(paths, dataset.members, variants)
+    return freeze["bundles"], [p.relative_to(output) for p in paths], dataset.members, variants
+
+
+def prepare(output, bundles, history, policy=PREVIOUS_DIRECTION_POLICY):
+    with output_directory(output) as stage:
+        ids, paths, members, variants = _prepare(stage, bundles, history, policy)
+    return ids, registered_views([output / path for path in paths], members, variants)
 
 
 def dense_states(intervals, steps):
-    states = np.full(steps, -1, dtype=np.int64)
+    if not intervals or steps < 1:
+        raise ValueError("Expected a complete nonempty instrument grid")
+    validate_interval_grid(tuple(intervals), intervals[0].instrument_id, steps)
+    states = np.empty(steps, dtype=np.int64)
     for item in intervals:
         if item.direction is None:
             state = NO_TRADES if item.status == "no_trades" else INSUFFICIENT
         else:
             state = DIRECTION_NAMES.index(item.direction.value)
         states[item.start : item.stop] = state
-    if (states < 0).any():
-        raise ValueError("Decoded intervals do not cover the original grid")
     return states
 
 
 def predictions(model, inputs):
     probabilities = model.predict(inputs, runtime=RUNTIME)
+    probabilities_valid(probabilities, inputs.row_count)
     start = 0
     states = []
     for rows in inputs.observations:
@@ -172,7 +200,7 @@ def predictions(model, inputs):
     return np.concatenate(states)
 
 
-def evaluate(views, models):
+def evaluate(views, models, *, policy=PREVIOUS_DIRECTION_POLICY):
     series = {name: {key: [] for key in ("pristine", *SCENARIOS)} for name in models}
     reference, windows, zeros = [], [], []
     instruments = 0
@@ -180,13 +208,15 @@ def evaluate(views, models):
     for export, masked in views:
         experiments += 1
         inputs = snapshot_inputs(export)
-        annotations = annotate(SnapshotGrid.from_export(export), PROFILE)
+        annotations = annotate(SnapshotGrid.from_export(export), PROFILE, policy=policy)
         for info, rows in zip(inputs.info, inputs.observations, strict=True):
             intervals = [i for i in annotations.intervals if i.instrument_id == info.instrument_id]
             reference.append(dense_states(intervals, len(rows)))
             windows.append([WINDOW[0] <= row.step < WINDOW[1] for row in rows])
             zeros.append([known_no_executions(row) for row in rows])
             instruments += 1
+        if set(masked) != set(SCENARIOS):
+            raise ValueError("Missing or unexpected masked view for a paired experiment")
         for name, model in models.items():
             series[name]["pristine"].append(predictions(model, inputs))
         for scenario, variant in masked.items():
@@ -225,7 +255,7 @@ def main():
     )
     parser.add_argument("--output", type=Path, required=True, help="New directory for run evidence")
     args = parser.parse_args()
-    digests, views = prepare(args.output, args.bundles, args.exposure_index)
+    digests = json.loads((args.bundles / "freeze.json").read_bytes())["bundles"]
     models = {
         name: backend.load_bundle(
             args.bundles / name, manifest_sha256=digests[name], runtime=RUNTIME
@@ -234,8 +264,20 @@ def main():
     }
     if any(model.analysis != PROFILE for model in models.values()):
         raise ValueError("The bundles must use direction-32/2.1 with the frozen configuration")
-    result = evaluate(views, models)
-    (args.output / "results.json").write_bytes(json_bytes(result))
+    policies = {
+        ModelBundle.model_validate_json(
+            (args.bundles / name / "manifest.json").read_bytes()
+        ).training.validation_references.policy
+        for name in models
+    }
+    if len(policies) != 1 or not is_exchange_direction_policy(next(iter(policies))):
+        raise ValueError("Both models must use the same automatic exchange reference policy")
+    policy = policies.pop()
+    reserved, views = prepare(args.output, args.bundles, args.exposure_index, policy)
+    if reserved != digests:
+        raise ValueError("Frozen bundle identities changed during preparation")
+    result = evaluate(views, models, policy=policy)
+    write_new_file(args.output / "results.json", json_bytes(result))
     print(args.output / "results.json")
 
 

@@ -1,7 +1,6 @@
 """Compare the frozen interval classifier and its predecessor on paired incomplete exports."""
 
 import argparse
-import json
 from collections import defaultdict
 from dataclasses import replace
 from pathlib import Path
@@ -9,10 +8,18 @@ from pathlib import Path
 import numpy as np
 from check_direction_context_transfer import MARKETS, PROFILE, STEPS, inputs_for, references
 from check_direction_context_transfer import paths as original_paths
+from evaluation_receipts import open_evaluation
 
 from regimex.data_catalog import DatasetManifest
 from regimex.directions import DIRECTION_NAMES, Direction
-from regimex.evaluation import _metrics, _segment_counts, dense_labels, matched_interval_indices
+from regimex.evaluation import (
+    _metrics,
+    _segment_counts,
+    dense_labels,
+    matched_interval_indices,
+    probabilities_valid,
+)
+from regimex.json_input import decode_json
 from regimex.segmentation import decode
 from regimex.storage import digest, json_bytes, write_new_file
 
@@ -26,7 +33,7 @@ GATES = {"pooled_f1_loss": 0.02, "class_f1_loss": 0.04, "increase_in_changed_fra
 
 
 def read(path):
-    return json.loads(path.read_bytes())
+    return decode_json(path.read_bytes())
 
 
 def protocol():
@@ -175,6 +182,14 @@ def changed_steps(before, after, bounds):
 def gate(base, candidate):
     metrics = [m["interval"]["pooled"] for m in (base, candidate)]
     original, selected = metrics
+    for record, metric in zip((base, candidate), metrics, strict=True):
+        values = [
+            metric["macro_f1"],
+            record["changed"]["pooled"]["fraction"],
+            *(metric["per_class"][name]["f1"] for name in DIRECTION_NAMES),
+        ]
+        if any(type(value) not in (int, float) or not 0 <= value <= 1 for value in values):
+            raise ValueError("Controlled scores and stability fractions must be finite rates")
     return {
         "pooled": selected["macro_f1"] >= original["macro_f1"] - GATES["pooled_f1_loss"] - 1e-12,
         "per_class": {
@@ -219,6 +234,27 @@ class Totals:
         }
 
 
+def evaluate_group(seed, index, predict, totals):
+    cases = list(pairs(seed, index))
+    views = [view for full, masked, _ in cases for view in (full, masked)]
+    expected = [references(view) for view in views]
+    scores = predict(inputs_for(views))
+    if scores.keys() != totals.keys():
+        raise ValueError("Controlled predictions differ from the registered model list")
+    for method, counters in totals.items():
+        probabilities_valid(scores[method], len(views) * STEPS)
+        probabilities = scores[method].reshape(len(views), STEPS, len(DIRECTION_NAMES))
+        for i, (full, masked, gap) in enumerate(cases):
+            decoded = []
+            for j, view in enumerate((full, masked), start=2 * i):
+                intervals = decode(probabilities[j], view.rows, PROFILE)
+                counters.add_view(view, expected[j], intervals)
+                decoded.append(dense_labels(intervals, STEPS))
+            for band, count in changed_steps(*decoded, gap).items():
+                counters.changes[band] += count
+                counters.changes["pooled"] += count
+
+
 def score(output, comparison, bundle):
     from compare_adaptive_intervals import (
         CONTROL,
@@ -246,42 +282,30 @@ def score(output, comparison, bundle):
     }
     names = (CONTROL, winner)
     predict = load_predictors(comparison, names, bundle)
-    write_new_file(output / "opened.json", json_bytes(opening))
-    totals = {name: Totals() for name in names}
-    for index, seed in enumerate(GROUPS):
-        cases = list(pairs(seed, index))
-        views = [view for full, masked, _ in cases for view in (full, masked)]
-        scores = predict(inputs_for(views))
-        truth = [references(view) for view in views]
-        for name in names:
-            probabilities = scores[name].reshape(len(views), STEPS, len(DIRECTION_NAMES))
-            for i, (full, masked, bounds) in enumerate(cases):
-                decoded = []
-                for j, case in enumerate((full, masked), start=2 * i):
-                    intervals = decode(probabilities[j], case.rows, PROFILE)
-                    totals[name].add_view(case, truth[j], intervals)
-                    decoded.append(dense_labels(intervals, STEPS))
-                for band, count in changed_steps(*decoded, bounds).items():
-                    totals[name].changes[band] += count
-                    totals[name].changes["pooled"] += count
-    results = {name: total.summary() for name, total in totals.items()}
-    checks = gate(results[CONTROL], results[winner])
-    if (
-        read_freeze(comparison) != freeze
-        or digest(comparison / "freeze.json") != opening["freeze_sha256"]
-        or digest(plan) != opening["plan_sha256"]
-        or json_bytes(design["protocol"]) != json_bytes(protocol())
-    ):
-        raise ValueError("Frozen comparison changed during replay")
-    result = {
-        **opening,
-        "groups": len(GROUPS),
-        "paired_paths": len(GROUPS) * len(SHAPES) * len(MARKETS),
-        "results": results,
-        "checks": checks,
-        "passed": checks["stability"] and checks["pooled"] and all(checks["per_class"].values()),
-    }
-    write_new_file(output / "results.json", json_bytes(result))
+    with open_evaluation(output, opening):
+        totals = {name: Totals() for name in names}
+        for index, seed in enumerate(GROUPS):
+            evaluate_group(seed, index, predict, totals)
+        results = {name: total.summary() for name, total in totals.items()}
+        checks = gate(results[CONTROL], results[winner])
+        if (
+            read_freeze(comparison) != freeze
+            or digest(comparison / "freeze.json") != opening["freeze_sha256"]
+            or digest(plan) != opening["plan_sha256"]
+            or json_bytes(design["protocol"]) != json_bytes(protocol())
+        ):
+            raise ValueError("Frozen comparison changed during replay")
+        result = {
+            **opening,
+            "groups": len(GROUPS),
+            "paired_paths": len(GROUPS) * len(SHAPES) * len(MARKETS),
+            "results": results,
+            "checks": checks,
+            "passed": checks["stability"]
+            and checks["pooled"]
+            and all(checks["per_class"].values()),
+        }
+        write_new_file(output / "results.json", json_bytes(result))
     print(f"{winner}: transfer checks passed={result['passed']}", flush=True)
 
 

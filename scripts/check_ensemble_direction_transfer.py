@@ -7,7 +7,7 @@ import check_adaptive_gap_transfer as replay
 from check_mixed_direction_transfer import NATIVE_BUNDLE, NATIVE_MODEL, NATIVE_SHA, measure
 from compare_adaptive_intervals import BUNDLE, BUNDLE_SHA, CONTROL
 from compare_profile_21 import RUNTIME
-from evaluation_receipts import check_native_selection
+from evaluation_receipts import check_native_selection, open_evaluation
 
 from regimex.backends.adaptive import AdaptiveBackend
 from regimex.data_catalog import DatasetManifest
@@ -118,34 +118,31 @@ def score(phase, output, data, comparison, control, native_bundle):
         def predict(inputs):
             return {key: model.predict(inputs, runtime=RUNTIME) for key, model in models.items()}
 
-    opened = output / f"{phase}-opened.json"
     result = output / f"{phase}.json"
-    if opened.exists():
-        if replay.read(opened) != binding or result.exists():
-            raise ValueError("Drift benchmark completed or belongs to a different freeze")
-    else:
-        write_new_file(opened, json_bytes(binding))
-    groups = GROUPS[phase]
-    results = measure(groups, names, predict)
-    if digest(plan) != binding["plan_sha256"] or (
-        phase == "test" and digest(selection / "freeze.json") != binding["freeze_sha256"]
-    ):
-        raise ValueError("Registered comparison changed during scoring")
-    checks = {
-        key: replay.gate(results[CONTROL], val) for key, val in results.items() if key != CONTROL
-    }
-    write_new_file(
-        result,
-        json_bytes(
-            {
-                **binding,
-                "groups": len(groups),
-                "paired_paths": len(groups) * len(replay.SHAPES) * len(replay.MARKETS),
-                "results": results,
-                "checks": checks,
-            }
-        ),
-    )
+    with open_evaluation(output, binding, phase=phase):
+        groups = GROUPS[phase]
+        results = measure(groups, names, predict)
+        if digest(plan) != binding["plan_sha256"] or (
+            phase == "test" and digest(selection / "freeze.json") != binding["freeze_sha256"]
+        ):
+            raise ValueError("Registered comparison changed during scoring")
+        checks = {
+            key: replay.gate(results[CONTROL], val)
+            for key, val in results.items()
+            if key != CONTROL
+        }
+        write_new_file(
+            result,
+            json_bytes(
+                {
+                    **binding,
+                    "groups": len(groups),
+                    "paired_paths": len(groups) * len(replay.SHAPES) * len(replay.MARKETS),
+                    "results": results,
+                    "checks": checks,
+                }
+            ),
+        )
 
     if phase == "test":
         register_frozen_selection(comparison, controlled_final=result)

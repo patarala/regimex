@@ -1,20 +1,20 @@
 """Bind offline benchmark openings to their selected model and population."""
 
 import errno
-import json
 import os
 import sys
 from contextlib import contextmanager, suppress
 
+from regimex.json_input import decode_json
 from regimex.storage import digest, json_bytes, write_new_file
 
 
 @contextmanager
-def open_evaluation(output, binding):
-    result = output / "results.json"
+def open_evaluation(output, binding, *, phase=None):
+    result = output / (f"{phase}.json" if phase else "results.json")
     if result.exists():
         raise ValueError("This benchmark has already been scored")
-    path = output / "opened.json"
+    path = output / (f"{phase}-opened.json" if phase else "opened.json")
     with suppress(FileExistsError):
         write_new_file(path, json_bytes(binding))
 
@@ -37,7 +37,7 @@ def open_evaluation(output, binding):
                 raise
             raise ValueError("This benchmark is already being scored") from exc
         receipt.seek(0)
-        if json.load(receipt) != binding:
+        if json_bytes(decode_json(receipt.read())) != json_bytes(binding):
             raise ValueError("The benchmark was opened with different inputs")
         if result.exists():
             raise ValueError("This benchmark has already been scored")

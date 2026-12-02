@@ -66,6 +66,12 @@ def masked_export(export: ExportV2, scenario: str) -> ExportV2:
 
 
 def statuses(values: IntArray) -> dict[str, int]:
+    if (
+        values.ndim != 1
+        or values.dtype.kind not in "iu"
+        or np.any((values < 0) | (values > INSUFFICIENT))
+    ):
+        raise ValueError("Expected one direction or availability status per step")
     return {
         "observed": int((values < NO_TRADES).sum()),
         "no_trades": int((values == NO_TRADES).sum()),
@@ -81,6 +87,12 @@ def paired_metrics(
     zero: NDArray[np.bool_],
 ) -> dict[str, object]:
     """Compare direction on identical eligible points and count coverage on the full grid."""
+    if any(values.shape != reference.shape for values in (pristine, masked, window, zero)):
+        raise ValueError("Paired robustness metrics require the same grid for every input")
+    if window.dtype.kind != "b" or zero.dtype.kind != "b":
+        raise ValueError("Window and zero-execution indicators must be boolean masks")
+    statuses(reference)
+    pristine_status, masked_status = statuses(pristine), statuses(masked)
     pristine_direction = pristine < NO_TRADES
     masked_direction = masked < NO_TRADES
     common = (reference < NO_TRADES) & pristine_direction & masked_direction
@@ -92,8 +104,8 @@ def paired_metrics(
     }
     return {
         "grid_points": len(reference),
-        "pristine_status": statuses(pristine),
-        "masked_status": statuses(masked),
+        "pristine_status": pristine_status,
+        "masked_status": masked_status,
         "lost_coverage": int((pristine_direction & ~masked_direction).sum()),
         "gained_coverage": int((~pristine_direction & masked_direction).sum()),
         "common_points": int(common.sum()),

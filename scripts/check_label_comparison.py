@@ -124,9 +124,16 @@ def compare(files, method, reference):
         if type(panel["groups"]) is not int or panel["groups"] < 1:
             raise ValueError(f"Invalid seed group count in {size}")
         groups = {}
+        case_lengths = {}
         for row in panel["records"]:
             if type(row["seed"]) is not int or not 0 <= row["seed"] < 2**32:
                 raise ValueError(f"Invalid seed identifier in {size}")
+            if (
+                "steps" in row
+                and case_lengths.setdefault((row["seed"], row["shape"]), row["steps"])
+                != row["steps"]
+            ):
+                raise ValueError(f"Paired views use different grid lengths in {size}")
             key = row["shape"], row["view"]
             group = groups.setdefault(row["seed"], {})
             if key in group:
@@ -134,6 +141,15 @@ def compare(files, method, reference):
             group[key] = paired_counts(row["counts"], method, reference, size, row.get("steps"))
         if seen.intersection(groups) or len(groups) != panel["groups"] or not groups:
             raise ValueError(f"Repeated or missing seed groups in {size}")
+        first_seed = panel.get("first_seed", min(groups))
+        if (
+            type(first_seed) is not int
+            or first_seed != min(groups)
+            or max(groups) - first_seed + 1 != len(groups)
+        ):
+            raise ValueError(
+                f"Measured seeds differ from the scheduled contiguous cohort in {size}"
+            )
         seen.update(groups)
         views = ["stress"] if size == "stress" else ["complete", "masked"]
         if size == "stress" and any(

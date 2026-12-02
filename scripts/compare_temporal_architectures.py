@@ -1,7 +1,6 @@
 """Compare temporal classifiers with one decoder, a fixed training budget and a fresh holdout."""
 
 import argparse
-import json
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -34,6 +33,7 @@ from regimex.evaluation import (
     matched_interval_indices,
     point_macro_f1_from_counts,
 )
+from regimex.json_input import decode_json
 from regimex.model_registry import TrainingRuntime
 from regimex.storage import output_directory
 from regimex.temporal import TemporalPreprocessor, predict_tcn
@@ -46,7 +46,7 @@ DRAW_SEED, DRAWS = 1729, 2000
 
 
 def read(path):
-    return json.loads(path.read_bytes())
+    return decode_json(path.read_bytes())
 
 
 def plan():
@@ -171,6 +171,14 @@ def paired(control, candidate):
         raise ValueError("Paired comparison needs identical experiment membership")
     if left.shape != (len(ids), 20) or right.shape != left.shape:
         raise ValueError("Paired comparison needs one count row per experiment")
+    for counts in (left, right):
+        if (
+            counts.dtype.kind not in "iu"
+            or np.any(counts < 0)
+            or np.any(counts > 2 * lengths[:, None])
+            or np.any(counts[:, 9] > counts[:, 10])
+        ):
+            raise ValueError("Invalid per-experiment counts in paired comparison")
     # True positives plus false negatives give the same support for both models.
     for start in (0, 11):
         a = left[:, start : start + 9].reshape(-1, 3, 3)
@@ -181,23 +189,55 @@ def paired(control, candidate):
         raise ValueError("Paired short sideways reference counts differ")
     rng = np.random.default_rng(DRAW_SEED)
     groups = [np.flatnonzero(lengths == size) for size in LENGTHS]
-    draws = np.concatenate([rng.choice(g, size=(DRAWS, len(g))) for g in groups], axis=1)
-    keys = ("interval_macro_f1", "short_sideways_recall", "sideways_precision", "point_macro_f1")
-    differences = {k: [] for k in keys}
-    for sample in draws:
-        a, b = summary(left[sample]), summary(right[sample])
-        for key in keys:
-            if a[key] is not None and b[key] is not None:
-                differences[key].append(b[key] - a[key])
-    return {
-        key: {
-            "defined_draws": len(values),
-            "interval_95pct": np.quantile(values, [0.025, 0.975]).tolist()
-            if len(values) == DRAWS and all(len(g) != 1 for g in groups)
+    pooled = np.zeros((2, DRAWS, 20), dtype=np.int64)
+    for group in groups:
+        if not len(group):
+            continue
+        chunk_size = max(1, (4 * 1024**2) // (len(group) * left.shape[1] * left.itemsize))
+        for first in range(0, DRAWS, chunk_size):
+            stop = min(first + chunk_size, DRAWS)
+            sample = rng.choice(group, size=(stop - first, len(group)))
+            for output, counts in zip(pooled, (left, right), strict=True):
+                output[first:stop] += counts[sample].sum(axis=1, dtype=np.int64)
+    interval, point = (
+        pooled[:, :, offset : offset + 9].reshape(2, DRAWS, 3, 3) for offset in (0, 11)
+    )
+
+    def macro(counts):
+        tp, fp, fn = np.moveaxis(counts, -1, 0)
+        denominator = 2 * tp + fp + fn
+        f1 = np.divide(
+            2 * tp,
+            denominator,
+            where=denominator != 0,
+            out=np.zeros_like(denominator, dtype=np.float64),
+        )
+        # The scalar scorer uses Python's compensated sum for the three class scores.
+        return np.fromiter(
+            (sum(row) / 3 for row in f1.reshape(-1, 3).tolist()), dtype=np.float64
+        ).reshape(2, DRAWS)
+
+    with np.errstate(invalid="ignore"):
+        estimates = {
+            "interval_macro_f1": macro(interval),
+            "short_sideways_recall": pooled[:, :, 9] / pooled[:, :, 10],
+            "sideways_precision": interval[:, :, 0, 0] / interval[:, :, 0, :2].sum(axis=-1),
+            "point_macro_f1": np.where(
+                (point[..., 0] + point[..., 2]).sum(axis=-1) > 0, macro(point), np.nan
+            ),
+        }
+    independent = all(len(group) != 1 for group in groups)
+    intervals = {}
+    for key, (original, selected) in estimates.items():
+        differences = selected - original
+        defined = int(np.isfinite(differences).sum())
+        intervals[key] = {
+            "defined_draws": defined,
+            "interval_95pct": np.quantile(differences, [0.025, 0.975]).tolist()
+            if defined == DRAWS and independent
             else None,
         }
-        for key, values in differences.items()
-    }
+    return intervals
 
 
 def scientific_digests():

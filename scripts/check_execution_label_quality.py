@@ -186,6 +186,7 @@ def main():
             "methods": args.methods,
             "class_order": DIRECTION_NAMES,
             "groups": args.groups,
+            "first_seed": args.first_seed,
             "files": fingerprints,
             "records": records,
         }

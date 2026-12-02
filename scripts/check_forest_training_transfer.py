@@ -4,12 +4,10 @@ import argparse
 from pathlib import Path
 
 import check_adaptive_gap_transfer as replay
+from check_adaptive_gap_transfer import evaluate_group as evaluate_group
 from evaluation_receipts import open_evaluation
 
 from regimex.data_catalog import DatasetManifest
-from regimex.directions import DIRECTION_NAMES
-from regimex.evaluation import dense_labels
-from regimex.segmentation import decode
 from regimex.storage import digest, json_bytes, write_new_file
 
 GROUPS = tuple(range(3_831_944_100, 3_831_944_132))
@@ -58,24 +56,6 @@ def reserve(output, comparison, previous):
     if (comparison / "freeze.json").exists():
         raise ValueError("Reserve the fresh transfer groups before selecting a model")
     write_new_file(output / "plan.json", json_bytes(design(comparison, previous)))
-
-
-def evaluate_group(seed, index, predict, totals):
-    cases = list(replay.pairs(seed, index))
-    views = [view for full, masked, _ in cases for view in (full, masked)]
-    expected = [replay.references(view) for view in views]
-    scores = predict(replay.inputs_for(views))
-    for method, counters in totals.items():
-        probabilities = scores[method].reshape(len(views), replay.STEPS, len(DIRECTION_NAMES))
-        for i, (full, masked, gap) in enumerate(cases):
-            decoded = []
-            for j, view in enumerate((full, masked), start=2 * i):
-                intervals = decode(probabilities[j], view.rows, replay.PROFILE)
-                counters.add_view(view, expected[j], intervals)
-                decoded.append(dense_labels(intervals, replay.STEPS))
-            for band, count in replay.changed_steps(*decoded, gap).items():
-                counters.changes[band] += count
-                counters.changes["pooled"] += count
 
 
 def score(output, comparison, previous, bundle):

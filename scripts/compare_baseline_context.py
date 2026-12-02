@@ -107,6 +107,8 @@ def compare(exports, model, *, interval_counts=None):
 
 
 def paired_intervals(original, candidate):
+    if len(original) != len(candidate) or not original:
+        raise ValueError("Paired baseline intervals need matching nonempty experiment groups")
     rng = np.random.default_rng(1729)
     groups = rng.integers(0, len(original), size=(1000, len(original)))
     intervals = {}
@@ -115,6 +117,11 @@ def paired_intervals(original, candidate):
             np.stack([experiment[scenario] for experiment in side])
             for side in (original, candidate)
         )
+        if not np.array_equal(left[:, :, 0] + left[:, :, 2], right[:, :, 0] + right[:, :, 2]):
+            raise ValueError("Paired baseline counts disagree on the reference support")
+        if len(original) == 1:
+            intervals[scenario] = None
+            continue
         deltas = [
             _metrics(right[sample].sum(axis=0))["macro_f1"]
             - _metrics(left[sample].sum(axis=0))["macro_f1"]
@@ -339,14 +346,16 @@ def score(corpus, output, history):
             "reservation_sha256": sha256(folder / "reservation.json"),
         },
     )
-    pairs = [
-        (pristine, masked[GAP])
-        for pristine, masked in registered_views(paths, dataset.members, variants, scenarios=(GAP,))
-    ]
     counts = {mode: [] for mode in models}
-    result = {
-        mode: compare(pairs, model, interval_counts=counts[mode]) for mode, model in models.items()
-    }
+    result = {}
+    for mode, model in models.items():
+        pairs = (
+            (pristine, masked[GAP])
+            for pristine, masked in registered_views(
+                paths, dataset.members, variants, scenarios=(GAP,)
+            )
+        )
+        result[mode] = compare(pairs, model, interval_counts=counts[mode])
     result["paired"] = paired_intervals(counts[ORIGINAL], counts[selected])
     record(folder / "results.json", result)
     print(result, flush=True)

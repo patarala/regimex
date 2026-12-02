@@ -39,14 +39,16 @@ class PatchEncoder(nn.Module):
 
     def forward(self, batch: Tensor, lengths: Tensor) -> Tensor:
         steps = batch.shape[1]
-        valid = torch.arange(steps, device=batch.device)[None, :] < lengths[:, None]
-        batch = batch * valid.unsqueeze(-1)
+        valid = (
+            torch.arange(steps, device=batch.device)[None, :] < lengths.to(batch.device)[:, None]
+        )
+        batch = batch.masked_fill(~valid.unsqueeze(-1), 0)
         padded = F.pad(batch, (0, 0, 0, -steps % self.patch_size))
         patches = self.patch(padded.reshape(batch.shape[0], -1, batch.shape[2] * self.patch_size))
         indices = torch.arange(patches.shape[1], device=batch.device)
         phases = indices[:, None] * self.frequencies
         patches = patches + torch.stack((phases.sin(), phases.cos()), dim=-1).flatten(1)
-        padding = indices[None, :] * self.patch_size >= lengths[:, None]
+        padding = ~valid[:, :: self.patch_size]
         for layer in self.layers:
             patches = layer(patches, src_key_padding_mask=padding)
         context = patches.repeat_interleave(self.patch_size, dim=1)[:, :steps]

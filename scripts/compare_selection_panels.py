@@ -1,6 +1,7 @@
 """Select previously fitted TCN bundles on size-matched panels and confirm the choices."""
 
 import argparse
+import math
 from collections import Counter
 from pathlib import Path
 
@@ -27,6 +28,7 @@ from confirm_training_populations import (
     manifest,
     select_length,
 )
+from evaluation_receipts import open_evaluation
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
 from regimex.data_catalog import _load_partition, content_hash
@@ -206,6 +208,13 @@ def predictions(corpus, models, names):
 
 
 def ranking(scores):
+    if set(scores) != {*ARMS, "ensemble"} or any(
+        type(row.get("interval_macro_f1")) not in (int, float)
+        or not math.isfinite(row["interval_macro_f1"])
+        or not 0 <= row["interval_macro_f1"] <= 1
+        for row in scores.values()
+    ):
+        raise ValueError("A panel requires a valid score for every registered arm and ensemble")
     return sorted(ARMS, key=lambda name: scores[name]["interval_macro_f1"], reverse=True)
 
 
@@ -249,35 +258,35 @@ def score(output, source):
         raise ValueError("Panel confirmation is already complete")
     selected = choices(output)
     receipt, models = checked(output, source)
-    record(output / "opened.json", binding)
     corpus = open_corpus(output, receipt, "holdout")
-    names = tuple(dict.fromkeys(selected[name] for name in ("historical", *PANELS)))
-    groups = predictions(corpus, models, names)
-    results = {}
-    for name, (ids, lengths, counts) in groups.items():
-        results[name] = {
-            **summary(counts),
-            "by_length": {n: summary(counts[lengths == n]) for n in LENGTHS},
-            "experiment_counts": dict(zip(ids, counts.tolist(), strict=True)),
-        }
-    comparisons = {}
-    for control, candidate in COMPARISONS:
-        left, right = groups[selected[control]], groups[selected[candidate]]
-        comparisons[f"{candidate}_vs_{control}"] = {
-            "pooled": contrast(left, right),
-            "1024": contrast(select_length(left, 1024), select_length(right, 1024)),
-        }
-    if binding["selection_sha256"] != sha256(output / "selection.json"):
-        raise ValueError("Validation selection changed during confirmation")
-    record(
-        output / "results.json",
-        {
-            **binding,
-            "choices": selected,
-            "results": results,
-            "comparisons": comparisons,
-        },
-    )
+    with open_evaluation(output, binding):
+        names = tuple(dict.fromkeys(selected[name] for name in ("historical", *PANELS)))
+        groups = predictions(corpus, models, names)
+        results = {}
+        for name, (ids, lengths, counts) in groups.items():
+            results[name] = {
+                **summary(counts),
+                "by_length": {n: summary(counts[lengths == n]) for n in LENGTHS},
+                "experiment_counts": dict(zip(ids, counts.tolist(), strict=True)),
+            }
+        comparisons = {}
+        for control, candidate in COMPARISONS:
+            left, right = groups[selected[control]], groups[selected[candidate]]
+            comparisons[f"{candidate}_vs_{control}"] = {
+                "pooled": contrast(left, right),
+                "1024": contrast(select_length(left, 1024), select_length(right, 1024)),
+            }
+        if binding["selection_sha256"] != sha256(output / "selection.json"):
+            raise ValueError("Validation selection changed during confirmation")
+        record(
+            output / "results.json",
+            {
+                **binding,
+                "choices": selected,
+                "results": results,
+                "comparisons": comparisons,
+            },
+        )
 
 
 if __name__ == "__main__":

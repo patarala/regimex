@@ -40,6 +40,14 @@ def protocol():
     }
 
 
+def implementation():
+    return {
+        **native.implementation(),
+        "ensemble": digest(Path(__file__)),
+        "controlled_gate": digest(Path(__file__).with_name("check_adaptive_gap_transfer.py")),
+    }
+
+
 def validation_probabilities(control, native_bundle):
     backend = AdaptiveBackend()
     greedy = backend.load_bundle(control, manifest_sha256=native.BUNDLE_SHA, runtime=native.RUNTIME)
@@ -78,12 +86,13 @@ def validate(data, output, control, native_bundle):
     if native.read(plan) != protocol() or (output / "selection").exists():
         raise ValueError("Ensemble validation is closed or its protocol changed")
     inputs = input_digests(data)
+    source = implementation()
     dataset, refs = native.development(data)
     corpus = native.PartitionCorpus(data, "validation", dataset)
     scores, _ = native.measure_predictions(
         corpus, refs["validation"], ORDER, validation_probabilities(control, native_bundle)
     )
-    if inputs != input_digests(data) or digest(plan) != plan_sha:
+    if inputs != input_digests(data) or digest(plan) != plan_sha or source != implementation():
         raise ValueError("Registered data changed during ensemble selection")
     write_new_file(
         output / "native-validation.json",
@@ -95,7 +104,7 @@ def validate(data, output, control, native_bundle):
                 "inputs": inputs,
                 "scores": scores,
                 "dataset_sha256": dataset.content_sha256,
-                "metric_code_sha256": digest(Path(native.__file__)),
+                "implementation": source,
             }
         ),
     )
@@ -131,7 +140,7 @@ def decision(data, output, controlled):
         native.read(output / "protocol.json") != protocol()
         or observations["protocol_sha256"] != digest(output / "protocol.json")
         or observations["inputs"] != input_digests(data)
-        or observations["metric_code_sha256"] != digest(Path(native.__file__))
+        or observations.get("implementation") != implementation()
         or transfer["plan_sha256"] != digest(controlled / "plan.json")
         or observations["parents"] != PARENTS
         or transfer["parents"] != PARENTS

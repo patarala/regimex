@@ -7,7 +7,7 @@ import check_adaptive_gap_transfer as replay
 from check_forest_training_transfer import evaluate_group
 from compare_adaptive_intervals import BUNDLE, BUNDLE_SHA, CONTROL
 from compare_profile_21 import RUNTIME
-from evaluation_receipts import check_native_selection
+from evaluation_receipts import check_native_selection, open_evaluation
 
 from regimex.backends.adaptive import AdaptiveBackend
 from regimex.data_catalog import DatasetManifest
@@ -96,38 +96,33 @@ def score(phase, output, data, comparison, control, native_bundle):
         weights = {CONTROL: control / "weights.npz", name: selection / "bundle" / "weights.npz"}
         opening.update(freeze_sha256=digest(freeze), challenger=name)
     opening["weights_sha256"] = {k: digest(path) for k, path in weights.items()}
-    opened = output / f"{phase}-opened.json"
     destination = output / f"{phase}.json"
-    if opened.exists():
-        if replay.read(opened) != opening or destination.exists():
-            raise ValueError("Benchmark already scored or bound to different weights")
-    else:
-        write_new_file(opened, json_bytes(opening))
+    with open_evaluation(output, opening, phase=phase):
 
-    def predict(inputs):
-        return {key: model.predict(inputs, runtime=RUNTIME) for key, model in models.items()}
+        def predict(inputs):
+            return {key: model.predict(inputs, runtime=RUNTIME) for key, model in models.items()}
 
-    groups = GROUPS[phase]
-    results = measure(groups, models, predict)
-    checks = {k: replay.gate(results[CONTROL], v) for k, v in results.items() if k != CONTROL}
-    if opening["weights_sha256"] != {k: digest(path) for k, path in weights.items()}:
-        raise ValueError("Model weights changed during scoring")
-    if digest(plan) != opening["plan_sha256"] or (
-        phase == "test" and digest(selection / "freeze.json") != opening["freeze_sha256"]
-    ):
-        raise ValueError("Registered comparison changed during scoring")
-    write_new_file(
-        destination,
-        json_bytes(
-            {
-                **opening,
-                "groups": len(groups),
-                "paired_paths": len(groups) * len(replay.SHAPES) * len(replay.MARKETS),
-                "results": results,
-                "checks": checks,
-            }
-        ),
-    )
+        groups = GROUPS[phase]
+        results = measure(groups, models, predict)
+        checks = {k: replay.gate(results[CONTROL], v) for k, v in results.items() if k != CONTROL}
+        if opening["weights_sha256"] != {k: digest(path) for k, path in weights.items()}:
+            raise ValueError("Model weights changed during scoring")
+        if digest(plan) != opening["plan_sha256"] or (
+            phase == "test" and digest(selection / "freeze.json") != opening["freeze_sha256"]
+        ):
+            raise ValueError("Registered comparison changed during scoring")
+        write_new_file(
+            destination,
+            json_bytes(
+                {
+                    **opening,
+                    "groups": len(groups),
+                    "paired_paths": len(groups) * len(replay.SHAPES) * len(replay.MARKETS),
+                    "results": results,
+                    "checks": checks,
+                }
+            ),
+        )
 
     if phase == "test":
         register_frozen_selection(comparison, controlled_final=destination)
