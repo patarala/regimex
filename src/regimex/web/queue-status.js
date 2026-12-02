@@ -13,11 +13,12 @@ export function queuedStageLabel(stage, fallback) {
 
 export function createQueueStatus({session, getSelection}) {
   let queueStatus = null;
-  let queueCheckedAt = -Infinity;
   let queueCheckPending = null;
+  let nextCheck = -Infinity;
   function reset() {
+    queueCheckPending?.abort();
     queueStatus = queueCheckPending = null;
-    queueCheckedAt = -Infinity;
+    nextCheck = -Infinity;
   }
 
   function queueWait(job) {
@@ -40,17 +41,19 @@ export function createQueueStatus({session, getSelection}) {
 
   function checkQueueStatus(selection) {
     showQueueStatus(selection);
-    if (queueCheckPending || Date.now() - queueCheckedAt < QUEUE_CHECK_INTERVAL) return;
+    if (queueCheckPending || Date.now() < nextCheck) return;
     const workspace = session.epoch;
-    const check = {};
+    const check = new AbortController();
     queueCheckPending = check;
-    queueCheckedAt = Date.now();
+    nextCheck = Date.now() + QUEUE_CHECK_INTERVAL;
     // Queue diagnostics are advisory; normal polling and result loading remain independent.
-    void session.json("/api/v1/service-status").then((value) => {
+    void session.json("/api/v1/service-status", {signal: check.signal}).then((value) => {
       if (workspace === session.epoch && queueCheckPending === check) queueStatus = value;
-    }).catch(() => {
-      if (workspace === session.epoch && queueCheckPending === check)
+    }).catch(error => {
+      if (workspace === session.epoch && queueCheckPending === check) {
+        if (error.retryAfter) nextCheck = Math.max(nextCheck, Date.now() + error.retryAfter);
         queueStatus = {message: "Worker availability could not be checked."};
+      }
     }).finally(() => {
       if (queueCheckPending !== check) return;
       queueCheckPending = null;

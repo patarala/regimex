@@ -31,6 +31,7 @@ function fileRow(file, openAnalysis, retryFailed) {
   const row = document.createElement("li");
   const name = document.createElement("strong");
   name.textContent = file.name;
+  name.setAttribute("dir", "auto");
   const detail = document.createElement("span");
   detail.textContent = "Ready";
   const open = document.createElement("button");
@@ -97,19 +98,20 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
     render(current);
   }
   function render(batch) {
-    const pending = batch.rows.filter(row => row.phase === "pending").length;
-    const active = batch.rows.filter(row => row.phase === "active").length;
-    const finished = batch.rows.length - pending - active;
+    let pending = 0, active = 0, failed = 0;
     for (const row of batch.rows) {
+      if (row.phase === "pending") pending++;
+      else if (row.phase === "active") active++;
+      else if (row.phase === "failed") failed++;
       row.retry.hidden = row.phase !== "failed";
       row.retry.disabled = Boolean(batch.paused);
     }
     $("classify").hidden = Boolean(batch.model);
     $("batch-retry").hidden = Boolean(batch.paused || pending || active)
-      || !batch.rows.some(row => row.phase === "failed");
+      || !failed;
     $("batch-resume").hidden = !batch.paused;
     const progress = batch.model
-      ? `${finished} of ${batch.rows.length} finished · ${batch.model}.`
+      ? `${batch.rows.length - pending - active} of ${batch.rows.length} finished · ${batch.model}.`
       : `${batch.rows.length} files selected.`;
     const next = batch.paused || (batch.model && pending
       ? "Keep this batch open to submit the remaining files." : "");
@@ -171,6 +173,7 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
     read = controller;
     let changed = false;
     let unavailable = false;
+    let retryAfter = 0;
     const active = batch.rows.filter(row => row.phase === "active");
     function releaseSlot() {
       changed = true;
@@ -181,8 +184,11 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
     }
     await Promise.all(active.map(async row => {
       try {
-        const {job} = await session.json(`/api/v1/analyses/${row.analysisId}`, {signal: controller.signal});
+        const result = await session.json(`/api/v1/analyses/${row.analysisId}`, {signal: controller.signal});
         if (current !== batch || controller.signal.aborted || row.phase !== "active") return;
+        if (result.analysis_id != null && result.analysis_id !== row.analysisId)
+          throw new Error("The service returned a different analysis.");
+        const {job} = result;
         row.detail.textContent = job.failure?.message
           ? `${analysisStateLabel(job.state)} · ${job.failure.message}` : analysisStateLabel(job.state);
         if (["succeeded", "failed", "cancelled"].includes(job.state)) {
@@ -195,6 +201,7 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
         if (isTransientRequestError(error)) {
           row.detail.textContent += " Retrying automatically…";
           unavailable = true;
+          retryAfter = Math.max(retryAfter, error.retryAfter || 0);
         } else {
           row.phase = "unavailable";
           row.open.hidden = true;
@@ -203,8 +210,10 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
       }
     }));
     if (read === controller) read = null;
-    if (!controller.signal.aborted)
+    if (!controller.signal.aborted) {
       batch.readDelay = unavailable ? Math.min(Math.max(POLL_MS, batch.readDelay * 2), 30000) : 0;
+      batch.readAfter = retryAfter ? Date.now() + retryAfter : 0;
+    }
     return changed;
   }
   async function advance(batch) {
@@ -216,7 +225,7 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
       if (submitted && batch.workspace === session.epoch) refreshHistory();
       return;
     }
-    const completed = await pollAccepted(batch);
+    const completed = batch.readAfter > Date.now() ? false : await pollAccepted(batch);
     if (current !== batch) return;
     batch.processing = false;
     render(batch);
@@ -226,7 +235,8 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
     if (!needsPolling(batch)) return;
     const canSubmit = !batch.paused && pending && active < ACTIVE_LIMIT;
     if (active || canSubmit)
-      timer = setTimeout(() => advance(batch), canSubmit ? 0 : batch.readDelay || POLL_MS);
+      timer = setTimeout(() => advance(batch), canSubmit ? 0
+        : Math.max(batch.readDelay || POLL_MS, (batch.readAfter || 0) - Date.now()));
   }
   function start(model) {
     if (!current || current.model || !model) return;

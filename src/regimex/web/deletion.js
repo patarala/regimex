@@ -84,7 +84,7 @@ export function createDeletion({session, onApplied}) {
     $("deletion-summary").textContent = weights ? value.target.title || value.target.id
       : `${value.target.title || value.target.id} · ${counts(plan)}`;
     $("deletion-storage").hidden = false;
-    $("deletion-storage").textContent = plan.size_bytes
+    $("deletion-storage").textContent = plan.object_count
       ? `${bytes(plan.size_bytes)} will be released after the stored files are removed.`
       : "There are no stored files to remove.";
     const list = $("deletion-blockers");
@@ -121,6 +121,8 @@ export function createDeletion({session, onApplied}) {
       if (!current(value)) return;
       if (plan.target_id !== value.target.id || plan.target_kind !== value.target.kind)
         throw new Error("The preview describes a different resource. Refresh the preview.");
+      if (!plan.plan_id || !/^[0-9a-f]{64}$/.test(plan.sha256) || !Number.isFinite(Date.parse(plan.expires_at)))
+        throw new Error("The deletion preview is incomplete. Refresh the preview.");
       value.plan = plan;
       setPending(value);
       renderPlan(value);
@@ -135,17 +137,21 @@ export function createDeletion({session, onApplied}) {
 
   function verifyReceipt(value, receipt) {
     if (value.plan.plan_id !== receipt.deletion_id || value.target.id !== receipt.target_id ||
-        value.target.kind !== receipt.target_kind || (value.plan.sha256 && receipt.sha256 !== value.plan.sha256))
+        value.target.kind !== receipt.target_kind || !["completed", "pending"].includes(receipt.state) ||
+        !/^[0-9a-f]{64}$/.test(receipt.sha256) || (value.plan.sha256 && receipt.sha256 !== value.plan.sha256))
       throw new Error("The service did not confirm this deletion. Check its status.");
   }
 
   function received(value, receipt) {
     verifyReceipt(value, receipt);
+    const last = value.receipt;
     value.plan = {plan_id: receipt.deletion_id, sha256: receipt.sha256};
     value.receipt = receipt;
     value.uncertain = false;
     setPending(value);
-    onApplied(value.target, receipt);
+    if (!last || last.state !== receipt.state || last.pending_bytes !== receipt.pending_bytes ||
+        last.pending_objects !== receipt.pending_objects)
+      onApplied(value.target, receipt);
     const refreshed = load();
     if (receipt.state === "completed") {
       if (value.viewReceipt) {
@@ -192,7 +198,11 @@ export function createDeletion({session, onApplied}) {
     } catch (error) {
       if (!current(value)) return;
       setPending(value);
-      if (error.status === 404 && !value.viewReceipt) {
+      if (error.status === 404 && value.reviewingExisting) {
+        $("deletion-confirm").hidden = true;
+        $("deletion-cancel").textContent = "Close";
+        $("deletion-status").textContent = "This deletion receipt is no longer available. Refresh pending deletions to see the current list.";
+      } else if (error.status === 404) {
         value.confirmed = value.uncertain = false;
         $("deletion-confirm").disabled = true;
         $("deletion-refresh").hidden = false;
@@ -255,11 +265,12 @@ export function createDeletion({session, onApplied}) {
     const value = start({kind, id, title});
     value.plan = {plan_id: deletionId};
     value.confirmed = value.uncertain = true;
+    value.reviewingExisting = true;
     value.viewReceipt = viewCompleted;
     return check(value);
   }
 
-  async function load(page = 0, fallback = Math.max(0, page - PAGE_SIZE)) {
+  async function load(page = offset, fallback = Math.max(0, page - PAGE_SIZE)) {
     if (!session.value) return;
     const epoch = session.epoch;
     const request = ++listRequest;
@@ -274,10 +285,13 @@ export function createDeletion({session, onApplied}) {
       const items = data.items.slice(0, PAGE_SIZE);
       $("pending-deletions").hidden = !items.length && page === 0;
       $("pending-deletion-status").textContent = items.length ? "" : "No pending deletions on this page.";
-      $("pending-deletion-list").replaceChildren(...items.map((receipt) => {
+      const list = $("pending-deletion-list");
+      const focused = list.contains(document.activeElement) && document.activeElement?.dataset.deletionId;
+      list.replaceChildren(...items.map((receipt) => {
         const row = document.createElement("li");
         const button = document.createElement("button");
         button.type = "button";
+        button.dataset.deletionId = receipt.deletion_id;
         button.className = "quiet";
         button.textContent = `${targets[receipt.target_kind].label} ${receipt.target_id.slice(-8)} · ${bytes(receipt.pending_bytes)} pending`;
         button.title = receipt.target_id;
@@ -289,6 +303,10 @@ export function createDeletion({session, onApplied}) {
         row.append(button);
         return row;
       }));
+      if (focused && items.length) {
+        const replacement = [...list.children].find(row => row.children[0].dataset.deletionId === focused);
+        (replacement?.children[0] || $("pending-deletions-refresh")).focus({preventScroll: true});
+      }
     } catch (error) {
       if (active()) {
         $("pending-deletions").hidden = false;
@@ -314,7 +332,7 @@ export function createDeletion({session, onApplied}) {
     event.preventDefault();
     dismiss();
   });
-  $("pending-deletions-refresh").addEventListener("click", () => { void load(0); });
+  $("pending-deletions-refresh").addEventListener("click", () => { void load(); });
   $("pending-deletions-previous").addEventListener("click", () => { void load(Math.max(0, offset - PAGE_SIZE)); });
   $("pending-deletions-next").addEventListener("click", () => { void load(offset + PAGE_SIZE); });
   return {open, showReceipt, close, reset, load};

@@ -3066,3 +3066,117 @@ test("final benchmark controls reject a mismatched reservation before offering a
   assert.equal(reads, 3);
   assert.equal(get("training-final-next").textContent, "Reload benchmark");
 });
+
+test("collapsing an experiment aborts its pending page and rejects unrelated analyses on reopen", async () => {
+  const ui = await workspace(2);
+  await flush();
+  const card = ui.get("history-list").children[0];
+  const expand = byClass(card, "experiment-expand");
+  ui.state.holdHistory = true;
+  void expand.click();
+  const first = ui.calls.findLast(call => call.url.startsWith("/api/v1/analyses?"));
+  await expand.click();
+  assert.equal(first.options.signal.aborted, true);
+  void expand.click();
+  const next = ui.calls.findLast(call => call.url.startsWith("/api/v1/analyses?"));
+  next.reply({items: [{...ui.items[0], snapshot_id: id(9000)}]});
+  await flush();
+  assert.equal(byClass(card, "experiment-run-list").children.length, 0);
+  assert.match(byClass(card, "experiment-runs").children[3].textContent, /different experiment/);
+});
+
+test("experiment names reject control characters and unrelated save acknowledgements", async () => {
+  const ui = await workspace(1);
+  await flush();
+  const card = ui.get("history-list").children[0];
+  await byClass(card, "experiment-rename").click();
+  const editor = byClass(card, "experiment-name");
+  const input = editor.children[0].children[0];
+  input.value = "Desk\u202e";
+  void editor.emit("submit", {preventDefault() {}});
+  await flush();
+  assert.equal(ui.calls.some(call => call.options.method === "PATCH"), false);
+  assert.match(editor.children[2].textContent, /control/);
+  input.value = "Desk";
+  void editor.emit("submit", {preventDefault() {}});
+  ui.pending(`/api/v1/experiments/${id(1000)}/name`).reply({snapshot_id: id(2000), display_name: "Desk", revision: 1});
+  await flush();
+  assert.equal(editor.hidden, false);
+  assert.match(editor.children[2].textContent, /did not confirm/);
+});
+
+test("a preview without a usable expiry never enables deletion", async () => {
+  const ui = await workspace(1);
+  await flush();
+  void byClass(ui.get("history-list").children[0], "experiment-delete").click();
+  ui.pending(`/api/v1/experiments/${id(1000)}/deletion-preview`).reply({...deletionPlan(), expires_at: "unknown"});
+  await flush();
+  assert.equal(ui.get("deletion-confirm").disabled, true);
+  assert.equal(ui.get("deletion-refresh").hidden, false);
+  assert.match(ui.get("deletion-status").textContent, /incomplete/);
+});
+
+test("batch polling respects the longest requested Retry-After even when the tab is reopened", async () => {
+  const ui = await workspace(1);
+  await flush();
+  await startBatch(ui, [batchFile("a.json"), batchFile("b.json")]);
+  await acceptBatchFile(ui, 1);
+  await acceptBatchFile(ui, 2);
+  const path = index => `/api/v1/analyses/${id(index)}`;
+  ui.pending(path(1)).reply({}, 429, {"retry-after": "120"});
+  ui.pending(path(2)).reply({}, 503, {"retry-after": "10"});
+  await flush();
+  assert.ok([...ui.timers.values()].some(callback => callback.delay === 120000));
+  ui.document.hidden = true;
+  await ui.document.emit("visibilitychange");
+  ui.document.hidden = false;
+  await ui.document.emit("visibilitychange");
+  await flush();
+  assert.equal(ui.calls.filter(call => call.url === path(1)).length, 1);
+  assert.ok([...ui.timers.values()].some(callback => callback.delay === 120000));
+});
+
+test("successful analyses without stored results explain why no output can be opened", async () => {
+  const ui = await workspace(1);
+  await flush();
+  void ui.select(0);
+  ui.pending(`/api/v1/analyses/${id(1)}`).reply({...metadata(id(1), "succeeded"), result_available: false});
+  await flush();
+  assert.match(ui.get("job-detail").textContent, /saved result is unavailable/);
+  assert.equal(ui.get("result").hidden, true);
+});
+
+test("opening a vanished pending receipt cannot start another deletion", async () => {
+  const ui = await workspace(0);
+  await flush();
+  ui.state.holdDeletions = true;
+  await ui.get("pending-deletions-refresh").click();
+  const plan = deletionPlan();
+  ui.pending("/api/v1/deletions?limit=21&offset=0").reply({items: [deletionReceipt(plan, "pending")]});
+  await flush();
+  void ui.get("pending-deletion-list").children[0].children[0].click();
+  ui.pending(`/api/v1/deletions/${plan.plan_id}`).reply({}, 404);
+  await flush();
+  assert.equal(ui.get("deletion-confirm").hidden, true);
+  assert.equal(ui.get("deletion-refresh").hidden, true);
+  assert.equal(ui.get("deletion-cancel").textContent, "Close");
+});
+
+test("unchanged pending cleanup does not reload experiments or storage again", async () => {
+  const ui = await workspace(1);
+  await flush();
+  const plan = deletionPlan(), pending = deletionReceipt(plan, "pending");
+  void byClass(ui.get("history-list").children[0], "experiment-delete").click();
+  ui.pending(`/api/v1/experiments/${id(1000)}/deletion-preview`).reply(plan);
+  await flush();
+  const path = `/api/v1/deletions/${plan.plan_id}`;
+  void ui.get("deletion-confirm").click();
+  ui.pending(path).reply(pending);
+  await flush();
+  const requests = () => ui.calls.filter(call => call.url === "/api/v1/storage" || call.url.startsWith("/api/v1/experiments?")).length;
+  const before = requests();
+  void ui.get("deletion-confirm").click();
+  ui.pending(path).reply(pending);
+  await flush();
+  assert.equal(requests(), before);
+});

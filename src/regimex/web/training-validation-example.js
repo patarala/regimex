@@ -36,7 +36,7 @@ function priceLine(sample, description) {
     return chart;
   }
   const low = Math.min(...values), high = Math.max(...values);
-  description.textContent = `Last price · ${low}${low === high ? "" : " – " + high} ${sample.price_unit}`;
+  description.textContent = `Observed price range · ${low}${low === high ? "" : " – " + high} ${sample.price_unit}`;
   const points = [];
   sample.prices.forEach((price, index) => {
     if (!Number.isFinite(price)) return;
@@ -59,6 +59,7 @@ function intervalTrack(spans, sample) {
   for (const span of spans) {
     const start = Math.max(span.start, sample.window_start);
     const stop = Math.min(span.stop, end);
+    if (stop <= start) continue;
     const rect = `M${start - sample.window_start} 2h${stop - start}v10H${start - sample.window_start}Z`;
     if (!paths.has(span.label)) paths.set(span.label, []);
     paths.get(span.label).push(rect);

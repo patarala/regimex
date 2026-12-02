@@ -34,14 +34,16 @@
   const timeUnit = axis.unit;
   const extent = [coordinate(0), coordinate(grid.step_count)];
   let visibleRange = [...extent];
-  const sampleTime = (row) => axis.center(row.step);
-  const sequences = input.instruments.map((instrument) =>
-    result.sequences.find((sequence) => sequence.instrument_id === instrument.instrument_id));
+  const rowsByInstrument = new Map(input.instruments.map(item => [item.instrument_id, []]));
+  for (const row of input.observations) rowsByInstrument.get(row.instrument_id).push(row);
+  const times = Array.from({length: grid.step_count}, (_, step) => axis.center(step));
+  const byInstrument = new Map(result.sequences.map(sequence => [sequence.instrument_id, sequence]));
+  const sequences = input.instruments.map(instrument => byInstrument.get(instrument.instrument_id));
   const paired = sequences.length > 1;
   let leftMargin;
   if (paired) $("price").before($("timeline"));
   let activeNodes = [];
-  let synchronizing = false;
+  let synchronizing = 0;
   let generation = 0;
   for (const instrument of input.instruments) {
     const option = document.createElement("option");
@@ -86,7 +88,7 @@
     const state = { last_price: "price_state", best_bid: "bid_state", best_ask: "ask_state" }[field];
     const line = {
       type: "scatter", mode: "lines", name, legendgroup: name,
-      x: rows.map(sampleTime), y: rows.map((row) => row[field]), connectgaps: false,
+      x: times, y: rows.map((row) => row[field]), connectgaps: false,
       line: { color, width: 1.7, dash },
       customdata: state ? rows.map((row) => row[state]) : undefined,
       text: hoverNotes,
@@ -141,10 +143,6 @@
       .filter((field) => rows.some((row) => row[field] === null));
     // Each panel must map a bin to the same horizontal pixel, including unavailable fields.
     leftMargin = Math.max(paired ? 84 : 65, ...fields.map(field => field.length * 7 + 14));
-    $("units").textContent =
-      "Time: " + grid.unit + " · bin width: " + grid.bin_width + " · price: " +
-      instrument.quote_asset + " / " + instrument.base_asset + " · volume: " +
-      instrument.base_asset + " · history [" + grid.origin + ", " + grid.completed_horizon + ")";
     const lanes = instrumentLanes(sequences, selector.value, colors, coordinate, timeUnit);
     const timeline = layout(colors, "Predicted directions", "", paired ? 192 : 160);
     timeline.barmode = "overlay";
@@ -169,7 +167,7 @@
     };
     const probabilities = result.class_names.map((name, index) => ({
       type: "scatter", mode: rows.length === 1 ? "markers" : "lines", name: directionSymbols[name] + " " + name,
-      x: rows.map(sampleTime), y: sequence.probabilities.map((row) => row[index]),
+      x: times, y: sequence.probabilities.map((row) => row[index]),
       marker: {color: colors[name]},
       line: { color: colors[name], width: 1.6 },
       hovertemplate: "%{x}<br>%{y:.4f}<extra>" + name + "</extra>",
@@ -208,13 +206,13 @@
         if (change["xaxis.autorange"] === true) range = extent;
         else if (change["xaxis.range"]) range = change["xaxis.range"];
         else if (change["xaxis.range[0]"] !== undefined) range = [change["xaxis.range[0]"], change["xaxis.range[1]"]];
-        if (!range) return;
+        if (!Array.isArray(range) || range.length !== 2 || !range.every(Number.isFinite)) return;
         visibleRange = [...range];
-        synchronizing = true;
+        synchronizing++;
         const targets = change["xaxis.autorange"] ? activeNodes : activeNodes.filter((other) => other !== node);
         Promise.all(targets
           .map((other) => Plotly.relayout(other, { "xaxis.range": [...range] })))
-          .catch(failed).finally(() => { synchronizing = false; });
+          .catch(error => { if (current === generation) failed(error); }).finally(() => { synchronizing--; });
       });
     }
   }
@@ -225,15 +223,25 @@
   function refresh() {
     const current = ++generation;
     $("plot-error").hidden = true;
+    if (typeof Plotly === "undefined") {
+      activeNodes = [];
+      for (const node of nodes) node.hidden = true;
+      $("quotes").disabled = $("reset").disabled = true;
+      $("plot-error").hidden = false;
+      $("plot-error").textContent = "Charts unavailable. The interval table and JSON download are still available.";
+      return;
+    }
     draw(current).catch((error) => { if (current === generation) failed(error); });
   }
   function selectedRows() {
-    return input.observations.filter((row) => row.instrument_id === selector.value);
+    return rowsByInstrument.get(selector.value);
   }
   function refreshPrice() {
+    if (typeof Plotly === "undefined") return;
+    const current = generation;
     const instrument = input.instruments[selector.selectedIndex];
     const [node, traces, settings] = priceChart(reportPlotColors(), instrument, selectedRows());
-    Plotly.react(node, traces, settings, config).catch(failed);
+    Plotly.react(node, traces, settings, config).catch(error => { if (current === generation) failed(error); });
   }
   function updatePauseList() {
     const instrument = selector.value;
@@ -242,6 +250,11 @@
       (pause) => selectInterval(instrument, pause.start, pause.stop));
   }
   function changeInstrument() {
+    const instrument = input.instruments[selector.selectedIndex];
+    $("units").textContent =
+      "Time: " + grid.unit + " · bin width: " + grid.bin_width + " · price: " +
+      instrument.quote_asset + " / " + instrument.base_asset + " · volume: " +
+      instrument.base_asset + " · history [" + grid.origin + ", " + grid.completed_horizon + ")";
     updatePauseList();
     refresh();
   }
@@ -254,7 +267,8 @@
   });
   function setRange(range, resetZoom = false) {
     visibleRange = [...range];
-    synchronizing = true;
+    synchronizing++;
+    const current = generation;
     Promise.all(activeNodes.map((node) => {
       const change = {"xaxis.range": [...range]};
       if (resetZoom && !node.layout.yaxis.fixedrange) {
@@ -263,7 +277,7 @@
       }
       return Plotly.relayout(node, change);
     }))
-      .catch(failed).finally(() => { synchronizing = false; });
+      .catch(error => { if (current === generation) failed(error); }).finally(() => { synchronizing--; });
   }
   function selectInterval(instrument, start, stop) {
     const range = [coordinate(start), coordinate(stop)];
@@ -276,6 +290,7 @@
     }
   }
   for (const row of $("intervals").rows) {
+    if (typeof Plotly === "undefined") break;
     const instrument = input.instruments[Number(row.dataset.instrument)].instrument_id;
     const bounds = row.cells[1];
     const button = document.createElement("button");
@@ -283,13 +298,16 @@
     button.className = "interval-link";
     button.textContent = bounds.textContent;
     button.setAttribute("aria-label", `Zoom to ${instrument} steps ${bounds.textContent}`);
-    button.addEventListener("click", () => {
-      selectInterval(instrument, Number(row.dataset.start), Number(row.dataset.stop));
-      selector.focus({preventScroll: true});
-      $("observations").scrollIntoView({block: "start"});
-    });
     bounds.replaceChildren(button);
   }
+  $("intervals").addEventListener("click", event => {
+    const row = event.target.closest("button.interval-link")?.closest("tr");
+    if (!row) return;
+    const instrument = input.instruments[Number(row.dataset.instrument)].instrument_id;
+    selectInterval(instrument, Number(row.dataset.start), Number(row.dataset.stop));
+    selector.focus({preventScroll: true});
+    $("observations").scrollIntoView({block: "start"});
+  });
   $("reset").addEventListener("click", () => setRange(extent, true));
   $("download").addEventListener("click", () => {
     // JSON.parse erases the distinction between 1 and 1.0. Preserve the original

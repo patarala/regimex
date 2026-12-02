@@ -12,7 +12,9 @@ const eventNames = {
 };
 
 function date(value, fallback = "Never") {
-  return value ? new Date(value).toLocaleString() : fallback;
+  if (!value) return fallback;
+  const parsed = new Date(value);
+  return Number.isFinite(parsed.getTime()) ? parsed.toLocaleString() : "Unknown date";
 }
 
 export function createIntegrations({session, navigate}) {
@@ -26,6 +28,7 @@ export function createIntegrations({session, navigate}) {
   let detailLoading = false;
   let returnRead = null;
   let returnError = false;
+  let issuedKeyId = null;
   const connectionList = new Map();
   const pages = {
     connections: {
@@ -57,6 +60,7 @@ export function createIntegrations({session, navigate}) {
   }
 
   function clearSecret() {
+    issuedKeyId = null;
     $("connection-secret-value").value = "";
     $("connection-secret-value").type = "password";
     $("connection-secret-reveal").textContent = "Show key";
@@ -154,7 +158,7 @@ export function createIntegrations({session, navigate}) {
     $("connection-paused").hidden = selection.enabled;
   }
 
-  async function loadPage(name, offset = pages[name].offset) {
+  async function loadPage(name, offset = pages[name].offset, fallback = Math.max(0, offset - PAGE_SIZE)) {
     const stamp = mark();
     if (!current(stamp)) return;
     const page = pages[name];
@@ -170,7 +174,11 @@ export function createIntegrations({session, navigate}) {
     try {
       const data = await session.json(`${page.url()}?limit=${PAGE_SIZE + 1}&offset=${offset}`);
       if (!active()) return;
+      if (!data.items.length && offset) return loadPage(name, fallback, 0);
+      if (name !== "connections" && data.items.some(item => item.integration_id !== selectedId))
+        throw new Error("The service returned records for a different connection. Refresh to try again.");
       const items = data.items.slice(0, PAGE_SIZE);
+      if (name === "keys" && items.some(key => key.token_id === issuedKeyId && key.revoked_at)) clearSecret();
       const focusedKey = name === "keys" && document.activeElement?.dataset?.revokeKey;
       const focusedLink = name === "connections"
         && [...connectionList].find(([, item]) => item.link === document.activeElement);
@@ -247,7 +255,7 @@ export function createIntegrations({session, navigate}) {
           const id = selection.integration_id;
           await session.request(`${ROOT}/${id}/keys/${key.token_id}/revoke`, {method: "POST"});
           if (!current(stamp)) return;
-          clearSecret();
+          if (issuedKeyId === key.token_id) clearSecret();
           await Promise.all([loadPage("keys"), loadPage("events", 0)]);
           if (current(stamp)) message("Service key revoked.");
         });
@@ -262,7 +270,7 @@ export function createIntegrations({session, navigate}) {
     row.append(element("strong", eventNames[event.action] || event.action));
     if (event.action.startsWith("integration."))
       row.append(element("p", `${event.display_name} · ${event.enabled ? "Active" : "Paused"}`));
-    row.append(element("p", `${date(event.created_at)} · ${event.actor_owner_id || "System"}`, "hint"));
+    row.append(element("p", `${date(event.created_at, "Unknown date")} · ${event.actor_owner_id || "System"}`, "hint"));
     if (event.target_token_id) row.append(element("p", event.target_token_id, "identity"));
     return row;
   }
@@ -279,7 +287,7 @@ export function createIntegrations({session, navigate}) {
       message();
       if (focus && document.activeElement === $("connections-title")) $("connection-title").focus();
     } catch (error) {
-      if (current(stamp)) message(`Could not load this connection. ${error.message} Use Refresh to try again.`, true);
+      if (current(stamp)) detailError(error);
       return;
     } finally {
       if (current(stamp)) {
@@ -288,6 +296,25 @@ export function createIntegrations({session, navigate}) {
       }
     }
     await Promise.all([loadPage("keys"), loadPage("events"), loadStorage()]);
+  }
+
+  function detailError(error) {
+    if (error.status === 403 || error.status === 404) {
+      selection = null;
+      storageRequest++;
+      for (const page of [pages.keys, pages.events]) {
+        page.request++;
+        page.loaded = page.loading = false;
+        $(page.list).replaceChildren();
+      }
+      clearSecret();
+      clearStorage("connection-storage");
+      $("connection-detail").hidden = true;
+      document.title = "Connections · Regimex";
+      $("connections-title").focus();
+    }
+    message(`Could not load this connection. ${error.message} Use Refresh to try again.`, true);
+    controls();
   }
 
   async function readSelection(id, active) {
@@ -367,7 +394,8 @@ export function createIntegrations({session, navigate}) {
         !pages.events.loading && loadPage("events"), loadStorage()]);
     } catch (error) {
       if (active()) {
-        message(`Could not refresh this connection. ${error.message}`, true);
+        if (error.status === 403 || error.status === 404) detailError(error);
+        else message(`Could not refresh this connection. ${error.message}`, true);
         returnError = true;
       }
     } finally {
@@ -418,10 +446,11 @@ export function createIntegrations({session, navigate}) {
 
   async function update(fields, stamp) {
     const id = selection.integration_id;
+    const revision = selection.revision;
     let result;
     try {
       result = await session.json(`${ROOT}/${id}`, {
-        method: "PATCH", body: {expected_revision: selection.revision, ...fields},
+        method: "PATCH", body: {expected_revision: revision, ...fields},
       });
     } catch (error) {
       if (!current(stamp) || error.status !== 409) throw error;
@@ -446,14 +475,17 @@ export function createIntegrations({session, navigate}) {
       return;
     }
     if (!current(stamp)) return;
-    clearSecret();
+    if (result.integration_id !== id || ![revision, revision + 1].includes(result.revision) ||
+        Object.entries(fields).some(([field, value]) => result[field] !== value))
+      throw new Error("The service did not confirm these settings. Refresh the connection to check them.");
+    if (fields.enabled === false) clearSecret();
     editStatus();
     renderSelection(result, {nameSaved: fields.display_name !== undefined});
     await Promise.all([loadPage("connections"), fields.enabled !== undefined && loadPage("keys"), loadPage("events", 0)]);
   }
   $("connection-edit").addEventListener("submit", (event) => {
     event.preventDefault();
-    if (selection) void write((stamp) => update({display_name: $("connection-name").value.trim()}, stamp));
+    if (selection) void write((stamp) => update({display_name: $("connection-name").value.trim().normalize("NFC")}, stamp));
   });
   $("connection-use-saved-name").addEventListener("click", () => {
     if (!selection || busy || detailLoading) return;
@@ -478,12 +510,17 @@ export function createIntegrations({session, navigate}) {
     void write(async (stamp) => {
       clearSecret();
       let issued;
+      const name = $("connection-key-name").value.trim().normalize("NFC");
+      const id = selection.integration_id;
       try {
-        issued = await session.json(`${ROOT}/${selection.integration_id}/keys`, {
-          method: "POST", body: {name: $("connection-key-name").value.trim(),
+        issued = await session.json(`${ROOT}/${id}/keys`, {
+          method: "POST", body: {name,
             lifetime_days: Number($("connection-key-days").value), scopes: selectedScopes},
         });
-        if (!issued?.key?.token_id || !issued.key.name || typeof issued.token !== "string" || !issued.token)
+        if (!issued?.key?.token_id || issued.key.integration_id !== id || issued.key.name !== name ||
+            !Array.isArray(issued.key.scopes) || issued.key.scopes.length !== selectedScopes.length ||
+            !selectedScopes.every(scope => issued.key.scopes.includes(scope)) ||
+            typeof issued.token !== "string" || !issued.token)
           throw new Error("Missing key receipt.");
       } catch (error) {
         if (error.status && error.status < 500 && error.status !== 408) throw error;
@@ -494,6 +531,7 @@ export function createIntegrations({session, navigate}) {
         return;
       }
       if (!current(stamp)) return;
+      issuedKeyId = issued.key.token_id;
       $("connection-secret-label").textContent = `New service key · ${issued.key.name}`;
       $("connection-issued-id").textContent = `Key ID ${issued.key.token_id}`;
       $("connection-secret-value").value = issued.token;

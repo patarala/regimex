@@ -50,6 +50,7 @@ def test_keyboard_key_handoff_and_backend_setup(browser: Any, width: int) -> Non
         "revision": 0,
     }
     key: dict[str, Any] = {
+        "integration_id": connection_id,
         "token_id": key_id,
         "name": "Overnight backend",
         "scopes": ["read", "upload", "analyze"],
@@ -81,7 +82,12 @@ def test_keyboard_key_handoff_and_backend_setup(browser: Any, width: int) -> Non
             detail: connection,
             detail + "/keys": {"items": [key] if issued else []},
             detail + "/events": {"items": []},
-            detail + "/storage": {"used_bytes": 0, "reserved_bytes": 0, "limit_bytes": 1024},
+            detail + "/storage": {
+                "used_bytes": 0,
+                "reserved_bytes": 0,
+                "limit_bytes": 1024,
+                "available_bytes": 1024,
+            },
         }
         route.fulfill(json=responses[path])
 

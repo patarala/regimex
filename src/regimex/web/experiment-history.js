@@ -18,7 +18,7 @@ function button(className, text) {
 export function createExperimentHistory({session, experiment, filters, isActive, getSelection,
   openAnalysis, chooseExperiment, compareAnalyses, deleteExperiment, refresh}) {
   let value = experiment;
-  let requestNumber = 0;
+  let pageRequest = null;
   let offset = 0;
   let hasMore = false;
   let items = [];
@@ -143,6 +143,12 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     setup.hidden = Boolean(value.analysis_count);
     setup.setAttribute("aria-label", "Set up analysis of " + title());
     if (!value.analysis_count) {
+      stopReading();
+      items = [];
+      selected.clear();
+      list.replaceChildren();
+      offset = 0;
+      hasMore = false;
       runs.hidden = true;
       expand.setAttribute("aria-expanded", "false");
     }
@@ -199,10 +205,17 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     updateComparison();
     markSelected();
   }
+  function stopReading() {
+    pageRequest?.abort();
+    pageRequest = null;
+    pendingOffset = null;
+  }
   async function load(page = offset, fallback = Math.max(0, page - PAGE_SIZE)) {
-    const request = ++requestNumber;
+    stopReading();
+    const request = new AbortController();
+    pageRequest = request;
     const workspace = session.epoch;
-    const active = () => isActive() && workspace === session.epoch && request === requestNumber;
+    const active = () => isActive() && workspace === session.epoch && pageRequest === request;
     pendingOffset = page;
     previous.disabled = next.disabled = reload.disabled = true;
     runStatus.textContent = "Loading analyses…";
@@ -210,13 +223,15 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       const query = new URLSearchParams({snapshot_id: value.snapshot_id, limit: PAGE_SIZE + 1, offset: page});
       if (filters.q) query.set("q", filters.q);
       if (filters.state) query.set("state", filters.state);
-      const data = await session.json(`/api/v1/analyses?${query}`);
+      const data = await session.json(`/api/v1/analyses?${query}`, {signal: request.signal});
       if (!active()) return;
+      if (data.items.some(item => item.snapshot_id !== value.snapshot_id))
+        throw new Error("The service returned analyses for a different experiment. Refresh to try again.");
       if (!data.items.length && page > 0) return load(fallback, 0);
       if (offset !== page) list.scrollTop = 0;
       offset = page;
       hasMore = data.items.length > PAGE_SIZE;
-      items = data.items.slice(0, PAGE_SIZE).filter((item) => item.snapshot_id === value.snapshot_id);
+      items = data.items.slice(0, PAGE_SIZE);
       if (page === 0 && !hasMore) {
         for (const id of selected.keys()) {
           if (!items.some(item => item.analysis_id === id)) selected.delete(id);
@@ -234,6 +249,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       if (active()) runStatus.textContent = error.message;
     } finally {
       if (active()) {
+        pageRequest = null;
         pendingOffset = null;
         previous.hidden = offset === 0;
         next.hidden = !hasMore;
@@ -247,9 +263,11 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     if (value.latest_analysis?.analysis_id === analysis.analysis_id)
       update({...value, latest_analysis: {...value.latest_analysis, ...analysis}});
     const index = items.findIndex((item) => item.analysis_id === analysis.analysis_id);
-    if (index >= 0 && items[index].job.state !== analysis.job.state) {
-      items[index] = {...items[index], ...analysis};
-      if (analysis.job.state !== "succeeded") selected.delete(analysis.analysis_id);
+    if (index >= 0 && (items[index].job.state !== analysis.job.state ||
+        (analysis.result_available !== undefined && analysis.result_available !== items[index].result_available))) {
+      const merged = {...items[index], ...analysis};
+      items[index] = merged;
+      if (merged.job.state !== "succeeded" || !merged.result_available) selected.delete(analysis.analysis_id);
       renderRuns();
     }
   }
@@ -259,6 +277,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   expand.addEventListener("click", () => {
     if (!isActive()) return;
     runs.hidden = !runs.hidden;
+    if (runs.hidden) stopReading();
     expand.setAttribute("aria-expanded", String(!runs.hidden));
     update(value);
     return refreshRuns();
@@ -292,6 +311,11 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     event.preventDefault();
     if (save.disabled || !isActive()) return;
     const displayName = input.value.trim().normalize("NFC");
+    if (/[\p{Cc}\p{Cf}\p{Cs}]/u.test(displayName)) {
+      nameStatus.textContent = "Remove control or invisible formatting characters from the name.";
+      input.focus();
+      return;
+    }
     if (Array.from(displayName).length > 120) {
       nameStatus.textContent = "Use at most 120 characters for the experiment name.";
       return;
@@ -305,6 +329,9 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     try {
       const saved = await session.json(`/api/v1/experiments/${value.snapshot_id}/name`, {method: "PATCH", body});
       if (!active()) return;
+      if (saved.snapshot_id !== value.snapshot_id || saved.revision !== editRevision + 1 ||
+          saved.display_name !== body.display_name)
+        throw new Error("The service did not confirm this name. Refresh the experiment history and try again.");
       update({...value, display_name: saved.display_name, name_revision: saved.revision});
       if (editor.contains(document.activeElement)) rename.focus();
       editor.hidden = true;
@@ -340,5 +367,5 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       matching_analysis_count: Math.max(0, value.matching_analysis_count - 1)});
     renderRuns();
   }
-  return {node, update, observe, markSelected, refreshRuns, forgetAnalysis};
+  return {node, update, observe, markSelected, refreshRuns, forgetAnalysis, stopReading};
 }

@@ -12,6 +12,8 @@ const scientific = new Intl.NumberFormat(undefined, {notation: "scientific", max
 
 function format(value) {
   const magnitude = Math.abs(value);
+  if (magnitude < 1 && magnitude >= 0.999995)
+    return value.toLocaleString(undefined, {maximumFractionDigits: 20});
   return (magnitude > 0 && (magnitude < 0.001 || magnitude >= 1e6) ? scientific : decimal).format(value);
 }
 
@@ -449,7 +451,7 @@ function routerSummary(router) {
   const instruments = count + (count === 1 ? " labeled calibration instrument" : " labeled calibration instruments");
   if (splits) return `The saved router split the ${instruments} into groups in ${splits} of ${treeCount(trees)}.`;
   const weight = router.constant_temporal_weight;
-  const blend = `The saved model uses ${weight * 100}% TCN and ${(1 - weight) * 100}% Segment MoE for every instrument.`;
+  const blend = `The saved model uses ${format(weight * 100)}% TCN and ${format((1 - weight) * 100)}% Segment MoE for every instrument.`;
   const minimum = 2 * router.min_samples_leaf;
   return count < minimum
     ? `${blend} A split needs at least ${minimum} labeled calibration instruments. This run had ${count}.`

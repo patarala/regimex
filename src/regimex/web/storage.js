@@ -1,6 +1,7 @@
 import {$} from "./ui.js";
 
 export function bytes(value) {
+  if (!Number.isFinite(value) || value < 0) return "Unavailable";
   if (value < 1024) return `${value} B`;
   const units = ["KiB", "MiB", "GiB", "TiB"];
   let size = value / 1024;
@@ -20,6 +21,10 @@ export function clearStorage(prefix) {
 }
 
 export function renderStorage(prefix, usage) {
+  if (!usage || !["used_bytes", "reserved_bytes", "limit_bytes", "available_bytes"]
+    .every(key => Number.isSafeInteger(usage[key]) && usage[key] >= 0) ||
+      usage.limit_bytes === 0 || usage.available_bytes !== Math.max(0, usage.limit_bytes - usage.used_bytes - usage.reserved_bytes))
+    return storageError(prefix);
   $(`${prefix}-status`).hidden = false;
   $(`${prefix}-usage`).textContent =
     `Storage: ${bytes(usage.used_bytes + usage.reserved_bytes)} of ${bytes(usage.limit_bytes)}`;

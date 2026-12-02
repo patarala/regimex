@@ -54,7 +54,8 @@ async function workspace(role = "admin") {
         const call = {url, options, resolve, reject};
         calls.push(call);
         if (options.method === "POST" && url.endsWith("/keys")) {
-          if (!state.delayIssue) resolve({key: {token_id: "key-1", name: options.body.name}, token: "rgx_once-only-secret"});
+          if (!state.delayIssue) resolve({key: {token_id: "key-1", name: options.body.name,
+            integration_id: url.split("/").at(-2), scopes: options.body.scopes}, token: "rgx_once-only-secret"});
         } else if (url.includes("/events?")) {
           const query = new URL(url, "https://regimex.test").searchParams;
           const offset = Number(query.get("offset"));
@@ -439,7 +440,7 @@ test("connection storage follows selection and is cleared when signing out", asy
 
 test("browsing access changes does not discard an issued key before its owner copies it", async () => {
   const page = await workspace();
-  page.state.events = Array.from({length: 21}, () => ({action: "key.created", created_at: "2026-03-01T10:00:00Z"}));
+  page.state.events = Array.from({length: 21}, () => ({integration_id: "one", action: "key.created", created_at: "2026-03-01T10:00:00Z"}));
   await page.open();
   page.issue();
   await flush();
@@ -490,4 +491,71 @@ test("an incomplete new key receipt never offers an undefined secret to copy", a
   assert.equal(page.get("connection-secret").hidden, true);
   assert.match(page.get("connection-notice").textContent, /revoke/);
   assert.equal(page.calls.filter(call => call.options.method === "POST").length, 1);
+});
+
+test("connection records follow the selected account and reject mismatched key receipts", async () => {
+  const page = await workspace();
+  page.state.events = [{integration_id: "two", action: "integration.created"}];
+  await page.open();
+  assert.equal(page.get("connection-events").children.length, 0);
+  assert.match(page.get("connection-events-status").textContent, /different connection/);
+  page.state.delayIssue = true;
+  page.issue();
+  const issued = page.calls.at(-1);
+  issued.resolve({key: {token_id: "k", integration_id: "one", name: "Backend", scopes: ["delete"]}, token: "wrong"});
+  await flush();
+  assert.equal(page.get("connection-secret").hidden, true);
+  assert.match(page.get("connection-notice").textContent, /could not be confirmed/);
+});
+
+test("connections fall back after a directory page disappears", async () => {
+  const page = await workspace();
+  page.state.connections = Array.from({length: 21}, (_, i) => connection(String(i)));
+  await page.controller.show();
+  page.get("connections-next").fire("click");
+  await flush();
+  assert.equal(page.get("connections-range").textContent, "21–21");
+  page.state.connections.pop();
+  page.get("connections-refresh").fire("click");
+  await flush();
+  assert.equal(page.get("connections-range").textContent, "1–20");
+});
+
+test("a removed connection clears its details and outstanding secret when returning", async () => {
+  const page = await workspace();
+  await page.open();
+  page.issue();
+  await flush();
+  page.state.delayDetail = true;
+  const refresh = page.controller.refreshAfterReturn();
+  page.calls.at(-1).reject(Object.assign(new Error("Removed"), {status: 404}));
+  await refresh;
+  assert.equal(page.get("connection-detail").hidden, true);
+  assert.equal(page.get("connection-secret-value").value, "");
+  assert.equal(page.get("connection-toggle").disabled, true);
+});
+
+test("an unconfirmed connection edit keeps its draft", async () => {
+  const page = await workspace();
+  await page.open();
+  page.state.delayDetail = true;
+  page.get("connection-name").value = "Desk";
+  page.get("connection-edit").fire("submit");
+  page.calls.at(-1).resolve({...connection("two"), revision: 1, display_name: "Desk"});
+  await flush();
+  assert.equal(page.get("connection-title").textContent, "Platform one");
+  assert.equal(page.get("connection-name").value, "Desk");
+  assert.match(page.get("connection-notice").textContent, /did not confirm/);
+});
+
+test("inconsistent usage is shown as unavailable rather than a full quota", async () => {
+  const page = await workspace();
+  await page.open();
+  page.state.delayStorage = true;
+  page.get("connection-refresh").fire("click");
+  await flush();
+  const request = page.calls.filter(call => call.url.endsWith("/storage")).at(-1);
+  request.resolve({used_bytes: 10, reserved_bytes: 0, limit_bytes: 1024, available_bytes: 0});
+  await flush();
+  assert.equal(page.get("connection-storage-usage").textContent, "Storage usage unavailable.");
 });

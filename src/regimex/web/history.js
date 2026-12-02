@@ -18,6 +18,7 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
     historyHasMore = false;
     historyQuery = historyState = "";
     historyItems = [];
+    for (const record of records.values()) record.stopReading();
     records = new Map();
     historyPendingOffset = null;
     $("history-search").value = $("history-state").value = "";
@@ -106,6 +107,7 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
       }
       next.set(item.snapshot_id, record);
     }
+    for (const [id, record] of records) if (!next.has(id)) record.stopReading();
     records = next;
     const list = $("history-list");
     const nodes = [...records.values()].map(record => record.node);
@@ -123,7 +125,6 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
     historyOffset = 0;
     historyHasMore = false;
     historyItems = [];
-    records = new Map();
     renderHistory();
     $("history-empty").hidden = true;
     $("history-pages").hidden = true;

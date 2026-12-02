@@ -1102,3 +1102,36 @@ def test_cli_report_without_plotly_retains_tables_and_provenance(
             assert sample.export.content_sha256 in page.locator("#provenance").inner_text()
     finally:
         page.close()
+
+
+def test_analysis_preview_keeps_units_intervals_and_download_without_runtime(
+    browser: Any, tmp_path: Path
+) -> None:
+    from test_analysis_report import digest, report_inputs
+
+    from regimex.application.report import render_analysis_report
+    from regimex.web.report_runtime import preview_html
+
+    export, result = report_inputs()
+    target = tmp_path / "preview.html"
+    target.write_bytes(
+        preview_html(render_analysis_report(export, result, result_sha256=digest(result)).html)
+    )
+    page = browser.new_page(offline=True)
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    try:
+        page.goto(target.as_uri())
+        assert page.locator("#plot-error").is_visible()
+        assert page.locator("#quotes").is_disabled()
+        assert page.locator("#reset").is_disabled()
+        page.locator("#instrument").select_option(index=1)
+        assert "volume: B" in page.locator("#units").inner_text()
+        assert page.locator("tr[data-start]").count() > 0
+        page.locator("#trend-pauses").click()
+        with page.expect_download() as downloaded:
+            page.locator("#download").click()
+        assert downloaded.value.suggested_filename == f"regimex-analysis-{result.analysis_id}.json"
+        assert not errors
+    finally:
+        page.close()

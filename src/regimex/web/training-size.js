@@ -38,8 +38,10 @@ export function createSizePicker() {
   const modelFields = $("training-model-fields"), controls = new Map();
   let sizes = [], properties = {}, layoutKeys = [];
   function readParameters() {
-    const value = JSON.parse(parametersField.value.trim() || "{}");
+    const text = parametersField.value.trim() || "{}";
+    const value = JSON.parse(text);
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
+    integerParameterKeys(text);
     return value;
   }
   function setting(parameters, key) {
@@ -51,9 +53,9 @@ export function createSizePicker() {
   }
   let editedControl = null;
   function refresh() {
+    let parameters;
+    try { parameters = readParameters(); } catch { /* Leave an incomplete JSON draft editable. */ }
     if (controls.size) {
-      let parameters;
-      try { parameters = readParameters(); } catch { /* JSON editing can temporarily be incomplete. */ }
       for (const [key, control] of controls) {
         control.disabled = !parameters;
         if (parameters && (!editedControl || (control !== editedControl && control.validity.valid)))
@@ -61,11 +63,7 @@ export function createSizePicker() {
       }
     }
     if (!sizes.length) return;
-    let index = -1;
-    try {
-      const parameters = readParameters();
-      index = sizes.findIndex(preset => matches(preset, parameters));
-    } catch { /* Keep the draft editable in the architecture settings. */ }
+    const index = parameters ? sizes.findIndex(preset => matches(preset, parameters)) : -1;
     select.value = String(index);
   }
   select.addEventListener("change", () => {

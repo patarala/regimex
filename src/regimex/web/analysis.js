@@ -370,8 +370,8 @@ export function createAnalysis({session, models, history, comparison, onStorageC
         (job.state === "failed"
           ? "The analysis failed before a result could be saved."
           : job.state === "succeeded"
-          ? (value.result_available && !value.report_available
-            ? "The HTML report is unavailable. You can download the JSON result." : "")
+          ? (!value.result_available ? "The analysis finished, but its saved result is unavailable."
+            : !value.report_available ? "The HTML report is unavailable. You can download the JSON result." : "")
           : job.state === "cancelled"
             ? "This analysis was cancelled."
             : job.state === "cancel_requested"
@@ -440,6 +440,9 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       // Snapshots created before grid summaries were stored only carry this in the result.
       const data = await session.json(`/api/v1/analyses/${id}/result`, {signal});
       if (!active()) return;
+      if ((data.analysis_id != null && data.analysis_id !== id) ||
+          (data.snapshot_id != null && metadata.snapshot_id != null && data.snapshot_id !== metadata.snapshot_id))
+        throw new Error("The result belongs to a different analysis or experiment. Refresh to try again.");
       instruments = data.instruments.map((item) => item.instrument_id);
       steps = data.time_grid.step_count;
     }
@@ -479,19 +482,20 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     void validateInput(failed.name, () => failed.text);
     $("file-name").focus();
   });
+  const dropZone = $("drop-zone");
   ["dragenter", "dragover"].forEach((name) =>
-    $("drop-zone").addEventListener(name, (event) => {
+    dropZone.addEventListener(name, (event) => {
+      if (!Array.from(event.dataTransfer?.types || []).includes("Files")) return;
       event.preventDefault();
-      $("drop-zone").classList.add("dragging");
+      dropZone.classList.add("dragging");
     }),
   );
-  ["dragleave", "drop"].forEach((name) =>
-    $("drop-zone").addEventListener(name, (event) => {
-      event.preventDefault();
-      $("drop-zone").classList.remove("dragging");
-    }),
-  );
-  $("drop-zone").addEventListener("drop", (event) => {
+  dropZone.addEventListener("dragleave", event => {
+    if (!dropZone.contains(event.relatedTarget)) dropZone.classList.remove("dragging");
+  });
+  dropZone.addEventListener("drop", (event) => {
+    event.preventDefault();
+    dropZone.classList.remove("dragging");
     chooseFiles(event.dataTransfer.files).catch((error) => notice(error.message, true));
   });
   $("classify").addEventListener("click", submit);
