@@ -14,7 +14,7 @@ def test_audit_reads_only_training_snapshots(monkeypatch: pytest.MonkeyPatch) ->
     pytest.importorskip("torch")
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
     audit = importlib.import_module("audit_pause_refinement")
-    monkeypatch.setattr(audit, "annotate_pauses", audit.annotate)
+    monkeypatch.setattr(audit, "annotate_pauses", audit.baseline_annotations)
     source = snapshot(1)
     members = (
         create_snapshot_member(snapshot(2), "validation"),
