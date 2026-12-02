@@ -95,6 +95,10 @@ def test_read_inference_runtime_accepts_a_link_and_checks_the_byte_limit(tmp_pat
     link.symlink_to(config)
     config.write_bytes(b'{"threads":3}'.ljust(8192))
     assert read_inference_runtime(link) == InferenceRuntime(threads=3)
+    config.write_bytes(b'{"threads":1,"threads":3}')
+    with pytest.raises(ValueError, match="Duplicate JSON field"):
+        read_inference_runtime(link)
+    config.write_bytes(b" " * 8192)
     with config.open("ab") as stream:
         stream.write(b" ")
     with pytest.raises(ValueError, match="exceeds 8 KiB"):

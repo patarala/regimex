@@ -390,6 +390,8 @@ def test_release_checks_sdist_contents_independently_of_wheel(
         ("sdist_metadata", "Distribution identity"),
         ("sdist_resource", "Unexpected source distribution resource"),
         ("sdist_root", "Unexpected root directory"),
+        ("sdist_configuration", "differs from source: pyproject.toml"),
+        ("sdist_readme", "changed source distribution file: README.md"),
     ],
 )
 def test_release_distributions_verify_identity_and_exclusive_package_contents(
@@ -421,6 +423,9 @@ def test_release_distributions_verify_identity_and_exclusive_package_contents(
         archive.addfile(entry, io.BytesIO(data))
         for path in resources:
             archive.add(path, f"{prefix}/{path.relative_to(source)}")
+        if fault in {"sdist_configuration", "sdist_readme"}:
+            name = "pyproject.toml" if fault == "sdist_configuration" else "README.md"
+            archive.addfile(tarfile.TarInfo(f"{prefix}/{name}"))
         if fault == "sdist_resource":
             archive.addfile(tarfile.TarInfo(f"{prefix}/src/regimex/extra.py"))
         if fault == "sdist_root":
@@ -431,3 +436,15 @@ def test_release_distributions_verify_identity_and_exclusive_package_contents(
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
     with pytest.raises(ValueError, match=message):
         builder["build_distributions"](source, 1700000000)
+
+
+def test_release_assets_require_the_weights_declared_in_the_model(tmp_path: Path) -> None:
+    member = {"path": "weights.pt", "size_bytes": 4, "sha256": hashlib.sha256(b"real").hexdigest()}
+    files = {"models/test/manifest.json": json.dumps({"members": [member]}).encode()}
+    snapshot = runpy.run_path(str(BUILDER))["asset_snapshot"]
+    with pytest.raises(ValueError, match="missing a release manifest entry"):
+        snapshot(asset_pack(tmp_path / "orphan", {"models/test/weights.pt": b"real"}))
+    for index, content in enumerate(({}, {"models/test/weights.pt": b"else"})):
+        assets = asset_pack(tmp_path / str(index), {**files, **content})
+        with pytest.raises(ValueError, match="mismatched release model member"):
+            snapshot(assets)

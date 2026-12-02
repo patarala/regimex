@@ -34,7 +34,9 @@ The builder reads `SHA256SUMS` from the supplied directory. Each line
 contains a SHA-256 digest, two spaces and a relative filename. List the files
 to ship under `models/`, `examples/`, `comparison/`, `evaluation/` or
 `documents/`. Include each model's manifest and all of its members when
-shipping weights. The ZIP contains the verified files under `release/`.
+shipping weights. The builder checks that each model binary has a manifest entry
+and that every listed member matches its declared size and SHA-256. The ZIP
+contains the verified files under `release/`.
 The Python wheel and source distribution contain the package built from the
 Git checkout.
 

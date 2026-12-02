@@ -74,8 +74,11 @@ def collect_acceptances(directory: Path, phase: str) -> None:
         raise ValueError(f"{phase}: {recorded} acceptances reused {len(seen)} unique analysis IDs")
     if any(identity not in seen and owner == phase for identity, owner in previous.items()):
         raise ValueError(f"{phase}: current log is missing a previously recorded acceptance")
-    summary = json.loads((directory / f"{phase}.json").read_bytes())
-    expected = summary["metrics"]["analyses_accepted"]["count"]
+    summary = decode_json((directory / f"{phase}.json").read_bytes())
+    try:
+        expected = summary["metrics"]["analyses_accepted"]["count"]
+    except KeyError, TypeError:
+        raise ValueError(f"{phase}: k6 summary is missing its acceptance count") from None
     if type(expected) is not int or expected < 0:
         raise ValueError(f"{phase}: k6 must report a nonnegative integer acceptance count")
     if recorded != expected:

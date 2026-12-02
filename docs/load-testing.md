@@ -107,7 +107,8 @@ Use `--journeys all` to run the suite, or substitute a scenario name from the
 table. Set `REGIMEX_LOAD_BURST_PER_OWNER` to change burst size on an existing
 installation. For a multi-node test, direct traffic to the load balancer using
 `REGIMEX_LOAD_SCHEME=https`, `REGIMEX_LOAD_HOST`, and `REGIMEX_LOAD_PORT`.
-Use its certificate hostname and set `SSL_CERT_FILE` when it uses a private CA.
+For a local HTTP installation, the runner also accepts IPv4 loopback addresses
+and `[::1]`. For HTTPS, use the certificate hostname and set `SSL_CERT_FILE` when it uses a private CA.
 
 Each scenario directory contains `journey.json` (outcome counts), `summary.json`
 (k6 thresholds and timings), and `points.jsonl` (individual samples).
@@ -119,7 +120,8 @@ compare the delays for each participant. `long_jobs_active_at_short_intake`
 counts the submitted long jobs still active when the client queries the queue
 right after the short submission. The disposable stand also writes exact median
 queue wait by scenario, owner and input kind to `timings.json`, including
-verified results from a scenario that later failed. The client-only
+verified results from a scenario that later failed. It checks the inference
+settings in the returned JSON against the runtime used to configure the stand. The client-only
 runner works without database access.
 
 ### Observed results

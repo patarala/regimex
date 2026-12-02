@@ -132,7 +132,7 @@ export function setup() {
     const input = JSON.parse(raw);
     // Upload the original bytes so JSON number formatting preserves the export digest.
     const snapshot = request("save snapshot", "/snapshots", 201, raw).json();
-    if (snapshot.content_sha256 !== input.content_sha256) fail("Saved snapshot differs from input");
+    if (typeof snapshot.snapshot_id !== "string" || !snapshot.snapshot_id || snapshot.content_sha256 !== input.content_sha256) fail("Saved snapshot differs from input");
     const path = `/analyses?snapshot_id=${snapshot.snapshot_id}&limit=1`;
     const history = request("snapshot history", path, 200).json();
     return {

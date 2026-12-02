@@ -33,8 +33,11 @@ def _read_regular(path: Path, maximum: int) -> bytes:
 
 def _attestation(path: Path) -> ServicesStoppedAttestation:
     from regimex.infrastructure.maintenance import ServicesStoppedAttestation
+    from regimex.json_input import decode_json
 
-    return ServicesStoppedAttestation.model_validate_json(_read_regular(path, 16 * 1024))
+    data = _read_regular(path, 16 * 1024)
+    decode_json(data)
+    return ServicesStoppedAttestation.model_validate_json(data)
 
 
 def _retention(settings: ServiceSettings, token_file: Path) -> tuple[RetentionService, Principal]:
@@ -42,11 +45,13 @@ def _retention(settings: ServiceSettings, token_file: Path) -> tuple[RetentionSe
     from regimex.infrastructure.database import DatabaseRepository
     from regimex.infrastructure.retention_repository import RetentionRepository
     from regimex.service_bootstrap import create_object_store
+    from regimex.service_client import decode_token
 
+    token = decode_token(_read_regular(token_file, 4096))
     database = DatabaseRepository(
         settings.database_dsn.get_secret_value(), schema=settings.database_schema
     )
-    principal = database.authenticate(_read_regular(token_file, 4096).decode().strip())
+    principal = database.authenticate(token)
     return (
         RetentionService(RetentionRepository(database), create_object_store(settings)),
         principal,

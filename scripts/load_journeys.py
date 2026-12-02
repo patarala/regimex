@@ -37,14 +37,16 @@ def journey_summary(metrics):
         "capacity_refusals": "journey_capacity_refusals",
         "verified_iterations": "journeys_verified",
     }
-    result = {key: metrics.get(name, {}).get("count") for key, name in counts.items()}
-    times = metrics.get("journey_submit_to_result_ms", {}) if result["completed"] else {}
-    return {
-        **result,
-        "result_median_ms": times.get("med"),
-        "result_p95_ms": times.get("p(95)"),
-        "http_failures": metrics.get("http_req_failed", {}).get("passes"),
-    }
+
+    def value(metric, field):
+        record = metrics.get(metric)
+        return record.get(field) if isinstance(record, dict) else None
+
+    result = {key: value(name, "count") for key, name in counts.items()}
+    for key, field in (("result_median_ms", "med"), ("result_p95_ms", "p(95)")):
+        result[key] = value("journey_submit_to_result_ms", field) if result["completed"] else None
+    result["http_failures"] = value("http_req_failed", "passes")
+    return result
 
 
 def collect_journey_evidence(out: Path, profile: str, *, interrupted: bool = False):
@@ -57,7 +59,11 @@ def collect_journey_evidence(out: Path, profile: str, *, interrupted: bool = Fal
     console = out / "console.log"
     marker_error = None
     if console.is_file():
-        with console.open("rb") as lines, (out / "verified.jsonl").open("x") as stream:
+        with (
+            console.open("rb") as lines,
+            tempfile.TemporaryDirectory(dir=out) as directory,
+            (Path(directory) / "verified.jsonl").open("w") as stream,
+        ):
             for number, line in enumerate(lines, start=1):
                 if not line.startswith(b"REGIMEX_VERIFIED "):
                     continue
@@ -81,10 +87,23 @@ def collect_journey_evidence(out: Path, profile: str, *, interrupted: bool = Fal
                 stream.write(
                     json.dumps({"analysis_id": str(identity), "phase": job["phase"]}) + "\n"
                 )
+            stream.close()
+            Path(stream.name).replace(out / "verified.jsonl")
     summary = out / "summary.json"
-    metrics = json.loads(summary.read_bytes())["metrics"] if summary.exists() else {}
+    summary_error = None
+    metrics = {}
+    if summary.exists():
+        try:
+            document = decode_json(summary.read_bytes())
+            if not isinstance(document, dict) or not isinstance(document.get("metrics"), dict):
+                raise ValueError("Missing k6 metrics object")
+            metrics = document["metrics"]
+        except ValueError as error:
+            summary_error = error
     results = journey_summary(metrics)
     write_json(out / "journey.json", results)
+    if summary_error is not None:
+        raise ValueError(f"Invalid k6 summary: {summary_error}") from summary_error
     if marker_error:
         raise ValueError(marker_error)
     return len(seen), results
@@ -138,7 +157,7 @@ def run_journey(
             )
         if result.returncode:
             raise RuntimeError(f"k6 {profile} exited {result.returncode}. See {out / 'k6.log'}")
-    except (subprocess.TimeoutExpired, RuntimeError) as failure:
+    except (subprocess.TimeoutExpired, RuntimeError, KeyboardInterrupt) as failure:
         try:
             collect_journey_evidence(out, profile, interrupted=True)
         except Exception as error:

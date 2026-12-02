@@ -5,7 +5,7 @@ import errno
 import json
 import os
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from functools import partial
 from pathlib import Path
 from uuid import uuid4
@@ -557,13 +557,17 @@ def test_rejects_redirect_and_cleartext_remote_service(
 
 @pytest.mark.parametrize(
     ("length", "limit", "error"),
-    [(len(HTML) + 1, 1000, "incomplete"), (len(HTML), len(HTML) - 1, "oversized")],
+    [
+        (len(HTML) + 1, 1000, "incomplete"),
+        (len(HTML), len(HTML) - 1, "oversized"),
+        ("9" * 5000, 1000, "oversized"),
+    ],
 )
 def test_truncated_or_oversized_report_leaves_no_file(
     tmp_path: Path,
     command: list[str],
     monkeypatch: pytest.MonkeyPatch,
-    length: int,
+    length: int | str,
     limit: int,
     error: str,
 ) -> None:
@@ -829,3 +833,44 @@ def test_incomplete_validation_details_count_only_displayed_messages() -> None:
     assert service_client._service_error(json.dumps(body).encode()).endswith(
         "3 more validation errors."
     )
+
+
+def test_retry_after_beyond_wait_budget_preserves_the_service_reason(
+    command: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def service(request: httpx2.Request) -> httpx2.Response:
+        response = reply(429, {"error": {"message": "Training capacity is full."}})
+        response.headers["Retry-After"] = "3600"
+        return response
+
+    mock_http(monkeypatch, service)
+    result = CliRunner().invoke(app, [*command, "--analysis-id", ANALYSIS_ID, "--timeout", "2"])
+    assert result.exit_code == 1
+    assert "HTTP 429" in result.output and "capacity is full" in result.output
+
+
+def test_download_retry_replaces_all_partial_bytes(
+    tmp_path: Path, command: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Interrupted(httpx2.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b"partial body longer than the completed report" * 10
+            raise httpx2.ReadError("replaced instance")
+
+    reports = 0
+
+    def service(request: httpx2.Request) -> httpx2.Response:
+        nonlocal reports
+        if not request.url.path.endswith("/report"):
+            return reply(200, status_for("succeeded"))
+        reports += 1
+        report = reply(200, HTML)
+        if reports == 1:
+            del report.headers["content-length"]
+            return httpx2.Response(200, headers=report.headers, stream=Interrupted())
+        return report
+
+    mock_http(monkeypatch, service)
+    result = CliRunner().invoke(app, [*command, "--analysis-id", ANALYSIS_ID])
+    assert result.exit_code == 0, result.output
+    assert reports == 2 and (tmp_path / "report.html").read_bytes() == HTML

@@ -252,6 +252,8 @@ def register_model(
         from regimex.service_client import read_token
         from regimex.storage import read_file
 
+        if expected_previous is not None and not activate:
+            raise ValueError("--expected-previous requires --activate.")
         if runtime_file is None:
             runtime = InferenceRuntime() if threads is None else InferenceRuntime(threads=threads)
         else:

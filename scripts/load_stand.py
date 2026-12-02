@@ -28,8 +28,9 @@ import psycopg
 from regimex import __version__
 from regimex.application.load_timings import duration_ms
 from regimex.data_catalog import content_hash
+from regimex.model_bundles import MAX_BUNDLE_MANIFEST_BYTES, ModelBundle
 from regimex.model_registry import InferenceRuntime, read_inference_runtime
-from regimex.storage import write_json
+from regimex.storage import digest, read_file, write_json
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = [sys.executable, "-m", "regimex"]
@@ -340,8 +341,34 @@ def summarize(cell, name, peak_bytes, arrival_seconds):
         throughput_window = max(
             arrival_seconds, (max(accounted) - starts[0]).total_seconds(), seconds
         )
+    summary = outcomes(metrics, name)
+    required = (
+        "requested",
+        "started",
+        "accepted",
+        "completed",
+        "quota_refused",
+        "accounted",
+        "failed",
+        "submit_failed",
+        "http_failures",
+    )
+    if any(type(summary[key]) is not int or summary[key] < 0 for key in required):
+        raise ValueError("Missing or invalid load outcome counter")
+    if not (
+        summary["requested"] == summary["started"] == summary["accounted"]
+        and summary["accepted"] == summary["completed"]
+        and summary["completed"] + summary["quota_refused"] == summary["requested"]
+        and summary["failed"] == summary["submit_failed"] == summary["http_failures"] == 0
+        and (name == "sustained" or summary["quota_refused"] == 0)
+    ):
+        raise ValueError("Load outcomes do not reconcile with verified work")
+    median = duration_ms(summary["result_median_ms"])
+    p95 = duration_ms(summary["result_p95_ms"])
+    if median is None or p95 is None or median > p95:
+        raise ValueError("Verified load results require ordered, finite latency quantiles")
     return {
-        **outcomes(metrics, name),
+        **summary,
         "status": "passed",
         "observed_seconds": seconds,
         "throughput_window_seconds": throughput_window,
@@ -535,6 +562,7 @@ def run_cell(config_file, scratch, group, steps, workers, name):
             REGIMEX_LOAD_MODEL=config["model"],
             REGIMEX_LOAD_EXPECTED_BUNDLE_SHA256=config["manifest_sha256"],
             REGIMEX_LOAD_EXPECTED_POLICY_SHA256=config["inference_policy_sha256"],
+            REGIMEX_LOAD_EXPECTED_RUNTIME=json.dumps(config["inference_runtime"]),
             REGIMEX_LOAD_DIR=str(out / "inputs" / str(steps)),
         )
 
@@ -1032,27 +1060,20 @@ def main():
     options = parser.parse_args()
     if options.http_concurrency_limit < 2:
         parser.error("--http-concurrency-limit must be at least 2")
-    if (
-        min(
-            options.cpus,
-            options.memory_mib,
-            options.rate_per_minute,
-            options.duration_seconds,
-            options.max_vus,
-        )
-        < 1
-    ):
-        parser.error("resource limits and arrival parameters must be positive")
-    if (
-        options.duration_seconds < 2
-        or options.rate_per_minute > 120
-        or options.duration_seconds > 600
-        or options.max_vus > 32
-        or options.rate_per_minute * options.duration_seconds > 6000
-    ):
-        parser.error("sustained limit: 120 arrivals/min, 2-600 seconds, 32 VUs and 100 arrivals")
-    if options.rate_per_minute * options.duration_seconds % 60:
-        parser.error("rate * duration / 60 must be a whole number of arrivals")
+    if min(options.cpus, options.memory_mib) < 1:
+        parser.error("CPU and memory limits must be positive")
+    if options.profile in ("sustained", "standard", "all"):
+        if not (
+            1 <= options.rate_per_minute <= 120
+            and 2 <= options.duration_seconds <= 600
+            and 1 <= options.max_vus <= 32
+            and options.rate_per_minute * options.duration_seconds <= 6000
+        ):
+            parser.error(
+                "sustained limit: 120 arrivals/min, 2-600 seconds, 32 VUs and 100 arrivals"
+            )
+        if options.rate_per_minute * options.duration_seconds % 60:
+            parser.error("rate * duration / 60 must be a whole number of arrivals")
     try:
         parent_group = delegated_parent(options.cgroup_parent)
     except (ValueError, OSError) as exc:
@@ -1064,6 +1085,11 @@ def main():
     manifest = bundle / "manifest.json"
     if not manifest.is_file():
         parser.error("supply --bundle pointing to an unpacked Regimex model directory")
+    try:
+        manifest_bytes = read_file(manifest, MAX_BUNDLE_MANIFEST_BYTES)
+        model = ModelBundle.from_manifest_bytes(manifest_bytes)
+    except (OSError, ValueError) as error:
+        parser.error(f"Cannot load bundle manifest: {error}")
     if not (ROOT / "scripts/load_timings.py").is_file():
         parser.error("the disposable stand requires the scripts/load_timings.py stage collector")
     pgdir = os.environ.get("REGIMEX_PG_BINDIR")
@@ -1076,8 +1102,8 @@ def main():
         "cgroup_parent": str(parent_group),
         "memory_bytes": options.memory_mib * 2**20,
         "bundle": str(bundle),
-        "model": json.loads(manifest.read_bytes())["model_version_id"],
-        "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
+        "model": model.model_version_id,
+        "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
         "rate_per_minute": options.rate_per_minute,
         "duration_seconds": options.duration_seconds,
         "max_vus": options.max_vus,
@@ -1110,6 +1136,7 @@ def main():
     rows = []
     report(out, rows, len(cells))
     config["inputs"] = {}
+    save(config_file, config)
     for steps in sorted({steps for phase, steps, _ in cells if not phase.startswith("journey-")}):
         inputs = out / "inputs" / str(steps)
         inputs.mkdir(parents=True)
@@ -1131,10 +1158,8 @@ def main():
                 clean_env(),
                 out / "generate.log",
             )
-            config["inputs"][str(market.relative_to(out))] = hashlib.sha256(
-                market.read_bytes()
-            ).hexdigest()
-    save(config_file, config)
+            config["inputs"][str(market.relative_to(out))] = digest(market)
+            save(config_file, config)
     for name, steps, workers in cells:
         print(f"Running {name}, {steps} steps, {workers} worker(s)", flush=True)
         with record_cell(out, rows, len(cells), name, steps, workers):

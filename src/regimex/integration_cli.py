@@ -65,6 +65,7 @@ def new_token_file(output: Path) -> Iterator[Callable[[str], None]]:
 def _administrator(context: typer.Context) -> tuple[IntegrationRepository, Principal]:
     from regimex.infrastructure.database import DatabaseRepository
     from regimex.infrastructure.integration_repository import IntegrationRepository
+    from regimex.service_client import decode_token
 
     path = context.obj
     if not isinstance(path, Path):
@@ -76,11 +77,12 @@ def _administrator(context: typer.Context) -> tuple[IntegrationRepository, Princ
         raw = stream.read(1025)
     if len(raw) > 1024:
         raise ValueError("The administrator token file exceeds its size limit.")
+    token = decode_token(raw)
     settings = ServiceSettings.from_env()
     database = DatabaseRepository(
         settings.database_dsn.get_secret_value(), schema=settings.database_schema
     )
-    principal = database.authenticate(raw.decode("ascii").strip())
+    principal = database.authenticate(token)
     database._admin(principal)
     return IntegrationRepository(database), principal
 

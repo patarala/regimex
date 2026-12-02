@@ -53,9 +53,10 @@ def test_corrupt_marker_preserves_later_verifications(tmp_path: Path) -> None:
     assert json.loads((tmp_path / "verified.jsonl").read_bytes()) == valid
 
 
+@pytest.mark.parametrize("cancelled", [False, True])
 @pytest.mark.parametrize("broken_summary", [False, True])
 def test_timeout_preserves_verified_jobs_and_original_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken_summary: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken_summary: bool, cancelled: bool
 ) -> None:
     pytest.importorskip("numpy")
     from regimex import market_export
@@ -74,10 +75,12 @@ def test_timeout_preserves_verified_jobs_and_original_error(
         )
         if broken_summary:
             (tmp_path / "summary.json").write_text('{"metrics":')
+        if cancelled:
+            raise KeyboardInterrupt
         raise subprocess.TimeoutExpired(command, 1000)
 
     monkeypatch.setattr(subprocess, "run", timeout)
-    with pytest.raises(subprocess.TimeoutExpired) as failure:
+    with pytest.raises(KeyboardInterrupt if cancelled else subprocess.TimeoutExpired) as failure:
         journey["run_journey"]("browse", tmp_path, {}, "k6")
     assert json.loads((tmp_path / "verified.jsonl").read_bytes()) == verified
     if broken_summary:
@@ -153,7 +156,18 @@ def test_recovered_verifications_store_only_join_keys(tmp_path: Path) -> None:
     marker = {"phase": "browse-first-anchor", "analysis_id": UUID(int=4).hex, "debug": "irrelevant"}
     (tmp_path / "console.log").write_text("REGIMEX_VERIFIED " + json.dumps(marker) + "\n")
     collect(tmp_path, "browse", interrupted=True)
+    collect(tmp_path, "browse", interrupted=True)
     assert json.loads((tmp_path / "verified.jsonl").read_text()) == {
         "analysis_id": str(UUID(int=4)),
         "phase": marker["phase"],
     }
+
+
+def test_missing_metric_does_not_hide_other_journey_evidence(tmp_path: Path) -> None:
+    collect = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_journeys.py"))[
+        "collect_journey_evidence"
+    ]
+    metrics = {"journey_jobs_accepted": {"count": 4}, "http_req_failed": None}
+    (tmp_path / "summary.json").write_text(json.dumps({"metrics": metrics}))
+    _, result = collect(tmp_path, "browse", interrupted=True)
+    assert result["accepted"] == 4 and result["http_failures"] is None

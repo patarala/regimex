@@ -94,6 +94,10 @@ def test_load_summary_uses_arrival_window_and_drain(
         "analyses_accepted": {"count": 2},
         "analyses_verified": {"count": 2},
         "analyses_quota_refused": {"count": 1},
+        "analyses_accounted": {"count": 3},
+        "analyses_failed": {"count": 0},
+        "analyses_submit_failed": {"count": 0},
+        "http_req_failed": {"passes": 0},
         "dropped_iterations": {"count": 0},
         "analysis_to_result": {"med": 4_000, "p(95)": 5_900},
         "analysis_intake": {"med": 150},
@@ -136,6 +140,16 @@ def test_load_summary_uses_arrival_window_and_drain(
     assert summary["dropped"] == 0
     assert summary["queued_second_half"]["max"] == 2
     assert summary["cgroup_peak_bytes"] == 123456
+
+    for metric, change, error in (
+        ("analyses_accepted", {"count": 3}, "do not reconcile"),
+        ("analysis_to_result", {"med": 5_000, "p(95)": 100}, "latency quantiles"),
+    ):
+        (tmp_path / "sustained.json").write_text(
+            json.dumps({"metrics": {**metrics, metric: change}})
+        )
+        with pytest.raises(ValueError, match=error):
+            stand["summarize"](tmp_path, "sustained", 123456, 12)
 
 
 @pytest.mark.parametrize(

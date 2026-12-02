@@ -329,6 +329,7 @@ _MAX_INFERENCE_RUNTIME_BYTES = 8 * 1024
 
 def read_inference_runtime(path: Path) -> InferenceRuntime:
     """Read a bounded inference policy, following links to regular files."""
+    from regimex.json_input import decode_json
     from regimex.storage import open_binary_input
 
     with open_binary_input(path, follow_symlinks=True) as stream:
@@ -338,7 +339,7 @@ def read_inference_runtime(path: Path) -> InferenceRuntime:
     if len(raw) > _MAX_INFERENCE_RUNTIME_BYTES:
         raise ValueError("Inference runtime JSON exceeds 8 KiB.")
     try:
-        return InferenceRuntime.model_validate_json(raw)
+        return InferenceRuntime.model_validate(decode_json(raw))
     except ValidationError as exc:
         error = exc.errors(include_input=False, include_context=False)[0]
         field = ".".join(map(str, error["loc"])) or "JSON"

@@ -36,27 +36,39 @@ class Balancer:
             os.close(directory)
 
     def command(self, command: str) -> str:
+        deadline = time.monotonic() + min(self.timeout, 5)
+        limit = 1024 * 1024
         with socket.socket(socket.AF_UNIX) as client:
-            client.settimeout(5)
+            client.settimeout(min(self.timeout, 5))
             client.connect(str(self.path))
             client.sendall((command + "\n").encode("ascii"))
             client.shutdown(socket.SHUT_WR)
-            with client.makefile("rb") as stream:
-                data = stream.read(1024 * 1024 + 1)
-        if len(data) > 1024 * 1024:
-            raise ValueError("The HAProxy statistics response exceeded 1 MiB.")
-        return data.decode().strip()
+            data = bytearray()
+            while len(data) <= limit:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("HAProxy did not finish its runtime reply in time.")
+                client.settimeout(remaining)
+                chunk = client.recv(min(65536, limit + 1 - len(data)))
+                if not chunk:
+                    return data.decode().strip()
+                data.extend(chunk)
+        raise ValueError("The HAProxy statistics response exceeded 1 MiB.")
 
     def servers(self) -> dict[str, dict[str, str]]:
         deadline = time.monotonic() + min(self.timeout, 5)
         while True:
             reply = self.command("show stat")
             rows = csv.DictReader(io.StringIO(reply.removeprefix("# ")))
-            result = {
-                row["svname"]: row
-                for row in rows
-                if row.get("pxname") == "regimex_api" and row.get("svname") in SERVERS.values()
-            }
+            result = {}
+            required = ("status", "scur", "qcur", "weight", "check_status", "check_code", "addr")
+            for row in rows:
+                name = row.get("svname")
+                if row.get("pxname") != "regimex_api" or name not in SERVERS.values():
+                    continue
+                if name in result or any(row.get(field) is None for field in required):
+                    raise ValueError(f"Incomplete or duplicate HAProxy statistics for {name}.")
+                result[name] = row
             if set(result) != set(SERVERS.values()):
                 raise ValueError("HAProxy must expose both regimex_api servers, api-a and api-b.")
             # During a probe HAProxy prefixes its last status with '*' and clears the HTTP code.
@@ -91,14 +103,20 @@ class Balancer:
         rows = self.servers()
         for role, name in SERVERS.items():
             address, port = endpoint(rows[name].get("addr") or "")
-            bind, published_port = endpoint(published[role])
-            local_wildcard = (
-                bind.is_unspecified and bind.version == address.version and address.is_loopback
-            )
-            if (
-                port != published_port
-                or (address != bind and not local_wildcard)
-                or address.is_unspecified
+            bindings = [
+                endpoint(line.strip()) for line in published[role].splitlines() if line.strip()
+            ]
+            if address.is_unspecified or not any(
+                port == published_port
+                and (
+                    address == bind
+                    or (
+                        bind.is_unspecified
+                        and bind.version == address.version
+                        and address.is_loopback
+                    )
+                )
+                for bind, published_port in bindings
             ):
                 raise ValueError(
                     f"HAProxy {name} must point to the published address and port of {role}."
@@ -131,9 +149,14 @@ class Balancer:
             raise ValueError(f"HAProxy {name} is not UP. Check its state before rolling out.")
         self.set_server(name, "state", "drain")
         try:
-            self.wait(name, lambda r: r["status"] == "DRAIN" and r["scur"] == "0", "to drain")
-        except BaseException:
-            self.set_server(name, "state", "ready")
+            self.wait(
+                name, lambda r: r["status"] == "DRAIN" and r["scur"] == r["qcur"] == "0", "to drain"
+            )
+        except BaseException as error:
+            try:
+                self.set_server(name, "state", "ready")
+            except (OSError, ValueError) as recovery:
+                error.add_note(f"Could not restore {name} to service: {recovery}")
             raise
         # Keep a failed replacement drained. Health probes continue while it is repaired.
         replace()
@@ -142,4 +165,16 @@ class Balancer:
         self.set_server(name, "health", "down")
         self.wait(name, lambda r: r["status"] == "DRAIN" and self.healthy(r), "to become ready")
         self.set_server(name, "state", "ready")
-        self.wait(name, lambda r: r["status"] == "UP" and self.healthy(r), "to receive traffic")
+        try:
+            self.wait(
+                name,
+                lambda r: r["status"] == "UP" and self.healthy(r) and int(r["weight"]) > 0,
+                "to receive traffic",
+            )
+        except (OSError, ValueError) as error:
+            try:
+                self.check_peer(self.servers(), name)
+                self.set_server(name, "state", "drain")
+            except (OSError, ValueError) as recovery:
+                error.add_note(f"Could not safely drain {name} after its routing check: {recovery}")
+            raise

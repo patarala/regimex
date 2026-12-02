@@ -301,14 +301,14 @@ def test_haproxy_waits_for_a_completed_readiness_check(monkeypatch: pytest.Monke
 
     module = runpy.run_path(str(SCRIPT.with_name("haproxy_rollout.py")))
     balancer = module["Balancer"](Path("admin.sock"), 1)
-    header = "# pxname,svname,status,weight,scur,check_status,check_code,addr\n"
-    primary = "regimex_api,api-a,UP,1,1,L7OK,200,127.0.0.1:8443\n"
-    standby = "regimex_api,api-b,UP,1,0,{},{}," + "127.0.0.1:8444\n"
+    header = "# pxname,svname,status,weight,scur,qcur,check_status,check_code,addr\n"
+    primary = "regimex_api,api-a,UP,1,1,0,L7OK,200,127.0.0.1:8443\n"
+    standby = "regimex_api,api-b,UP,1,0,0,{},{}," + "127.0.0.1:8444\n"
     responses = iter(
         header + primary + standby.format(s, c) for s, c in [("* L7OK", 0), ("L7OK", 200)]
     )
     monkeypatch.setattr(balancer, "command", lambda _: next(responses))
-    balancer.verify_listeners({"api": "127.0.0.1:8443", "api-standby": "127.0.0.1:8444"})
+    balancer.verify_listeners({"api": "[::]:8443\n0.0.0.0:8443", "api-standby": "127.0.0.1:8444"})
 
 
 @pytest.mark.parametrize("failure", ["peer", "drain", "replace"])
@@ -360,7 +360,14 @@ def test_replacement_needs_a_new_balancer_readiness_check(monkeypatch: pytest.Mo
     balancer = runpy.run_path(str(SCRIPT.with_name("haproxy_rollout.py")))["Balancer"](
         Path("socket"), 1
     )
-    row = {"status": "UP", "weight": "1", "check_status": "L7OK", "check_code": "200", "scur": "0"}
+    row = {
+        "status": "UP",
+        "weight": "1",
+        "check_status": "L7OK",
+        "check_code": "200",
+        "scur": "0",
+        "qcur": "0",
+    }
     rows = {"api-a": row.copy(), "api-b": row.copy()}
     commands = []
     monkeypatch.setattr(balancer, "servers", lambda: rows)
@@ -455,3 +462,36 @@ def test_prebuilt_probe_preserves_resolved_compose_literals(
         subprocess.check_output([*compose, "-f", "-", *config], input=probe, timeout=30)
     )
     assert actual == expected
+
+
+def test_replacement_waits_for_queued_work_and_confirmed_routing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import runpy
+    from collections.abc import Callable
+
+    balancer = runpy.run_path(str(SCRIPT.with_name("haproxy_rollout.py")))["Balancer"](Path("s"), 1)
+    row = {
+        "status": "UP",
+        "weight": "1",
+        "check_status": "L7OK",
+        "check_code": "200",
+        "scur": "0",
+        "qcur": "0",
+    }
+    monkeypatch.setattr(balancer, "servers", lambda: {"api-a": row, "api-b": row})
+    changes = []
+    monkeypatch.setattr(balancer, "set_server", lambda name, field, value: changes.append(value))
+
+    def wait(name: str, predicate: Callable[[dict[str, str]], bool], description: str) -> None:
+        if description == "to drain":
+            assert not predicate({**row, "status": "DRAIN", "qcur": "1"})
+            assert predicate({**row, "status": "DRAIN"})
+        if description == "to receive traffic":
+            assert not predicate({**row, "weight": "0"})
+            raise ValueError("routing check failed")
+
+    monkeypatch.setattr(balancer, "wait", wait)
+    with pytest.raises(ValueError, match="routing check failed"):
+        balancer.replace("api", lambda: changes.append("replace"))
+    assert changes == ["drain", "replace", "down", "ready", "drain"]

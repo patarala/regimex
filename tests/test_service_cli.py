@@ -85,7 +85,7 @@ def test_model_commands_require_a_bounded_token_file(
     service.authenticate.assert_not_called()
 
 
-@pytest.mark.parametrize("mode", ["defaults", "threads", "file", "conflict", "device"])
+@pytest.mark.parametrize("mode", ["defaults", "threads", "file", "conflict", "device", "inactive"])
 def test_register_model_inference_runtime(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
@@ -109,6 +109,8 @@ def test_register_model_inference_runtime(
         "--token-file",
         str(token),
     ]
+    if mode == "inactive":
+        options.extend(["--expected-previous", "previous"])
     expected = InferenceRuntime()
     if mode in {"threads", "conflict"}:
         options.extend(["--threads", "3"])
@@ -122,7 +124,10 @@ def test_register_model_inference_runtime(
         config.write_text(json.dumps(data))
         options.extend(["--runtime-file", str(config)])
     result = CliRunner().invoke(app, options, env={"REGIMEX_DATABASE_DSN": "dbname=not_connected"})
-    if mode in {"conflict", "device"}:
+    if mode == "inactive":
+        assert result.exit_code == 1 and "--expected-previous requires --activate" in result.output
+        service.authenticate.assert_not_called()
+    elif mode in {"conflict", "device"}:
         assert result.exit_code == 1
         assert ("threads" if mode == "conflict" else "device") in result.output
         service.register_bundle.assert_not_called()

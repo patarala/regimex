@@ -323,8 +323,12 @@ function browse(state) {
     fail("Workspace detail is incomplete");
   }
   const report = request(owner, "download report", `/analyses/${job.id}/report`);
-  if (!String(report.headers["Content-Type"]).includes("text/html") || !/<!doctype html>/i.test(report.body)) {
+  if (String(report.headers["Content-Type"]).split(";")[0].trim().toLowerCase() !== "text/html" ||
+      !/^\s*<!doctype html>/i.test(report.body)) {
     fail("Expected an HTML report");
+  }
+  if (report.headers["Content-Disposition"] !== `attachment; filename="regimex-analysis-${job.id}.html"`) {
+    fail("The report download has the wrong attachment identity");
   }
 }
 

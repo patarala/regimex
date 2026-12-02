@@ -7,10 +7,12 @@ import ssl
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from email.message import Message
 from email.utils import parsedate_to_datetime
+from io import BytesIO
 from pathlib import Path
-from typing import Literal
+from typing import IO, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -20,6 +22,7 @@ from pydantic import ValidationError
 from regimex.auth_contracts import canonical_origin
 from regimex.storage import read_file
 
+_request_deadline = ContextVar[float | None]("regimex_cli_deadline", default=None)
 _JSON_LIMIT = 64 * 1024
 _TRANSIENT_STATUSES = {408, 429, 502, 503, 504}
 
@@ -38,7 +41,11 @@ def service_origin(value: str) -> str:
 
 
 def read_token(path: Path) -> str:
-    token = read_file(path, 4096).strip()
+    return decode_token(read_file(path, 4096))
+
+
+def decode_token(raw: bytes) -> str:
+    token = raw.strip()
     if not token or not all(33 <= byte <= 126 for byte in token):
         raise ValueError("The token file must contain a single ASCII bearer token.")
     return token.decode("ascii")
@@ -80,23 +87,26 @@ def _service_error(body: bytes) -> str:
     return message
 
 
-async def _response_bytes(response: httpx2.Response, limit: int) -> bytes:
+async def _read_response(response: httpx2.Response, limit: int, stream: IO[bytes]) -> None:
     if response.headers.get("content-encoding", "identity").lower() != "identity":
         raise ValueError("The service returned an unsupported content encoding.")
     length = response.headers.get("content-length")
     if length is not None and (not length.isascii() or not length.isdecimal()):
         raise ValueError("The response has an invalid Content-Length.")
     too_large = f"The service returned an oversized response (limit {limit:,} bytes)."
-    if length is not None and int(length) > limit:
-        raise ValueError(too_large)
-    data = bytearray()
-    async for chunk in response.aiter_raw():
-        if len(data) + len(chunk) > limit:
+    size = None
+    if length is not None:
+        digits = length.lstrip("0") or "0"
+        if len(digits) > len(str(limit)) or (size := int(digits)) > limit:
             raise ValueError(too_large)
-        data.extend(chunk)
-    if length is not None and len(data) != int(length):
+    received = 0
+    async for chunk in response.aiter_raw():
+        received += len(chunk)
+        if received > limit:
+            raise ValueError(too_large)
+        stream.write(chunk)
+    if size is not None and received != size:
         raise ValueError("The service returned an incomplete response.")
-    return bytes(data)
 
 
 def _retry_delay(value: str | None, minimum: float) -> float:
@@ -119,13 +129,16 @@ async def _checked_body(
     media_type: str,
     limit: int,
     attachment: str | None,
+    output: IO[bytes] | None = None,
 ) -> bytes:
     actual_type = response.headers.get("content-type", "").partition(";")[0].lower().strip()
     if response.status_code != expected_status:
         message = f"Service returned HTTP {response.status_code}."
         if actual_type == "application/json":
             try:
-                body = await _response_bytes(response, _JSON_LIMIT)
+                buffer = BytesIO()
+                await _read_response(response, _JSON_LIMIT, buffer)
+                body = buffer.getvalue()
             except ValueError as error:
                 raise RuntimeError(f"{message} Could not read the error details. {error}") from None
             detail = _service_error(body)
@@ -142,7 +155,15 @@ async def _checked_body(
             or disposition.get_filename() != attachment
         ):
             raise ValueError("The service did not return the requested report attachment.")
-    return await _response_bytes(response, limit)
+    if output is not None:
+        # A retry starts the attachment again after an interrupted response body.
+        output.seek(0)
+        output.truncate()
+        await _read_response(response, limit, output)
+        return b""
+    buffer = BytesIO()
+    await _read_response(response, limit, buffer)
+    return buffer.getvalue()
 
 
 async def request(
@@ -156,6 +177,7 @@ async def request(
     media_type: str = "application/json",
     limit: int = _JSON_LIMIT,
     attachment: str | None = None,
+    output: IO[bytes] | None = None,
 ) -> bytes:
     headers = {"Accept": media_type}
     if content is not None:
@@ -177,9 +199,14 @@ async def request(
             async with client.stream(method, path, headers=headers, content=content) as response:
                 if not may_retry or response.status_code not in _TRANSIENT_STATUSES:
                     return await _checked_body(
-                        response, expected_status, media_type, limit, attachment
+                        response, expected_status, media_type, limit, attachment, output
                     )
                 delay = _retry_delay(response.headers.get("retry-after"), delay)
+                deadline = _request_deadline.get()
+                if deadline is not None and asyncio.get_running_loop().time() + delay >= deadline:
+                    return await _checked_body(
+                        response, expected_status, media_type, limit, attachment, output
+                    )
         except httpx2.NetworkError, httpx2.TimeoutException, httpx2.RemoteProtocolError:
             if not may_retry:
                 raise
@@ -192,9 +219,11 @@ async def connect(
 ) -> AsyncIterator[httpx2.AsyncClient]:
     base = service_origin(origin)
     token = read_token(token_file)
+    deadline = asyncio.get_running_loop().time() + timeout
+    context = _request_deadline.set(deadline)
     try:
         async with (
-            asyncio.timeout(timeout),
+            asyncio.timeout_at(deadline),
             httpx2.AsyncClient(
                 base_url=f"{base}/api/v1/",
                 headers={"Authorization": "Bearer " + token, "Accept-Encoding": "identity"},
@@ -213,3 +242,5 @@ async def connect(
         ) from None
     except ValidationError:
         raise ValueError("The service response did not match its schema.") from None
+    finally:
+        _request_deadline.reset(context)

@@ -450,11 +450,13 @@ module URLs, named exports, shared DOM IDs and session methods compatible with t
 previous release. When renaming one, ship both names until existing tabs have refreshed.
 
 The helper checks the backend addresses, ports and readiness, drains the standby, waits
-for its current connections to finish, updates it and waits until it is back
-in rotation before touching the primary. A slow connection can delay the
+for its queued requests and active sessions to finish, then updates it. Before
+updating the primary, the helper checks that the standby passes its HTTP probe
+and has a positive routing weight. A slow connection can delay the
 operation. Set `--drain-timeout SECONDS` to give it more time. If the drain
 times out before replacement, the helper restores traffic to that listener.
-After a failed replacement, inspect the drained listener, repair it and verify
+After a failed replacement, inspect both listeners. If the final routing check
+fails, the helper drains the replacement again when its peer is healthy. Repair it and verify
 its HTTPS readiness. Return it to rotation with the HAProxy Runtime API
 (`set server regimex_api/api-b state ready` for the standby, or `api-a` for
 the primary) before repeating the update. Keep the balancer running throughout.

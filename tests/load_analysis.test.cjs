@@ -55,6 +55,8 @@ async function loadClient(env = {}, file = "load_analysis.js") {
 test("load requests stay on loopback for the HTTP stand and HTTPS Compose service", async () => {
   for (const [env, origin] of [
     [{}, "http://127.0.0.1:8001"],
+    [{ REGIMEX_LOAD_HOST: "::1" }, "http://[::1]:8001"],
+    [{ REGIMEX_LOAD_HOST: "127.12.0.3" }, "http://127.12.0.3:8001"],
     [{ REGIMEX_LOAD_SCHEME: "https" }, "https://localhost:8443"],
     [{ REGIMEX_LOAD_SCHEME: "https", REGIMEX_LOAD_PORT: "8444" }, "https://localhost:8444"],
   ]) {
@@ -138,6 +140,7 @@ test("a verified result needs the resolved model and a complete classification o
   const { client, http, metrics } = await loadClient({
     REGIMEX_LOAD_EXPECTED_BUNDLE_SHA256: "12".repeat(32),
     REGIMEX_LOAD_EXPECTED_POLICY_SHA256: "34".repeat(32),
+    REGIMEX_LOAD_EXPECTED_RUNTIME: JSON.stringify({threads: 2, device: "cpu"}),
   });
   const instrument = { instrument_id: "ETH/USD", base_asset: "ETH", quote_asset: "USD",
     initial_price: 100, units: { price_unit: "quote_asset_per_base_asset", volume_unit: "base_asset",
@@ -150,6 +153,7 @@ test("a verified result needs the resolved model and a complete classification o
   const valid = {
     result_version: "2.0", analysis_id: "analysis", snapshot_id: snapshot.id, snapshot_sha256: snapshot.digest,
     model: { model_version_id: "fixture-model", bundle_sha256: "12".repeat(32), inference_policy_sha256: "34".repeat(32) },
+    inference_runtime: {device: "cpu", threads: 2},
     time_grid: snapshot.grid, source: Object.fromEntries(Object.entries(snapshot.source).reverse()),
     class_names: ["sideways", "growth", "decline"],
     instruments: [{ ...instrument }],
@@ -180,6 +184,7 @@ test("a verified result needs the resolved model and a complete classification o
     verify(result);
   }
   const invalid = [
+    result => { result.inference_runtime.threads = 3; },
     result => { delete result.model.bundle_sha256; },
     result => { result.model.inference_policy_sha256 = "invalid"; },
     result => { result.model.bundle_sha256 = "aa".repeat(32); },
@@ -223,6 +228,7 @@ test("a verified result needs the resolved model and a complete classification o
     assert.throws(() => verify(valid, apiSource, source), /launch source/);
   }
   const changes = [
+    (view, intake) => { if (intake) view.report_available = true; },
     (view, intake) => { if (!intake) view.run_id = "wrong-run"; },
     (view, intake) => { if (!intake) view.instrument_ids = []; },
     (view, intake) => { if (intake) view.step_count = 1; },
@@ -299,7 +305,7 @@ test("burst records refusals and checks admitted jobs after submission and polli
     const view = admitted.get(id);
     if (name === "poll analysis") {
       polled.push(id);
-      return {status: 200, json: () => ({...view, result_available: true,
+      return {status: 200, json: () => ({...view, result_available: id !== "job-1",
         job: {...view.job, state: id === "job-1" ? "failed" : "succeeded"}})};
     }
     assert.equal(name, "download result");

@@ -15,7 +15,7 @@ from regimex.exports import ExportInstrument, SourceIdentity, parse_export_v2
 from regimex.operations import OperationFailure, OperationState, ResolvedModel, Sha256
 from regimex.report_contracts import MAX_REPORT_BYTES
 from regimex.service_client import connect, display_text, request
-from regimex.storage import content_hash, read_file, write_new_file
+from regimex.storage import content_hash, new_binary_output, read_file, write_new_file
 
 
 class _Snapshot(BaseModel):
@@ -170,26 +170,29 @@ async def _wait_for_success(
         status = None
 
 
-async def _download(
+async def _save_download(
     client: httpx2.AsyncClient,
     analysis: _Analysis,
     output_format: Literal["html", "json"],
     submitted: _ExportMetadata | None,
-) -> bytes:
+    output: Path,
+) -> None:
     path = f"analyses/{analysis.analysis_id}"
     if output_format == "html":
         if not analysis.report_available:
             raise ValueError("The analysis succeeded without a saved HTML report.")
-        html = await request(
-            client,
-            path + "/report",
-            media_type="text/html",
-            limit=MAX_REPORT_BYTES,
-            attachment=f"regimex-analysis-{analysis.analysis_id}.html",
-        )
-        if not html:
-            raise ValueError("The service returned an empty report.")
-        return html
+        with new_binary_output(output) as stream:
+            await request(
+                client,
+                path + "/report",
+                media_type="text/html",
+                limit=MAX_REPORT_BYTES,
+                attachment=f"regimex-analysis-{analysis.analysis_id}.html",
+                output=stream,
+            )
+            if stream.tell() == 0:
+                raise ValueError("The service returned an empty report.")
+        return
 
     from regimex.analysis_result import AnalysisResult
 
@@ -211,7 +214,7 @@ async def _download(
         result.source, result.instruments, result.time_grid.model_dump_json()
     ):
         raise ValueError("The saved result changed the source, instruments or grid of the export.")
-    return data
+    write_new_file(output, data)
 
 
 async def analyze(
@@ -233,10 +236,12 @@ async def analyze(
         raise ValueError("--model and --idempotency-key apply only to a new submission.")
     if output.exists() or output.is_symlink():
         raise ValueError(f"Output already exists: {output}. Choose a new filename.")
-    output.parent.mkdir(parents=True, exist_ok=True)
     if model_version is not None and not 1 <= len(model_version) <= 128:
         raise ValueError("The model version must contain between 1 and 128 characters.")
+    if model_version is not None and "\x00" in model_version:
+        raise ValueError("The model version cannot contain a null character.")
     async with connect(origin, token_file, timeout=timeout) as client:
+        output.parent.mkdir(parents=True, exist_ok=True)
         status = None
         submitted = None
         if input_path is not None:
@@ -248,4 +253,4 @@ async def analyze(
         assert analysis_id is not None
         progress(f"Open in browser: {client.base_url.join(f'/?analysis={analysis_id}')}")
         completed = await _wait_for_success(client, analysis_id, status)
-        write_new_file(output, await _download(client, completed, output_format, submitted))
+        await _save_download(client, completed, output_format, submitted, output)

@@ -13,15 +13,21 @@ export function loadTarget() {
   if (scheme !== "http" && scheme !== "https") throw new Error("REGIMEX_LOAD_SCHEME must be http or https");
   const port = integer("REGIMEX_LOAD_PORT", scheme === "https" ? 8443 : 8001, 65535);
   const host = __ENV.REGIMEX_LOAD_HOST || (scheme === "https" ? "localhost" : "127.0.0.1");
+  if (host === "::1" || host === "[::1]") return `${scheme}://[::1]:${port}/api/v1`;
   const labels = host.split(".");
   if (host.length > 253 || !labels.every(label => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label))) {
     throw new Error("REGIMEX_LOAD_HOST must be a hostname without credentials, port or path");
   }
-  if (scheme === "http" && !["127.0.0.1", "localhost"].includes(host)) {
+  const loopback = labels.length === 4 && labels[0] === "127" &&
+    labels.every(octet => /^(?:0|[1-9][0-9]{0,2})$/.test(octet) && Number(octet) <= 255);
+  if (scheme === "http" && host.toLowerCase() !== "localhost" && !loopback) {
     throw new Error("A remote load target requires HTTPS");
   }
   return `${scheme}://${host}:${port}/api/v1`;
 }
+
+const expectedRuntime = __ENV.REGIMEX_LOAD_EXPECTED_RUNTIME
+  ? JSON.parse(__ENV.REGIMEX_LOAD_EXPECTED_RUNTIME) : null;
 
 const classNames = ["sideways", "growth", "decline"];
 
@@ -76,6 +82,9 @@ export function checkResult(result, id, snapshot, resolved, model) {
     !classNames.every((name, index) => name === result.class_names[index])) {
     fail("Invalid direction classes");
   }
+  if (expectedRuntime && !sameMetadata(expectedRuntime, result.inference_runtime)) {
+    fail("Result inference settings differ from the load stand");
+  }
   if (!sameMetadata(snapshot.source, result.source)) fail("Result source differs from input");
   if (!sameMetadata(snapshot.grid, result.time_grid) || !sameMetadata(snapshot.instruments, result.instruments) ||
     !Array.isArray(result.sequences) || result.sequences.length !== snapshot.instruments.length) {
@@ -115,6 +124,9 @@ export function checkStatus(view, { id, operation, snapshot, pinned }) {
   if (snapshot.grid && (view.step_count !== snapshot.grid.step_count ||
       !sameMetadata(view.instrument_ids, snapshot.instruments.map(item => item.instrument_id)))) {
     fail("Status grid differs from the submitted export");
+  }
+  if (view.job.state !== "succeeded" && (view.result_available || view.report_available)) {
+    fail("Status reports published output before success");
   }
   checkAnalysisJob(view.job, id);
 }

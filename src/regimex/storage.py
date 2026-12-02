@@ -9,7 +9,7 @@ import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import BinaryIO
+from typing import IO, BinaryIO
 
 
 def open_binary_input(
@@ -25,9 +25,14 @@ def open_binary_input(
 
 def read_file(path: Path, limit: int) -> bytes:
     """Read one bounded regular input file, following user-selected symlinks."""
+    if limit < 0:
+        raise ValueError("File size limit must be nonnegative.")
     with open_binary_input(path, follow_symlinks=True) as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
             raise ValueError(f"Expected a regular file: {path}")
+        if info.st_size > limit:
+            raise ValueError(f"{path} exceeds the {limit}-byte limit.")
         data = stream.read(limit + 1)
     if len(data) > limit:
         raise ValueError(f"{path} exceeds the {limit}-byte limit.")
@@ -51,9 +56,16 @@ def write_json(path: Path, value: object) -> None:
 
 def write_new_file(path: Path, data: bytes, *, sync_contents: bool = False) -> None:
     """Publish the complete file only if the destination is still free."""
+    with new_binary_output(path, sync_contents=sync_contents) as stream:
+        stream.write(data)
+
+
+@contextmanager
+def new_binary_output(path: Path, *, sync_contents: bool = False) -> Iterator[IO[bytes]]:
+    """Stage in the destination directory and publish only after the writer succeeds."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete_on_close=False) as temporary:
-        temporary.write(data)
+        yield temporary.file
         if sync_contents:
             temporary.flush()
             os.fsync(temporary.fileno())

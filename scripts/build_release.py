@@ -23,7 +23,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from email.parser import BytesHeaderParser
 from pathlib import Path, PurePosixPath
-from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
 
 SOURCE_DIRECTORIES = {".github", "deploy", "docs", "schemas", "scripts", "src", "tests"}
 SOURCE_FILES = {
@@ -168,6 +168,37 @@ def asset_snapshot(root: Path) -> dict[str, bytes]:
         files[name] = content
     if len(files) == 1:
         raise ValueError("Asset SHA256SUMS contains no files.")
+    declared = set()
+    for name in files:
+        path = PurePosixPath(name)
+        if path.parts[0] != "models" or path.name != "manifest.json":
+            continue
+        model = json.loads(files[name])
+        members = model.get("members") if isinstance(model, dict) else None
+        if not isinstance(members, list) or not members:
+            raise ValueError(f"No model members declared in {name}")
+        for member in members:
+            if not isinstance(member, dict) or not isinstance(member.get("path"), str):
+                raise ValueError(f"Invalid model member in {name}")
+            key = str(path.parent / safe_path(member["path"]))
+            if key in declared:
+                raise ValueError(f"Duplicate model member: {key}")
+            declared.add(key)
+            payload = files.get(key)
+            if (
+                payload is None
+                or len(payload) != member.get("size_bytes")
+                or sha256(payload) != member.get("sha256")
+            ):
+                raise ValueError(f"Missing or mismatched release model member: {key}")
+    for name in files:
+        path = PurePosixPath(name)
+        if (
+            path.parts[0] == "models"
+            and path.suffix in {".npy", ".npz", ".pt"}
+            and name not in declared
+        ):
+            raise ValueError(f"Model binary is missing a release manifest entry: {name}")
     return files
 
 
@@ -233,6 +264,7 @@ def build_distributions(root: Path, timestamp: int) -> dict[str, bytes]:
     prefix = sdists[0].name.removesuffix(".tar.gz")
     if prefix != distribution:
         raise ValueError("Source distribution filename differs from the release identity.")
+    package_files["pyproject.toml"] = root / "pyproject.toml"
     with tarfile.open(sdists[0]) as sdist:
         seen: set[str] = set()
         has_metadata = False
@@ -259,6 +291,17 @@ def build_distributions(root: Path, timestamp: int) -> dict[str, bytes]:
                     assert stream is not None
                     check_identity(stream.read())
                     has_metadata = True
+                else:
+                    original = root / relative
+                    stream = sdist.extractfile(member)
+                    if (
+                        not original.is_file()
+                        or stream is None
+                        or stream.read() != original.read_bytes()
+                    ):
+                        raise ValueError(
+                            f"Unexpected or changed source distribution file: {relative}"
+                        )
         if package_files:
             raise ValueError(f"Missing source distribution resource: {min(package_files)}")
         if not has_metadata:
@@ -425,7 +468,14 @@ def main() -> int:
         parser.error("uv must be available on PATH.")
     try:
         target = build_release(root, output, assets, allow_dirty=args.allow_dirty)
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        BadZipFile,
+        tarfile.TarError,
+        subprocess.CalledProcessError,
+    ) as error:
         print(f"Release build failed: {error}", file=sys.stderr)
         return 1
     print(f"Built {target}")
