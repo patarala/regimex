@@ -507,3 +507,14 @@ def test_related_experiments_cannot_count_as_independent_benchmark_members(share
             reference=reference(),
             at=at(10),
         )
+
+
+def test_canonical_history_prefix_hashes_match_the_original_json_encoding() -> None:
+    from regimex.benchmarks import history_hash
+    from regimex.storage import content_hash
+
+    records = registry().history
+    for size in range(len(records) + 1):
+        assert history_hash(records[:size]) == content_hash(
+            [record.model_dump(mode="json") for record in records[:size]]
+        )

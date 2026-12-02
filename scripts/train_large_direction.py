@@ -1,7 +1,6 @@
 """Fit three direction forests from sealed training exports, one instrument at a time."""
 
 import argparse
-import json
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
 from multiprocessing import get_context
@@ -9,6 +8,7 @@ from pathlib import Path
 from time import monotonic
 
 import numpy as np
+from evaluation_receipts import read_inventory
 from snapshot_locations import snapshot_locations
 
 from regimex.application.analysis_computation import snapshot_inputs
@@ -24,6 +24,7 @@ from regimex.data_catalog import (
 from regimex.directions import AnalysisConfig, DirectionAnnotations, is_mixed_direction_policy
 from regimex.evaluation import dense_labels
 from regimex.exports import load_export_v2
+from regimex.external_evaluations import read_evidence_file
 from regimex.model_registry import AdaptiveParameters
 from regimex.storage import digest, output_directory, write_json
 
@@ -66,18 +67,26 @@ def extract(item, *, folder, reference_policy, feature_sets=("greedy", "multisca
     return output
 
 
+def verify_fit_receipts(folder, train_receipt_sha, population_sha):
+    if (
+        digest(folder / "reservation.json") != train_receipt_sha
+        or digest(folder.parent / "reservation.json") != population_sha
+    ):
+        raise ValueError("Training reservation changed before the fitted models could be published")
+
+
 def train(data: Path, workers: int) -> None:
     folder = data / "train"
     dataset = DatasetManifest.for_modeling((folder / "dataset.json").read_bytes())
     references = ReferenceSet.model_validate_json((folder / "references.json").read_bytes())
-    receipt = json.loads((folder / "reservation.json").read_bytes())
-    reservation = json.loads((data / "reservation.json").read_bytes())
-    locations = json.loads((folder / "locations.json").read_bytes())
+    receipt, train_receipt_sha = read_evidence_file(folder / "reservation.json")
+    reservation, population_sha = read_evidence_file(data / "reservation.json")
+    locations, locations_sha = read_inventory(folder / "locations.json")
     if (
         dataset.content_sha256 != receipt["dataset_sha256"]
         or dataset.content_sha256 != reservation["dataset_sha256"]
         or references.content_sha256 != reservation["references_sha256"]["train"]
-        or digest(folder / "locations.json") != reservation["locations_sha256"]["train"]
+        or locations_sha != reservation["locations_sha256"]["train"]
         or references.partition != "train"
         or references.kind != "automatic"
         or is_mixed_direction_policy(references.policy)
@@ -117,8 +126,8 @@ def train(data: Path, workers: int) -> None:
         "seed": SEED,
         "threads": 1,
         "feature_workers": workers,
-        "training_receipt_sha256": digest(folder / "reservation.json"),
-        "population_receipt_sha256": digest(data / "reservation.json"),
+        "training_receipt_sha256": train_receipt_sha,
+        "population_receipt_sha256": population_sha,
         "dataset_sha256": dataset.content_sha256,
         "references_sha256": references.content_sha256,
         "training_experiments": len(items),
@@ -166,6 +175,8 @@ def train(data: Path, workers: int) -> None:
                 f"({forest.numeric_bytes:,} numeric bytes)",
                 flush=True,
             )
+
+        verify_fit_receipts(folder, train_receipt_sha, population_sha)
 
 
 def main() -> None:

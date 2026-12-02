@@ -7,10 +7,16 @@ import check_adaptive_gap_transfer as replay
 from check_mixed_direction_transfer import NATIVE_BUNDLE, NATIVE_MODEL, NATIVE_SHA, measure
 from compare_adaptive_intervals import BUNDLE, BUNDLE_SHA, CONTROL
 from compare_profile_21 import RUNTIME
-from evaluation_receipts import check_native_selection, open_evaluation
+from evaluation_receipts import (
+    check_native_selection,
+    checked_plan_digest,
+    open_evaluation,
+    read_inventory,
+)
 
 from regimex.backends.adaptive import AdaptiveBackend
 from regimex.data_catalog import DatasetManifest
+from regimex.external_evaluations import read_evidence_file
 from regimex.storage import digest, json_bytes, write_new_file
 from regimex.terminal_training import register_frozen_selection
 
@@ -35,17 +41,18 @@ def design():
 def checked_population(data):
     dataset = DatasetManifest.for_modeling((data / "dataset.json").read_bytes())
     receipt = data / "reservation.json"
-    registration = replay.read(receipt)
-    prior = data / "prior.json"
+    registration, receipt_sha = read_evidence_file(receipt)
+    if registration["dataset_sha256"] != dataset.content_sha256:
+        raise ValueError("The drift groups and native data do not match their reservations")
+    inventory, inventory_sha = read_inventory(data / "prior.json")
     groups = set(GROUPS["validation"]) | set(GROUPS["test"])
     if (
-        registration["dataset_sha256"] != dataset.content_sha256
-        or digest(prior) != registration["prior_sha256"]
-        or not groups.issubset(replay.read(prior)["excluded_seeds"])
+        inventory_sha != registration["prior_sha256"]
+        or not groups.issubset(inventory["excluded_seeds"])
         or groups.intersection(m.split_group.seed for m in dataset.members)
     ):
         raise ValueError("The drift groups and native data do not match their reservations")
-    return dataset.content_sha256, digest(receipt)
+    return dataset.content_sha256, receipt_sha
 
 
 def bind_validation(output, data):
@@ -53,7 +60,7 @@ def bind_validation(output, data):
     dataset_sha, receipt_sha = checked_population(data)
     results = output / "validation.json"
     plan_sha = digest(output / "plan.json")
-    measured = replay.read(results)
+    measured, result_sha = read_evidence_file(results)
     binding = output / "population-binding.json"
     if measured["plan_sha256"] != plan_sha:
         raise ValueError("The drift validation result belongs to another population")
@@ -69,7 +76,7 @@ def bind_validation(output, data):
         "dataset_sha256": dataset_sha,
         "reservation_sha256": receipt_sha,
         "plan_sha256": plan_sha,
-        "validation_sha256": digest(results),
+        "validation_sha256": result_sha,
     }
     if binding.exists():
         if replay.read(binding) != evidence:
@@ -79,12 +86,13 @@ def bind_validation(output, data):
 
 
 def score(phase, output, data, comparison, control, native_bundle):
+    if phase not in GROUPS:
+        raise ValueError("Unknown transfer phase")
     plan = output / "plan.json"
-    if plan.read_bytes() != json_bytes(design()):
-        raise ValueError("Drift benchmark differs from the registered design")
+    plan_sha = checked_plan_digest(plan, design())
     dataset_sha, receipt_sha = checked_population(data)
     binding = {
-        "plan_sha256": digest(plan),
+        "plan_sha256": plan_sha,
         "parents": PARENTS,
         "fractions": FRACTIONS,
         "dataset_sha256": dataset_sha,
@@ -100,7 +108,7 @@ def score(phase, output, data, comparison, control, native_bundle):
         names = (*PARENTS, *FRACTIONS)
     else:
         freeze = selection / "freeze.json"
-        frozen = replay.read(freeze)
+        frozen, freeze_sha = read_evidence_file(freeze)
         check_native_selection(data, frozen)
         name = frozen["challenger"]
         if name not in FRACTIONS or frozen["control_bundle_sha256"] != BUNDLE_SHA:
@@ -113,7 +121,7 @@ def score(phase, output, data, comparison, control, native_bundle):
             ),
         }
         names = tuple(models)
-        binding.update(freeze_sha256=digest(freeze), challenger=name)
+        binding.update(freeze_sha256=freeze_sha, challenger=name)
 
         def predict(inputs):
             return {key: model.predict(inputs, runtime=RUNTIME) for key, model in models.items()}
@@ -122,6 +130,10 @@ def score(phase, output, data, comparison, control, native_bundle):
     with open_evaluation(output, binding, phase=phase):
         groups = GROUPS[phase]
         results = measure(groups, names, predict)
+        if checked_population(data) != (dataset_sha, receipt_sha):
+            raise ValueError("Native cohort changed during transfer scoring")
+        if phase == "validation" and selection.exists():
+            raise ValueError("Selection closed during validation scoring")
         if digest(plan) != binding["plan_sha256"] or (
             phase == "test" and digest(selection / "freeze.json") != binding["freeze_sha256"]
         ):

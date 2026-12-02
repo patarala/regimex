@@ -5,6 +5,7 @@ The application persists validated revisions transactionally in PostgreSQL.
 """
 
 import hashlib
+from datetime import datetime
 from typing import Annotated, Literal, Self
 
 from pydantic import AwareDatetime, ConfigDict, Field, model_validator
@@ -19,10 +20,6 @@ Partition = Literal["train", "validation", "test", "external", "development", "f
 class Record(StrictModel):
     # Revalidate records at persistence boundaries, including model_copy updates.
     model_config = ConfigDict(revalidate_instances="always")
-
-
-def _hash(value: object) -> str:
-    return hashlib.sha256(json_bytes(value)).hexdigest()
 
 
 class BenchmarkMember(Record):
@@ -102,6 +99,14 @@ class HistoryAttestation(Record):
     at: AwareDatetime
     history_sha256: SHA256
 
+    @model_validator(mode="after")
+    def meaningful_attestation(self) -> Self:
+        if not self.statement.strip() or not self.attested_by.strip():
+            raise ValueError("An inventory attestation requires a named author and statement")
+        if len(set(self.source_namespaces)) != len(self.source_namespaces):
+            raise ValueError("history attestation contains duplicate namespaces")
+        return self
+
 
 class DirectionSemantics(Record):
     """Identity of compatible classes, interval bounds, availability and decoder.
@@ -157,6 +162,12 @@ class ChoiceFreeze(Record):
     history_count: Annotated[int, Field(ge=0)]
     history_sha256: SHA256
     inventory_attestation: HistoryAttestation
+
+    @model_validator(mode="after")
+    def distinct_training_datasets(self) -> Self:
+        if len(set(self.training_dataset_hashes)) != len(self.training_dataset_hashes):
+            raise ValueError("A freeze cannot count one training dataset multiple times")
+        return self
 
 
 class BenchmarkReservation(Record):
@@ -214,8 +225,27 @@ class BenchmarkReservation(Record):
         return self
 
 
+def _history_hashes(history: tuple[DatasetHistory, ...], counts: set[int]) -> dict[int, str]:
+    # Every historical digest uses the canonical JSON array, including its final newline.
+    # Retain prefix digests only where a reservation or attestation refers to them.
+    if not counts:
+        return {}
+    state = hashlib.sha256(b"[")
+    hashes = {}
+    for count in range(max(counts) + 1):
+        if count:
+            if count > 1:
+                state.update(b",")
+            state.update(json_bytes(history[count - 1].model_dump(mode="json")).rstrip(b"\n"))
+        if count in counts:
+            prefix = state.copy()
+            prefix.update(b"]\n")
+            hashes[count] = prefix.hexdigest()
+    return hashes
+
+
 def history_hash(history: tuple[DatasetHistory, ...]) -> str:
-    return _hash([item.model_dump(mode="json") for item in history])
+    return _history_hashes(history, {len(history)})[len(history)]
 
 
 class BenchmarkRegistry(Record):
@@ -226,22 +256,46 @@ class BenchmarkRegistry(Record):
 
     @model_validator(mode="after")
     def independent_reservations(self) -> Self:
-        if len({item.dataset_sha256 for item in self.history}) != len(self.history):
+        recorded = {item.dataset_sha256: i for i, item in enumerate(self.history, 1)}
+        if len(recorded) != len(self.history):
             raise ValueError("dataset history is already registered")
         if len({item.benchmark_id for item in self.benchmarks}) != len(self.benchmarks):
             raise ValueError("benchmark identifier is already reserved")
+        bindings = [
+            (event.history_count, event.history_sha256, event.inventory_attestation)
+            for reservation in self.benchmarks
+            for event in (reservation, reservation.freeze)
+            if event is not None
+        ]
         if self.history_attestation is not None:
-            attestation = self.history_attestation
+            bindings.append(
+                (
+                    len(self.history),
+                    self.history_attestation.history_sha256,
+                    self.history_attestation,
+                )
+            )
+        counts = {count for count, _, _ in bindings}
+        if counts and max(counts) > len(self.history):
+            raise ValueError("reservation or freeze history identity disagrees with the registry")
+        hashes = _history_hashes(self.history, counts)
+        first_namespace: dict[str, int] = {}
+        latest: list[datetime] = []
+        for i, item in enumerate(self.history, 1):
+            latest.append(max(latest[-1], item.recorded_at) if latest else item.recorded_at)
+            for row in item.memberships:
+                first_namespace.setdefault(row.member.source_namespace, i)
+        for count, expected, attestation in bindings:
+            if expected != hashes[count] or expected != attestation.history_sha256:
+                raise ValueError(
+                    "attestation or freeze history identity disagrees with the registry"
+                )
             namespaces = set(attestation.source_namespaces)
-            if len(namespaces) != len(attestation.source_namespaces):
-                raise ValueError("history attestation contains duplicate namespaces")
-            if attestation.history_sha256 != history_hash(self.history) or any(
-                row.member.source_namespace not in namespaces
-                for item in self.history
-                for row in item.memberships
+            if any(
+                start <= count and name not in namespaces for name, start in first_namespace.items()
             ):
                 raise ValueError("history attestation does not cover the complete recorded history")
-            if any(item.recorded_at > attestation.at for item in self.history):
+            if count and latest[count - 1] > attestation.at:
                 raise ValueError("history must be recorded before its completeness attestation")
         prior_keys = {
             identity
@@ -250,8 +304,6 @@ class BenchmarkRegistry(Record):
             for identity in _member_keys(row.member)
         }
         for reservation in self.benchmarks:
-            self._check_history_binding(reservation.history_count, reservation.history_sha256)
-            self._check_attestation(reservation.inventory_attestation, reservation.history_count)
             reservation_keys = {
                 key for member in reservation.members for key in _member_keys(member)
             }
@@ -260,21 +312,12 @@ class BenchmarkRegistry(Record):
             prior_keys.update(reservation_keys)
             if reservation.freeze is not None:
                 freeze = reservation.freeze
-                self._check_history_binding(freeze.history_count, freeze.history_sha256)
-                self._check_attestation(freeze.inventory_attestation, freeze.history_count)
-                known = {item.dataset_sha256 for item in self.history[: freeze.history_count]}
-                if not set(freeze.training_dataset_hashes) <= known:
+                if any(
+                    recorded.get(key, len(self.history) + 1) > freeze.history_count
+                    for key in freeze.training_dataset_hashes
+                ):
                     raise ValueError("choice freeze references an unregistered training dataset")
         return self
-
-    def _check_history_binding(self, count: int, expected: str) -> None:
-        if count > len(self.history) or history_hash(self.history[:count]) != expected:
-            raise ValueError("reservation or freeze history identity disagrees with the registry")
-
-    def _check_attestation(self, attestation: HistoryAttestation, count: int) -> None:
-        BenchmarkRegistry(
-            history=self.history[:count], history_attestation=attestation, benchmarks=()
-        )
 
 
 def _replace(registry: BenchmarkRegistry, **updates: object) -> BenchmarkRegistry:

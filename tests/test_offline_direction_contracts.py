@@ -227,3 +227,61 @@ def test_native_scoring_cannot_bind_a_replaced_selection(
             tmp_path, tmp_path, tmp_path, frozen, validation_qualified=True, evidence=lambda *_: {}
         )
     assert not (tmp_path / "opened.json").exists()
+
+
+def test_bootstrap_reference_support_does_not_wrap_narrow_counts() -> None:
+    pytest.importorskip("torch")
+    trial = import_module("compare_temporal_architectures")
+    left = np.zeros((1, 20), dtype=np.uint8)
+    left[0, [0, 2]] = (250, 6)
+    right = np.zeros_like(left)
+    with pytest.raises(ValueError, match="reference support"):
+        trial.paired((["a"], np.array([256]), left), (["a"], np.array([256]), right))
+
+
+@pytest.mark.parametrize("phase", ["", "calibration", "holdout/score"])
+def test_opening_rejects_unknown_evaluation_phase_before_creating_files(
+    tmp_path: Path, phase: str
+) -> None:
+    opening = import_module("evaluation_receipts").open_evaluation
+    with pytest.raises(ValueError, match="phase"), opening(tmp_path, {}, phase=phase):
+        pass
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_stability_cannot_compare_different_grids_or_unknown_classes() -> None:
+    pytest.importorskip("torch")
+    changed = import_module("check_adaptive_gap_transfer").changed_steps
+    before = np.zeros(3, dtype=np.int64)
+    for after, bounds in [(before[:, None], (0, 1)), (before, (0, 4)), (before + 4, (1, 3))]:
+        with pytest.raises(ValueError):
+            changed(before, after, bounds)
+
+
+def test_controlled_measurement_requires_distinct_paths_and_candidates() -> None:
+    pytest.importorskip("torch")
+    measure = import_module("check_mixed_direction_transfer").measure
+    for groups, names in [([1, 1], ["candidate"]), ([1], ["candidate", "candidate"])]:
+        with pytest.raises(ValueError, match="distinct"):
+            measure(groups, names, lambda _: pytest.fail("Duplicate cohort reached inference"))
+
+
+def test_dataset_cannot_seal_substituted_annotations_or_exports(tmp_path: Path) -> None:
+    from regimex.directions import DIRECTION_POLICY, PREVIOUS_DIRECTION_POLICY
+
+    prepare = import_module("prepare_large_direction")
+    row = {"partition": "train", "seed": 7, "steps": 64, "instruments": 1}
+    prepare.generate(row, output=tmp_path)
+    member = prepare.registered_member(tmp_path, row)
+    prepare.check_generated_files(tmp_path, (member,), DIRECTION_POLICY)
+    with pytest.raises(ValueError, match="policy"):
+        prepare.check_generated_files(tmp_path, (member,), PREVIOUS_DIRECTION_POLICY)
+    with pytest.raises(ValueError, match="generator source"):
+        prepare.check_generated_files(
+            tmp_path, (member.model_copy(update={"source_namespace": "other"}),), DIRECTION_POLICY
+        )
+    prepare.generate({**row, "seed": 8}, output=tmp_path)
+    folder = tmp_path / "train"
+    (folder / "exports/8.json").replace(folder / "exports/7.json")
+    with pytest.raises(ValueError, match="seed group"):
+        prepare.check_generated_files(tmp_path, (member,), DIRECTION_POLICY)

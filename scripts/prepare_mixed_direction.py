@@ -15,6 +15,7 @@ from prepare_large_direction import (
     PROFILE,
     PopulationRow,
     Replacement,
+    check_generated_files,
     generate,
     publish,
     registered_member,
@@ -245,6 +246,7 @@ def close_dataset(
     retained = tuple(m for m in members if m.partition == "train")
     if tuple(m for m in original.members if m.partition == "train") != retained:
         raise ValueError("Training members differ from the previous native population")
+    check_generated_files(output, members, original_refs.policy)
     dataset = seal_dataset(design.dataset_id, members)
     manifest = dataset.model_dump(mode="json")
     publish(output / "dataset.json", manifest)

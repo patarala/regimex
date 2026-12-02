@@ -179,6 +179,8 @@ def paired(control, candidate):
             or np.any(counts[:, 9] > counts[:, 10])
         ):
             raise ValueError("Invalid per-experiment counts in paired comparison")
+    # Widen before summing supports. Compact unsigned count tables may wrap at 255.
+    left, right = (counts.astype(np.int64, copy=False) for counts in (left, right))
     # True positives plus false negatives give the same support for both models.
     for start in (0, 11):
         a = left[:, start : start + 9].reshape(-1, 3, 3)

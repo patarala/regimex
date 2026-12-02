@@ -28,7 +28,13 @@ from regimex.data_catalog import (
     seal_reference_set,
     validate_reference_membership,
 )
-from regimex.directions import DIRECTION_POLICY, AnalysisConfig, AutomaticPolicy
+from regimex.directions import (
+    DIRECTION_POLICY,
+    AnalysisConfig,
+    AutomaticPolicy,
+    DirectionAnnotations,
+)
+from regimex.exports import load_export_v2
 from regimex.market_config import GeneratorVersion
 from regimex.market_export import sample_snapshot
 from regimex.market_identity import market_seed_group
@@ -211,10 +217,43 @@ def resolve_duplicates(output: Path, rows: list[PopulationRow], prior_keys: set[
         remove_duplicate(output, replacement["excluded"])
 
 
+def check_generated_files(output: Path, members: tuple[SnapshotMember, ...], policy: str) -> None:
+    for member in members:
+        seed = member.split_group.seed
+        if (
+            seed is None
+            or member.source_namespace != f"dir-large-{seed}"
+            or member.split_group != market_seed_group(seed)
+        ):
+            raise ValueError("Generated dataset member belongs to a different generator source")
+        role = output / member.partition
+        name = f"{seed}.json"
+        export = member.bind_export(load_export_v2(role / "exports" / name)).export
+        if member.partition == "test":
+            continue
+        reference = ReferenceMember.model_validate_json(
+            (role / "reference-members" / name).read_bytes()
+        )
+        raw = (role / "annotations" / name).read_bytes()
+        annotation = DirectionAnnotations.model_validate_json(raw)
+        if (
+            annotation.policy != policy
+            or annotation.reference_kind != "automatic"
+            or annotation.policy_config != PROFILE.model_dump(mode="json")
+        ):
+            raise ValueError("Generated annotation differs from the reserved policy")
+        if create_reference_member(member, annotation) != reference:
+            raise ValueError("Generated annotation differs from its reference member")
+        annotation.validate_for(
+            SnapshotGrid.from_export(export), export_sha256=member.export_sha256
+        )
+
+
 def seal(output: Path, rows: list[PopulationRow], prior_keys: set[str]) -> None:
     members = tuple(registered_member(output, row) for row in rows)
     if any(content_hash(key) in prior_keys for key in dataset_identity_keys(members)):
         raise ValueError("Generated population overlaps a recorded exposure")
+    check_generated_files(output, members, DIRECTION_POLICY)
     dataset = seal_dataset("direction-large-v1", members)
     manifest = dataset.model_dump(mode="json")
     publish(output / "dataset.json", manifest)

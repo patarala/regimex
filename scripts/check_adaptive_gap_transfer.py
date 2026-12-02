@@ -10,6 +10,7 @@ from check_direction_context_transfer import MARKETS, PROFILE, STEPS, inputs_for
 from check_direction_context_transfer import paths as original_paths
 from evaluation_receipts import open_evaluation
 
+from regimex import directions, evaluation, interval_agreement, segmentation
 from regimex.data_catalog import DatasetManifest
 from regimex.directions import DIRECTION_NAMES, Direction
 from regimex.evaluation import (
@@ -41,6 +42,10 @@ def protocol():
         "sources": {
             name: digest(Path(__file__).with_name(name))
             for name in (Path(__file__).name, "check_direction_context_transfer.py")
+        },
+        "scientific_sources": {
+            Path(module.__file__).name: digest(Path(module.__file__))
+            for module in (directions, evaluation, interval_agreement, segmentation)
         },
         "groups": list(GROUPS),
         "shapes": SHAPES,
@@ -168,6 +173,13 @@ def pairs(seed, index):
 
 def changed_steps(before, after, bounds):
     left, right = bounds
+    if before.ndim != 1 or after.shape != before.shape or not 0 <= left < right <= len(before):
+        raise ValueError("Stability requires aligned direction vectors and a gap on that grid")
+    if any(
+        v.dtype.kind not in "iu" or (v < -1).any() or (v >= len(DIRECTION_NAMES)).any()
+        for v in (before, after)
+    ):
+        raise ValueError("Unexpected class index in masked-path stability comparison")
     common = (before >= 0) & (after >= 0)
     step = np.arange(len(before))
     distance = np.maximum(left - step, step - right + 1)
@@ -237,13 +249,14 @@ class Totals:
 def evaluate_group(seed, index, predict, totals):
     cases = list(pairs(seed, index))
     views = [view for full, masked, _ in cases for view in (full, masked)]
-    expected = [references(view) for view in views]
-    grids = [DecoderGrid(view.rows, PROFILE) for view in views]
     scores = predict(inputs_for(views))
     if scores.keys() != totals.keys():
         raise ValueError("Controlled predictions differ from the registered model list")
+    for values in scores.values():
+        probabilities_valid(values, len(views) * STEPS)
+    expected = [references(view) for view in views]
+    grids = [DecoderGrid(view.rows, PROFILE) for view in views]
     for method, counters in totals.items():
-        probabilities_valid(scores[method], len(views) * STEPS)
         probabilities = scores[method].reshape(len(views), STEPS, len(DIRECTION_NAMES))
         for i, (full, masked, gap) in enumerate(cases):
             decoded = []

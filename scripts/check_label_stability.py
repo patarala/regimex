@@ -59,8 +59,10 @@ class Agreement:
             actual = tuple(
                 i for i in perturbed.intervals if i.instrument_id == instrument.instrument_id
             )
-            before = dense_labels(expected, score_stop)
-            after = dense_labels(actual, score_stop)
+            if not actual or not 0 < score_stop <= min(grid.step_count, actual[-1].stop):
+                raise ValueError("Both annotations must cover the comparison window")
+            before = dense_labels(expected, grid.step_count)[:score_stop]
+            after = dense_labels(actual, actual[-1].stop)[:score_stop]
             observed = before >= 0
             self.observed_steps += int(observed.sum())
             self.same_direction_steps += int(np.count_nonzero(observed & (before == after)))

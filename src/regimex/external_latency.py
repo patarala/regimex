@@ -43,6 +43,13 @@ def read_latency_evidence(
             selection, _ = read_evidence_file(selection_file)
             if selection.get("bundle_sha256") != manifest_sha256:
                 raise ValueError("Frozen selection belongs to another bundle")
+        if "selection_manifest" in report and (
+            "manifest_sha256" in report or "median_predict_decode_ms" in report
+        ):
+            raise ValueError("Latency report mixes incompatible bundle timing formats")
+        for field, minimum in (("timed_rounds", 1), ("warmup_rounds", 0)):
+            if field in report and (type(report[field]) is not int or report[field] < minimum):
+                raise ValueError("Invalid number of measured or warmup timing rounds")
         if "selection_manifest" in report:
             if report["selection_manifest"] != manifest_sha256 or selection is None:
                 raise ValueError("Forest timings require the matching bundle and --selection-file")

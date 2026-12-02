@@ -25,7 +25,8 @@ The table counts direction changes on steps with an automatic reference
 direction and a prediction in both versions. Each F1 pair uses exactly those
 same steps, with equal weight for sideways, growth and decline. References
 come from the pristine export in every comparison. The two window masks gave identical
-paired counts and F1 on the common steps outside the gap.
+paired counts and F1 on the common steps outside the gap. In the price-only
+comparison every step belongs to the affected region. Its outside-region count is zero.
 
 | Export | Model | Common steps | Changed direction | Pristine point F1 | Masked point F1 |
 | --- | --- | ---: | ---: | ---: | ---: |

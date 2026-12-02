@@ -1,6 +1,7 @@
 """Bind offline benchmark openings to their selected model and population."""
 
 import errno
+import hashlib
 import os
 import sys
 from contextlib import contextmanager, suppress
@@ -11,6 +12,8 @@ from regimex.storage import digest, json_bytes, write_new_file
 
 @contextmanager
 def open_evaluation(output, binding, *, phase=None):
+    if phase is not None and phase not in ("validation", "test"):
+        raise ValueError("Unknown evaluation phase")
     result = output / (f"{phase}.json" if phase else "results.json")
     if result.exists():
         raise ValueError("This benchmark has already been scored")
@@ -48,3 +51,19 @@ def check_native_selection(data, frozen):
     for filename in ("dataset.json", "reservation.json"):
         if frozen["inputs"].get(filename) != digest(data / filename):
             raise ValueError("Native population differs from the frozen selection")
+
+
+def read_inventory(path):
+    # Local training inventories grow with the number of registered experiments.
+    data = path.read_bytes()
+    record = decode_json(data)
+    if not isinstance(record, dict):
+        raise ValueError("Expected a scientific inventory object")
+    return record, hashlib.sha256(data).hexdigest()
+
+
+def checked_plan_digest(path, design):
+    expected = json_bytes(design)
+    if path.read_bytes() != expected:
+        raise ValueError("Transfer generator or scoring rules differ from the registered design")
+    return hashlib.sha256(expected).hexdigest()

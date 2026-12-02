@@ -346,3 +346,46 @@ def test_missing_frozen_reference_policy_is_detected_before_opening_a_snapshot(
     corpus = SimpleNamespace(exchange_policy=None)
     with pytest.raises(ValueError, match="frozen exchange reference policy"):
         list(trial.samples(corpus, None))
+
+
+def test_price_only_perturbation_covers_every_step(
+    trial: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import numpy as np
+    from test_data_catalog import snapshot
+
+    audit = import_module("evaluate_missing_data")
+    source = snapshot(1).export
+    monkeypatch.setattr(audit, "WINDOW", (0, 1))
+    models = {
+        "model": SimpleNamespace(
+            analysis=audit.PROFILE,
+            predict=lambda inputs, runtime: np.tile([1.0, 0.0, 0.0], (inputs.row_count, 1)),
+        )
+    }
+    views = (source, {s: audit.masked_export(source, s) for s in audit.SCENARIOS})
+    result = audit.evaluate([views], models)["models"]["model"]
+    gap = result["price_gap"]["groups"]["window"]["pristine"]
+    price_only = result["price_only"]["groups"]["window"]["pristine"]
+    assert sum(gap.values()) == len(source.instruments)
+    assert sum(price_only.values()) == len(source.observations)
+    with pytest.raises(ValueError, match="repeated pristine export"):
+        audit.evaluate([views, views], models)
+
+
+def test_masked_member_must_replay_its_actual_scenario(trial: ModuleType, tmp_path: Path) -> None:
+    from test_data_catalog import snapshot
+
+    from regimex.data_catalog import create_snapshot_member
+
+    audit = import_module("evaluate_missing_data")
+    original = snapshot(1)
+    member = create_snapshot_member(original, "test")
+    path = tmp_path / "source.json"
+    write_json(path, original.export.model_dump(mode="json"))
+    (wrong,) = audit.prepare_masked_members([path], [member], scenarios=["price_only"])
+    target = tmp_path / "price_gap"
+    target.mkdir()
+    (tmp_path / "price_only" / path.name).replace(target / path.name)
+    with pytest.raises(ValueError, match="reserved scenario"):
+        list(audit.registered_views([path], [member], [wrong], scenarios=["price_gap"]))

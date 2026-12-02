@@ -211,3 +211,79 @@ def test_external_evidence_rejects_ambiguous_json(tmp_path: Path, data: bytes) -
     path.write_bytes(data)
     with pytest.raises(ValueError, match="JSON"):
         read_evidence_file(path)
+
+
+@pytest.mark.parametrize("detail", ["class_counts", "short_rate", "probabilities", "stratum"])
+def test_full_native_report_cannot_hide_conflicting_diagnostics(
+    tmp_path: Path, detail: str
+) -> None:
+    bundle = "7" * 64
+    selection, final = tmp_path / "freeze.json", tmp_path / "scores.json"
+    write_json(
+        selection, {"challenger": "model", "bundle_sha256": bundle, "protocol_sha256": "b" * 64}
+    )
+    perfect = dict(f1=1.0, precision=1.0, recall=1.0, matched=2, support=2, predicted=2)
+    per_class = dict.fromkeys(("sideways", "growth", "decline"), perfect)
+    bad: dict[str, dict[str, object]] = {
+        "class_counts": {"interval_per_class": per_class},
+        "short_rate": {"short_sideways_recall": 0.0},
+        "probabilities": {"probabilities": {"rows": 1, "brier": 0.0, "log_loss": 0.0}},
+        "stratum": {
+            "by_length": {"256": {"interval_macro_f1": 1.0, "interval_per_class": per_class}}
+        },
+    }
+    write_json(
+        final,
+        {
+            "challenger": "model",
+            "freeze_sha256": digest(selection),
+            "experiments": 1,
+            "lengths": {"256": 1},
+            "native_qualified": True,
+            "scores": {"model": {"interval_macro_f1": 1.0, "point_macro_f1": None, **bad[detail]}},
+            "experiment_counts": {"model": {"run": [1, 0, 0] * 3 + [0] * 11}},
+        },
+    )
+    with pytest.raises(ValueError, match="Invalid native_final"):
+        read_external_evaluations(
+            bundle, selection_file=selection, native_final=final, controlled_final=None
+        )
+
+
+@pytest.mark.parametrize("detail", ["views", "rates", "bands", "short", "groups"])
+def test_full_controlled_report_reconciles_views_and_rates(tmp_path: Path, detail: str) -> None:
+    bundle = "7" * 64
+    selection, final = tmp_path / "freeze.json", tmp_path / "scores.json"
+    write_json(selection, {"challenger": "model", "bundle_sha256": bundle})
+    names = ["sideways", "growth", "decline"]
+    correct = dict(f1=1.0, precision=1.0, recall=1.0, matched=1, support=1, predicted=1)
+    pooled = {"macro_f1": 1.0, "class_names": names, "per_class": dict.fromkeys(names, correct)}
+    result = {"interval": {"pooled": pooled}}
+    if detail == "views":
+        result["interval"].update(complete=pooled, masked=pooled)
+    if detail in ("rates", "bands"):
+        result["changed"] = {
+            "pooled": {"changed": 0, "common": 3, "fraction": 0.75 if detail == "rates" else 0.0},
+            "1-32": {"changed": 0, "common": 2, "fraction": 0.0},
+        }
+    if detail == "short":
+        result["designed_short_pauses"] = {
+            "complete": {"matched": 1, "references": 1, "fraction": 1.0},
+            "masked": {"matched": 2, "references": 2, "fraction": 1.0},
+        }
+    write_json(
+        final,
+        {
+            "challenger": "model",
+            "freeze_sha256": digest(selection),
+            "plan_sha256": "b" * 64,
+            "paired_paths": 6,
+            "groups": 4 if detail == "groups" else 2,
+            "results": {"model": result},
+            "checks": {"pooled": True, "stability": True, "per_class": dict.fromkeys(names, True)},
+        },
+    )
+    with pytest.raises(ValueError, match="Invalid controlled_transfer"):
+        read_external_evaluations(
+            bundle, selection_file=selection, native_final=None, controlled_final=final
+        )

@@ -67,3 +67,20 @@ def test_latency_checks_selection_and_numeric_step_identity(tmp_path: Path) -> N
     selection.write_text(json.dumps({"bundle_sha256": "b" * 64}))
     with pytest.raises(ValueError, match="another bundle"):
         read_latency_evidence(report, manifest_sha256=manifest, selection_file=selection)
+
+
+@pytest.mark.parametrize(
+    "extra", [{"timed_rounds": 0}, {"warmup_rounds": -1}, {"selection_manifest": "b" * 64}]
+)
+def test_latency_measurements_require_unambiguous_rounds_and_identity(
+    tmp_path: Path, extra: dict[str, object]
+) -> None:
+    manifest = "a" * 64
+    report = tmp_path / "latency.json"
+    report.write_text(
+        json.dumps(
+            {"manifest_sha256": manifest, "median_predict_decode_ms": {"8": {"blend": 2}}, **extra}
+        )
+    )
+    with pytest.raises(ValueError, match=r"rounds|formats"):
+        read_latency_evidence(report, manifest_sha256=manifest)

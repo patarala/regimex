@@ -1,7 +1,9 @@
 """Fit forests against mixtures of native profile labels and independent latent drift."""
 
 import argparse
-import json
+import hashlib
+import io
+import zipfile
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from functools import partial
@@ -9,6 +11,7 @@ from multiprocessing import get_context
 from pathlib import Path
 
 import numpy as np
+from evaluation_receipts import read_inventory
 from latent_direction_training import (
     FIRST_SEED,
     LENGTHS,
@@ -19,7 +22,7 @@ from latent_direction_training import (
     recipe,
 )
 from snapshot_locations import snapshot_locations
-from train_large_direction import PROFILE, SEED, extract
+from train_large_direction import PROFILE, SEED, extract, verify_fit_receipts
 
 from regimex.backends import adaptive_forest, multiscale_segments, price_segments
 from regimex.backends.adaptive import environment
@@ -30,8 +33,9 @@ from regimex.data_catalog import (
     validate_reference_membership,
 )
 from regimex.directions import is_mixed_direction_policy
+from regimex.external_evaluations import read_evidence_file
 from regimex.model_registry import AdaptiveParameters
-from regimex.storage import digest, output_directory, write_json
+from regimex.storage import digest, output_directory, read_file, write_json
 
 MIXTURES = {"mixed-10": 0.10, "mixed-25": 0.25, "mixed-45": 0.45}
 PARAMETERS = AdaptiveParameters(
@@ -95,11 +99,32 @@ def prepare(data, workers):
 
 def latent_table(record, *, folder):
     path = folder / "paths" / f"{record['seed']}.npz"
-    if digest(path) != record["file_sha256"]:
-        raise ValueError("Latent training file differs from its manifest")
-    with np.load(path, allow_pickle=False) as source:
-        prices, counts, targets = (source[key] for key in ("prices", "counts", "targets"))
     expected_steps = LENGTHS[(record["seed"] - FIRST_SEED) % len(LENGTHS)]
+    maximum = 4096 + 16 * expected_steps
+    data = read_file(path, 3 * maximum + 4096)
+    if hashlib.sha256(data).hexdigest() != record["file_sha256"]:
+        raise ValueError("Latent training file differs from its manifest")
+    names = ("prices.npy", "counts.npy", "targets.npy")
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        if sorted(archive.namelist()) != sorted(names):
+            raise ValueError("Unexpected latent training archive members")
+        arrays = []
+        for name in names:
+            if archive.getinfo(name).file_size > maximum:
+                raise ValueError("Latent training array exceeds its registered grid")
+            with archive.open(name) as stream:
+                if np.lib.format.read_magic(stream) != (1, 0):
+                    raise ValueError("Unsupported latent array encoding")
+                shape, _, dtype = np.lib.format.read_array_header_1_0(stream, max_header_size=4096)
+                if shape != (expected_steps,) or dtype.kind not in "iuf" or dtype.itemsize > 16:
+                    raise ValueError(
+                        "Latent training grid differs from the registered seed and length"
+                    )
+                payload = stream.read()
+                if len(payload) != expected_steps * dtype.itemsize:
+                    raise ValueError("Latent array size disagrees with its header")
+                arrays.append(np.frombuffer(payload, dtype=dtype))
+    prices, counts, targets = arrays
     if record["steps"] != expected_steps or any(
         values.shape != (expected_steps,) for values in (prices, counts, targets)
     ):
@@ -108,14 +133,16 @@ def latent_table(record, *, folder):
         raise ValueError("Latent targets must be integer direction indices or -1")
     if prices.dtype.kind != "f" or np.isinf(prices).any() or np.any(prices <= 0):
         raise ValueError("Latent prices must be positive finite values or NaN")
-    if counts.dtype.kind not in "iu" or np.any(counts < -1):
+    if counts.dtype.kind not in "iu" or np.any(counts < -1) or np.any(counts > 2**31 - 1):
         raise ValueError("Latent execution counts must be nonnegative integers or -1")
     if record["classified_steps"] != int((targets >= 0).sum()):
         raise ValueError("Latent classified step count differs from the training targets")
     if hashes(prices, counts, targets) != (record["observations_sha256"], record["targets_sha256"]):
         raise ValueError("Unexpected latent training observations or targets")
     rows = observations(prices, counts)
-    return adaptive_forest.training_rows(multiscale_segments.features(rows, PROFILE), targets)
+    return adaptive_forest.training_rows(
+        multiscale_segments.features(rows, PROFILE), targets.astype(np.int64, copy=False)
+    )
 
 
 def class_totals(tables, field):
@@ -151,7 +178,7 @@ def mixture(native, latent, fraction):
 
 
 def verified_latent_manifest(latent_dir, *, require_current_recipe):
-    manifest = json.loads((latent_dir / "manifest.json").read_bytes())
+    manifest, _ = read_inventory(latent_dir / "manifest.json")
     records = manifest["members"]
     seeds = [r["seed"] for r in records]
     if (
@@ -181,8 +208,9 @@ def fit(data, workers):
     folder = data / "train"
     dataset = DatasetManifest.for_modeling((folder / "dataset.json").read_bytes())
     labels = ReferenceSet.model_validate_json((folder / "references.json").read_bytes())
-    training_receipt = json.loads((folder / "reservation.json").read_bytes())
-    reserve = json.loads((data / "reservation.json").read_bytes())
+    training_receipt, train_receipt_sha = read_evidence_file(folder / "reservation.json")
+    reserve, population_sha = read_evidence_file(data / "reservation.json")
+    locations, locations_sha = read_inventory(folder / "locations.json")
     if (
         labels.content_sha256 != reserve["references_sha256"]["train"]
         or labels.partition != "train"
@@ -191,11 +219,10 @@ def fit(data, workers):
         or labels.analysis_profile != PROFILE
         or dataset.content_sha256 != training_receipt["dataset_sha256"]
         or dataset.content_sha256 != reserve["dataset_sha256"]
-        or digest(folder / "locations.json") != reserve["locations_sha256"]["train"]
+        or locations_sha != reserve["locations_sha256"]["train"]
     ):
         raise ValueError("Native training partition differs from the reserved population")
     validate_reference_membership(dataset, labels)
-    locations = json.loads((folder / "locations.json").read_bytes())
     members = [m for m in dataset.members if m.partition == "train"]
     paths = snapshot_locations(locations, members)
     items = [
@@ -203,6 +230,7 @@ def fit(data, workers):
         for m, ref in zip(members, labels.members, strict=True)
     ]
     latent_dir = data / "latent-training"
+    latent_sha = digest(latent_dir / "manifest.json")
     manifest = verified_latent_manifest(latent_dir, require_current_recipe=True)
     records = manifest["members"]
     if {r["seed"] for r in records}.intersection(m.split_group.seed for m in dataset.members):
@@ -228,7 +256,7 @@ def fit(data, workers):
         )
     census = class_totals(native, "counts").astype(np.int64).tolist()
     additional = {k: v for k, v in manifest.items() if k != "members"}
-    additional["manifest_sha256"] = digest(latent_dir / "manifest.json")
+    additional["manifest_sha256"] = latent_sha
     evidence = {
         "parameters": PARAMETERS.model_dump(mode="json"),
         "feature_version": multiscale_segments.FEATURE_VERSION,
@@ -238,8 +266,8 @@ def fit(data, workers):
         "environment": environment(),
         "dataset_sha256": dataset.content_sha256,
         "references_sha256": labels.content_sha256,
-        "training_receipt_sha256": digest(folder / "reservation.json"),
-        "population_receipt_sha256": digest(data / "reservation.json"),
+        "training_receipt_sha256": train_receipt_sha,
+        "population_receipt_sha256": population_sha,
         "training_experiments": len(members),
         "training_sequences": len(native),
         "labeled_steps_by_class": census,
@@ -280,6 +308,10 @@ def fit(data, workers):
                 },
             )
             print(f"Trained {name} ({forest.numeric_bytes:,} numeric bytes)", flush=True)
+
+        verify_fit_receipts(folder, train_receipt_sha, population_sha)
+        if digest(latent_dir / "manifest.json") != latent_sha:
+            raise ValueError("Latent training membership changed while fitting")
 
 
 def main():

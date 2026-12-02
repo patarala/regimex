@@ -2,7 +2,6 @@
 
 import argparse
 import hashlib
-import json
 import platform
 from importlib.metadata import version
 from itertools import batched
@@ -40,6 +39,7 @@ from regimex.export_robustness import (
     statuses,
 )
 from regimex.exports import load_export_v2
+from regimex.json_input import decode_json
 from regimex.model_bundles import ModelBundle
 from regimex.model_registry import InferenceRuntime
 from regimex.observation_availability import known_no_executions
@@ -92,15 +92,16 @@ def registered_views(paths, members, variants, *, scenarios=SCENARIOS):
                 raise ValueError(
                     "Masked and original views must belong to the same experiment and grid"
                 )
-            masked[scenario] = variant.bind_export(
-                load_export_v2(path.parent / scenario / path.name)
-            ).export
+            view = variant.bind_export(load_export_v2(path.parent / scenario / path.name)).export
+            if view.content_sha256 != masked_export(pristine, scenario).content_sha256:
+                raise ValueError("Masked data do not implement the reserved scenario")
+            masked[scenario] = view
         yield pristine, masked
 
 
 def _prepare(output, bundles, history, policy):
     index_bytes = history.read_bytes() if history else None
-    freeze = json.loads((bundles / "freeze.json").read_bytes())
+    freeze = decode_json((bundles / "freeze.json").read_bytes())
     protocol = {
         "generation": GENERATION.model_dump(mode="json"),
         "profile": PROFILE.model_dump(mode="json"),
@@ -113,7 +114,8 @@ def _prepare(output, bundles, history, policy):
         "metrics": [
             "Common reference-eligible direction coverage: point macro-F1 and changed directions",
             "Original grid: lost and gained coverage, no_trades and insufficient_data",
-            "Window: statuses on all steps, originally zero executions, and pristine no_trades",
+            "Perturbed region: fixed window for gaps; entire grid for price_only.",
+            "Status on affected steps, observed zero executions, and pristine no_trades.",
         ],
         "history_sha256": hashlib.sha256(index_bytes).hexdigest() if index_bytes else None,
         "versions": {
@@ -142,7 +144,7 @@ def _prepare(output, bundles, history, policy):
         "new_identity_keys_sha256": sorted(all_identities),
     }
     if index_bytes is not None:
-        index = json.loads(index_bytes)
+        index = decode_json(index_bytes)
         if seeds.intersection(index["excluded_seeds"]) or all_identities.intersection(
             index["identity_keys_sha256"]
         ):
@@ -205,7 +207,11 @@ def evaluate(views, models, *, policy=PREVIOUS_DIRECTION_POLICY):
     reference, windows, zeros = [], [], []
     instruments = 0
     experiments = 0
+    identities = set()
     for export, masked in views:
+        if export.content_sha256 in identities:
+            raise ValueError("The robustness cohort contains a repeated pristine export")
+        identities.add(export.content_sha256)
         experiments += 1
         inputs = snapshot_inputs(export)
         annotations = annotate(SnapshotGrid.from_export(export), PROFILE, policy=policy)
@@ -231,7 +237,11 @@ def evaluate(views, models, *, policy=PREVIOUS_DIRECTION_POLICY):
         pristine = np.concatenate(variants["pristine"])
         result[name] = {
             scenario: paired_metrics(
-                target, pristine, np.concatenate(variants[scenario]), window, zero
+                target,
+                pristine,
+                np.concatenate(variants[scenario]),
+                np.ones_like(window) if scenario == "price_only" else window,
+                zero,
             )
             for scenario in SCENARIOS
         }
@@ -255,7 +265,7 @@ def main():
     )
     parser.add_argument("--output", type=Path, required=True, help="New directory for run evidence")
     args = parser.parse_args()
-    digests = json.loads((args.bundles / "freeze.json").read_bytes())["bundles"]
+    digests = decode_json((args.bundles / "freeze.json").read_bytes())["bundles"]
     models = {
         name: backend.load_bundle(
             args.bundles / name, manifest_sha256=digests[name], runtime=RUNTIME

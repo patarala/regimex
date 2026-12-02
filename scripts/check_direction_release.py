@@ -17,9 +17,11 @@ from compare_direction_context import (
 )
 from confirm_tcn_widths import audit_population
 from confirm_training_populations import contrast
+from evaluation_receipts import open_evaluation
 
 from regimex.backends.tcn import TCNBackend
 from regimex.data_catalog import DatasetManifest
+from regimex.external_evaluations import read_evidence_file
 from regimex.storage import digest, json_bytes, write_new_file
 
 PUBLICATION = Path("var/model-finalization")
@@ -97,17 +99,18 @@ def winner_counts(primary, winner, control):
 
 def score(comparison, publication):
     folder = comparison / "published"
-    plan = read(folder / "plan.json")
+    plan, plan_sha = read_evidence_file(folder / "plan.json")
     if plan != protocol(comparison, publication):
         raise ValueError("Published-model comparison differs from its reservation")
-    freeze = read_freeze(comparison)
+    freeze, freeze_sha = read_evidence_file(comparison / "freeze.json")
+    if freeze != read_freeze(comparison):
+        raise ValueError("Frozen choice changed during replay")
     winner = freeze["winner"]
-    bindings = {
-        name: digest(comparison / f"{name}.json") for name in ("freeze", "opened", "results")
-    }
-    primary = read(comparison / "results.json")
+    primary, results_sha = read_evidence_file(comparison / "results.json")
+    opened, opened_sha = read_evidence_file(comparison / "opened.json")
+    bindings = {"freeze": freeze_sha, "opened": opened_sha, "results": results_sha}
     if (
-        read(comparison / "opened.json")["freeze_sha256"] != bindings["freeze"]
+        opened["freeze_sha256"] != bindings["freeze"]
         or primary["freeze_sha256"] != bindings["freeze"]
         or primary["winner"] != winner
         or primary["scores"][winner]["decoder_profile"] != PROFILE.version
@@ -115,42 +118,45 @@ def score(comparison, publication):
         raise ValueError("Official native results differ from the frozen choice")
     bundle = publication / "publication/native-model/bundle"
     model = TCNBackend().load_bundle(bundle, manifest_sha256=MANIFEST, runtime=RUNTIME)
-    evaluation = open_pool(comparison, checked_reservation(comparison), "holdout")
-    probabilities = model.predict(evaluation.inputs, runtime=RUNTIME)
-    common = experiment_counts(evaluation, probabilities)
-    native = experiment_counts(replace(evaluation, analysis=model.analysis), probabilities)
-    selected = winner_counts(primary, winner, native)
-    native_score = summary(native[2])
-    selected_score = summary(selected[2])
-    paired = contrast(native, selected)
-    interval = paired["interval_macro_f1"]["interval_95pct"]
-    checks = {
-        "interval_gain": interval is not None and interval[0] > 0.0,
-        "per_class_f1": all(
-            selected_score["interval_per_class"][name]["f1"] >= metrics["f1"] - MAX_CLASS_LOSS
-            for name, metrics in native_score["interval_per_class"].items()
-        ),
-    }
-    if any(digest(comparison / f"{name}.json") != value for name, value in bindings.items()):
-        raise ValueError("Native evidence changed during replay")
-    write_new_file(
-        folder / "results.json",
-        json_bytes(
-            {
-                "plan_sha256": digest(folder / "plan.json"),
-                "primary_sha256": bindings,
-                "winner": winner,
-                "experiments": len(selected[0]),
-                "winner_score": selected_score,
-                "release_native": {"profile": model.analysis.version, **native_score},
-                "release_common": {"profile": PROFILE.version, **summary(common[2])},
-                "paired_vs_release_native": paired,
-                "paired_vs_release_common": contrast(common, selected),
-                "checks": checks,
-                "qualified_against_published_release": all(checks.values()),
-            }
-        ),
-    )
+    with open_evaluation(folder, {"plan_sha256": plan_sha, "primary_sha256": bindings}):
+        evaluation = open_pool(comparison, checked_reservation(comparison), "holdout")
+        probabilities = model.predict(evaluation.inputs, runtime=RUNTIME)
+        common = experiment_counts(evaluation, probabilities)
+        native = experiment_counts(replace(evaluation, analysis=model.analysis), probabilities)
+        selected = winner_counts(primary, winner, native)
+        native_score = summary(native[2])
+        selected_score = summary(selected[2])
+        paired = contrast(native, selected)
+        interval = paired["interval_macro_f1"]["interval_95pct"]
+        checks = {
+            "interval_gain": interval is not None and interval[0] > 0.0,
+            "per_class_f1": all(
+                selected_score["interval_per_class"][name]["f1"] >= metrics["f1"] - MAX_CLASS_LOSS
+                for name, metrics in native_score["interval_per_class"].items()
+            ),
+        }
+        if digest(folder / "plan.json") != plan_sha:
+            raise ValueError("Published-model plan changed during replay")
+        if any(digest(comparison / f"{name}.json") != value for name, value in bindings.items()):
+            raise ValueError("Native evidence changed during replay")
+        write_new_file(
+            folder / "results.json",
+            json_bytes(
+                {
+                    "plan_sha256": plan_sha,
+                    "primary_sha256": bindings,
+                    "winner": winner,
+                    "experiments": len(selected[0]),
+                    "winner_score": selected_score,
+                    "release_native": {"profile": model.analysis.version, **native_score},
+                    "release_common": {"profile": PROFILE.version, **summary(common[2])},
+                    "paired_vs_release_native": paired,
+                    "paired_vs_release_common": contrast(common, selected),
+                    "checks": checks,
+                    "qualified_against_published_release": all(checks.values()),
+                }
+            ),
+        )
 
 
 def main():

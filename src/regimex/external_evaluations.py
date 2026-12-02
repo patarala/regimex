@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from regimex.contracts import Identifier, StrictModel
+from regimex.directions import DIRECTION_NAMES
 from regimex.json_input import decode_json
 from regimex.mixed_scores import interval_macro_f1, source_macro_f1
 from regimex.operations import Sha256
@@ -94,6 +95,122 @@ def _check_native_counts(
     ):
         raise ValueError("Native scores disagree with the per-experiment evidence")
 
+    scores = report["scores"][candidate]
+    if "interval_per_class" in scores:
+        details = DirectionScores.model_validate(
+            {
+                "class_names": list(DIRECTION_NAMES),
+                "per_class": scores["interval_per_class"],
+                "macro_f1": interval,
+            }
+        )
+        for name, (tp, fp, fn) in zip(details.class_names, segment_counts, strict=True):
+            metrics = details.per_class[name]
+            if (metrics.matched, metrics.predicted, metrics.support) != (tp, tp + fp, tp + fn):
+                raise ValueError("Native class counts differ from the per-experiment evidence")
+    for field, value in {
+        "short_sideways_matched": pooled[9],
+        "short_sideways_references": pooled[10],
+        "false_sideways_intervals": pooled[1],
+    }.items():
+        if field in scores and (type(scores[field]) is not int or scores[field] != value):
+            raise ValueError(f"{field} differs from the native counts")
+    for field, numerator, denominator in (
+        ("short_sideways_recall", pooled[9], pooled[10]),
+        ("sideways_precision", pooled[0], pooled[0] + pooled[1]),
+    ):
+        if field in scores:
+            _check_fraction(scores[field], numerator, denominator)
+    if "probabilities" in scores:
+        probability = scores["probabilities"]
+        support = sum(tp + fn for tp, _, fn in point_counts)
+        if type(probability["rows"]) is not int or probability["rows"] != support:
+            raise ValueError("Probability metrics refer to another scored population")
+        for field, maximum in (("brier", 2.0), ("log_loss", math.inf)):
+            value = probability[field]
+            if support == 0 and value is None:
+                continue
+            if (
+                not support
+                or type(value) not in (int, float)
+                or not math.isfinite(value)
+                or not 0 <= value <= maximum
+            ):
+                raise ValueError("Invalid native probability score")
+
+    if "by_length" in scores and "lengths" in report:
+        by_length = scores["by_length"]
+        if not by_length or set(by_length) != set(report["lengths"]):
+            raise ValueError("Native stratified scores do not cover the recorded lengths")
+        strata = [
+            DirectionScores.model_validate(
+                {
+                    "class_names": list(DIRECTION_NAMES),
+                    "per_class": score["interval_per_class"],
+                    "macro_f1": score["interval_macro_f1"],
+                }
+            )
+            for score in by_length.values()
+        ]
+        for (tp, fp, fn), name in zip(segment_counts, strata[0].class_names, strict=True):
+            for field, value in (("matched", tp), ("predicted", tp + fp), ("support", tp + fn)):
+                if sum(getattr(panel.per_class[name], field) for panel in strata) != value:
+                    raise ValueError("Stratified native counts differ from the pooled evidence")
+
+
+def _check_fraction(value: object, numerator: int, denominator: int) -> None:
+    if denominator == 0 and value is None:
+        return
+    if (
+        denominator == 0
+        or isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isclose(value, numerator / denominator, abs_tol=1e-12)
+    ):
+        raise ValueError("Rate disagrees with its supporting counts")
+
+
+def _check_controlled_panels(result: dict[str, Any], pooled: DirectionScores) -> None:
+    intervals = result["interval"]
+    if "complete" in intervals or "masked" in intervals:
+        views = [DirectionScores.model_validate(intervals[name]) for name in ("complete", "masked")]
+        for direction in pooled.class_names:
+            for field in ("matched", "predicted", "support"):
+                if getattr(pooled.per_class[direction], field) != sum(
+                    getattr(view.per_class[direction], field) for view in views
+                ):
+                    raise ValueError(
+                        "Pooled interval counts differ from the complete and masked views"
+                    )
+    if "designed_short_pauses" in result:
+        panels = result["designed_short_pauses"]
+        if set(panels) != {"complete", "masked"}:
+            raise ValueError("Short-pause evidence must cover both paired views")
+        for record in panels.values():
+            matched, references = record["matched"], record["references"]
+            if (
+                type(matched) is not int
+                or type(references) is not int
+                or not 0 <= matched <= references
+            ):
+                raise ValueError("Invalid designed short-pause counts")
+            _check_fraction(record["fraction"], matched, references)
+        if panels["complete"]["references"] != panels["masked"]["references"]:
+            raise ValueError("Short pauses must be observed in both registered views")
+    if "changed" in result:
+        panels = result["changed"]
+        for record in panels.values():
+            changed, common = record["changed"], record["common"]
+            if type(changed) is not int or type(common) is not int or not 0 <= changed <= common:
+                raise ValueError("Invalid changed-step counts")
+            _check_fraction(record["fraction"], changed, common)
+        bands = [panel for name, panel in panels.items() if name != "pooled"]
+        if bands and any(
+            sum(panel[field] for panel in bands) != panels["pooled"][field]
+            for field in ("common", "changed")
+        ):
+            raise ValueError("Pooled stability differs from its distance bands")
+
 
 def read_external_evaluations(
     manifest_sha256: str,
@@ -166,10 +283,18 @@ def read_external_evaluations(
                 if frozen.get("controlled_plan_sha256", protocol) != protocol:
                     raise ValueError("Controlled plan differs from selection")
                 count = report["paired_paths"]
+                if "groups" in report:
+                    groups = report["groups"]
+                    if type(groups) is not int or groups < 1 or count % groups:
+                        raise ValueError(
+                            "Paired paths do not divide evenly among the registered groups"
+                        )
                 pooled = report["results"][candidate]["interval"]["pooled"]
                 # Compact historical reports contain only the final macro score.
                 if "per_class" in pooled or "class_names" in pooled:
-                    interval = DirectionScores.model_validate(pooled).macro_f1
+                    complete_score = DirectionScores.model_validate(pooled)
+                    _check_controlled_panels(report["results"][candidate], complete_score)
+                    interval = complete_score.macro_f1
                 else:
                     interval = pooled["macro_f1"]
                 point = None

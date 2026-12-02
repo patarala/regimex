@@ -8,11 +8,17 @@ from check_forest_training_transfer import evaluate_group
 from compare_adaptive_intervals import BUNDLE, BUNDLE_SHA, CONTROL
 from compare_profile_21 import RUNTIME
 from evaluate_large_direction import CHALLENGERS, DATA, OUTPUT
-from evaluation_receipts import check_native_selection, open_evaluation
+from evaluation_receipts import (
+    check_native_selection,
+    checked_plan_digest,
+    open_evaluation,
+    read_inventory,
+)
 from prepare_large_direction import TRANSFER_SEEDS
 
 from regimex.backends.adaptive import AdaptiveBackend
 from regimex.data_catalog import DatasetManifest
+from regimex.external_evaluations import read_evidence_file
 from regimex.storage import digest, json_bytes, write_new_file
 from regimex.terminal_training import register_frozen_selection
 
@@ -37,21 +43,21 @@ def reserve(output, comparison):
 
 def score(output, comparison, data, control):
     plan = output / "plan.json"
-    if plan.read_bytes() != json_bytes(design()):
-        raise ValueError("Transfer generator or scoring rules differ from the reservation")
+    plan_sha = checked_plan_digest(plan, design())
     dataset = DatasetManifest.for_modeling((data / "dataset.json").read_bytes())
     if set(GROUPS).intersection(member.split_group.seed for member in dataset.members):
         raise ValueError("Transfer groups overlap the native population")
     prior = data / "prior.json"
-    reservation = replay.read(data / "reservation.json")
+    reservation, receipt_sha = read_evidence_file(data / "reservation.json")
     if dataset.content_sha256 != reservation["dataset_sha256"]:
         raise ValueError("Native dataset differs from the reserved population")
-    if digest(prior) != reservation["prior_sha256"] or not set(GROUPS).issubset(
-        replay.read(prior)["excluded_seeds"]
+    prior_record, prior_sha = read_inventory(prior)
+    if prior_sha != reservation["prior_sha256"] or not set(GROUPS).issubset(
+        prior_record["excluded_seeds"]
     ):
         raise ValueError("Transfer groups were not reserved in the native exposure inventory")
     freeze = comparison / "selection" / "freeze.json"
-    frozen = replay.read(freeze)
+    frozen, freeze_sha = read_evidence_file(freeze)
     check_native_selection(data, frozen)
     if frozen["control_bundle_sha256"] != BUNDLE_SHA:
         raise ValueError("The selected comparison uses a different release")
@@ -66,8 +72,8 @@ def score(output, comparison, data, control):
         ),
     }
     opening = {
-        "freeze_sha256": digest(freeze),
-        "plan_sha256": digest(plan),
+        "freeze_sha256": freeze_sha,
+        "plan_sha256": plan_sha,
         "dataset_sha256": dataset.content_sha256,
         "challenger": name,
         "bundle_sha256": frozen["bundle_sha256"],
@@ -82,6 +88,8 @@ def score(output, comparison, data, control):
             evaluate_group(seed, index, predict, totals)
         results = {key: counters.summary() for key, counters in totals.items()}
         checks = replay.gate(results[CONTROL], results[name])
+        if digest(data / "reservation.json") != receipt_sha or digest(prior) != prior_sha:
+            raise ValueError("Native exposure inventory changed during scoring")
         if digest(freeze) != opening["freeze_sha256"] or digest(plan) != opening["plan_sha256"]:
             raise ValueError("Selection or transfer plan changed during scoring")
         result = {
