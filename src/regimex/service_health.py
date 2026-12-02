@@ -93,6 +93,7 @@ def read_worker_identity(settings: ServiceSettings, queue: QueueName) -> WorkerI
         payload = stream.read(4097)
     if len(payload) > 4096:
         raise ValueError("worker identity exceeds its byte limit")
+    decode_json(payload)
     identity = WorkerIdentity.model_validate_json(payload)
     if identity.queue != queue or _process_identity(identity.pid) != (
         identity.boot_id,
@@ -117,7 +118,7 @@ def worker_healthy(settings: ServiceSettings, queue: QueueName) -> bool:
             return False
         with repository.connection() as connection:
             row = connection.execute(
-                "SELECT w.last_heartbeat >= now() - %s * interval '1 second' "
+                "SELECT w.last_heartbeat BETWEEN now() - %s * interval '1 second' AND now() "
                 "FROM procrastinate_workers w JOIN regimex_worker_queues q ON q.worker_id=w.id "
                 "WHERE w.id=%s AND q.queue_name=%s",
                 (settings.stale_seconds, identity.worker_id, queue),
@@ -216,7 +217,7 @@ def queue_status(
                 "WHERE j.worker_id=w.id AND j.status='doing')), now() "
                 "FROM regimex_worker_queues q JOIN procrastinate_workers w "
                 "ON q.worker_id=w.id WHERE q.queue_name=%s "
-                "AND w.last_heartbeat >= now() - %s * interval '1 second'",
+                "AND w.last_heartbeat BETWEEN now() - %s * interval '1 second' AND now()",
                 (queue, stale_seconds),
             ).fetchone()
         assert row is not None

@@ -10,7 +10,7 @@ from pydantic import JsonValue
 from regimex.analysis_result import AnalysisResult, PredictionSequence
 from regimex.directions import DIRECTION_NAMES, DirectionAnnotations
 from regimex.evaluation import probabilities_valid
-from regimex.exports import ExportV2, SnapshotGrid, parse_export_v2
+from regimex.exports import ExportV2, SnapshotGrid, load_export_v2
 from regimex.model_bundles import ModelBundle, verify_model_bundle
 from regimex.model_contracts import LoadedPredictor, ModelBackend, ObservationInputs
 from regimex.model_registry import ArchitectureRegistry, InferenceRuntime, RegistryError
@@ -173,7 +173,7 @@ def compute(
     """Read private materialized inputs; the child has no database or storage client."""
     from regimex.application.report import render_analysis_report
 
-    export = parse_export_v2((root / "export.json").read_bytes())
+    export = load_export_v2(root / "export.json")
     snapshot = SnapshotRecord.model_validate_json(json_bytes(payload["snapshot"]))
     analysis = AnalysisRecord.model_validate_json(json_bytes(payload["analysis"]))
     model = ModelRecord.model_validate_json(json_bytes(payload["model"]))

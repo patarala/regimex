@@ -1739,3 +1739,35 @@ def test_report_verification_checkpoints_during_large_file_reads(tmp_path: Path)
 
     analysis_worker._verify_report(report, hashlib.sha256(data).hexdigest(), check)
     assert len(checks) >= 3
+
+
+def test_cache_inventory_checks_cancellation_before_accounting_files(tmp_path: Path) -> None:
+    (tmp_path / "weights").write_bytes(b"weights")
+
+    def expired() -> None:
+        raise TimeoutError("expired")
+
+    with pytest.raises(TimeoutError, match="expired"):
+        model_cache._cached_bundle_bytes(tmp_path, checkpoint=expired)
+
+
+def test_cached_registration_cannot_activate_a_missing_stored_bundle(
+    service: AnalysisService, tmp_path: Path
+) -> None:
+    _, _, _, checksum = bundle(tmp_path)
+    owner = principal(service.repository, "administrator", "admin")
+    runtime = InferenceRuntime(threads=1)
+    model = service.register_bundle(
+        owner, tmp_path / "bundle", manifest_sha256=checksum, inference_runtime=runtime
+    )
+    service.store.delete(model.manifest)
+    with pytest.raises(FileNotFoundError):
+        service.register_bundle(
+            owner,
+            tmp_path / "bundle",
+            manifest_sha256=checksum,
+            inference_runtime=runtime,
+            activate=True,
+        )
+    with pytest.raises(NotFound):
+        service.repository.get_model("active")

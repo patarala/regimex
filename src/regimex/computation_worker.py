@@ -10,7 +10,7 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -20,6 +20,7 @@ from pydantic import JsonValue, TypeAdapter
 from regimex.contracts import MAX_INPUT_BYTES
 from regimex.data_catalog import NoValidationDirections
 from regimex.infrastructure.object_store import ObjectCapacityError
+from regimex.json_input import decode_json
 from regimex.model_registry import RegistryError
 from regimex.operations import OperationFailure
 from regimex.process_lifetime import bind_to_parent, child_finished, stop_child_group
@@ -32,7 +33,7 @@ _FAILURE_RECORDED = 65
 _FAILURE_STORAGE_EXHAUSTED = 73
 
 
-def _memory_failure(error: Exception) -> bool:
+def _causes(error: Exception) -> Iterator[BaseException]:
     pending: list[BaseException] = [error]
     seen: set[int] = set()
     while pending:
@@ -40,25 +41,26 @@ def _memory_failure(error: Exception) -> bool:
         if id(current) in seen:
             continue
         seen.add(id(current))
-        if isinstance(current, MemoryError) or (
-            isinstance(current, OSError) and current.errno == errno.ENOMEM
-        ):
-            return True
-        # The dynamic loader reports its mmap failure as ImportError without errno.
-        if isinstance(current, ImportError) and "failed to map segment from shared object" in str(
-            current
-        ):
-            return True
+        yield current
         if isinstance(current, BaseExceptionGroup):
             pending.extend(current.exceptions)
-        cause = current.__cause__ or current.__context__
+        cause = current.__cause__
+        if cause is None and not current.__suppress_context__:
+            cause = current.__context__
         if cause is not None:
             pending.append(cause)
-    return False
 
 
 def resource_failure(error: Exception) -> OperationFailure | None:
     """Classify temporary resource contention and exhausted budgets."""
+    for cause in _causes(error):
+        failure = _resource_failure(cause)
+        if failure is not None:
+            return failure
+    return None
+
+
+def _resource_failure(error: BaseException) -> OperationFailure | None:
     if isinstance(error, StorageBusy):
         return OperationFailure(
             code="infrastructure_failure", message=error.message, retryable=True
@@ -69,7 +71,14 @@ def resource_failure(error: Exception) -> OperationFailure | None:
         return OperationFailure(
             code="capacity_limit", message="The computation exceeded its time limit."
         )
-    if _memory_failure(error):
+    if (
+        isinstance(error, MemoryError)
+        or (isinstance(error, OSError) and error.errno == errno.ENOMEM)
+        or (
+            isinstance(error, ImportError)
+            and "failed to map segment from shared object" in str(error)
+        )
+    ):
         return OperationFailure(
             code="capacity_limit",
             message="The worker did not have enough memory to compute a result.",
@@ -209,6 +218,8 @@ def write_child_request(payload: dict[str, JsonValue], root: Path, limits: Child
                 code="unsupported_configuration", message="Isolated computation requires Linux."
             )
         )
+    if any((root / name).exists() for name in ("child-result.json", "child-failure.json")):
+        raise ValueError("the computation directory already contains a terminal record")
     request_data = json_bytes(payload)
     remaining = limits.scratch_bytes - len(request_data)
     if remaining < 0 or _scratch_size(root, remaining) > remaining:
@@ -219,7 +230,8 @@ def write_child_request(payload: dict[str, JsonValue], root: Path, limits: Child
             )
         )
     request = root / "child-request.json"
-    request.write_bytes(request_data)
+    with request.open("xb") as stream:
+        stream.write(request_data)
     return request
 
 
@@ -242,6 +254,8 @@ def child_environment(root: Path, limits: ChildLimits) -> dict[str, str]:
             name: str(limits.threads)
             for name in (
                 "OMP_NUM_THREADS",
+                "OMP_THREAD_LIMIT",
+                "BLIS_NUM_THREADS",
                 "OPENBLAS_NUM_THREADS",
                 "MKL_NUM_THREADS",
                 "NUMEXPR_NUM_THREADS",
@@ -270,28 +284,45 @@ def check_child_limits(root: Path, limits: ChildLimits, elapsed: float) -> None:
         )
 
 
+def _read_record(path: Path, limit: int) -> dict[str, JsonValue]:
+    try:
+        stream = open_binary_input(path)
+    except OSError as exc:
+        if exc.errno in {errno.ELOOP, errno.EISDIR, errno.ENOTDIR}:
+            raise ValueError("computation record must be a regular file") from exc
+        raise
+    with stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("computation record must be a regular file")
+        if info.st_size > limit:
+            raise ValueError("computation record exceeds its size limit")
+        data = stream.read(info.st_size + 1)
+    if len(data) != info.st_size:
+        raise ValueError("computation record changed during reading")
+    return _JSON_OBJECT.validate_python(decode_json(data), strict=True)
+
+
+def read_child_request(path: Path, scratch_bytes: int) -> dict[str, JsonValue]:
+    return _read_record(path, scratch_bytes)
+
+
 def read_child_result(root: Path, returncode: int) -> dict[str, JsonValue]:
     if returncode != 0:
         failure_path = root / "child-failure.json"
         if returncode == _FAILURE_RECORDED:
             try:
-                with open_binary_input(failure_path) as stream:
-                    if stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                        data = stream.read(8193)
-                        if len(data) <= 8192:
-                            raise ComputationFailure(OperationFailure.model_validate_json(data))
+                raise ComputationFailure(
+                    OperationFailure.model_validate(_read_record(failure_path, 8192))
+                )
             except OSError, ValueError:
                 # The worker may lose its scratch volume or its recorded error.
                 pass
         raise ComputationFailure(_failure_from_exit(returncode))
-    result_path = root / "child-result.json"
-    if result_path.is_symlink() or not result_path.is_file():
-        raise ValueError("computation did not write a regular result manifest")
-    with result_path.open("rb") as stream:
-        data = stream.read(MAX_INPUT_BYTES + 1)
-    if len(data) > MAX_INPUT_BYTES:
-        raise ValueError("computation result manifest exceeds 16 MiB")
-    return _JSON_OBJECT.validate_json(data)
+    try:
+        return _read_record(root / "child-result.json", MAX_INPUT_BYTES)
+    except FileNotFoundError:
+        raise ValueError("computation did not write a result manifest") from None
 
 
 def supervise_child(
@@ -415,7 +446,7 @@ def _child_main(
         else:
             from regimex.application.admin_computation import compute
 
-        data = _JSON_OBJECT.validate_json(request.read_bytes())
+        data = read_child_request(request, scratch)
         result = compute(data, root)
         (root / "child-result.json").write_bytes(json_bytes(result))
         return 0

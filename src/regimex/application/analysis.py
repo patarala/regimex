@@ -10,11 +10,11 @@ from collections.abc import Callable
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Self
 from uuid import UUID
 
 import psycopg
-from pydantic import Field, JsonValue
+from pydantic import Field, JsonValue, model_validator
 
 from regimex.application.attempt_supervision import AttemptSupervisor
 from regimex.application.model_cache import CachedBundleIntegrityError, pinned_bundle
@@ -72,14 +72,20 @@ class _ComputedFiles(StrictModel):
     backend_predict_ms: Annotated[float, Field(ge=0)]
     report_ms: Annotated[float, Field(ge=0)]
 
+    @model_validator(mode="after")
+    def consistent_timings(self) -> Self:
+        if self.backend_predict_ms > self.prediction_ms:
+            raise ValueError("Backend prediction time exceeds the full prediction stage.")
+        return self
+
 
 def _read_output(path: Path, limit: int, expected_sha256: str) -> bytes:
     with open_binary_input(path) as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
             raise ObjectIntegrityError("computed output is not a bounded regular file")
-        data = stream.read(limit + 1)
-    if len(data) > limit or hashlib.sha256(data).hexdigest() != expected_sha256:
+        data = stream.read(info.st_size + 1)
+    if len(data) != info.st_size or hashlib.sha256(data).hexdigest() != expected_sha256:
         raise ObjectIntegrityError("computed output differs from its manifest")
     return data
 

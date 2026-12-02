@@ -33,7 +33,7 @@ from regimex.application.training import (
 from regimex.application.training_progress import record_training_progress
 from regimex.benchmark_contracts import FinalEvaluationGrant
 from regimex.benchmarks import DirectionSemantics
-from regimex.contracts import StrictModel
+from regimex.contracts import MAX_INPUT_BYTES, StrictModel
 from regimex.controlled_drift import drift_annotations, drift_export
 from regimex.data_catalog import (
     Partition,
@@ -54,7 +54,8 @@ from regimex.data_catalog import (
     validate_reference_membership,
 )
 from regimex.directions import DirectionAnnotations, exchange_policy, is_mixed_direction_policy
-from regimex.exports import ExportV2
+from regimex.exports import load_export_v2
+from regimex.json_input import decode_json
 from regimex.market_export import simulate_export
 from regimex.market_identity import (
     DRIFT_SOURCE_ID,
@@ -69,7 +70,7 @@ from regimex.model_registry import ArchitectureRegistry
 from regimex.report_contracts import MAX_REPORT_BYTES
 from regimex.segmentation import DECODER_VERSION, annotate
 from regimex.service_contracts import ModelRecord
-from regimex.storage import json_bytes
+from regimex.storage import json_bytes, read_file
 
 _SPEC = RootModel[AdminSpec]
 
@@ -115,8 +116,10 @@ def _snapshot_reader(
         files[key] = _path(root, item["path"])
 
     def read(member: SnapshotMember) -> SourceSnapshot:
-        path = files[(member.source_namespace, member.snapshot_id)]
-        export = ExportV2.model_validate_json(path.read_bytes())
+        path = files.get((member.source_namespace, member.snapshot_id))
+        if path is None:
+            raise ValueError("The materialized input is missing a dataset snapshot.")
+        export = load_export_v2(path)
         if export.content_sha256 != member.export_sha256:
             raise ValueError("Materialized export differs from the sealed dataset member.")
         return SourceSnapshot(
@@ -290,6 +293,8 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
     context = _object(payload["inputs"])
     if isinstance(spec, ReferenceGenerationSpec):
         dataset = _parse(context["dataset"], DatasetRecord)
+        if dataset.owner_id != owner or dataset.dataset_id != spec.dataset_id:
+            raise ValueError("Reference generation requires the selected dataset.")
         snapshot_reader = _snapshot_reader(dataset, context, root)
         members = []
         documents: list[JsonValue] = []
@@ -339,6 +344,8 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
     if isinstance(spec, (TrainingSpec, EvaluationSpec)):
         dataset = _parse(context["dataset"], DatasetRecord)
         snapshot_reader = _snapshot_reader(dataset, context, root)
+        if dataset.owner_id != owner or dataset.dataset_id != spec.dataset_id:
+            raise ValueError("The materialized dataset differs from the requested dataset.")
         sets = [_parse(item, ReferenceSetRecord) for item in _items(context["reference_sets"])]
         annotation_paths: dict[tuple[str, str], Path] = {}
         for raw in _items(context["annotations"]):
@@ -354,11 +361,20 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
         def reference_reader(
             references: ReferenceSet, member: ReferenceMember
         ) -> DirectionAnnotations:
-            path = annotation_paths[(member.source_namespace, member.snapshot_id)]
-            return DirectionAnnotations.model_validate_json(path.read_bytes())
+            path = annotation_paths.get((member.source_namespace, member.snapshot_id))
+            if path is None:
+                raise ValueError("The materialized input is missing reference annotations.")
+            data = read_file(path, MAX_INPUT_BYTES)
+            decode_json(data)
+            return DirectionAnnotations.model_validate_json(data)
 
         if isinstance(spec, TrainingSpec):
             by_id = {item.references.reference_set_id: item.references for item in sets}
+            if len(by_id) != len(sets) or set(by_id) != {
+                spec.labels_reference_set_id,
+                spec.validation_reference_set_id,
+            }:
+                raise ValueError("Training requires the selected pair of reference sets.")
             catalog = TrainingCatalog(
                 dataset.manifest,
                 by_id[spec.labels_reference_set_id],

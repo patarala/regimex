@@ -175,8 +175,8 @@ class S3Coordinator:
         if (
             db.execute(
                 "DELETE FROM regimex_s3_pending_writes WHERE scope_id=%s AND object_key=%s "
-                "AND write_token=%s",
-                (scope, write.key, write.token),
+                "AND write_token=%s AND sha256=%s AND size_bytes=%s",
+                (scope, write.key, write.token, write.digest, write.size),
             ).rowcount
             != 1
         ):

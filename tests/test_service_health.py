@@ -696,3 +696,18 @@ def test_http_log_counts_only_delivered_chunks_and_records_interruption(
     assert vars(success)["response_complete"] and vars(success)["bytes_sent"] == 6
     assert not vars(incomplete)["response_complete"] and vars(incomplete)["bytes_sent"] == 3
     assert 0 <= vars(success)["headers_ms"] <= vars(success)["duration_ms"]
+
+
+def test_queue_availability_rejects_an_impossibly_future_worker_heartbeat(
+    database: DatabaseRepository,
+) -> None:
+    with database.connection() as connection:
+        worker = connection.execute(
+            "INSERT INTO procrastinate_workers(last_heartbeat) "
+            "VALUES (now()+interval '1 day') RETURNING id"
+        ).fetchone()
+        assert worker is not None
+        connection.execute(
+            "INSERT INTO regimex_worker_queues VALUES (%s,'analysis',1)", (worker[0],)
+        )
+    assert queue_status(database, "analysis", stale_seconds=30).state == "unavailable"

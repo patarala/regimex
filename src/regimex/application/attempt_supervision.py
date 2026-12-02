@@ -26,6 +26,9 @@ class AttemptSupervisor:
         time_budget_seconds: float,
         stage: str = "loading",
     ) -> None:
+        for seconds in (heartbeat_seconds, time_budget_seconds):
+            if not math.isfinite(seconds) or seconds <= 0 or isinstance(seconds, bool):
+                raise ValueError("Heartbeat and wall-time budgets must be finite and positive.")
         self._heartbeat = heartbeat
         self._interval = heartbeat_seconds
         self._started_at = time.monotonic()
@@ -59,13 +62,19 @@ class AttemptSupervisor:
             self.poll()
             if stage is not None:
                 self._stage = stage
-            operation = self._heartbeat(self._stage)
-            if operation.state == "cancel_requested":
-                raise ComputationCancelled()
-            self.poll()
+            try:
+                operation = self._heartbeat(self._stage)
+                if operation.state == "cancel_requested":
+                    raise ComputationCancelled()
+                self.poll()
+            except Exception as exc:
+                self._error = exc
+                raise
 
     def limit_time_budget(self, seconds: float) -> None:
         """Count setup time against a limit recorded in the loaded job."""
+        if not math.isfinite(seconds) or seconds <= 0 or isinstance(seconds, bool):
+            raise ValueError("The job time budget must be finite and positive.")
         self.deadline = min(self.deadline, self._started_at + seconds)
         self.poll()
 

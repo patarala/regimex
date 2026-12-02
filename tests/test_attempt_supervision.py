@@ -123,3 +123,30 @@ def test_background_failure_is_propagated_at_the_next_checkpoint(reason: str) ->
             supervisor._thread.join(timeout=5)
         with pytest.raises(expected):
             supervisor.poll()
+
+
+def test_foreground_lease_loss_stops_subsequent_io_checks() -> None:
+    current = start_attempt(queued(), uuid4(), datetime.now(UTC))
+    lost = False
+
+    def renew(stage: str) -> Operation:
+        if lost:
+            raise StaleAttempt()
+        return current
+
+    with AttemptSupervisor(renew, heartbeat_seconds=30, time_budget_seconds=60) as supervisor:
+        lost = True
+        with pytest.raises(StaleAttempt):
+            supervisor.check()
+        with pytest.raises(StaleAttempt):
+            supervisor.poll()
+
+
+@pytest.mark.parametrize("invalid", [0.0, float("nan"), float("inf")])
+def test_supervision_rejects_unusable_clocks(invalid: float) -> None:
+    current = start_attempt(queued(), uuid4(), datetime.now(UTC))
+    with pytest.raises(ValueError, match="finite"):
+        AttemptSupervisor(lambda _: current, heartbeat_seconds=invalid, time_budget_seconds=1)
+    supervisor = AttemptSupervisor(lambda _: current, heartbeat_seconds=1, time_budget_seconds=5)
+    with pytest.raises(ValueError, match="finite"):
+        supervisor.limit_time_budget(invalid)

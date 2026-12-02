@@ -413,7 +413,7 @@ class DatabaseRepository:
 
         with self.connection() as connection:
             token = self._create_token(connection, owner_id, role, source_namespace)
-            principal = authenticate_token(connection, token)
+            principal = authenticate_token(connection, token, touch=False)
             # A local write failure must roll back both the token and its audit records.
             if save is not None:
                 save(token)

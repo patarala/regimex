@@ -56,6 +56,9 @@ class StoredDeletionPlan(StrictModel):
         payload["preview"]["sha256"] = "0" * 64
         if (
             content_hash(payload) != preview.sha256
+            or preview.expires_at <= preview.created_at
+            or any(block.count < 1 for block in preview.blockers)
+            or len({block.code for block in preview.blockers}) != len(preview.blockers)
             or len(set(self.analysis_ids)) != len(self.analysis_ids)
             or len({item.key for item in self.objects}) != len(self.objects)
             or preview.analysis_count != len(self.analysis_ids)
@@ -554,7 +557,7 @@ class DeletionRepository:
                     != (plan.owner_id, plan.source_id, info.sha256, info.size_bytes)
                 )
                 or (plan.preview.target_kind == "model_weights" and owner is not None)
-                or (state == "deleted" and owner is not None)
+                or (state == "deleted" and (owner is not None or failure is not None))
             ):
                 raise Conflict("Deletion progress differs from its reviewed object inventory.")
             result.append((info, cast(str, state), cast(str | None, failure)))
@@ -570,11 +573,19 @@ class DeletionRepository:
     def record_object(
         self, connection: Connection, plan_id: UUID, info: ObjectInfo, *, failure: str | None
     ) -> None:
-        connection.execute(
+        changed = connection.execute(
             "UPDATE regimex_deletion_objects SET state=%s,failure=%s "
-            "WHERE deletion_id=%s AND object_key=%s",
-            ("deleted" if failure is None else "pending", failure, plan_id, info.key),
+            "WHERE deletion_id=%s AND object_key=%s AND state='pending' AND document=%s",
+            (
+                "deleted" if failure is None else "pending",
+                failure,
+                plan_id,
+                info.key,
+                Jsonb(info.model_dump(mode="json")),
+            ),
         )
+        if changed.rowcount != 1:
+            raise Conflict("The pending deletion no longer matches the reviewed object generation.")
         if failure is None:
             connection.execute(
                 "DELETE FROM regimex_storage_reservations "
@@ -603,12 +614,14 @@ class DeletionRepository:
             "SELECT completed_at IS NOT NULL FROM regimex_deletion_plans WHERE plan_id=%s",
             (plan_id,),
         ).fetchone()
+        if completed == (True,) and pending:
+            raise Conflict("Completed deletion still has pending object generations.")
         return DeletionReceipt(
             deletion_id=plan_id,
             sha256=plan.preview.sha256,
             target_kind=plan.preview.target_kind,
             target_id=plan.preview.target_id,
-            state="completed" if completed == (True,) and not pending else "pending",
+            state="completed" if completed == (True,) else "pending",
             analysis_count=plan.preview.analysis_count,
             experiment_count=plan.preview.experiment_count,
             reclaimed_bytes=sum(row[0].size_bytes for row in rows if row[1] == "deleted"),

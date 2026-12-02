@@ -14,6 +14,7 @@ from regimex.application.service import AnalysisService, materialize_bundle
 from regimex.computation_worker import ComputationFailure
 from regimex.infrastructure.object_store import ObjectCapacityError
 from regimex.model_bundles import BundleIntegrityError, verify_model_bundle
+from regimex.resource_limits import TimeBudgetExceeded
 from regimex.service_contracts import ModelRecord
 from regimex.storage_contracts import StorageBusy
 
@@ -28,13 +29,15 @@ class CachedBundleIntegrityError(BundleIntegrityError):
         super().__init__("The worker's cached copy of the model failed its integrity check.")
 
 
-def _cached_bundle_bytes(root: Path) -> int:
+def _cached_bundle_bytes(root: Path, *, checkpoint: Callable[[], None] | None = None) -> int:
     """Count the entire entry or propagate the I/O error before admitting another bundle."""
     total = 0
     directories = [os.fspath(root)]
     while directories:
         with os.scandir(directories.pop()) as entries:
-            for entry in entries:
+            for index, entry in enumerate(entries):
+                if checkpoint is not None and index % 64 == 0:
+                    checkpoint()
                 info = entry.stat(follow_symlinks=False)
                 if stat.S_ISDIR(info.st_mode):
                     directories.append(entry.path)
@@ -112,10 +115,14 @@ def _make_cache_space(entries: list[tuple[int, Path, int]], shortage: int) -> No
         _retire(path)
 
 
-def _cache_directories(cache: Path, destination: Path) -> set[Path]:
+def _cache_directories(
+    cache: Path, destination: Path, *, checkpoint: Callable[[], None] | None = None
+) -> set[Path]:
     entries = set()
     damage_markers = []
     for path in cache.iterdir():
+        if checkpoint is not None:
+            checkpoint()
         if path.name == ".lock":
             continue
         mode = path.stat(follow_symlinks=False).st_mode
@@ -162,35 +169,52 @@ def _acquire_bundle(
     service: AnalysisService, model: ModelRecord, heartbeat: Callable[[], None] | None
 ) -> tuple[Path, int]:
     """Admit and pin a verified immutable bundle while holding the cache-wide writer lock."""
+    required = model.manifest.size_bytes + sum(info.size_bytes for info in model.members.values())
+    if required > service.cache_budget_bytes:
+        raise ObjectCapacityError("model cache capacity is exhausted")
     cache = service.work_root / "model-cache"
     cache.mkdir(mode=0o700, exist_ok=True)
-    if stat.S_ISLNK(cache.stat(follow_symlinks=False).st_mode):
-        raise ValueError("model cache cannot be a symbolic link")
+    cache_info = cache.stat(follow_symlinks=False)
+    if (
+        not stat.S_ISDIR(cache_info.st_mode)
+        or cache_info.st_uid != os.geteuid()
+        or cache_info.st_mode & 0o022
+    ):
+        raise ValueError("model cache must be a worker-owned directory without other writers")
     destination = cache / f"{model.bundle_sha256}-{model.inference_policy_sha256}"
-    lock = os.open(cache / ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    lock = os.open(cache / ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
-        if not stat.S_ISREG(os.fstat(lock).st_mode):
-            raise ValueError("model cache lock must be a regular file")
+        lock_info = os.fstat(lock)
+        if (
+            not stat.S_ISREG(lock_info.st_mode)
+            or lock_info.st_uid != os.geteuid()
+            or lock_info.st_nlink != 1
+            or lock_info.st_mode & 0o022
+        ):
+            raise ValueError("model cache lock must be an unshared worker-owned regular file")
         deadline = time.monotonic() + service.time_budget_seconds
+
+        def checkpoint(*, waiting_for_lock: bool = False) -> None:
+            if heartbeat is not None:
+                heartbeat()
+            if time.monotonic() >= deadline:
+                if waiting_for_lock:
+                    raise StorageBusy()
+                raise TimeBudgetExceeded("Loading the model exceeded the worker time budget.")
+
         while True:
+            checkpoint(waiting_for_lock=True)
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
-                if heartbeat is not None:
-                    heartbeat()
-                if time.monotonic() >= deadline:
-                    raise StorageBusy() from None
                 time.sleep(0.05)
-        required = model.manifest.size_bytes + sum(
-            info.size_bytes for info in model.members.values()
-        )
         exists = False
         used = 0
         entries = []
-        for entry in _cache_directories(cache, destination):
+        for entry in _cache_directories(cache, destination, checkpoint=checkpoint):
             try:
-                size = _cached_bundle_bytes(entry)
+                size = _cached_bundle_bytes(entry, checkpoint=checkpoint)
                 if entry == destination and size != required:
                     _verify_cache_files(service, model, entry)
                     raise ValueError("registered model size differs from its verified bundle")
@@ -208,8 +232,6 @@ def _acquire_bundle(
                 exists = True
             else:
                 entries.append((entry.stat().st_mtime_ns, entry, size))
-        if required > service.cache_budget_bytes:
-            raise ObjectCapacityError("model cache capacity is exhausted")
         _make_cache_space(entries, used + (0 if exists else required) - service.cache_budget_bytes)
         if not exists:
             # Keep both names in the same parent so a sealed directory can be renamed.
@@ -219,10 +241,11 @@ def _acquire_bundle(
                     service.store,
                     model,
                     incoming,
-                    before_copy=None if heartbeat is None else lambda _: heartbeat(),
-                    checkpoint=heartbeat,
+                    before_copy=lambda _: checkpoint(),
+                    checkpoint=checkpoint,
                 )
                 _verify_cache_files(service, model, incoming)
+                checkpoint()
                 _publish_cached_bundle(incoming, destination)
             finally:
                 if incoming.exists():

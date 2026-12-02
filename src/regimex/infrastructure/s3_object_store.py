@@ -140,7 +140,8 @@ def _mapping(value: object) -> dict[str, object]:
 def _single_put_attempt(request: object, **_: object) -> None:
     # Region redirects and custom retry handlers also create a new request.
     context = _mapping(getattr(request, "context", None))
-    if _mapping(context.get("retries")).get("attempt") != 1:
+    attempt = _mapping(context.get("retries")).get("attempt")
+    if type(attempt) is not int or attempt != 1:
         raise OSError("S3 write token cannot be transmitted twice")
 
 
@@ -432,7 +433,7 @@ class S3ObjectStore:
     def _request(self, operation: Callable[[], dict[str, object]]) -> dict[str, object]:
         sdk = self._sdk()
         try:
-            return operation()
+            return _mapping(operation())
         except sdk.client_error as exc:
             response = _mapping(getattr(exc, "response", {}))
             error = _mapping(response.get("Error", {}))
@@ -531,7 +532,12 @@ class S3ObjectStore:
             )
         )
         body = cast(_ResponseBody, response.get("Body"))
-        if not callable(getattr(body, "__enter__", None)):
+        if not callable(getattr(body, "__enter__", None)) or not callable(
+            getattr(body, "__exit__", None)
+        ):
+            close = getattr(body, "close", None)
+            if callable(close):
+                close()
             raise ObjectIntegrityError("S3 returned an unreadable object body")
         try:
             # read1() returns after one network read. Waiting for a whole block
@@ -955,11 +961,38 @@ class S3ObjectStore:
 
     def _require_no_payload(self, client: _Client, key: str) -> None:
         # A delete marker can hide retained payload generations from HEAD.
-        if any(
-            row.key == key and not row.is_delete_marker
-            for row in self._inventory(client, prefix=self._full_key(key))
-        ):
-            raise ObjectConflictError("Another object generation occupies the removed key.")
+        full_key = self._full_key(key)
+        arguments: dict[str, object] = {
+            "Bucket": self.config.bucket,
+            "Prefix": full_key,
+            "MaxKeys": 1000,
+        }
+        seen: set[tuple[str, str]] = set()
+        for _ in range(_MAX_LIST_PAGES):
+            response = self._request(lambda: client.list_object_versions(**arguments))
+            for field in ("Versions", "DeleteMarkers"):
+                for row in _rows(response.get(field, [])):
+                    found = _string(row.get("Key"), bound=1024)
+                    if not found.startswith(full_key):
+                        raise ObjectIntegrityError("S3 inventory escaped the requested prefix")
+                    if found == full_key and field == "Versions":
+                        raise ObjectConflictError(
+                            "Another object generation occupies the removed key."
+                        )
+            if not _truncated(response.get("IsTruncated")):
+                return
+            marker = (
+                _string(response.get("NextKeyMarker"), bound=1024),
+                _string(response.get("NextVersionIdMarker"), bound=256, empty=True),
+            )
+            if not marker[0].startswith(full_key) or marker in seen:
+                raise ObjectIntegrityError("S3 inventory pagination made no progress")
+            # S3 orders keys lexicographically. Later keys with the same prefix cannot occupy it.
+            if marker[0] != full_key:
+                return
+            seen.add(marker)
+            arguments.update(KeyMarker=marker[0], VersionIdMarker=marker[1])
+        raise ObjectCapacityError("S3 inventory exceeds the bounded page limit")
 
     def _delete_version(self, client: _Client, expected: ObjectInfo) -> None:
         self._request(
@@ -980,11 +1013,10 @@ class S3ObjectStore:
         client: _Client,
         *,
         checkpoint: Callable[[], None] | None = None,
-        prefix: str | None = None,
     ) -> tuple[S3ObjectVersion, ...]:
         arguments: dict[str, object] = {
             "Bucket": self.config.bucket,
-            "Prefix": prefix if prefix is not None else self.config.prefix + "/",
+            "Prefix": self.config.prefix + "/",
             "MaxKeys": 1000,
         }
         result: list[S3ObjectVersion] = []
@@ -1033,12 +1065,16 @@ class S3ObjectStore:
                 raise ObjectCapacityError("S3 upload inventory exceeds its configured entry limit")
             return tuple(sorted((*local, *remote), key=lambda item: (item.key, item.upload_id)))
 
-    def _multipart_uploads(self, client: _Client) -> tuple[S3MultipartUpload, ...]:
+    def _multipart_uploads(
+        self, client: _Client, *, target: S3MultipartUpload | None = None
+    ) -> tuple[S3MultipartUpload, ...]:
         arguments: dict[str, object] = {
             "Bucket": self.config.bucket,
             "Prefix": self.config.prefix + "/",
             "MaxUploads": 1000,
         }
+        if target is not None:
+            arguments["Prefix"] = self._full_key(target.key)
         result: list[S3MultipartUpload] = []
         seen: set[tuple[str, str]] = set()
         markers: set[tuple[str, str]] = set()
@@ -1048,6 +1084,13 @@ class S3ObjectStore:
                 key = self._relative_key(row.get("Key"))
                 upload = _string(row.get("UploadId"))
                 identity = (key, upload)
+                if target is not None:
+                    if not key.startswith(target.key):
+                        raise ObjectIntegrityError(
+                            "S3 multipart listing escaped the requested prefix"
+                        )
+                    if identity != (target.key, target.upload_id):
+                        continue
                 if identity in seen:
                     raise ObjectIntegrityError("S3 inventory repeated a multipart upload")
                 seen.add(identity)
@@ -1066,6 +1109,12 @@ class S3ObjectStore:
                 _string(response.get("NextKeyMarker"), bound=1024),
                 _string(response.get("NextUploadIdMarker"), empty=True),
             )
+            if target is not None:
+                prefix = self._full_key(target.key)
+                if not next_marker[0].startswith(prefix):
+                    raise ObjectIntegrityError("S3 multipart listing escaped the requested prefix")
+                if next_marker[0] != prefix:
+                    return tuple(result)
             if next_marker in markers:
                 raise ObjectIntegrityError("S3 multipart pagination made no progress")
             markers.add(next_marker)
@@ -1095,7 +1144,7 @@ class S3ObjectStore:
             found = next(
                 (
                     item
-                    for item in self._multipart_uploads(client)
+                    for item in self._multipart_uploads(client, target=expected)
                     if (item.key, item.upload_id) == (expected.key, expected.upload_id)
                 ),
                 None,

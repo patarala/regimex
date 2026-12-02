@@ -4,7 +4,14 @@ import unicodedata
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import AwareDatetime, Field, SecretStr, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    BeforeValidator,
+    Field,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 
 from regimex.contracts import Identifier, StrictModel
 
@@ -12,22 +19,25 @@ IntegrationScope = Literal["read", "upload", "analyze", "delete"]
 INTEGRATION_SCOPES: tuple[IntegrationScope, ...] = ("read", "upload", "analyze", "delete")
 DEFAULT_INTEGRATION_SCOPES: tuple[IntegrationScope, ...] = ("read", "upload", "analyze")
 AccessAction = Literal["integration.created", "integration.updated", "key.created", "key.revoked"]
-AccessName = Annotated[str, Field(min_length=1, max_length=120)]
 
 
-def _name(value: str) -> str:
+def _name(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError("A name must be text.")
     result = unicodedata.normalize("NFC", value).strip()
     if not 1 <= len(result) <= 120 or any(not character.isprintable() for character in result):
         raise ValueError("Names must contain visible characters without control characters.")
     return result
 
 
+AccessName = Annotated[str, Field(min_length=1, max_length=120)]
+InputName = Annotated[AccessName, BeforeValidator(_name)]
+
+
 class IntegrationCreate(StrictModel):
     owner_id: Identifier
     source_namespace: Identifier
-    display_name: AccessName
-
-    _display_name = field_validator("display_name")(_name)
+    display_name: InputName
 
     @field_validator("owner_id", "source_namespace")
     @classmethod
@@ -39,13 +49,8 @@ class IntegrationCreate(StrictModel):
 
 class IntegrationUpdate(StrictModel):
     expected_revision: Annotated[int, Field(ge=0)]
-    display_name: AccessName | None = None
+    display_name: InputName | None = None
     enabled: bool | None = None
-
-    @field_validator("display_name")
-    @classmethod
-    def visible_name(cls, value: str | None) -> str | None:
-        return None if value is None else _name(value)
 
     @model_validator(mode="after")
     def has_change(self) -> Self:
@@ -74,13 +79,11 @@ class IntegrationConnectionView(StrictModel):
 
 
 class IntegrationKeyCreate(StrictModel):
-    name: AccessName
+    name: InputName
     lifetime_days: Annotated[int, Field(ge=1, le=365)] = 30
     scopes: Annotated[tuple[IntegrationScope, ...], Field(min_length=1, max_length=4)] = (
         DEFAULT_INTEGRATION_SCOPES
     )
-
-    _name = field_validator("name")(_name)
 
     @field_validator("scopes")
     @classmethod

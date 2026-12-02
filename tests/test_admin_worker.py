@@ -311,6 +311,8 @@ def test_child_exit_retains_the_known_reason_without_guessing_why_it_was_killed(
         script = """
 import os
 import sys
+from pathlib import Path
+(Path(sys.argv[2]) / 'child-failure.json').write_bytes(b'{\"code\":')
 print('private worker details', flush=True)
 code = int(sys.argv[1])
 if code < 0:
@@ -319,11 +321,12 @@ sys.exit(code)
 """
         return cast(
             Popen[bytes],
-            original_launch([sys.executable, "-c", script, str(exit_code)], **kwargs),
+            original_launch(
+                [sys.executable, "-c", script, str(exit_code), str(tmp_path)], **kwargs
+            ),
         )
 
     monkeypatch.setattr(subprocess, "Popen", launch)
-    (tmp_path / "child-failure.json").write_bytes(b'{"code":')
     with pytest.raises(ComputationFailure) as error:
         supervise_child(
             {}, tmp_path, limits=ChildLimits(5, 1024**3, 4096, 1), heartbeat=lambda: None
@@ -524,3 +527,49 @@ def test_partial_failure_record_is_reported_as_a_worker_failure(tmp_path: Path) 
     with pytest.raises(ComputationFailure) as failure:
         computation_worker.read_child_result(tmp_path, computation_worker._FAILURE_RECORDED)
     assert failure.value.failure.code == "infrastructure_failure"
+
+
+@pytest.mark.parametrize("data", [b'{"stage":1,"stage":2}', b'{"value":1e309}', b'{"value":NaN}'])
+def test_child_results_require_unambiguous_json(tmp_path: Path, data: bytes) -> None:
+    (tmp_path / "child-result.json").write_bytes(data)
+    with pytest.raises(ValueError):
+        computation_worker.read_child_result(tmp_path, 0)
+
+
+def test_child_does_not_read_special_files_or_stale_manifests(tmp_path: Path) -> None:
+    target = tmp_path / "child-result.json"
+    os.mkfifo(target)
+    with pytest.raises(ValueError, match="regular"):
+        computation_worker.read_child_result(tmp_path, 0)
+    with pytest.raises(ValueError, match="terminal"):
+        computation_worker.write_child_request({}, tmp_path, ChildLimits(1, 1000, 1000, 1))
+    target.unlink()
+    target.symlink_to(tmp_path / "other")
+    with pytest.raises(ValueError, match="regular"):
+        computation_worker.read_child_result(tmp_path, 0)
+    target.unlink()
+    request = computation_worker.write_child_request(
+        {"first": True}, tmp_path, ChildLimits(1, 1000, 1000, 1)
+    )
+    with pytest.raises(FileExistsError):
+        computation_worker.write_child_request({}, tmp_path, ChildLimits(1, 1000, 1000, 1))
+    assert computation_worker.read_child_request(request, 1000) == {"first": True}
+
+
+def test_child_failure_with_ambiguous_retry_policy_is_not_trusted(tmp_path: Path) -> None:
+    (tmp_path / "child-failure.json").write_text(
+        '{"code":"source_failure","message":"provider","retryable":true,"retryable":false}'
+    )
+    with pytest.raises(ComputationFailure) as failure:
+        computation_worker.read_child_result(tmp_path, computation_worker._FAILURE_RECORDED)
+    assert failure.value.failure.code == "infrastructure_failure"
+
+
+def test_wrapped_disk_failure_and_explicitly_suppressed_context() -> None:
+    disk = OSError(errno.ENOSPC, "private volume")
+    grouped = ExceptionGroup("failed to publish", [disk])
+    assert computation_worker._failure_from_exception(grouped).code == "capacity_limit"
+    validation = ValueError("invalid input")
+    validation.__context__ = MemoryError()
+    validation.__suppress_context__ = True
+    assert computation_worker._failure_from_exception(validation).code == "invalid_data"

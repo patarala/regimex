@@ -54,8 +54,8 @@ def review_candidate(
         "EXISTS (SELECT 1 FROM regimex_publication_audit WHERE model_version_id=%(id)s "
         "OR previous_model_version_id=%(id)s) OR EXISTS (SELECT 1 FROM regimex_deployment "
         "WHERE model_version_id=%(id)s), "
-        "EXISTS (SELECT 1 FROM regimex_benchmark_choices WHERE model_version_id=%(id)s), "
-        "EXISTS (SELECT 1 FROM regimex_analyses WHERE model_version_id=%(id)s), "
+        "(SELECT count(*) FROM regimex_benchmark_choices WHERE model_version_id=%(id)s), "
+        "(SELECT count(*) FROM regimex_analyses WHERE model_version_id=%(id)s), "
         "(SELECT count(*) FROM regimex_operations o JOIN ("
         "SELECT operation_id FROM regimex_evaluation_requests WHERE model_version_id=%(id)s "
         "UNION ALL SELECT operation_id FROM regimex_publication_requests "
@@ -87,14 +87,16 @@ def review_candidate(
         blockers.append(
             DeletionBlocker(
                 code="benchmark_choice",
-                count=1,
+                count=cast(int, frozen),
                 message="A benchmark is frozen on this model version.",
             )
         )
     if analyzed:
         blockers.append(
             DeletionBlocker(
-                code="analysis_reference", count=1, message="An analysis uses this model version."
+                code="analysis_reference",
+                count=cast(int, analyzed),
+                message="An analysis uses this model version.",
             )
         )
     if active:

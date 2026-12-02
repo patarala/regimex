@@ -714,8 +714,10 @@ class AdminRepository:
     def append_training_progress(
         self, run_id: UUID, token: UUID, first_cursor: int, rows: list[dict[str, JsonValue]]
     ) -> None:
-        if not 0 < len(rows) <= MAX_PROGRESS_BATCH or not (
-            1 <= first_cursor <= MAX_PROGRESS_POINTS - len(rows) + 1
+        if (
+            type(first_cursor) is not int
+            or not 0 < len(rows) <= MAX_PROGRESS_BATCH
+            or not (1 <= first_cursor <= MAX_PROGRESS_POINTS - len(rows) + 1)
         ):
             raise ValueError("Training progress batch exceeds the preview limits.")
         points = [progress_measurement(row) for row in rows]
@@ -761,6 +763,7 @@ class AdminRepository:
     def training_attempts(self, principal: Principal, run_id: UUID) -> tuple[TrainingAttempt, ...]:
         self.database._admin(principal)
         with self.database.connection() as connection:
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             run = self.database._operation(connection, run_id, principal=principal)
             if run.kind != "training":
                 raise NotFound()
@@ -771,6 +774,11 @@ class AdminRepository:
             ).fetchall()
         attempts = []
         for attempt, outcome, ended_at, failure, count, measurements in rows:
+            if (
+                cast(int, attempt) > run.attempt
+                or not run.created_at <= cast(datetime, ended_at) <= run.updated_at
+            ):
+                raise Conflict("Training attempt history differs from its operation.")
             history: dict[HistorySeries, list[ProgressPoint]] = {}
             for measurement in cast(list[object], measurements):
                 point = _POINT.model_validate(measurement).root
@@ -793,6 +801,12 @@ class AdminRepository:
         self, principal: Principal, run_id: UUID, *, attempt: int | None, after: int
     ) -> TrainingProgress:
         self.database._admin(principal)
+        if (
+            type(after) is not int
+            or not 0 <= after <= MAX_PROGRESS_POINTS
+            or (attempt is not None and (type(attempt) is not int or not 0 <= attempt <= 10))
+        ):
+            raise ValueError("Training progress requires a valid attempt and cursor.")
         # Read attempt and samples in one snapshot. A concurrent retry can restart
         # the cursor without combining points from two fits.
         with self.database.connection() as connection:
@@ -814,9 +828,11 @@ class AdminRepository:
         history: dict[HistorySeries, list[ProgressPoint]] = {}
         for _, position, measurement in rows[:MAX_PROGRESS_BATCH]:
             if position is not None:
+                if position != cursor + 1:
+                    raise Conflict("The recorded training progress has a gap.")
                 point = _POINT.model_validate(measurement).root
                 history.setdefault(point.series, []).append(point)
-                cursor = cast(int, position)
+                cursor = position
         return TrainingProgress(
             attempt=current_attempt,
             cursor=cursor,

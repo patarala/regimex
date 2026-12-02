@@ -68,7 +68,13 @@ from regimex.model_registry import (
     TrainingRuntime,
 )
 from regimex.operations import OperationFailure
-from regimex.service_contracts import CapacityExceeded, Forbidden, NotFound, Principal
+from regimex.service_contracts import (
+    CapacityExceeded,
+    Forbidden,
+    NotFound,
+    Principal,
+    SnapshotRecord,
+)
 from regimex.service_settings import ServiceSettings
 
 
@@ -1064,3 +1070,24 @@ def test_private_computation_file_checks_every_directory_component(tmp_path: Pat
         private_computation_file(root, "output/rows", directory="output")
     with pytest.raises(ValueError, match="output directory"):
         private_computation_file(root, "input/rows", directory="output")
+
+
+def test_training_inputs_bind_snapshot_identity_before_copy(
+    admin: tuple[AdminService, Principal], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from regimex.infrastructure.object_store import ObjectIntegrityError
+
+    service, owner = admin
+    dataset = imported_dataset(service, owner)
+    original = service.analysis_service.repository.get_snapshots
+    spec = ReferenceGenerationSpec(
+        dataset_id=dataset.dataset_id, reference_set_id="preflight", partition="train"
+    )
+
+    def unexpected(owner: Principal, ids: tuple[UUID, ...]) -> tuple[SnapshotRecord, ...]:
+        items = original(owner, ids)
+        return (items[0].model_copy(update={"run_id": "unrelated"}), *items[1:])
+
+    monkeypatch.setattr(service.analysis_service.repository, "get_snapshots", unexpected)
+    with pytest.raises(ObjectIntegrityError, match="membership"):
+        service._inputs(owner, spec, tmp_path, lambda: None)

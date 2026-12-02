@@ -71,6 +71,8 @@ preserves that access. Browser session credentials, `Origin` and `Sec-Fetch-Site
 rejected on delegated routes. Keep the simulator's own login credentials and
 backend keys out of exports and browser links.
 
+In Connections, the last-used timestamp of an integration key updates at most once every 30 seconds. Revocation and expiry apply to each request immediately.
+
 ## Request sequence
 
 1. Build the export from one consistent view of the completed run.

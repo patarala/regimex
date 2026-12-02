@@ -1985,3 +1985,20 @@ def test_preparation_does_not_expose_outputs_from_an_incomplete_stage(
         )
     with pytest.raises(Conflict, match="completed stages"):
         preparations.get(principal(), view.preparation_id)
+
+
+def test_progress_does_not_skip_over_a_missing_record(repository: AdminRepository) -> None:
+    _, spec = ready_training(repository)
+    run = repository.submit(principal(), spec, idempotency_key="missing-progress")
+    token = claim(repository, run.run_id)
+    points: list[dict[str, JsonValue]] = [
+        {"regularization": float(value), "validation_segment_macro_f1": 0.0} for value in (1, 2, 3)
+    ]
+    repository.append_training_progress(run.run_id, token, 1, points)
+    with repository.database.connection() as connection:
+        connection.execute(
+            "DELETE FROM regimex_training_progress WHERE operation_id=%s AND position=2",
+            (run.run_id,),
+        )
+    with pytest.raises(Conflict, match="gap"):
+        repository.training_progress(principal(), run.run_id, attempt=1, after=1)

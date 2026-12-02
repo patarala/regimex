@@ -42,11 +42,11 @@ class DeletionService:
         try:
             current = self.store.stat_version(info.key, info.version_id)
         except FileNotFoundError:
-            current = None
-        if current is not None:
-            if current != info:
-                raise ObjectConflictError("The reviewed object generation changed.")
-            self.store.delete_version(info)
+            self.store.assert_payload_absent(info.key)
+            return
+        if current != info:
+            raise ObjectConflictError("The reviewed object generation changed.")
+        self.store.delete_version(info)
         # A successful provider response is not itself absence evidence. Verify
         # the exact generation and refuse to release bytes for a replacement key.
         try:

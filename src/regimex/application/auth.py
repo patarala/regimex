@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+import math
 from typing import Literal, cast
 
 from pydantic import ValidationError
@@ -209,7 +210,7 @@ class AuthService:
         return BrowserSession(
             issued.cookie_value,
             self._view(issued.cookie_value.get_secret_value(), issued.record),
-            int((issued.record.expires_at - issued.record.created_at).total_seconds()),
+            math.ceil((issued.record.expires_at - issued.record.created_at).total_seconds()),
         )
 
     def session(self, request: RequestAuth) -> SessionView:

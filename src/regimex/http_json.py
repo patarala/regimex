@@ -12,6 +12,11 @@ from starlette.exceptions import HTTPException
 from regimex.json_input import decode_json
 
 
+def has_json_content_type(request: Request) -> bool:
+    headers = request.headers.getlist("content-type")
+    return len(headers) == 1 and headers[0].partition(";")[0].strip().lower() == "application/json"
+
+
 def json_body[T: BaseModel](
     model: type[T], *, validate: Callable[[bytes], T] | None = None
 ) -> Callable[[Request], Awaitable[T]]:
@@ -27,8 +32,7 @@ def json_body[T: BaseModel](
         return model.model_validate_json(body)
 
     async def parse(request: Request) -> T:
-        content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-        if content_type != "application/json":
+        if not has_json_content_type(request):
             raise HTTPException(415, "Content-Type must be application/json.")
         body = await request.body()
         try:

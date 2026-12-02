@@ -632,8 +632,18 @@ class TrainingAttempt(StrictModel):
     outcome: Literal["failed", "cancelled", "retry"]
     ended_at: AwareDatetime
     failure: OperationFailure | None
-    recorded_points: Annotated[int, Field(ge=0)]
+    recorded_points: Annotated[int, Field(ge=0, le=MAX_PROGRESS_POINTS)]
     history: dict[HistorySeries, list[ProgressPoint]]
+
+    @model_validator(mode="after")
+    def recorded_history(self) -> Self:
+        if sum(map(len, self.history.values())) > self.recorded_points:
+            raise ValueError("The retained history exceeds the number of recorded measurements.")
+        if any(
+            point.series != series for series, points in self.history.items() for point in points
+        ):
+            raise ValueError("A retained training measurement belongs to a different series.")
+        return self
 
 
 class EvaluationRecord(StrictModel):

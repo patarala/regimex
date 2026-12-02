@@ -734,7 +734,6 @@ class AnalysisService:
             or direction_quality
         ):
             raise ValueError("Training names and external reports require recording the run.")
-        manifest_path = root / "manifest.json"
         root_descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             with open_binary_input("manifest.json", dir_fd=root_descriptor) as stream:
@@ -771,7 +770,7 @@ class AnalysisService:
             ):
                 raise Conflict("The model version already has another immutable bundle or policy.")
             record = existing
-            if record_training:
+            if record_training or activate:
                 for info in (record.manifest, *record.members.values()):
                     if self.store.stat(info.key) != info:
                         raise ObjectIntegrityError(
@@ -780,13 +779,19 @@ class AnalysisService:
         else:
             # Concurrent imports and retries reuse the same uploaded object generations.
             prefix = f"models/{manifest_sha256}"
-            manifest_object = self.store.put(
-                f"{prefix}/manifest.json", manifest_path, expected_sha256=manifest_sha256
-            )
+
+            def upload(name: str, checksum: str, size: int) -> ObjectInfo:
+                key = f"{prefix}/{name}"
+                info = self.store.put(key, root / name, expected_sha256=checksum)
+                if (info.key, info.sha256, info.size_bytes) != (key, checksum, size):
+                    raise ObjectIntegrityError(
+                        "Stored model object differs from the verified bundle."
+                    )
+                return info
+
+            manifest_object = upload("manifest.json", manifest_sha256, len(data))
             members = {
-                member.path: self.store.put(
-                    f"{prefix}/{member.path}", root / member.path, expected_sha256=member.sha256
-                )
+                member.path: upload(member.path, member.sha256, member.size_bytes)
                 for member in manifest.members
             }
             record = ModelRecord(

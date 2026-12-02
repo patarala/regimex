@@ -879,7 +879,10 @@ class AdminService:
             raise CapacityExceeded("Administrative JSON payload exceeds 16 MiB.")
         path.write_bytes(data)
         try:
-            return self.analysis_service.store.put(key, path, expected_sha256=checksum)
+            info = self.analysis_service.store.put(key, path, expected_sha256=checksum)
+            if (info.key, info.sha256, info.size_bytes) != (key, checksum, len(data)):
+                raise ObjectIntegrityError("Stored JSON differs from the submitted reference.")
+            return info
         except ObjectCapacityError as exc:
             raise CapacityExceeded("Administrative storage capacity is exhausted.") from exc
 
@@ -1066,7 +1069,12 @@ class AdminService:
                 if item.object.size_bytes > MAX_INPUT_BYTES:
                     raise ObjectIntegrityError("Stored annotation exceeds the input size limit.")
                 materialize_object(self.analysis_service.store, item.object, path)
-                annotation = DirectionAnnotations.model_validate_json(path.read_bytes())
+                try:
+                    data = path.read_bytes()
+                    decode_json(data)
+                    annotation = DirectionAnnotations.model_validate_json(data)
+                except ValueError as exc:
+                    raise ObjectIntegrityError("Stored annotations are invalid.") from exc
                 if (
                     not annotation.matches_snapshot(member.snapshot_id, member.export_sha256)
                     or annotation.policy != record.references.policy
@@ -1139,6 +1147,24 @@ class AdminService:
                 principal, tuple(dataset.snapshot_ids[index] for index, _ in selected)
             )
             for (index, member), snapshot in zip(selected, records, strict=True):
+                if (
+                    snapshot.snapshot_id != dataset.snapshot_ids[index]
+                    or (
+                        snapshot.source_id,
+                        snapshot.run_id,
+                        snapshot.source_snapshot_id,
+                        snapshot.content_sha256,
+                    )
+                    != (member.source_id, member.run_id, member.snapshot_id, member.export_sha256)
+                    or (
+                        snapshot.instrument_ids
+                        and (snapshot.instrument_ids, snapshot.step_count)
+                        != (member.instrument_ids, member.step_count)
+                    )
+                ):
+                    raise ObjectIntegrityError(
+                        "Stored snapshot differs from its dataset membership."
+                    )
                 binding = CatalogBinding(
                     snapshot_id=snapshot.snapshot_id,
                     source_namespace=member.source_namespace,
@@ -1164,6 +1190,9 @@ class AdminService:
                 context["reference_sets"] = [item.model_dump(mode="json") for item in sets]
                 annotations: list[JsonValue] = []
                 for references in sets:
+                    if references.dataset_id != dataset.dataset_id:
+                        raise ObjectIntegrityError("Stored references belong to another dataset.")
+                    validate_reference_membership(dataset.manifest, references.references)
                     if (
                         references.references.partition not in {"train", "validation"}
                         and final_grant is None
@@ -1195,6 +1224,10 @@ class AdminService:
         model_objects = (
             () if plan.model is None else (plan.model.manifest, *plan.model.members.values())
         )
+        if any(info.size_bytes > MAX_INPUT_BYTES for info, _ in plan.copies):
+            raise ObjectIntegrityError(
+                "A stored snapshot or annotation exceeds the input size limit."
+            )
         used = len(json_bytes(payload))
         total = (
             used

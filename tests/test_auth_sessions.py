@@ -419,3 +419,26 @@ def test_bearer_authentication_accepts_multiple_ascii_separator_spaces(
 def test_origin_rejects_discarded_components(origin: str) -> None:
     with pytest.raises(ValidationError, match="origin"):
         AuthPolicy(public_origin=origin)
+
+
+def test_login_refuses_conflicting_media_types(context: AuthContext) -> None:
+    with TestClient(app(context), base_url=ORIGIN) as client:
+        response = client.post(
+            "/api/v1/session",
+            json={"token": context.token},
+            headers=[
+                ("Origin", ORIGIN),
+                ("Content-Type", "application/json"),
+                ("Content-Type", "text/plain"),
+            ],
+        )
+    assert response.status_code == 415
+
+
+def test_revoking_the_parent_removes_its_persisted_browser_sessions(context: AuthContext) -> None:
+    context.service.login(context.token, request(origin=ORIGIN))
+    context.database.revoke_token(context.principal.token_id)
+    with context.database.connection() as connection:
+        assert connection.execute(
+            "SELECT count(*) FROM regimex_sessions WHERE token_id=%s", (context.principal.token_id,)
+        ).fetchone() == (0,)

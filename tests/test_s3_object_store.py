@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
 from pathlib import Path
 from threading import Event, Thread, current_thread
-from types import TracebackType
+from types import SimpleNamespace, TracebackType
 from typing import Any, BinaryIO, cast
 
 import pytest
@@ -913,3 +913,52 @@ def test_existing_writer_refuses_a_lost_coordination_binding(tmp_path: Path) -> 
     with pytest.raises(ObjectIntegrityError, match="binding disappeared"), objects._locked_root():
         pytest.fail("A lost binding was silently reinitialized.")
     assert not binding.exists()
+
+
+def test_exact_absence_ignores_prefix_neighbours_even_if_inventory_is_full(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    objects = S3ObjectStore(
+        plain_config(tmp_path / "coordination", max_inventory_entries=1),
+        max_object_bytes=4,
+        max_total_bytes=4,
+    )
+    full_key = objects._full_key("foo")
+
+    def listing(**args: object) -> dict[str, object]:
+        assert args["Prefix"] == full_key and "KeyMarker" not in args
+        return {
+            "Versions": [{"Key": full_key + "bar"}, {"Key": full_key + "z"}],
+            "IsTruncated": True,
+            "NextKeyMarker": full_key + "z",
+            "NextVersionIdMarker": "v",
+        }
+
+    monkeypatch.setattr(objects, "_request", lambda action: action())
+    client = cast(_Client, SimpleNamespace(list_object_versions=listing))
+    objects._require_no_payload(client, "foo")
+
+
+def test_exact_absence_detects_a_version_behind_a_page_of_delete_markers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    objects = S3ObjectStore(
+        plain_config(tmp_path / "coordination"), max_object_bytes=4, max_total_bytes=4
+    )
+    full_key = objects._full_key("foo")
+
+    def listing(**args: object) -> dict[str, object]:
+        if not args.get("KeyMarker"):
+            return {
+                "IsTruncated": True,
+                "DeleteMarkers": [{"Key": full_key}],
+                "NextKeyMarker": full_key,
+                "NextVersionIdMarker": "v",
+            }
+        return {"IsTruncated": False, "Versions": [{"Key": full_key}]}
+
+    monkeypatch.setattr(objects, "_request", lambda action: action())
+    with pytest.raises(ObjectConflictError):
+        objects._require_no_payload(
+            cast(_Client, SimpleNamespace(list_object_versions=listing)), "foo"
+        )

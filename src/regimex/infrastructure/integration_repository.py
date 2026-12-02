@@ -103,22 +103,25 @@ def authenticate_token(
             "SELECT integration_id FROM regimex_integrations WHERE integration_id=%s FOR SHARE",
             (principal.integration_id,),
         ).fetchone()
-    if (principal.role == "integration" and touch) or lock:
-        # Session issuance needs exclusive parent locking for its concurrent-session bound.
+    if principal.role == "integration" and touch:
+        # A recently used key normally serves many parallel polls without a row rewrite.
+        connection.execute(
+            "UPDATE regimex_tokens SET last_used_at=clock_timestamp() WHERE token_id=%s "
+            "AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>clock_timestamp()) "
+            "AND (last_used_at IS NULL OR last_used_at <= clock_timestamp()-interval '30 seconds')",
+            (principal.token_id,),
+        )
+    if lock or (principal.role == "integration" and touch):
+        # Session issuance must serialize the parent token's session-count check.
         row = connection.execute(
             "SELECT token_id FROM regimex_tokens WHERE token_id=%s "
             "AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>clock_timestamp()) "
-            "FOR UPDATE",
+            + ("FOR UPDATE" if lock else "FOR SHARE"),
             (principal.token_id,),
         ).fetchone()
         if row is None:
             raise Unauthorized()
         principal = _active_token(connection, "t.token_id=%s", principal.token_id)
-    if principal.role == "integration" and touch:
-        connection.execute(
-            "UPDATE regimex_tokens SET last_used_at=clock_timestamp() WHERE token_id=%s",
-            (principal.token_id,),
-        )
     return principal
 
 
@@ -306,6 +309,8 @@ def revoke_token(database: DatabaseRepository, token_id: UUID) -> None:
             "WHERE token_id=%s AND revoked_at IS NULL RETURNING token_id",
             (token_id,),
         ).fetchone()
+        if integration_id is None:
+            connection.execute("DELETE FROM regimex_sessions WHERE token_id=%s", (token_id,))
         if changed is not None and integration_id is not None:
             _event(connection, integration_id, "key.revoked", None, token_id=token_id)
 

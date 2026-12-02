@@ -11,6 +11,7 @@ from starlette.concurrency import run_in_threadpool
 from regimex.application.auth import AuthService
 from regimex.auth_contracts import MAX_LOGIN_BYTES, RequestAuth, SessionView
 from regimex.contracts import StrictModel
+from regimex.http_json import has_json_content_type
 from regimex.service_contracts import ServiceError, Unauthorized
 
 _PRIVATE = {"Cache-Control": "private, no-store", "Pragma": "no-cache"}
@@ -76,10 +77,7 @@ def install_session_routes(app: FastAPI, service: AuthService) -> None:
 
     @app.post("/api/v1/session", response_model=SessionView, openapi_extra=request_body)
     async def login(request: Request) -> Response:
-        if (
-            request.headers.get("content-type", "").partition(";")[0].strip().lower()
-            != "application/json"
-        ):
+        if not has_json_content_type(request):
             return _error(ServiceError("invalid_request", "Login requires application/json.", 415))
         data = bytearray()
         async for block in request.stream():

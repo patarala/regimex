@@ -561,3 +561,46 @@ def test_saving_an_unchanged_connection_preserves_revision_and_audit(access: Acc
     )
     assert after == saved
     assert access.repository.events(access.admin, access.integration_id) == events
+
+
+def test_recently_used_integration_key_avoids_repeated_timestamp_writes(
+    access: AccessContext,
+) -> None:
+    issued = access.repository.issue_key(
+        access.admin, access.integration_id, IntegrationKeyCreate(name="Reader")
+    )
+    raw = issued.token.get_secret_value()
+    access.database.authenticate(raw)
+    first = access.repository.list_keys(access.admin, access.integration_id)[0].last_used_at
+    access.database.authenticate(raw)
+    assert first is not None
+    assert access.repository.list_keys(access.admin, access.integration_id)[0].last_used_at == first
+
+
+def test_integration_name_bound_uses_normalized_display_length() -> None:
+    value = "e\u0301" * 120
+    assert IntegrationKeyCreate(name=value).name == "é" * 120
+
+
+def test_local_integration_key_is_unused_until_it_authenticates(access: AccessContext) -> None:
+    principal, raw = access.database.issue_token(
+        "local-integration", "integration", source_namespace="another-source"
+    )
+    assert principal.integration_id is not None
+    assert (
+        access.repository.list_keys(access.admin, principal.integration_id)[0].last_used_at is None
+    )
+    assert access.database.authenticate(raw) == principal
+
+
+def test_parallel_connection_polls_share_a_recent_token(access: AccessContext) -> None:
+    from regimex.infrastructure.integration_repository import authenticate_token
+
+    issued = access.repository.issue_key(
+        access.admin, access.integration_id, IntegrationKeyCreate(name="Reader")
+    )
+    raw = issued.token.get_secret_value()
+    access.database.authenticate(raw)
+    with access.database.connection() as first, access.database.connection() as second:
+        second.execute("SET LOCAL lock_timeout='500ms'")
+        assert authenticate_token(first, raw) == authenticate_token(second, raw)

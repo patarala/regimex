@@ -16,12 +16,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
-from pydantic import JsonValue, TypeAdapter
+from pydantic import JsonValue
 
 from regimex.computation_worker import (
     ChildLimits,
     check_child_limits,
     child_environment,
+    read_child_request,
     read_child_result,
     record_child_failure,
     set_child_file_and_memory_limits,
@@ -39,7 +40,6 @@ from regimex.storage import json_bytes
 _MAX_JOBS = 32
 _IDLE_SECONDS = 60
 _MAX_CONTROL_BYTES = 8192
-_Job = TypeAdapter(dict[str, JsonValue])
 
 
 @dataclass
@@ -185,6 +185,8 @@ def _serve(channel: socket.socket, parent: int, memory: int, scratch: int) -> in
             soft_cpu = math.ceil(time.process_time()) + seconds * threads
             if inherited_cpu != resource.RLIM_INFINITY:
                 soft_cpu = min(soft_cpu, inherited_cpu)
+            if hard_cpu != resource.RLIM_INFINITY:
+                soft_cpu = min(soft_cpu, hard_cpu)
             resource.setrlimit(resource.RLIMIT_CPU, (soft_cpu, hard_cpu))
             os.environ["TMPDIR"] = location
             tempfile.tempdir = location
@@ -196,7 +198,7 @@ def _serve(channel: socket.socket, parent: int, memory: int, scratch: int) -> in
             if resident is None:
                 resident = ResidentPredictor()
             result = compute(
-                _Job.validate_json((root / "child-request.json").read_bytes()),
+                read_child_request(root / "child-request.json", scratch),
                 root,
                 resident=resident,
             )
