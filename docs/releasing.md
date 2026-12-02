@@ -9,7 +9,9 @@ uv run --locked python scripts/build_release.py
 The builder puts the tracked source, documentation, wheel and source distribution
 in `release/build/regimex-<version>.zip`, next to a `.zip.sha256` file. Inside
 the archive, `BUILD.json` records the source commit and the checks that verified
-the package files in both distributions against that source.
+the package files in both distributions against that source. The build also checks
+Python and dependency constraints, CLI and model entry points, licenses and the
+wheel installation manifest (`RECORD`).
 `SHA256SUMS` lists the payload files and their hashes.
 
 Concurrent builds can share a local output directory. The builder stages both
@@ -35,7 +37,8 @@ contains a SHA-256 digest, two spaces and a relative filename. List the files
 to ship under `models/`, `examples/`, `comparison/`, `evaluation/` or
 `documents/`. Include each model's manifest and all of its members when
 shipping weights. The builder checks that each model binary has a manifest entry
-and that every listed member matches its declared size and SHA-256. The ZIP
+and that every listed member matches its declared size and SHA-256. If the pack
+includes `models/index.json`, its versions and digests must match those bundles. The ZIP
 contains the verified files under `release/`.
 The Python wheel and source distribution contain the package built from the
 Git checkout.

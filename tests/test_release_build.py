@@ -439,8 +439,16 @@ def test_release_distributions_verify_identity_and_exclusive_package_contents(
 
 
 def test_release_assets_require_the_weights_declared_in_the_model(tmp_path: Path) -> None:
-    member = {"path": "weights.pt", "size_bytes": 4, "sha256": hashlib.sha256(b"real").hexdigest()}
-    files = {"models/test/manifest.json": json.dumps({"members": [member]}).encode()}
+    from test_model_bundles import bundle
+
+    model = bundle(tmp_path / "model").model_dump(mode="json")
+    files = {}
+    for member in model["members"]:
+        original = tmp_path / "model" / member["path"]
+        member["path"] = member["role"] + (".pt" if member["role"] == "weights" else ".json")
+        if member["role"] != "weights":
+            files["models/test/" + member["path"]] = original.read_bytes()
+    files["models/test/manifest.json"] = json.dumps(model).encode()
     snapshot = runpy.run_path(str(BUILDER))["asset_snapshot"]
     with pytest.raises(ValueError, match="missing a release manifest entry"):
         snapshot(asset_pack(tmp_path / "orphan", {"models/test/weights.pt": b"real"}))
@@ -448,3 +456,96 @@ def test_release_assets_require_the_weights_declared_in_the_model(tmp_path: Path
         assets = asset_pack(tmp_path / str(index), {**files, **content})
         with pytest.raises(ValueError, match="mismatched release model member"):
             snapshot(assets)
+
+
+def test_wheel_checks_installer_records_plugins_and_licenses(source: Path) -> None:
+    import base64
+    import csv
+    import io
+
+    verify = runpy.run_path(str(BUILDER))["verify_wheel"]
+    name = "regimex-1.2.3"
+    wheel_path = source / f"{name}-py3-none-any.whl"
+    prefix = f"{name}.dist-info/"
+    (source / "LICENSE").write_text("intended license")
+    project = {"scripts": {"regimex": "regimex.cli:app"}, "license-files": ["LICENSE"]}
+    contents = {
+        prefix + "WHEEL": b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        prefix + "licenses/LICENSE": b"intended license",
+        prefix + "entry_points.txt": b"[console_scripts]\nregimex=regimex.cli:app\n",
+        "regimex/__init__.py": b"payload",
+    }
+    for fault in ("valid", "record", "size", "omission", "plugin", "license", "tag"):
+        members = contents.copy()
+        if fault == "plugin":
+            members[prefix + "entry_points.txt"] = b"[console_scripts]\nregimex=regimex:other"
+        if fault == "license":
+            members[prefix + "licenses/LICENSE"] = b"old license"
+        if fault == "tag":
+            members[prefix + "WHEEL"] = contents[prefix + "WHEEL"].replace(b"py3", b"py2")
+        record = io.StringIO(newline="")
+        writer = csv.writer(record)
+        for key, data in members.items():
+            entry = not key.startswith(prefix)
+            if fault == "omission" and entry:
+                continue
+            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+            writer.writerow(
+                (
+                    key,
+                    "sha256=" + ("broken" if fault == "record" and entry else digest),
+                    len(data) + int(fault == "size" and entry),
+                )
+            )
+        writer.writerow((prefix + "RECORD", "", ""))
+        members[prefix + "RECORD"] = record.getvalue().encode()
+        with ZipFile(wheel_path, "w") as archive:
+            for key, data in members.items():
+                archive.writestr(key, data)
+        with ZipFile(wheel_path) as archive:
+            if fault == "valid":
+                verify(archive, name, project, source)
+            else:
+                with pytest.raises(ValueError):
+                    verify(archive, name, project, source)
+
+
+def test_distributions_install_the_configured_python_and_optional_dependencies() -> None:
+    verify = runpy.run_path(str(BUILDER))["verify_install_metadata"]
+    project = {
+        "requires-python": ">=3.14,<3.15",
+        "dependencies": ["example<2,>=1"],
+        "optional-dependencies": {"ml": ["torch>=2; sys_platform == 'linux'"]},
+    }
+    metadata = (
+        b"Requires-Python: <3.15,>=3.14\nProvides-Extra: ml\nRequires-Dist: example>=1,<2\n"
+        b"Requires-Dist: torch>=2; sys_platform == 'linux' and extra == 'ml'\n"
+    )
+    verify(metadata, project)
+    for old, new in (
+        (b">=3.14", b">=3.13"),
+        (b"Provides-Extra: ml", b"Provides-Extra: viz"),
+        (b"extra == 'ml'", b"extra == 'viz'"),
+        (b"example>=1,<2", b"example>=1"),
+    ):
+        with pytest.raises(ValueError):
+            verify(metadata.replace(old, new), project)
+
+
+def test_large_assets_verify_the_bytes_actually_archived(tmp_path: Path) -> None:
+    builder = runpy.run_path(str(BUILDER))
+    root = asset_pack(tmp_path / "assets", {"evaluation/scores.npy": b"old"})
+    files = builder["asset_snapshot"](root)
+    (root / "evaluation/scores.npy").write_bytes(b"new")
+    with pytest.raises(ValueError, match="changed during release assembly"):
+        builder["write_archive"](tmp_path / "release.zip", "product", files, {}, 0)
+
+
+def test_release_pack_cannot_advertise_models_it_omits(tmp_path: Path) -> None:
+    builder = runpy.run_path(str(BUILDER))
+    root = asset_pack(
+        tmp_path / "assets",
+        {"models/index.json": b'{"version":"release-model-index/1.0","models":{"ghost":{}}}'},
+    )
+    with pytest.raises(ValueError, match="model index"):
+        builder["asset_snapshot"](root)

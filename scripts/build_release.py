@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import configparser
+import csv
 import hashlib
 import io
 import json
@@ -23,6 +26,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from email.parser import BytesHeaderParser
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
 
 SOURCE_DIRECTORIES = {".github", "deploy", "docs", "schemas", "scripts", "src", "tests"}
@@ -56,8 +60,23 @@ def git(root: Path, *arguments: str) -> str:
     return subprocess.check_output(["git", "-C", str(root), *arguments], text=True)
 
 
-def sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+class ReleaseAsset(NamedTuple):
+    path: Path
+    size: int
+    digest: str
+
+    def metadata(self, limit: int) -> bytes:
+        if self.size > limit:
+            raise ValueError(f"Oversized release metadata: {self.path.name}")
+        with self.path.open("rb") as stream:
+            data = stream.read(self.size + 1)
+        if len(data) != self.size or hashlib.sha256(data).hexdigest() != self.digest:
+            raise ValueError(f"Asset changed during release assembly: {self.path.name}")
+        return data
+
+
+def sha256(data: bytes | ReleaseAsset) -> str:
+    return data.digest if isinstance(data, ReleaseAsset) else hashlib.sha256(data).hexdigest()
 
 
 def json_bytes(value: object) -> bytes:
@@ -144,9 +163,9 @@ def source_snapshot(
     return files, modes
 
 
-def asset_snapshot(root: Path) -> dict[str, bytes]:
+def asset_snapshot(root: Path) -> dict[str, ReleaseAsset]:
     checksums = regular_file(root, "SHA256SUMS").read_bytes()
-    files = {"SHA256SUMS": checksums}
+    files = {"SHA256SUMS": ReleaseAsset(root / "SHA256SUMS", len(checksums), sha256(checksums))}
     for line in checksums.decode("utf-8").splitlines():
         match = re.fullmatch(r"([a-f0-9]{64})  (.+)", line)
         if match is None:
@@ -162,33 +181,43 @@ def asset_snapshot(root: Path) -> dict[str, bytes]:
             raise ValueError(f"Asset file is outside the asset allowlist: {name}")
         if name in files:
             raise ValueError(f"Duplicate checksum path: {name}")
-        content = regular_file(root, name).read_bytes()
-        if sha256(content) != expected:
-            raise ValueError(f"Asset checksum mismatch: {name}")
-        files[name] = content
+        source = regular_file(root, name)
+        with source.open("rb") as stream:
+            size = os.fstat(stream.fileno()).st_size
+            if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                raise ValueError(f"Asset checksum mismatch: {name}")
+        files[name] = ReleaseAsset(source, size, expected)
     if len(files) == 1:
         raise ValueError("Asset SHA256SUMS contains no files.")
+    from regimex.json_input import decode_json
+    from regimex.model_bundles import MAX_BUNDLE_MANIFEST_BYTES, ModelBundle
+
     declared = set()
-    for name in files:
+    versions = set()
+    index = {}
+    for name, manifest in files.items():
         path = PurePosixPath(name)
         if path.parts[0] != "models" or path.name != "manifest.json":
             continue
-        model = json.loads(files[name])
-        members = model.get("members") if isinstance(model, dict) else None
-        if not isinstance(members, list) or not members:
-            raise ValueError(f"No model members declared in {name}")
-        for member in members:
-            if not isinstance(member, dict) or not isinstance(member.get("path"), str):
-                raise ValueError(f"Invalid model member in {name}")
-            key = str(path.parent / safe_path(member["path"]))
+        model = ModelBundle.from_manifest_bytes(manifest.metadata(MAX_BUNDLE_MANIFEST_BYTES))
+        if model.model_version_id in versions:
+            raise ValueError(f"Duplicate model version in release assets: {model.model_version_id}")
+        versions.add(model.model_version_id)
+        index[str(path.parent.relative_to("models"))] = {
+            "manifest_sha256": manifest.digest,
+            "model_version_id": model.model_version_id,
+            "members_sha256": {member.path: member.sha256 for member in model.members},
+        }
+        for member in model.members:
+            key = str(path.parent / safe_path(member.path))
             if key in declared:
                 raise ValueError(f"Duplicate model member: {key}")
             declared.add(key)
             payload = files.get(key)
             if (
                 payload is None
-                or len(payload) != member.get("size_bytes")
-                or sha256(payload) != member.get("sha256")
+                or payload.size != member.size_bytes
+                or sha256(payload) != member.sha256
             ):
                 raise ValueError(f"Missing or mismatched release model member: {key}")
     for name in files:
@@ -199,6 +228,10 @@ def asset_snapshot(root: Path) -> dict[str, bytes]:
             and name not in declared
         ):
             raise ValueError(f"Model binary is missing a release manifest entry: {name}")
+    if "models/index.json" in files:
+        catalog = decode_json(files["models/index.json"].metadata(16 * 1024**2))
+        if catalog != {"version": "release-model-index/1.0", "models": index}:
+            raise ValueError("The release model index differs from the included bundles.")
     return files
 
 
@@ -208,6 +241,80 @@ def write_snapshot(root: Path, files: dict[str, bytes], modes: dict[str, int]) -
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(content)
         destination.chmod(modes.get(name, 0o644))
+
+
+def verify_install_metadata(data: bytes, project: dict) -> None:
+    from packaging.markers import Marker
+    from packaging.requirements import Requirement
+    from packaging.specifiers import SpecifierSet
+
+    metadata = BytesHeaderParser().parsebytes(data)
+    versions = metadata.get_all("Requires-Python", [])
+    if len(versions) != 1 or SpecifierSet(versions[0]) != SpecifierSet(project["requires-python"]):
+        raise ValueError("Distribution Python requirement differs from pyproject.toml.")
+    extras = project.get("optional-dependencies", {})
+    if set(metadata.get_all("Provides-Extra", [])) != set(extras):
+        raise ValueError("Distribution extras differ from pyproject.toml.")
+    dependencies = {Requirement(value) for value in project.get("dependencies", [])}
+    for extra, values in extras.items():
+        for value in values:
+            requirement = Requirement(value)
+            marker = f'extra == "{extra}"'
+            requirement.marker = Marker(
+                f"({requirement.marker}) and {marker}" if requirement.marker else marker
+            )
+            dependencies.add(requirement)
+    if {Requirement(value) for value in metadata.get_all("Requires-Dist", [])} != dependencies:
+        raise ValueError("Distribution dependencies differ from pyproject.toml.")
+
+
+def verify_wheel(wheel: ZipFile, distribution: str, project: dict, root: Path) -> None:
+    prefix = f"{distribution}.dist-info/"
+    descriptor = BytesHeaderParser().parsebytes(wheel.read(prefix + "WHEEL"))
+    if (
+        descriptor.get_all("Wheel-Version") != ["1.0"]
+        or descriptor.get_all("Root-Is-Purelib") != ["true"]
+        or descriptor.get_all("Tag") != ["py3-none-any"]
+        or Path(wheel.filename).name != f"{distribution}-py3-none-any.whl"
+    ):
+        raise ValueError("Expected a platform-independent Python 3 wheel.")
+    entries = dict(project.get("entry-points", {}))
+    for field, group in (("scripts", "console_scripts"), ("gui-scripts", "gui_scripts")):
+        if project.get(field):
+            entries[group] = project[field]
+    advertised = configparser.ConfigParser(interpolation=None, delimiters=("=",))
+    advertised.optionxform = str
+    if prefix + "entry_points.txt" in wheel.namelist():
+        advertised.read_string(wheel.read(prefix + "entry_points.txt").decode())
+    if {section: dict(advertised[section]) for section in advertised.sections()} != entries:
+        raise ValueError(
+            "Wheel entry points differ from the commands or plugins in pyproject.toml."
+        )
+    for pattern in project.get("license-files", []):
+        for path in root.glob(pattern):
+            if (
+                wheel.read(prefix + "licenses/" + path.relative_to(root).as_posix())
+                != path.read_bytes()
+            ):
+                raise ValueError("Wheel license differs from the source license.")
+    record = prefix + "RECORD"
+    expected_names = {item.filename for item in wheel.infolist() if not item.is_dir()}
+    with io.TextIOWrapper(wheel.open(record), encoding="utf-8", newline="") as stream:
+        for row in csv.reader(stream, strict=True):
+            if len(row) != 3 or row[0] not in expected_names:
+                raise ValueError("Wheel RECORD has an unknown or duplicate entry.")
+            name, digest, size = row
+            expected_names.remove(name)
+            if name == record:
+                if digest or size:
+                    raise ValueError("Wheel RECORD must leave its own hash and size empty.")
+                continue
+            payload = wheel.read(name)
+            calculated = base64.urlsafe_b64encode(hashlib.sha256(payload).digest()).rstrip(b"=")
+            if digest != "sha256=" + calculated.decode() or size != str(len(payload)):
+                raise ValueError(f"Wheel RECORD does not verify installed file: {name}")
+    if expected_names:
+        raise ValueError(f"Wheel RECORD omits an installed file: {min(expected_names)}")
 
 
 def build_distributions(root: Path, timestamp: int) -> dict[str, bytes]:
@@ -231,7 +338,8 @@ def build_distributions(root: Path, timestamp: int) -> dict[str, bytes]:
     sdists = list(output.glob("*.tar.gz"))
     if len(wheels) != 1 or len(sdists) != 1:
         raise ValueError("The build must produce exactly one wheel and one source distribution.")
-    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    config = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    project = config["project"]
     distribution = f"{project['name']}-{project['version']}"
 
     def check_identity(data: bytes) -> None:
@@ -251,13 +359,17 @@ def build_distributions(root: Path, timestamp: int) -> dict[str, bytes]:
             raise ValueError("Wheel filename differs from the release identity.")
         for member in wheel.infolist():
             path = safe_path(member.filename.removesuffix("/"))
+            kind = stat.S_IFMT(member.external_attr >> 16)
+            if kind not in {0, stat.S_IFDIR if member.is_dir() else stat.S_IFREG}:
+                raise ValueError(f"Unexpected wheel member type: {path}")
             if member.is_dir():
                 continue
             if path.parts[0] == "regimex" and f"src/{path}" not in package_files:
                 raise ValueError(f"Unexpected installed package resource: {path}")
             if path.parts[0] not in {"regimex", distribution + ".dist-info"}:
                 raise ValueError(f"Unexpected top-level wheel member: {path}")
-        check_identity(wheel.read(f"{distribution}.dist-info/METADATA"))
+        wheel_metadata = wheel.read(f"{distribution}.dist-info/METADATA")
+        check_identity(wheel_metadata)
         for name, path in package_files.items():
             if wheel.read(name.removeprefix("src/")) != path.read_bytes():
                 raise ValueError(f"Wheel resource differs from source: {name}")
@@ -265,6 +377,23 @@ def build_distributions(root: Path, timestamp: int) -> dict[str, bytes]:
     if prefix != distribution:
         raise ValueError("Source distribution filename differs from the release identity.")
     package_files["pyproject.toml"] = root / "pyproject.toml"
+    # Hatch's release configuration explicitly ships operator tools and offline resources.
+    # Check absence as well as altered bytes when a configured path is omitted by the builder.
+    required_paths = set()
+    include = (
+        config.get("tool", {})
+        .get("hatch", {})
+        .get("build", {})
+        .get("targets", {})
+        .get("sdist", {})
+        .get("include", [])
+    )
+    for pattern in include:
+        for item in root.glob(pattern.lstrip("/")):
+            paths = item.rglob("*") if item.is_dir() else (item,)
+            required_paths.update(
+                path.relative_to(root).as_posix() for path in paths if path.is_file()
+            )
     with tarfile.open(sdists[0]) as sdist:
         seen: set[str] = set()
         has_metadata = False
@@ -279,6 +408,9 @@ def build_distributions(root: Path, timestamp: int) -> dict[str, bytes]:
                 raise ValueError("Unexpected root directory in the source distribution.")
             if member.isfile():
                 relative = name.relative_to(prefix).as_posix()
+                if name.parts[1:2] == ("dist",):
+                    raise ValueError("The source distribution contains generated build artifacts.")
+                required_paths.discard(relative)
                 expected = package_files.pop(relative, None)
                 if expected is not None:
                     stream = sdist.extractfile(member)
@@ -289,7 +421,8 @@ def build_distributions(root: Path, timestamp: int) -> dict[str, bytes]:
                 elif relative == "PKG-INFO":
                     stream = sdist.extractfile(member)
                     assert stream is not None
-                    check_identity(stream.read())
+                    sdist_metadata = stream.read()
+                    check_identity(sdist_metadata)
                     has_metadata = True
                 else:
                     original = root / relative
@@ -306,11 +439,21 @@ def build_distributions(root: Path, timestamp: int) -> dict[str, bytes]:
             raise ValueError(f"Missing source distribution resource: {min(package_files)}")
         if not has_metadata:
             raise ValueError("Source distribution is missing its package metadata.")
+        if required_paths:
+            raise ValueError(f"Missing configured source distribution file: {min(required_paths)}")
+    verify_install_metadata(sdist_metadata, project)
+    verify_install_metadata(wheel_metadata, project)
+    with ZipFile(wheels[0]) as wheel:
+        verify_wheel(wheel, distribution, project, root)
     return {f"dist/{path.name}": path.read_bytes() for path in (*wheels, *sdists)}
 
 
 def write_archive(
-    target: Path, prefix: str, files: dict[str, bytes], modes: dict[str, int], timestamp: int
+    target: Path,
+    prefix: str,
+    files: dict[str, bytes | ReleaseAsset],
+    modes: dict[str, int],
+    timestamp: int,
 ) -> None:
     # ZIP records use a 7-bit year offset from 1980.
     first = datetime(1980, 1, 1, tzinfo=UTC).timestamp()
@@ -330,7 +473,20 @@ def write_archive(
             info.create_system = 3
             info.external_attr = (stat.S_IFREG | modes.get(name, 0o644)) << 16
             info.compress_type = ZIP_DEFLATED
-            archive.writestr(info, content, compresslevel=9)
+            if isinstance(content, ReleaseAsset):
+                # Models and prediction arrays can be larger than RAM. Recheck the
+                # bytes actually compressed in case the supplied pack changed since inspection.
+                info.file_size = content.size
+                info.compress_level = 9
+                checksum = hashlib.sha256()
+                with content.path.open("rb") as stream, archive.open(info, "w") as member:
+                    while chunk := stream.read(1024 * 1024):
+                        checksum.update(chunk)
+                        member.write(chunk)
+                if info.file_size != content.size or checksum.hexdigest() != content.digest:
+                    raise ValueError(f"Asset changed during release assembly: {name}")
+            else:
+                archive.writestr(info, content, compresslevel=9)
 
 
 def check_output_file(path: Path) -> None:
@@ -474,6 +630,8 @@ def main() -> int:
         KeyError,
         BadZipFile,
         tarfile.TarError,
+        csv.Error,
+        configparser.Error,
         subprocess.CalledProcessError,
     ) as error:
         print(f"Release build failed: {error}", file=sys.stderr)
