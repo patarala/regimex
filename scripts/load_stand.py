@@ -25,6 +25,7 @@ from uuid import uuid4
 
 import psycopg
 
+from regimex import __version__
 from regimex.application.load_timings import duration_ms
 from regimex.data_catalog import content_hash
 from regimex.model_registry import InferenceRuntime, read_inference_runtime
@@ -129,7 +130,10 @@ def inference_policy(path):
 def versions(config):
     env = clean_env()
     recorded = {
-        "regimex": tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"],
+        "regimex": __version__,
+        "source_version": tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"][
+            "version"
+        ],
         "python": sys.version.split()[0],
         "k6": subprocess.check_output(
             [config["k6"], "version"], env=env, text=True, timeout=10

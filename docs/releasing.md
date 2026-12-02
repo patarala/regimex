@@ -73,15 +73,32 @@ A preview includes working-tree edits and deletions. It also picks up changes
 to executable permissions on filesystems where Git tracks them. Stage new files
 that belong in the preview.
 
-For version 0.1.0, verify the archive and its contents with:
+From the matching source checkout, verify the archive and its contents.
 
 ```sh
+archive="regimex-$(uv version --short)"
 cd release/build
-sha256sum -c regimex-0.1.0.zip.sha256
-unzip regimex-0.1.0.zip
-cd regimex-0.1.0
+sha256sum -c "$archive.zip.sha256"
+unzip "$archive.zip"
+cd "$archive"
 sha256sum -c SHA256SUMS
 ```
 
 When distributing an archive, give recipients its SHA-256 through a trusted
 channel so they can verify their copy before use.
+
+## Which version to use
+
+The package release comes from `project.version` in `pyproject.toml`. Read it
+with `regimex --version`; a running API also includes it in
+`/openapi.json` under `info.x-regimex-version`. The adjacent `info.version`
+identifies the HTTP API contract. When preparing a release, use `uv version`
+to update the project and lockfile together. Use a minor release for new
+features and a patch release for compatible fixes.
+
+A model version ID identifies one fitted bundle. Its backend implementation
+version is checked when loading the saved weights. New runs record the
+training worker's build in the bundle. Keep existing model IDs, codec
+versions and benchmark references when changing the package release. A
+change to automatic targets gets its own annotation policy so a queued job
+or a saved evaluation can still identify how its references were made.

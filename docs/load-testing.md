@@ -159,6 +159,10 @@ each cell and waits for the cgroup to empty before removing credentials, databas
 files and objects. If cleanup cannot verify shutdown, it reports the retained
 private directory and cgroup.
 
+The stand records the installed package version as `versions.regimex` and the
+source checkout's declared version as `versions.source_version`. If they
+differ, sync the environment before comparing runs from that checkout.
+
 ## Measure the cost of a fresh inference process
 
 Run the offline comparison on a CPU with the release bundle installed.

@@ -369,12 +369,65 @@ def test_release_checks_sdist_contents_independently_of_wheel(
     builder = runpy.run_path(str(BUILDER))
     dist = source / "dist"
     dist.mkdir()
-    with ZipFile(dist / "product.whl", "w") as archive:
+    with ZipFile(dist / "regimex-1.2.3-py3-none-any.whl", "w") as archive:
+        archive.writestr("regimex-1.2.3.dist-info/METADATA", "Name: regimex\nVersion: 1.2.3\n")
         for path in (source / "src/regimex").rglob("*"):
             if path.is_file():
                 archive.write(path, path.relative_to(source / "src"))
-    with tarfile.open(dist / "product.tar.gz", "w:gz"):
+    with tarfile.open(dist / "regimex-1.2.3.tar.gz", "w:gz"):
         pass
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
     with pytest.raises(ValueError, match="Missing source distribution resource"):
+        builder["build_distributions"](source, 1700000000)
+
+
+@pytest.mark.parametrize(
+    ("fault", "message"),
+    [
+        ("wheel_metadata", "Distribution identity"),
+        ("wheel_resource", "Unexpected installed package"),
+        ("wheel_namespace", "Unexpected top-level wheel"),
+        ("sdist_metadata", "Distribution identity"),
+        ("sdist_resource", "Unexpected source distribution resource"),
+        ("sdist_root", "Unexpected root directory"),
+    ],
+)
+def test_release_distributions_verify_identity_and_exclusive_package_contents(
+    source: Path, monkeypatch: pytest.MonkeyPatch, fault: str, message: str
+) -> None:
+    import io
+    import tarfile
+
+    prefix = "regimex-1.2.3"
+    metadata = b"Name: regimex\nVersion: 1.2.3\n"
+    altered = metadata.replace(b"1.2.3", b"0.1.0")
+    resources = [path for path in (source / "src/regimex").rglob("*") if path.is_file()]
+    dist = source / "dist"
+    dist.mkdir()
+    with ZipFile(dist / f"{prefix}-py3-none-any.whl", "w") as archive:
+        archive.writestr(
+            f"{prefix}.dist-info/METADATA", altered if fault == "wheel_metadata" else metadata
+        )
+        for path in resources:
+            archive.write(path, path.relative_to(source / "src"))
+        if fault in {"wheel_namespace", "wheel_resource"}:
+            archive.writestr(
+                ("other" if fault == "wheel_namespace" else "regimex") + "/extra.py", b""
+            )
+    with tarfile.open(dist / f"{prefix}.tar.gz", "w:gz") as archive:
+        data = altered if fault == "sdist_metadata" else metadata
+        entry = tarfile.TarInfo(f"{prefix}/PKG-INFO")
+        entry.size = len(data)
+        archive.addfile(entry, io.BytesIO(data))
+        for path in resources:
+            archive.add(path, f"{prefix}/{path.relative_to(source)}")
+        if fault == "sdist_resource":
+            archive.addfile(tarfile.TarInfo(f"{prefix}/src/regimex/extra.py"))
+        if fault == "sdist_root":
+            entry = tarfile.TarInfo("different-root")
+            entry.type = tarfile.DIRTYPE
+            archive.addfile(entry)
+    builder = runpy.run_path(str(BUILDER))
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
+    with pytest.raises(ValueError, match=message):
         builder["build_distributions"](source, 1700000000)

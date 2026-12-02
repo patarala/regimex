@@ -21,6 +21,7 @@ import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from email.parser import BytesHeaderParser
 from pathlib import Path, PurePosixPath
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -199,6 +200,14 @@ def build_distributions(root: Path, timestamp: int) -> dict[str, bytes]:
     sdists = list(output.glob("*.tar.gz"))
     if len(wheels) != 1 or len(sdists) != 1:
         raise ValueError("The build must produce exactly one wheel and one source distribution.")
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    distribution = f"{project['name']}-{project['version']}"
+
+    def check_identity(data: bytes) -> None:
+        metadata = BytesHeaderParser().parsebytes(data)
+        if any(metadata.get_all(key) != [project[key.lower()]] for key in ("Name", "Version")):
+            raise ValueError("Distribution identity differs from the release configuration.")
+
     package_files = {
         path.relative_to(root).as_posix(): path
         for path in (root / "src" / "regimex").rglob("*")
@@ -207,30 +216,53 @@ def build_distributions(root: Path, timestamp: int) -> dict[str, bytes]:
     with ZipFile(wheels[0]) as wheel:
         if len(set(wheel.namelist())) != len(wheel.infolist()):
             raise ValueError("The wheel contains duplicate entries.")
+        if not wheels[0].name.startswith(distribution + "-"):
+            raise ValueError("Wheel filename differs from the release identity.")
+        for member in wheel.infolist():
+            path = safe_path(member.filename.removesuffix("/"))
+            if member.is_dir():
+                continue
+            if path.parts[0] == "regimex" and f"src/{path}" not in package_files:
+                raise ValueError(f"Unexpected installed package resource: {path}")
+            if path.parts[0] not in {"regimex", distribution + ".dist-info"}:
+                raise ValueError(f"Unexpected top-level wheel member: {path}")
+        check_identity(wheel.read(f"{distribution}.dist-info/METADATA"))
         for name, path in package_files.items():
             if wheel.read(name.removeprefix("src/")) != path.read_bytes():
                 raise ValueError(f"Wheel resource differs from source: {name}")
     prefix = sdists[0].name.removesuffix(".tar.gz")
+    if prefix != distribution:
+        raise ValueError("Source distribution filename differs from the release identity.")
     with tarfile.open(sdists[0]) as sdist:
         seen: set[str] = set()
+        has_metadata = False
         for member in sdist:
             if member.name in seen:
                 raise ValueError("The source distribution contains duplicate entries.")
             seen.add(member.name)
             if not (member.isdir() or member.isfile()):
                 raise ValueError("The source distribution contains a non-regular member.")
+            name = safe_path(member.name)
+            if name.parts[0] != prefix:
+                raise ValueError("Unexpected root directory in the source distribution.")
             if member.isfile():
-                name = safe_path(member.name)
-                if name.parts[0] != prefix:
-                    raise ValueError("Unexpected root directory in the source distribution.")
                 relative = name.relative_to(prefix).as_posix()
                 expected = package_files.pop(relative, None)
                 if expected is not None:
                     stream = sdist.extractfile(member)
                     if stream is None or stream.read() != expected.read_bytes():
                         raise ValueError(f"Source distribution differs from source: {relative}")
+                elif name.parts[1:3] == ("src", "regimex"):
+                    raise ValueError(f"Unexpected source distribution resource: {relative}")
+                elif relative == "PKG-INFO":
+                    stream = sdist.extractfile(member)
+                    assert stream is not None
+                    check_identity(stream.read())
+                    has_metadata = True
         if package_files:
             raise ValueError(f"Missing source distribution resource: {min(package_files)}")
+        if not has_metadata:
+            raise ValueError("Source distribution is missing its package metadata.")
     return {f"dist/{path.name}": path.read_bytes() for path in (*wheels, *sdists)}
 
 

@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from textwrap import dedent
 from uuid import NAMESPACE_URL, uuid5
@@ -47,8 +48,10 @@ def test_snapshot_files_do_not_wait_for_a_pipe_writer(tmp_path: Path, command: s
 
 
 def test_version_and_module_entry_point() -> None:
+    project = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    expected = "regimex " + tomllib.loads(project.read_text())["project"]["version"]
     result = runner.invoke(app, ["--version"])
-    assert result.exit_code == 0 and result.output.strip() == "regimex 0.1.0"
+    assert result.exit_code == 0 and result.output.strip() == expected
     completed = subprocess.run(
         [sys.executable, "-m", "regimex", "--version"],
         check=True,
@@ -56,7 +59,7 @@ def test_version_and_module_entry_point() -> None:
         text=True,
         env={**os.environ, "NO_COLOR": "1"},
     )
-    assert completed.stdout.strip() == "regimex 0.1.0"
+    assert completed.stdout.strip() == expected
 
 
 @pytest.mark.parametrize(
