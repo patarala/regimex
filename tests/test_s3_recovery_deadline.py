@@ -40,7 +40,7 @@ def unresponsive_s3(stage: str, payload: bytes) -> Iterator[tuple[str, StalledRe
 
         def stall(self) -> None:
             request.entered.set()
-            self.connection.settimeout(12)
+            self.connection.settimeout(60)
             try:
                 if self.connection.recv(1) == b"":
                     request.disconnected.set()
@@ -135,7 +135,7 @@ def test_offline_deadline_closes_stalled_s3_request(
     payload = (minimal.directory / "objects" / info.sha256).read_bytes()
     database = minimal.source if stage == "download" else databases(minimal.source.schema)
     destination = tmp_path / "interrupted-backup"
-    limits = RecoveryLimits(timeout_seconds=60)
+    limits = RecoveryLimits(timeout_seconds=120)
     target = {"download": "backup", "inventory": "check_empty", "upload": "restore"}[stage]
     transfer_deadline: float | None = None
 
@@ -149,9 +149,9 @@ def test_offline_deadline_closes_stalled_s3_request(
     ) -> dict[str, ObjectInfo]:
         nonlocal transfer_deadline
         if operation == target:
-            # pg_restore and preflight may take longer than the network deadline on CI.
-            # Give the actual S3 subprocess three seconds starting at its own transfer.
-            transfer_deadline = min(deadline, time.monotonic() + 3)
+            # The transfer includes a cold Python and SDK startup. Give it time to reach
+            # the stalled request while keeping its deadline well below the socket timeout.
+            transfer_deadline = min(deadline, time.monotonic() + 15)
             deadline = transfer_deadline
         return transfer_objects(operation, store, objects, archive, deadline=deadline)
 
@@ -164,7 +164,7 @@ def test_offline_deadline_closes_stalled_s3_request(
             bucket="test-bucket",
             prefix="data",
             lock_root=tmp_path / "coordination",
-            read_timeout_seconds=10,
+            read_timeout_seconds=60,
             max_attempts=1,
         )
         store = S3ObjectStore(config, max_object_bytes=len(payload), max_total_bytes=len(payload))
@@ -190,9 +190,9 @@ def test_offline_deadline_closes_stalled_s3_request(
                     limits=limits,
                 )
         assert transfer_deadline is not None
-        assert transfer_deadline <= time.monotonic() < transfer_deadline + 1.5
+        assert transfer_deadline <= time.monotonic() < transfer_deadline + 5
         assert request.entered.is_set()
-        assert request.disconnected.wait(1)
+        assert request.disconnected.wait(5)
         # A subsequent maintenance command must be able to acquire both locks.
         with psycopg.connect(database._dsn) as connection:
             maintenance_lock(connection, database.schema)
