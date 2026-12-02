@@ -351,7 +351,11 @@ def build_release(root: Path, output: Path, assets: Path | None, *, allow_dirty:
                         json.dumps(source_hashes, sort_keys=True, separators=(",", ":")).encode()
                     ),
                 },
-                "checks": {"package_build": "passed", "wheel_resources": "passed"},
+                "checks": {
+                    "package_build": "passed",
+                    "wheel_resources": "passed",
+                    "sdist_resources": "passed",
+                },
                 "assets": {
                     "included": bool(imported),
                     "files": {name: sha256(content) for name, content in sorted(imported.items())},

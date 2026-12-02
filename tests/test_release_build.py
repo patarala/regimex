@@ -109,6 +109,7 @@ def test_release_builds_installable_packages_with_stable_hashes(
         )
         assert manifest["source"]["working_tree_preview"] is False
         assert manifest["assets"]["included"] is False
+        assert manifest["checks"]["sdist_resources"] == "passed"
         checksums = archive.read(prefix + "SHA256SUMS").decode().splitlines()
         for line in checksums:
             digest, name = line.split("  ", 1)

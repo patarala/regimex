@@ -8,7 +8,8 @@ uv run --locked python scripts/build_release.py
 
 The builder puts the tracked source, documentation, wheel and source distribution
 in `release/build/regimex-<version>.zip`, next to a `.zip.sha256` file. Inside
-the archive, `BUILD.json` records the source commit and build checks.
+the archive, `BUILD.json` records the source commit and the checks that verified
+the package files in both distributions against that source.
 `SHA256SUMS` lists the payload files and their hashes.
 
 Concurrent builds can share a local output directory. The builder stages both
