@@ -189,7 +189,12 @@ def start_attempt(operation: Operation, token: UUID, now: datetime) -> Operation
 
 def heartbeat(operation: Operation, token: UUID, stage: str, now: datetime) -> Operation:
     _current(operation, token)
-    return _change(operation, now, stage=stage, heartbeat_at=now)
+    return _change(
+        operation,
+        now,
+        stage=operation.stage if operation.state == "cancel_requested" else stage,
+        heartbeat_at=now,
+    )
 
 
 def request_cancel(operation: Operation, now: datetime) -> Operation:

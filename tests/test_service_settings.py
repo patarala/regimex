@@ -148,6 +148,11 @@ def test_s3_environment_has_explicit_scope_limits_and_external_credentials(
     assert ServiceSettings.from_env().s3 == settings.s3.model_copy(
         update={"coordination": "postgres"}
     )
+    monkeypatch.setenv("REGIMEX_MAX_STORE_BYTES", str(2**63))
+    with pytest.raises(ValueError, match="signed 64-bit"):
+        ServiceSettings.from_env()
+    monkeypatch.setenv("REGIMEX_MAX_STORE_BYTES", str(2**63 - 1))
+    assert ServiceSettings.from_env().max_store_bytes == 2**63 - 1
     monkeypatch.setenv("REGIMEX_S3_COORDINATION", "unknown")
     with pytest.raises(ValueError, match="Invalid S3"):
         ServiceSettings.from_env()

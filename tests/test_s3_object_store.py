@@ -809,3 +809,21 @@ def test_inventory_pagination_and_prefix_isolation(actual_s3: Context) -> None:
     assert {item.key for item in inventory} == {f"many/{index:04d}" for index in range(1002)}
     assert all(item.size_bytes == 0 and not item.is_delete_marker for item in inventory)
     assert all(item.version_id != "null" for item in inventory)
+
+
+@pytest.mark.parametrize("multipart", [False, True])
+def test_incomplete_listing_cannot_establish_an_empty_namespace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, multipart: bool
+) -> None:
+    from types import SimpleNamespace
+
+    objects = S3ObjectStore(
+        plain_config(tmp_path / "coordination"), max_object_bytes=4, max_total_bytes=4
+    )
+    client = cast(
+        _Client,
+        SimpleNamespace(list_multipart_uploads=lambda **_: {}, list_object_versions=lambda **_: {}),
+    )
+    monkeypatch.setattr(objects, "_request", lambda operation: operation())
+    with pytest.raises(ObjectIntegrityError, match="pagination metadata"):
+        (objects._multipart_uploads if multipart else objects._inventory)(client)

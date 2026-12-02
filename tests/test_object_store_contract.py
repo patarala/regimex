@@ -318,6 +318,14 @@ def test_deleted_and_recreated_generation_rejects_stale_delete(
     objects.delete(original)
     recreated = objects.put(original.key, upload, expected_sha256=original.sha256)
     assert recreated.version_id != original.version_id
+    from regimex.application.service import materialize_object
+
+    destination = tmp_path / "restored-payload"
+    with pytest.raises(ObjectIntegrityError, match="generation"):
+        materialize_object(objects, original, destination)
+    assert not destination.exists()
+    materialize_object(objects, recreated, destination)
+    assert destination.read_bytes() == b"payload"
     with pytest.raises(ObjectConflictError):
         objects.delete(original)
     assert objects.stat(recreated.key) == recreated

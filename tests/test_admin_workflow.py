@@ -909,6 +909,7 @@ def test_input_scratch_budget_is_checked_before_any_object_is_copied(
         *,
         expected_sha256: str,
         expected_size_bytes: int,
+        expected_version_id: str | None = None,
         checkpoint: Callable[[], None] | None = None,
     ) -> ObjectInfo:
         copies.append(key)
@@ -946,6 +947,7 @@ def test_input_materialization_counts_toward_attempt_wall_budget(
         *,
         expected_sha256: str,
         expected_size_bytes: int,
+        expected_version_id: str | None = None,
         checkpoint: Callable[[], None] | None = None,
     ) -> ObjectInfo:
         copies.append(key)
@@ -955,6 +957,7 @@ def test_input_materialization_counts_toward_attempt_wall_budget(
             destination,
             expected_sha256=expected_sha256,
             expected_size_bytes=expected_size_bytes,
+            expected_version_id=expected_version_id,
             checkpoint=checkpoint,
         )
 
@@ -1012,3 +1015,35 @@ def test_long_input_and_output_transfers_keep_the_administrative_lease(
         result = pending.result(timeout=20)
     assert result is not None and result.operation.state == "succeeded"
     assert result.operation.attempt == 1
+
+
+def test_queued_training_obeys_reduced_worker_computation_limit(
+    admin: tuple[AdminService, Principal],
+) -> None:
+    service, owner = admin
+    dataset, validation = prepared_references(service, owner)
+    run = service.submit_training(
+        owner,
+        TrainingSpec(
+            dataset_id=dataset.dataset_id,
+            labels_reference_set_id="fixture-labels",
+            validation_reference_set_id=validation.references.reference_set_id,
+            model_version_id="queued-limit",
+            architecture_id="tcn",
+            parameters={},
+            policy=TrainingPolicy(optimizer="adamw", epochs=2, seeds=(11,)),
+            training_runtime=TrainingRuntime(threads=1, time_budget_seconds=120),
+            inference_runtime=InferenceRuntime(threads=1),
+            analysis_profile_id=DEFAULT_ANALYSIS_PROFILE,
+            build_id="worker-budget",
+            benchmark_selection_id="fixture-final-benchmark",
+        ),
+        idempotency_key="queued-limit",
+    )
+    service.settings = service.settings.model_copy(update={"max_training_epochs": 1})
+    finished = service.run_admin(run.run_id)
+    assert finished is not None and finished.operation.failure is not None
+    assert finished.operation.failure.code == "capacity_limit"
+    assert finished.operation.state == "failed"
+    with pytest.raises(NotFound):
+        service.analysis_service.repository.get_model("queued-limit")

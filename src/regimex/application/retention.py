@@ -134,6 +134,7 @@ class RetentionService:
             objects: list[OrphanObject] = []
             uploads: list[IncompleteUpload] = []
             verified_bytes = 0
+            over_budget = False
             for version in self._unprotected(connection, inventory, deadline):
                 self._check_time(deadline)
                 if version.is_delete_marker or version.last_modified >= cutoff:
@@ -141,9 +142,8 @@ class RetentionService:
                 if len(objects) >= self.limits.max_plan_entries:
                     break
                 if verified_bytes + version.size_bytes > self.limits.max_verified_bytes:
-                    if objects:
-                        break
-                    raise CapacityExceeded("Orphan verification exceeds its byte limit.")
+                    over_budget = True
+                    continue
                 verified_bytes += version.size_bytes
                 info = self.store.stat_version(version.key, version.version_id)
                 if (info.key, info.version_id, info.size_bytes) != (
@@ -160,6 +160,8 @@ class RetentionService:
                 if len(objects) + len(uploads) >= self.limits.max_plan_entries:
                     break
                 uploads.append(upload)
+            if over_budget and not objects and not uploads:
+                raise CapacityExceeded("Orphan verification exceeds its byte limit.")
             payload = OrphanPlanPayload(
                 plan_id=uuid4(),
                 installation_id=self.repository.installation_id(connection),
@@ -242,12 +244,15 @@ class RetentionService:
                         current = self.store.stat_version(info.key, info.version_id)
                         if current != info:
                             raise ObjectConflictError("A reviewed object has changed.")
+                        self._check_time(deadline)
                         self.store.delete_version(info)
                         acknowledged[("object", info.key, info.version_id)] = "deleted"
                         continue
                     except FileNotFoundError:
                         status = "already_missing"
                         successful[("object", info.key, info.version_id)] = status
+                    except CapacityExceeded:
+                        raise
                     except ObjectConflictError, ObjectIntegrityError:
                         status = "changed"
                     except OSError, ValueError:
@@ -312,7 +317,7 @@ class RetentionService:
                 ):
                     release_absent_reservations(
                         connection,
-                        frozenset(item.key for item in inventory)
+                        frozenset(item.key for item in inventory if not item.is_delete_marker)
                         | frozenset(item.key for item in multipart),
                         created_before=plan.cutoff_at,
                     )

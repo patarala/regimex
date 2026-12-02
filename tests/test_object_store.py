@@ -791,3 +791,27 @@ def test_duplicate_rechecks_its_open_generation_after_concurrent_deletion(
                 result.result(timeout=5)
         assert [item.key for item in objects.inventory()] == [current.key]
         assert objects.stat(current.key) == current
+
+
+def test_replaced_volume_cannot_confirm_removed_object(tmp_path: Path) -> None:
+    objects = store(tmp_path / "objects")
+    upload = source(tmp_path)
+    info = objects.put("retained", upload, expected_sha256=checksum(upload.read_bytes()))
+    objects.root.rename(tmp_path / "unmounted")
+    objects.root.mkdir()
+    with pytest.raises(ObjectIntegrityError, match="directory identity"):
+        objects.assert_payload_absent(info.key)
+    assert (tmp_path / "unmounted" / info.key).exists()
+
+
+def test_empty_restore_target_must_have_consistent_capacity_accounting(tmp_path: Path) -> None:
+    objects = LocalObjectStore(tmp_path / "objects", max_object_bytes=4, max_total_bytes=4)
+    path = tmp_path / "input"
+    path.write_bytes(b"four")
+    info = objects.put("offline-moved", path, expected_sha256=hashlib.sha256(b"four").hexdigest())
+    (objects.root / info.key).rename(tmp_path / "removed-while-offline")
+    with pytest.raises(ObjectIntegrityError, match="capacity accounting"):
+        objects.assert_empty_store()
+    assert objects.reconcile_usage() == (0, 0)
+    objects.assert_empty_store()
+    assert objects.put("restored", path, expected_sha256=info.sha256).size_bytes == 4

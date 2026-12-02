@@ -3,7 +3,7 @@
 import hashlib
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from threading import Event
 from typing import cast
@@ -579,3 +579,26 @@ def test_snapshot_replay_is_serialized_with_confirmed_deletion(
     with pytest.raises(FileNotFoundError):
         value.store.stat(snapshot.object.key)
     assert value.storage_usage(owner).reserved_bytes == 0
+
+
+def test_deletion_review_uses_database_clock_on_different_hosts(
+    database: DatabaseRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from regimex.infrastructure import deletion_repository
+
+    value = service(database, tmp_path)
+    owner = principal()
+    snapshot = value.create_snapshot(owner, export())
+    deleter = deletion(value)
+
+    class SlowClock:
+        @staticmethod
+        def now(tz: tzinfo | None = None) -> datetime:
+            return datetime.now(tz) - timedelta(hours=1)
+
+    with monkeypatch.context() as skewed:
+        skewed.setattr(deletion_repository, "datetime", SlowClock, raising=False)
+        first = deleter.preview(owner, "experiment", snapshot.snapshot_id)
+    second = deleter.preview(owner, "experiment", snapshot.snapshot_id)
+    assert first.created_at <= second.created_at < first.expires_at
+    assert deleter.apply(owner, first.plan_id, expected_sha256=first.sha256).state == "completed"

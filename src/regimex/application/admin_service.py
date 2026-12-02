@@ -291,6 +291,14 @@ class AdminService:
         )
         _validate_request(lambda: descriptor.validate_parameters(spec.parameters))
         _validate_request(lambda: descriptor.validate_training_policy(spec.policy))
+        self._training_budget(spec, trains_by_epoch=descriptor.trains_by_epoch)
+        if self.authorize_selection is None:
+            raise Forbidden("Training requires an authorized reserved-benchmark selection scope.")
+        self.authorize_selection(principal, spec, dataset)
+        sources = _mixed_reference_sources(dataset, validation)
+        return MIXED_SELECTION_PROTOCOL if len(sources) == 2 else None
+
+    def _training_budget(self, spec: TrainingSpec, *, trains_by_epoch: bool) -> None:
         if (
             spec.training_runtime.time_budget_seconds > self.settings.admin_time_budget_seconds
             or spec.training_runtime.memory_budget_bytes > self.settings.admin_memory_budget_bytes
@@ -299,16 +307,11 @@ class AdminService:
                 spec.policy.updates > self.settings.max_training_updates
                 if isinstance(spec.policy, FixedUpdatePolicy)
                 else isinstance(spec.policy, TrainingPolicy)
-                and descriptor.trains_by_epoch
+                and trains_by_epoch
                 and spec.policy.epochs > self.settings.max_training_epochs
             )
         ):
             raise CapacityExceeded("Training exceeds the allowed computation budget.")
-        if self.authorize_selection is None:
-            raise Forbidden("Training requires an authorized reserved-benchmark selection scope.")
-        self.authorize_selection(principal, spec, dataset)
-        sources = _mixed_reference_sources(dataset, validation)
-        return MIXED_SELECTION_PROTOCOL if len(sources) == 2 else None
 
     def _check_evaluation(
         self,
@@ -1188,13 +1191,10 @@ class AdminService:
                 memory, threads = self.settings.admin_memory_budget_bytes, 1
                 if isinstance(run.spec, TrainingSpec):
                     runtime = run.spec.training_runtime
-                    if (
-                        runtime.time_budget_seconds > self.settings.admin_time_budget_seconds
-                        or runtime.memory_budget_bytes > memory
-                    ):
-                        raise CapacityExceeded(
-                            "Queued training exceeds the current worker resource limits."
-                        )
+                    descriptor = _validate_request(
+                        self.analysis_service.registry.get, run.spec.architecture_id
+                    )
+                    self._training_budget(run.spec, trains_by_epoch=descriptor.trains_by_epoch)
                     heartbeat.limit_time_budget(runtime.time_budget_seconds)
                     memory, threads = runtime.memory_budget_bytes, runtime.threads
                 root = Path(temporary)

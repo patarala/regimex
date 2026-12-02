@@ -418,6 +418,7 @@ def test_metadata_lifecycle_never_reads_final_payload_and_blocks_selection_after
         *,
         expected_sha256: str,
         expected_size_bytes: int,
+        expected_version_id: str | None = None,
         checkpoint: Callable[[], None] | None = None,
     ) -> ObjectInfo:
         seen.append(key)
@@ -429,6 +430,7 @@ def test_metadata_lifecycle_never_reads_final_payload_and_blocks_selection_after
             destination,
             expected_sha256=expected_sha256,
             expected_size_bytes=expected_size_bytes,
+            expected_version_id=expected_version_id,
             checkpoint=checkpoint,
         )
 

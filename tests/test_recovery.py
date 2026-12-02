@@ -1662,3 +1662,125 @@ def test_failed_postgres_version_probe_reports_a_recovery_error(tmp_path: Path) 
         RuntimeError, match=r"^pg_restore exited with status 1 during offline recovery\.$"
     ):
         recovery._tool_version(executable, deadline=time.monotonic() + 10)
+
+
+def test_backup_cannot_write_archive_into_object_namespace(tmp_path: Path) -> None:
+    store = local(tmp_path / "objects")
+    destination = store.root / "backup"
+    with pytest.raises(ValueError, match="outside"):
+        recovery.backup_service(
+            SecretStr("unused"),
+            "public",
+            store,
+            destination,
+            tools=PostgresTools(Path("unused"), Path("unused")),
+            attestation=stopped(),
+        )
+    assert not destination.exists()
+    assert store.inventory() == ()
+
+
+def test_restore_verifies_shared_archive_member_once_and_restores_both_objects(
+    minimal: MinimalBackup,
+    databases: DatabaseFactory,
+    tools: PostgresTools,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    second_token = minimal.source.create_token("second-owner", "user")
+    owner = minimal.source.authenticate(minimal.token)
+    export = minimal.service.read_snapshot(owner, minimal.snapshot_id)
+    second = minimal.service.create_snapshot(minimal.source.authenticate(second_token), export)
+    directory = tmp_path / "shared-payload-backup"
+    result = recovery.backup_service(
+        SecretStr(minimal.source._dsn),
+        minimal.source.schema,
+        minimal.store,
+        directory,
+        tools=tools,
+        attestation=stopped(),
+    )
+    verified = []
+    original = recovery.verified_file
+
+    def track(path: Path, *, maximum: int, size: int, sha256: str, deadline: float) -> None:
+        verified.append(path)
+        original(path, maximum=maximum, size=size, sha256=sha256, deadline=deadline)
+
+    monkeypatch.setattr(recovery, "verified_file", track)
+    target = databases(minimal.source.schema)
+    store = local(tmp_path / "shared-target")
+    receipt = recovery.restore_service(
+        SecretStr(target._dsn),
+        store,
+        directory,
+        expected_manifest_sha256=result.manifest_sha256,
+        tools=tools,
+        attestation=stopped(),
+    )
+    assert verified.count(directory / "objects" / second.object.sha256) == 1
+    assert receipt.object_count == 2
+    assert len({item.key for item in store.inventory()}) == 2
+
+
+def test_dump_sync_failure_does_not_publish_backup_manifest(
+    minimal: MinimalBackup,
+    tools: PostgresTools,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    directory = tmp_path / "unsynced-backup"
+    sync = os.fsync
+
+    def fail_dump(fd: int) -> None:
+        dump = directory / "database.dump"
+        if dump.exists() and os.path.samestat(os.fstat(fd), dump.stat()):
+            raise OSError("dump sync failed")
+        sync(fd)
+
+    monkeypatch.setattr(os, "fsync", fail_dump)
+    with pytest.raises(OSError, match="dump sync failed"):
+        recovery.backup_service(
+            SecretStr(minimal.source._dsn),
+            minimal.source.schema,
+            minimal.store,
+            directory,
+            tools=tools,
+            attestation=stopped(),
+        )
+    assert not (directory / "manifest.json").exists()
+
+
+def test_read_only_service_role_on_primary_fails_readiness_and_doctor(
+    databases: DatabaseFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from regimex.infrastructure import database as postgres
+    from regimex.service_diagnostics import diagnose
+    from regimex.service_settings import ServiceSettings
+
+    database = databases("readonly_login")
+    database.migrate()
+    with database.connection() as connection:
+        if connection.execute(
+            "SELECT pg_has_role(current_user,'pg_read_all_data','SET')"
+        ).fetchone() != (True,):
+            pytest.skip("requires permission to assume PostgreSQL's read-only role")
+    options = postgres._connection_options
+    monkeypatch.setattr(
+        postgres,
+        "_connection_options",
+        lambda schema: options(schema) + " -crole=pg_read_all_data",
+    )
+    assert database.readiness(require_writable=False)
+    assert not database.readiness()
+    checks = diagnose(
+        ServiceSettings(
+            database_dsn=SecretStr(make_conninfo(database._dsn, options="-crole=pg_read_all_data")),
+            database_schema=database.schema,
+            object_root=tmp_path / "objects",
+            work_root=tmp_path / "work",
+        )
+    ).checks
+    assert {check.name: check.status for check in checks}["database"] == "failed"

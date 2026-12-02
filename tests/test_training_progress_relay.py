@@ -66,3 +66,12 @@ def test_short_attempt_relays_complete_rows_on_exit(
     ):
         (tmp_path / progress.PROGRESS_FILENAME).write_bytes(b'{"epoch":1}\n{"epoch":2}\n{"epoch":')
     assert received == [(1, [{"epoch": 1}]), (2, [{"epoch": 2}])]
+
+
+def test_unreportable_measurement_keeps_subsequent_rows(tmp_path: Path) -> None:
+    with progress.record_training_progress(tmp_path) as record:
+        record({"epoch": 1})
+        record({"note": "x" * progress._MAX_LINE_BYTES})
+        record({"epoch": 2})
+    rows, _ = progress._read_batch(tmp_path / progress.PROGRESS_FILENAME, 0)
+    assert rows == [{"epoch": 1}, {"epoch": 2}]

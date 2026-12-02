@@ -37,7 +37,8 @@ from regimex.infrastructure.maintenance import (
     maintenance_lock,
     quiescent_transaction,
 )
-from regimex.infrastructure.object_store import ObjectInfo, ObjectStore
+from regimex.infrastructure.object_store import LocalObjectStore, ObjectInfo, ObjectStore
+from regimex.infrastructure.s3_object_store import S3ObjectStore
 from regimex.recovery_contracts import (
     RECOVERY_REVISION,
     BackupManifest,
@@ -50,7 +51,7 @@ from regimex.recovery_contracts import (
 )
 from regimex.report_contracts import AnalysisReportRecord
 from regimex.service_contracts import Conflict, ModelRecord, SnapshotRecord
-from regimex.storage import json_bytes
+from regimex.storage import json_bytes, write_new_file
 
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 _IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]{0,62}\Z")
@@ -464,6 +465,10 @@ def backup_service(
     schema = _schema(schema)
     deadline = time.monotonic() + limits.timeout_seconds
     attestation = _attestation(attestation)
+    if isinstance(
+        store, (LocalObjectStore, S3ObjectStore)
+    ) and destination.resolve().is_relative_to(store.root.resolve()):
+        raise ValueError("A backup directory must be outside the storage adapter's directory.")
     if destination.exists() or destination.is_symlink():
         raise ValueError("A backup destination must be new; existing paths are never overwritten.")
     destination.mkdir(mode=0o700)
@@ -559,15 +564,22 @@ def backup_service(
     if len(data) > limits.max_manifest_bytes:
         raise ValueError("The backup manifest exceeds its byte limit.")
     check_deadline(deadline)
-    _private_write(destination / "manifest.json", data)
     with dump.open("rb") as stream:
         os.fsync(stream.fileno())
+    # Publish the manifest only after the archive data it identifies is durable.
     for directory in (destination / "objects", destination, destination.parent):
         descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(descriptor)
         finally:
             os.close(descriptor)
+    check_deadline(deadline)
+    write_new_file(destination / "manifest.json", data, sync_contents=True)
+    descriptor = os.open(destination, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
     return BackupResult(manifest=manifest, manifest_sha256=hashlib.sha256(data).hexdigest())
 
 
@@ -666,13 +678,13 @@ def restore_service(
         sha256=manifest.dump_sha256,
         deadline=deadline,
     )
-    for info in manifest.objects:
-        path = backup / "objects" / info.sha256
+    # Several logical objects can use the same content-addressed archive member.
+    for digest, size in dict.fromkeys((item.sha256, item.size_bytes) for item in manifest.objects):
         verified_file(
-            path,
+            backup / "objects" / digest,
             maximum=limits.max_total_object_bytes,
-            size=info.size_bytes,
-            sha256=info.sha256,
+            size=size,
+            sha256=digest,
             deadline=deadline,
         )
     with psycopg.connect(

@@ -29,6 +29,10 @@ class S3Config(StrictModel):
     max_attempts: Annotated[int, Field(ge=1, le=5)] = 3
     max_inventory_entries: Annotated[int, Field(ge=1, le=1000000)] = 100000
 
+    def validate_store_capacity(self, maximum: int) -> None:
+        if self.coordination == "postgres" and maximum > 2**63 - 1:
+            raise ValueError("PostgreSQL S3 capacity must fit a signed 64-bit byte count")
+
     @property
     def endpoint_origin(self) -> str:
         url = urlsplit(self.endpoint_url)

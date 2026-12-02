@@ -1371,3 +1371,19 @@ def test_unsupported_saved_result_or_report_is_private_and_unchanged(
             api.service.read_report(other_run, analysis_id)
     with api.repository.connection() as connection:
         assert connection.execute(state_query, (analysis_id,)).fetchone() == before
+
+
+def test_validation_rejects_export_too_large_after_canonical_encoding(
+    boundary_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    export = export_fixture()
+    raw = export.model_dump_json().encode()
+    canonical = json_bytes(export.model_dump(mode="json"))
+    assert len(raw) < len(canonical)
+    monkeypatch.setattr("regimex.application.service.MAX_INPUT_BYTES", len(raw))
+    result = boundary_client.post(
+        "/api/v1/validate",
+        content=raw,
+        headers={**authorization(), "Content-Type": "application/json"},
+    )
+    assert result.status_code == 413 and result.json()["error"]["code"] == "capacity_limit"

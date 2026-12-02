@@ -72,6 +72,15 @@ if TYPE_CHECKING:
     from regimex.service_contracts import AnalysisSummary
 
 
+def snapshot_bytes(export: ExportV2) -> bytes:
+    data = json_bytes(export.model_dump(mode="json"))
+    if len(data) > MAX_INPUT_BYTES:
+        raise ServiceError(
+            "capacity_limit", "Canonical export exceeds the 16 MiB input size limit.", 413
+        )
+    return data
+
+
 def _snapshot_key(owner_id: str, data_sha256: str) -> str:
     owner_key = hashlib.sha256(json_bytes(owner_id)).hexdigest()
     return f"snapshots/{owner_key}/{data_sha256}.json"
@@ -90,6 +99,7 @@ def materialize_object(
         destination,
         expected_sha256=info.sha256,
         expected_size_bytes=info.size_bytes,
+        expected_version_id=info.version_id,
         checkpoint=checkpoint,
     )
     if actual != info:
@@ -302,6 +312,8 @@ class AnalysisService:
             sha256=expected_sha256,
             version_id="reservation",
         )
+        if expected.size_bytes > self.store.max_object_bytes:
+            raise ObjectCapacityError("Object exceeds the configured per-object byte limit.")
         self.storage_quotas.reserve(owner_id, source_id, expected, principal=principal)
         actual = self.store.put(key, path, expected_sha256=expected_sha256, checkpoint=checkpoint)
         if (actual.key, actual.sha256, actual.size_bytes) != (
@@ -332,9 +344,7 @@ class AnalysisService:
             raise Forbidden("The snapshot source differs from this integration credential.")
         if principal.run_scope is not None and export.source.run_id != principal.run_scope:
             raise Forbidden("The snapshot run differs from this integration's asserted run.")
-        data = json_bytes(export.model_dump(mode="json"))
-        if len(data) > MAX_INPUT_BYTES:
-            raise ValueError("export exceeds the 16 MiB input size limit")
+        data = snapshot_bytes(export)
         source = export.source
         with owner_payload_lock(self.repository, principal.owner_id) as connection:
             existing = self.repository.existing_snapshot(
@@ -641,6 +651,8 @@ class AnalysisService:
     ) -> ModelRecord:
         if principal.role != "admin":
             raise Forbidden()
+        if model_version_id == "active":
+            raise Conflict("Activation requires an immutable model version.")
         model = self.repository.get_model(model_version_id)
         # A verified local cache can outlive lost or corrupted authoritative
         # objects. Publication verifies those objects remain restorable as well.
@@ -722,7 +734,7 @@ class AnalysisService:
         if direction_quality is not None:
             direction_quality.validate_for(manifest_sha256, manifest.training)
         total_size = len(data) + sum(member.size_bytes for member in manifest.members)
-        if total_size > inference_runtime.model_cache_budget_bytes:
+        if total_size > min(inference_runtime.model_cache_budget_bytes, self.cache_budget_bytes):
             raise CapacityExceeded("Model bundle exceeds the inference cache budget.")
         policy_sha256 = hashlib.sha256(
             json_bytes(inference_runtime.model_dump(mode="json"))

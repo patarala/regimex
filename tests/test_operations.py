@@ -295,3 +295,11 @@ def test_training_statistics_preserve_unknown_timing_from_older_attempts() -> No
     assert snapshot.queued_seconds is None and snapshot.running_seconds is None
     assert snapshot.fit_seconds is None and snapshot.train_rows is None
     assert snapshot.validation_rows is None
+
+
+def test_worker_renewal_preserves_pending_cancellation_stage() -> None:
+    token = uuid4()
+    operation = request_cancel(start_attempt(queued(), token, NOW), NOW)
+    renewed = heartbeat(operation, token, "rendering", NOW + timedelta(seconds=1))
+    assert renewed.stage == renewed.state == "cancel_requested"
+    assert renewed.heartbeat_at == NOW + timedelta(seconds=1)

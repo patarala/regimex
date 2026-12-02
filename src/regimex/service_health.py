@@ -284,5 +284,5 @@ def api_healthy(
             finally:
                 if connection is not raw:
                     connection.close()
-    except OSError, ValueError, HTTPException:
+    except OSError, ValueError, RecursionError, HTTPException:
         return False

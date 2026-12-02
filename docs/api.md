@@ -69,7 +69,9 @@ integration bearer token alone. The response contains `source_namespace` and
 
 Use `Content-Type: application/json` for the schema 2.1 export. The service
 accepts one or two instruments, up to 4,096 original time bins and up to 16 MiB
-of uncompressed JSON. Save the export with `POST /snapshots` and copy its
+of uncompressed JSON. Both the request body and the canonical stored JSON must
+fit the size limit. Validation and snapshot creation return HTTP 413 when either
+representation exceeds it. Save the export with `POST /snapshots` and copy its
 `snapshot_id` into a `POST /analyses` request.
 
 ```json

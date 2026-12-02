@@ -26,6 +26,7 @@ from regimex.analysis_result import AnalysisResult
 from regimex.api_operations import OperationView as OperationView
 from regimex.api_operations import submission_source
 from regimex.application.integration_access import authorize_request, required_scopes
+from regimex.application.service import snapshot_bytes
 from regimex.auth_contracts import ExternalIdentifier
 from regimex.contracts import MAX_INPUT_BYTES, Identifier, StrictModel
 from regimex.diagnostic_contracts import QueueStatus
@@ -693,6 +694,7 @@ def create_app(
             raise Forbidden("The export source is outside this integration credential's scope.")
         if identity.run_scope is not None and export.source.run_id != identity.run_scope:
             raise Forbidden("The export run is outside this integration request's scope.")
+        snapshot_bytes(export)
         return ValidationResult(
             schema_version=export.schema_version,
             content_sha256=export.content_sha256,

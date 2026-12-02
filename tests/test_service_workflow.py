@@ -163,6 +163,8 @@ def test_doctor_restores_saved_model_in_a_child_and_detects_corrupted_storage(
         database_schema=service.repository.schema,
         object_root=tmp_path / "objects",
         work_root=tmp_path / "doctor-work",
+        analysis_scratch_budget_bytes=model.manifest.size_bytes
+        + sum(i.size_bytes for i in model.members.values()),
     )
 
     def forbidden_in_process_restore(*args: object, **kwargs: object) -> None:
@@ -440,6 +442,7 @@ def test_repeated_analysis_materializes_only_the_snapshot_in_each_attempt(
         *,
         expected_sha256: str,
         expected_size_bytes: int,
+        expected_version_id: str | None = None,
         checkpoint: Callable[[], None] | None = None,
     ) -> ObjectInfo:
         seen.append((key, destination))
@@ -448,6 +451,7 @@ def test_repeated_analysis_materializes_only_the_snapshot_in_each_attempt(
             destination,
             expected_sha256=expected_sha256,
             expected_size_bytes=expected_size_bytes,
+            expected_version_id=expected_version_id,
             checkpoint=checkpoint,
         )
 
@@ -1593,3 +1597,96 @@ def test_report_result_and_object_registration_rollback_then_retry_together(
     assert completed is not None and completed.state == "succeeded" and completed.attempt == 2
     assert service.get_analysis_summary(owner, queued.analysis_id).report_available
     assert service.read_report(owner, queued.analysis_id).startswith(b"<!doctype html>")
+
+
+def test_direct_model_load_has_bounded_cache_lock_wait(
+    service: AnalysisService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import fcntl
+
+    published_model(service, tmp_path)
+    model = service.repository.get_model("active")
+    cache = service.work_root / "model-cache"
+    service.time_budget_seconds = 1
+    clock = iter((0.0, 2.0))
+    with (cache / ".lock").open("rb") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with monkeypatch.context() as waiting:
+            from types import SimpleNamespace
+
+            waiting.setattr(
+                model_cache,
+                "time",
+                SimpleNamespace(
+                    monotonic=lambda: next(clock),
+                    sleep=lambda _: pytest.fail("unbounded cache lock wait"),
+                ),
+            )
+            with pytest.raises(StorageBusy), model_cache.pinned_bundle(service, model):
+                pytest.fail("a reader entered despite an exclusive cache lock")
+
+
+def test_registration_over_local_cache_budget_leaves_no_uploaded_objects(
+    service: AnalysisService, tmp_path: Path
+) -> None:
+    from regimex.service_contracts import CapacityExceeded
+
+    service.cache_budget_bytes = 1
+    with pytest.raises(CapacityExceeded, match="cache budget"):
+        published_model(service, tmp_path)
+    assert service.store.inventory() == ()
+    assert service.repository.get_active_model() is None
+
+
+def test_direct_activation_waiting_on_weight_removal_cannot_publish(
+    service: AnalysisService, tmp_path: Path
+) -> None:
+    from regimex.application.admin_service import AdminService
+    from regimex.infrastructure.admin_repository import AdminRepository
+
+    database = service.repository
+    administrator = principal(database, "administrator", "admin")
+    _, _, _, checksum = bundle(tmp_path)
+    model = service.register_bundle(
+        administrator,
+        tmp_path / "bundle",
+        manifest_sha256=checksum,
+        inference_runtime=InferenceRuntime(threads=1),
+        record_training=True,
+    )
+    runs = AdminService(
+        service, AdminRepository(database), ServiceSettings(database_dsn=SecretStr(database._dsn))
+    )
+    (run,) = runs.list_runs(administrator, kind="training")
+    preview = runs.preview_weight_deletion(administrator, run.run_id)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with database.connection() as connection:
+            DeletionRepository(database).apply_metadata(
+                connection,
+                administrator,
+                preview.plan_id,
+                expected_sha256=preview.sha256,
+                store_scope_id=service.store.scope_id,
+            )
+            activation = pool.submit(
+                database.activate_model,
+                administrator,
+                model.model_version_id,
+                expected_previous=None,
+            )
+            deadline = time.monotonic() + 10
+            while True:
+                connection.execute("SELECT pg_stat_clear_snapshot()")
+                waiting = connection.execute(
+                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE "
+                    "pg_backend_pid()=ANY(pg_blocking_pids(pid)))"
+                ).fetchone()
+                if waiting == (True,):
+                    break
+                assert not activation.done() and time.monotonic() < deadline
+                time.sleep(0.01)
+        with pytest.raises(NotFound):
+            activation.result(10)
+    assert database.get_active_model() is None

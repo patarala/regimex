@@ -261,6 +261,16 @@ def test_missing_uncertain_write_requires_provider_drain_to_release(
     assert nodes.second.reconcile_pending_writes(
         attestation, provider_drained=True, after_key="first"
     ) == WriteReconciliation(0, 1, 1, None)
+    # HEAD cannot establish absence when an out-of-band marker hides a retained version.
+    client = nodes.second._sdk().client
+    address = {"Bucket": nodes.second.config.bucket, "Key": nodes.second._full_key("first")}
+    hidden = client.put_object(**address, Body=b"abcd")
+    marker = client.delete_object(**address)
+    with pytest.raises(ObjectConflictError, match="generation"):
+        nodes.second.reconcile_pending_writes(attestation, provider_drained=True)
+    assert nodes.second.capacity_report()["pending_writes"] == 1
+    client.delete_object(**address, VersionId=hidden["VersionId"])
+    client.delete_object(**address, VersionId=marker["VersionId"])
     assert nodes.second.reconcile_pending_writes(
         attestation, provider_drained=True
     ) == WriteReconciliation(0, 1, 0, None)

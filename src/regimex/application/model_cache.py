@@ -171,6 +171,7 @@ def _acquire_bundle(
     try:
         if not stat.S_ISREG(os.fstat(lock).st_mode):
             raise ValueError("model cache lock must be a regular file")
+        deadline = time.monotonic() + service.time_budget_seconds
         while True:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -178,6 +179,8 @@ def _acquire_bundle(
             except BlockingIOError:
                 if heartbeat is not None:
                     heartbeat()
+                if time.monotonic() >= deadline:
+                    raise StorageBusy() from None
                 time.sleep(0.05)
         required = model.manifest.size_bytes + sum(
             info.size_bytes for info in model.members.values()

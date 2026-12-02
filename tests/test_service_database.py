@@ -379,6 +379,10 @@ def test_publication_requires_admin_cas_and_has_audit(repository: DatabaseReposi
         second.model_version_id,
         expected_previous=first.model_version_id,
     )
+    with pytest.raises(Conflict, match="immutable"):
+        repository.activate_model(
+            _principal("admin", "admin"), "active", expected_previous=second.model_version_id
+        )
     assert repository.get_active_model() == second
     assert repository.list_models(_principal()) == (first, second)
     with repository.connection() as connection:

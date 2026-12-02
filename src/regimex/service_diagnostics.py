@@ -25,7 +25,7 @@ def _model_probe(settings: ServiceSettings, store: ObjectStore, model: ModelReco
 
     _validate_registered_model(model)
     required = model.manifest.size_bytes + sum(item.size_bytes for item in model.members.values())
-    if required > settings.cache_budget_bytes or required > settings.analysis_scratch_budget_bytes:
+    if required > settings.cache_budget_bytes:
         raise ObjectCapacityError("Model does not fit the configured probe capacity.")
     settings.work_root.mkdir(parents=True, exist_ok=True, mode=0o700)
     started = time.monotonic()
@@ -36,10 +36,13 @@ def _model_probe(settings: ServiceSettings, store: ObjectStore, model: ModelReco
 
     with tempfile.TemporaryDirectory(prefix="doctor-", dir=settings.work_root) as temporary:
         root = Path(temporary)
+        # Workers charge immutable model files to cache capacity, separately from job scratch.
         materialize_bundle(store, model, root / "model", checkpoint=check_deadline)
+        scratch = root / "scratch"
+        scratch.mkdir(mode=0o700)
         actual = supervise_child(
             {"model": model.model_dump(mode="json")},
-            root,
+            scratch,
             limits=ChildLimits(
                 seconds=settings.analysis_time_budget_seconds,
                 memory_bytes=settings.analysis_memory_budget_bytes,
@@ -77,16 +80,14 @@ def diagnose(settings: ServiceSettings) -> DiagnosticReport:
         with psycopg.connect(
             settings.database_dsn.get_secret_value(), connect_timeout=5
         ) as connection:
-            writable = connection.execute(
-                "SELECT current_setting('transaction_read_only')='off'"
-            ).fetchone() == (True,)
+            writable = repository.accepts_writes(connection)
         connected = True
         record(
             "database",
             "passed" if writable else "failed",
             "PostgreSQL accepts writable transactions."
             if writable
-            else "PostgreSQL is read-only. Connect the service to a writable primary.",
+            else "PostgreSQL is read-only for this service. Check the primary and role grants.",
         )
     except psycopg.Error, OSError:
         record(

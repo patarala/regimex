@@ -76,6 +76,7 @@ class ServiceSettings(StrictModel):
             if object_root.is_relative_to(work_root) or work_root.is_relative_to(object_root):
                 raise ValueError("object and working roots must not overlap")
         else:
+            self.s3.validate_store_capacity(self.max_store_bytes)
             lock_root = self.s3.lock_root.resolve()
             if work_root.is_relative_to(lock_root) or lock_root.is_relative_to(
                 work_root / "model-cache"

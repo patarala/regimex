@@ -506,3 +506,15 @@ def test_previous_schema_upgrade_backfills_existing_payloads(
     assert database.get_snapshot(principal(), saved.snapshot_id) == saved
     usage = quotas(database).owner_usage(principal())
     assert (usage.used_bytes, usage.reserved_bytes, usage.available_bytes) == (20, 0, 0)
+
+
+def test_snapshot_over_store_object_limit_does_not_reserve_quota(
+    database: DatabaseRepository, tmp_path: Path
+) -> None:
+    from regimex.service_contracts import CapacityExceeded
+
+    application = service(database, tmp_path)
+    application.store = LocalObjectStore(tmp_path / "small", max_object_bytes=1, max_total_bytes=10)
+    with pytest.raises(CapacityExceeded):
+        application.create_snapshot(principal(), export())
+    assert application.storage_usage(principal()).reserved_bytes == 0

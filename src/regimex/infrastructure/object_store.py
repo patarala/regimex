@@ -85,6 +85,9 @@ class ObjectInfo(StrictModel):
 
 class ObjectStore(Protocol):
     @property
+    def max_object_bytes(self) -> int: ...
+
+    @property
     def scope_id(self) -> str: ...
 
     def put(
@@ -107,6 +110,7 @@ class ObjectStore(Protocol):
         *,
         expected_sha256: str,
         expected_size_bytes: int,
+        expected_version_id: str | None = None,
         checkpoint: Callable[[], None] | None = None,
     ) -> ObjectInfo: ...
 
@@ -560,8 +564,10 @@ class LocalObjectStore:
         self.max_object_bytes = max_object_bytes
         self.max_total_bytes = max_total_bytes
         _absolute_parts(self.root)
-        with self._locked_root(create=True):
-            pass
+        self._root_identity: tuple[int, int] | None = None
+        with self._locked_root(create=True) as root_fd:
+            info = os.fstat(root_fd)
+            self._root_identity = (info.st_dev, info.st_ino)
 
     @property
     def scope_id(self) -> str:
@@ -579,6 +585,12 @@ class LocalObjectStore:
         anchor = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
         try:
             with _child_directory(anchor, _absolute_parts(self.root), create=create) as root:
+                info = os.fstat(root)
+                if (
+                    self._root_identity is not None
+                    and (info.st_dev, info.st_ino) != self._root_identity
+                ):
+                    raise ObjectIntegrityError("Local object store directory identity changed.")
                 lock = os.open(
                     _LOCK_NAME,
                     os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
@@ -733,6 +745,7 @@ class LocalObjectStore:
         *,
         expected_sha256: str,
         expected_size_bytes: int,
+        expected_version_id: str | None = None,
         checkpoint: Callable[[], None] | None = None,
     ) -> ObjectInfo:
         parts = _key_parts(key)
@@ -747,6 +760,8 @@ class LocalObjectStore:
             raise ValueError("materialization destination must be outside the object-store root")
         with self._pinned_object(parts, shared=True, checkpoint=checkpoint) as (_, source):
             version = _stored_version(source)
+            if expected_version_id is not None and version != expected_version_id:
+                raise ObjectIntegrityError("object generation differs from its committed metadata")
             with _local_parent(destination, create=True) as (target_parent, target_name):
                 try:
                     os.stat(target_name, dir_fd=target_parent, follow_symlinks=False)
@@ -910,3 +925,7 @@ class LocalObjectStore:
 
         with self._locked_root() as root:
             visit(root, root=True)
+            if _read_usage(root) != (0, 0):
+                raise ObjectIntegrityError(
+                    "Restore target has stale capacity accounting; run storage-reconcile-local"
+                )

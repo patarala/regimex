@@ -13,7 +13,7 @@ from regimex.storage import json_bytes
 def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
     model = ModelRecord.model_validate_json(json_bytes(payload["model"]))
     predictor, manifest = restore_predictor(
-        root / "model", model, ArchitectureRegistry.discover(), worker_id="doctor"
+        root.parent / "model", model, ArchitectureRegistry.discover(), worker_id="doctor"
     )
     return {
         "model_version_id": manifest.model_version_id,

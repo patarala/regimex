@@ -186,16 +186,27 @@ class DatabaseRepository:
         finally:
             engine.dispose()
 
+    def accepts_writes(self, connection: psycopg.Connection[tuple[object, ...]]) -> bool:
+        # A primary can accept writable transactions while this service login is read-only.
+        return connection.execute(
+            "SELECT current_setting('transaction_read_only')='off' AND NOT EXISTS ("
+            "SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+            "WHERE n.nspname=%s AND c.relname IN "
+            "('regimex_snapshots','regimex_operations','procrastinate_jobs') "
+            "AND NOT has_table_privilege(c.oid,'INSERT'))",
+            (self.schema,),
+        ).fetchone() == (True,)
+
     def readiness(self, *, require_model: bool = False, require_writable: bool = True) -> bool:
         try:
             with self.connection() as connection:
                 row = connection.execute(
                     "SELECT to_regclass('alembic_version'), to_regclass('regimex_operations'), "
-                    "to_regclass('procrastinate_jobs') "
-                    "WHERE NOT %s OR current_setting('transaction_read_only')='off'",
-                    (require_writable,),
+                    "to_regclass('procrastinate_jobs')"
                 ).fetchone()
                 if row is None or any(value is None for value in row):
+                    return False
+                if require_writable and not self.accepts_writes(connection):
                     return False
                 revision = connection.execute("SELECT version_num FROM alembic_version").fetchone()
                 queue_schema = connection.execute(
@@ -609,6 +620,8 @@ class DatabaseRepository:
         self, principal: Principal, model_version_id: str, *, expected_previous: str | None
     ) -> ModelRecord:
         self._admin(principal)
+        if model_version_id == "active":
+            raise Conflict("Activation requires an immutable model version.")
         with self.connection() as connection:
             candidate = connection.execute(
                 "SELECT 1 FROM regimex_training_runs WHERE model_version_id=%s AND NOT external",
@@ -634,7 +647,7 @@ class DatabaseRepository:
         operation_id: UUID | None = None,
     ) -> ModelRecord:
         self._lock(connection, "publication")
-        model = self._model(connection, model_version_id)
+        model = self._model(connection, model_version_id, lock=True)
         row = connection.execute(
             "SELECT model_version_id FROM regimex_deployment WHERE singleton FOR UPDATE"
         ).fetchone()

@@ -250,6 +250,7 @@ class S3ObjectStore:
         if max_object_bytes > _MAX_OBJECT_BYTES:
             raise ValueError("S3 single-part objects are limited to 512 MiB")
         self.config = S3Config.model_validate_json(config.model_dump_json())
+        self.config.validate_store_capacity(max_total_bytes)
         self.root = self.config.lock_root.absolute()
         self.max_object_bytes = max_object_bytes
         self.max_total_bytes = max_total_bytes
@@ -815,6 +816,7 @@ class S3ObjectStore:
         *,
         expected_sha256: str,
         expected_size_bytes: int,
+        expected_version_id: str | None = None,
         checkpoint: Callable[[], None] | None = None,
     ) -> ObjectInfo:
         self._full_key(key)
@@ -847,6 +849,10 @@ class S3ObjectStore:
                     materialized_size=expected_size_bytes,
                     checkpoint=checkpoint,
                 )
+                if expected_version_id is not None and info.version_id != expected_version_id:
+                    raise ObjectIntegrityError(
+                        "object generation differs from its committed metadata"
+                    )
                 if (info.size_bytes, info.sha256) != (expected_size_bytes, expected_sha256):
                     raise ObjectIntegrityError(
                         "stored object differs from expected size or SHA-256"
@@ -934,6 +940,7 @@ class S3ObjectStore:
                     except FileNotFoundError:
                         if not provider_drained:
                             continue
+                        self._require_no_payload(client, key)
                         missing += 1
                     else:
                         self._verify_pending(client, write, info)
@@ -954,15 +961,18 @@ class S3ObjectStore:
                 raise ObjectConflictError("Reconcile the pending S3 write before deleting its key")
 
     def assert_payload_absent(self, key: str) -> None:
-        prefix = self._full_key(key)
+        self._full_key(key)
         with self._access(shared=True) as (_, db):
             self._require_settled(db, key)
-            # A delete marker can hide retained payload generations from HEAD.
-            if any(
-                row.key == key and not row.is_delete_marker
-                for row in self._inventory(self._ready(), prefix=prefix)
-            ):
-                raise ObjectConflictError("Another object generation occupies the removed key.")
+            self._require_no_payload(self._ready(), key)
+
+    def _require_no_payload(self, client: _Client, key: str) -> None:
+        # A delete marker can hide retained payload generations from HEAD.
+        if any(
+            row.key == key and not row.is_delete_marker
+            for row in self._inventory(client, prefix=self._full_key(key))
+        ):
+            raise ObjectConflictError("Another object generation occupies the removed key.")
 
     def _delete_version(self, client: _Client, expected: ObjectInfo) -> None:
         self._request(
@@ -1016,7 +1026,7 @@ class S3ObjectStore:
                     )
                     if len(result) > self.config.max_inventory_entries:
                         raise ObjectCapacityError("S3 inventory exceeds its configured entry limit")
-            if not _truncated(response.get("IsTruncated", False)):
+            if not _truncated(response.get("IsTruncated")):
                 return tuple(sorted(result, key=lambda item: (item.key, item.version_id)))
             next_marker = (
                 _string(response.get("NextKeyMarker"), bound=1024),
@@ -1063,7 +1073,7 @@ class S3ObjectStore:
                     raise ObjectCapacityError(
                         "S3 multipart inventory exceeds its configured entry limit"
                     )
-            if not _truncated(response.get("IsTruncated", False)):
+            if not _truncated(response.get("IsTruncated")):
                 return tuple(sorted(result, key=lambda item: (item.key, item.upload_id)))
             next_marker = (
                 _string(response.get("NextKeyMarker"), bound=1024),

@@ -36,12 +36,16 @@ def record_training_progress(root: Path) -> Iterator[Callable[[dict[str, JsonVal
         if disabled:
             return
         try:
+            data = json_bytes(row)
+            if len(data) > _MAX_LINE_BYTES:
+                return
             if stream is None:
                 stream = (root / PROGRESS_FILENAME).open("xb", buffering=0)
-            data = json_bytes(row)
-            if len(data) > _MAX_LINE_BYTES or stream.write(data) != len(data):
+            if stream.write(data) != len(data):
                 disabled = True
-        except OSError, ValueError, TypeError:
+        except ValueError, TypeError:
+            return
+        except OSError:
             # The model and its final history can still be saved if live reporting fails.
             disabled = True
 

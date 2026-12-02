@@ -1,7 +1,7 @@
 """Transactional review, reference checks and durable deletion receipts."""
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Annotated, cast
 from uuid import UUID, uuid4
 
@@ -267,7 +267,7 @@ class DeletionRepository:
             if outstanding is not None and cast(int, outstanding[0]) >= 100:
                 raise CapacityExceeded("Too many open deletion previews; wait for them to expire.")
             selected = self._selection(connection, principal, target_kind, target_id, weight)
-            now = datetime.now(UTC)
+            now = self.database._now(connection)
             preview = DeletionPreview(
                 plan_id=uuid4(),
                 sha256="0" * 64,
@@ -380,7 +380,7 @@ class DeletionRepository:
             raise Conflict("Only model weight deletion can archive a training run.")
         if applied:
             return plan
-        if plan.preview.expires_at <= datetime.now(UTC):
+        if plan.preview.expires_at <= self.database._now(connection):
             raise Conflict("The deletion preview expired; review the current resources again.")
         if plan.store_scope_id != store_scope_id:
             raise Conflict(

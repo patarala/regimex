@@ -687,3 +687,74 @@ def test_initial_schema_registers_object_claims_and_preserves_them_on_migrate(
         )
         database._object(connection, info)
     assert context.store.stat(info.key) == info
+
+
+def test_oversized_first_orphan_does_not_block_smaller_candidates(context: Context) -> None:
+    large = upload(context, "a-large", b"12345")
+    small = upload(context, "b-small", b"12")
+    service = RetentionService(
+        context.repository,
+        context.store,
+        clock=context.clock,
+        limits=RetentionLimits(max_verified_bytes=2),
+    )
+    plan = service.plan(context.principal, attestation=stopped())
+    assert [entry.object for entry in plan.objects] == [small]
+    assert service.apply(
+        context.principal, plan.plan_id, expected_sha256=plan.sha256, attestation=stopped()
+    ).complete
+    with pytest.raises(CapacityExceeded, match="verification exceeds"):
+        service.plan(context.principal, attestation=stopped())
+    assert context.store.stat(large.key) == large
+
+
+def test_verification_that_crosses_retention_deadline_preserves_object(
+    context: Context,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    info = upload(context, "long-read")
+    plan = context.service.plan(context.principal, attestation=stopped())
+    stat_version = context.store.stat_version
+    expired = False
+
+    def verify(key: str, version: str) -> ObjectInfo:
+        nonlocal expired
+        expired = True
+        return stat_version(key, version)
+
+    def check(_deadline: float) -> None:
+        if expired:
+            raise CapacityExceeded("Offline retention exceeded its wall-time limit.")
+
+    monkeypatch.setattr(context.store, "stat_version", verify)
+    monkeypatch.setattr(context.service, "_check_time", check)
+    with pytest.raises(CapacityExceeded, match="wall-time"):
+        context.service.apply(
+            context.principal, plan.plan_id, expected_sha256=plan.sha256, attestation=stopped()
+        )
+    assert context.store.stat(info.key) == info
+
+
+def test_only_delete_marker_does_not_charge_absent_payload(
+    context: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from regimex.infrastructure.object_inventory import StoredVersion
+    from regimex.infrastructure.storage_quotas import StorageQuotaRepository
+
+    quotas = StorageQuotaRepository(context.repository.database)
+    info = ObjectInfo(key="marker-only", size_bytes=7, sha256="1" * 64, version_id="reservation")
+    quotas.reserve(context.principal.owner_id, "source", info)
+    marker = StoredVersion(
+        key=info.key,
+        version_id="marker",
+        size_bytes=0,
+        last_modified=stopped().stopped_at,
+        is_delete_marker=True,
+    )
+    monkeypatch.setattr(context.store, "inventory", lambda: (marker,))
+    plan = context.service.plan(context.principal, attestation=stopped())
+    assert quotas.owner_usage(context.principal).reserved_bytes == 7
+    context.service.apply(
+        context.principal, plan.plan_id, expected_sha256=plan.sha256, attestation=stopped()
+    )
+    assert quotas.owner_usage(context.principal).reserved_bytes == 0
