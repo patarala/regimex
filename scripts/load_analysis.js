@@ -1,21 +1,21 @@
 import { fail, sleep } from "k6";
 import exec from "k6/execution";
+import { SharedArray } from "k6/data";
 import http from "k6/http";
 import { Counter, Trend } from "k6/metrics";
 
-import { checkAnalysisJob, checkResult, checkStatus, integer, loadTarget, rejectionCode, validDigest } from "./load_checks.js";
+import { checkAnalysisJob, checkResult, checkStatus, expectedBundle, expectedPolicy, integer, loadTarget, rejectionCode, validDigest } from "./load_checks.js";
 
 const api = loadTarget();
 const model = __ENV.REGIMEX_LOAD_MODEL;
 if (!model || model === "active") throw new Error("Set REGIMEX_LOAD_MODEL to an immutable model version");
-const expectedBundle = __ENV.REGIMEX_LOAD_EXPECTED_BUNDLE_SHA256;
-const expectedPolicy = __ENV.REGIMEX_LOAD_EXPECTED_POLICY_SHA256;
-for (const digest of [expectedBundle, expectedPolicy]) {
-  if (digest !== undefined && !validDigest(digest)) throw new Error("Invalid expected model digest");
-}
 const token = __ENV.REGIMEX_LOAD_TOKEN;
-const exportsRaw = [42, 43, 44, 45].map(seed => open(`${__ENV.REGIMEX_LOAD_DIR}/market-${seed}.json`));
+if (!token) throw new Error("Set REGIMEX_LOAD_TOKEN before starting the workload");
+const exportsRaw = new SharedArray("matrix exports", () =>
+  [42, 43, 44, 45].map(seed => open(`${__ENV.REGIMEX_LOAD_DIR}/market-${seed}.json`))
+);
 const phase = __ENV.REGIMEX_LOAD_PHASE || "analysis";
+if (!["analysis", "warmup", "serial", "parallel", "sustained"].includes(phase)) throw new Error("Unknown analysis load phase");
 const sustained = phase === "sustained";
 const resultTimeoutMs = 180_000;
 const drainTime = "3m30s";
@@ -86,6 +86,8 @@ const scenarios = sustained ? {
 
 export const options = {
   scenarios, thresholds,
+  // Four registrations and their verification requests each have a 15-second deadline.
+  setupTimeout: "3m",
   hosts: { localhost: "127.0.0.1" },
   maxRedirects: 0,
   systemTags: ["name", "method", "status", "scenario", "error_code", "expected_response"],
@@ -128,21 +130,23 @@ export function setup() {
     for (const counter of [sampleFailed, firstSamples, secondSamples, drainSamples]) counter.add(0);
     if (ownerCount("active") !== 0) fail("The sustained profile needs a dedicated idle test owner");
   }
-  return exportsRaw.map(raw => {
+  const snapshots = [];
+  for (const raw of exportsRaw) {
     const input = JSON.parse(raw);
     // Upload the original bytes so JSON number formatting preserves the export digest.
     const snapshot = request("save snapshot", "/snapshots", 201, raw).json();
     if (typeof snapshot.snapshot_id !== "string" || !snapshot.snapshot_id || snapshot.content_sha256 !== input.content_sha256) fail("Saved snapshot differs from input");
     const path = `/analyses?snapshot_id=${snapshot.snapshot_id}&limit=1`;
     const history = request("snapshot history", path, 200).json();
-    return {
+    snapshots.push({
       id: snapshot.snapshot_id, digest: input.content_sha256, grid: input.time_grid,
       source: input.source, instruments: input.instruments,
       latest: history.items.length ? {
         id: history.items[0].analysis_id, time: creationTime(history.items[0].job.created_at),
       } : null,
-    };
-  });
+    });
+  }
+  return snapshots;
 }
 
 export function sampleQueue() {
@@ -220,7 +224,7 @@ function submitAndVerify(snapshot) {
     analysis = request("poll analysis", path, 200).json();
     checkStatus(analysis, { id, operation, snapshot, pinned: resolved });
   }
-  if (!analysis.result_available) fail("Successful analysis has no result");
+  if (analysis.result_available !== true || analysis.report_available !== true) fail("Successful analysis has incomplete published output");
   if (Date.now() - start >= resultTimeoutMs) fail(`Analysis ${id} timed out`);
   const result = request("download result", path + "/result", 200);
   const elapsed = Date.now() - start;

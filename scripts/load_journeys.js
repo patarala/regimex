@@ -1,8 +1,9 @@
 import { fail, sleep } from "k6";
 import exec from "k6/execution";
+import { SharedArray } from "k6/data";
 import http from "k6/http";
 import { Counter, Trend } from "k6/metrics";
-import { checkAnalysisJob, checkResult, checkStatus, integer, loadTarget, rejectionCode, validDigest } from "./load_checks.js";
+import { checkAnalysisJob, checkResult, checkStatus, expectedBundle, expectedPolicy, integer, loadTarget, rejectionCode, validDigest } from "./load_checks.js";
 
 const api = loadTarget();
 const model = __ENV.REGIMEX_LOAD_MODEL;
@@ -17,9 +18,24 @@ const actions = { contention, burst, replay, browse, cancel, uploads };
 if (!Object.hasOwn(actions, scenario)) throw Error("Unknown load journey");
 const burstSize = integer("REGIMEX_LOAD_BURST_PER_OWNER", 4, 12, 2);
 const iterations = scenario === "browse" ? 12 : 1;
-const raw = {};
 const fixtures = JSON.parse(open(`${__ENV.REGIMEX_LOAD_DIR}/../inputs.json`));
-for (const kind of Object.keys(fixtures)) raw[kind] = open(`${__ENV.REGIMEX_LOAD_DIR}/${kind}.json`);
+const kinds = Object.keys(fixtures);
+const inputs = new SharedArray("journey exports", () => kinds.map(kind => {
+  const raw = open(`${__ENV.REGIMEX_LOAD_DIR}/${kind}.json`);
+  const {content_sha256, time_grid, instruments, source} = JSON.parse(raw);
+  const plan = fixtures[kind];
+  if (!validDigest(content_sha256) || content_sha256 !== plan.content_sha256 ||
+      time_grid.step_count !== plan.steps || instruments.length !== plan.instruments) {
+    throw Error(`The ${kind} export differs from the planned workload`);
+  }
+  return {raw, digest: content_sha256, grid: time_grid, instruments, source};
+}));
+
+function inputFor(kind) {
+  const index = kinds.indexOf(kind);
+  if (index < 0) fail(`Missing journey input: ${kind}`);
+  return inputs[index];
+}
 
 const completed = new Counter("journeys_verified");
 const drained = new Counter("idle_owners_after_journey");
@@ -48,7 +64,8 @@ export const options = {
     },
   },
   setupTimeout: "4m",
-  teardownTimeout: "20s",
+  // Each owner gets a separate 30-second queue request during teardown.
+  teardownTimeout: "65s",
   thresholds,
   maxRedirects: 0,
   batch: 2 * burstSize,
@@ -87,22 +104,22 @@ function list(owner, name, path) {
   return items;
 }
 
-function savedSnapshot(response, owner, kind, start) {
+function savedSnapshot(response, owner, kind, start, input) {
   if (response.status !== 201) fail(`Upload for ${owner} returned HTTP ${response.status}`);
   const saved = response.json();
-  const parsed = JSON.parse(raw[kind]);
   uploadLatency.add(response.timings.duration, { owner, kind });
-  if (!saved.snapshot_id || saved.content_sha256 !== parsed.content_sha256) fail("Snapshot differs from uploaded input");
+  if (!saved.snapshot_id || saved.content_sha256 !== input.digest) fail("Snapshot differs from uploaded input");
   return {
-    id: saved.snapshot_id, digest: saved.content_sha256, grid: parsed.time_grid,
-    source: parsed.source, instruments: parsed.instruments, owner, kind, start,
+    id: saved.snapshot_id, digest: saved.content_sha256, grid: input.grid,
+    source: input.source, instruments: input.instruments, owner, kind, start,
   };
 }
 
 function upload(owner, kind) {
   const start = Date.now();
-  const response = request(owner, "upload snapshot", "/snapshots", raw[kind], 201);
-  return savedSnapshot(response, owner, kind, start);
+  const input = inputFor(kind);
+  const response = request(owner, "upload snapshot", "/snapshots", input.raw, 201);
+  return savedSnapshot(response, owner, kind, start, input);
 }
 
 function submission(snapshot, key, allowRefusal = false) {
@@ -117,8 +134,8 @@ function jobFrom(response, snapshot, start) {
   checkAnalysisJob(view.job, view.analysis_id);
   if (!view.analysis_id || !view.job.operation_id || view.snapshot_id !== snapshot.id || view.snapshot_sha256 !== snapshot.digest ||
       pinned?.model_version_id !== model || !validDigest(pinned.bundle_sha256) || !validDigest(pinned.inference_policy_sha256) ||
-      (__ENV.REGIMEX_LOAD_EXPECTED_BUNDLE_SHA256 && pinned.bundle_sha256 !== __ENV.REGIMEX_LOAD_EXPECTED_BUNDLE_SHA256) ||
-      (__ENV.REGIMEX_LOAD_EXPECTED_POLICY_SHA256 && pinned.inference_policy_sha256 !== __ENV.REGIMEX_LOAD_EXPECTED_POLICY_SHA256)) {
+      (expectedBundle && pinned.bundle_sha256 !== expectedBundle) ||
+      (expectedPolicy && pinned.inference_policy_sha256 !== expectedPolicy)) {
     fail("Accepted analysis differs from requested snapshot or model");
   }
   const job = { id: view.analysis_id, operation: view.job.operation_id, snapshot, pinned, start };
@@ -149,7 +166,7 @@ function isDone(job) {
   checkDeadline(start);
   checkStatus(view, job);
   if (view.job.state === "succeeded") {
-    if (!view.result_available) fail("Successful job has no result");
+    if (view.result_available !== true || view.report_available !== true) fail("Successful job has incomplete published output");
     const response = request(snapshot.owner, "download result", path + "/result");
     const ended = Date.now();
     checkDeadline(start, ended);
@@ -274,6 +291,8 @@ function burst(state) {
 function replay(state) {
   const anchor = state.first.anchor;
   if (upload("first", "anchor").id !== anchor.id) fail("Repeated snapshot upload created a new snapshot");
+  const historyPath = `/analyses?snapshot_id=${encodeURIComponent(anchor.id)}&limit=2`;
+  const previous = list("first", "original snapshot history", historyPath);
   const key = crypto.randomUUID();
   const start = Date.now();
   requested.add(1, { owner: anchor.owner, kind: anchor.kind });
@@ -288,7 +307,9 @@ function replay(state) {
           jobs.push(job);
           accepted.add(1, { owner: "first", kind: anchor.kind });
         }
-        if (original && (original.id !== job.id || original.operation !== job.operation)) {
+        if (original && (original.id !== job.id || original.operation !== job.operation ||
+            original.pinned.bundle_sha256 !== job.pinned.bundle_sha256 ||
+            original.pinned.inference_policy_sha256 !== job.pinned.inference_policy_sha256)) {
           errors.push("Concurrent retries created distinct operations");
         }
       } catch (error) {
@@ -303,12 +324,15 @@ function replay(state) {
     submit(jobs, state.second.anchor, key);
   });
   const late = jobFrom(send(submission(anchor, key)), anchor, start);
-  if (late.id !== first.id || late.operation !== first.operation) {
+  if (late.id !== first.id || late.operation !== first.operation ||
+      late.pinned.bundle_sha256 !== first.pinned.bundle_sha256 ||
+      late.pinned.inference_policy_sha256 !== first.pinned.inference_policy_sha256) {
     if (late.id !== first.id) accepted.add(1, { owner: anchor.owner, kind: anchor.kind });
     finish(late.id === first.id ? [] : [late], ["Completed request replay changed identity"]);
   }
-  const rows = list("first", "snapshot history", `/analyses?snapshot_id=${anchor.id}&limit=100`);
-  if (rows.length !== 1 || rows[0].analysis_id !== first.id) fail("Snapshot history contains an extra submission");
+  const rows = list("first", "snapshot history", historyPath);
+  if (rows.length !== (previous.length ? 2 : 1) || rows[0].analysis_id !== first.id ||
+      (previous.length && rows[1].analysis_id !== previous[0].analysis_id)) fail("Snapshot history contains an extra submission");
 }
 
 function browse(state) {
@@ -321,12 +345,12 @@ function browse(state) {
   }
   const detail = request(owner, "analysis details", `/analyses/${job.id}`).json();
   checkStatus(detail, job);
-  if (!detail.report_available || !detail.result_available) {
+  if (detail.job.state !== "succeeded" || detail.report_available !== true || detail.result_available !== true) {
     fail("Workspace detail is incomplete");
   }
   const report = request(owner, "download report", `/analyses/${job.id}/report`);
   if (String(report.headers["Content-Type"]).split(";")[0].trim().toLowerCase() !== "text/html" ||
-      !/^\s*<!doctype html>/i.test(report.body)) {
+      (!/^\s*<!doctype html>/i.test(report.body) || !/<\/html>\s*$/i.test(report.body))) {
     fail("Expected an HTML report");
   }
   if (report.headers["Content-Disposition"] !== `attachment; filename="regimex-analysis-${job.id}.html"`) {
@@ -350,10 +374,10 @@ function cancel(state) {
 }
 
 function uploads() {
-  const items = owners.flatMap(owner => ["short", "long"].map(kind => ({ owner, kind })));
-  const requests = items.map(({ owner, kind }) => message(owner, "concurrent upload", "/snapshots", raw[kind], [201]));
+  const items = owners.flatMap(owner => ["short", "long"].map(kind => ({ owner, kind, input: inputFor(kind) })));
+  const requests = items.map(({ owner, input }) => message(owner, "concurrent upload", "/snapshots", input.raw, [201]));
   const start = Date.now();
-  const snapshots = http.batch(requests).map((r, i) => savedSnapshot(r, items[i].owner, items[i].kind, start));
+  const snapshots = http.batch(requests).map((r, i) => savedSnapshot(r, items[i].owner, items[i].kind, start, items[i].input));
   if (new Set(snapshots.map(s => s.id)).size !== items.length) fail("Distinct owner/snapshot pairs shared an ID");
   for (const [i, response] of http.batch(requests).entries()) {
     if (response.status !== 201 || response.json().snapshot_id !== snapshots[i].id || response.json().content_sha256 !== snapshots[i].digest) fail("Repeated upload changed snapshot identity");

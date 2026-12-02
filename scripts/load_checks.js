@@ -26,8 +26,17 @@ export function loadTarget() {
   return `${scheme}://${host}:${port}/api/v1`;
 }
 
-const expectedRuntime = __ENV.REGIMEX_LOAD_EXPECTED_RUNTIME
-  ? JSON.parse(__ENV.REGIMEX_LOAD_EXPECTED_RUNTIME) : null;
+const rawRuntime = __ENV.REGIMEX_LOAD_EXPECTED_RUNTIME;
+const expectedRuntime = rawRuntime === undefined ? null : JSON.parse(rawRuntime);
+if (rawRuntime !== undefined && (!expectedRuntime || typeof expectedRuntime !== "object" || Array.isArray(expectedRuntime))) {
+  throw Error("The expected inference runtime must be a JSON object");
+}
+
+export const expectedBundle = __ENV.REGIMEX_LOAD_EXPECTED_BUNDLE_SHA256;
+export const expectedPolicy = __ENV.REGIMEX_LOAD_EXPECTED_POLICY_SHA256;
+for (const digest of [expectedBundle, expectedPolicy]) {
+  if (digest !== undefined && !validDigest(digest)) throw Error("Invalid expected model digest");
+}
 
 const classNames = ["sideways", "growth", "decline"];
 

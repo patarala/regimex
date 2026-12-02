@@ -20,13 +20,16 @@ async function loadClient(env = {}, file = "load_analysis.js") {
   const context = vm.createContext({
     Date: { now: () => clock.now(), parse: Date.parse }, console: { log() {} },
     __ENV: { REGIMEX_LOAD_PHASE: "sustained", REGIMEX_LOAD_DURATION_SECONDS: "10",
-      REGIMEX_LOAD_MODEL: "fixture-model", ...env },
-    open: name => name.endsWith("/inputs.json") ? '{"anchor":{},"short":{},"long":{}}' : JSON.stringify({ content_sha256: "ab".repeat(32), instruments: [], time_grid: { step_count: 256 },
+      REGIMEX_LOAD_MODEL: "fixture-model", REGIMEX_LOAD_TOKEN: "first-token", ...env },
+    open: name => name.endsWith("/inputs.json") ? JSON.stringify(Object.fromEntries(
+      ["anchor", "short", "long"].map(kind => [kind, {content_sha256: "ab".repeat(32), steps: 256, instruments: 0}])
+    )) : JSON.stringify({ content_sha256: "ab".repeat(32), instruments: [], time_grid: { step_count: 256 },
       source: { run_id: name } }), crypto: { randomUUID: () => "fixture-key" },
   });
   const dependencies = {
     k6: { fail(message) { throw Error(message); }, sleep() {} },
     "k6/http": { default: http },
+    "k6/data": { SharedArray: class { constructor(_name, initialize) { return initialize(); } } },
     "k6/execution": { default: execution },
     "k6/metrics": { Counter: Metric, Trend: Metric },
   };
@@ -104,7 +107,7 @@ test("a terminal status received after the deadline does not start a download", 
     if (method === "POST") return {status: 202, json: () => view};
     assert.ok(!url.endsWith("/result"), "the download must not begin outside its deadline");
     now = 180000;
-    return {status: 200, json: () => ({...view, result_available: true, job: {...job, state: "succeeded"}})};
+    return {status: 200, json: () => ({...view, report_available: true, result_available: true, job: {...job, state: "succeeded"}})};
   };
   assert.throws(() => client.default([snapshot]), /timed out/);
 });
@@ -168,7 +171,7 @@ test("a verified result needs the resolved model and a complete classification o
         state: intake ? "queued" : "succeeded", launch_source: intake ? intakeSource : pollSource };
       const view = { analysis_id: "analysis", snapshot_id: snapshot.id, snapshot_sha256: snapshot.digest,
         source_id: "exchange", run_id: "run-1", source_snapshot_id: "close",
-        instrument_ids: ["ETH/USD"], step_count: 2, result_available: !intake, job };
+        instrument_ids: ["ETH/USD"], step_count: 2, report_available: !intake, result_available: !intake, job };
       changeView(view, intake);
       return { status: intake ? 202 : 200, json: () => view };
     };
@@ -305,7 +308,7 @@ test("burst records refusals and checks admitted jobs after submission and polli
     const view = admitted.get(id);
     if (name === "poll analysis") {
       polled.push(id);
-      return {status: 200, json: () => ({...view, result_available: id !== "job-1",
+      return {status: 200, json: () => ({...view, report_available: id !== "job-1", result_available: id !== "job-1",
         job: {...view.job, state: id === "job-1" ? "failed" : "succeeded"}})};
     }
     assert.equal(name, "download result");
@@ -353,7 +356,7 @@ test("journey deadlines include the terminal poll and the result download", asyn
           } else {
             if (owner === "first") now = pollEnd;
             view.job.state = "succeeded";
-            view.result_available = true;
+            view.report_available = view.result_available = true;
           }
           return {status: 200, json: () => view};
         case "download result":
@@ -392,7 +395,7 @@ test("browse setup verifies the first owner's job after the second submission fa
       case "upload snapshot": return {status: 201, timings: {duration: 1},
         json: () => ({snapshot_id: owner, content_sha256: digest})};
       case "submit analysis": return owner === "first" ? {status: 202, json: () => view} : {status: 500};
-      case "poll analysis": return {status: 200, json: () => ({...view, result_available: true,
+      case "poll analysis": return {status: 200, json: () => ({...view, report_available: true, result_available: true,
         job: {...view.job, state: "succeeded"}})};
       case "download result": return {status: 200, json: () => ({...view, result_version: "2.0", model,
         class_names: ["sideways", "growth", "decline"], source: {run_id: "inputs/anchor.json"},
@@ -422,7 +425,8 @@ test("two-owner journeys require distinct owners even when the tokens differ", a
 test("a retry must return the original analysis and operation even with two HTTP 202s", async () => {
   const { client, http } = await testJourney("replay");
   const snap = { owner: "first", id: "first-anchor", kind: "anchor", digest: "ab".repeat(32) };
-  http.request = () => ({ status: 201, timings: { duration: 1 }, json: () => ({ snapshot_id: snap.id, content_sha256: snap.digest }) });
+  http.request = method => method === "GET" ? {status: 200, json: () => []} :
+    {status: 201, timings: {duration: 1}, json: () => ({snapshot_id: snap.id, content_sha256: snap.digest})};
   http.batch = requests => {
     assert.equal(requests.length, 2);
     assert.equal(requests[0].params.headers["Idempotency-Key"], requests[1].params.headers["Idempotency-Key"]);
