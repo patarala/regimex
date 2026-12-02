@@ -55,8 +55,9 @@ two frozen models on this simulator.
 
 At revision `8c9bb32`, these commands fit the original models with generator
 4.0 and automatic reference policy 3.0, then compute the **pooled** interval.
-Use a new fit directory. Keep it to reproduce the second calculation with the
-same five models.
+Both calculations use two CPU threads. If your environment sets
+`OMP_THREAD_LIMIT`, it must allow at least two. Use a new fit directory and
+keep it for the second calculation.
 
 ```sh
 uv run --locked --extra ml python scripts/compare_tcn_widths.py var/tcn-widths
@@ -73,6 +74,7 @@ inventory of previously used seeds and observations, pass `--exposure-index PATH
 ```sh
 fit=/path/to/original/tcn-widths
 replay=var/tcn-widths-stratified
+mkdir -p var
 mkdir "$replay"
 cp -R "$fit/dataset.json" "$fit/baseline" "$fit"/tcn-*-channels "$fit"/*-validation.json "$replay/"
 uv run --locked --extra ml python scripts/confirm_tcn_widths.py "$replay"

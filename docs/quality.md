@@ -27,6 +27,12 @@
   includes a Segment MoE with a pretrained drift expert. A new
   [workspace fit](models.md#segment-moe) trains both experts and the gate from scratch.
 
+If a historical PyTorch evaluation ran in a worker limited to one OpenMP
+thread while the model requested two or more, its saved score can reflect
+incorrect predictions. Re-submitting the same validation request returns the
+recorded evaluation. For a fit with automatic exchange references, you can
+independently [score the original weights and validation exports offline](cli.md#compare-training-and-independent-scores).
+
 ## Read the metrics
 
 **Interval macro-F1** measures whether a model finds whole periods of growth,

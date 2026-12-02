@@ -403,6 +403,13 @@ For a thread-count change alone the CLI also accepts `--threads N`. Each saved
 analysis records its resolved inference policy. Registering an existing model
 version with a different policy returns a conflict.
 
+For CPU models using PyTorch, a process-level `OMP_THREAD_LIMIT` must allow
+the requested number of threads. For local training, allow enough for both
+the fit and the verification prediction. If your environment permits only
+one thread, set both runtimes to one before starting the fit. For a
+multi-threaded run, leave `OMP_DYNAMIC` unset or set it to `FALSE` so OpenMP
+keeps the team size PyTorch requests.
+
 The inference setting `model_cache_budget_bytes` defaults to 512 MiB. Regimex
 checks the bundle size at registration. The forest also checks the size of its
 decoded tree arrays before inference. The service setting
