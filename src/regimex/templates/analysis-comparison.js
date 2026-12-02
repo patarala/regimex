@@ -27,6 +27,7 @@
   let drag = null;
   let brush = null;
   let cursor = null;
+  let inspected = null;
   function visibleDuration() {
     return stop === count ? count - 1 - start + axis.lastBinFraction : stop - start;
   }
@@ -183,6 +184,8 @@
   function inspect(step) {
     const series = data.series[selected];
     step = Math.max(start, Math.min(stop - 1, step));
+    if (inspected === step) return;
+    inspected = step;
     $("inspect-step").value = String(step);
     const labels = series.intervals.map((intervals) =>
       stateLabel(intervals.find((item) => item.start <= step && item.stop > step).state));
@@ -198,7 +201,7 @@
       cursor.setAttribute("x2", center(step));
     }
   }
-  function render() {
+  function render(step = start) {
     const series = data.series[selected];
     const instrument = series.instrument;
     svg.replaceChildren(
@@ -236,7 +239,8 @@
     $("inspect-step").min = String(start);
     $("inspect-step").max = String(stop - 1);
     $("range-error").hidden = true;
-    inspect(start);
+    inspected = null;
+    inspect(step);
   }
   function setRange(a, b) {
     if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b > count || a >= b) {
@@ -302,7 +306,7 @@
   svg.addEventListener("lostpointercapture", cancelDrag);
   $("instrument").addEventListener("change", () => {
     selected = Number($("instrument").value);
-    render();
+    render(inspected ?? start);
   });
   $("range-form").addEventListener("submit", (event) => {
     event.preventDefault();

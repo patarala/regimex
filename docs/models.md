@@ -31,8 +31,8 @@ intervals with the same direction merge.
 A sideways interval means the model found no sustained rise or decline in
 the available prices. It can contain many trades. The report's **Pauses within
 trends** overlay highlights trades that stay near one price inside a predicted
-trend. The highlight appears only in the report. Analysis HTML 3.10 and offline
-report 6.10 fit relative log-price changes and accept a plateau or flank at the
+trend. The highlight appears only in the report. Both report formats fit
+relative log-price changes and accept a plateau or flank at the
 exact minimum price coverage. The overlay measures endpoint change from the
 first and last execution prices in the pause. [Reading the report](usage.md#read-a-report)
 

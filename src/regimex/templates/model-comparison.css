@@ -15,6 +15,9 @@ main {
   margin: 0 auto;
   padding: 28px 24px;
 }
+header, p {
+  overflow-wrap: anywhere;
+}
 header {
   display: flex;
   align-items: baseline;
@@ -103,6 +106,8 @@ dl {
   gap: 4px 12px;
 }
 dt {
+  overflow-wrap: anywhere;
+  min-width: 0;
   font-weight: 600;
 }
 dd {

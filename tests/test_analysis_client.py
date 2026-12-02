@@ -32,9 +32,14 @@ HTML = b"<!doctype html><title>Analysis</title>"
 def reply(status: int, value: object) -> httpx2.Response:
     body = value if isinstance(value, bytes) else json.dumps(value).encode()
     content_type = "text/html" if isinstance(value, bytes) else "application/json"
+    headers = {"Content-Type": content_type, "Content-Length": str(len(body))}
+    if isinstance(value, bytes):
+        headers["Content-Disposition"] = (
+            f'attachment; filename="regimex-analysis-{ANALYSIS_ID}.html"'
+        )
     return httpx2.Response(
         status,
-        headers={"Content-Type": content_type, "Content-Length": str(len(body))},
+        headers=headers,
         stream=httpx2.ByteStream(body),
     )
 
@@ -239,7 +244,11 @@ def test_submit_training_links_the_accepted_run_and_preserves_request_bytes(
             202,
             {
                 "run_id": str(run_id),
-                "job": {"kind": "training", "operation_id": str(run_id)},
+                "job": {
+                    "kind": "training",
+                    "operation_id": str(run_id),
+                    "resource_id": str(run_id),
+                },
                 "polling_url": "https://unrelated.example/",
             },
         )
@@ -265,7 +274,7 @@ def test_submit_training_links_the_accepted_run_and_preserves_request_bytes(
     assert "unrelated" not in result.output
 
 
-@pytest.mark.parametrize("issue", ["evaluation_job", "different_operation"])
+@pytest.mark.parametrize("issue", ["evaluation_job", "different_operation", "different_resource"])
 def test_submit_training_rejects_a_receipt_for_another_job(
     tmp_path: Path, token_file: Path, monkeypatch: pytest.MonkeyPatch, issue: str
 ) -> None:
@@ -273,6 +282,7 @@ def test_submit_training_rejects_a_receipt_for_another_job(
     job = {
         "kind": "evaluation" if issue == "evaluation_job" else "training",
         "operation_id": str(uuid4()) if issue == "different_operation" else run_id,
+        "resource_id": str(uuid4()) if issue == "different_resource" else run_id,
     }
     mock_http(monkeypatch, lambda request: reply(202, {"run_id": run_id, "job": job}))
     path = tmp_path / "training.json"
@@ -471,6 +481,8 @@ def test_rejects_unusable_json_result(
     ("value", "error"),
     [
         (status_for("cancelled"), "cancelled"),
+        (status_for("succeeded", instrument_ids=[]), "schema"),
+        (status_for("succeeded", result_available="no"), "schema"),
         (status_for("succeeded", report_available=False), "without a saved HTML report"),
         (status_for("running", analysis_id=str(uuid4())), "different analysis ID"),
         (status_for("succeeded", job={"resource_id": str(uuid4())}), "schema"),
@@ -674,3 +686,47 @@ def test_submission_replay_after_lost_response(
     result = CliRunner().invoke(app, [*submit, "--idempotency-key", keys[0]])
     assert result.exit_code == 0, result.output
     assert keys[0] == keys[1] and (tmp_path / "report.html").read_bytes() == HTML
+
+
+@pytest.mark.parametrize("field", ["time_grid", "source", "instruments"])
+def test_download_preserves_full_submitted_export_metadata(
+    command: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, field: str
+) -> None:
+    def service(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path.endswith("/snapshots"):
+            return reply(
+                201, {"snapshot_id": SNAPSHOT_ID, "content_sha256": PREDICTION.snapshot_sha256}
+            )
+        if request.url.path.endswith("/analyses"):
+            return reply(202, status_for("succeeded"))
+        data = PREDICTION.model_dump(mode="json")
+        data.update(analysis_id=ANALYSIS_ID, snapshot_id=SNAPSHOT_ID)
+        if field == "time_grid":
+            data[field]["unit"] = "days"
+        elif field == "source":
+            data[field]["configuration_id"] = "different-config"
+        else:
+            data[field][0]["quote_asset"] = "different-currency"
+        return reply(200, data)
+
+    mock_http(monkeypatch, service)
+    result = CliRunner().invoke(app, [*command, "--input", str(EXPORT), "--format", "json"])
+    assert result.exit_code == 1 and "of the export" in result.output
+    assert not (tmp_path / "report.html").exists()
+
+
+@pytest.mark.parametrize("disposition", ["inline", 'attachment; filename="other-analysis.html"'])
+def test_report_download_rejects_an_unrelated_html_page(
+    command: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, disposition: str
+) -> None:
+    def service(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path.endswith("/report"):
+            response = reply(200, HTML)
+            response.headers["Content-Disposition"] = disposition
+            return response
+        return reply(200, status_for("succeeded"))
+
+    mock_http(monkeypatch, service)
+    result = CliRunner().invoke(app, [*command, "--analysis-id", ANALYSIS_ID])
+    assert result.exit_code == 1 and "report attachment" in result.output
+    assert not (tmp_path / "report.html").exists()

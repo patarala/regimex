@@ -7,6 +7,7 @@ import ssl
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from email.message import Message
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Literal
@@ -109,7 +110,11 @@ def _retry_delay(value: str | None, minimum: float) -> float:
 
 
 async def _checked_body(
-    response: httpx2.Response, expected_status: int, media_type: str, limit: int
+    response: httpx2.Response,
+    expected_status: int,
+    media_type: str,
+    limit: int,
+    attachment: str | None,
 ) -> bytes:
     actual_type = response.headers.get("content-type", "").partition(";")[0].lower().strip()
     if response.status_code != expected_status:
@@ -125,6 +130,14 @@ async def _checked_body(
         raise RuntimeError(message)
     if actual_type != media_type:
         raise ValueError(f"Expected a {media_type} response from the service.")
+    if attachment is not None:
+        disposition = Message()
+        disposition["Content-Disposition"] = response.headers.get("content-disposition", "")
+        if (
+            disposition.get_content_disposition() != "attachment"
+            or disposition.get_filename() != attachment
+        ):
+            raise ValueError("The service did not return the requested report attachment.")
     return await _response_bytes(response, limit)
 
 
@@ -138,6 +151,7 @@ async def request(
     command: Literal["analyze", "submit-training"] | None = None,
     media_type: str = "application/json",
     limit: int = _JSON_LIMIT,
+    attachment: str | None = None,
 ) -> bytes:
     headers = {"Accept": media_type}
     if content is not None:
@@ -155,7 +169,9 @@ async def request(
         try:
             async with client.stream(method, path, headers=headers, content=content) as response:
                 if not may_retry or response.status_code not in _RETRYABLE_READ_STATUSES:
-                    return await _checked_body(response, expected_status, media_type, limit)
+                    return await _checked_body(
+                        response, expected_status, media_type, limit, attachment
+                    )
                 delay = _retry_delay(response.headers.get("retry-after"), delay)
         except httpx2.NetworkError, httpx2.TimeoutException, httpx2.RemoteProtocolError:
             if not may_retry:

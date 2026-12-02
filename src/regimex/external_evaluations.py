@@ -2,12 +2,14 @@
 
 import hashlib
 import json
+import math
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
 from regimex.contracts import Identifier, StrictModel
+from regimex.mixed_scores import interval_macro_f1, source_macro_f1
 from regimex.operations import Sha256
 from regimex.storage import read_file
 
@@ -53,6 +55,39 @@ def _controlled_passed(report: dict[str, Any], candidate: str) -> bool:
     return passed
 
 
+def _check_native_counts(
+    report: dict[str, Any], candidate: str, interval: float, point: float | None
+) -> None:
+    if "experiment_counts" not in report:
+        return
+    groups = report["experiment_counts"][candidate]
+    if not isinstance(groups, dict) or not groups or len(groups) != report["experiments"]:
+        raise ValueError("Native experiment count differs from the scored population")
+    pooled = [0] * 20
+    # Native reports store 9 interval counts, 2 short-interval counts, then 9 step counts.
+    for row in groups.values():
+        if (
+            not isinstance(row, list)
+            or len(row) != len(pooled)
+            or any(type(n) is not int or n < 0 for n in row)
+        ):
+            raise ValueError("Invalid native experiment counts")
+        for i, count in enumerate(row):
+            pooled[i] += count
+    segment_counts = [pooled[i : i + 3] for i in (0, 3, 6)]
+    point_counts = [pooled[i : i + 3] for i in (11, 14, 17)]
+    expected = source_macro_f1(point_counts)
+    if not math.isclose(interval_macro_f1(segment_counts), interval, abs_tol=1e-12) or (
+        (point is None) != (expected is None)
+        or (
+            point is not None
+            and expected is not None
+            and not math.isclose(expected, point, abs_tol=1e-12)
+        )
+    ):
+        raise ValueError("Native scores disagree with the per-experiment evidence")
+
+
 def read_external_evaluations(
     manifest_sha256: str,
     *,
@@ -90,6 +125,7 @@ def read_external_evaluations(
                 count = report["experiments"]
                 interval = scores["interval_macro_f1"]
                 point = scores["point_macro_f1"]
+                _check_native_counts(report, candidate, interval, point)
                 passed = report["native_qualified"]
                 if "checks" in report:
                     gates = report["checks"]

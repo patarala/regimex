@@ -21,7 +21,7 @@ from regimex.report_assets import report_assets
 from regimex.report_licenses import license_notices
 from regimex.storage import content_hash, digest, output_directory, write_json
 
-COMPARISON_VERSION = "model-comparison/2.3"
+COMPARISON_VERSION = "model-comparison/2.4"
 Score = Annotated[float, Field(ge=0, le=1)]
 Count = Annotated[int, Field(ge=0)]
 DirectionName = Literal["sideways", "growth", "decline"]
@@ -194,7 +194,29 @@ class _LengthSummary(_Metric):
             or not self.minimum_steps <= self.median_steps <= self.maximum_steps
         ):
             raise ValueError("interval duration statistics are incomplete or unordered")
+        elif self.one_or_two_step_fraction is not None:
+            short = self.one_or_two_step_fraction * self.interval_count
+            nearest_count = round(short)
+            if (
+                not math.isclose(short, nearest_count, rel_tol=0, abs_tol=math.ulp(short))
+                or (nearest_count > 0) != (self.minimum_steps <= 2)
+                or (nearest_count == self.interval_count) != (self.maximum_steps <= 2)
+            ):
+                raise ValueError(
+                    "short interval fraction disagrees with duration counts or extrema"
+                )
         return self
+
+    def covers_steps(self, steps: int) -> bool:
+        if not self.interval_count:
+            return steps == 0
+        assert self.minimum_steps is not None and self.maximum_steps is not None
+        # Both endpoints occur at least once, even when the remaining lengths are unknown.
+        return (
+            self.minimum_steps * (self.interval_count - 1) + self.maximum_steps
+            <= steps
+            <= self.maximum_steps * (self.interval_count - 1) + self.minimum_steps
+        )
 
 
 class _Fragmentation(_Metric):
@@ -287,6 +309,19 @@ class _Confidence(_Metric):
                 raise ValueError("confidence interval requires defined scores in every draw")
             elif len(interval) != 2 or interval[0] > interval[1]:
                 raise ValueError("confidence intervals require two ordered endpoints")
+        if self.segment_draws_pcg64:
+            import numpy as np
+
+            limits = np.quantile(self.segment_draws_pcg64, [0.025, 0.975])
+            if self.segment_macro_f1_percentile_interval is None or any(
+                not math.isclose(saved, calculated, rel_tol=0, abs_tol=1e-12)
+                for saved, calculated in zip(
+                    self.segment_macro_f1_percentile_interval, limits, strict=True
+                )
+            ):
+                raise ValueError(
+                    "stored interval differs from the percentiles of the saved bootstrap draws"
+                )
         return self
 
 
@@ -328,6 +363,13 @@ class _Experiment(_Metric):
             ):
                 raise ValueError("experiment boundary F1 disagrees with its counts")
         matched, false_positive, false_negative = self.typed_boundary_counts
+        timing_matches, extra, missed = self.boundary_counts
+        if (
+            matched > timing_matches
+            or matched + false_positive > timing_matches + extra
+            or matched + false_negative > timing_matches + missed
+        ):
+            raise ValueError("typed transitions must be a subset of timing boundaries")
         if (
             not matched
             <= len(self.typed_boundary_lags)
@@ -412,6 +454,14 @@ class _Evaluation(_Metric):
             or self.confidence_intervals.experiment_count != self.experiment_count
         ):
             raise ValueError("evaluation summary differs from class or experiment metrics")
+        if (
+            not self.experiment_count
+            <= self.instrument_sequence_count
+            <= self.coverage.observed_step_count
+        ):
+            raise ValueError(
+                "instrument series must cover every experiment and contain observed steps"
+            )
         self._validate_mixed_scores()
         if self.evaluation_version != "2.3" and (
             self.confidence_intervals.boundary_f1_undefined_draws is None
@@ -452,6 +502,12 @@ class _Evaluation(_Metric):
             != self.fragmentation.predicted.interval_count
         ):
             raise ValueError("coverage or interval totals disagree with class counts")
+        if not self.fragmentation.reference.covers_steps(reference_steps) or not (
+            self.fragmentation.predicted.covers_steps(self.coverage.predicted_classified_step_count)
+        ):
+            raise ValueError(
+                "interval durations cannot cover the recorded number of classified steps"
+            )
         for key, metrics in (
             ("segment_counts", self.segment_metrics),
             ("point_counts", self.point_metrics),

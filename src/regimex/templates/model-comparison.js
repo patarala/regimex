@@ -4,7 +4,12 @@
   const payload = JSON.parse(document.getElementById("comparison-data").textContent);
   const evaluations = payload.evaluations;
   const first = evaluations[0];
-  const number = value => value === null ? "—" : Number(value).toFixed(3);
+  function number(value) {
+    if (value === null) return "—";
+    if (value !== 0 && Math.abs(value) < 0.0005) return value.toPrecision(2);
+    if (value < 1 && value > 0.9995) return String(value);
+    return value.toFixed(3);
+  }
   const percent = value => value === null ? "—" : `${(100 * value).toFixed(1)}%`;
   const table = (id, headings, rows) => {
     const element = document.createElement("table");
@@ -120,10 +125,10 @@
   ]);
   const selector = document.getElementById("experiment");
   const experiments = [...first.experiment_statistics].sort((a, b) => a.experiment_id.localeCompare(b.experiment_id));
-  experiments.forEach((item, index) => {
+  experiments.forEach(item => {
     const option = document.createElement("option");
     option.value = item.experiment_id;
-    option.textContent = `${index + 1}. ${item.experiment_id.slice(0, 16)}`;
+    option.textContent = item.experiment_id;
     selector.append(option);
   });
   const experiment = () => table("experiment-metrics", ["Model", "Interval macro-F1", "Step macro-F1", "Boundary timing F1", "Typed boundary F1"], evaluations.map(item => {

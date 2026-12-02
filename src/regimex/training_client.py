@@ -16,6 +16,7 @@ from regimex.storage import read_file
 class _TrainingJob(BaseModel):
     kind: Literal["training"]
     operation_id: UUID
+    resource_id: UUID
 
 
 class _AcceptedRun(BaseModel):
@@ -47,6 +48,6 @@ async def submit_training(
             limit=MAX_INPUT_BYTES + 64 * 1024,
         )
         run = _AcceptedRun.model_validate_json(response)
-        if run.job.operation_id != run.run_id:
+        if run.job.operation_id != run.run_id or run.job.resource_id != run.run_id:
             raise ValueError("The service returned a job for a different training run.")
         progress(f"Open in browser: {client.base_url.join(f'/training/{run.run_id}')}")

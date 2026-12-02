@@ -25,7 +25,7 @@ from regimex.model_registry import canonical_architecture_id
 from regimex.observation_availability import known_no_executions
 from regimex.storage import json_bytes
 
-REPORT_VERSION = "6.10"
+REPORT_VERSION = "6.11"
 OBSERVABLE_FIELDS = tuple(
     name for name in Observation.model_fields if name not in {"step", "instrument_id"}
 )
@@ -259,30 +259,34 @@ def inspect_snapshots(
             for snapshot, member in zip(checked, dataset.members, strict=True)
         ):
             raise ValueError("report snapshots differ from ordered dataset membership")
-    predictions = tuple(
-        AnalysisResult.model_validate_json(
-            item if isinstance(item, bytes) else item.model_dump_json()
-        )
-        for item in results
-    )
-    by_hash = {
-        item.snapshot_sha256: original for item, original in zip(predictions, results, strict=True)
-    }
-    if (
-        len(predictions) != len(checked)
-        or len(by_hash) != len(predictions)
-        or set(by_hash) != {source.export.content_sha256 for source in checked}
-    ):
+    if len(results) != len(checked):
         raise ValueError("a report requires exactly one saved result per source snapshot")
-    if any(
-        len({getattr(item, field) for item in predictions}) != len(predictions)
-        for field in ("analysis_id", "snapshot_id")
-    ):
-        raise ValueError("different report snapshots require distinct saved resource identities")
-    model = _model_identity(predictions[0])
-    model_sha256 = content_hash(model)
-    if any(content_hash(_model_identity(item)) != model_sha256 for item in predictions):
-        raise ValueError("report results must use the same immutable model, profile and runtime")
+    by_hash: dict[str, AnalysisResult | bytes] = {}
+    analysis_ids, snapshot_ids = set(), set()
+    model = None
+    model_sha256 = None
+    for original in results:
+        result = AnalysisResult.model_validate_json(
+            original if isinstance(original, bytes) else original.model_dump_json()
+        )
+        if result.snapshot_sha256 in by_hash:
+            raise ValueError("a report requires exactly one saved result per source snapshot")
+        by_hash[result.snapshot_sha256] = original
+        if result.analysis_id in analysis_ids or result.snapshot_id in snapshot_ids:
+            raise ValueError(
+                "different report snapshots require distinct saved resource identities"
+            )
+        analysis_ids.add(result.analysis_id)
+        snapshot_ids.add(result.snapshot_id)
+        settings = _model_identity(result)
+        if model is None:
+            model, model_sha256 = settings, content_hash(settings)
+        elif content_hash(settings) != model_sha256:
+            raise ValueError(
+                "report results must use the same immutable model, profile and runtime"
+            )
+    if set(by_hash) != {source.export.content_sha256 for source in checked}:
+        raise ValueError("a report requires exactly one saved result per source snapshot")
     selected = _select_samples(sorted(names), min(sample_count, len(names)), experiment_id)
     samples: dict[str, tuple[Series, ...]] = {}
     prediction_identities: list[dict[str, JsonValue]] = []

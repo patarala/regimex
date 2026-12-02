@@ -21,7 +21,7 @@ from regimex.data_catalog import (
 from regimex.directions import AnalysisConfig, Direction, DirectionAnnotations
 from regimex.exports import ExportPayloadV2, seal_export
 from regimex.inspection import inspect_snapshots
-from regimex.storage import content_hash, digest
+from regimex.storage import content_hash, digest, json_bytes
 
 
 def source(
@@ -429,14 +429,14 @@ def test_offline_report_preserves_source_identity_and_canonical_symbols(tmp_path
     )
     data = report_data(output)
     assert data["kind"] == "prediction"
-    assert inspection.summary["report_version"] == "6.10"
+    assert inspection.summary["report_version"] == "6.11"
     assert all("events" not in sample.payload() for sample in inspection.samples)
     assert data["samples"] == json.loads(
         json.dumps([{**sample.payload(), "trend_pauses": []} for sample in inspection.samples])
     )
-    assert json.loads((output / "snapshots.json").read_text()) == [
-        item.model_dump(mode="json") for item in sources
-    ]
+    assert (output / "snapshots.json").read_bytes() == json_bytes(
+        [item.model_dump(mode="json") for item in sources]
+    )
     record = json.loads((output / "report-manifest.json").read_text())
     assert record["version"] == "report-manifest/1.0"
     assert record["source_sha256"] == inspection.summary["source_content_sha256"]
@@ -450,9 +450,9 @@ def test_offline_report_preserves_source_identity_and_canonical_symbols(tmp_path
     assert (output / "plotly.min.js").read_bytes() == plotly_js.read_bytes()
     assert not tuple(output.glob("*.png"))
     assert "matplotlib_version" not in record
-    assert json.loads((output / "results.json").read_text()) == [
-        item.model_dump(mode="json") for item in predictions(sources)
-    ]
+    assert (output / "results.json").read_bytes() == json_bytes(
+        [item.model_dump(mode="json") for item in predictions(sources)]
+    )
     html = (output / "index.html").read_text()
     assert 'src="plotly.min.js"' in html and "https://" not in html
     assert "Dataset checks" not in html and 'id="diagnostics"' not in html
@@ -488,3 +488,21 @@ def test_blind_review_exports_no_automatic_labels_or_seed_metadata(tmp_path: Pat
     assert not (output / "export.json").exists()
     with pytest.raises(ValueError):
         DirectionAnnotations.model_validate_json((output / "annotation-draft.json").read_bytes())
+
+
+def test_multi_export_validation_releases_parsed_result_grids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sources = tuple(source(i) for i in range(10))
+    raw = tuple(result.model_dump_json().encode() for result in predictions(sources))
+    original = AnalysisResult.model_validate_json
+    seen: list[weakref.ReferenceType[AnalysisResult]] = []
+
+    def track(data: bytes | str) -> AnalysisResult:
+        parsed = original(data)
+        seen.append(weakref.ref(parsed))
+        assert sum(ref() is not None for ref in seen) <= 3
+        return parsed
+
+    monkeypatch.setattr(AnalysisResult, "model_validate_json", track)
+    assert len(inspect_snapshots(sources, results=raw, sample_count=1).samples) == 1

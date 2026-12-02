@@ -147,11 +147,21 @@ def test_model_comparison_tables_follow_system_theme_offline(browser: Any, tmp_p
     from regimex.comparison import render_model_comparison
 
     target = tmp_path / "models"
-    render_model_comparison((evaluation("baseline"), evaluation("tcn")), target)
-    page = browser.new_page(offline=True, color_scheme="dark")
+    first, second = evaluation("baseline" + "x" * 100), evaluation("tcn")
+    identifier = "exchange-run-with-shared-prefix-2026-26"
+    for record in (first, second):
+        details: Any = record["experiment_statistics"]
+        details[0]["experiment_id"] = identifier
+        record["reference_policy"] = "policy" + "x" * 100
+    render_model_comparison((first, second), target)
+    page = browser.new_page(
+        offline=True, color_scheme="dark", viewport={"width": 390, "height": 800}
+    )
     try:
         page.goto((target / "index.html").as_uri())
         page.locator("tbody").first.wait_for()
+        assert page.locator("#experiment option:checked").inner_text() == identifier
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         surface = page.locator("section").first
         dark = surface.evaluate("el => getComputedStyle(el).backgroundColor")
         page.emulate_media(color_scheme="light")
@@ -736,6 +746,8 @@ def test_cli_report_draws_isolated_observations_without_connecting_gaps(
         assert page.locator(".chart-scroll").evaluate(
             "(node) => node.scrollWidth <= node.clientWidth + 1"
         )
+        page.evaluate("Plotly.Fx.hover('explorer', [{curveNumber: 0, pointNumber: 3}])")
+        assert "1000000000000000.4" in page.locator("#explorer .hoverlayer").text_content()
         markers = price.locator(".point").evaluate_all(
             "(nodes) => nodes.filter(node => node.getBBox().width > 0).map(node => node.__data__.x)"
         )
@@ -798,6 +810,16 @@ def test_report_switches_between_sources_with_the_same_snapshot_id(
                 item.export.content_sha256, exact=True
             ).wait_for()
             assert item.source_namespace in selector.locator("option:checked").inner_text()
+        page.go_back()
+        page.wait_for_function(
+            "id => document.querySelector('#experiment').value === id",
+            arg=second.export.content_sha256,
+        )
+        page.go_forward()
+        page.wait_for_function(
+            "id => document.querySelector('#experiment').value === id",
+            arg=first.export.content_sha256,
+        )
     finally:
         page.close()
 
@@ -983,5 +1005,36 @@ def test_touch_can_scroll_and_inspect_the_full_comparison_chart(
         container.evaluate("node => { node.scrollLeft = node.scrollWidth; }")
         page.touchscreen.tap(x, y)
         assert int(page.get_by_label("Inspect step").input_value()) > 48
+    finally:
+        page.close()
+
+
+def test_comparison_keeps_the_inspected_step_when_switching_instruments(
+    browser: Any, tmp_path: Path
+) -> None:
+    raw = _export(steps=16).model_dump(mode="json", exclude={"content_sha256"})
+    for instrument in raw["instruments"]:
+        instrument["quote_asset"] = "unit" * 32
+    export = seal_export(ExportPayloadV2.model_validate_json(json.dumps(raw)))
+    report = tmp_path / "comparison.html"
+    report.write_bytes(
+        _render(export, prediction_for(export), prediction_for(export, direction=Direction.DECLINE))
+    )
+    page = browser.new_page(offline=True, viewport={"width": 390, "height": 820})
+    try:
+        page.goto(report.as_uri())
+        slider = page.get_by_label("Inspect step")
+        slider.focus()
+        slider.press("End")
+        assert slider.input_value() == "15"
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.get_by_label("Instrument", exact=True).select_option("1")
+        assert slider.input_value() == "15"
+        assert "Step 15" in page.locator("#inspection").inner_text()
+        assert page.locator("#inspection").evaluate("""node => {
+          const content = node.firstChild;
+          document.querySelector("#inspect-step").dispatchEvent(new Event("input"));
+          return node.firstChild === content;
+        }""")
     finally:
         page.close()

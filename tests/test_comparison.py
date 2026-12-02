@@ -72,7 +72,7 @@ def test_comparison_preserves_downloads_and_escapes_embedded_script(tmp_path: Pa
             "paired-comparisons.json",
         )
     }
-    assert manifest["version"] == "model-comparison/2.3"
+    assert manifest["version"] == "model-comparison/2.4"
     paired = json.loads((target / "paired-comparisons.json").read_text())
     assert paired[0]["reference_model_version_id"] == "baseline"
     assert paired[0]["candidate_model_version_id"] == "tcn"
@@ -109,21 +109,25 @@ const html = fs.readFileSync(path.join(directory, "index.html"), "utf8");
 const expression = /<script id="comparison-data" type="application\/json">([\s\S]*?)<\/script>/;
 const payload = html.match(expression)[1];
 class Element {
-  constructor() { this.textContent = ""; this.value = ""; }
-  append() {}
-  replaceChildren() {}
+  constructor() { this.textContent = ""; this.value = ""; this.children = []; }
+  append(...children) { this.children.push(...children); }
+  replaceChildren(...children) { this.children = children; }
   addEventListener() {}
-  createTHead() { return new Element(); }
-  createTBody() { return new Element(); }
-  insertRow() { return new Element(); }
-  insertCell() { return new Element(); }
+  child() { const child = new Element(); this.append(child); return child; }
+  createTHead() { return this.child(); }
+  createTBody() { return this.child(); }
+  insertRow() { return this.child(); }
+  insertCell() { return this.child(); }
 }
 const elements = new Map();
 const get = id => {
   if (!elements.has(id)) elements.set(id, new Element());
   return elements.get(id);
 };
-get("comparison-data").textContent = payload;
+const data = JSON.parse(payload);
+data.paired_comparisons[0].metrics.segment_macro_f1.delta = -0.00003;
+data.evaluations[0].segment_macro_f1 = 0.99999;
+get("comparison-data").textContent = JSON.stringify(data);
 get("paired-metric").value = "segment_macro_f1";
 get("metric-kind").value = "segment_metrics";
 get("experiment").value = JSON.parse(payload).evaluations[0].experiment_statistics[0].experiment_id;
@@ -132,12 +136,16 @@ vm.runInNewContext(fs.readFileSync(path.join(directory, "comparison.js"), "utf8"
 });
 console.log(JSON.stringify({
   population: get("population").textContent, note: get("paired-note").textContent,
+  delta: get("paired").children[0].children[1].children[0].children[1].children[0].textContent,
+  score: get("overview").children[0].children[1].children[0].children[1].children[0].textContent,
 }));
 """
     executed = subprocess.run(
         [node, "-e", script, str(target)], capture_output=True, text=True, check=True, timeout=10
     )
     displayed = json.loads(executed.stdout)
+    assert float(displayed["delta"]) == -0.00003
+    assert float(displayed["score"]) == 0.99999
     assert "do not include training-seed variation" in displayed["note"]
     assert "at least two independent experiments" in displayed["note"]
     if scope == "fixed_model_validation":
@@ -551,3 +559,52 @@ def test_comparison_supports_saved_evaluations(tmp_path: Path, version: str) -> 
                     confidence[name] = [1.0, 1.0]
     render_model_comparison((first, second), tmp_path / "old")
     assert json.loads((tmp_path / "old/evaluations.json").read_bytes()) == [first, second]
+
+
+@pytest.mark.parametrize(
+    ("issue", "error"),
+    [
+        ("short", "short interval fraction"),
+        ("covered_steps", "durations cannot cover"),
+        ("series", "instrument series"),
+        ("typed_population", "subset of timing boundaries"),
+        ("uncertainty", "percentiles of the saved"),
+    ],
+)
+def test_saved_comparison_requires_possible_measurements(
+    tmp_path: Path, issue: str, error: str
+) -> None:
+    from test_evaluation import intervals, rows, sequences
+
+    from regimex.evaluation import report
+
+    first, second = evaluation("baseline"), evaluation("tcn")
+    reference = intervals(
+        rows(96),
+        [(0, 32, Direction.SIDEWAYS), (32, 64, Direction.GROWTH), (64, 96, Direction.DECLINE)],
+    )
+    for value in (first, second):
+        value.update(
+            report(
+                sequences((reference, reference)),
+                (reference, reference),
+                keep_segment_draws=True,
+                bootstrap_repetitions=20,
+            )
+        )
+    fragment = cast(dict[str, dict[str, JsonValue]], second["fragmentation"])["predicted"]
+    if issue == "short":
+        fragment["one_or_two_step_fraction"] = 1.0
+    elif issue == "covered_steps":
+        fragment.update(minimum_steps=30, median_steps=30, maximum_steps=30)
+    elif issue == "series":
+        second["instrument_sequence_count"] = 1
+    elif issue == "typed_population":
+        entry = cast(list[dict[str, JsonValue]], second["experiment_statistics"])[0]
+        entry.update(boundary_counts=[0, 2, 2], boundary_f1=0.0)
+    else:
+        confidence = cast(dict[str, JsonValue], second["confidence_intervals"])
+        confidence["segment_macro_f1_percentile_interval"] = [0.2, 0.4]
+    with pytest.raises(ValueError, match=error):
+        render_model_comparison((first, second), tmp_path / "output")
+    assert not (tmp_path / "output").exists()

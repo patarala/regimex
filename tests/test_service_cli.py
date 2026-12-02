@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import stat
 import subprocess
 import sys
 import warnings
@@ -409,3 +410,37 @@ def test_database_health_checks_the_packaged_schema(
     assert result.exit_code == (0 if ready else 1), result.output
     assert json.loads(result.stdout)["status"] == ("healthy" if ready else "unhealthy")
     probe.assert_called_once_with()
+
+
+def test_failed_token_issuance_preserves_an_operator_replacement(tmp_path: Path) -> None:
+    from regimex.integration_cli import new_token_file
+
+    destination = tmp_path / "operator.token"
+    with pytest.raises(FileExistsError), new_token_file(destination) as save:
+        assert not destination.exists()
+        destination.write_text("replacement")
+        save("new-issuer-token")
+
+    assert destination.read_text() == "replacement"
+
+
+def test_token_sync_failure_keeps_a_replacement_at_the_published_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from regimex.integration_cli import new_token_file
+
+    destination = tmp_path / "operator.token"
+    fsync = os.fsync
+
+    def replace_before_directory_sync(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            replacement = tmp_path / "replacement"
+            replacement.write_text("replacement")
+            replacement.replace(destination)
+            raise OSError("directory sync failed")
+        fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", replace_before_directory_sync)
+    with pytest.raises(OSError, match="directory sync failed"), new_token_file(destination) as save:
+        save("test-issuer-token")
+    assert destination.read_text() == "replacement"

@@ -3,7 +3,7 @@
 import os
 import stat
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 from uuid import UUID
@@ -20,33 +20,41 @@ if TYPE_CHECKING:
 
 @contextmanager
 def new_token_file(output: Path) -> Iterator[Callable[[str], None]]:
-    """Reserve a private output and let the issuing transaction persist its secret."""
-    created = saved = False
+    """Publish the complete secret before the issuing transaction commits."""
+    from tempfile import NamedTemporaryFile
+
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(f"Token file already exists: {output}")
+    published = False
     try:
-        with open(
-            output, "x", encoding="ascii", opener=lambda path, flags: os.open(path, flags, 0o600)
-        ) as stream:
-            created = True
+        with NamedTemporaryFile(dir=output.parent) as staged:
 
             def save(token: str) -> None:
-                nonlocal saved
-                stream.write(token + "\n")
-                stream.flush()
-                os.fsync(stream.fileno())
+                nonlocal published
+                staged.write((token + "\n").encode("ascii"))
+                staged.flush()
+                os.fsync(staged.fileno())
                 directory = os.open(output.parent, os.O_RDONLY | os.O_DIRECTORY)
                 try:
-                    os.fsync(directory)
+                    os.link(staged.name, output.name, dst_dir_fd=directory)
+                    try:
+                        os.fsync(directory)
+                    except BaseException:
+                        # The issuing transaction cannot commit until this callback returns.
+                        with suppress(FileNotFoundError):
+                            current = os.stat(output.name, dir_fd=directory, follow_symlinks=False)
+                            if os.path.samestat(current, os.fstat(staged.fileno())):
+                                os.unlink(output.name, dir_fd=directory)
+                        raise
+                    published = True
                 finally:
                     os.close(directory)
-                saved = True
 
             yield save
     except BaseException:
-        if saved:
+        if published:
             # A lost commit acknowledgement can leave the saved token active.
             typer.echo(f"Token file saved to {output}. Check its status before retrying.", err=True)
-        elif created:
-            output.unlink(missing_ok=True)
         raise
 
 

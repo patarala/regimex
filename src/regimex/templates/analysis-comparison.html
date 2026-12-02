@@ -22,7 +22,7 @@
   <section aria-labelledby="chart-title">
     <h2 id="chart-title">Prices and direction intervals</h2>
     <form id="range-form" class="controls" novalidate>
-      <label>Instrument <select id="instrument"></select></label>
+      <label><span id="instrument-label">Instrument</span><select id="instrument" aria-labelledby="instrument-label"></select></label>
       <label>Start step <input id="range-start" type="number" min="0" step="1" value="0" required></label>
       <label>Stop step <input id="range-stop" type="number" min="1" step="1" required></label>
       <button id="apply-range" type="submit">Apply range</button>

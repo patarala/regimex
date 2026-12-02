@@ -1,7 +1,7 @@
 """Portable offline reports for current source exports and independent human review."""
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -21,7 +21,7 @@ from regimex.inspection import (
 )
 from regimex.report_assets import report_assets
 from regimex.report_licenses import license_notices
-from regimex.storage import digest, output_directory, write_json
+from regimex.storage import digest, json_bytes, output_directory, write_json
 
 if TYPE_CHECKING:
     from regimex.analysis_result import AnalysisResult
@@ -95,6 +95,16 @@ def _write_manifest(target: Path, *, kind: str, source_sha256: str) -> None:
     )
 
 
+def _write_documents(path: Path, documents: Iterable[object]) -> None:
+    with path.open("wb") as stream:
+        stream.write(b"[")
+        for index, document in enumerate(documents):
+            if index:
+                stream.write(b",")
+            stream.write(json_bytes(document).removesuffix(b"\n"))
+        stream.write(b"]\n")
+
+
 def render_snapshot_report(
     snapshots: tuple[SourceSnapshot, ...],
     output: Path,
@@ -130,8 +140,10 @@ def render_snapshot_report(
         _write_direction_assets(target, payload)
         write_json(target / "summary.json", inspection.summary)
         write_json(target / "examples.json", payload["samples"])
-        write_json(target / "snapshots.json", [item.model_dump(mode="json") for item in snapshots])
-        write_json(target / "results.json", [result_document(item) for item in results])
+        _write_documents(
+            target / "snapshots.json", (item.model_dump(mode="json") for item in snapshots)
+        )
+        _write_documents(target / "results.json", (result_document(item) for item in results))
         _write_manifest(
             target,
             kind="snapshot-predictions",

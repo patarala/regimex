@@ -34,7 +34,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, .chart-scroll:f
 }
 select { max-width: 100%; }
 input[type="number"] { width: 104px; }
-.muted, .legend { font-size: 12px; }
+.muted, .legend { font-size: 12px; overflow-wrap: anywhere; }
 .guidance { margin-bottom: 4px; }
 .chart-scroll { max-width: 100%; overflow-x: auto; }
 svg { display: block; min-width: 800px; width: 100%; user-select: none; }

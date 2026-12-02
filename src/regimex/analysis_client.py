@@ -4,13 +4,13 @@ import asyncio
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal, Self
+from typing import Annotated, Literal, NamedTuple, Self
 from uuid import UUID, uuid4
 
 import httpx2
-from pydantic import BaseModel, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from regimex.contracts import MAX_INPUT_BYTES, Identifier
+from regimex.contracts import MAX_INPUT_BYTES, MAX_STEPS, Identifier
 from regimex.exports import ExportInstrument, SourceIdentity, parse_export_v2
 from regimex.operations import OperationFailure, OperationState, ResolvedModel, Sha256
 from regimex.report_contracts import MAX_REPORT_BYTES
@@ -32,15 +32,23 @@ class _Job(BaseModel):
     model: ResolvedModel
 
 
+class _ExportMetadata(NamedTuple):
+    source: SourceIdentity
+    instruments: tuple[ExportInstrument, ...]
+    time_grid_json: str
+
+
 class _Analysis(BaseModel):
+    model_config = ConfigDict(strict=True)
+
     analysis_id: UUID
     snapshot_id: UUID
     snapshot_sha256: Sha256
     source_id: Identifier
     run_id: Identifier
     source_snapshot_id: Identifier
-    instrument_ids: tuple[Identifier, ...] = ()
-    step_count: int | None = None
+    instrument_ids: Annotated[tuple[Identifier, ...], Field(max_length=2)] = ()
+    step_count: Annotated[int, Field(ge=1, le=MAX_STEPS)] | None = None
     job: _Job
     result_available: bool
     report_available: bool
@@ -49,6 +57,10 @@ class _Analysis(BaseModel):
     def same_resource(self) -> Self:
         if self.job.resource_id != self.analysis_id:
             raise ValueError("The operation must belong to the analysis.")
+        if bool(self.instrument_ids) != (self.step_count is not None) or len(
+            set(self.instrument_ids)
+        ) != len(self.instrument_ids):
+            raise ValueError("Snapshot grid metadata must describe distinct instruments and steps.")
         return self
 
     @property
@@ -71,7 +83,7 @@ class _Analysis(BaseModel):
 
 async def _submit(
     client: httpx2.AsyncClient, input_path: Path, model_version: str, key: UUID
-) -> _Analysis:
+) -> tuple[_Analysis, _ExportMetadata]:
     payload = read_file(input_path, MAX_INPUT_BYTES)
     try:
         export = parse_export_v2(payload)
@@ -102,7 +114,9 @@ async def _submit(
     if model_version != "active" and analysis.job.model.model_version_id != model_version:
         raise ValueError("The service accepted a different model version.")
     analysis.check_snapshot_metadata(export.source, export.instruments, export.time_grid.step_count)
-    return analysis
+    return analysis, _ExportMetadata(
+        export.source, export.instruments, export.time_grid.model_dump_json()
+    )
 
 
 async def _wait_for_success(
@@ -140,14 +154,21 @@ async def _wait_for_success(
 
 
 async def _download(
-    client: httpx2.AsyncClient, analysis: _Analysis, output_format: Literal["html", "json"]
+    client: httpx2.AsyncClient,
+    analysis: _Analysis,
+    output_format: Literal["html", "json"],
+    submitted: _ExportMetadata | None,
 ) -> bytes:
     path = f"analyses/{analysis.analysis_id}"
     if output_format == "html":
         if not analysis.report_available:
             raise ValueError("The analysis succeeded without a saved HTML report.")
         html = await request(
-            client, path + "/report", media_type="text/html", limit=MAX_REPORT_BYTES
+            client,
+            path + "/report",
+            media_type="text/html",
+            limit=MAX_REPORT_BYTES,
+            attachment=f"regimex-analysis-{analysis.analysis_id}.html",
         )
         if not html:
             raise ValueError("The service returned an empty report.")
@@ -169,6 +190,10 @@ async def _download(
     ):
         raise ValueError("The saved inference settings differ from the policy pinned at intake.")
     analysis.check_snapshot_metadata(result.source, result.instruments, result.time_grid.step_count)
+    if submitted is not None and submitted != _ExportMetadata(
+        result.source, result.instruments, result.time_grid.model_dump_json()
+    ):
+        raise ValueError("The saved result changed the source, instruments or grid of the export.")
     return data
 
 
@@ -196,13 +221,14 @@ async def analyze(
         raise ValueError("The model version must contain between 1 and 128 characters.")
     async with connect(origin, token_file, timeout=timeout) as client:
         status = None
+        submitted = None
         if input_path is not None:
             key = idempotency_key or uuid4()
             progress(f"Idempotency key: {key}")
-            status = await _submit(client, input_path, model_version or "active", key)
+            status, submitted = await _submit(client, input_path, model_version or "active", key)
             analysis_id = status.analysis_id
         progress(f"Analysis ID: {analysis_id}")
         assert analysis_id is not None
         progress(f"Open in browser: {client.base_url.join(f'/?analysis={analysis_id}')}")
         completed = await _wait_for_success(client, analysis_id, status)
-        write_new_file(output, await _download(client, completed, output_format))
+        write_new_file(output, await _download(client, completed, output_format, submitted))

@@ -48,7 +48,9 @@ To use the predictions in another program or a multi-experiment report, choose
 later using the analysis ID printed by the command. Before saving JSON, the CLI
 checks the source run, snapshot and model against the job. It also verifies
 the inference settings against the pinned policy digest and checks the instruments
-and step count when the snapshot records them.
+and step count when the snapshot records them. On an initial submission it also
+compares the full source identity, instrument definitions and time grid with
+the original export. HTML downloads must identify the requested report attachment.
 The offline report shows the SHA-256 of the canonical
 result JSON. You can reformat the file while preserving that digest. Keep
 numeric values as written, including the distinction between `1` and `1.0`.

@@ -320,14 +320,15 @@
         connectgaps: false,
         showlegend: false,
         line: { color, width: 1.2 },
-        hovertemplate: "Step %{x}<br>%{y:.6g}<extra>" + name + "</extra>",
+        hovertext: values.map(value => value === null ? "" : String(value)),
+        hovertemplate: "Step %{x}<br>%{hovertext}<extra>" + name + "</extra>",
         ...extras,
       });
     }
     line("Last transaction price", observations.last_price, 0, colors.price, {
       customdata: current.availability.price_state,
       text: overlay.notes,
-      hovertemplate: "Step %{x}<br>%{y:.6g} · %{customdata}" +
+      hovertemplate: "Step %{x}<br>%{hovertext} · %{customdata}" +
         (overlay.notes ? "%{text}" : "") + "<extra>Last transaction price</extra>",
     });
     line("Best bid", observations.best_bid, 0, colors.growth, {
@@ -465,15 +466,6 @@
           showarrow: false,
         });
     });
-    history.replaceState(
-      null,
-      "",
-      "#" +
-        new URLSearchParams({
-          experiment: current.experiment_id,
-          instrument: current.instrument_id,
-        }),
-    );
     $("explorer").removeAllListeners?.("plotly_click");
     $("explorer").removeListener?.("plotly_afterplot", alignTimeline);
     $("explorer").style.height = layout.height + "px";
@@ -492,7 +484,7 @@
         const index = group[instrumentLanePoint(event)?.y];
         if (index !== undefined && $("sample").value !== String(index)) {
           $("sample").value = String(index);
-          update(true);
+          selectView(true);
         }
       });
     }
@@ -512,15 +504,28 @@
       $("interval-wrap").hidden = true;
     });
   }
-  const initial = new URLSearchParams(location.hash.slice(1));
-  if (experiments.has(initial.get("experiment"))) {
-    $("experiment").value = initial.get("experiment");
+  function selectionHash() {
+    const sample = samples[Number($("sample").value)];
+    return "#" + new URLSearchParams({experiment: sample.experiment_id, instrument: sample.instrument_id});
   }
-  selectInstruments(initial.get("instrument"));
-  $("sample").onchange = () => update(true);
+  function restoreSelection() {
+    const params = new URLSearchParams(location.hash.slice(1));
+    const previous = $("experiment").value;
+    const id = params.get("experiment");
+    $("experiment").value = experiments.has(id) ? id : $("experiment").options[0].value;
+    selectInstruments(params.get("instrument"));
+    if (location.hash !== selectionHash()) history.replaceState(null, "", selectionHash());
+    update(previous === $("experiment").value);
+  }
+  function selectView(keepZoom) {
+    if (location.hash !== selectionHash()) history.pushState(null, "", selectionHash());
+    update(keepZoom);
+  }
+  window.addEventListener("hashchange", restoreSelection);
+  $("sample").onchange = () => selectView(true);
   $("experiment").onchange = () => {
     selectInstruments(samples[Number($("sample").value)].instrument_id);
-    update();
+    selectView(false);
   };
   $("reset").onclick = () => update();
   $("quotes").onchange = () => update(true, true);
@@ -532,7 +537,7 @@
     setColors();
     update(true, true);
   });
-  update();
+  restoreSelection();
   new ResizeObserver(([entry]) => {
     if (entry.contentRect.width > 0 && (entry.contentRect.width < 600) !== compact)
       update(true, true);

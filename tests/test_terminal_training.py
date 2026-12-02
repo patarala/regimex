@@ -141,3 +141,40 @@ def test_controlled_reports_preserve_the_failed_gate_and_original_bytes(
     write_json(report, {**data, "plan_sha256": "4" * 64})
     with pytest.raises(ValueError, match="Invalid controlled_transfer"):
         read_external_evaluations(manifest, **options)
+
+
+@pytest.mark.parametrize("change", ["score", "population", "ok"])
+def test_native_import_reconciles_the_original_experiment_counts(
+    tmp_path: Path, change: str
+) -> None:
+    manifest = "1" * 64
+    freeze, result = tmp_path / "freeze.json", tmp_path / "native.json"
+    write_json(
+        freeze, {"challenger": "forest", "bundle_sha256": manifest, "protocol_sha256": "2" * 64}
+    )
+    write_json(
+        result,
+        {
+            "challenger": "forest",
+            "freeze_sha256": digest(freeze),
+            "native_qualified": True,
+            "experiments": 2 if change == "population" else 1,
+            "scores": {
+                "forest": {
+                    "interval_macro_f1": 0.9 if change == "score" else 1.0,
+                    "point_macro_f1": None,
+                }
+            },
+            "experiment_counts": {"forest": {"group-1": [1, 0, 0] * 3 + [0] * 11}},
+        },
+    )
+    if change == "ok":
+        (evidence,) = read_external_evaluations(
+            manifest, selection_file=freeze, native_final=result, controlled_final=None
+        )
+        assert evidence.interval_macro_f1 == 1 and evidence.point_macro_f1 is None
+    else:
+        with pytest.raises(ValueError, match="Invalid native_final"):
+            read_external_evaluations(
+                manifest, selection_file=freeze, native_final=result, controlled_final=None
+            )
