@@ -81,7 +81,7 @@ class TrainingAPI:
         self.archive_requests: list[dict[str, Any]] = []
         self.drop_first_training_response = False
         self.cancellations: list[str] = []
-        self.active_model = PREVIOUS
+        self.publications = [PREVIOUS]
         self.pages: list[str] = []
         self.attempts: list[dict[str, Any]] = []
         self.progress_rows: list[dict[str, Any]] = []
@@ -109,6 +109,14 @@ class TrainingAPI:
                 ]
             },
         }
+
+    @property
+    def active_model(self) -> str:
+        return self.publications[-1]
+
+    @active_model.setter
+    def active_model(self, version: str) -> None:
+        self.publications.append(version)
 
     def dispatch(self, route: Any) -> None:
         url = urlsplit(route.request.url)
@@ -201,7 +209,9 @@ class TrainingAPI:
             },
             "models": {
                 "active_model_version_id": self.active_model,
-                "items": [{"model_version_id": self.active_model}],
+                "items": [
+                    {"model_version_id": version} for version in sorted(set(self.publications))
+                ],
             },
             "benchmarks": {
                 "reservation": {"selection_started_at": "2026-01-01", "opened_at": None},
@@ -2238,8 +2248,17 @@ def test_duplicate_evaluations_use_one_report_for_display_and_publication(browse
         (3, ([0.7, 0.5], None), True, None),
         (3, ([0.5, 0.7], [0.0, 0.0]), False, "95% CI · 0.5\u20130.7"),
         (3, ([0.0, 0.0], None), True, "95% CI · 0\u20130"),
+        (3, ([0.000001, 0.7], None), True, "95% CI · 1E-6\u20130.7"),
     ],
-    ids=["no-bootstrap", "null-bounds", "one-experiment", "reversed", "no-labeled-steps", "zero"],
+    ids=[
+        "no-bootstrap",
+        "null-bounds",
+        "one-experiment",
+        "reversed",
+        "no-labeled-steps",
+        "zero",
+        "small-bound",
+    ],
 )
 def test_evaluation_only_displays_intervals_for_defined_scores(
     browser: Any,
@@ -2687,6 +2706,16 @@ def test_leaving_during_reference_loading_keeps_usable_draft_selections(browser:
         expect(benchmark).to_have_value("other-second")
         expect(start).to_be_enabled()
         api.dispatch(held.pop())
+        page.go_back()
+        api.benchmarks["other"] = ["replacement"]
+        page.go_forward()
+        expect(benchmark).to_have_value("")
+        expect(page.locator("#training-prerequisite")).to_contain_text(
+            "saved selection is unavailable"
+        )
+        benchmark.select_option("replacement")
+        expect(start).to_be_enabled()
+        expect(page.locator("#training-prerequisite")).to_be_hidden()
     finally:
         page.close()
 
@@ -3215,5 +3244,51 @@ def test_forest_curve_uses_real_prefix_counts_and_keeps_the_full_model_score(
         expect(table.get_by_role("rowheader")).to_have_text(["1", "5", "40"])
         expect(table.get_by_role("cell")).to_have_text(["0.89", "0.97", "0.95"])
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    finally:
+        page.close()
+
+
+def test_training_history_bounds_recovery_after_bulk_archiving(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.runs = [completed_run(str(UUID(int=100 + i)), "training") for i in range(49)]
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    offsets: list[int] = []
+
+    def history(route: Any) -> None:
+        offsets.append(int(parse_qs(urlsplit(route.request.url).query)["offset"][0]))
+        api.dispatch(route)
+
+    page.route("**/api/v1/training-runs?*", history)
+    try:
+        page.goto(ORIGIN + "/training/new")
+        for _ in range(4):
+            page.get_by_role("button", name="Older", exact=True).click()
+        expect(page.locator("#training-runs li")).to_have_count(1)
+        api.runs = api.runs[:2]
+        offsets.clear()
+        page.get_by_role("button", name="Refresh", exact=True).click()
+        expect(page.locator("#training-runs li")).to_have_count(2)
+        assert offsets == [48, 36, 0]
+    finally:
+        page.close()
+
+
+def test_signout_clears_the_previous_owners_unconfirmed_training_controls(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.drop_first_training_response = True
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    try:
+        page.goto(ORIGIN + "/training/new")
+        page.locator("#training-name").fill("Operator private draft")
+        page.get_by_role("button", name="Start training").click()
+        pending = page.locator("#training-unconfirmed")
+        expect(pending).to_contain_text("Operator private draft")
+        page.get_by_role("button", name="Sign out").click()
+        expect(page.get_by_label("Access token")).to_be_visible()
+        expect(pending).to_be_empty()
     finally:
         page.close()

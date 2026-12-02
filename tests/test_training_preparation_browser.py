@@ -205,7 +205,7 @@ def test_using_prepared_data_waits_for_the_catalog_and_respects_newer_navigation
     page = browser.new_page()
     pending_catalog: list[Any] = []
     pending_dataset: list[Any] = []
-    prep_url = f"{ORIGIN}/training/new?preparation={UUID(int=7)}"
+    prep_url = f"{ORIGIN}/training/new?view=archived&preparation={UUID(int=7)}"
     page.route(ORIGIN + "/**", api.dispatch)
     page.route("**/api/v1/architectures?*", lambda route: pending_catalog.append(route))
     page.route("**/api/v1/datasets/prepared", lambda route: pending_dataset.append(route))
@@ -238,12 +238,12 @@ def test_using_prepared_data_waits_for_the_catalog_and_respects_newer_navigation
             use.click()
         if leave:
             page.get_by_role("link", name="New preparation").click()
-            expect(page).to_have_url(ORIGIN + "/training/new")
+            expect(page).to_have_url(ORIGIN + "/training/new?view=archived")
         with page.expect_request_finished(lambda req: req.url.endswith("/datasets/prepared")):
             pending_dataset.pop().fulfill(
                 json={"dataset_id": "prepared", "partitions": {"train": 4, "validation": 2}}
             )
-        expect(page).to_have_url(ORIGIN + "/training/new")
+        expect(page).to_have_url(ORIGIN + "/training/new?view=archived")
         expect(dataset).to_have_value("development" if leave else "prepared")
         expect(page.get_by_label("Reserved benchmark")).to_have_value(
             "selection-v1" if leave else "reserved"

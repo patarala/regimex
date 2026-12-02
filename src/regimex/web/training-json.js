@@ -57,7 +57,8 @@ function decimalValue(token) {
   const digits = (whole + fraction).replace(/^(-?)0+/, "$1");
   const significant = digits.replace(/0+$/, "");
   if (!significant || significant === "-") return significant + "0";
-  return significant + "e" + (Number(exponent) - fraction.length + digits.length - significant.length);
+  const power = Number(exponent) - fraction.length + digits.length - significant.length;
+  return Number.isSafeInteger(power) ? significant + "e" + power : token;
 }
 
 function taggedTokens(text) {
@@ -131,6 +132,7 @@ export function differentSettings(left, right) {
       }
       return;
     }
+    if (fingerprint(a) === fingerprint(b)) return;
     const first = a === undefined ? "—" : formatTagged(a);
     const second = b === undefined ? "—" : formatTagged(b);
     if (first !== second) differences.push([path.join("."), first, second]);
@@ -181,10 +183,21 @@ export function parseTrainingJSON(text, base, options) {
   return {request, settings, body};
 }
 
-export function trainingRequestKey(body) {
-  const text = typeof body === "string" ? body : JSON.stringify(body);
-  return JSON.stringify(JSON.parse(taggedTokens(text), (_, value) => {
+// Keep JSON integers distinct from floating-point parameters, including signed float zero.
+// Equivalent decimal spellings must still recover the original submission key.
+function fingerprint(tagged) {
+  return JSON.stringify(tagged, (_, value) => {
+    if (typeof value === "string" && value.startsWith("n")) {
+      const literal = value.slice(1);
+      return /^-?\d+$/.test(literal) ? "i" + (literal === "-0" ? "0" : literal)
+        : "f" + decimalValue(literal);
+    }
     if (!isObject(value)) return value;
     return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
-  }));
+  });
+}
+
+export function trainingRequestKey(body) {
+  const text = typeof body === "string" ? body : JSON.stringify(body);
+  return fingerprint(JSON.parse(taggedTokens(text)));
 }

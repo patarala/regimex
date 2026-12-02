@@ -16,6 +16,7 @@ class Element {
   constructor() {
     this.children = [];
     this.events = new Map();
+    this.dataset = {};
     this.value = "";
     this.hidden = false;
     this.disabled = false;
@@ -186,6 +187,7 @@ test("returning to a connection refreshes access without losing a draft or an is
   page.issue();
   await flush();
   page.state.delayDetail = true;
+  page.state.connections.push(connection("three"));
   page.get("connection-name").value = "Local draft";
   const interrupted = page.controller.refreshAfterReturn();
   page.calls.at(-1).reject(new Error("Service unavailable."));
@@ -202,7 +204,9 @@ test("returning to a connection refreshes access without losing a draft or an is
   assert.equal(page.get("connection-title").textContent, "Remote name");
   assert.equal(page.get("connection-name").value, "Local draft");
   assert.equal(page.get("connection-secret-value").value, "rgx_once-only-secret");
+  assert.equal(page.get("connection-list").children.length, 3);
   assert.deepEqual(page.calls.slice(start + 1).map(call => call.url), [
+    "/api/v1/admin/integrations?limit=21&offset=0",
     "/api/v1/admin/integrations/one/keys?limit=21&offset=0",
     "/api/v1/admin/integrations/one/events?limit=21&offset=0",
     "/api/v1/admin/integrations/one/storage",

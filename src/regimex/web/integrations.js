@@ -171,6 +171,7 @@ export function createIntegrations({session, navigate}) {
       const data = await session.json(`${page.url()}?limit=${PAGE_SIZE + 1}&offset=${offset}`);
       if (!active()) return;
       const items = data.items.slice(0, PAGE_SIZE);
+      const focusedKey = name === "keys" && document.activeElement?.dataset?.revokeKey;
       const focusedLink = name === "connections"
         && [...connectionList].find(([, item]) => item.link === document.activeElement);
       if (name === "connections") {
@@ -183,6 +184,11 @@ export function createIntegrations({session, navigate}) {
         connectionList.clear();
       }
       $(page.list).replaceChildren(...items.map(page.render));
+      if (focusedKey) {
+        const replacement = [...$(page.list).querySelectorAll("button")]
+          .find(button => button.dataset.revokeKey === focusedKey);
+        (replacement || $("connection-refresh")).focus({preventScroll: true});
+      }
       if (focusedLink) {
         const replacement = connectionList.get(focusedLink[0])?.link;
         if (replacement) replacement.focus({preventScroll: true});
@@ -233,6 +239,8 @@ export function createIntegrations({session, navigate}) {
     if (!key.revoked_at) {
       const button = element("button", "Revoke", "quiet");
       button.type = "button";
+      button.dataset.revokeKey = key.token_id;
+      button.setAttribute("aria-label", `Revoke ${key.name} (${key.token_id})`);
       button.addEventListener("click", () => {
         if (!window.confirm(`Revoke “${key.name}” (${key.token_id})? Requests using this key will be rejected.`)) return;
         void write(async (stamp) => {
@@ -353,7 +361,7 @@ export function createIntegrations({session, navigate}) {
     try {
       if (!await readSelection(selectedId, active)) return;
       if (returnError) message();
-      await Promise.all([!pages.keys.loading && loadPage("keys"),
+      await Promise.all([!pages.connections.loading && loadPage("connections"), !pages.keys.loading && loadPage("keys"),
         !pages.events.loading && loadPage("events"), loadStorage()]);
     } catch (error) {
       if (active()) {
@@ -485,7 +493,7 @@ export function createIntegrations({session, navigate}) {
   });
   $("connection-secret-clear").addEventListener("click", () => {
     clearSecret();
-    $("connection-key-summary").focus();
+    (selection?.enabled ? $("connection-key-summary") : $("connection-toggle")).focus();
   });
   $("connection-secret-reveal").addEventListener("click", () => {
     const input = $("connection-secret-value");

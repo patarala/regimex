@@ -125,7 +125,9 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
       const label = equalSource
         ? "Equal-source validation interval macro-F1" : protocols.some(Boolean)
           ? "Pooled validation interval macro-F1" : "Validation interval macro-F1";
-      rows.unshift([label, ...view.scores.map(value => value.toFixed(4))]);
+      const [left, right] = view.scores;
+      const rounded = view.scores.map(value => value.toFixed(4));
+      rows.unshift([label, ...(left !== right && rounded[0] === rounded[1] ? view.scores.map(String) : rounded)]);
     }
     if (!view.overview) {
       const headings = runHeadings(runs);
@@ -199,6 +201,8 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
           return;
         }
         if (!sameValidation(runs[0].training, runs[1].training)) {
+          view.scores = null;
+          render(view, runs);
           setText(status, "Comparing validation scores requires the same dataset, validation labels and analysis profile.");
           return;
         }

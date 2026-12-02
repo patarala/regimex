@@ -30,7 +30,7 @@ export function createQueueStatus({session, getSelection}) {
   }
 
   function showQueueStatus(selection) {
-    if (getSelection() !== selection || selection?.metadata?.job.state !== "queued") return;
+    if (selection?.metadata?.job.state !== "queued") return;
     const job = selection.metadata.job;
     const duration = queueWait(job);
     const waiting = queuedStageLabel(job.stage, "Waiting to start");
@@ -47,13 +47,14 @@ export function createQueueStatus({session, getSelection}) {
     queueCheckedAt = Date.now();
     // Queue diagnostics are advisory; normal polling and result loading remain independent.
     void session.json("/api/v1/service-status").then((value) => {
-      if (workspace === session.epoch) queueStatus = value;
+      if (workspace === session.epoch && queueCheckPending === check) queueStatus = value;
     }).catch(() => {
-      if (workspace === session.epoch)
+      if (workspace === session.epoch && queueCheckPending === check)
         queueStatus = {message: "Worker availability could not be checked."};
     }).finally(() => {
-      if (queueCheckPending === check) queueCheckPending = null;
-      if (workspace === session.epoch) showQueueStatus(selection);
+      if (queueCheckPending !== check) return;
+      queueCheckPending = null;
+      if (workspace === session.epoch) showQueueStatus(getSelection());
     });
   }
   return {reset, check: checkQueueStatus};

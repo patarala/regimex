@@ -249,6 +249,13 @@ def test_rejected_token_explains_the_error_at_the_field(browser: Any) -> None:
         token.fill("new-test-token")
         expect(page.locator("#login-error")).to_be_hidden()
         expect(token).not_to_have_attribute("aria-invalid", "true")
+        with page.expect_request(lambda r: r.method == "POST"):
+            token.press("Enter")
+        token.fill("replacement")
+        pending[1].fulfill(status=401, json={})
+        expect(page.get_by_role("button", name="Sign in", exact=True)).to_be_enabled()
+        expect(token).to_have_value("replacement")
+        expect(token).not_to_have_attribute("aria-invalid", "true")
     finally:
         page.close()
 
@@ -294,7 +301,7 @@ def test_sign_in_again_while_the_previous_workspace_is_still_opening(browser: An
         expect(page.get_by_role("button", name="Signing in…")).to_be_disabled()
         accept("second-owner")
         expect(page.locator("#owner")).to_have_text("second-owner")
-        expect(page.get_by_role("heading", name="Analyses", exact=True)).to_be_visible()
+        expect(page.get_by_role("heading", name="Analyses", exact=True)).to_be_focused()
         expect(page.locator("#notice")).to_be_hidden()
     finally:
         page.close()

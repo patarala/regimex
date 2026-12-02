@@ -125,6 +125,9 @@ def test_regularization_inspector_uses_the_log_axis_and_measured_keyboard_steps(
         expect_readout(score, "Regularization 0.1", metric, "0.87")
         inspector.press("Home")
         expect_readout(score, "Regularization 0.01", metric, "0.15")
+        assert inspector.evaluate("""node => node.dispatchEvent(new KeyboardEvent(
+            'keydown', {key: 'ArrowLeft', altKey: true, bubbles: true, cancelable: true}
+        ))""")
         inspector.press("ArrowRight")
         expect_readout(score, "Regularization 0.1", metric, "0.87")
         expect(inspector).to_have_attribute("aria-valuenow", "0.1")
@@ -227,3 +230,15 @@ def test_tapping_both_chart_edges_keeps_the_readout_visible_on_a_phone(
             assert rendered_colors(value_text)[1] != rendered_colors(axis_text)[1]
         page.get_by_role("heading", name="Training metrics").tap()
         expect(tooltip).to_be_hidden()
+
+
+def test_regularization_axis_handles_large_finite_candidates(browser: Any) -> None:
+    history = {
+        "candidates": [
+            {"regularization": value, "validation_segment_macro_f1": score}
+            for value, score in [(1e307, 0.8), (2e307, 0.9)]
+        ]
+    }
+    with metric_page(browser, history) as page:
+        figure = chart_figure(page, "Validation interval macro-F1 by regularization")
+        assert figure.locator("[data-last]").get_attribute("cx") == "100%"

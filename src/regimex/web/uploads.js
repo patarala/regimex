@@ -172,6 +172,13 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
     let changed = false;
     let unavailable = false;
     const active = batch.rows.filter(row => row.phase === "active");
+    function releaseSlot() {
+      changed = true;
+      if (batch.resumeAfterCompletion) {
+        batch.paused = "";
+        batch.resumeAfterCompletion = false;
+      }
+    }
     await Promise.all(active.map(async row => {
       try {
         const {job} = await session.json(`/api/v1/analyses/${row.analysisId}`, {signal: controller.signal});
@@ -180,11 +187,7 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
           ? `${analysisStateLabel(job.state)} · ${job.failure.message}` : analysisStateLabel(job.state);
         if (["succeeded", "failed", "cancelled"].includes(job.state)) {
           row.phase = job.state;
-          changed = true;
-          if (batch.resumeAfterCompletion) {
-            batch.paused = "";
-            batch.resumeAfterCompletion = false;
-          }
+          releaseSlot();
         }
       } catch (error) {
         if (current !== batch || controller.signal.aborted) return;
@@ -195,6 +198,7 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
         } else {
           row.phase = "unavailable";
           row.open.hidden = true;
+          if (error.status === 404) releaseSlot();
         }
       }
     }));

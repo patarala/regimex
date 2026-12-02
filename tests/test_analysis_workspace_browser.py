@@ -246,6 +246,7 @@ def test_reload_recovers_only_the_owners_original_analysis(browser: Any) -> None
         assert len(posts) == 1
         resume.click()
         expect(page).to_have_url(f"{ORIGIN}/?analysis={first}")
+        expect(page.locator("#analysis-identity")).to_contain_text("Model " + PREVIOUS)
         expect(model).to_have_value(PREVIOUS)
         expect(resume).to_have_count(0)
         assert posts[0] == posts[1] and len(accepted) == 1

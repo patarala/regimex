@@ -11,7 +11,7 @@ const labels = {
 const pageSize = 10;
 const mixedDevelopmentExperiments = 128;
 
-export function createDataPreparation({session, navigate, onUse}) {
+export function createDataPreparation({session, navigate, onUse, preparationPath = path => path}) {
   const panel = $("data-preparation"), form = $("data-preparation-form");
   const action = $("preparation-action"), status = $("preparation-status"), check = $("preparation-attest");
   const recent = $("preparation-recent");
@@ -111,6 +111,8 @@ export function createDataPreparation({session, navigate, onUse}) {
     } catch (error) {
       if (!active(stamp)) return;
       busy = false;
+      inventory = null;
+      check.checked = false;
       if (isTransientRequestError(error)) {
         show("Could not read preparation progress. Reconnecting…");
         if (!document.hidden) timer = setTimeout(() => void refresh(stamp), retryDelay);
@@ -164,7 +166,7 @@ export function createDataPreparation({session, navigate, onUse}) {
       });
       if (!active(stamp)) return;
       try { localStorage.removeItem(key); } catch { /* Replaying is idempotent. */ }
-      await navigate(accepted.workspace_url);
+      await navigate(preparationPath(accepted.workspace_url));
     } catch (error) {
       if (active(stamp)) { busy = false; show(error.message, true); }
     }
@@ -182,12 +184,12 @@ export function createDataPreparation({session, navigate, onUse}) {
         if (!pending || JSON.stringify(pending.request) !== JSON.stringify(request))
           pending = {id: crypto.randomUUID(), request};
         const accepted = await session.json(api + "/" + pending.id, {method: "PUT", body: request});
-        if (active(stamp)) await navigate(accepted.workspace_url);
+        if (active(stamp)) await navigate(preparationPath(accepted.workspace_url));
       } else if (record?.benchmark_id && !record.selection_closed) {
         const used = await onUse(record.outputs, record.benchmark_id, () => active(stamp));
         if (!active(stamp)) return;
         if (used) {
-          await navigate("/training/new");
+          await navigate(preparationPath("/training/new"));
           $("training-dataset").focus();
         } else { busy = false; show("The form changed. Select the prepared data again."); }
       } else if (inventory && check.checked) {
@@ -221,7 +223,7 @@ export function createDataPreparation({session, navigate, onUse}) {
       rows.replaceChildren(...page.items.slice(0, pageSize).map(row => {
         const item = element("li");
         const link = element("a", `${new Date(row.created_at).toLocaleString()} · ${stageLabel(row)}`);
-        link.href = row.workspace_url;
+        link.href = preparationPath(row.workspace_url);
         link.dataset.workspaceLink = "";
         item.append(link);
         return item;
@@ -249,7 +251,7 @@ export function createDataPreparation({session, navigate, onUse}) {
   $("preparation-new").addEventListener("click", async event => {
     if (!isPlainLinkClick(event)) return;
     event.preventDefault();
-    await navigate("/training/new");
+    await navigate(preparationPath("/training/new"));
     panel.open = true;
     sizes[0].focus();
   });
@@ -260,10 +262,14 @@ export function createDataPreparation({session, navigate, onUse}) {
     limitReady = true;
     if (!id) { counts(); show(); }
   }
-  function open(idToShow) { limitReady = false; select(idToShow); }
+  function updateLinks() {
+    $("preparation-new").href = preparationPath("/training/new");
+    for (const link of $("preparation-list").querySelectorAll("a")) link.href = preparationPath(link.href);
+  }
+  function open(idToShow) { limitReady = false; select(idToShow); updateLinks(); }
   function setFormReady(ready) {
     formReady = ready;
     if (record?.benchmark_id && !record.selection_closed) action.disabled = busy || !ready;
   }
-  return {open, select, close, setExperimentLimit, setFormReady};
+  return {open, select, close, setExperimentLimit, setFormReady, updateLinks};
 }

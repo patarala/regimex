@@ -129,8 +129,16 @@ def test_keyboard_key_handoff_and_backend_setup(browser: Any, width: int) -> Non
             secret.evaluate("(el) => el.value.slice(el.selectionStart, el.selectionEnd)") == token
         )
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        page.get_by_role("button", name="Done", exact=True).press("Enter")
-        expect(summary).to_be_focused()
+        done = page.get_by_role("button", name="Done", exact=True)
+        if width == 320:
+            connection.update(enabled=False, revision=1)
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+            expect(summary).to_be_hidden()
+            done.press("Enter")
+            expect(page.get_by_role("button", name="Resume connection")).to_be_focused()
+        else:
+            done.press("Enter")
+            expect(summary).to_be_focused()
         expect(page.locator("#connection-secret-value")).to_have_value("")
         expect(page.locator("#connection-keys")).to_contain_text(key_id)
         assert issued == [{"name": key["name"], "lifetime_days": 30, "scopes": key["scopes"]}]
@@ -140,8 +148,16 @@ def test_keyboard_key_handoff_and_backend_setup(browser: Any, width: int) -> Non
             dialogs.append(dialog.message)
             dialog.accept()
 
+        revoke = page.get_by_role("button", name=f"Revoke {key['name']} ({key_id})", exact=True)
+        revoke.focus()
+        with page.expect_response(
+            lambda response: response.url.startswith(ORIGIN + detail + "/keys?")
+        ):
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(page.locator("#connection-keys")).to_have_attribute("aria-busy", "false")
+        expect(revoke).to_be_focused()
         page.once("dialog", confirm)
-        page.get_by_role("button", name="Revoke").press("Enter")
+        revoke.press("Enter")
         expect(page.locator("#connection-keys")).to_contain_text("Revoked")
         assert len(dialogs) == 1 and key_id in dialogs[0]
         page.go_back()

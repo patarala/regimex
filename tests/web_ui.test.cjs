@@ -32,6 +32,7 @@ class Element {
   setAttribute(name, value) { this[name] = value; }
   getAttribute(name) { return this[name] ?? null; }
   focus() {}
+  querySelectorAll(selector) { return selector === "a" ? this.children.flatMap(row => row.children || []) : []; }
   showModal() { this.open = true; }
   close() { this.open = false; }
   reset() {}
@@ -1399,6 +1400,17 @@ test("model paging is bounded and preserves a version selected on another page",
   assert.equal(ui.get("upload-model").children.at(-1).value, "model-99");
   assert.equal(ui.get("models-next").hidden, true);
   assert.ok(ui.calls.some((call) => call.url === "/api/v1/models?published_only=true&limit=51&offset=50"));
+  await ui.get("models-previous").click();
+  assert.equal(ui.get("rerun-model").value, "model-88");
+  ui.state.activeModelId = "model-0";
+  ui.models.splice(50);
+  await ui.window.emit("focus");
+  [...ui.timers.values()].find(callback => callback.delay === 80)();
+  await flush();
+  assert.equal(ui.get("models-next").hidden, true);
+  assert.equal(ui.get("rerun-model").value, "");
+  assert.equal(ui.get("rerun").disabled, true);
+  assert.equal(ui.get("upload-model").value, "model-9");
 });
 
 test("comparisons page only completed matching snapshots and clear when selection changes", async () => {
@@ -1554,6 +1566,7 @@ test("a comparison link to a different experiment keeps the original report visi
   assert.equal(ui.get("report-preview").hidden, false);
   assert.equal(ui.get("comparison-preview").hidden, true);
   assert.match(ui.get("notice").textContent, /completed analysis of this experiment/);
+  assert.equal(new URL(ui.location.href).searchParams.has("compare"), false);
 });
 
 test("late comparison lists cannot expose candidates for an earlier selection", async () => {
@@ -1979,6 +1992,7 @@ test("offline chart rendering removes the PNG export control", async () => {
         snapshot_id: "one", run_id: "one"}, time_grid: {origin: 0, bin_width: 1, completed_horizon: 1, unit: "step"}}],
   });
   get("experiment").value = "one";
+  get("experiment").options = get("experiment").children;
   get("sample").value = "0";
   const configurations = [];
   vm.runInNewContext(reportScript("direction-report.js"), {
@@ -2468,4 +2482,169 @@ test("choosing a comparison whose target disappeared leaves the report available
   assert.equal(ui.get("report-preview").hidden, false);
   assert.equal(ui.get("compare").disabled, true);
   assert.match(ui.get("notice").textContent, /Analysis was deleted/);
+});
+
+test("New analysis stays on setup when a pending initial submission is later accepted", async () => {
+  const ui = await workspace(1);
+  await flush();
+  void ui.get("export-file").emit("change", {target: {files: [batchFile("market")]}});
+  await flush();
+  ui.pending("/api/v1/validate").reply({step_count: 12, instrument_ids: ["BTC/USD"]});
+  await flush();
+  void ui.get("classify").click();
+  ui.pending("/api/v1/snapshots").reply({snapshot_id: id(2000)});
+  await flush();
+  const admission = ui.pending("/api/v1/analyses");
+  await ui.get("analysis-new").click();
+  assert.equal(ui.get("analysis-panel").hidden, true);
+  admission.reply({analysis_id: id(3000)}, 202);
+  await flush();
+  assert.equal(ui.location.href, "http://localhost/");
+  assert.equal(ui.get("analysis-panel").hidden, true);
+});
+
+test("removing one run of an expanded experiment preserves its remaining comparison selection", async () => {
+  const ui = await groupedWorkspace();
+  const card = ui.get("history-list").children[0];
+  await byClass(card, "experiment-expand").click();
+  const first = byClass(card, "experiment-run-list").children[1].children[0];
+  first.checked = true;
+  await first.emit("change");
+  void ui.select(0);
+  ui.pending(`/api/v1/analyses/${id(1)}`).reply({...ui.items[0], step_count: 12});
+  await flush();
+  void ui.get("delete-analysis").click();
+  const plan = deletionPlan("analysis", id(1));
+  ui.pending(`/api/v1/analyses/${id(1)}/deletion-preview`).reply(plan);
+  await flush();
+  void ui.get("deletion-confirm").click();
+  ui.items.shift();
+  ui.pending(`/api/v1/deletions/${plan.plan_id}`).reply(deletionReceipt(plan));
+  await flush();
+  assert.equal(ui.get("history-list").children[0], card);
+  assert.equal(byClass(card, "experiment-runs").hidden, false);
+  assert.equal(byClass(card, "experiment-run-list").children[0].children[0].checked, true);
+});
+
+test("a shared worker diagnosis follows the currently queued analysis immediately", async () => {
+  const ui = await workspace(2);
+  await flush();
+  void ui.select(0);
+  ui.pending(`/api/v1/analyses/${id(1)}`).reply(queuedMetadata());
+  await flush();
+  const status = ui.pending("/api/v1/service-status");
+  void ui.select(1);
+  ui.pending(`/api/v1/analyses/${id(2)}`).reply(queuedMetadata());
+  await flush();
+  status.reply({message: "Worker is available."});
+  await flush();
+  assert.match(ui.get("job-detail").textContent, /Worker is available/);
+});
+
+test("failed preparation inventory reads remove the checked review until it is verified", async () => {
+  const elements = new Map(), document = new Element();
+  const get = document.getElementById = id => {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id);
+  };
+  const {createDataPreparation} = await loadWorkspace({document, URLSearchParams, setTimeout: () => 1, clearTimeout},
+    "training-preparation.js");
+  let reads = 0;
+  const session = {value: {principal: {role: "admin"}}, async json(path) {
+    if (path.includes("/inventory?")) {
+      if (++reads === 2) throw new Error("Inventory unavailable");
+      return {revision: 1, source_namespaces: ["exchange"], dataset_count: 2};
+    }
+    return {request: {population: "exchange_and_drift", development: 12, final: 8, steps: 64},
+      outputs: {test: "labels", final: "final", development: "dev"}};
+  }};
+  createDataPreparation({session}).open("id");
+  await flush();
+  get("preparation-attest").checked = true;
+  await document.emit("visibilitychange");
+  await flush();
+  assert.equal(get("preparation-review").hidden, true);
+  assert.equal(get("preparation-attest").checked, false);
+  await document.emit("visibilitychange");
+  await flush();
+  assert.equal(get("preparation-action").disabled, true);
+});
+
+test("a complete model catalog drops a selected version that is no longer available", async () => {
+  const ui = await workspace();
+  await flush();
+  ui.get("upload-model").value = "baseline-1";
+  await ui.get("upload-model").emit("change");
+  ui.models.shift();
+  await ui.get("refresh-analyses").click();
+  assert.ok(!ui.get("upload-model").children.some(item => item.value === "baseline-1"));
+  assert.equal(ui.get("upload-model").value, "");
+  await ui.get("refresh-analyses").click();
+  assert.equal(ui.get("upload-model").value, "");
+});
+
+test("refreshing an open saved report checks its availability and retires a deleted result", async () => {
+  const ui = await savedComparisonChoices();
+  const details = `/api/v1/analyses/${id(1)}`;
+  await ui.get("refresh-analyses").click();
+  ui.pending(details).reply(ui.items[0]);
+  await flush();
+  assert.equal(ui.get("comparison-controls").open, true);
+  await ui.get("refresh-analyses").click();
+  ui.pending(details).reply({error: {message: "Deleted elsewhere."}}, 404);
+  await flush();
+  assert.equal(ui.get("analysis-panel").hidden, true);
+  assert.equal(new URL(ui.location.href).searchParams.has("analysis"), false);
+  assert.equal(ui.get("download-report").href, undefined);
+});
+
+test("equivalent floating-point spellings recover one training request and preserve number types", async () => {
+  const {createTrainingSubmissions} = await loadWorkspace({window: {}, crypto: require("node:crypto")},
+    "training-submission.js");
+  const store = createTrainingSubmissions(), sending = new Set();
+  const begin = literal => store.begin("owner", '{"architecture_id":"tcn","parameters":{"s":' + literal + '}}',
+    null, sending);
+  const decimal = begin("1.0");
+  assert.equal(begin("10e-1"), decimal);
+  assert.notEqual(begin("1").key, decimal.key);
+  assert.notEqual(begin("-0.0").key, begin("0.0").key);
+  assert.notEqual(begin("9007199254740993").key, begin("9007199254740992").key);
+});
+
+test("settings comparisons ignore key order in arrays and equivalent decimal spellings", async () => {
+  const {differentSettings} = await loadWorkspace({}, "training-json.js");
+  const result = differentSettings('{"parameters":{"layers":[{"a":1.0,"b":true}],"integer":1}}',
+    '{"parameters":{"layers":[{"b":true,"a":10e-1}],"integer":1.0}}');
+  assert.deepEqual(Array.from(result, row => Array.from(row)), [["parameters.integer", "1", "1.0"]]);
+});
+
+test("case-insensitive UUID bookmarks compare the canonical analysis identities", async () => {
+  const firstId = id(1).slice(0, -1) + "a", secondId = id(2).slice(0, -1) + "b";
+  const ui = await workspace(1, {href: `http://localhost/?analysis=${firstId.toUpperCase()}&compare=${secondId.toUpperCase()}`});
+  await flush();
+  const data = {...metadata("job", "succeeded"), instrument_ids: ["BTC/USD"], step_count: 12};
+  ui.pending(`/api/v1/analyses/${firstId}`).reply({...data, analysis_id: firstId});
+  await flush();
+  ui.pending(`/api/v1/analyses/${secondId}`).reply({...data, analysis_id: secondId});
+  await flush();
+  assert.equal(ui.get("comparison-actions").hidden, false);
+});
+
+test("a quota-paused batch resumes when its accepted analysis was deleted between polls", async () => {
+  const ui = await workspace(1);
+  await flush();
+  await startBatch(ui, [batchFile("a.json"), batchFile("b.json")]);
+  await acceptBatchFile(ui, 1);
+  ui.pending("/api/v1/snapshots").reply({snapshot_id: id(2200)});
+  await flush();
+  const waiting = ui.pending("/api/v1/analyses");
+  waiting.reply({error: {message: "Pending operation quota is exhausted."}}, 429);
+  await flush();
+  ui.pending(`/api/v1/analyses/${id(1)}`).reply({error: {message: "Analysis not found."}}, 404);
+  await flush();
+  assert.equal(ui.get("batch-resume").hidden, true);
+  void ui.timers.values().next().value();
+  await flush();
+  assert.equal(ui.pending("/api/v1/analyses").options.headers["Idempotency-Key"],
+    waiting.options.headers["Idempotency-Key"]);
 });

@@ -143,9 +143,12 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
     for (const record of records.values()) record.markSelected();
   }
   function refreshAfterDeletion(target) {
-    historyItems = historyItems.filter(item => target.kind === "experiment"
-      ? item.snapshot_id !== target.id : !records.get(item.snapshot_id)?.containsAnalysis(target.id));
-    renderHistory();
+    if (target.kind === "experiment") {
+      historyItems = historyItems.filter(item => item.snapshot_id !== target.id);
+      renderHistory();
+    } else {
+      for (const record of records.values()) record.forgetAnalysis(target.id);
+    }
     return refresh();
   }
   function refresh() {

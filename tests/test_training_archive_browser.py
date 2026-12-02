@@ -22,7 +22,7 @@ def test_archive_and_restore_a_published_run_without_losing_its_details(browser:
         expect(page.get_by_text("New analyses use this model by default.")).to_be_visible()
         page.get_by_role("button", name="Archive run", exact=True).click()
         expect(page.get_by_text("No current runs.")).to_be_visible()
-        expect(page.get_by_role("button", name="Restore run")).to_be_enabled()
+        expect(page.get_by_role("button", name="Restore run")).to_be_focused()
         archived = page.locator("#training-archived")
         expect(archived).to_be_visible()
         expect(archived).to_have_text("Archived")

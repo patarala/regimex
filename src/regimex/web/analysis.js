@@ -341,6 +341,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       const job = value.job;
       if (!selection.metadata && models.ready)
         models.fillSelect("rerun-model", job.model?.model_version_id);
+      const savedReport = result && selection.metadata?.report_available === value.report_available;
       selection.metadata = value;
       models.updateActions();
       $("analysis-title").textContent = value.instrument_ids?.length
@@ -363,7 +364,8 @@ export function createAnalysis({session, models, history, comparison, onStorageC
         (job.state === "failed"
           ? "The analysis failed before a result could be saved."
           : job.state === "succeeded"
-          ? ""
+          ? (value.result_available && !value.report_available
+            ? "The HTML report is unavailable. You can download the JSON result." : "")
           : job.state === "cancelled"
             ? "This analysis was cancelled."
             : job.state === "cancel_requested"
@@ -386,10 +388,15 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       history.update({...value, analysis_id: id}, stateChanged);
       if (stateChanged && !pending) onStorageChange();
       if (job.state === "succeeded" && value.result_available) {
-        await showResult(selection, value, active, controller.signal);
+        if (!savedReport) await showResult(selection, value, active, controller.signal);
         if (!active()) return;
         await onResultReady();
         if (!active()) return;
+      }
+      if (result && !value.result_available) {
+        result = null;
+        clearReport();
+        $("result").hidden = true;
       }
       selection.retryDelay = POLL_MS;
       selection.follow = pending;
@@ -445,11 +452,8 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       $("result-summary").append(item);
     });
     $("result").hidden = false;
-    if (!metadata.report_available) {
-      $("job-detail").textContent =
-        "The HTML report is unavailable. You can download the JSON result.";
-    } else {
-      clearReport();
+    clearReport();
+    if (metadata.report_available) {
       $("download-report").href = `/api/v1/analyses/${id}/report`;
       $("download-report").download = `regimex-analysis-${id}.html`;
       $("download-report").hidden = false;
@@ -556,7 +560,10 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   function updateTitle() {
     document.title = (current?.metadata?.run_id || $("analysis-title").textContent) + " · Analyses · Regimex";
   }
-  return {reset, open: openAnalysis, chooseExperiment, setVisible, clearSelection, forgetDeleted, updateTitle, get current() { return current; },
+  function refreshSaved() {
+    if (!read && current?.metadata && !current.follow && !current.cancelling) return poll(current);
+  }
+  return {reset, refreshSaved, open: openAnalysis, chooseExperiment, setVisible, clearSelection, forgetDeleted, updateTitle, get current() { return current; },
     get busy() { return busy; }, get uploadReady() { return Boolean(exportText || snapshot) || batch.ready; },
     get batchLocked() { return batch.locked; }};
 }

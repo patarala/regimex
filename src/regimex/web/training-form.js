@@ -54,7 +54,7 @@ function formBody(name, selections, profile, {policy, parameters, training_runti
     analysis_profile_id: profile}, {policy, parameters, training_runtime, inference_runtime});
 }
 
-export function createTrainingForm({session, eachPage, navigate}) {
+export function createTrainingForm({session, eachPage, navigate, preparationPath}) {
   let generation = 0, busy = false, architectures = new Map(), draft = null;
   let currentArchitecture = null;
   let sourceConfiguration = null;
@@ -64,7 +64,7 @@ export function createTrainingForm({session, eachPage, navigate}) {
   const architectureDrafts = new Map();
   const policy = createTrainingPolicy($("training-policy"));
   const sizePicker = createSizePicker();
-  const preparation = createDataPreparation({session, navigate, onUse: usePreparedData});
+  const preparation = createDataPreparation({session, navigate, preparationPath, onUse: usePreparedData});
   const hint = $("training-prerequisite");
   const firstDataset = $("training-prepare-first");
   firstDataset.addEventListener("click", () => {
@@ -162,7 +162,7 @@ export function createTrainingForm({session, eachPage, navigate}) {
       setDatasetOptions(options);
       if (draft?.["training-dataset"] === id)
         for (const field of dependent) restoreChoice(field, draft[field]);
-      if (!$("training-labels").value || !$("training-validation").value)
+      if (!options["training-labels"].length || !options["training-validation"].length)
         feedback("This dataset needs compatible references for both training and validation.",
           ["Create references", "create_references_api_v1_reference_sets_post"]);
       else if (!options["training-benchmark"].length)
@@ -170,6 +170,8 @@ export function createTrainingForm({session, eachPage, navigate}) {
           ["Reserve a benchmark", "reserve_api_v1_benchmarks_post"],
           ["Start benchmark selection", "selection_start_api_v1_benchmarks_selection_start_post"]);
       else if (!architectures.size) feedback("Install a training backend to start a run.");
+      else if (dependent.some(field => !$(field).value))
+        feedback("A saved selection is unavailable. Choose the missing labels or benchmark to continue.");
     } catch (error) {
       if (valid()) feedback(error.message, ["Retry", loadDataset]);
     }
@@ -329,7 +331,10 @@ export function createTrainingForm({session, eachPage, navigate}) {
   }
   $("training-dataset").addEventListener("change", loadDataset);
   $("training-architecture").addEventListener("change", selectArchitecture);
-  for (const id of dependent) $(id).addEventListener("change", updateSubmit);
+  for (const id of dependent) $(id).addEventListener("change", () => {
+    if (dependent.every(field => $(field).value) && architectures.size) feedback();
+    updateSubmit();
+  });
   $("training-policy").addEventListener("invalid", () => { $("training-form-settings").open = true; }, true);
   for (const id of ["training-parameters", ...runtimes])
     $(id).addEventListener("input", () => $(id).removeAttribute("aria-invalid"));
@@ -480,7 +485,7 @@ export function createTrainingForm({session, eachPage, navigate}) {
     }
   }
   return {
-    open, close, payload, selectPreparation: preparation.select,
+    open, close, payload, selectPreparation: preparation.select, updatePreparationLinks: preparation.updateLinks,
     useSavedRun(configuration) { sourceConfiguration = configuration; },
     discard() { close(false); },
     setBusy(value) { busy = value; updateSubmit(); },

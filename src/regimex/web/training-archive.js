@@ -61,6 +61,8 @@ export function createRunArchive({session, apply, compare, renderRows}) {
         savingEpoch = null;
         runControl();
         renderRows();
+        if (trigger === detail && current?.run_id === ids[0] && document.activeElement === document.body &&
+            !$("training").hidden && !detail.hidden) detail.focus({preventScroll: true});
         if (bulkActions.some(([id]) => $(id) === trigger) && document.activeElement === document.body &&
             !$("training").hidden) {
           (toggle.hidden ? $("training-history-view") : toggle).focus({preventScroll: true});

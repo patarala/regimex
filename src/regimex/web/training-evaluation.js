@@ -2,6 +2,7 @@ import {analysisStateLabel, element, launchSourceLabel, shortDate} from "./ui.js
 import {validationExample} from "./training-validation-example.js";
 
 const number = new Intl.NumberFormat(undefined, {maximumFractionDigits: 5});
+const small = new Intl.NumberFormat(undefined, {notation: "scientific", maximumSignificantDigits: 3});
 const percent = new Intl.NumberFormat(undefined, {style: "percent", maximumFractionDigits: 1});
 
 function quantity(value, singular, plural) {
@@ -10,12 +11,13 @@ function quantity(value, singular, plural) {
 }
 
 function reading(value) {
-  return Number.isFinite(value) ? number.format(value) : "Unavailable";
+  if (!Number.isFinite(value)) return "Unavailable";
+  return (value !== 0 && Math.abs(value) < 0.00001 ? small : number).format(value);
 }
 
 function scoreEntry(label, score, bounds, level, missing = "Unavailable") {
   const entry = element("div");
-  const value = element("dd", Number.isFinite(score) ? number.format(score) : missing);
+  const value = element("dd", Number.isFinite(score) ? reading(score) : missing);
   entry.append(element("dt", label), value);
   if (Number.isFinite(score) && Number.isFinite(level) && level > 0 && level < 1 &&
       Array.isArray(bounds) && bounds.length === 2 && bounds.every(Number.isFinite)) {
@@ -24,7 +26,7 @@ function scoreEntry(label, score, bounds, level, missing = "Unavailable") {
       const interval = element("small", "", "evaluation-score-interval");
       const abbreviation = element("abbr", percent.format(level) + " CI");
       abbreviation.title = percent.format(level) + " confidence interval across experiments";
-      interval.append(abbreviation, " · " + number.format(lower) + "–" + number.format(upper));
+      interval.append(abbreviation, " · " + reading(lower) + "–" + reading(upper));
       value.append(interval);
     }
   }

@@ -6,7 +6,7 @@ const RETRY_NOTICE = "Reconnecting to the comparison…";
 
 export function createComparison({session, getSelection, openComparison, rememberComparison}) {
   let comparisonGeneration = 0;
-  let comparedId = null, restoring = null;
+  let comparedId = null, restoring = null, comparisonError = "";
   let comparisonOffset = 0;
   let comparisonHasMore = false;
   let comparisonItems = [];
@@ -156,6 +156,8 @@ export function createComparison({session, getSelection, openComparison, remembe
   async function restore(id, isCurrent) {
     if (!isCurrent() || restoring?.id === id) return;
     cancelRestore();
+    if (comparisonError && $("notice").textContent === comparisonError) notice();
+    comparisonError = "";
     if (id === comparedId) return;
     const selection = getSelection();
     showReport();
@@ -175,7 +177,8 @@ export function createComparison({session, getSelection, openComparison, remembe
         if (!isTransientRequestError(error)) {
           if (error.status === 404) forgetAnalysis(id);
           cancelRestore();
-          notice(error.message, true);
+          comparisonError = error.message;
+          notice(comparisonError, true);
           return;
         }
         notice(RETRY_NOTICE);
@@ -185,8 +188,11 @@ export function createComparison({session, getSelection, openComparison, remembe
       }
       if (!active()) return;
       cancelRestore();
-      if (other?.analysis_id !== id || !display(selection, other))
-        notice("Choose another completed analysis of this experiment to compare.", true);
+      if (other?.analysis_id !== id || !display(selection, other)) {
+        rememberComparison(null, true);
+        comparisonError = "Choose another completed analysis of this experiment to compare.";
+        notice(comparisonError, true);
+      }
     }
     return readTarget();
   }

@@ -55,7 +55,7 @@ function horizontalAxis(history, records) {
   const useLog = history.field === "regularization" && first > 0 && last / first >= 100;
   const scale = useLog ? Math.log : value => value;
   const start = scale(first), span = scale(last) - start;
-  const percent = value => span ? 100 * (scale(value) - start) / span : 50;
+  const percent = value => span ? (scale(value) - start) / span * 100 : 50;
   const middle = values[nearestIndex(values.length, i => percent(values[i]), 50)];
   const ticks = first === last ? [first] : [first, last];
   if (first !== last && percent(middle) >= 35 && percent(middle) <= 65) ticks.splice(1, 0, middle);
@@ -251,7 +251,7 @@ function chartInspector() {
     const last = metric.points.length - 1;
     const positions = {ArrowLeft: Math.max(0, index - 1), ArrowRight: Math.min(last, index + 1),
       ArrowDown: Math.max(0, index - 1), ArrowUp: Math.min(last, index + 1), Home: 0, End: last};
-    if (!Object.hasOwn(positions, event.key)) return;
+    if (!Object.hasOwn(positions, event.key) || event.altKey || event.metaKey || event.ctrlKey) return;
     event.preventDefault();
     inspect(positions[event.key], "keyboard");
   });

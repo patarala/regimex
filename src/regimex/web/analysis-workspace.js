@@ -62,6 +62,7 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
   function refreshWorkspace(background = false) {
     void models.refresh(background);
     void storage.load();
+    if (!background) void analysis.refreshSaved();
     return history.refresh();
   }
 
@@ -88,6 +89,7 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
       if (isOpen() && analysis.current?.metadata && analysis.current.id === url.searchParams.get("analysis"))
         analysis.updateTitle();
     },
+    clearSelection: analysis.clearSelection,
     close() { setVisible(false); },
     visibilityChanged() {
       const visible = isOpen() && !document.hidden;

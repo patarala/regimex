@@ -86,8 +86,22 @@ function rememberComparison(id, replace = false) {
   saveReportLocation(url, replace);
 }
 
-async function restoreLocation() {
-  let url = restoreBookmark(new URL(location.href));
+function canonicalLocation(url) {
+  const before = url.href;
+  const route = /^\/(training|connections)\/([^/]+)$/.exec(url.pathname);
+  if (route && uuid.test(route[2])) url.pathname = "/" + route[1] + "/" + route[2].toLowerCase();
+  const ids = url.pathname === "/" ? ["analysis", "compare"] : url.pathname === "/training/compare"
+    ? ["left", "right"] : url.pathname === "/training/new" ? ["preparation"] : [];
+  for (const key of ids) {
+    const id = url.searchParams.get(key);
+    if (uuid.test(id) && id !== id.toLowerCase()) url.searchParams.set(key, id.toLowerCase());
+  }
+  if (url.href !== before) window.history.replaceState(window.history.state, "", url);
+  return url;
+}
+
+async function restoreLocation(signedIn = false) {
+  let url = canonicalLocation(restoreBookmark(new URL(location.href)));
   if (!session.value || lastLocation === url.href) return;
   const match = /^\/(training|connections)(?:\/([^/]+))?$/.exec(url.pathname);
   const admin = session.value.principal.role === "admin";
@@ -174,7 +188,8 @@ async function restoreLocation() {
   }
   $("open-analyses").href = url.href;
   $("workspace").hidden = false;
-  if (previous && previous !== section) heading.focus();
+  if ((previous && previous !== section) || (signedIn === true && document.activeElement === document.body))
+    heading.focus();
   await analyses.show(url);
 }
 
@@ -215,6 +230,7 @@ $("skip-link").addEventListener("click", event => {
 });
 $("analysis-history-jump").addEventListener("click", () => $("history-title").focus());
 $("analysis-new").addEventListener("click", async () => {
+  analyses?.clearSelection();
   await navigate("/");
   if (screen === "analyses") $("upload-title").focus();
 });

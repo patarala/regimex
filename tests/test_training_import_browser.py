@@ -254,8 +254,11 @@ def test_import_comparison_checks_validation_evidence_and_preserves_exact_settin
         expect(status).to_contain_text("+0.0400")
         first_evidence, second_evidence = (run["training"]["evidence"] for run in (first, second))
         second_evidence["split_manifest_sha256"] = "3" * 64
-        page.reload()
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
         expect(status).to_contain_text("Comparing validation scores requires the same")
+        expect(
+            page.get_by_role("row", name="Equal-source validation interval macro-F1")
+        ).to_have_count(0)
         first_evidence["validation_dataset_sha256"] = "7" * 64
         second_evidence.update(validation_dataset_sha256="7" * 64, dataset_sha256="6" * 64)
         page.reload()

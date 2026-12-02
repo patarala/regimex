@@ -151,7 +151,10 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   const submissions = createTrainingSubmissions();
   let view = "active", listedView = null, listedOffset = 0, renderedRows = null;
   let listed = new Map(), preselectedRun = null;
-  const form = createTrainingForm({session, eachPage, navigate});
+  const form = createTrainingForm({session, eachPage, navigate, preparationPath(path) {
+    const url = new URL(path, location.href);
+    return runPath("new", view, [], url.searchParams.get("preparation"));
+  }});
   let preparationId = null;
   const names = createRunNameEditor({session, getRun: () => run, applyName});
   const metrics = createTrainingAttempts(session, createTrainingMetrics());
@@ -266,6 +269,9 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     submittingDraft = acceptedDraftRun = null;
     discardDraft();
     pending.clear();
+    $("training-unconfirmed").hidden = true;
+    $("training-unconfirmed").replaceChildren();
+    $("training-created").replaceChildren();
     $("open-training").hidden = true;
   }
 
@@ -319,7 +325,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
             (focused.runInfo && control.dataset.runInfo === focused.runInfo)) control.focus({preventScroll: true});
   }
 
-  async function list(preselect = false) {
+  async function list(preselect = false, fallback = Math.max(0, offset - pageSize)) {
     const stamp = epoch, request = ++listRequest;
     const valid = () => current(stamp) && request === listRequest;
     const history = $("training-runs"), empty = $("training-empty");
@@ -345,8 +351,8 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     }
     if (!valid()) return;
     if (!page.items.length && offset > 0) {
-      offset = Math.max(0, offset - pageSize);
-      return list(preselect);
+      offset = fallback;
+      return list(preselect, 0);
     }
     const rows = page.items.slice(0, pageSize).map(row =>
       withSavedChanges(row, run?.run_id === row.run_id ? run : listed.get(row.run_id)));
@@ -724,6 +730,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     }
     if (!entering && id === target && !pairChanged) {
       if (id === "compare") comparison.updateHeadings();
+      if (id === "new") form.updatePreparationLinks();
       void list();
       return;
     }

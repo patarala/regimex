@@ -25,9 +25,10 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
   function fillModelSelect(name, preferred = null) {
     const select = $(name);
     const selected = preferred ?? select.value;
+    const useDefault = preferred != null || (!selected && select.children.length < 2);
     const choices = models.map((model) => [model.model_version_id, model.model_version_id]);
     // A previously selected published version remains selectable while browsing another page.
-    if (selected && selected !== "active" && !choices.some(([id]) => id === selected))
+    if ((modelOffset || modelHasMore) && selected && selected !== "active" && !choices.some(([id]) => id === selected))
       choices.unshift([selected, selected]);
     if (activeModelId) choices.unshift(["active", "Default · " + activeModelId]);
     const placeholder = choices.length ? "Choose a published model"
@@ -35,7 +36,7 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
     select.replaceChildren(option("", placeholder));
     choices.forEach(([id, label]) => select.append(option(id, label)));
     select.value = choices.some(([id]) => id === selected)
-      ? selected : activeModelId ? "active" : "";
+      ? selected : useDefault && activeModelId ? "active" : "";
   }
 
   function updateActions() {
@@ -84,17 +85,19 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
       const data = await session.json(`/api/v1/models?published_only=true&limit=${MODEL_PAGE_SIZE + 1}&offset=${offset}`);
       if (workspace !== session.epoch || generation !== modelGeneration || !session.value) return;
       const page = data.items.slice(0, MODEL_PAGE_SIZE);
+      const hasMore = data.items.length > MODEL_PAGE_SIZE;
+      const initialRerun = modelsReady ? null : getSelection()?.metadata?.job.model?.model_version_id;
       const sameChoices = modelsReady && activeModelId === data.active_model_version_id &&
-        modelOffset === offset && models.length === page.length &&
+        modelOffset === offset && modelHasMore === hasMore && models.length === page.length &&
         models.every((model, index) => model.model_version_id === page[index].model_version_id);
       models = page;
       activeModelId = data.active_model_version_id;
       modelOffset = offset;
-      modelHasMore = data.items.length > MODEL_PAGE_SIZE;
+      modelHasMore = hasMore;
       modelsReady = true;
       if (!background || !sameChoices) {
         fillModelSelect("upload-model");
-        fillModelSelect("rerun-model", $("rerun-model").value || getSelection()?.metadata?.job.model?.model_version_id);
+        fillModelSelect("rerun-model", initialRerun);
       }
       const empty = !models.length && !activeModelId;
       const admin = session.value.principal.role === "admin";

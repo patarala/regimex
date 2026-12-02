@@ -102,7 +102,7 @@ export function createSession({onActivate, onReset}) {
     return value;
   }
 
-  async function activate(next) {
+  async function activate(next, signedIn = false) {
     clearTimeout(restoreTimer);
     epoch++;
     value = next;
@@ -114,7 +114,7 @@ export function createSession({onActivate, onReset}) {
     $("logout").disabled = false;
     $("logout").hidden = false;
     notice();
-    await onActivate();
+    await onActivate(signedIn);
   }
   $("token").addEventListener("input", clearLoginError);
   $("login-form").addEventListener("submit", async (event) => {
@@ -136,7 +136,7 @@ export function createSession({onActivate, onReset}) {
         ? "This token was not accepted. Enter a valid access token to sign in." : error.message;
       description.hidden = false;
       $("token").setAttribute("aria-describedby", "token-hint login-error");
-      if (error.status === 401) {
+      if (error.status === 401 && !$("token").value) {
         $("token").setAttribute("aria-invalid", "true");
         if (document.activeElement === document.body || $("login-panel").contains(document.activeElement))
           $("token").focus();
@@ -145,7 +145,7 @@ export function createSession({onActivate, onReset}) {
     } finally {
       if (workspace === epoch) setSigningIn(false);
     }
-    await activate(next);
+    await activate(next, true);
   });
   $("logout").addEventListener("click", async () => {
     const workspace = epoch;

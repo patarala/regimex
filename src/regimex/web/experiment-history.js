@@ -126,7 +126,8 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     name.textContent = title();
     manage.setAttribute("aria-label", "Manage " + title());
     instruments.textContent = value.display_name ? value.instrument_ids.join(", ") : "";
-    model.textContent = analysis ? analysis.job.model?.model_version_id || "Model unavailable" : "No analyses";
+    model.textContent = analysis ? analysis.job.model?.model_version_id || "Model unavailable"
+      : value.analysis_count ? "Latest analysis unavailable" : "No analyses";
     date.dateTime = analysis?.job.created_at || value.created_at;
     date.textContent = shortDate(date.dateTime);
     state.dataset.state = analysis?.job.state || "saved";
@@ -139,9 +140,12 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       ? value.analysis_count : `${value.matching_analysis_count} of ${value.analysis_count}`;
     expand.textContent = `${runs.hidden ? "Show" : "Hide"} ${count} ${value.analysis_count === 1 ? "analysis" : "analyses"}`;
     expand.hidden = value.analysis_count === 0;
-    setup.hidden = Boolean(analysis);
+    setup.hidden = Boolean(value.analysis_count);
     setup.setAttribute("aria-label", "Set up analysis of " + title());
-    if (!analysis) runs.hidden = true;
+    if (!value.analysis_count) {
+      runs.hidden = true;
+      expand.setAttribute("aria-expanded", "false");
+    }
     markSelected();
   }
   function markSelected() {
@@ -326,8 +330,15 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     }
   });
   update(value);
-  function containsAnalysis(id) {
-    return value.latest_analysis?.analysis_id === id || selected.has(id) || items.some(item => item.analysis_id === id);
+  function forgetAnalysis(id) {
+    const latest = value.latest_analysis?.analysis_id === id;
+    if (!latest && !selected.has(id) && !items.some(item => item.analysis_id === id)) return;
+    selected.delete(id);
+    items = items.filter(item => item.analysis_id !== id);
+    update({...value, latest_analysis: latest ? (!offset && items[0]) || null : value.latest_analysis,
+      analysis_count: Math.max(0, value.analysis_count - 1),
+      matching_analysis_count: Math.max(0, value.matching_analysis_count - 1)});
+    renderRuns();
   }
-  return {node, update, observe, markSelected, refreshRuns, containsAnalysis};
+  return {node, update, observe, markSelected, refreshRuns, forgetAnalysis};
 }

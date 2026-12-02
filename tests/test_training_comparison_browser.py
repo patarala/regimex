@@ -216,6 +216,10 @@ def test_comparison_explains_ties_and_small_differences(
     try:
         page.goto(f"{ORIGIN}/training/compare?left={RUN_ID}&right={OTHER_ID}")
         expect(page.locator("#training-comparison-status")).to_contain_text(difference)
+        if delta:
+            cells = page.get_by_role("row", name="Validation interval macro-F1").get_by_role("cell")
+            left, right = map(float, cells.all_text_contents())
+            assert right < left
     finally:
         page.close()
 
