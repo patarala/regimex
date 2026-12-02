@@ -22,6 +22,7 @@ from compare_temporal_architectures import (
 )
 from confirm_training_populations import contrast
 from direction_candidate_bundles import package_candidates
+from evaluation_receipts import open_evaluation
 from snapshot_locations import snapshot_locations
 from train_large_direction import CANDIDATES, SEED
 
@@ -41,6 +42,7 @@ from regimex.data_catalog import (
 )
 from regimex.directions import DirectionAnnotations, is_mixed_direction_policy
 from regimex.exports import load_export_v2
+from regimex.external_evaluations import read_evidence_file
 from regimex.model_bundles import TrainingEvidence
 from regimex.model_contracts import BundleProvenance
 from regimex.model_registry import AdaptiveParameters, SingleFitPolicy, TrainingRuntime
@@ -413,35 +415,33 @@ def score_frozen(data, output, control, frozen, *, validation_qualified, evidenc
     }
     dataset, references = development(data)
     corpus = PartitionCorpus(data, "test", dataset, references["validation"].policy)
-    opening = {"freeze_sha256": digest(freeze_path)}
-    opened = output / "opened.json"
-    if opened.exists():
-        if read(opened) != opening or (output / "results.json").exists():
-            raise ValueError("Final evaluation is complete or belongs to another freeze")
-    else:
-        write_new_file(opened, json_bytes(opening))
-    scores, groups = measure(corpus, None, models)
-    paired = contrast(groups[CONTROL], groups[name])
-    checks = qualification(scores[CONTROL], scores[name], paired)
-    checks["validation_winner"] = validation_qualified
-    if digest(freeze_path) != opening["freeze_sha256"] or frozen["inputs"] != evidence(data):
-        raise ValueError("Inputs changed during final scoring")
-    result = {
-        **opening,
-        "control": CONTROL,
-        "challenger": name,
-        "scores": scores,
-        "paired_vs_control": paired,
-        "checks": checks,
-        "native_qualified": all(checks.values()),
-        "experiments": len(corpus.members),
-        "lengths": dict(Counter(m.step_count for m in corpus.members)),
-        "experiment_counts": {
-            key: dict(zip(ids, counts.tolist(), strict=True))
-            for key, (ids, _, counts) in groups.items()
-        },
-    }
-    write_new_file(output / "results.json", json_bytes(result))
+    current, freeze_sha = read_evidence_file(freeze_path)
+    if json_bytes(current) != json_bytes(frozen):
+        raise ValueError("Selected weights differ from the current freeze")
+    opening = {"freeze_sha256": freeze_sha}
+    with open_evaluation(output, opening):
+        scores, groups = measure(corpus, None, models)
+        paired = contrast(groups[CONTROL], groups[name])
+        checks = qualification(scores[CONTROL], scores[name], paired)
+        checks["validation_winner"] = validation_qualified
+        if digest(freeze_path) != opening["freeze_sha256"] or frozen["inputs"] != evidence(data):
+            raise ValueError("Inputs changed during final scoring")
+        result = {
+            **opening,
+            "control": CONTROL,
+            "challenger": name,
+            "scores": scores,
+            "paired_vs_control": paired,
+            "checks": checks,
+            "native_qualified": all(checks.values()),
+            "experiments": len(corpus.members),
+            "lengths": dict(Counter(m.step_count for m in corpus.members)),
+            "experiment_counts": {
+                key: dict(zip(ids, counts.tolist(), strict=True))
+                for key, (ids, _, counts) in groups.items()
+            },
+        }
+        write_new_file(output / "results.json", json_bytes(result))
     register_frozen_selection(output, native_final=output / "results.json")
     print(f"{name}: {checks}", flush=True)
 

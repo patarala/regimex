@@ -199,3 +199,31 @@ def test_invalid_panel_scores_cannot_select_an_arm(rate: object) -> None:
     scores[panels.ARMS[0]]["interval_macro_f1"] = rate
     with pytest.raises(ValueError, match="valid score"):
         panels.ranking(scores)
+
+
+def test_native_scoring_cannot_bind_a_replaced_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("torch")
+    from types import SimpleNamespace
+
+    from regimex.storage import write_json
+
+    native = import_module("evaluate_large_direction")
+    frozen = {"challenger": "candidate-a", "bundle_sha256": "a" * 64}
+    (tmp_path / "selection").mkdir()
+    write_json(tmp_path / "selection/freeze.json", {**frozen, "challenger": "candidate-b"})
+    monkeypatch.setattr(
+        native, "AdaptiveBackend", lambda: SimpleNamespace(load_bundle=lambda *a, **k: None)
+    )
+    monkeypatch.setattr(
+        native,
+        "development",
+        lambda *_: (None, {"validation": SimpleNamespace(policy="retrospective-directions/3.0")}),
+    )
+    monkeypatch.setattr(native, "PartitionCorpus", lambda *_: None)
+    with pytest.raises(ValueError, match="current freeze"):
+        native.score_frozen(
+            tmp_path, tmp_path, tmp_path, frozen, validation_qualified=True, evidence=lambda *_: {}
+        )
+    assert not (tmp_path / "opened.json").exists()

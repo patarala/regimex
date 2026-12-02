@@ -85,7 +85,7 @@ def test_frozen_challenger_can_be_measured_when_release_wins_validation(
         trial.score(tmp_path, tmp_path, tmp_path)
     # A failed attempt may resume only against the same freeze.
     write_json(selection / "freeze.json", {**frozen, "other": True})
-    with pytest.raises(ValueError, match="another freeze"):
+    with pytest.raises(ValueError, match="different inputs"):
         trial.score(tmp_path, tmp_path, tmp_path)
     (tmp_path / "opened.json").unlink()
     write_json(

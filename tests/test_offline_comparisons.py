@@ -55,14 +55,33 @@ def panels(tmp_path: Path) -> tuple[ModuleType, list[Path]]:
 
 
 @pytest.mark.parametrize(
-    "change", ["fingerprint", "counts", "references", "methods", "seed", "count", "grid", "steps"]
+    "change",
+    [
+        "fingerprint",
+        "counts",
+        "references",
+        "methods",
+        "seed",
+        "count",
+        "grid",
+        "steps",
+        "schedule",
+        "paired_grid",
+    ],
 )
 def test_label_panel_evidence_must_be_comparable(
     panels: tuple[ModuleType, list[Path]], change: str
 ) -> None:
     mod, files = panels
-    data = json.loads(files[0].read_bytes())
+    path = files[-1] if change == "paired_grid" else files[0]
+    data = json.loads(path.read_bytes())
     match change:
+        case "schedule":
+            data["first_seed"] = data["records"][0]["seed"] + 1
+        case "paired_grid":
+            first = data["records"][0]
+            first["steps"] = mod.STRESS_LENGTHS[0]
+            data["records"].append({**first, "view": "dense", "steps": mod.STRESS_LENGTHS[-1]})
         case "seed":
             data["records"][0]["seed"] = "0"
         case "count":
@@ -80,7 +99,7 @@ def test_label_panel_evidence_must_be_comparable(
             data["records"][0]["counts"]["combined"][0][2] = 2
         case "methods":
             data["methods"] = ["current", "other"]
-    write_json(files[0], data)
+    write_json(path, data)
     with pytest.raises(
         ValueError, match=r"implementations|counts|reference intervals|methods|seed|grid"
     ):
