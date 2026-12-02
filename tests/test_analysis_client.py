@@ -26,7 +26,7 @@ PINNED_MODEL = PREDICTION.model.model_dump(mode="json")
 ANALYSIS_ID = str(uuid4())
 OPERATION_ID = str(uuid4())
 SNAPSHOT_ID = str(uuid4())
-HTML = b"<!doctype html><title>Analysis</title>"
+HTML = b"<!doctype html><html><title>Analysis</title></html>"
 
 
 def reply(status: int, value: object) -> httpx2.Response:
@@ -841,12 +841,14 @@ def test_retry_after_beyond_wait_budget_preserves_the_service_reason(
     def service(request: httpx2.Request) -> httpx2.Response:
         response = reply(429, {"error": {"message": "Training capacity is full."}})
         response.headers["Retry-After"] = "3600"
+        response.headers["X-Request-ID"] = OPERATION_ID
         return response
 
     mock_http(monkeypatch, service)
     result = CliRunner().invoke(app, [*command, "--analysis-id", ANALYSIS_ID, "--timeout", "2"])
     assert result.exit_code == 1
     assert "HTTP 429" in result.output and "capacity is full" in result.output
+    assert OPERATION_ID in result.output
 
 
 def test_download_retry_replaces_all_partial_bytes(
@@ -880,3 +882,51 @@ def test_cli_rejects_an_oversized_credential_before_sending_it() -> None:
     assert service_client.decode_token(b"x" * 1024 + b"\n") == "x" * 1024
     with pytest.raises(ValueError, match="1024"):
         service_client.decode_token(b"x" * 1025)
+
+
+@pytest.mark.parametrize("body", [b"<!doctype html><html>", b"<html>Unrelated page</html>"])
+def test_html_without_the_complete_report_is_not_published(
+    tmp_path: Path, command: list[str], monkeypatch: pytest.MonkeyPatch, body: bytes
+) -> None:
+    def service(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path.endswith("/report"):
+            response = reply(200, body)
+            del response.headers["Content-Length"]
+            return response
+        return reply(200, status_for("succeeded"))
+
+    mock_http(monkeypatch, service)
+    result = CliRunner().invoke(app, [*command, "--analysis-id", ANALYSIS_ID])
+    assert result.exit_code == 1 and not (tmp_path / "report.html").exists()
+
+
+def test_ca_file_is_applied_to_the_service_connection(
+    token_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ssl
+
+    ca = Path(ssl.get_default_verify_paths().cafile or "")
+    if not ca.is_file():
+        pytest.skip("No system CA bundle in this environment")
+    contexts: list[Path | None] = []
+    create = ssl.create_default_context
+
+    def capture(*, cafile: Path | None = None) -> ssl.SSLContext:
+        contexts.append(cafile)
+        return create(cafile=cafile)
+
+    monkeypatch.setattr(ssl, "create_default_context", capture)
+
+    async def open_service() -> None:
+        async with service_client.connect(
+            "https://example.test", token_file, timeout=1, ca_file=ca
+        ):
+            pass
+        with pytest.raises(ValueError, match="HTTPS"):
+            async with service_client.connect(
+                "http://127.0.0.1", token_file, timeout=1, ca_file=ca
+            ):
+                pass
+
+    asyncio.run(open_service())
+    assert ca in contexts

@@ -80,7 +80,8 @@ uv run --locked --extra viz regimex report \
 
 Choose a new or empty output directory. Open `var/report/index.html` and keep
 the directory together when sharing it. For larger sets, `--samples` controls
-how many experiments appear in the report (default 12, maximum 100).
+how many experiments appear in the report (default 12, maximum 100). To inspect
+one experiment, pass its snapshot ID or export SHA-256 with `--experiment`.
 
 ## Choose where training runs
 
@@ -195,4 +196,7 @@ workspace, submit its export for analysis.
 
 Use `REGIMEX_CLI_ORIGIN` and `REGIMEX_CLI_TOKEN_FILE` to select the service
 and account for analysis and training submissions in your shell.
-Explicit `--origin` and `--token-file` options take precedence.
+For a service using a private certificate authority, set `REGIMEX_CLI_CA_FILE`
+to its PEM certificate bundle. The corresponding `--origin`, `--token-file`
+and `--ca-file` options take precedence. Both remote commands accept a total
+time budget in seconds through `--timeout`.

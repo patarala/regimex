@@ -160,6 +160,16 @@ def analyze_command(
         ),
     ] = Path("var/credentials/user.token"),
     timeout: Annotated[int, typer.Option(min=1, help="Total wait in seconds.")] = 300,
+    ca_file: Annotated[
+        Path | None,
+        typer.Option(
+            envvar="REGIMEX_CLI_CA_FILE",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="Trusted CA bundle for the HTTPS service.",
+        ),
+    ] = None,
 ) -> None:
     """Analyze an export using a running service and save its report or predictions."""
     from regimex.analysis_client import analyze
@@ -177,6 +187,7 @@ def analyze_command(
                 output=output,
                 output_format=output_format,
                 timeout=timeout,
+                ca_file=ca_file,
                 progress=typer.echo,
             )
         )
@@ -198,6 +209,17 @@ def submit_training_command(
     idempotency_key: Annotated[
         UUID | None, typer.Option(help="Reuse the printed key to retry the same submission.")
     ] = None,
+    timeout: Annotated[int, typer.Option(min=1, help="Total submission timeout in seconds.")] = 30,
+    ca_file: Annotated[
+        Path | None,
+        typer.Option(
+            envvar="REGIMEX_CLI_CA_FILE",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="Trusted CA bundle for the HTTPS service.",
+        ),
+    ] = None,
 ) -> None:
     """Submit a JSON training request and print its browser link."""
     from regimex.training_client import submit_training
@@ -210,6 +232,8 @@ def submit_training_command(
                 origin=origin,
                 token_file=token_file,
                 idempotency_key=idempotency_key,
+                timeout=timeout,
+                ca_file=ca_file,
                 progress=typer.echo,
             )
         )
@@ -234,6 +258,9 @@ def report_command(
         ),
     ] = None,
     samples: Annotated[int, typer.Option(min=1, max=100)] = 12,
+    experiment: Annotated[
+        str | None, typer.Option(help="Show a particular snapshot ID or export SHA-256.")
+    ] = None,
     blind: Annotated[
         bool, typer.Option(help="Show only observations for independent human review.")
     ] = False,
@@ -250,12 +277,16 @@ def report_command(
             raise ValueError("Blind review does not accept model results")
         if not blind and not result_paths:
             raise ValueError("Prediction reports require --result for every input snapshot")
+        if not blind and len(result_paths or ()) != len(inputs):
+            raise ValueError("Provide one --result for each --input")
+        if blind and (len(inputs) != 1 or experiment is not None):
+            raise ValueError(
+                "Blind review requires exactly one input snapshot and no sample selection"
+            )
         from regimex.contracts import MAX_INPUT_BYTES
         from regimex.inspection import parse_report_snapshot
         from regimex.visualization import render_snapshot_report, review_reference
 
-        if blind and len(inputs) != 1:
-            raise ValueError("Blind review requires exactly one input snapshot")
         snapshots = tuple(
             parse_report_snapshot(read_file(path, MAX_INPUT_BYTES)) for path in inputs
         )
@@ -263,7 +294,9 @@ def report_command(
             review_reference(snapshots[0].export, output)
         else:
             results = tuple(read_file(path, MAX_INPUT_BYTES) for path in result_paths or ())
-            render_snapshot_report(snapshots, output, results=results, sample_count=samples)
+            render_snapshot_report(
+                snapshots, output, results=results, sample_count=samples, experiment_id=experiment
+            )
         typer.echo(f"Report: {output / 'index.html'}")
 
     _execute(action)

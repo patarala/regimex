@@ -115,6 +115,30 @@ def test_inspection_covers_every_snapshot_and_all_instruments_in_selected_exampl
     )
 
 
+def test_original_result_documents_require_unambiguous_json() -> None:
+    import hashlib
+
+    from regimex.application.report import validate_analysis_result
+
+    original = source(0)
+    prediction = prediction_for(original.export).model_dump_json().encode()
+    ambiguous = b'{"result_version":"wrong",' + prediction[1:]
+    with pytest.raises(ValueError, match="Duplicate JSON field"):
+        validate_analysis_result(
+            original.export, ambiguous, result_sha256=hashlib.sha256(ambiguous).hexdigest()
+        )
+
+
+def test_unique_experiment_can_be_selected_by_its_export_digest() -> None:
+    _, sources = dataset()
+    selected = inspect_snapshots(
+        sources, results=predictions(sources), experiment_id=sources[-1].export.content_sha256
+    )
+    assert selected.samples and all(
+        sample.experiment_id == sources[-1].export.source.snapshot_id for sample in selected.samples
+    )
+
+
 def test_only_selected_report_series_stay_in_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     from regimex import inspection
 
@@ -425,11 +449,15 @@ def test_offline_report_preserves_source_identity_and_canonical_symbols(tmp_path
     manifest, sources = dataset()
     output = tmp_path / "report"
     inspection = render_snapshot_report(
-        sources, output, results=predictions(sources), dataset=manifest, sample_count=2
+        sources,
+        output,
+        results=tuple(reversed(predictions(sources))),
+        dataset=manifest,
+        sample_count=2,
     )
     data = report_data(output)
     assert data["kind"] == "prediction"
-    assert inspection.summary["report_version"] == "6.13"
+    assert inspection.summary["report_version"] == "6.14"
     assert all("events" not in sample.payload() for sample in inspection.samples)
     assert data["samples"] == json.loads(
         json.dumps([{**sample.payload(), "trend_pauses": []} for sample in inspection.samples])

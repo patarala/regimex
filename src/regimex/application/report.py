@@ -13,6 +13,7 @@ from regimex.contracts import MAX_INPUT_BYTES, Observation
 from regimex.directions import AnalysisConfig, DirectionAnnotations, DirectionInterval
 from regimex.exports import ExportObservation, ExportV2, SnapshotGrid, parse_export_v2
 from regimex.infrastructure.object_store import ObjectCapacityError, ObjectIntegrityError
+from regimex.json_input import decode_json
 from regimex.model_registry import RegistryError
 from regimex.report_assets import report_assets
 from regimex.report_contracts import MAX_REPORT_BYTES, REPORT_RENDERER_VERSION
@@ -145,10 +146,13 @@ def _result_for_export(
     )
     if len(result_bytes) > MAX_INPUT_BYTES:
         raise ObjectCapacityError("analysis report inputs exceed their accepted size limits")
+    if hashlib.sha256(result_bytes).hexdigest() != result_sha256:
+        raise ObjectIntegrityError("report data, result and provenance identities differ")
+    if isinstance(result, bytes):
+        decode_json(result_bytes)
     result = AnalysisResult.model_validate_json(result_bytes)
     if (
-        hashlib.sha256(result_bytes).hexdigest() != result_sha256
-        or export.content_sha256 != result.snapshot_sha256
+        export.content_sha256 != result.snapshot_sha256
         or result.source != export.source
         or json_bytes(result.time_grid.model_dump(mode="json"))
         != json_bytes(export.time_grid.model_dump(mode="json"))

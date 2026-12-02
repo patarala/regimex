@@ -1,17 +1,16 @@
 """Observation checks and saved predictions for current immutable source snapshots."""
 
 import hashlib
-import json
 import math
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from statistics import fmean, pstdev
 
 from pydantic import JsonValue
 
 from regimex.analysis_result import AnalysisResult
 from regimex.application.report import validate_analysis_result
-from regimex.contracts import Observation
+from regimex.contracts import MAX_INPUT_BYTES, Observation
 from regimex.data_catalog import (
     DatasetManifest,
     SourceSnapshot,
@@ -20,19 +19,22 @@ from regimex.data_catalog import (
 )
 from regimex.directions import DIRECTION_NAMES, AnalysisConfig, DirectionInterval, log_price_return
 from regimex.exports import ExportObservation, ExportV2
+from regimex.json_input import decode_json
 from regimex.market_identity import SplitGroup, imported_seed_group
 from regimex.model_registry import canonical_architecture_id
 from regimex.observation_availability import known_no_executions
 from regimex.storage import json_bytes
 
-REPORT_VERSION = "6.13"
+REPORT_VERSION = "6.14"
 OBSERVABLE_FIELDS = tuple(
     name for name in Observation.model_fields if name not in {"step", "instrument_id"}
 )
 
 
 def parse_report_snapshot(data: bytes) -> SourceSnapshot:
-    document = json.loads(data)
+    if len(data) > MAX_INPUT_BYTES:
+        raise ValueError("Report snapshot exceeds the 16 MiB input size limit")
+    document = decode_json(data)
     if isinstance(document, dict) and document.get("version") == "raw-snapshot/1.0":
         snapshot = SourceSnapshot.model_validate_json(data)
         export = snapshot.export
@@ -131,7 +133,11 @@ def validate_series(series: Series) -> None:
 
 def result_document(result: AnalysisResult | bytes) -> object:
     # A saved file may use integer probabilities. Its digest and offline copy must preserve them.
-    return json.loads(result) if isinstance(result, bytes) else result.model_dump(mode="json")
+    if isinstance(result, bytes):
+        if len(result) > MAX_INPUT_BYTES:
+            raise ValueError("Saved prediction exceeds the 16 MiB input size limit")
+        return decode_json(result)
+    return result.model_dump(mode="json")
 
 
 def observed_series(
@@ -193,18 +199,19 @@ def _model_identity(result: AnalysisResult) -> dict[str, JsonValue]:
 class Inspection:
     summary: dict[str, object]
     samples: tuple[Series, ...]
+    result_order: tuple[int, ...] = field(compare=False, repr=False)
 
 
 def _distribution(values: list[float]) -> dict[str, object]:
     if not values:
         return {"observed": 0, "mean": None, "std": None, "quantiles": None}
-    ordered = sorted(values)
+    values.sort()
     quantiles = []
     for fraction in (0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 0.99):
-        position = fraction * (len(ordered) - 1)
+        position = fraction * (len(values) - 1)
         left = math.floor(position)
-        right = min(left + 1, len(ordered) - 1)
-        quantiles.append(ordered[left] + (ordered[right] - ordered[left]) * (position - left))
+        right = min(left + 1, len(values) - 1)
+        quantiles.append(values[left] + (values[right] - values[left]) * (position - left))
     return {
         "observed": len(values),
         "mean": fmean(values),
@@ -232,16 +239,19 @@ def inspect_snapshots(
     """Validate all saved predictions before selecting examples for display."""
     if not snapshots:
         raise ValueError("a report requires at least one source snapshot")
-    if not 1 <= sample_count <= 100:
+    if type(sample_count) is not int or not 1 <= sample_count <= 100:
         raise ValueError("sample count must be between 1 and 100")
     checked = tuple(
         SourceSnapshot.model_validate_json(item.model_dump_json()) for item in snapshots
     )
     names = [item.export.source.snapshot_id for item in checked]
+    digests = [item.export.content_sha256 for item in checked]
+    if len(set(digests)) != len(digests):
+        raise ValueError("A report requires distinct input snapshots")
     if len(set(names)) != len(names):
         # Independent exporters can issue the same local ID. A content digest
         # also distinguishes raw exports from installations sharing a source name.
-        names = [item.export.content_sha256 for item in checked]
+        names = digests
         if experiment_id is not None and experiment_id not in names:
             matches = [
                 item.export.content_sha256
@@ -252,6 +262,8 @@ def inspect_snapshots(
                 raise ValueError("Ambiguous snapshot identifier. Select its export SHA-256.")
             if matches:
                 experiment_id = matches[0]
+    if experiment_id not in names and experiment_id in digests:
+        experiment_id = names[digests.index(experiment_id)]
     if dataset is not None:
         dataset = DatasetManifest.model_validate_json(dataset.model_dump_json())
         if len(dataset.members) != len(checked) or any(
@@ -261,17 +273,22 @@ def inspect_snapshots(
             raise ValueError("report snapshots differ from ordered dataset membership")
     if len(results) != len(checked):
         raise ValueError("a report requires exactly one saved result per source snapshot")
-    by_hash: dict[str, AnalysisResult | bytes] = {}
+    by_hash: dict[str, int] = {}
     analysis_ids, snapshot_ids = set(), set()
     model = None
     model_sha256 = None
-    for original in results:
-        result = AnalysisResult.model_validate_json(
-            original if isinstance(original, bytes) else original.model_dump_json()
+    for index, original in enumerate(results):
+        # The full result is validated against its observations before using its intervals.
+        if isinstance(original, bytes) and len(original) > MAX_INPUT_BYTES:
+            raise ValueError("Saved prediction exceeds the 16 MiB input size limit")
+        result = (
+            AnalysisResult.model_validate_json(original)
+            if isinstance(original, bytes)
+            else original
         )
         if result.snapshot_sha256 in by_hash:
             raise ValueError("a report requires exactly one saved result per source snapshot")
-        by_hash[result.snapshot_sha256] = original
+        by_hash[result.snapshot_sha256] = index
         if result.analysis_id in analysis_ids or result.snapshot_id in snapshot_ids:
             raise ValueError(
                 "different report snapshots require distinct saved resource identities"
@@ -285,7 +302,7 @@ def inspect_snapshots(
             raise ValueError(
                 "report results must use the same immutable model, profile and runtime"
             )
-    if set(by_hash) != {source.export.content_sha256 for source in checked}:
+    if set(by_hash) != set(digests):
         raise ValueError("a report requires exactly one saved result per source snapshot")
     selected = _select_samples(sorted(names), min(sample_count, len(names)), experiment_id)
     samples: dict[str, tuple[Series, ...]] = {}
@@ -305,8 +322,9 @@ def inspect_snapshots(
     lengths: dict[str, list[int]] = {name: [] for name in class_names}
     experiments: list[dict[str, object]] = []
     status_counts: Counter[str] = Counter()
-    for name, source in zip(names, checked, strict=True):
-        series_group = observed_series(source.export, by_hash[source.export.content_sha256], name)
+    result_order = tuple(by_hash[digest] for digest in digests)
+    for name, source, index in zip(names, checked, result_order, strict=True):
+        series_group = observed_series(source.export, results[index], name)
         if name in selected:
             samples[name] = series_group
         prediction_identities.append(
@@ -346,8 +364,8 @@ def inspect_snapshots(
             validate_series(series)
             for i, (row, regime) in enumerate(zip(series.rows, series.regimes, strict=True)):
                 regime_counts[regime] += 1
-                for field in OBSERVABLE_FIELDS:
-                    missing[field] += getattr(row, field) is None
+                for observation_field in OBSERVABLE_FIELDS:
+                    missing[observation_field] += getattr(row, observation_field) is None
                 change = series.returns[i]
                 if change is not None:
                     returns[regime].append(100 * change)
@@ -414,4 +432,6 @@ def inspect_snapshots(
         if experiment_id
         else "evenly spaced sorted snapshot identifiers, selected before examining directions",
     }
-    return Inspection(summary, tuple(series for name in selected for series in samples[name]))
+    return Inspection(
+        summary, tuple(series for name in selected for series in samples[name]), result_order
+    )

@@ -90,6 +90,8 @@ def _service_error(body: bytes) -> str:
 
 
 async def _read_response(response: httpx2.Response, limit: int, stream: IO[bytes]) -> None:
+    if "transfer-encoding" in response.headers and "content-length" in response.headers:
+        raise ValueError("The response declares conflicting message lengths.")
     if response.headers.get("content-encoding", "identity").lower() != "identity":
         raise ValueError("The service returned an unsupported content encoding.")
     length = response.headers.get("content-length")
@@ -133,9 +135,18 @@ async def _checked_body(
     attachment: str | None,
     output: IO[bytes] | None = None,
 ) -> bytes:
-    actual_type = response.headers.get("content-type", "").partition(";")[0].lower().strip()
+    types = response.headers.get_list("content-type")
+    actual_type = types[0].partition(";")[0].lower().strip() if len(types) == 1 else ""
     if response.status_code != expected_status:
         message = f"Service returned HTTP {response.status_code}."
+        request_id = response.headers.get("x-request-id")
+        if request_id:
+            try:
+                identifier = UUID(request_id)
+            except ValueError:
+                pass
+            else:
+                message += f" Request ID: {identifier}."
         if actual_type == "application/json":
             try:
                 buffer = BytesIO()
@@ -223,9 +234,13 @@ async def request(
 
 @asynccontextmanager
 async def connect(
-    origin: str, token_file: Path, *, timeout: int
+    origin: str, token_file: Path, *, timeout: int, ca_file: Path | None = None
 ) -> AsyncIterator[httpx2.AsyncClient]:
     base = service_origin(origin)
+    if type(timeout) is not int or timeout < 1:
+        raise ValueError("Set a positive service timeout in seconds.")
+    if ca_file is not None and not base.startswith("https://"):
+        raise ValueError("A CA file requires an HTTPS service origin.")
     token = read_token(token_file)
     deadline = asyncio.get_running_loop().time() + timeout
     context = _request_deadline.set(deadline)
@@ -235,7 +250,7 @@ async def connect(
             httpx2.AsyncClient(
                 base_url=f"{base}/api/v1/",
                 headers={"Authorization": "Bearer " + token, "Accept-Encoding": "identity"},
-                verify=ssl.create_default_context(),
+                verify=ssl.create_default_context(cafile=ca_file),
                 trust_env=False,
                 follow_redirects=False,
                 timeout=30,

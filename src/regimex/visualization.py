@@ -1,12 +1,12 @@
 """Portable offline reports for current source exports and independent human review."""
 
 import json
+import shutil
 from collections.abc import Iterable, Mapping
 from importlib.metadata import version
+from importlib.resources import files
 from pathlib import Path
 from typing import TYPE_CHECKING
-
-from plotly.offline import get_plotlyjs  # type: ignore[import-untyped]
 
 from regimex.application.report import report_trend_pauses
 from regimex.data_catalog import DatasetManifest, SourceSnapshot
@@ -37,7 +37,7 @@ REGIME_COLORS = {
 def _script_json(value: object) -> str:
     # JSON is embedded in an HTML script element, whose parser recognizes </script>.
     return (
-        json.dumps(value, allow_nan=False, ensure_ascii=True)
+        json.dumps(value, allow_nan=False, ensure_ascii=True, separators=(",", ":"))
         .replace("<", "\\u003c")
         .replace(">", "\\u003e")
         .replace("&", "\\u0026")
@@ -45,8 +45,12 @@ def _script_json(value: object) -> str:
 
 
 def _write_direction_assets(target: Path, payload: Mapping[str, object]) -> None:
+    with (
+        files("plotly").joinpath("package_data", "plotly.min.js").open("rb") as plotly_js,
+        (target / "plotly.min.js").open("wb") as output,
+    ):
+        shutil.copyfileobj(plotly_js, output)
     (target / "LICENSES.md").write_bytes(license_notices(include_plotly=True).encode("utf-8"))
-    (target / "plotly.min.js").write_text(get_plotlyjs(), encoding="utf-8")
     downloads = (
         (
             ("Raw snapshots", "snapshots.json"),
@@ -143,7 +147,10 @@ def render_snapshot_report(
         _write_documents(
             target / "snapshots.json", (item.model_dump(mode="json") for item in snapshots)
         )
-        _write_documents(target / "results.json", (result_document(item) for item in results))
+        _write_documents(
+            target / "results.json",
+            (result_document(results[index]) for index in inspection.result_order),
+        )
         _write_manifest(
             target,
             kind="snapshot-predictions",

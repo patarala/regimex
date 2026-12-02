@@ -31,11 +31,13 @@ async def submit_training(
     token_file: Path,
     idempotency_key: UUID | None,
     progress: Callable[[str], None],
+    timeout: int = 30,
+    ca_file: Path | None = None,
 ) -> None:
     payload = read_file(input_path, MAX_INPUT_BYTES)
     if not isinstance(decode_json(payload), dict):
         raise ValueError("The training request must be a JSON object.")
-    async with connect(origin, token_file, timeout=30) as client:
+    async with connect(origin, token_file, timeout=timeout, ca_file=ca_file) as client:
         key = idempotency_key or uuid4()
         progress(f"Idempotency key: {key}")
         response = await request(

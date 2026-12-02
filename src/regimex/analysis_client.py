@@ -192,8 +192,15 @@ async def _save_download(
                 attachment=f"regimex-analysis-{analysis.analysis_id}.html",
                 output=stream,
             )
-            if stream.tell() == 0:
+            size = stream.tell()
+            if size == 0:
                 raise ValueError("The service returned an empty report.")
+            stream.seek(0)
+            if not stream.read(128).lstrip().lower().startswith(b"<!doctype html>"):
+                raise ValueError("The downloaded file is not a Regimex HTML report.")
+            stream.seek(max(0, size - 128))
+            if not stream.read().rstrip().lower().endswith(b"</html>"):
+                raise ValueError("The downloaded HTML report is incomplete.")
         return
 
     from regimex.analysis_result import AnalysisResult
@@ -231,6 +238,7 @@ async def analyze(
     timeout: int,
     progress: Callable[[str], None],
     output_format: Literal["html", "json"] = "html",
+    ca_file: Path | None = None,
 ) -> None:
     if (input_path is None) == (analysis_id is None):
         raise ValueError("Supply exactly one of --input and --analysis-id.")
@@ -242,7 +250,7 @@ async def analyze(
         raise ValueError("The model version must contain between 1 and 128 characters.")
     if model_version is not None and "\x00" in model_version:
         raise ValueError("The model version cannot contain a null character.")
-    async with connect(origin, token_file, timeout=timeout) as client:
+    async with connect(origin, token_file, timeout=timeout, ca_file=ca_file) as client:
         output.parent.mkdir(parents=True, exist_ok=True)
         status = None
         submitted = None
