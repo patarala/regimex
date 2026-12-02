@@ -113,6 +113,7 @@ class IssuedSession:
 class BrowserSession:
     cookie_value: SecretStr
     view: SessionView
+    max_age: int
 
 
 @dataclass(frozen=True, slots=True, repr=False)

@@ -8,8 +8,8 @@ can make their result visible. The repository never deletes stored objects.
 import hashlib
 import re
 import secrets
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Generator, Iterator, Sequence
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from functools import cached_property
 from pathlib import Path
@@ -65,6 +65,18 @@ _RESULT = TypeAdapter(dict[str, JsonValue])
 _REVISION = "0020_benchmark_checkpoint"
 
 
+@contextmanager
+def stream_rows(
+    connection: psycopg.Connection[tuple[object, ...]], query: str, parameters: Sequence[object]
+) -> Iterator[Iterator[tuple[object, ...]]]:
+    with connection.cursor() as cursor:
+        # Psycopg holds its connection lock until the stream is exhausted or closed.
+        # Release it before transaction cleanup if decoding a row raises.
+        rows = cast(Generator[tuple[object, ...]], cursor.stream(query, parameters))
+        with closing(rows):
+            yield rows
+
+
 def _read_operation(document: object) -> Operation:
     if isinstance(document, dict) and document.get("version") != OPERATION_VERSION:
         raise UnsupportedContract()
@@ -82,6 +94,12 @@ def _checked_operation(row: tuple[object, ...]) -> Operation:
     ) != row[1:]:
         raise Conflict("The operation document differs from its stored identity or lease.")
     return operation
+
+
+_ANALYSIS_COLUMNS = (
+    "a.analysis_id,a.snapshot_id,o.document,a.result,a.model_version_id,"
+    "s.owner_id,o.operation_id,o.owner_id,o.kind,o.state,o.heartbeat_at"
+)
 
 
 _SNAPSHOT_COLUMNS = (
@@ -116,6 +134,16 @@ def _model_record(row: tuple[object, ...]) -> ModelRecord:
     ) != row[1:]:
         raise Conflict("The model document differs from its registered identity.")
     return model
+
+
+_OBJECT_COLUMNS = "o.document,o.object_key,o.sha256,o.size_bytes,o.version_id"
+
+
+def _object_record(row: tuple[object, ...]) -> ObjectInfo:
+    info = ObjectInfo.model_validate(row[0])
+    if (info.key, info.sha256, info.size_bytes, info.version_id) != row[1:]:
+        raise Conflict("The immutable object ledger differs from its stored generation.")
+    return info
 
 
 _MODEL_SELECT = (
@@ -395,9 +423,9 @@ class DatabaseRepository:
             ),
         )
         row = connection.execute(
-            "SELECT document FROM regimex_objects WHERE object_key=%s", (value.key,)
+            f"SELECT {_OBJECT_COLUMNS} FROM regimex_objects o WHERE o.object_key=%s", (value.key,)
         ).fetchone()
-        if row is None or ObjectInfo.model_validate(row[0]) != value:
+        if row is None or _object_record(row) != value:
             raise Conflict(
                 "The immutable object key already identifies different bytes or a version."
             )
@@ -480,10 +508,11 @@ class DatabaseRepository:
 
     @staticmethod
     def _snapshot(
-        connection: psycopg.Connection[tuple[object, ...]], snapshot_id: UUID
+        connection: psycopg.Connection[tuple[object, ...]], snapshot_id: UUID, *, lock: bool = False
     ) -> SnapshotRecord:
         row = connection.execute(
-            f"SELECT {_SNAPSHOT_COLUMNS} FROM regimex_snapshots s WHERE snapshot_id=%s",
+            f"SELECT {_SNAPSHOT_COLUMNS} FROM regimex_snapshots s WHERE snapshot_id=%s"
+            + (" FOR UPDATE" if lock else ""),
             (snapshot_id,),
         ).fetchone()
         if row is None:
@@ -935,14 +964,17 @@ class DatabaseRepository:
         connection: psycopg.Connection[tuple[object, ...]], operation_id: UUID
     ) -> AnalysisRecord:
         row = connection.execute(
-            "SELECT a.analysis_id,a.snapshot_id,o.document,a.result,a.model_version_id,"
-            "s.owner_id,o.operation_id,o.owner_id,o.kind,o.state,o.heartbeat_at "
+            f"SELECT {_ANALYSIS_COLUMNS} "
             "FROM regimex_analyses a JOIN regimex_snapshots s ON s.snapshot_id=a.snapshot_id "
             "JOIN regimex_operations o ON a.operation_id=o.operation_id WHERE o.operation_id=%s",
             (operation_id,),
         ).fetchone()
         if row is None:
             raise NotFound()
+        return DatabaseRepository._analysis_record(row)
+
+    @staticmethod
+    def _analysis_record(row: tuple[object, ...]) -> AnalysisRecord:
         record = AnalysisRecord(
             analysis_id=cast(UUID, row[0]),
             snapshot_id=cast(UUID, row[1]),
@@ -1095,28 +1127,25 @@ class DatabaseRepository:
     ) -> tuple[AnalysisRecord, ...]:
         self._page(limit, offset)
         with self.connection() as connection:
-            query = (
-                "SELECT o.operation_id FROM regimex_operations o JOIN regimex_analyses a "
-                "ON o.operation_id=a.operation_id JOIN regimex_snapshots s "
-                "ON a.snapshot_id=s.snapshot_id WHERE o.owner_id=%s"
-            )
-            parameters: list[object] = [principal.owner_id]
-            if principal.role == "integration":
-                query += " AND s.source_id=%s"
-                parameters.append(principal.source_namespace)
-                if principal.run_scope is not None:
-                    query += " AND s.run_id=%s"
-                    parameters.append(principal.run_scope)
-            rows = connection.execute(
-                query + " ORDER BY (o.document->>'created_at')::timestamptz DESC,"
+            scope, parameters = analysis_scope(principal)
+            # A result can occupy 16 MiB. Keep only one raw document beside the decoded page.
+            with stream_rows(
+                connection,
+                f"SELECT {_ANALYSIS_COLUMNS} {scope} "
+                "ORDER BY (o.document->>'created_at')::timestamptz DESC,"
                 "a.analysis_id DESC LIMIT %s OFFSET %s",
                 [*parameters, limit, offset],
-            ).fetchall()
-            return tuple(self._analysis(connection, cast(UUID, row[0])) for row in rows)
+            ) as rows:
+                return tuple(self._analysis_record(row) for row in rows)
 
     @staticmethod
     def _page(limit: int, offset: int) -> None:
-        if not 1 <= limit <= 100 or not 0 <= offset <= 1_000_000:
+        if (
+            type(limit) is not int
+            or type(offset) is not int
+            or not 1 <= limit <= 100
+            or not 0 <= offset <= 1_000_000
+        ):
             raise ValueError("pagination requires limit 1..100 and offset 0..1000000")
 
     @staticmethod

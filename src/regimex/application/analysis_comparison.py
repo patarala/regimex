@@ -5,9 +5,14 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from regimex.application.report import _hash_source, _script_json, validate_analysis_result
+from regimex.application.report import (
+    _hash_source,
+    _result_for_export,
+    _script_json,
+    _verified_export,
+)
 from regimex.directions import DirectionInterval
-from regimex.exports import ExportV2
+from regimex.exports import ExportObservation, ExportV2, SnapshotGrid
 from regimex.infrastructure.object_store import ObjectCapacityError, ObjectIntegrityError
 from regimex.model_registry import canonical_architecture_id
 from regimex.report_assets import report_assets
@@ -97,18 +102,23 @@ def render_analysis_comparison(
     The application authorizes both analysis resources before calling this pure
     rendering boundary. SVG rendering needs no scientific or plotting packages.
     """
-    export, first = validate_analysis_result(export, first, result_sha256=first_sha256)
-    _, second = validate_analysis_result(export, second, result_sha256=second_sha256)
+    export = _verified_export(export)
+    checked_grid = SnapshotGrid.from_export(export, experiment_id=export.content_sha256)
+    first = _result_for_export(export, checked_grid, first, first_sha256)
+    second = _result_for_export(export, checked_grid, second, second_sha256)
     if first.snapshot_id != second.snapshot_id:
         raise ObjectIntegrityError("comparison analyses must belong to the same saved snapshot")
     if first.analysis_id == second.analysis_id:
         raise ValueError("choose two different analyses to compare")
 
     series: list[dict[str, object]] = []
+    observations_by_instrument: dict[str, list[ExportObservation]] = {
+        instrument.instrument_id: [] for instrument in export.instruments
+    }
+    for row in export.observations:
+        observations_by_instrument[row.instrument_id].append(row)
     for instrument, a, b in zip(export.instruments, first.sequences, second.sequences, strict=True):
-        observations = tuple(
-            row for row in export.observations if row.instrument_id == instrument.instrument_id
-        )
+        observations = observations_by_instrument[instrument.instrument_id]
         series.append(
             {
                 "instrument": instrument.model_dump(mode="json"),

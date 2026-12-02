@@ -776,3 +776,103 @@ def test_offline_snapshot_reports_missing_search_path(context: Context) -> None:
             quiescent_transaction(connection),
         ):
             pytest.fail("the absent schema cannot be locked")
+
+
+def test_an_event_for_another_generation_cannot_complete_a_cleanup(context: Context) -> None:
+    orphan = upload(context, "orphan/report")
+    plan = context.service.plan(context.principal, attestation=stopped())
+    with context.repository.database.connection() as connection:
+        context.repository.append_event(
+            connection,
+            plan.plan_id,
+            kind="object",
+            key=orphan.key,
+            identity="another-version",
+            status="deleted",
+        )
+    assert not context.service.get_receipt(context.principal, plan.plan_id).complete
+
+
+def test_disputed_missing_response_survives_interrupted_inventory(
+    context: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    orphan = upload(context, "orphan/disputed")
+    plan = context.service.plan(context.principal, attestation=stopped())
+
+    def reported_missing(*args: object) -> Never:
+        raise FileNotFoundError
+
+    def unavailable() -> Never:
+        raise OSError("inventory unavailable")
+
+    with monkeypatch.context() as provider:
+        provider.setattr(context.store, "stat_version", reported_missing)
+        provider.setattr(context.store, "inventory", unavailable)
+        with pytest.raises(OSError, match="inventory unavailable"):
+            context.service.apply(
+                context.principal, plan.plan_id, expected_sha256=plan.sha256, attestation=stopped()
+            )
+    assert not context.service.get_receipt(context.principal, plan.plan_id).complete
+    assert context.store.stat(orphan.key) == orphan
+
+
+def test_retention_rechecks_clock_before_removal(context: Context) -> None:
+    orphan = upload(context, "orphan/clock")
+    plan = context.service.plan(context.principal, attestation=stopped())
+    context.clock.now -= timedelta(days=2)
+    with pytest.raises(Conflict, match="retention clock"):
+        context.service.apply(
+            context.principal, plan.plan_id, expected_sha256=plan.sha256, attestation=stopped()
+        )
+    assert context.store.stat(orphan.key) == orphan
+
+
+def test_retention_plan_document_must_match_requested_identity(context: Context) -> None:
+    from psycopg.types.json import Jsonb
+
+    first = context.service.plan(context.principal, attestation=stopped())
+    other = context.service.plan(context.principal, attestation=stopped())
+    with context.repository.database.connection() as connection:
+        connection.execute("ALTER TABLE regimex_orphan_plans DISABLE TRIGGER USER")
+        connection.execute(
+            "UPDATE regimex_orphan_plans SET document=%s,sha256=%s WHERE plan_id=%s",
+            (Jsonb(other.model_dump(mode="json")), other.sha256, first.plan_id),
+        )
+    with pytest.raises(Conflict, match="review digest"):
+        context.service.get_plan(context.principal, first.plan_id)
+
+
+def test_plan_and_event_contracts_check_combined_inventory() -> None:
+    from regimex.infrastructure.object_inventory import IncompleteUpload
+    from regimex.retention_contracts import CleanupEvent, OrphanObject, OrphanPlanPayload
+
+    now = datetime.now(UTC)
+    old = now - timedelta(days=2)
+    info = ObjectInfo(key="objects/one", sha256="1" * 64, size_bytes=1, version_id="v1")
+    with pytest.raises(ValueError, match="1000 candidates in total"):
+        OrphanPlanPayload(
+            plan_id=uuid4(),
+            installation_id=uuid4(),
+            owner_id="owner",
+            store_scope_id="local:" + "a" * 64,
+            created_at=now,
+            cutoff_at=now - timedelta(days=1),
+            grace_seconds=86400,
+            attestation=stopped(),
+            registered_objects=0,
+            objects=(OrphanObject(object=info, last_modified=old),),
+            multipart=tuple(
+                IncompleteUpload(key="uploads", upload_id=str(i), initiated_at=old)
+                for i in range(1000)
+            ),
+        )
+    with pytest.raises(ValueError, match="candidate kind"):
+        CleanupEvent(
+            event_id=1,
+            plan_id=uuid4(),
+            kind="object",
+            key=info.key,
+            identity=info.version_id,
+            status="mpu_aborted",
+            occurred_at=now,
+        )

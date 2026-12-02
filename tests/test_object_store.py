@@ -824,3 +824,17 @@ def test_inventory_can_run_while_another_reader_holds_the_namespace(
     monkeypatch.setattr(object_store, "_LOCK_TIMEOUT_SECONDS", 0.1)
     with objects._locked_root(shared=True):
         assert objects.inventory() == ()
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+def test_active_store_cannot_start_a_second_lock_namespace(
+    tmp_path: Path, replacement: bool
+) -> None:
+    objects = store(tmp_path)
+    lock = objects.root / ".regimex-lock"
+    lock.rename(tmp_path / "previous-lock")
+    if replacement:
+        lock.touch()
+    with pytest.raises(ObjectIntegrityError, match="coordination lock"):
+        objects.inventory()
+    assert lock.exists() == replacement

@@ -174,3 +174,21 @@ def test_imported_update_history_records_the_update_limit(tmp_path: Path) -> Non
         RepeatOutcome(seed=11, step=1, reason="update_limit"),
         RepeatOutcome(seed=23, step=1, reason="update_limit"),
     )
+
+
+def test_incomplete_or_rewound_histories_cannot_invent_stopping_reasons(tmp_path: Path) -> None:
+    manifest = bundle(tmp_path / "bundle")
+    spec = imported_spec(
+        manifest, "tcn", FixedUpdatePolicy(seeds=(11, 23), updates=5, validation_updates=(5,))
+    )
+    assert not legacy_repeat_outcomes(
+        spec, {"updates": [{"seed": 11, "update": 5}, {"seed": 23, "update": 2}]}
+    )
+    spec = imported_spec(
+        manifest, "tcn", TrainingPolicy(optimizer="adamw", seeds=(11, 23), epochs=3)
+    )
+    for steps in ((3, 2), (4,), (0,)):
+        history: dict[str, JsonValue] = {
+            "epochs": [*({"seed": 11, "epoch": step} for step in steps), {"seed": 23, "epoch": 3}]
+        }
+        assert not legacy_repeat_outcomes(spec, history)

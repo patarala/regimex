@@ -233,6 +233,10 @@ def test_names_are_searchable_literal_metadata_and_reupload_preserves_them(
     )
     assert response.status_code == 200, response.text
     assert response.json() == {"snapshot_id": str(snapshot_id), "display_name": name, "revision": 1}
+    unchanged = api.client.patch(
+        path, json={"display_name": name, "expected_revision": 1}, headers=api.headers()
+    )
+    assert unchanged.json() == response.json()
     assert upload(api) == snapshot_id
     for query in ("РЫНОК", "100%_test", "<b>", "& recovery", "STRASSE", "cafe\u0301"):
         groups = _groups(api, q=query)

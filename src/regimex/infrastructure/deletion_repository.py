@@ -17,9 +17,15 @@ from regimex.deletion_contracts import (
     DeletionReceipt,
 )
 from regimex.infrastructure.candidate_deletion import detach_candidate_weights, review_candidate
-from regimex.infrastructure.database import DatabaseRepository
+from regimex.infrastructure.database import (
+    _OBJECT_COLUMNS,
+    DatabaseRepository,
+    _checked_operation,
+    _object_record,
+)
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.operations import Sha256
+from regimex.report_contracts import AnalysisReportRecord
 from regimex.service_contracts import (
     CapacityExceeded,
     Conflict,
@@ -133,16 +139,12 @@ class DeletionRepository:
             if row is None:
                 raise NotFound()
             snapshot_id = cast(UUID, row[0])
-        row = connection.execute(
-            "SELECT document FROM regimex_snapshots WHERE snapshot_id=%s",
-            (snapshot_id,),
-        ).fetchone()
-        if row is None:
-            raise NotFound()
-        snapshot = SnapshotRecord.model_validate_json(json_bytes(row[0]))
+        snapshot = self.database._snapshot(connection, snapshot_id)
         self.database._authorize_snapshot(principal, snapshot)
         query = (
-            "SELECT a.analysis_id,o.state FROM regimex_analyses a JOIN regimex_operations o "
+            "SELECT a.analysis_id,o.document,o.operation_id,o.owner_id,o.kind,o.state,"
+            "o.heartbeat_at "
+            "FROM regimex_analyses a JOIN regimex_operations o "
             "ON o.operation_id=a.operation_id WHERE a.snapshot_id=%s"
         )
         parameters: list[object] = [snapshot_id]
@@ -159,24 +161,44 @@ class DeletionRepository:
             raise NotFound()
         # Worker commits lock the operation before acquiring foreign-key locks
         # on snapshots/reports. Use that same order to avoid a preview deadlock.
-        locked = connection.execute(
-            "SELECT document FROM regimex_snapshots WHERE snapshot_id=%s FOR UPDATE",
-            (snapshot_id,),
-        ).fetchone()
-        if locked is None:
-            raise NotFound()
-        snapshot = SnapshotRecord.model_validate_json(json_bytes(locked[0]))
-        analyses = tuple((cast(UUID, row[0]), cast(str, row[1])) for row in rows)
+        snapshot = self.database._snapshot(connection, snapshot_id, lock=True)
+        self.database._authorize_snapshot(principal, snapshot)
+        checked_analyses = []
+        for analysis_id, *job in rows:
+            operation = _checked_operation(tuple(job))
+            if (operation.owner_id, operation.kind, operation.resource_id) != (
+                snapshot.owner_id,
+                "analysis",
+                str(analysis_id),
+            ):
+                raise Conflict("The deletion includes an unrelated analysis operation.")
+            checked_analyses.append((cast(UUID, analysis_id), operation.state))
+        analyses = tuple(checked_analyses)
         analysis_ids = [identity for identity, _ in analyses]
         object_rows = connection.execute(
-            "SELECT o.document FROM regimex_objects o JOIN regimex_analysis_reports r "
+            f"SELECT {_OBJECT_COLUMNS},r.document,r.analysis_id,r.snapshot_id,r.owner_id "
+            "FROM regimex_objects o JOIN regimex_analysis_reports r "
             "ON r.object_key=o.object_key WHERE r.analysis_id=ANY(%s)",
             (analysis_ids,),
-        ).fetchall()
-        objects = {
-            value.key: value for value in (ObjectInfo.model_validate(row[0]) for row in object_rows)
-        }
+        )
+        objects = {}
+        for row in object_rows:
+            info = _object_record(row[:5])
+            report = AnalysisReportRecord.model_validate_json(json_bytes(row[5]))
+            if (report.analysis_id, report.snapshot_id, report.owner_id) != row[6:] or (
+                report.object,
+                report.snapshot_id,
+                report.owner_id,
+            ) != (info, snapshot_id, snapshot.owner_id):
+                raise Conflict("A report differs from the generation selected for deletion.")
+            objects[info.key] = info
         if kind == "experiment":
+            stored = connection.execute(
+                f"SELECT {_OBJECT_COLUMNS} FROM regimex_objects o WHERE object_key=%s",
+                (snapshot.object.key,),
+            ).fetchone()
+            if stored is None or _object_record(stored) != snapshot.object:
+                raise Conflict("The snapshot differs from the generation selected for deletion.")
             objects[snapshot.object.key] = snapshot.object
         if len(objects) > MAX_DELETION_ITEMS:
             raise CapacityExceeded("Remove some analyses before deleting this large experiment.")
@@ -597,6 +619,7 @@ class DeletionRepository:
 
     def receipt(self, principal: Principal, plan_id: UUID) -> DeletionReceipt:
         with self.database.connection() as connection:
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             self.authorize(connection, principal)
             return self._receipt(connection, principal, plan_id)
 
@@ -605,6 +628,7 @@ class DeletionRepository:
     ) -> tuple[DeletionReceipt, ...]:
         self.database._page(limit, offset)
         with self.database.connection() as connection:
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             self.authorize(connection, principal)
             clause, parameters = self._scope(principal)
             rows = connection.execute(

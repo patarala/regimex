@@ -57,6 +57,12 @@ def read_training_metrics(
     # Earlier imports saved the policy and history separately, even after weight deletion.
     if imported_request is not None and not metrics.repeat_outcomes:
         spec = ImportedTrainingSpec.model_validate_json(json_bytes(imported_request))
+        if (
+            spec.model_version_id,
+            spec.evidence.selected_seed,
+            spec.evidence.validation_segment_macro_f1,
+        ) != (metrics.model_version_id, metrics.selected_seed, metrics.validation_segment_macro_f1):
+            raise Conflict("Imported repeat outcomes differ from the committed fit.")
         outcomes = spec.evidence.repeat_outcomes or legacy_repeat_outcomes(spec, metrics.history)
         if outcomes:
             return metrics.model_copy(update={"repeat_outcomes": outcomes})
@@ -101,14 +107,13 @@ def store_training_metrics(
         raise Conflict("A different validation curve is already recorded for this forest.")
     # Registration holds the model lock. Keep the original history and its numeric representation.
     excluded = {"forest_validation_curve", "direction_quality"}
-    if not has_supplement:
-        # Legacy readers may have fewer optional measurements than the retained result.
-        if metrics.history is None:
-            excluded.update(("history", "history_note"))
-        if not metrics.repeat_outcomes:
-            excluded.add("repeat_outcomes")
-        if metrics.mixed_validation is None:
-            excluded.add("mixed_validation")
+    # Supplemental reports may be imported without downloading the retained history.
+    if metrics.history is None:
+        excluded.update(("history", "history_note"))
+    if not metrics.repeat_outcomes:
+        excluded.add("repeat_outcomes")
+    if metrics.mixed_validation is None:
+        excluded.add("mixed_validation")
     if json_bytes(saved.model_dump(mode="json", exclude=excluded)) != json_bytes(
         metrics.model_dump(mode="json", exclude=excluded)
     ):
@@ -147,9 +152,13 @@ def _merge_direction_quality(
     new = {(row.reference, row.split): row for row in supplied.rows}
     if any(old[key] != new[key] for key in old.keys() & new.keys()):
         raise Conflict("A different measurement is already recorded for this reference and split.")
-    if new.keys() <= old.keys():
+    if new.keys() <= old.keys() and (
+        supplied.validation_aggregation is None or saved.validation_aggregation is not None
+    ):
         return saved
-    if old.keys() <= new.keys():
+    if old.keys() <= new.keys() and (
+        saved.validation_aggregation is None or supplied.validation_aggregation is not None
+    ):
         return supplied
     # All groups must be checked together for overlap, including groups from earlier imports.
     raise Conflict("Include the previously recorded rows when adding direction measurements.")

@@ -965,3 +965,38 @@ def test_freezing_requires_all_registered_weights_to_match_the_manifest(
     )
     with pytest.raises(ObjectIntegrityError, match="membership"):
         service.freeze(principal(), "fresh", registered.model_version_id)
+
+
+def test_benchmark_cards_bind_reservation_and_freeze_to_catalog_rows(
+    service: BenchmarkService, tmp_path: Path
+) -> None:
+    from psycopg import sql
+    from psycopg.types.json import Jsonb
+
+    development, _ = reserved(service, tmp_path)
+    registered = model(service, tmp_path, development)
+    service.start_selection(principal(), "fresh")
+    service.freeze(principal(), "fresh", registered.model_version_id)
+    with service.database.connection() as writer:
+        service.repository.lock(writer)
+        assert service.get_benchmark(principal(), "fresh").frozen_choice is not None
+    for table, field, changed in (
+        ("regimex_benchmark_bindings", "dataset_id", "other-split"),
+        ("regimex_benchmark_bindings", "reference_sha256", "9" * 64),
+        ("regimex_benchmark_choices", "model_version_id", "other-model"),
+        ("regimex_benchmark_choices", "bundle_sha256", "9" * 64),
+    ):
+        with service.database.connection() as connection:
+            name = sql.Identifier(table)
+            connection.execute(sql.SQL("ALTER TABLE {} DISABLE TRIGGER USER").format(name))
+            connection.execute(
+                sql.SQL(
+                    "UPDATE {} SET document=jsonb_set(document,%s,%s) WHERE benchmark_id='fresh'"
+                ).format(name),
+                ([field], Jsonb(changed)),
+            )
+            with pytest.raises(Conflict):
+                service.repository.view(
+                    connection, service.repository.load(connection), principal().owner_id, "fresh"
+                )
+            connection.rollback()

@@ -380,3 +380,28 @@ def test_login_accepts_parameter_whitespace_in_json_media_type(context: AuthCont
             headers={"Origin": ORIGIN, "Content-Type": "application/json ; charset=utf-8"},
         )
     assert response.status_code == 200
+
+
+def test_session_and_cookie_stop_at_parent_expiration(context: AuthContext) -> None:
+    with context.database.connection() as connection:
+        (expires,) = connection.execute(
+            "UPDATE regimex_tokens SET expires_at=clock_timestamp()+interval '20 seconds' "
+            "WHERE token_id=%s RETURNING expires_at",
+            (context.principal.token_id,),
+        ).fetchone() or (None,)
+    issued = context.service.login(context.token, request(origin=ORIGIN))
+    assert issued.view.expires_at == expires
+    assert 0 < issued.max_age <= 20
+
+
+def test_bearer_authentication_accepts_multiple_ascii_separator_spaces(
+    context: AuthContext,
+) -> None:
+    with TestClient(app(context), base_url=ORIGIN) as client:
+        response = client.get("/protected", headers={"Authorization": "Bearer   " + context.token})
+        assert (
+            response.status_code == 200
+            and response.json()["owner_id"] == context.principal.owner_id
+        )
+        for invalid in ("Bearer " + context.token + " fragment", "Bearer\t" + context.token):
+            assert client.get("/protected", headers={"Authorization": invalid}).status_code == 401

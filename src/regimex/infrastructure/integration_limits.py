@@ -82,20 +82,23 @@ class IntegrationLimitsRepository:
         row = connection.execute("SELECT clock_timestamp()").fetchone()
         assert row is not None
         now = cast(datetime, row[0])
+        existing = {
+            cast(str, owner): (cast(datetime, started), cast(int, count))
+            for owner, started, count in connection.execute(
+                "SELECT owner_id,started_at,request_count FROM regimex_integration_request_windows "
+                "WHERE integration_id=%s AND owner_id=ANY(%s)",
+                (principal.integration_id, ["", principal.owner_id]),
+            )
+        }
         windows: list[tuple[str, datetime, int]] = []
         refusal: IntegrationRateLimited | None = None
         for owner, maximum in (
             ("", self.requests_per_minute),
             (principal.owner_id, self.subject_requests_per_minute),
         ):
-            row = connection.execute(
-                "SELECT started_at,request_count FROM regimex_integration_request_windows "
-                "WHERE integration_id=%s AND owner_id=%s",
-                (principal.integration_id, owner),
-            ).fetchone()
-            started, count = now, 0
-            if row is not None and now < cast(datetime, row[0]) + timedelta(seconds=60):
-                started, count = cast(datetime, row[0]), cast(int, row[1])
+            started, count = existing.get(owner, (now, 0))
+            if now >= started + timedelta(seconds=60):
+                started, count = now, 0
             if count >= maximum:
                 remaining = math.ceil((started + timedelta(seconds=60) - now).total_seconds())
                 if refusal is None or remaining > refusal.retry_after_seconds:
@@ -103,14 +106,13 @@ class IntegrationLimitsRepository:
             windows.append((owner, started, count + 1))
         if refusal is not None:
             raise refusal
-        for owner, started, count in windows:
-            connection.execute(
-                "INSERT INTO regimex_integration_request_windows "
-                "(integration_id,owner_id,started_at,request_count) VALUES (%s,%s,%s,%s) "
-                "ON CONFLICT (integration_id,owner_id) DO UPDATE SET "
-                "started_at=EXCLUDED.started_at,request_count=EXCLUDED.request_count",
-                (principal.integration_id, owner, started, count),
-            )
+        connection.execute(
+            "INSERT INTO regimex_integration_request_windows "
+            "(integration_id,owner_id,started_at,request_count) VALUES (%s,%s,%s,%s),(%s,%s,%s,%s) "
+            "ON CONFLICT (integration_id,owner_id) DO UPDATE SET "
+            "started_at=EXCLUDED.started_at,request_count=EXCLUDED.request_count",
+            (principal.integration_id, *windows[0], principal.integration_id, *windows[1]),
+        )
 
 
 def check_pending(

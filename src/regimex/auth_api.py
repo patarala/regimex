@@ -106,7 +106,7 @@ def install_session_routes(app: FastAPI, service: AuthService) -> None:
             key=service.cookie_name,
             value=issued.cookie_value.get_secret_value(),
             path="/",
-            max_age=service.session_ttl_seconds,
+            max_age=issued.max_age,
             expires=issued.view.expires_at.astimezone(UTC),
             httponly=True,
             secure=service.cookie_secure,

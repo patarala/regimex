@@ -5,7 +5,12 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from regimex.deletion_contracts import DeletionKind, DeletionPreview, DeletionReceipt
-from regimex.infrastructure.object_store import ObjectConflictError, ObjectInfo, ObjectStore
+from regimex.infrastructure.object_store import (
+    ObjectConflictError,
+    ObjectInfo,
+    ObjectIntegrityError,
+    ObjectStore,
+)
 from regimex.infrastructure.resource_lifecycle import owner_payload_lock
 from regimex.service_contracts import Conflict, Principal
 
@@ -91,7 +96,7 @@ class DeletionService:
                 failure = None
                 try:
                     self._remove(info)
-                except ObjectConflictError:
+                except ObjectConflictError, ObjectIntegrityError:
                     failure = "Stored files changed. Ask the administrator to inspect storage."
                 except OSError, ValueError:
                     failure = "Some files could not be removed. Retry to finish freeing storage."

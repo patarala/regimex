@@ -15,8 +15,8 @@ out. For cookie-authenticated changes, send the session's `csrf_token` in the
 `Sec-Fetch-Site` is present, use `same-origin` or `none`. Use one
 authentication method per request.
 
-Sessions expire 30 minutes after sign-in by default. Revoking the underlying
-token also ends access on the next request. Simulator backends use a separate
+Sessions expire 30 minutes after sign-in by default, or earlier if the parent
+token expires. Revoking that token ends access on the next request. Simulator backends use a separate
 [integration credential](integration.md).
 
 Send an `Idempotency-Key` for queued job submissions and synchronous administrative
@@ -202,8 +202,8 @@ Send `PATCH /experiments/{snapshot_id}/name` with the current revision.
 
 Names are limited to 120 Unicode characters after normalization. Empty strings
 and control characters are rejected. Use `null` to restore the default name.
-The response includes `snapshot_id`, `display_name` and the new `revision`. On
-`409`, refresh the experiment before editing again. Renaming affects display
+The response includes `snapshot_id`, `display_name` and `revision`. Saving the
+current name keeps its revision. On `409`, refresh the experiment before editing again. Renaming affects display
 metadata only.
 
 ## Administration
@@ -499,7 +499,8 @@ The optional `display_name` accepts up to 120 Unicode characters after trimming
 and NFC normalization. To rename a run later, send
 `{"display_name":"EUR/USD quiet sessions","expected_revision":0}` to its name
 endpoint, using the `name_revision` from the run. Use `null` to clear the name.
-On a revision conflict (`409`), read the run again before retrying.
+Saving the current name keeps its revision. On a revision conflict (`409`),
+read the run again before retrying.
 
 After the worker saves the candidate, reloads it and verifies its predictions:
 

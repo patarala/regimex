@@ -124,14 +124,27 @@ def validate_analysis_result(
     """
     # Revalidation prevents a mutated nested dict or model_copy bypass from
     # converting an invalid provenance object into a trusted report.
-    export_bytes = json_bytes(export.model_dump(mode="json"))
+    export = _verified_export(export)
+    grid = SnapshotGrid.from_export(export, experiment_id=export.content_sha256)
+    return export, _result_for_export(export, grid, result, result_sha256)
+
+
+def _verified_export(export: ExportV2) -> ExportV2:
+    data = json_bytes(export.model_dump(mode="json"))
+    if len(data) > MAX_INPUT_BYTES:
+        raise ObjectCapacityError("analysis report inputs exceed their accepted size limits")
+    return parse_export_v2(data)
+
+
+def _result_for_export(
+    export: ExportV2, grid: SnapshotGrid, result: AnalysisResult | bytes, result_sha256: str
+) -> AnalysisResult:
     # A committed digest covers the stored numeric spelling, including integer probabilities.
     result_bytes = (
         result if isinstance(result, bytes) else json_bytes(result.model_dump(mode="json"))
     )
-    if len(export_bytes) > MAX_INPUT_BYTES or len(result_bytes) > MAX_INPUT_BYTES:
+    if len(result_bytes) > MAX_INPUT_BYTES:
         raise ObjectCapacityError("analysis report inputs exceed their accepted size limits")
-    export = parse_export_v2(export_bytes)
     result = AnalysisResult.model_validate_json(result_bytes)
     if (
         hashlib.sha256(result_bytes).hexdigest() != result_sha256
@@ -150,8 +163,8 @@ def validate_analysis_result(
         intervals=tuple(
             interval for sequence in result.sequences for interval in sequence.intervals
         ),
-    ).validate_for(SnapshotGrid.from_export(export, experiment_id=export.content_sha256))
-    return export, result
+    ).validate_for(grid)
+    return result
 
 
 def render_analysis_report(

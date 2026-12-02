@@ -11,12 +11,10 @@ against PostgreSQL references and the appropriate grace policy before calling.
 """
 
 import base64
-import fcntl
 import hashlib
 import io
 import json
 import os
-import stat
 import time
 from collections.abc import Buffer, Callable, Iterator
 from contextlib import contextmanager
@@ -40,6 +38,7 @@ from regimex.infrastructure.object_store import (
     _incomplete_uploads,
     _key_parts,
     _local_parent,
+    _namespace_lock,
     _regular_file,
     _stream,
     _temporary_file,
@@ -256,6 +255,7 @@ class S3ObjectStore:
         self.max_total_bytes = max_total_bytes
         self._sdk_value: _Sdk | None = None
         self._root_identity: tuple[int, int] | None = None
+        self._lock_identity: tuple[int, int] | None = None
         with self._locked_root(create=True):
             pass
 
@@ -315,34 +315,17 @@ class S3ObjectStore:
                     self._root_identity = identity
                 elif self._root_identity != identity:
                     raise ObjectIntegrityError("S3 coordination directory identity changed")
-                lock = os.open(
-                    _LOCK_NAME,
-                    os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
-                    0o600,
-                    dir_fd=root,
-                )
-                try:
-                    if not stat.S_ISREG(os.fstat(lock).st_mode):
-                        raise ValueError("S3 coordination lock must be a regular file")
-                    deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
-                    while True:
-                        if checkpoint is not None:
-                            checkpoint()
-                        try:
-                            mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
-                            fcntl.flock(lock, mode | fcntl.LOCK_NB)
-                            break
-                        except BlockingIOError:
-                            remaining = deadline - time.monotonic()
-                            if remaining <= 0:
-                                raise TimeoutError(
-                                    "S3 coordination lock wait exceeded 5 seconds"
-                                ) from None
-                            time.sleep(min(0.05, remaining))
-                    self._bind(root, create=not shared)
+                with _namespace_lock(
+                    root,
+                    create=create,
+                    shared=shared,
+                    checkpoint=checkpoint,
+                    identity=self._lock_identity,
+                    deadline=time.monotonic() + _LOCK_TIMEOUT_SECONDS,
+                ) as lock_identity:
+                    self._lock_identity = lock_identity
+                    self._bind(root, create=create)
                     yield root
-                finally:
-                    os.close(lock)
         finally:
             os.close(anchor)
 

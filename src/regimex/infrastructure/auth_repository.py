@@ -62,9 +62,17 @@ class AuthRepository:
             principal = self._parent(connection, raw_token, lock=True)
             if principal.role == "integration":
                 raise Forbidden("Integration credentials cannot create browser sessions.")
-            now_row = connection.execute("SELECT clock_timestamp()").fetchone()
+            now_row = connection.execute(
+                "SELECT clock_timestamp(),expires_at FROM regimex_tokens WHERE token_id=%s",
+                (principal.token_id,),
+            ).fetchone()
             assert now_row is not None
             now = cast(datetime, now_row[0])
+            expires_at = now + timedelta(seconds=ttl_seconds)
+            if now_row[1] is not None:
+                expires_at = min(expires_at, cast(datetime, now_row[1]))
+                if expires_at <= now:
+                    raise Unauthorized()
             connection.execute(
                 "DELETE FROM regimex_sessions WHERE token_id=%s AND expires_at<=%s",
                 (principal.token_id, now),
@@ -82,7 +90,7 @@ class AuthRepository:
                 session_id=uuid4(),
                 principal=principal,
                 created_at=now,
-                expires_at=now + timedelta(seconds=ttl_seconds),
+                expires_at=expires_at,
             )
             connection.execute(
                 "INSERT INTO regimex_sessions "
@@ -102,7 +110,7 @@ class AuthRepository:
         checksum = session_hash(raw_session)
         with self.database.connection() as connection:
             row = connection.execute(
-                "SELECT s.session_id,s.created_at,s.expires_at,"
+                "SELECT s.session_id,s.created_at,LEAST(s.expires_at,t.expires_at),"
                 "t.token_id,t.owner_id,t.role,t.source_namespace "
                 "FROM regimex_sessions s JOIN regimex_tokens t ON s.token_id=t.token_id "
                 "WHERE s.session_sha256=%s AND s.expires_at>clock_timestamp() "

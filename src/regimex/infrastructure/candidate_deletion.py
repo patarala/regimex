@@ -6,10 +6,10 @@ from uuid import UUID
 import psycopg
 
 from regimex.deletion_contracts import DeletionBlocker
+from regimex.infrastructure.database import _OBJECT_COLUMNS, _model_record, _object_record
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.infrastructure.training_metrics import verified_metrics
-from regimex.service_contracts import Conflict, ModelRecord, NotFound
-from regimex.storage import json_bytes
+from regimex.service_contracts import Conflict, NotFound
 
 Connection = psycopg.Connection[tuple[object, ...]]
 
@@ -21,7 +21,8 @@ def review_candidate(
     # pinning a candidate. After this exclusive lock, reference checks see
     # every earlier pin, including requests from another owner.
     row = connection.execute(
-        "SELECT m.document,m.weights_deletion_id,metrics.document "
+        "SELECT m.weights_deletion_id,metrics.document,m.document,m.model_version_id,"
+        "m.architecture_id,m.bundle_sha256,m.manifest_key "
         "FROM regimex_training_runs t JOIN regimex_operations o USING(operation_id) "
         "JOIN regimex_models m ON m.model_version_id=t.committed_model_version_id "
         "LEFT JOIN regimex_training_metrics metrics USING(operation_id) "
@@ -30,23 +31,23 @@ def review_candidate(
     ).fetchone()
     if row is None:
         raise NotFound()
-    if row[1] is not None:
+    if row[0] is not None:
         raise Conflict("These weights already have a deletion receipt.")
-    if row[2] is None:
+    if row[1] is None:
         raise Conflict("Save the training history before removing its weights.")
-    model = ModelRecord.model_validate_json(json_bytes(row[0]))
+    model = _model_record(row[2:])
     identity = model.model_version_id
-    verified_metrics(row[2], identity)
+    verified_metrics(row[1], identity)
     paths = [path for path, info in model.members.items() if info == weight]
     if len(paths) != 1:
         raise Conflict("The selected weights no longer match a unique registered model member.")
     path = paths[0]
     stored = connection.execute(
-        "SELECT o.document FROM regimex_model_members mm JOIN regimex_objects o "
+        f"SELECT {_OBJECT_COLUMNS} FROM regimex_model_members mm JOIN regimex_objects o "
         "USING(object_key) WHERE mm.model_version_id=%s AND mm.member_path=%s",
         (identity, path),
     ).fetchone()
-    if stored is None or ObjectInfo.model_validate(stored[0]) != weight:
+    if stored is None or _object_record(stored) != weight:
         raise Conflict("The weight generation differs from its registered model member.")
     row = connection.execute(
         "SELECT "

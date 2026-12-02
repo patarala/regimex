@@ -823,11 +823,18 @@ class AdminRepository:
         update = DisplayNameUpdate.model_validate_json(update.model_dump_json())
         with self.database.connection() as connection:
             row = connection.execute(
-                "UPDATE regimex_training_runs t SET display_name=%s,name_revision=name_revision+1 "
+                "UPDATE regimex_training_runs t SET display_name=%s,"
+                "name_revision=name_revision+(t.display_name IS DISTINCT FROM %s)::integer "
                 "FROM regimex_operations o WHERE t.operation_id=%s "
                 "AND o.operation_id=t.operation_id AND o.owner_id=%s AND t.name_revision=%s "
                 "RETURNING t.name_revision",
-                (update.display_name, run_id, principal.owner_id, update.expected_revision),
+                (
+                    update.display_name,
+                    update.display_name,
+                    run_id,
+                    principal.owner_id,
+                    update.expected_revision,
+                ),
             ).fetchone()
             if row is None:
                 owned = connection.execute(

@@ -24,9 +24,13 @@ from regimex.benchmarks import (
     exposure_keys_overlap,
 )
 from regimex.data_catalog import CURRENT_TRAINING_SEMANTICS
-from regimex.infrastructure.admin_repository import AdminRepository
+from regimex.infrastructure.admin_repository import (
+    _DATASET_COLUMNS,
+    AdminRepository,
+    _dataset_record,
+)
 from regimex.infrastructure.benchmark_journal import append_registry, load_registry
-from regimex.infrastructure.database import DatabaseRepository
+from regimex.infrastructure.database import DatabaseRepository, stream_rows
 from regimex.service_contracts import Conflict, Forbidden, ModelRecord, NotFound, Principal
 from regimex.storage import json_bytes
 
@@ -64,12 +68,15 @@ class BenchmarkRepository:
             rows.itersize = 1
             rows.execute(
                 sql.SQL(
-                    "SELECT d.document::text FROM {} c JOIN regimex_datasets d USING(dataset_id)"
+                    f"SELECT {_DATASET_COLUMNS},c.owner_id FROM {{}} c "
+                    "JOIN regimex_datasets d USING(dataset_id)"
                 ).format(sql.Identifier(catalog))
             )
-            for (document,) in rows:
-                previous = DatasetRecord.model_validate_json(cast(str, document))
-                if not keys.isdisjoint(dataset_identity_keys(previous.manifest.members)):
+            for row in rows:
+                previous = _dataset_record(row[:-1])
+                if previous.owner_id != row[-1]:
+                    raise Conflict("The dataset belongs to another benchmark catalog owner.")
+                if exposure_keys_overlap(keys, dataset_identity_keys(previous.manifest.members)):
                     return True
         return False
 
@@ -88,19 +95,36 @@ class BenchmarkRepository:
     @staticmethod
     def binding(connection: Connection, owner_id: str, benchmark_id: str) -> BenchmarkBinding:
         row = connection.execute(
-            "SELECT document FROM regimex_benchmark_bindings WHERE benchmark_id=%s AND owner_id=%s",
+            "SELECT document,dataset_id,reference_set_id FROM regimex_benchmark_bindings "
+            "WHERE benchmark_id=%s AND owner_id=%s",
             (benchmark_id, owner_id),
         ).fetchone()
         if row is None:
             raise NotFound()
-        return BenchmarkBinding.model_validate_json(json_bytes(row[0]))
+        binding = BenchmarkBinding.model_validate_json(json_bytes(row[0]))
+        if (
+            binding.owner_id,
+            binding.benchmark_id,
+            binding.dataset_id,
+            binding.reference_set_id,
+        ) != (owner_id, benchmark_id, *row[1:]):
+            raise Conflict(
+                "The benchmark binding differs from its registered dataset or references."
+            )
+        return binding
 
     @staticmethod
     def choice(connection: Connection, benchmark_id: str) -> FrozenChoice | None:
         row = connection.execute(
-            "SELECT document FROM regimex_benchmark_choices WHERE benchmark_id=%s", (benchmark_id,)
+            "SELECT document,model_version_id FROM regimex_benchmark_choices WHERE benchmark_id=%s",
+            (benchmark_id,),
         ).fetchone()
-        return None if row is None else FrozenChoice.model_validate_json(json_bytes(row[0]))
+        if row is None:
+            return None
+        choice = FrozenChoice.model_validate_json(json_bytes(row[0]))
+        if (choice.benchmark_id, choice.model_version_id) != (benchmark_id, row[1]):
+            raise Conflict("The frozen choice differs from its registered model.")
+        return choice
 
     @classmethod
     def view(
@@ -114,6 +138,19 @@ class BenchmarkRepository:
                 frozen = cls.choice(connection, benchmark_id)
                 if (reservation.freeze is None) != (frozen is None):
                     raise Conflict("The benchmark freeze and immutable model binding disagree.")
+                if binding.reference_sha256 != reservation.reference.reference_set_sha256:
+                    raise Conflict("The final references differ from the reservation.")
+                if (
+                    frozen is not None
+                    and reservation.freeze is not None
+                    and (frozen.owner_id, frozen.bundle_sha256, frozen.choices_sha256)
+                    != (
+                        owner_id,
+                        reservation.freeze.model_artifact_sha256,
+                        reservation.freeze.choices_sha256,
+                    )
+                ):
+                    raise Conflict("The chosen model differs from its frozen journal evidence.")
                 return BenchmarkView(
                     binding=binding,
                     reservation=reservation,
@@ -126,7 +163,7 @@ class BenchmarkRepository:
     def get_benchmark(self, principal: Principal, benchmark_id: str) -> BenchmarkView:
         self.database._admin(principal)
         with self.database.connection() as connection:
-            self.lock(connection)
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             return self.view(connection, self.load(connection), principal.owner_id, benchmark_id)
 
     @staticmethod
@@ -151,6 +188,8 @@ class BenchmarkRepository:
         dataset = AdminRepository._dataset(
             connection, view.binding.owner_id, view.binding.dataset_id
         )
+        if dataset.manifest.content_sha256 != view.binding.dataset_sha256:
+            raise Conflict("The reserved split differs from its benchmark dataset.")
         require_selection_dataset(dataset.manifest)
 
     @staticmethod
@@ -200,21 +239,22 @@ class BenchmarkRepository:
             ]
             if not candidates:
                 return ()
-            rows = connection.execute(
-                "SELECT b.benchmark_id,d.document,c.benchmark_id "
+            with stream_rows(
+                connection,
+                f"SELECT b.benchmark_id,c.benchmark_id,{_DATASET_COLUMNS} "
                 "FROM regimex_benchmark_bindings b JOIN regimex_datasets d "
                 "ON d.dataset_id=b.dataset_id AND d.owner_id=b.owner_id "
                 "LEFT JOIN regimex_benchmark_choices c ON c.benchmark_id=b.benchmark_id "
                 "WHERE b.owner_id=%s AND b.benchmark_id=ANY(%s) ORDER BY b.benchmark_id",
                 (principal.owner_id, candidates),
-            )
-            eligible = []
-            for benchmark_id, document, frozen_id in rows:
-                if frozen_id is not None:
-                    raise Conflict("The benchmark freeze and immutable model binding disagree.")
-                reserved = DatasetRecord.model_validate_json(json_bytes(document))
-                if reserved.manifest.has_modeling_groups:
-                    eligible.append(str(benchmark_id))
+            ) as rows:
+                eligible = []
+                for benchmark_id, frozen_id, *dataset_row in rows:
+                    if frozen_id is not None:
+                        raise Conflict("The benchmark freeze and immutable model binding disagree.")
+                    reserved = _dataset_record(tuple(dataset_row))
+                    if reserved.manifest.has_modeling_groups:
+                        eligible.append(str(benchmark_id))
             return tuple(eligible)
 
     @classmethod

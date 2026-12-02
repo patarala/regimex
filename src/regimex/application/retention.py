@@ -29,6 +29,12 @@ from regimex.service_contracts import CapacityExceeded, Conflict, Principal
 from regimex.storage import content_hash, json_bytes, write_new_file
 
 
+def _completed_candidate(kind: str, status: CleanupStatus) -> bool:
+    if kind == "object":
+        return status in {"deleted", "already_missing", "protected"}
+    return kind == "multipart" and status in {"mpu_aborted", "mpu_already_missing", "protected"}
+
+
 class MaintenanceStore(Protocol):
     @property
     def scope_id(self) -> str: ...
@@ -88,6 +94,8 @@ class RetentionService:
             raise Conflict("The reviewed plan belongs to another database installation.")
         if plan.store_scope_id != self.store.scope_id:
             raise Conflict("The reviewed plan belongs to another object-store location.")
+        if plan.created_at > self.clock():
+            raise Conflict("The reviewed plan is newer than the current retention clock.")
         if plan.grace_seconds < self.limits.minimum_grace_seconds:
             raise Conflict("The reviewed plan no longer satisfies the configured grace period.")
         if len(plan.objects) + len(plan.multipart) > self.limits.max_plan_entries:
@@ -127,9 +135,21 @@ class RetentionService:
         ):
             created_at = self.clock()
             cutoff = created_at - timedelta(seconds=grace_seconds)
-            inventory = sorted(self.store.inventory(), key=lambda item: (item.key, item.version_id))
+            inventory = sorted(
+                (
+                    item
+                    for item in self.store.inventory()
+                    if not item.is_delete_marker and item.last_modified < cutoff
+                ),
+                key=lambda item: (item.key, item.version_id),
+            )
             multipart = sorted(
-                self.store.list_multipart_uploads(), key=lambda item: (item.key, item.upload_id)
+                (
+                    item
+                    for item in self.store.list_multipart_uploads()
+                    if item.initiated_at < cutoff
+                ),
+                key=lambda item: (item.key, item.upload_id),
             )
             objects: list[OrphanObject] = []
             uploads: list[IncompleteUpload] = []
@@ -137,8 +157,6 @@ class RetentionService:
             over_budget = False
             for version in self._unprotected(connection, inventory, deadline):
                 self._check_time(deadline)
-                if version.is_delete_marker or version.last_modified >= cutoff:
-                    continue
                 if len(objects) >= self.limits.max_plan_entries:
                     break
                 if verified_bytes + version.size_bytes > self.limits.max_verified_bytes:
@@ -155,8 +173,6 @@ class RetentionService:
                 objects.append(OrphanObject(object=info, last_modified=version.last_modified))
             for upload in self._unprotected(connection, multipart, deadline):
                 self._check_time(deadline)
-                if upload.initiated_at >= cutoff:
-                    continue
                 if len(objects) + len(uploads) >= self.limits.max_plan_entries:
                     break
                 uploads.append(upload)
@@ -215,11 +231,10 @@ class RetentionService:
                 if expected_sha256 != plan.sha256:
                     raise Conflict("The supplied review digest does not identify this orphan plan.")
                 self._check_plan(connection, plan)
-                for upload in plan.multipart:
-                    if self.repository.protected(connection, upload.key):
-                        raise Conflict(
-                            "A multipart candidate became registered; create a fresh plan."
-                        )
+                if plan.multipart and self.repository.protected_keys(
+                    connection, tuple(item.key for item in plan.multipart)
+                ):
+                    raise Conflict("A multipart candidate became registered; create a fresh plan.")
                 self.repository.fence(connection, plan)
                 self._check_time(deadline)
             # The transaction above MUST commit before any external deletion.
@@ -228,8 +243,7 @@ class RetentionService:
             successful = {
                 identity: status
                 for identity, status in self.repository.latest_statuses(connection, plan_id).items()
-                if status
-                in {"deleted", "already_missing", "protected", "mpu_aborted", "mpu_already_missing"}
+                if _completed_candidate(identity[0], status)
             }
             acknowledged: dict[tuple[str, str, str], CleanupStatus] = {}
             for item in plan.objects:
@@ -249,8 +263,8 @@ class RetentionService:
                         acknowledged[("object", info.key, info.version_id)] = "deleted"
                         continue
                     except FileNotFoundError:
-                        status = "already_missing"
-                        successful[("object", info.key, info.version_id)] = status
+                        acknowledged[("object", info.key, info.version_id)] = "already_missing"
+                        continue
                     except CapacityExceeded:
                         raise
                     except ObjectConflictError, ObjectIntegrityError:
@@ -277,8 +291,10 @@ class RetentionService:
                         acknowledged[("multipart", upload.key, upload.upload_id)] = "mpu_aborted"
                         continue
                     except FileNotFoundError:
-                        status = "mpu_already_missing"
-                        successful[("multipart", upload.key, upload.upload_id)] = status
+                        acknowledged[("multipart", upload.key, upload.upload_id)] = (
+                            "mpu_already_missing"
+                        )
+                        continue
                     except ObjectConflictError, ObjectIntegrityError:
                         status = "mpu_changed"
                     except OSError, ValueError:
@@ -335,6 +351,8 @@ class RetentionService:
             connection, plan.plan_id, after_event_id=after_event_id, limit=limit
         )
         latest = self.repository.latest_statuses(connection, plan.plan_id)
+        candidates = {("object", item.object.key, item.object.version_id) for item in plan.objects}
+        candidates.update(("multipart", item.key, item.upload_id) for item in plan.multipart)
         return CleanupReceipt(
             plan_id=plan.plan_id,
             plan_sha256=plan.sha256,
@@ -343,11 +361,8 @@ class RetentionService:
             inspected_at=self.clock(),
             events=events,
             next_after_event_id=cursor,
-            complete=len(latest) == len(plan.objects) + len(plan.multipart)
-            and all(
-                status not in {"changed", "failed", "mpu_changed", "mpu_failed"}
-                for status in latest.values()
-            ),
+            complete=candidates == latest.keys()
+            and all(_completed_candidate(kind, status) for (kind, _, _), status in latest.items()),
         )
 
     def get_receipt(
@@ -355,5 +370,6 @@ class RetentionService:
     ) -> CleanupReceipt:
         self.repository.database._admin(principal)
         with self.repository.database.connection() as connection:
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             plan = self.repository.plan(connection, principal, plan_id)
             return self._receipt(connection, plan, after_event_id=after_event_id, limit=limit)

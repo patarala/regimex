@@ -56,10 +56,6 @@ class AuthService:
     def cookie_secure(self) -> bool:
         return self.policy.secure
 
-    @property
-    def session_ttl_seconds(self) -> int:
-        return self.policy.session_ttl_seconds
-
     def _transport(self, request: RequestAuth, *, browser: bool) -> None:
         if len(request.headers) > 100 or sum(len(k) + len(v) for k, v in request.headers) > 8192:
             raise ServiceError(
@@ -119,12 +115,16 @@ class AuthService:
 
     @staticmethod
     def _bearer(value: str) -> str:
-        parts = value.split(" ")
-        if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1]:
+        scheme, _, credentials = value.partition(" ")
+        token = credentials.lstrip(" ")
+        if (
+            scheme.lower() != "bearer"
+            or not token
+            or len(token) > 1024
+            or any(c.isspace() for c in token)
+        ):
             raise Unauthorized()
-        if any(character.isspace() for character in parts[1]) or len(parts[1]) > 1024:
-            raise Unauthorized()
-        return parts[1]
+        return token
 
     def _credentials(self, request: RequestAuth) -> tuple[str | None, str | None]:
         authorization = request.one("authorization")
@@ -209,6 +209,7 @@ class AuthService:
         return BrowserSession(
             issued.cookie_value,
             self._view(issued.cookie_value.get_secret_value(), issued.record),
+            int((issued.record.expires_at - issued.record.created_at).total_seconds()),
         )
 
     def session(self, request: RequestAuth) -> SessionView:

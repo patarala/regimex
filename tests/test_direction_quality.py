@@ -340,3 +340,23 @@ def test_ambiguous_raw_direction_counts_cannot_be_registered(tmp_path: Path) -> 
     )
     with pytest.raises(ValueError, match="Duplicate JSON"):
         read_direction_quality(path)
+
+
+def test_supplement_cannot_discard_verified_selection_aggregation() -> None:
+    pytest.importorskip("psycopg")
+    from regimex.infrastructure.training_metrics import _merge_direction_quality
+    from regimex.service_contracts import Conflict
+
+    exchange = cohort().model_copy(update={"split": "validation"})
+    drift = exchange.model_copy(
+        update={"reference": "known_direction", "reference_sha256": "9" * 64}
+    )
+    first = report(exchange, drift).summarize("1" * 64)
+    aggregate = first.model_copy(update={"validation_aggregation": "equal_reference_weight"})
+    assert _merge_direction_quality(first, aggregate) == aggregate
+    extra = first.rows[0].model_copy(
+        update={"split": "independent", "reference_sha256": "8" * 64, "cohort_sha256": "7" * 64}
+    )
+    expanded = first.model_copy(update={"rows": (*first.rows, extra)})
+    with pytest.raises(Conflict):
+        _merge_direction_quality(aggregate, expanded)

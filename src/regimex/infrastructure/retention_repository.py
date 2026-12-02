@@ -110,53 +110,60 @@ class RetentionRepository:
     def plan(connection: Connection, principal: Principal, plan_id: UUID) -> OrphanPlan:
         DatabaseRepository._admin(principal)
         row = connection.execute(
-            "SELECT document,sha256 FROM regimex_orphan_plans WHERE plan_id=%s AND owner_id=%s",
+            "SELECT document,sha256,installation_id,store_scope_id FROM regimex_orphan_plans "
+            "WHERE plan_id=%s AND owner_id=%s",
             (plan_id, principal.owner_id),
         ).fetchone()
         if row is None:
             raise NotFound()
         plan = OrphanPlan.model_validate_json(json_bytes(row[0]))
-        if plan.sha256 != row[1]:
+        if (plan.plan_id, plan.owner_id) != (plan_id, principal.owner_id) or (
+            plan.sha256,
+            plan.installation_id,
+            plan.store_scope_id,
+        ) != row[1:]:
             raise Conflict("The stored orphan plan differs from its review digest.")
         return plan
 
     @staticmethod
     def fence(connection: Connection, plan: OrphanPlan) -> None:
-        for item in plan.objects:
-            info = item.object
-            if RetentionRepository.protected(connection, info.key):
-                raise Conflict("An orphan candidate became registered; create a fresh review plan.")
-            connection.execute(
-                "INSERT INTO regimex_object_version_claims(object_key,version_id,state) "
-                "VALUES (%s,%s,'fenced') ON CONFLICT (object_key,version_id) DO NOTHING",
-                (info.key, info.version_id),
-            )
-            if connection.execute(
-                "SELECT state FROM regimex_object_version_claims "
-                "WHERE object_key=%s AND version_id=%s",
-                (info.key, info.version_id),
-            ).fetchone() != ("fenced",):
-                raise Conflict("The object version has already been admitted by a writer.")
-            connection.execute(
-                "INSERT INTO regimex_object_delete_fences "
-                "(object_key,version_id,sha256,size_bytes,plan_id,store_scope_id) "
-                "VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (object_key,version_id) DO NOTHING",
-                (
-                    info.key,
-                    info.version_id,
-                    info.sha256,
-                    info.size_bytes,
-                    plan.plan_id,
-                    plan.store_scope_id,
-                ),
-            )
-            row = connection.execute(
-                "SELECT sha256,size_bytes,store_scope_id FROM regimex_object_delete_fences "
-                "WHERE object_key=%s AND version_id=%s",
-                (info.key, info.version_id),
-            ).fetchone()
-            if row != (info.sha256, info.size_bytes, plan.store_scope_id):
-                raise Conflict("An object version has conflicting maintenance evidence.")
+        if not plan.objects:
+            return
+        objects = tuple(item.object for item in plan.objects)
+        keys = [info.key for info in objects]
+        versions = [info.version_id for info in objects]
+        if RetentionRepository.protected_keys(connection, tuple(keys)):
+            raise Conflict("An orphan candidate became registered; create a fresh review plan.")
+        connection.execute(
+            "INSERT INTO regimex_object_version_claims(object_key,version_id,state) "
+            "SELECT key,version,'fenced' FROM unnest(%s::text[],%s::text[]) AS batch(key,version) "
+            "ON CONFLICT (object_key,version_id) DO NOTHING",
+            (keys, versions),
+        )
+        if connection.execute(
+            "SELECT 1 FROM unnest(%s::text[],%s::text[]) batch(object_key,version_id) "
+            "LEFT JOIN regimex_object_version_claims USING(object_key,version_id) "
+            "WHERE state IS DISTINCT FROM 'fenced' LIMIT 1",
+            (keys, versions),
+        ).fetchone():
+            raise Conflict("The object version has already been admitted by a writer.")
+        batch = "unnest(%s::text[],%s::text[],%s::text[],%s::bigint[])"
+        payload = (keys, versions, [i.sha256 for i in objects], [i.size_bytes for i in objects])
+        connection.execute(
+            "INSERT INTO regimex_object_delete_fences "
+            "(object_key,version_id,sha256,size_bytes,plan_id,store_scope_id) "
+            f"SELECT b.*,%s,%s FROM {batch} AS b "
+            "ON CONFLICT (object_key,version_id) DO NOTHING",
+            (plan.plan_id, plan.store_scope_id, *payload),
+        )
+        if connection.execute(
+            f"SELECT 1 FROM {batch} AS b(object_key,version_id,digest,size) "
+            "LEFT JOIN regimex_object_delete_fences f USING(object_key,version_id) "
+            "WHERE (f.sha256,f.size_bytes,f.store_scope_id) IS DISTINCT FROM (b.digest,b.size,%s) "
+            "LIMIT 1",
+            (*payload, plan.store_scope_id),
+        ).fetchone():
+            raise Conflict("An object version has conflicting maintenance evidence.")
 
     @staticmethod
     def append_event(

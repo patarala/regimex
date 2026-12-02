@@ -1360,6 +1360,10 @@ def test_training_name_is_owner_scoped_and_uses_compare_and_swap(
         principal(), spec, idempotency_key="train", display_name="  Cafe\u0301  "
     )
     assert (run.display_name, run.name_revision) == ("Café", 0)
+    unchanged = repository.rename_training_run(
+        principal(), run.run_id, DisplayNameUpdate(display_name="Café", expected_revision=0)
+    )
+    assert unchanged.revision == run.name_revision
     first = DisplayNameUpdate(display_name="Candidate", expected_revision=0)
     with pytest.raises(Forbidden):
         repository.rename_training_run(principal(admin=False), run.run_id, first)

@@ -314,3 +314,40 @@ def test_attach_direction_evidence_to_worker_tcn_recovers_repeat_outcomes(
         )
         recovered = service.training_metrics(principal, training.run_id)
         assert recovered == original.model_copy(update={"direction_quality": measured})
+
+
+def test_supplement_does_not_require_resending_saved_history(
+    admin: tuple[AdminService, Principal], tmp_path: Path
+) -> None:
+    from regimex.infrastructure.training_metrics import store_training_metrics
+
+    service, owner = admin
+    curve, register = forest_import(service, owner, tmp_path / "quality")
+    register()
+    (run,) = service.list_runs(owner, kind="training")
+    original = service.training_metrics(owner, run.run_id)
+    assert original.history is not None
+    supplied = original.model_copy(update={"history": None, "forest_validation_curve": curve})
+    with service.analysis_service.repository.connection() as connection:
+        merged = store_training_metrics(connection, run, supplied)
+    assert merged.history == original.history and merged.forest_validation_curve == curve
+
+
+def test_imported_history_fallback_checks_the_committed_model(
+    admin: tuple[AdminService, Principal], tmp_path: Path
+) -> None:
+    from regimex.infrastructure.training_metrics import read_training_metrics
+
+    service, owner = admin
+    _, register = forest_import(service, owner, tmp_path / "import")
+    register()
+    (run,) = service.list_runs(owner, kind="training")
+    with service.analysis_service.repository.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_admin_runs SET "
+            "request=jsonb_set(request::jsonb,'{model_version_id}',to_jsonb(%s::text)) "
+            "WHERE operation_id=%s",
+            ("different-import", run.run_id),
+        )
+        with pytest.raises(Conflict, match="committed fit"):
+            read_training_metrics(connection, owner.owner_id, run.run_id)

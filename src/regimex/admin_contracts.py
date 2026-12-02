@@ -448,6 +448,7 @@ def legacy_repeat_outcomes(
     if policy is None or isinstance(policy, SingleFitPolicy):
         return ()
     unit = "update" if isinstance(policy, FixedUpdatePolicy) else "epoch"
+    budget = policy.updates if isinstance(policy, FixedUpdatePolicy) else policy.epochs
     rows = history.get(unit + "s")
     if not isinstance(rows, list):
         return ()
@@ -458,16 +459,21 @@ def legacy_repeat_outcomes(
         if not isinstance(row, dict):
             return ()
         seed, step = row.get("seed"), row.get(unit)
-        if type(seed) is not int or type(step) is not int:
+        if (
+            type(seed) is not int
+            or type(step) is not int
+            or not last_step.get(seed, 0) < step <= budget
+        ):
             return ()
         last_step[seed] = step
     if tuple(last_step) != policy.seeds:
         return ()
     if isinstance(policy, FixedUpdatePolicy):
+        if any(step != budget for step in last_step.values()):
+            return ()
         return tuple(
             RepeatOutcome(seed=seed, step=step, reason="update_limit")
             for seed, step in last_step.items()
-            if step == policy.updates
         )
     return tuple(
         RepeatOutcome(

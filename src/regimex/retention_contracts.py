@@ -43,6 +43,8 @@ class OrphanPlanPayload(StrictModel):
             raise ValueError("The grace cutoff differs from the recorded retention policy.")
         if self.attestation.stopped_at > self.created_at:
             raise ValueError("A stopped-services assertion cannot come from the future.")
+        if len(self.objects) + len(self.multipart) > 1000:
+            raise ValueError("An orphan plan supports at most 1000 candidates in total.")
         identities = [(item.object.key, item.object.version_id) for item in self.objects]
         if len(set(identities)) != len(identities):
             raise ValueError("An orphan plan cannot contain duplicate object versions.")
@@ -80,13 +82,21 @@ CleanupStatus = Literal[
 
 
 class CleanupEvent(StrictModel):
-    event_id: int
+    event_id: Annotated[int, Field(gt=0)]
     plan_id: UUID
     kind: Literal["object", "multipart"]
     key: str
     identity: str
     status: CleanupStatus
     occurred_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def status_matches_kind(self) -> Self:
+        if self.status != "protected" and self.status.startswith("mpu_") != (
+            self.kind == "multipart"
+        ):
+            raise ValueError("Cleanup status does not match the reviewed candidate kind.")
+        return self
 
 
 class CleanupReceipt(StrictModel):

@@ -904,3 +904,12 @@ def test_cancellation_after_object_head_stops_before_download(
     monkeypatch.setattr(actual_s3.client, "get_object", lambda **kwargs: pytest.fail("downloaded"))
     with pytest.raises(ComputationCancelled):
         objects.stat(info.key, checkpoint=checkpoint)
+
+
+def test_existing_writer_refuses_a_lost_coordination_binding(tmp_path: Path) -> None:
+    objects = S3ObjectStore(plain_config(tmp_path), max_object_bytes=4, max_total_bytes=8)
+    binding = objects.root / ".regimex-s3-binding.json"
+    binding.unlink()
+    with pytest.raises(ObjectIntegrityError, match="binding disappeared"), objects._locked_root():
+        pytest.fail("A lost binding was silently reinitialized.")
+    assert not binding.exists()

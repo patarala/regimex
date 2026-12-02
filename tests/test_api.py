@@ -137,7 +137,9 @@ def test_validation_uses_strict_json_contract_without_model_or_storage(
 ) -> None:
     export = export_fixture()
     response = boundary_client.post(
-        "/api/v1/validate", json=export.model_dump(mode="json"), headers=authorization()
+        "/api/v1/validate",
+        json=export.model_dump(mode="json"),
+        headers={"Authorization": f"Bearer   {TOKEN}"},
     )
     assert response.status_code == 200
     assert response.json()["content_sha256"] == export.content_sha256

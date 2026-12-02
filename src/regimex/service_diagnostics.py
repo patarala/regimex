@@ -64,7 +64,6 @@ def _model_probe(settings: ServiceSettings, store: ObjectStore, model: ModelReco
 
 def diagnose(settings: ServiceSettings) -> DiagnosticReport:
     """Run bounded read probes and report safe causes instead of private driver errors."""
-    from regimex.infrastructure.s3_object_store import S3ObjectStore
     from regimex.service_bootstrap import create_object_store
 
     checks: list[DiagnosticCheck] = []
@@ -108,8 +107,6 @@ def diagnose(settings: ServiceSettings) -> DiagnosticReport:
     store: ObjectStore | None = None
     try:
         candidate = create_object_store(settings)
-        if isinstance(candidate, S3ObjectStore):
-            candidate.check()
         candidate.inventory()
         store = candidate
         record("storage", "passed", "Storage configuration and bounded inventory are readable.")

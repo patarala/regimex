@@ -602,3 +602,44 @@ def test_deletion_review_uses_database_clock_on_different_hosts(
     second = deleter.preview(owner, "experiment", snapshot.snapshot_id)
     assert first.created_at <= second.created_at < first.expires_at
     assert deleter.apply(owner, first.plan_id, expected_sha256=first.sha256).state == "completed"
+
+
+@pytest.mark.parametrize("disagreement", ["snapshot", "operation", "report", "object"])
+def test_deletion_review_checks_the_registered_generations_before_tombstoning(
+    database: DatabaseRepository, tmp_path: Path, disagreement: str
+) -> None:
+    value = service(database, tmp_path)
+    owner = principal()
+    snapshot = value.create_snapshot(owner, export())
+    analysis = submit(value, snapshot)
+    report_object = complete(value, analysis, tmp_path / "report")
+    with database.connection() as connection:
+        if disagreement == "snapshot":
+            connection.execute(
+                "UPDATE regimex_snapshots SET "
+                "document=jsonb_set(document,'{object,version_id}',%s) "
+                "WHERE snapshot_id=%s",
+                (Jsonb("another-generation"), snapshot.snapshot_id),
+            )
+        elif disagreement == "operation":
+            connection.execute(
+                "UPDATE regimex_operations SET document=jsonb_set(document,'{resource_id}',%s) "
+                "WHERE operation_id=%s",
+                (Jsonb(str(uuid4())), analysis),
+            )
+        elif disagreement == "report":
+            connection.execute("ALTER TABLE regimex_analysis_reports DISABLE TRIGGER USER")
+            connection.execute(
+                "UPDATE regimex_analysis_reports SET "
+                "document=jsonb_set(document,'{object,version_id}',%s) "
+                "WHERE analysis_id=%s",
+                (Jsonb("another-generation"), analysis),
+            )
+        else:
+            connection.execute(
+                "UPDATE regimex_objects SET size_bytes=size_bytes+1 WHERE object_key=%s",
+                (report_object.key,),
+            )
+    with pytest.raises(Conflict):
+        deletion(value).preview(owner, "experiment", snapshot.snapshot_id)
+    assert value.store.stat(report_object.key) == report_object

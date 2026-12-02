@@ -652,7 +652,7 @@ def create_app(
         else:
             if credentials is None or credentials.scheme.lower() != "bearer":
                 raise Unauthorized
-            token = credentials.credentials
+            token = credentials.credentials.lstrip(" ")
             if len(token) > 1024 or not token or any(character.isspace() for character in token):
                 raise Unauthorized
             identity = service.authenticate(token)

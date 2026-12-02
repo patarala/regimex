@@ -149,11 +149,12 @@ class HistoryRepository:
             self.database._authorize_snapshot(principal, snapshot)
             row = connection.execute(
                 "UPDATE regimex_snapshots SET display_name=%s,display_name_search=%s,"
-                "name_revision=name_revision+1 "
+                "name_revision=name_revision+(display_name IS DISTINCT FROM %s)::integer "
                 "WHERE snapshot_id=%s AND name_revision=%s RETURNING display_name,name_revision",
                 (
                     update.display_name,
                     None if update.display_name is None else search_text(update.display_name),
+                    update.display_name,
                     snapshot_id,
                     update.expected_revision,
                 ),

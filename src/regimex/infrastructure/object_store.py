@@ -511,7 +511,9 @@ def _wait_for_lock(
             return
         except BlockingIOError:
             if time.monotonic() >= deadline:
-                raise TimeoutError("local object-store coordination timed out") from None
+                raise TimeoutError(
+                    "Object-store coordination lock wait exceeded its deadline."
+                ) from None
             time.sleep(0.02)
 
 
@@ -522,6 +524,40 @@ def _is_current(parent: int, name: str, descriptor: int) -> bool:
         return False
     # The open descriptor keeps its inode alive even if another writer unlinks it.
     return os.path.samestat(current, os.fstat(descriptor))
+
+
+@contextmanager
+def _namespace_lock(
+    root: int,
+    *,
+    create: bool,
+    shared: bool,
+    checkpoint: Callable[[], None] | None,
+    identity: tuple[int, int] | None,
+    deadline: float,
+) -> Iterator[tuple[int, int]]:
+    try:
+        lock = os.open(
+            _LOCK_NAME,
+            os.O_RDWR | (os.O_CREAT if create else 0) | os.O_NOFOLLOW | os.O_NONBLOCK,
+            0o600,
+            dir_fd=root,
+        )
+    except FileNotFoundError:
+        raise ObjectIntegrityError("Object-store coordination lock disappeared.") from None
+    try:
+        info = os.fstat(lock)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("Object-store coordination lock must be a regular file.")
+        found = (info.st_dev, info.st_ino)
+        if identity is not None and found != identity:
+            raise ObjectIntegrityError("Object-store coordination lock changed.")
+        _wait_for_lock(lock, shared=shared, deadline=deadline, checkpoint=checkpoint)
+        if not _is_current(root, _LOCK_NAME, lock):
+            raise ObjectIntegrityError("Object-store coordination lock changed while waiting.")
+        yield found
+    finally:
+        os.close(lock)
 
 
 def _pin_current(
@@ -568,6 +604,7 @@ class LocalObjectStore:
         self.max_total_bytes = max_total_bytes
         _absolute_parts(self.root)
         self._root_identity: tuple[int, int] | None = None
+        self._lock_identity: tuple[int, int] | None = None
         with self._locked_root(create=True) as root_fd:
             info = os.fstat(root_fd)
             self._root_identity = (info.st_dev, info.st_ino)
@@ -594,24 +631,16 @@ class LocalObjectStore:
                     and (info.st_dev, info.st_ino) != self._root_identity
                 ):
                     raise ObjectIntegrityError("Local object store directory identity changed.")
-                lock = os.open(
-                    _LOCK_NAME,
-                    os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
-                    0o600,
-                    dir_fd=root,
-                )
-                try:
-                    if not stat.S_ISREG(os.fstat(lock).st_mode):
-                        raise ValueError("object-store lock must be a regular file")
-                    _wait_for_lock(
-                        lock,
-                        shared=shared,
-                        deadline=time.monotonic() + _LOCK_TIMEOUT_SECONDS,
-                        checkpoint=checkpoint,
-                    )
+                with _namespace_lock(
+                    root,
+                    create=create,
+                    shared=shared,
+                    checkpoint=checkpoint,
+                    identity=self._lock_identity,
+                    deadline=time.monotonic() + _LOCK_TIMEOUT_SECONDS,
+                ) as lock_identity:
+                    self._lock_identity = lock_identity
                     yield root
-                finally:
-                    os.close(lock)
         finally:
             os.close(anchor)
 
