@@ -116,7 +116,7 @@ services:
     cpus: 0.5
     mem_limit: 256m
 
-  api:
+  api: &api-service
     <<: *service-common
     image: regimex-api:${REGIMEX_IMAGE_TAG:-local}
     build: {context: ., target: api}
@@ -137,11 +137,17 @@ services:
     cpus: 1.0
     mem_limit: 2g
 
+  api-standby:
+    <<: *api-service
+    profiles: [standby]
+    ports: ["${REGIMEX_BIND_ADDRESS:-127.0.0.1}:${REGIMEX_STANDBY_PORT:-8444}:8000"]
+
   analysis-worker:
     <<: *service-common
     image: regimex-cpu:${REGIMEX_IMAGE_TAG:-local}
     build: {context: ., target: worker}
-    command: [service, worker, --queue, analysis]
+    stop_grace_period: "${REGIMEX_ANALYSIS_STOP_SECONDS:-180}s"
+    command: [service, worker, --queue, analysis, --stop-timeout-seconds, "${REGIMEX_ANALYSIS_STOP_SECONDS:-180}"]
     healthcheck:
       <<: *service-healthcheck
       test: [CMD, regimex, service, health, --component, worker, --queue, analysis]
@@ -154,7 +160,8 @@ services:
     <<: *service-common
     image: regimex-cpu:${REGIMEX_IMAGE_TAG:-local}
     build: {context: ., target: worker}
-    command: [service, worker, --queue, admin]
+    stop_grace_period: "${REGIMEX_ADMIN_STOP_SECONDS:-3660}s"
+    command: [service, worker, --queue, admin, --stop-timeout-seconds, "${REGIMEX_ADMIN_STOP_SECONDS:-3660}"]
     healthcheck:
       <<: *service-healthcheck
       test: [CMD, regimex, service, health, --component, worker, --queue, admin]
@@ -165,7 +172,8 @@ services:
     <<: *service-common
     image: regimex-api:${REGIMEX_IMAGE_TAG:-local}
     build: {context: ., target: api}
-    command: [service, worker, --queue, maintenance]
+    stop_grace_period: "${REGIMEX_MAINTENANCE_STOP_SECONDS:-45}s"
+    command: [service, worker, --queue, maintenance, --stop-timeout-seconds, "${REGIMEX_MAINTENANCE_STOP_SECONDS:-45}"]
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=67108864,mode=1777
       - /work:rw,nosuid,nodev,size=67108864,uid=10001,gid=10001,mode=0700

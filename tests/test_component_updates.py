@@ -18,6 +18,7 @@ def rollout(
     *,
     states: str,
     fail: str = "",
+    standby: bool = False,
     next_states: str = "",
     states_after_up: str = "",
 ) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
@@ -39,6 +40,8 @@ def rollout(
         "else:\n"
         "    assert args[:3] == ['compose', '--profile', 'service']\n"
         "    args = args[3:]\n"
+        "    if args[:2] == ['--profile', 'standby']: args = args[2:]\n"
+        "    if '--services' in args and os.environ['HAS_STANDBY'] == '1': print('api-standby')\n"
         "    if args[0] == 'ps': print('existing-container')\n"
         "with open('calls.jsonl', 'a') as out: print(json.dumps(args), file=out)\n"
         "if ' '.join(args).startswith(os.environ['FAIL'] or 'unused'):\n"
@@ -53,6 +56,8 @@ def rollout(
         STATES=states,
         NEXT_STATES=next_states,
         STATES_AFTER_UP=states_after_up,
+        HAS_STANDBY=str(int(standby)),
+        REGIMEX_HAPROXY_SOCKET="",
         FAIL=fail,
     )
     result = subprocess.run(
@@ -215,3 +220,82 @@ def test_replacement_at_unchanged_scale_stops_a_stale_rollout(tmp_path: Path) ->
     )
     assert result.returncode and "replaced concurrently" in result.stderr
     assert all(args[0] != "up" for args in calls)
+
+
+def test_haproxy_waits_for_a_completed_readiness_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    import runpy
+
+    module = runpy.run_path(str(SCRIPT.with_name("haproxy_rollout.py")))
+    balancer = module["Balancer"](Path("admin.sock"), 1)
+    header = "# pxname,svname,status,weight,scur,check_status,check_code,addr\n"
+    primary = "regimex_api,api-a,UP,1,1,L7OK,200,127.0.0.1:8443\n"
+    standby = "regimex_api,api-b,UP,1,0,{},{}," + "127.0.0.1:8444\n"
+    responses = iter(
+        header + primary + standby.format(s, c) for s, c in [("* L7OK", 0), ("L7OK", 200)]
+    )
+    monkeypatch.setattr(balancer, "command", lambda _: next(responses))
+    balancer.verify_listeners({"api": "127.0.0.1:8443", "api-standby": "127.0.0.1:8444"})
+
+
+@pytest.mark.parametrize("failure", ["peer", "drain", "replace"])
+def test_failed_rollout_preserves_healthy_capacity(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    import runpy
+
+    balancer = runpy.run_path(str(SCRIPT.with_name("haproxy_rollout.py")))["Balancer"](
+        Path("socket"), 1
+    )
+    primary = {
+        "svname": "api-a",
+        "status": "DOWN" if failure == "peer" else "UP",
+        "weight": "1",
+        "check_status": "L7OK",
+        "check_code": "200",
+    }
+    changes = []
+    monkeypatch.setattr(balancer, "servers", lambda: {"api-a": primary, "api-b": {"status": "UP"}})
+    monkeypatch.setattr(balancer, "set_server", lambda name, field, value: changes.append(value))
+
+    def wait(*args: object) -> None:
+        if failure == "drain":
+            raise ValueError("Timed out")
+
+    def replace() -> None:
+        changes.append("replace")
+        raise ValueError("Failed")
+
+    monkeypatch.setattr(balancer, "wait", wait)
+    with pytest.raises(ValueError):
+        balancer.replace("api-standby", replace)
+    assert (
+        changes
+        == {"peer": [], "drain": ["drain", "ready"], "replace": ["drain", "replace"]}[failure]
+    )
+
+
+def test_running_standby_requires_a_balanced_api_rollout(tmp_path: Path) -> None:
+    result, calls = rollout(tmp_path, ["api"], states="api False running", standby=True)
+    assert result.returncode and "REGIMEX_HAPROXY_SOCKET" in result.stderr
+    assert all(call[0] not in {"build", "up"} for call in calls)
+
+
+def test_replacement_needs_a_new_balancer_readiness_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    import runpy
+
+    balancer = runpy.run_path(str(SCRIPT.with_name("haproxy_rollout.py")))["Balancer"](
+        Path("socket"), 1
+    )
+    row = {"status": "UP", "weight": "1", "check_status": "L7OK", "check_code": "200", "scur": "0"}
+    rows = {"api-a": row.copy(), "api-b": row.copy()}
+    commands = []
+    monkeypatch.setattr(balancer, "servers", lambda: rows)
+
+    def set_server(name: str, field: str, value: str) -> None:
+        commands.append((field, value))
+        rows[name]["status"] = "DRAIN" if field == "state" and value == "drain" else "DOWN"
+
+    monkeypatch.setattr(balancer, "set_server", set_server)
+    with pytest.raises(ValueError, match="become ready"):
+        balancer.replace("api-standby", lambda: commands.append(("replace", "")))
+    assert commands == [("state", "drain"), ("replace", ""), ("health", "down")]

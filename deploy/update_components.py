@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import os
 import shlex
 import subprocess
 import sys
 from collections.abc import Sequence
+from contextlib import nullcontext
+from functools import partial
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from haproxy_rollout import Balancer
 
 # The API reads analysis reports. Analysis workers read models published by admin workers.
 BUILDERS = {
@@ -50,9 +58,30 @@ def replicas(roles: list[str], *, updated: Sequence[str] = ()) -> dict[str, set[
     return containers
 
 
-def update(roles: list[str]) -> None:
+def update(roles: list[str], balancer: Balancer | None = None) -> None:
     selected = [role for role in BUILDERS if role in roles]
+    if balancer is not None:
+        if "api" not in selected:
+            raise ValueError("The HAProxy option requires the api role.")
+        selected.insert(0, "api-standby")
     previous = replicas(selected)
+    if "api" in selected and balancer is None:
+        services = subprocess.check_output(
+            [*COMPOSE, "--profile", "standby", "ps", "--all", "--services"], text=True
+        ).splitlines()
+        if "api-standby" in services:
+            raise ValueError(
+                "This project has two API listeners. Set REGIMEX_HAPROXY_SOCKET "
+                "or pass --haproxy-socket."
+            )
+    if balancer is not None:
+        published = {}
+        for role in ("api", "api-standby"):
+            if len(previous[role]) != 1:
+                raise ValueError(f"Expected a single published listener for {role}.")
+            address = subprocess.check_output([*COMPOSE, "port", role, "8000"], text=True).strip()
+            published[role] = address
+        balancer.verify_listeners(published)
 
     def check_deployment(updated: Sequence[str], replacing: str | None = None) -> None:
         current = replicas(selected, updated=updated)
@@ -67,12 +96,15 @@ def update(roles: list[str]) -> None:
             )
         previous.update(current)
 
-    builders = dict.fromkeys(BUILDERS[role] for role in selected)
+    builders = dict.fromkeys(BUILDERS.get(role, "api") for role in selected)
     run("build", *builders)
     for role in selected:
         run("run", "--rm", "--no-deps", "-T", role, "service", "health", "--component", "database")
     check_deployment(())
-    for index, role in enumerate(selected):
+
+    def replace(role: str, index: int) -> None:
+        if balancer is not None and role in {"api", "api-standby"}:
+            check_deployment(selected[:index])
         run(
             "up",
             "--no-deps",
@@ -88,11 +120,31 @@ def update(roles: list[str]) -> None:
         )
         check_deployment(selected[: index + 1], replacing=role)
 
+    for index, role in enumerate(selected):
+        if balancer is not None and role in {"api", "api-standby"}:
+            balancer.replace(role, partial(replace, role, index))
+        else:
+            replace(role, index)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("roles", nargs="+", choices=BUILDERS, help="Service roles to update")
+    parser.add_argument(
+        "--haproxy-socket", type=Path, help="Roll both API listeners behind HAProxy"
+    )
+    parser.add_argument("--drain-timeout", type=int, default=180, help="Seconds per balancer wait")
+    args = parser.parse_args()
+    if args.drain_timeout <= 0:
+        parser.error("--drain-timeout must be positive")
     try:
-        update(parser.parse_args().roles)
+        from haproxy_rollout import Balancer
+
+        socket_path = args.haproxy_socket
+        if socket_path is None and "api" in args.roles and os.environ.get("REGIMEX_HAPROXY_SOCKET"):
+            socket_path = Path(os.environ["REGIMEX_HAPROXY_SOCKET"])
+        balancer = Balancer(socket_path, args.drain_timeout) if socket_path is not None else None
+        with balancer.lock() if balancer is not None else nullcontext():
+            update(args.roles, balancer)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         sys.exit(f"Component update stopped: {exc}")

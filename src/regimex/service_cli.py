@@ -408,6 +408,10 @@ def worker(
             "--fresh-process", help="Load the predictor in a new process for each analysis."
         ),
     ] = False,
+    stop_timeout_seconds: Annotated[
+        int,
+        typer.Option(min=16, max=172800, help="Process stop budget, including 15s for cleanup."),
+    ] = 45,
 ) -> None:
     """Run one computation at a time, or the separate recovery scheduler."""
 
@@ -444,7 +448,7 @@ def worker(
                 name=f"regimex-{queue}",
                 update_heartbeat_interval=settings.heartbeat_seconds,
                 stalled_worker_timeout=settings.stale_seconds,
-                shutdown_graceful_timeout=30.0,
+                shutdown_graceful_timeout=stop_timeout_seconds - 15,
             )
 
     _execute(action)

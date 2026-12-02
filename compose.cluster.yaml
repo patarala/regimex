@@ -15,6 +15,7 @@ x-node: &node
 
 services:
   postgres: !reset null
+  api-standby: !reset null
   migrate:
     depends_on: !reset {}
     profiles: !override [ops]

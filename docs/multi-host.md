@@ -126,7 +126,8 @@ uv run --locked --extra service python tests/support/cluster_smoke.py \
   --ca-file "$API_CA" --token-file "$TEST_TOKEN" --export tests/fixtures/experiment-v2.json
 ```
 
-For a rollout, drain one API node from the balancer, update it, wait for
+On one host, the [Compose rollout helper](deployment.md#update-an-api-behind-a-single-host-load-balancer) can manage this sequence.
+For a multi-host rollout, drain one API node from the balancer, update it, wait for
 readiness and return it before updating its peer. When training writes a new
 model format, update every analysis worker before bringing the new training
 worker online or publishing a model in that format. For changes to the saved

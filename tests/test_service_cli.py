@@ -444,3 +444,24 @@ def test_token_sync_failure_keeps_a_replacement_at_the_published_path(
     with pytest.raises(OSError, match="directory sync failed"), new_token_file(destination) as save:
         save("test-issuer-token")
     assert destination.read_text() == "replacement"
+
+
+def test_training_worker_reserves_cleanup_time_inside_the_stop_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("procrastinate")
+    from contextlib import nullcontext
+
+    service = Mock()
+    runner = Mock()
+    monkeypatch.setattr("regimex.service_bootstrap.create_service", lambda _: service)
+    monkeypatch.setattr("regimex.service_bootstrap.create_admin_service", lambda *_: Mock())
+    monkeypatch.setattr("regimex.service_health.worker_health_lease", lambda *_: nullcontext())
+    monkeypatch.setattr("regimex.service_worker.create_worker_app", lambda *_, **kw: runner)
+    result = CliRunner().invoke(
+        app,
+        ["service", "worker", "--queue", "admin", "--stop-timeout-seconds", "120"],
+        env={"REGIMEX_DATABASE_DSN": "dbname=fixture"},
+    )
+    assert result.exit_code == 0, result.output
+    assert runner.run_worker.call_args.kwargs["shutdown_graceful_timeout"] == 105

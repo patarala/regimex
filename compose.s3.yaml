@@ -22,6 +22,9 @@ services:
   api:
     <<: *s3-common
     volumes: !override [s3-coordination:/coordination]
+  api-standby:
+    <<: *s3-common
+    volumes: !override [s3-coordination:/coordination]
   analysis-worker:
     <<: *s3-common
     volumes: !override [s3-coordination:/coordination]

@@ -212,7 +212,7 @@ have different working directories.
 | `REGIMEX_SESSION_TTL_SECONDS` | 1,800 seconds, absolute expiry |
 | `REGIMEX_HTTP_HEADER_TIMEOUT_SECONDS` | 10 seconds; range 1–60 |
 | `REGIMEX_HTTP_BODY_TIMEOUT_SECONDS` | 30 seconds; range 1–300 |
-| `REGIMEX_HTTP_CONCURRENCY_LIMIT` | 8 active requests per API process, minimum 2. Reads of static assets and the liveness probe are exempt. |
+| `REGIMEX_HTTP_CONCURRENCY_LIMIT` | 8 active requests per API process, minimum 2. Static assets and liveness bypass the limit. One additional slot is reserved for readiness when the ordinary slots are busy. |
 | `REGIMEX_HTTP_CONNECTION_LIMIT` | Active request limit + 24 (32 by default), minimum 2. Uvicorn returns 503 when the number of open connections or tasks reaches this threshold. |
 | `REGIMEX_MAX_SESSIONS_PER_TOKEN` | 8 |
 | `REGIMEX_MAX_PENDING_PER_OWNER` / `REGIMEX_MAX_ADMIN_PENDING_PER_OWNER` | 8 / 4 |
@@ -385,6 +385,56 @@ helper builds its replacement. For a role you explicitly stopped or paused,
 restore its intended running state first. Rolling back a reader requires that it
 can open every record the updated writer has already saved.
 
+### Update an API behind a single-host load balancer
+
+For compatible releases, run two API listeners on the same host behind HAProxy.
+They share the database, secrets, object storage and public origin. PostgreSQL,
+workers and client sessions stay available while one listener is replaced.
+This uses a second API process and requires capacity for both. The public
+hostname and port stay on the load balancer throughout future updates.
+
+1. Set `REGIMEX_PUBLIC_ORIGIN` to the external HTTPS origin. Publish the primary
+   API on loopback port 8443 and the standby on 8444 (or set `REGIMEX_HTTPS_PORT`
+   and `REGIMEX_STANDBY_PORT` to distinct private ports). Start the second
+   listener with `docker compose --profile standby up -d --no-deps --wait api-standby`
+   after the ordinary service deployment is healthy.
+2. Configure a host HAProxy listener on the public port with the
+   [TCP pass-through example](../deploy/haproxy.cfg.example). Keep the backend
+   and server names. Change the frontend to `bind :443`, or bind only the
+   public interface if it also uses port 8443. Replace both example server
+   lines with `server api-a 127.0.0.1:8443 check` and
+   `server api-b 127.0.0.1:8444 check` for the default private ports.
+   Use the public hostname and API CA for the HTTPS readiness checks. Enable
+   a local Runtime API socket with `stats socket /run/haproxy/admin.sock mode 660 level admin`
+   in the global section. Restrict its ownership to the deployment operators.
+   Validate the configuration with `haproxy -c -f /etc/haproxy/haproxy.cfg` before
+   reloading. Moving an existing direct public listener behind the balancer
+   requires a one-time ingress cutover.
+3. Set the socket path in the deployment shell, then use the usual update command from the Compose project.
+
+```sh
+export REGIMEX_HAPROXY_SOCKET=/run/haproxy/admin.sock
+python3 deploy/update_components.py api
+```
+
+A one-off command can pass `--haproxy-socket PATH` instead. Worker-only updates do not need the socket.
+Keep HTTP routes, browser modules and queue payloads usable by both releases while they overlap.
+For a renamed or removed browser module, ship the old URL alongside the new one until existing tabs have refreshed.
+
+The helper checks the backend addresses, ports and readiness, drains the standby, waits
+for its current connections to finish, updates it and waits until it is back
+in rotation before touching the primary. A slow connection can delay the
+operation. Set `--drain-timeout SECONDS` to give it more time. If the drain
+times out before replacement, the helper restores traffic to that listener.
+After a failed replacement, inspect the drained listener, repair it and verify
+its HTTPS readiness. Return it to rotation with the HAProxy Runtime API
+(`set server regimex_api/api-b state ready` for the standby, or `api-a` for
+the primary) before repeating the update. Keep the balancer running throughout.
+[HAProxy server state commands](https://www.haproxy.com/documentation/haproxy-runtime-api/reference/set-server/)
+
+Add worker roles to the same command if their code changed. For separate hosts
+use the [multi-host rollout](multi-host.md#route-and-verify-traffic).
+
 ### Upgrade an existing deployment
 
 Use this coordinated procedure for schema migrations or incompatible changes to
@@ -457,7 +507,13 @@ docker compose stop api analysis-worker admin-worker maintenance-worker
 docker compose --profile service ps --all
 ```
 
-Graceful shutdown waits 30 seconds for jobs; Compose allows 45 seconds. Fencing
+On SIGTERM a worker stops fetching jobs and waits for its current job. Compose
+allows 180 seconds for analysis, 3,660 seconds for training and 45 seconds for
+maintenance. Each worker reserves the last 15 seconds for cleanup. Use
+`REGIMEX_ANALYSIS_STOP_SECONDS`, `REGIMEX_ADMIN_STOP_SECONDS` or
+`REGIMEX_MAINTENANCE_STOP_SECONDS` to match a queue's longest accepted job
+and available shutdown time. The value applies when that container is created.
+Direct CLI workers accept `--stop-timeout-seconds` (default 45). Fencing
 prevents abandoned attempts from overwriting later results. Maintenance retries
 an abandoned job within its operation's attempt limit, including when the worker
 dies after taking a delivery but before starting the operation. The next recovery

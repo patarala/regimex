@@ -10,7 +10,14 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-STORE_CLIENTS = ("api", "analysis-worker", "admin-worker", "maintenance-worker", "ops")
+STORE_CLIENTS = (
+    "api",
+    "api-standby",
+    "analysis-worker",
+    "admin-worker",
+    "maintenance-worker",
+    "ops",
+)
 
 
 @pytest.fixture(scope="module")
@@ -37,6 +44,9 @@ def test_effective_compose_storage(compose: list[str], s3: bool) -> None:
     env.update(
         REGIMEX_DATABASE_SCHEMA="lab",
         REGIMEX_HTTPS_PORT="12443",
+        REGIMEX_ANALYSIS_STOP_SECONDS="36",
+        REGIMEX_ADMIN_STOP_SECONDS="37",
+        REGIMEX_MAINTENANCE_STOP_SECONDS="38",
         REGIMEX_HTTP_CONCURRENCY_LIMIT="6",
         REGIMEX_HTTP_CONNECTION_LIMIT="20",
         REGIMEX_S3_ENDPOINT_URL="https://store.example.org",
@@ -64,6 +74,28 @@ def test_effective_compose_storage(compose: list[str], s3: bool) -> None:
     assert api["environment"]["REGIMEX_HTTP_CONCURRENCY_LIMIT"] == "6"
     assert api["environment"]["REGIMEX_HTTP_CONNECTION_LIMIT"] == "20"
     assert str(api["ports"][0]["published"]) == "12443"
+    standby = services["api-standby"]
+    assert standby["profiles"] == ["standby"]
+    assert str(standby["ports"][0]["published"]) != str(api["ports"][0]["published"])
+    for field in (
+        "environment",
+        "secrets",
+        "networks",
+        "volumes",
+        "healthcheck",
+        "command",
+        "image",
+    ):
+        assert standby[field] == api[field], field
+    for name, seconds in (
+        ("analysis-worker", 36),
+        ("admin-worker", 37),
+        ("maintenance-worker", 38),
+    ):
+        worker = services[name]
+        assert int(worker["command"][-1]) == seconds
+        assert worker["command"][-2] == "--stop-timeout-seconds"
+        assert worker["stop_grace_period"] == f"{seconds}s"
     migration = services["migrate"]
     assert migration["environment"]["REGIMEX_DATABASE_SCHEMA"] == "lab"
     assert {secret["source"] for secret in migration["secrets"]} == {"database_dsn"}

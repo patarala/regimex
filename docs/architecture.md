@@ -156,7 +156,8 @@ If upload or polling latency rises while workers have spare capacity, measure
 the API and database separately. Each API process admits up to
 `REGIMEX_HTTP_CONCURRENCY_LIMIT` active requests. A request holds its slot
 until the response finishes. Static assets and the liveness probe bypass
-this limit. A `503 capacity_limit` with `Retry-After` means all slots are busy.
+this limit. When ordinary slots fill, one extra readiness probe can still reach
+the database. Additional requests receive `503 capacity_limit` with `Retry-After`.
 Before raising the limit, check memory use and database connections under load.
 If Uvicorn logs `Exceeded concurrency limit`, it has reached the separate
 `REGIMEX_HTTP_CONNECTION_LIMIT`, which also counts idle keep-alive sockets.
