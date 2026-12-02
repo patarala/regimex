@@ -26,7 +26,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from email.parser import BytesHeaderParser
 from pathlib import Path, PurePosixPath
-from typing import NamedTuple
+from typing import BinaryIO, NamedTuple
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
 
 SOURCE_DIRECTORIES = {".github", "deploy", "docs", "schemas", "scripts", "src", "tests"}
@@ -60,6 +60,17 @@ def git(root: Path, *arguments: str) -> str:
     return subprocess.check_output(["git", "-C", str(root), *arguments], text=True)
 
 
+@contextmanager
+def open_release_file(path: Path) -> Iterator[BinaryIO]:
+    """Bind the type check to the file descriptor used for hashing and copying."""
+    flags = getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    with open(path, "rb", opener=lambda name, mode: os.open(name, mode | flags)) as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or not os.path.samestat(info, path.lstat()):
+            raise ValueError(f"Release input must be a regular file: {path.name}")
+        yield stream
+
+
 class ReleaseAsset(NamedTuple):
     path: Path
     size: int
@@ -68,7 +79,7 @@ class ReleaseAsset(NamedTuple):
     def metadata(self, limit: int) -> bytes:
         if self.size > limit:
             raise ValueError(f"Oversized release metadata: {self.path.name}")
-        with self.path.open("rb") as stream:
+        with open_release_file(self.path) as stream:
             data = stream.read(self.size + 1)
         if len(data) != self.size or hashlib.sha256(data).hexdigest() != self.digest:
             raise ValueError(f"Asset changed during release assembly: {self.path.name}")
@@ -141,30 +152,37 @@ def source_snapshot(
         if name in deleted:
             continue
         file = regular_file(root, name)
-        files[name] = file.read_bytes()
-        executable = bool(file.stat().st_mode & stat.S_IXUSR) if working_modes else mode == "100755"
+        with open_release_file(file) as stream:
+            files[name] = stream.read()
+            working_mode = os.fstat(stream.fileno()).st_mode
+        executable = bool(working_mode & stat.S_IXUSR) if working_modes else mode == "100755"
         modes[name] = 0o755 if executable else 0o644
     if not allow_dirty:
-        archive = subprocess.check_output(
-            ["git", "-C", str(root), "-c", "tar.umask=0000", "archive", commit]
-        )
-        # Bind the file set and executable bits as well as the contents to the captured commit.
+        # Compare the checkout with Git's immutable tree without materializing another
+        # complete copy of the source archive. Git blob IDs include the byte length.
+        algorithm = git(root, "rev-parse", "--show-object-format").strip()
         changed = "Source changed while capturing the release. Retry after committing."
-        with tarfile.open(fileobj=io.BytesIO(archive)) as source:
-            members = {member.name: member for member in source if not member.isdir()}
-            if members.keys() != files.keys():
+        entries = git(root, "ls-tree", "-r", "-z", commit).split("\0")
+        seen = set()
+        for entry in filter(None, entries):
+            metadata, name = entry.split("\t", 1)
+            mode, kind, object_id = metadata.split()
+            if kind != "blob" or name not in files or mode != f"100{modes[name]:03o}":
                 raise ValueError(changed)
-            for name, member in members.items():
-                if not member.isfile() or bool(member.mode & 0o111) != bool(modes[name] & 0o111):
-                    raise ValueError(changed)
-                reader = source.extractfile(member)
-                if reader is None or reader.read() != files[name]:
-                    raise ValueError(changed)
+            data = files[name]
+            checksum = hashlib.new(algorithm, f"blob {len(data)}\0".encode("ascii"))
+            checksum.update(data)
+            if checksum.hexdigest() != object_id:
+                raise ValueError(changed)
+            seen.add(name)
+        if seen != files.keys():
+            raise ValueError(changed)
     return files, modes
 
 
 def asset_snapshot(root: Path) -> dict[str, ReleaseAsset]:
-    checksums = regular_file(root, "SHA256SUMS").read_bytes()
+    with open_release_file(regular_file(root, "SHA256SUMS")) as checksum_file:
+        checksums = checksum_file.read()
     files = {"SHA256SUMS": ReleaseAsset(root / "SHA256SUMS", len(checksums), sha256(checksums))}
     for line in checksums.decode("utf-8").splitlines():
         match = re.fullmatch(r"([a-f0-9]{64})  (.+)", line)
@@ -182,7 +200,7 @@ def asset_snapshot(root: Path) -> dict[str, ReleaseAsset]:
         if name in files:
             raise ValueError(f"Duplicate checksum path: {name}")
         source = regular_file(root, name)
-        with source.open("rb") as stream:
+        with open_release_file(source) as stream:
             size = os.fstat(stream.fileno()).st_size
             if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
                 raise ValueError(f"Asset checksum mismatch: {name}")
@@ -309,9 +327,12 @@ def verify_wheel(wheel: ZipFile, distribution: str, project: dict, root: Path) -
                 if digest or size:
                     raise ValueError("Wheel RECORD must leave its own hash and size empty.")
                 continue
-            payload = wheel.read(name)
-            calculated = base64.urlsafe_b64encode(hashlib.sha256(payload).digest()).rstrip(b"=")
-            if digest != "sha256=" + calculated.decode() or size != str(len(payload)):
+            with wheel.open(name) as installed:
+                checksum = hashlib.file_digest(installed, "sha256").digest()
+            calculated = base64.urlsafe_b64encode(checksum).rstrip(b"=")
+            if digest != "sha256=" + calculated.decode() or size != str(
+                wheel.getinfo(name).file_size
+            ):
                 raise ValueError(f"Wheel RECORD does not verify installed file: {name}")
     if expected_names:
         raise ValueError(f"Wheel RECORD omits an installed file: {min(expected_names)}")
@@ -479,10 +500,14 @@ def write_archive(
                 info.file_size = content.size
                 info.compress_level = 9
                 checksum = hashlib.sha256()
-                with content.path.open("rb") as stream, archive.open(info, "w") as member:
-                    while chunk := stream.read(1024 * 1024):
+                with open_release_file(content.path) as stream, archive.open(info, "w") as member:
+                    remaining = content.size
+                    while remaining and (chunk := stream.read(min(remaining, 1024 * 1024))):
                         checksum.update(chunk)
                         member.write(chunk)
+                        remaining -= len(chunk)
+                    if remaining or stream.read(1):
+                        raise ValueError(f"Asset changed during release assembly: {name}")
                 if info.file_size != content.size or checksum.hexdigest() != content.digest:
                     raise ValueError(f"Asset changed during release assembly: {name}")
             else:

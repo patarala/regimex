@@ -62,6 +62,9 @@ class Balancer:
             rows = csv.DictReader(io.StringIO(reply.removeprefix("# ")))
             result = {}
             required = ("status", "scur", "qcur", "weight", "check_status", "check_code", "addr")
+            columns = rows.fieldnames or []
+            if any(columns.count(field) != 1 for field in ("pxname", "svname", *required)):
+                raise ValueError("HAProxy statistics must identify each required column once.")
             for row in rows:
                 name = row.get("svname")
                 if row.get("pxname") != "regimex_api" or name not in SERVERS.values():
@@ -98,7 +101,11 @@ class Balancer:
     def verify_listeners(self, published: dict[str, str], *, draining: str | None = None) -> None:
         def endpoint(address: str) -> tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, int]:
             host, _, port = address.rpartition(":")
-            return ipaddress.ip_address(host.strip("[]")), int(port)
+            if host.startswith("[") and host.endswith("]"):
+                host = host[1:-1]
+            if not port.isascii() or not port.isdecimal() or not 1 <= int(port) <= 65535:
+                raise ValueError("HAProxy listeners require a valid TCP port.")
+            return ipaddress.ip_address(host), int(port)
 
         rows = self.servers()
         for role, name in SERVERS.items():
@@ -146,8 +153,9 @@ class Balancer:
         name = SERVERS[role]
         rows = self.servers()
         self.check_peer(rows, name)
-        if rows[name].get("status") != "UP":
-            raise ValueError(f"HAProxy {name} is not UP. Check its state before rolling out.")
+        target = rows[name]
+        if target.get("status") != "UP" or int(target.get("weight") or 0) <= 0:
+            raise ValueError(f"HAProxy {name} must be UP with positive weight before rolling out.")
         self.set_server(name, "state", "drain")
         try:
             self.wait(
@@ -172,7 +180,7 @@ class Balancer:
                 lambda r: r["status"] == "UP" and self.healthy(r) and int(r["weight"]) > 0,
                 "to receive traffic",
             )
-        except (OSError, ValueError) as error:
+        except BaseException as error:
             try:
                 self.check_peer(self.servers(), name)
                 self.set_server(name, "state", "drain")

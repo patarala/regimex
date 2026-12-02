@@ -238,12 +238,15 @@ publish(target.parent / name / target.name, target)
     assert checksum.read_text() == hashlib.sha256(b"second").hexdigest() + "  release.zip\n"
 
 
-@pytest.mark.parametrize("change", ["remove", "make-executable"])
+@pytest.mark.parametrize("change", ["remove", "make-executable", "change-content"])
 def test_release_rejects_checkout_changed_since_commit_capture(source: Path, change: str) -> None:
     commit = run("git", "rev-parse", "HEAD", cwd=source).stdout.strip()
     path = "src/regimex/web/index.html"
     if change == "remove":
         run("git", "rm", path, cwd=source)
+    elif change == "change-content":
+        (source / path).write_bytes(b"Changed after selecting the revision")
+        run("git", "add", path, cwd=source)
     else:
         (source / path).chmod(0o755)
         run("git", "add", "--chmod=+x", path, cwd=source)

@@ -352,7 +352,9 @@ def test_failed_rollout_preserves_healthy_capacity(
         "check_code": "200",
     }
     changes = []
-    monkeypatch.setattr(balancer, "servers", lambda: {"api-a": primary, "api-b": {"status": "UP"}})
+    monkeypatch.setattr(
+        balancer, "servers", lambda: {"api-a": primary, "api-b": {"status": "UP", "weight": "1"}}
+    )
     monkeypatch.setattr(balancer, "set_server", lambda name, field, value: changes.append(value))
 
     def wait(*args: object) -> None:
@@ -531,3 +533,21 @@ def test_changed_image_tag_stops_rollout_before_another_role(tmp_path: Path) -> 
     )
     assert result.returncode and "different image from its schema probe" in result.stderr
     assert [args[-1] for args in calls if args[0] == "up"] == ["api"]
+
+
+def test_disabled_weight_is_preserved_before_any_rollout(monkeypatch: pytest.MonkeyPatch) -> None:
+    import runpy
+    from unittest.mock import Mock
+
+    balancer = runpy.run_path(str(SCRIPT.with_name("haproxy_rollout.py")))["Balancer"](
+        Path("socket"), 1
+    )
+    peer = {"status": "UP", "weight": "1", "check_status": "L7OK", "check_code": "200"}
+    monkeypatch.setattr(
+        balancer, "servers", lambda: {"api-a": peer, "api-b": {**peer, "weight": "0"}}
+    )
+    change = Mock()
+    monkeypatch.setattr(balancer, "set_server", change)
+    with pytest.raises(ValueError, match="positive weight"):
+        balancer.replace("api-standby", change)
+    change.assert_not_called()
