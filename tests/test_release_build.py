@@ -345,3 +345,35 @@ def test_working_tree_preview_captures_deletions_and_executable_changes(source: 
     run("git", "config", "core.filemode", "false", cwd=source)
     _, modes = capture(source, "HEAD", allow_dirty=True)
     assert modes["src/regimex/__init__.py"] == 0o644
+
+
+def test_release_paths_extract_consistently_across_platforms(tmp_path: Path) -> None:
+    build_archive = runpy.run_path(str(BUILDER))["write_archive"]
+    target = tmp_path / "archive.zip"
+    for names in (
+        ["docs/CON.json"],
+        ["docs/Notes.md", "docs/notes.md"],
+        ["models/A", "models/A/file"],
+    ):
+        with pytest.raises(ValueError):
+            build_archive(target, "product", dict.fromkeys(names, b""), {}, 0)
+        assert not target.exists()
+
+
+def test_release_checks_sdist_contents_independently_of_wheel(
+    source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tarfile
+
+    builder = runpy.run_path(str(BUILDER))
+    dist = source / "dist"
+    dist.mkdir()
+    with ZipFile(dist / "product.whl", "w") as archive:
+        for path in (source / "src/regimex").rglob("*"):
+            if path.is_file():
+                archive.write(path, path.relative_to(source / "src"))
+    with tarfile.open(dist / "product.tar.gz", "w:gz"):
+        pass
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
+    with pytest.raises(ValueError, match="Missing source distribution resource"):
+        builder["build_distributions"](source, 1700000000)

@@ -6,8 +6,10 @@ import argparse
 import hashlib
 import io
 import json
+import ntpath
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -15,6 +17,7 @@ import sys
 import tarfile
 import tempfile
 import tomllib
+import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -66,7 +69,7 @@ def safe_path(name: str) -> PurePosixPath:
         not path.parts
         or path.is_absolute()
         or path.as_posix() != name
-        or any(part in {".", ".."} for part in path.parts)
+        or any(part in {".", ".."} or ntpath.isreserved(part) for part in path.parts)
         or any(ord(character) < 32 or character in "\\:" for character in name)
     ):
         raise ValueError(f"Unsafe bundle path: {name!r}")
@@ -196,22 +199,56 @@ def build_distributions(root: Path, timestamp: int) -> dict[str, bytes]:
     sdists = list(output.glob("*.tar.gz"))
     if len(wheels) != 1 or len(sdists) != 1:
         raise ValueError("The build must produce exactly one wheel and one source distribution.")
+    package_files = {
+        path.relative_to(root).as_posix(): path
+        for path in (root / "src" / "regimex").rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    }
     with ZipFile(wheels[0]) as wheel:
-        for path in (root / "src" / "regimex").rglob("*"):
-            if path.is_file() and "__pycache__" not in path.parts:
-                name = path.relative_to(root / "src").as_posix()
-                if wheel.read(name) != path.read_bytes():
-                    raise ValueError(f"Wheel resource differs from source: {name}")
+        if len(set(wheel.namelist())) != len(wheel.infolist()):
+            raise ValueError("The wheel contains duplicate entries.")
+        for name, path in package_files.items():
+            if wheel.read(name.removeprefix("src/")) != path.read_bytes():
+                raise ValueError(f"Wheel resource differs from source: {name}")
+    prefix = sdists[0].name.removesuffix(".tar.gz")
     with tarfile.open(sdists[0]) as sdist:
-        if any(member.issym() or member.islnk() for member in sdist.getmembers()):
-            raise ValueError("The source distribution contains a symbolic or hard link.")
+        seen: set[str] = set()
+        for member in sdist:
+            if member.name in seen:
+                raise ValueError("The source distribution contains duplicate entries.")
+            seen.add(member.name)
+            if not (member.isdir() or member.isfile()):
+                raise ValueError("The source distribution contains a non-regular member.")
+            if member.isfile():
+                name = safe_path(member.name)
+                if name.parts[0] != prefix:
+                    raise ValueError("Unexpected root directory in the source distribution.")
+                relative = name.relative_to(prefix).as_posix()
+                expected = package_files.pop(relative, None)
+                if expected is not None:
+                    stream = sdist.extractfile(member)
+                    if stream is None or stream.read() != expected.read_bytes():
+                        raise ValueError(f"Source distribution differs from source: {relative}")
+        if package_files:
+            raise ValueError(f"Missing source distribution resource: {min(package_files)}")
     return {f"dist/{path.name}": path.read_bytes() for path in (*wheels, *sdists)}
 
 
 def write_archive(
     target: Path, prefix: str, files: dict[str, bytes], modes: dict[str, int], timestamp: int
 ) -> None:
-    date = datetime.fromtimestamp(max(timestamp, 315532800), UTC)
+    # ZIP records use a 7-bit year offset from 1980.
+    first = datetime(1980, 1, 1, tzinfo=UTC).timestamp()
+    last = datetime(2107, 12, 31, 23, 59, 58, tzinfo=UTC).timestamp()
+    date = datetime.fromtimestamp(min(max(timestamp, first), last), UTC)
+    paths: dict[str, str] = {}
+    for name in files:
+        path = safe_path(name)
+        for part in (*path.parents, path):
+            spelling = part.as_posix()
+            key = unicodedata.normalize("NFC", spelling).casefold()
+            if paths.setdefault(key, spelling) != spelling or (part != path and spelling in files):
+                raise ValueError(f"Archive paths collide on extraction: {spelling!r}")
     with ZipFile(target, "w", compression=ZIP_DEFLATED, compresslevel=9) as archive:
         for name, content in sorted(files.items()):
             info = ZipInfo(f"{prefix}/{name}", date.timetuple()[:6])
@@ -356,7 +393,7 @@ def main() -> int:
         print(f"Release build failed: {error}", file=sys.stderr)
         return 1
     print(f"Built {target}")
-    print(f"Verify with: cd {output} && sha256sum -c {target.name}.sha256")
+    print(f"Verify with: cd {shlex.quote(str(output))} && sha256sum -c {target.name}.sha256")
     return 0
 
 
