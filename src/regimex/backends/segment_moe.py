@@ -15,6 +15,7 @@ import torch
 from pydantic import Field, JsonValue, field_validator
 from torch import Tensor, nn
 
+from regimex.backends import SEGMENT_MOE_VERSION
 from regimex.backends.checkpoints import ValidationCheckpoints
 from regimex.backends.epoch_history import (
     HistoryRecord,
@@ -63,7 +64,7 @@ from regimex.resource_limits import ResourceBudgetExceeded
 from regimex.segmentation import DECODER_VERSION
 from regimex.storage import digest, json_bytes, output_directory, write_json
 
-VERSION = "0.1.0"
+VERSION = SEGMENT_MOE_VERSION
 PREPROCESSING = "segment-moe-block-standardization/1.0"
 _ROLES: dict[BundleRole, str] = {
     "configuration": "configuration.json",
@@ -137,6 +138,10 @@ class SegmentTable:
             sequence_spans, context, block = segment_features(
                 tuple(rows), config, version=feature_version
             )
+            if len(inputs.observations) == 1:
+                return cls(
+                    sequence_spans, torch.from_numpy(context), torch.from_numpy(block), len(rows)
+                )
             spans.append(sequence_spans + offset)
             contexts.append(context)
             blocks.append(block)
@@ -152,11 +157,15 @@ class SegmentTable:
         return replace(self, blocks=scale.transform(self.blocks))
 
     @torch.inference_mode()
-    def predict(self, network: nn.Module, batch_size: int) -> DoubleArray:
+    def predict(
+        self, network: nn.Module, batch_size: int, check_budget: Callable[[], None] | None = None
+    ) -> DoubleArray:
         # The decoder determines availability. Uniform scores keep every original step aligned.
         result = np.full((self.row_count, 3), 1 / 3, dtype=np.float64)
         device = next(network.parameters()).device
         for start in range(0, len(self.spans), batch_size):
+            if check_budget is not None:
+                check_budget()
             stop = start + batch_size
             contexts = self.contexts[start:stop].to(device)
             blocks = self.blocks[start:stop].to(device)
@@ -322,7 +331,9 @@ def _select_checkpoint(
                 if epoch in (1, policy.epochs) or epoch % policy.validation_interval == 0:
                     check_budget()
                     model.eval()
-                    measurements = score_checkpoint(evaluator, validation.predict(model, 128))
+                    measurements = score_checkpoint(
+                        evaluator, validation.predict(model, 128, check_budget)
+                    )
                     row.update(measurements.model_dump())
                     score = measurements.validation_segment_macro_f1
                     if best is None or score > best.score:

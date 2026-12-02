@@ -38,18 +38,20 @@ def read_latency_evidence(
     report, digest = read_evidence_file(path)
     timings = []
     try:
-        if "selection_manifest" in report:
-            if report["selection_manifest"] != manifest_sha256 or selection_file is None:
-                raise ValueError("Forest timings require the matching bundle and --selection-file")
+        selection = None
+        if selection_file is not None:
             selection, _ = read_evidence_file(selection_file)
-            if selection["bundle_sha256"] != manifest_sha256:
+            if selection.get("bundle_sha256") != manifest_sha256:
                 raise ValueError("Frozen selection belongs to another bundle")
+        if "selection_manifest" in report:
+            if report["selection_manifest"] != manifest_sha256 or selection is None:
+                raise ValueError("Forest timings require the matching bundle and --selection-file")
             candidate = selection["challenger"]
             for length, panel in report["results"].items():
                 median = panel["median"][candidate]
                 timings.append(
                     LatencyAtLength(
-                        steps=int(length),
+                        steps=_series_length(length),
                         predict_ms=median["predict_wall_ms"],
                         predict_decode_ms=median["predict_decode_wall_ms"],
                     )
@@ -59,7 +61,9 @@ def read_latency_evidence(
                 raise ValueError("Inference timings belong to another bundle")
             for length, medians in report["median_predict_decode_ms"].items():
                 timings.append(
-                    LatencyAtLength(steps=int(length), predict_decode_ms=medians["blend"])
+                    LatencyAtLength(
+                        steps=_series_length(length), predict_decode_ms=medians["blend"]
+                    )
                 )
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError("Incomplete latency report for the selected model") from exc
@@ -69,3 +73,9 @@ def read_latency_evidence(
         timings=tuple(sorted(timings, key=lambda item: item.steps)),
         threads=report.get("threads"),
     )
+
+
+def _series_length(key: str) -> int:
+    if not key.isascii() or not key.isdecimal() or key.startswith("0"):
+        raise ValueError("Timing series length must be a positive decimal step count")
+    return int(key)

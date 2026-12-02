@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 from uuid import UUID, uuid4
 
-from pydantic import JsonValue, ValidationError
+from pydantic import JsonValue
 
 from regimex.analysis_result import AnalysisResult as AnalysisResult
 from regimex.analysis_result import PredictionSequence as PredictionSequence
@@ -40,7 +40,12 @@ from regimex.infrastructure.resource_lifecycle import (
     owner_payload_lock,
     require_object_key,
 )
-from regimex.model_bundles import MAX_BUNDLE_MANIFEST_BYTES, ModelBundle, verify_model_bundle
+from regimex.model_bundles import (
+    MAX_BUNDLE_MANIFEST_BYTES,
+    BundleIntegrityError,
+    ModelBundle,
+    verify_model_bundle,
+)
 from regimex.model_registry import ArchitectureInfo, ArchitectureRegistry, InferenceRuntime
 from regimex.operations import LaunchSource, Operation
 from regimex.report_contracts import MAX_REPORT_BYTES, AnalysisReportRecord
@@ -122,8 +127,8 @@ def read_bundle_manifest(
         before_copy(model.manifest)
     materialize_object(store, model.manifest, path, checkpoint=checkpoint)
     try:
-        manifest = ModelBundle.model_validate_json(path.read_bytes())
-    except ValidationError as exc:
+        manifest = ModelBundle.from_manifest_bytes(path.read_bytes())
+    except ValueError as exc:
         raise ObjectIntegrityError("stored bundle manifest is invalid") from exc
     if (manifest.model_version_id, manifest.architecture_id) != (
         model.model_version_id,
@@ -725,7 +730,9 @@ class AnalysisService:
             os.close(root_descriptor)
         if len(data) > MAX_BUNDLE_MANIFEST_BYTES:
             raise ValueError("bundle manifest exceeds its input size limit")
-        manifest = ModelBundle.model_validate_json(data)
+        if hashlib.sha256(data).hexdigest() != manifest_sha256:
+            raise BundleIntegrityError("bundle manifest differs from its committed digest")
+        manifest = ModelBundle.from_manifest_bytes(data)
         descriptor = self.registry.get(manifest.architecture_id)
         manifest = verify_model_bundle(
             root,

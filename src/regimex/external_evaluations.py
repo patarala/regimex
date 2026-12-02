@@ -1,7 +1,6 @@
 """Read the selected model's scores from an offline direction comparison."""
 
 import hashlib
-import json
 import math
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -9,9 +8,10 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from regimex.contracts import Identifier, StrictModel
+from regimex.json_input import decode_json
 from regimex.mixed_scores import interval_macro_f1, source_macro_f1
 from regimex.operations import Sha256
-from regimex.score_contracts import DirectionScores
+from regimex.score_contracts import DirectionScores, check_point_counts
 from regimex.storage import read_file
 
 Score = Annotated[float, Field(ge=0, le=1)]
@@ -36,19 +36,7 @@ class ExternalEvaluation(StrictModel):
 def read_evidence_file(path: Path) -> tuple[dict[str, Any], str]:
     data = read_file(path, 8 * 1024**2)
 
-    def unique_fields(items: list[tuple[str, Any]]) -> dict[str, Any]:
-        fields = dict(items)
-        if len(fields) != len(items):
-            raise ValueError("Duplicate JSON field in external evidence")
-        return fields
-
-    def invalid_number(token: str) -> None:
-        raise ValueError(f"Invalid JSON number in external evidence: {token}")
-
-    try:
-        report = json.loads(data, object_pairs_hook=unique_fields, parse_constant=invalid_number)
-    except RecursionError:
-        raise ValueError("External evidence exceeds the supported JSON nesting depth") from None
+    report = decode_json(data)
     if not isinstance(report, dict):
         raise ValueError("Expected a JSON object in the external comparison")
     return report, hashlib.sha256(data).hexdigest()
@@ -90,11 +78,7 @@ def _check_native_counts(
         if matched_short > min(row[0], reference_short) or reference_short - matched_short > row[2]:
             raise ValueError("Short sideways counts exceed their interval population")
         step_rows = (row[11:14], row[14:17], row[17:20])
-        missed = sum(fn for _, _, fn in step_rows)
-        if sum(fp for _, fp, _ in step_rows) > missed or any(
-            fp > missed - fn for _, fp, fn in step_rows
-        ):
-            raise ValueError("Step confusion counts cannot come from the same reference population")
+        check_point_counts(step_rows)
         for i, count in enumerate(row):
             pooled[i] += count
     segment_counts = [pooled[i : i + 3] for i in (0, 3, 6)]
@@ -169,7 +153,7 @@ def read_external_evaluations(
                         or any(
                             not size.isascii()
                             or not size.isdecimal()
-                            or int(size) < 1
+                            or size.startswith("0")
                             or type(members) is not int
                             or members < 1
                             for size, members in lengths.items()

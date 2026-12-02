@@ -119,6 +119,23 @@ def test_router_log_returns_preserve_price_units_and_historical_rounding() -> No
     assert historical[0] == 0 and historical[1] > 0
 
 
+def test_router_calibration_does_not_score_unlabeled_parts_of_an_instrument() -> None:
+    from regimex.backends.routed_forest import action_utilities
+    from regimex.backends.routed_training import _references
+    from regimex.segmentation import DecoderGrid
+
+    rows = inputs("partial-calibration", (32,)).observations[0]
+    decoder = DecoderGrid(rows, AnalysisConfig(min_duration=4, decoder_switch_penalty=0.0))
+    labels = np.r_[np.ones(8, dtype=np.int64), np.full(16, -1), np.ones(8, dtype=np.int64)]
+    reference = _references(labels, rows[0].instrument_id)
+    temporal = np.tile([0.0, 1.0, 0.0], (32, 1))
+    segment = temporal.copy()
+    segment[8:24] = [0.0, 0.0, 1.0]
+    np.testing.assert_array_equal(
+        action_utilities(reference, decoder, segment, temporal), np.zeros(5)
+    )
+
+
 def test_router_utility_and_checkpoint_reload(tmp_path: Path) -> None:
     data = sample()
     validation = inputs("validation", (48, 57))

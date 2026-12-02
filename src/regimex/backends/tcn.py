@@ -17,6 +17,7 @@ import torch
 from pydantic import Field, JsonValue, RootModel
 from torch import Tensor, nn
 
+from regimex.backends import TCN_VERSION
 from regimex.backends.epoch_history import HistoryRecord, ValidationRecord, validate_epoch_selection
 from regimex.backends.tcn_layout import state_shapes, trainable_parameter_count
 from regimex.backends.tcn_update_records import (
@@ -70,7 +71,7 @@ from regimex.temporal import (
 from regimex.temporal_updates import fit_tcn_updates
 
 ARCHITECTURE_ID = "tcn"
-IMPLEMENTATION_VERSION = "0.2.0"
+IMPLEMENTATION_VERSION = TCN_VERSION
 FEATURE_VERSION = "temporal-price-shape/1.2"
 SIDE_SLOPE_FEATURE_VERSION = "temporal-price-shape/2.2"
 PREVIOUS_FEATURE_VERSION = "temporal-price-shape/1.1"

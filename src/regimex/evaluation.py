@@ -531,23 +531,36 @@ def _bootstrap(
             "typed_boundary_f1_undefined_draws": 0,
             "limitation": "A sampling interval requires at least two independent experiments.",
         }
-    segment_counts = np.stack([item[0] for item in groups])
-    point_counts = np.stack([item[1] for item in groups])
-    boundary_counts = np.stack([item[2] for item in groups])
-    typed_counts = np.stack([item[3] for item in groups])
+    directions = len(DIRECTION_NAMES)
+    # A sampled row contains all four metrics from the same experiment.
+    counts = np.empty((len(groups), 2 * directions + 2, 3), dtype=np.int64)
+    for row, (segment, point, boundary, typed) in zip(counts, groups, strict=True):
+        row[:directions] = segment
+        row[directions:-2] = point
+        row[-2] = boundary
+        row[-1] = typed
+
     rng = np.random.Generator(np.random.PCG64(BOOTSTRAP_SEED))
     segment_values = []
     point_values = []
     boundary_values = []
     typed_values = []
-    for _ in range(repetitions):
-        chosen = rng.integers(0, len(groups), size=len(groups))
-        segment_values.append(interval_macro_f1(segment_counts[chosen].sum(axis=0).tolist()))
-        point_values.append(point_macro_f1_from_counts(point_counts[chosen].sum(axis=0)))
-        boundary_values.append(
-            _boundary_score(boundary_counts[chosen].sum(axis=0), undefined=math.nan)
-        )
-        typed_values.append(_boundary_score(typed_counts[chosen].sum(axis=0), undefined=math.nan))
+    # Cap the temporary gather at 4096 experiment rows (768 KiB). A population
+    # larger than this still draws all its groups, in successive slices of one draw.
+    max_sampled_rows = 4096
+    batch_size = max(1, max_sampled_rows // len(groups))
+    for start in range(0, repetitions, batch_size):
+        draws = min(batch_size, repetitions - start)
+        pooled = np.zeros((draws, *counts.shape[1:]), dtype=np.int64)
+        for offset in range(0, len(groups), max_sampled_rows):
+            width = min(max_sampled_rows, len(groups) - offset)
+            chosen = rng.integers(0, len(groups), size=(draws, width))
+            pooled += counts[chosen].sum(axis=1)
+        for sample in pooled:
+            segment_values.append(interval_macro_f1(sample[:directions].tolist()))
+            point_values.append(point_macro_f1_from_counts(sample[directions:-2]))
+            boundary_values.append(_boundary_score(sample[-2], undefined=math.nan))
+            typed_values.append(_boundary_score(sample[-1], undefined=math.nan))
     undefined_point = sum(map(math.isnan, point_values))
     undefined_boundary = sum(map(math.isnan, boundary_values))
     undefined_typed = sum(map(math.isnan, typed_values))
@@ -626,11 +639,19 @@ def paired_bootstrap(
     draws = repetitions if len(identifiers) > 1 else 0
     samples = np.empty((draws, 4), dtype=np.float64)
     for repeat in range(draws):
-        chosen = (
-            rng.integers(0, len(identifiers), size=len(identifiers))
-            if index_samples is None
-            else np.asarray(next(index_samples), dtype=np.int64)
-        )
+        if index_samples is None:
+            chosen = rng.integers(0, len(identifiers), size=len(identifiers))
+        else:
+            indices = next(index_samples, None)
+            if (
+                indices is None
+                or len(indices) != len(identifiers)
+                or any(
+                    type(item) is not int or not 0 <= item < len(identifiers) for item in indices
+                )
+            ):
+                raise ValueError("A paired bootstrap draw needs one valid index per experiment")
+            chosen = np.asarray(indices, dtype=np.int64)
         for index, (left, right) in enumerate(zip(left_arrays, right_arrays, strict=True)):
             samples[repeat, index] = score(right[chosen].sum(axis=0), index) - score(
                 left[chosen].sum(axis=0), index

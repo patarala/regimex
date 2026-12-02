@@ -11,7 +11,7 @@ from pathlib import Path
 from psycopg.types.json import Jsonb
 
 from regimex.admin_contracts import DatasetRecord, EvaluationSpec, ReferenceSetRecord, TrainingSpec
-from regimex.application.service import materialize_object
+from regimex.application.service import read_bundle_manifest
 from regimex.benchmark_contracts import (
     BenchmarkBinding,
     BenchmarkView,
@@ -46,7 +46,7 @@ from regimex.infrastructure.admin_repository import AdminRepository
 from regimex.infrastructure.benchmark_repository import BenchmarkRepository, Connection, Transition
 from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.object_store import ObjectIntegrityError, ObjectStore
-from regimex.model_bundles import MAX_BUNDLE_MANIFEST_BYTES, ModelBundle
+from regimex.model_bundles import ModelBundle
 from regimex.preparation import selection_id
 from regimex.service_contracts import Conflict, Forbidden, NotFound, Principal, ServiceError
 
@@ -411,23 +411,11 @@ class BenchmarkService:
         if model_version_id == "active":
             raise Forbidden("Choice freezing requires an immutable model version.")
         model = self.database.get_model(model_version_id)
-        if (
-            model.manifest.size_bytes > MAX_BUNDLE_MANIFEST_BYTES
-            or model.manifest.sha256 != model.bundle_sha256
-        ):
-            raise ObjectIntegrityError(
-                "The frozen model manifest differs from its committed identity."
-            )
+        if model.model_version_id != model_version_id:
+            raise ObjectIntegrityError("The model manifest differs from its registered identity.")
         with tempfile.TemporaryDirectory(prefix="freeze-", dir=self.work_root) as temporary:
             path = Path(temporary) / "manifest.json"
-            materialize_object(self.store, model.manifest, path)
-            manifest = ModelBundle.model_validate_json(path.read_bytes())
-        if (
-            manifest.model_version_id != model_version_id
-            or manifest.architecture_id != model.architecture_id
-        ):
-            raise ObjectIntegrityError("The model manifest differs from its registered identity.")
-        return manifest
+            return read_bundle_manifest(self.store, model, path)
 
     def freeze(
         self, principal: Principal, benchmark_id: str, model_version_id: str

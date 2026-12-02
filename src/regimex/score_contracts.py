@@ -1,6 +1,7 @@
 """Count-backed direction scores shared by comparison reports and evidence import."""
 
 import math
+from collections.abc import Sequence
 from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -10,6 +11,14 @@ from regimex.directions import DIRECTION_NAMES
 Score = Annotated[float, Field(ge=0, le=1)]
 Count = Annotated[int, Field(ge=0)]
 DirectionName = Literal["sideways", "growth", "decline"]
+
+
+def check_point_counts(rows: Sequence[Sequence[int]]) -> None:
+    # A wrong prediction consumes a missed reference in a different class. Abstaining
+    # consumes a missed reference without adding any false-positive prediction.
+    missed = sum(fn for _, _, fn in rows)
+    if sum(fp for _, fp, _ in rows) > missed or any(fp > missed - fn for _, fp, fn in rows):
+        raise ValueError("Step confusion counts cannot come from the same reference population")
 
 
 class MetricRecord(BaseModel):

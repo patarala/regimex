@@ -13,6 +13,7 @@ from typing import Literal, Self, cast
 import numpy as np
 from pydantic import Field, JsonValue, model_validator
 
+from regimex.backends import BASELINE_VERSION
 from regimex.backends.baseline_layout import LEGACY_FEATURE_VERSION
 from regimex.baseline import AccumulationDtype, LinearModel, fit_baseline
 from regimex.contracts import StrictModel
@@ -56,7 +57,7 @@ from regimex.segmentation import DECODER_VERSION
 from regimex.storage import digest, json_bytes, output_directory, write_json
 
 ARCHITECTURE_ID = "baseline"
-IMPLEMENTATION_VERSION = "0.1.0"
+IMPLEMENTATION_VERSION = BASELINE_VERSION
 PREPROCESSING_VERSION = "baseline-standardization/1.0"
 BaselineCodec = Literal[
     "aggregate-logistic/1.0", "aggregate-logistic/2.0", "aggregate-logistic/3.0"

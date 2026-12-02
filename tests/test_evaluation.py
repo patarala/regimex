@@ -663,3 +663,42 @@ def test_sideways_diagnostic_rejects_nonclass_labels(invalid: float | bool) -> N
 
     with pytest.raises(ValueError, match="direction index"):
         sideways_evidence(np.array([[0.0, 0.0, 1.0]]), np.array([invalid]))
+
+
+@pytest.mark.parametrize("sample", [[], [[0, -1]], [[0, True]], [[0, 0.9]], [[0]], [[0, 2]]])
+def test_paired_resampling_rejects_malformed_draws(sample: list[list[int]]) -> None:
+    counts = np.zeros((3, 3), dtype=np.int64)
+    boundary = np.zeros(3, dtype=np.int64)
+    groups = dict.fromkeys(("a", "b"), (counts, counts, boundary, boundary))
+    with pytest.raises(ValueError, match="one valid index per experiment"):
+        evaluation.paired_bootstrap(groups, groups, repetitions=1, index_samples=iter(sample))
+
+
+@pytest.mark.parametrize(("size", "draws"), [(7, 601), (4097, 3)])
+def test_bootstrap_retains_the_original_experiment_draw_sequence(size: int, draws: int) -> None:
+    correct = np.array([[1, 0, 0], [0, 0, 0], [0, 0, 0]], dtype=np.int64)
+    missed = np.array([[0, 0, 1], [0, 0, 0], [0, 0, 0]], dtype=np.int64)
+    boundary = np.zeros(3, dtype=np.int64)
+    groups = {}
+    for index in range(size):
+        counts = correct if index % 5 == 0 else missed
+        groups[f"{index:05}"] = (counts, counts, boundary, boundary)
+    rng = np.random.Generator(np.random.PCG64(evaluation.BOOTSTRAP_SEED))
+    expected = []
+    for _ in range(draws):
+        chosen = rng.integers(0, size, size=size)
+        hits = int(np.count_nonzero(chosen % 5 == 0))
+        expected.append((2 * hits / (size + hits)) / 3)
+    result = evaluation._bootstrap(groups, draws, keep_segment_draws=True)
+    assert result is not None
+    assert result["segment_draws_pcg64"] == expected
+    assert (
+        result["segment_macro_f1_percentile_interval"]
+        == np.quantile(expected, [0.025, 0.975]).tolist()
+    )
+    assert result["point_macro_f1_undefined_draws"] == 0
+    assert (
+        result["boundary_f1_undefined_draws"]
+        == result["typed_boundary_f1_undefined_draws"]
+        == draws
+    )

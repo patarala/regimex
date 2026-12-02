@@ -54,3 +54,16 @@ def test_blend_exposes_only_its_recorded_times(tmp_path: Path) -> None:
     assert measured.timings[0].predict_ms is None and measured.threads is None
     with pytest.raises(ValueError, match="another bundle"):
         read_latency_evidence(report, manifest_sha256="b" * 64)
+
+
+def test_latency_checks_selection_and_numeric_step_identity(tmp_path: Path) -> None:
+    report = tmp_path / "timings.json"
+    manifest = "a" * 64
+    payload = {"manifest_sha256": manifest, "median_predict_decode_ms": {"1_024": {"blend": 3}}}
+    report.write_text(json.dumps(payload))
+    with pytest.raises(ValueError, match="decimal step count"):
+        read_latency_evidence(report, manifest_sha256=manifest)
+    selection = tmp_path / "selection.json"
+    selection.write_text(json.dumps({"bundle_sha256": "b" * 64}))
+    with pytest.raises(ValueError, match="another bundle"):
+        read_latency_evidence(report, manifest_sha256=manifest, selection_file=selection)

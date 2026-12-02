@@ -316,7 +316,7 @@ def fit(
                 )
 
                 scores = score_checkpoint(
-                    evaluator, predictor.predictions(valid, 128, check_budget)
+                    evaluator, predictor.predictions(valid, 128, validation.row_count, check_budget)
                 )
                 row.update(scores.model_dump())
                 score = scores.validation_segment_macro_f1

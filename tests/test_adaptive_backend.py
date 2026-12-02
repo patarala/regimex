@@ -114,6 +114,25 @@ def blended_bundle(
     return sha, valid, greedy.predictor, multi.predictor
 
 
+def test_adaptive_weights_reject_trailing_bytes_after_the_archive(tmp_path: Path) -> None:
+    from regimex.backends.adaptive_forest import DirectionContextModel
+
+    path = tmp_path / "forest.npz"
+    np.savez(
+        path,
+        offsets=np.array([0]),
+        children=np.array([[-1, -1]]),
+        columns=np.array([-2]),
+        thresholds=np.array([-2.0]),
+        votes=np.array([[0.0, 0.5, 0.5]]),
+    )
+    DirectionContextModel.load(path, trees=1, max_depth=1)
+    with path.open("ab") as archive:
+        archive.write(b"unfinished second transfer")
+    with pytest.raises(ValueError, match="archive directory"):
+        DirectionContextModel.load(path, trees=1, max_depth=1)
+
+
 def test_blend_supplemental_training_labels_survive_pack_and_restore(tmp_path: Path) -> None:
     from test_direction_quality import cohort, report
 

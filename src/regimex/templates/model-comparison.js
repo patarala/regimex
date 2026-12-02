@@ -7,7 +7,7 @@
   function number(value) {
     if (value === null) return "—";
     if (value !== 0 && Math.abs(value) < 0.0005) return value.toPrecision(2);
-    if (value < 1 && value > 0.9995) return String(value);
+    if (Math.abs(value) < 1 && Math.abs(value) >= 0.9995) return String(value);
     return value.toFixed(3);
   }
   function percent(value) {
@@ -63,13 +63,16 @@
   const showSources = evaluations.some(item => item.mixed_interval_scores);
   const sourceHeadings = showSources ? ["Equal-source F1 ↑", "Exchange F1 ↑", "Controlled drift F1 ↑"] : [];
   const showAgreement = evaluations.some(item => item.interval_agreement);
+  const strictThreshold = evaluations.find(item => item.strict_segment_metrics)?.strict_segment_metrics.iou_threshold;
+  const strictHeading = strictThreshold == null ? [] : [`Interval macro-F1 · IoU ≥ ${strictThreshold} ↑`];
   const agreementHeading = showAgreement ? ["Interval agreement ↑"] : [];
-  table("overview", ["Model", ...sourceHeadings, showSources ? "Pooled interval macro-F1 ↑" : "Interval macro-F1 ↑", ...agreementHeading, "Step macro-F1 ↑", "Boundary timing F1 ↑", "Typed boundary F1 ↑", "Median typed lag, steps"], evaluations.map(item => [
+  table("overview", ["Model", ...sourceHeadings, showSources ? "Pooled interval macro-F1 ↑" : "Interval macro-F1 ↑", ...strictHeading, ...agreementHeading, "Step macro-F1 ↑", "Boundary timing F1 ↑", "Typed boundary F1 ↑", "Median typed lag, steps"], evaluations.map(item => [
     item.model_version_id,
     ...(showSources ? [number(item.mixed_interval_scores?.equal_source_macro_f1 ?? null),
       number(item.mixed_interval_scores?.simulator?.interval_macro_f1 ?? null),
       number(item.mixed_interval_scores?.known_direction?.interval_macro_f1 ?? null)] : []),
     score(item.segment_macro_f1, item.confidence_intervals.segment_macro_f1_percentile_interval),
+    ...(strictHeading.length ? [number(item.strict_segment_metrics?.macro_f1 ?? null)] : []),
     ...(showAgreement ? [number(item.interval_agreement?.defined ? item.interval_agreement.macro : null)] : []),
     score(item.coverage.reference_classified_step_count ? item.point_macro_f1 : null, item.confidence_intervals.point_macro_f1_percentile_interval),
     score(item.boundary_metrics.defined ? item.boundary_metrics.f1 : null, item.confidence_intervals.boundary_f1_percentile_interval),
@@ -137,8 +140,9 @@
     option.textContent = item.experiment_id;
     selector.append(option);
   });
-  const experiment = () => table("experiment-metrics", ["Model", "Interval macro-F1", "Step macro-F1", "Boundary timing F1", "Typed boundary F1"], evaluations.map(item => {
-    const entry = item.experiment_statistics.find(value => value.experiment_id === selector.value);
+  const byExperiment = evaluations.map(item => new Map(item.experiment_statistics.map(entry => [entry.experiment_id, entry])));
+  const experiment = () => table("experiment-metrics", ["Model", "Interval macro-F1", "Step macro-F1", "Boundary timing F1", "Typed boundary F1"], evaluations.map((item, index) => {
+    const entry = byExperiment[index].get(selector.value);
     const hasBoundaries = entry.boundary_counts.some(value => value > 0);
     const hasTyped = entry.typed_boundary_counts.some(value => value > 0);
     const hasLabeledSteps = entry.point_counts.some(([matched, , missed]) => matched + missed > 0);

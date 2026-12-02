@@ -12,6 +12,7 @@ import numpy as np
 from regimex.backends.price_segments import Floats as Floats
 from regimex.backends.price_segments import Ints as Ints
 from regimex.backends.price_segments import line_fit, line_residuals, price_blocks, scaled_movement
+from regimex.backends.weight_archives import check_zip_directory
 from regimex.contracts import MAX_STEPS, Observation
 from regimex.directions import AnalysisConfig
 from regimex.resource_limits import ResourceBudgetExceeded
@@ -252,55 +253,57 @@ class DirectionContextModel:
             "votes": ((3,), np.float64),
         }
         try:
-            with zipfile.ZipFile(path) as archive:
-                members = archive.infolist()
-                if len(members) != len(layout) or {m.filename for m in members} != {
-                    name + ".npy" for name in layout
-                }:
-                    raise ValueError("Unexpected direction forest archive members")
-                arrays = {}
-                sizes = {}
-                total = 0
-                for member in members:
-                    name = member.filename[:-4]
-                    trailing, expected_dtype = layout[name]
-                    if (
-                        member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
-                        or member.flag_bits & 1
-                    ):
-                        raise ValueError("Unsupported direction forest archive encoding")
-                    with archive.open(member) as stream:
-                        if np.lib.format.read_magic(stream) != (1, 0):
-                            raise ValueError("Expected direction forest NPY format 1.0")
-                        shape, fortran, dtype = np.lib.format.read_array_header_1_0(
-                            stream, max_header_size=4096
-                        )
-                        limit = _MAX_TREES if name == "offsets" else max_nodes
+            with path.open("rb") as raw:
+                check_zip_directory(raw, len(layout), 256 * len(layout))
+                with zipfile.ZipFile(raw) as archive:
+                    members = archive.infolist()
+                    if len(members) != len(layout) or {m.filename for m in members} != {
+                        name + ".npy" for name in layout
+                    }:
+                        raise ValueError("Unexpected direction forest archive members")
+                    arrays = {}
+                    sizes = {}
+                    total = 0
+                    for member in members:
+                        name = member.filename[:-4]
+                        trailing, expected_dtype = layout[name]
                         if (
-                            not shape
-                            or not 1 <= shape[0] <= limit
-                            or shape[1:] != trailing
-                            or fortran
-                            or dtype != expected_dtype
+                            member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                            or member.flag_bits & 1
                         ):
-                            raise ValueError("Invalid direction forest dimensions or dtype")
-                        size = math.prod(shape) * dtype.itemsize
-                        if size + stream.tell() != member.file_size:
-                            raise ValueError("Invalid direction forest array size")
-                        total += size
-                        if total > max_bytes:
-                            raise ResourceBudgetExceeded(
-                                "Direction forest weights exceed the inference memory budget"
+                            raise ValueError("Unsupported direction forest archive encoding")
+                        with archive.open(member) as stream:
+                            if np.lib.format.read_magic(stream) != (1, 0):
+                                raise ValueError("Expected direction forest NPY format 1.0")
+                            shape, fortran, dtype = np.lib.format.read_array_header_1_0(
+                                stream, max_header_size=4096
                             )
-                        sizes[name] = (shape, dtype, stream.tell(), size)
-                # All allocation sizes are known before decompressing any array payload.
-                for name, (shape, dtype, header_bytes, size) in sizes.items():
-                    with archive.open(name + ".npy") as stream:
-                        stream.read(header_bytes)
-                        payload = stream.read(size + 1)
-                        if len(payload) != size:
-                            raise ValueError("Incomplete direction forest array")
-                        arrays[name] = np.frombuffer(payload, dtype=dtype).reshape(shape)
+                            limit = _MAX_TREES if name == "offsets" else max_nodes
+                            if (
+                                not shape
+                                or not 1 <= shape[0] <= limit
+                                or shape[1:] != trailing
+                                or fortran
+                                or dtype != expected_dtype
+                            ):
+                                raise ValueError("Invalid direction forest dimensions or dtype")
+                            size = math.prod(shape) * dtype.itemsize
+                            if size + stream.tell() != member.file_size:
+                                raise ValueError("Invalid direction forest array size")
+                            total += size
+                            if total > max_bytes:
+                                raise ResourceBudgetExceeded(
+                                    "Direction forest weights exceed the inference memory budget"
+                                )
+                            sizes[name] = (shape, dtype, stream.tell(), size)
+                    # All allocation sizes are known before decompressing any array payload.
+                    for name, (shape, dtype, header_bytes, size) in sizes.items():
+                        with archive.open(name + ".npy") as stream:
+                            stream.read(header_bytes)
+                            payload = stream.read(size + 1)
+                            if len(payload) != size:
+                                raise ValueError("Incomplete direction forest array")
+                            arrays[name] = np.frombuffer(payload, dtype=dtype).reshape(shape)
         except (OSError, zipfile.BadZipFile, EOFError) as exc:
             raise ValueError("Invalid direction forest archive") from exc
         model = cls(**arrays)

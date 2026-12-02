@@ -1,7 +1,5 @@
 """Build a run's metrics from its verified training evidence and history."""
 
-import json
-import math
 from collections.abc import Callable
 
 from pydantic import JsonValue
@@ -14,6 +12,7 @@ from regimex.admin_contracts import (
 )
 from regimex.contracts import MAX_INPUT_BYTES
 from regimex.infrastructure.object_store import ObjectIntegrityError
+from regimex.json_input import decode_json
 from regimex.model_bundles import BundleMember, ModelBundle
 
 
@@ -29,8 +28,8 @@ def build_training_metrics(
     if member.path.endswith(".json") and member.size_bytes <= MAX_INPUT_BYTES:
         data = read_history(member)
         try:
-            history = json.loads(data, parse_float=_history_number, parse_constant=_history_number)
-        except (ValueError, RecursionError) as exc:
+            history = decode_json(data)
+        except ValueError as exc:
             raise ObjectIntegrityError("model training history is invalid JSON") from exc
     else:
         note = "The model's history format or size is outside the browser preview limits."
@@ -43,10 +42,3 @@ def build_training_metrics(
         history_note=note,
         repeat_outcomes=manifest.training.repeat_outcomes or legacy_repeat_outcomes(spec, history),
     )
-
-
-def _history_number(value: str) -> float:
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError("non-finite metric")
-    return number

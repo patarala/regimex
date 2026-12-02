@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Final, Literal, Self
 import numpy as np
 from pydantic import Field, JsonValue, model_validator
 
-from regimex.backends import multiscale_segments
+from regimex.backends import ADAPTIVE_VERSION, multiscale_segments
 from regimex.backends.adaptive_forest import (
     FEATURE_NAMES,
     DirectionContextModel,
@@ -60,7 +60,7 @@ if TYPE_CHECKING:
     from regimex.backends.adaptive_blend import BlendedAdaptivePredictor
 
 ARCHITECTURE_ID = "adaptive"
-IMPLEMENTATION_VERSION = "0.1.0"
+IMPLEMENTATION_VERSION = ADAPTIVE_VERSION
 FEATURE_VERSION = "adaptive-segments/1.1"
 PREPROCESSING_VERSION: Final = "block-log-price/1.0"
 _MEMBERS: dict[BundleRole, str] = {

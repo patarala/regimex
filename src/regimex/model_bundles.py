@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from regimex.contracts import Identifier, Seed, StrictModel
 from regimex.directions import is_mixed_direction_policy
+from regimex.json_input import decode_json
 from regimex.mixed_scores import MixedIntervalScores
 from regimex.model_registry import canonical_architecture_id
 from regimex.operations import Sha256
@@ -267,6 +268,16 @@ class ModelBundle(StrictModel):
     environment_sha256: Sha256
     members: Annotated[tuple[BundleMember, ...], Field(min_length=5, max_length=64)]
 
+    @classmethod
+    def from_manifest_bytes(cls, data: bytes) -> Self:
+        try:
+            decode_json(data)
+        except ValueError as exc:
+            raise BundleIntegrityError(
+                "bundle manifest contains invalid or ambiguous JSON"
+            ) from exc
+        return cls.model_validate_json(data)
+
     @model_validator(mode="after")
     def complete_bundle(self) -> Self:
         if len({member.path for member in self.members}) != len(self.members):
@@ -315,7 +326,7 @@ def verify_model_bundle(
                     raise BundleIntegrityError(str(exc)) from exc
             if hashlib.sha256(manifest_bytes).hexdigest() != manifest_sha256:
                 raise BundleIntegrityError("bundle manifest differs from its committed digest")
-            bundle = ModelBundle.model_validate_json(manifest_bytes)
+            bundle = ModelBundle.from_manifest_bytes(manifest_bytes)
             if (
                 canonical_architecture_id(bundle.architecture_id)
                 != canonical_architecture_id(architecture_id)

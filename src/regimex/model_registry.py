@@ -19,6 +19,7 @@ from typing import Annotated, Literal, Self, cast
 
 from pydantic import ConfigDict, Field, JsonValue, ValidationError, model_validator
 
+from regimex import backends
 from regimex.backends import baseline_layout, segment_moe_layout, tcn_layout
 from regimex.contracts import MAX_STEPS, Seed, StrictModel
 
@@ -669,7 +670,7 @@ class ArchitectureRegistry:
 def adaptive_descriptor() -> ArchitectureDescriptor:
     return ArchitectureDescriptor(
         architecture_id="adaptive",
-        implementation_version="0.1.0",
+        implementation_version=backends.ADAPTIVE_VERSION,
         parameters_model=AdaptiveParameters,
         default_training_policy=SingleFitPolicy(optimizer="extra_trees"),
         trains_by_epoch=False,
@@ -686,7 +687,7 @@ def baseline_descriptor() -> ArchitectureDescriptor:
     """Describe the real adapter without importing its scientific dependencies."""
     return ArchitectureDescriptor(
         architecture_id="baseline",
-        implementation_version="0.1.0",
+        implementation_version=backends.BASELINE_VERSION,
         parameters_model=LogisticParameters,
         default_training_policy=BASELINE_DEFAULT_POLICY,
         policy_validator=validate_baseline_policy,
@@ -718,7 +719,7 @@ def tcn_descriptor() -> ArchitectureDescriptor:
         )
     return ArchitectureDescriptor(
         architecture_id="tcn",
-        implementation_version="0.2.0",
+        implementation_version=backends.TCN_VERSION,
         parameters_model=TCNParameters,
         sizes=tuple(sizes),
         default_training_policy=TrainingPolicy(optimizer="adamw"),
@@ -745,7 +746,7 @@ def validate_segment_moe_policy(policy: TrainingPolicySpec) -> None:
 def segment_moe_descriptor() -> ArchitectureDescriptor:
     return ArchitectureDescriptor(
         architecture_id=SEGMENT_MOE_ID,
-        implementation_version="0.1.0",
+        implementation_version=backends.SEGMENT_MOE_VERSION,
         parameters_model=SegmentMoEParameters,
         default_training_policy=TrainingPolicy(
             optimizer="adamw",
@@ -769,7 +770,7 @@ def segment_moe_descriptor() -> ArchitectureDescriptor:
 def routed_experts_descriptor() -> ArchitectureDescriptor:
     return ArchitectureDescriptor(
         architecture_id="routed-experts",
-        implementation_version="0.1.0",
+        implementation_version=backends.ROUTED_EXPERTS_VERSION,
         parameters_model=RoutedExpertsParameters,
         default_training_policy=TrainingPolicy(
             optimizer="adamw",

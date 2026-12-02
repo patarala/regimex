@@ -72,7 +72,7 @@ def test_comparison_preserves_downloads_and_escapes_embedded_script(tmp_path: Pa
             "paired-comparisons.json",
         )
     }
-    assert manifest["version"] == "model-comparison/2.5"
+    assert manifest["version"] == "model-comparison/2.6"
     paired = json.loads((target / "paired-comparisons.json").read_text())
     assert paired[0]["reference_model_version_id"] == "baseline"
     assert paired[0]["candidate_model_version_id"] == "tcn"
@@ -614,3 +614,58 @@ def test_saved_comparison_requires_possible_measurements(
     with pytest.raises(ValueError, match=error):
         render_model_comparison((first, second), tmp_path / "output")
     assert not (tmp_path / "output").exists()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("sample_count", 0),
+        ("unavailable_reference_count", 1),
+        ("defined", False),
+        ("confusion_matrix", [[31, 1, 0], [1, 31, 0], [0, 0, 32]]),
+        ("abstentions_by_class", [1, 0, 0]),
+    ],
+)
+def test_comparison_rejects_conflicting_step_evidence(
+    tmp_path: Path, field: str, value: JsonValue
+) -> None:
+    first, second = evaluation("baseline"), evaluation("tcn")
+    cast(dict[str, JsonValue], second["point_metrics"])[field] = value
+    with pytest.raises(ValueError, match="per-step"):
+        render_model_comparison((first, second), tmp_path / "report")
+
+
+def test_saved_duration_summary_requires_attainable_median_and_total() -> None:
+    from regimex.comparison import _LengthSummary
+
+    def summary(count: int, median: float) -> _LengthSummary:
+        return _LengthSummary(
+            interval_count=count,
+            minimum_steps=3,
+            maximum_steps=9,
+            median_steps=median,
+            one_or_two_step_fraction=0.0,
+        )
+
+    for count, median in [(1, 3.0), (2, 4.0), (3, 4.5), (4, 3.25)]:
+        with pytest.raises(ValueError, match="median duration"):
+            summary(count, median)
+    assert summary(3, 4).covers_steps(16) and not summary(3, 4).covers_steps(18)
+    assert summary(4, 4.5).covers_steps(21) and not summary(4, 4.5).covers_steps(23)
+
+
+def test_browser_comparison_rejects_mislabeled_sampling_population() -> None:
+    from regimex.paired_scores import compare_interval_scores
+
+    first, second = evaluation("baseline"), evaluation("tcn")
+    cast(dict[str, JsonValue], second["confidence_intervals"])["experiment_count"] = 4
+    assert compare_interval_scores(first, second).status == "insufficient_evidence"
+
+
+def test_browser_comparison_rejects_an_unsupported_primary_threshold() -> None:
+    from regimex.paired_scores import compare_interval_scores
+
+    first, second = evaluation("baseline"), evaluation("tcn")
+    for value in (first, second):
+        cast(dict[str, JsonValue], value["segment_metrics"])["iou_threshold"] = 0.75
+    assert compare_interval_scores(first, second).status == "insufficient_evidence"

@@ -299,6 +299,17 @@ def test_offline_scorer_verifies_native_inputs_before_reporting(
     export_path.write_text(sources[0].export.model_dump_json())
     with pytest.raises(ValueError, match="differs from its registered dataset member"):
         measure(*paths, predictor, bundle, None, {})
+    mixed = reference_set(
+        manifest,
+        sources,
+        "validation",
+        documents=tuple(
+            doc.model_copy(update={"policy": "exchange-and-drift/1.1"}) for doc in labels
+        ),
+    )
+    refs_path.write_text(mixed.model_dump_json())
+    with pytest.raises(ValueError, match="exchange-only"):
+        measure(*paths, predictor, bundle, None, {})
     refs_path.write_text(reference_set(manifest, sources, "test").model_dump_json())
     with pytest.raises(ValueError, match="training or validation"):
         measure(*paths, predictor, bundle, None, {})
@@ -319,3 +330,13 @@ def test_uploaded_summary_checks_cells_and_cohort_split_identity() -> None:
         direct = evidence.model_copy(update={"rows": rows})
         with pytest.raises(ValueError, match=message):
             direct.validate_for(evidence.bundle_sha256, training_evidence())
+
+
+def test_ambiguous_raw_direction_counts_cannot_be_registered(tmp_path: Path) -> None:
+    path = tmp_path / "scores.json"
+    original = report(cohort()).model_dump_json()
+    path.write_text(
+        original.replace('"counts":', '"counts":[[0,0,1],[0,0,1],[0,0,1]],"counts":', 1)
+    )
+    with pytest.raises(ValueError, match="Duplicate JSON"):
+        read_direction_quality(path)

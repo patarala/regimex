@@ -11,6 +11,7 @@ import torch
 from pydantic import JsonValue
 from torch import Tensor, nn
 
+from regimex.backends import ROUTED_EXPERTS_VERSION
 from regimex.backends.routed_forest import (
     RoutedFeatureVersion,
     RouterCalibration,
@@ -48,7 +49,7 @@ from regimex.resource_limits import ResourceBudgetExceeded
 from regimex.temporal import TCNClassifier, TemporalPreprocessor, predict_tcn
 
 ARCHITECTURE_ID: Final = "routed-experts"
-VERSION: Final = "0.1.0"
+VERSION: Final = ROUTED_EXPERTS_VERSION
 
 
 class SegmentExperts(nn.Module):
@@ -169,17 +170,19 @@ class RoutedPredictor:
         self,
         features: Iterable[InstrumentFeatures],
         batch_size: int,
+        row_count: int,
         check_budget: Callable[[], None] | None = None,
     ) -> DoubleArray:
         fixed_weight = self.forest.constant_weight()
-        result = []
+        probabilities = np.empty((row_count, len(DIRECTION_NAMES)), dtype=np.float64)
+        offset = 0
         for instrument in features:
             if check_budget is not None:
                 check_budget()
             if fixed_weight == 0:
-                result.append(instrument.segment_probabilities(self.segment, batch_size))
+                observed = instrument.segment_probabilities(self.segment, batch_size)
             elif fixed_weight == 1:
-                result.append(instrument.temporal_probabilities(self.temporal))
+                observed = instrument.temporal_probabilities(self.temporal)
             else:
                 segment = instrument.segment_probabilities(self.segment, batch_size)
                 temporal = instrument.temporal_probabilities(self.temporal)
@@ -190,17 +193,26 @@ class RoutedPredictor:
                             instrument.rows, segment, temporal, version=self.feature_version
                         )
                     )
-                result.append((1 - weight) * segment + weight * temporal)
-        probabilities = np.concatenate(result)
-        probabilities_valid(probabilities, len(probabilities))
+                observed = (1 - weight) * segment + weight * temporal
+            stop = offset + len(instrument.rows)
+            if observed.shape != (stop - offset, len(DIRECTION_NAMES)) or stop > row_count:
+                raise ValueError("Routed expert probabilities differ from the instrument grid")
+            probabilities[offset:stop] = observed
+            offset = stop
+        if offset != row_count:
+            raise ValueError("Missing instruments in routed expert predictions")
+        probabilities_valid(probabilities, row_count)
         return probabilities
 
     def predict(self, inputs: ObservationInputs, *, runtime: InferenceRuntime) -> DoubleArray:
+        require_observation_inputs(inputs)
         runtime = InferenceRuntime.model_validate(runtime.model_dump())
         self.check_cache(runtime)
         torch.set_num_threads(runtime.threads)
         return self.predictions(
-            self.preprocessing.instruments(inputs, self.analysis), runtime.max_batch_size
+            self.preprocessing.instruments(inputs, self.analysis),
+            runtime.max_batch_size,
+            inputs.row_count,
         )
 
 

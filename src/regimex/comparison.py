@@ -26,10 +26,11 @@ from regimex.score_contracts import (
     DirectionScores,
     MetricRecord,
     Score,
+    check_point_counts,
 )
 from regimex.storage import content_hash, digest, output_directory, write_json
 
-COMPARISON_VERSION = "model-comparison/2.5"
+COMPARISON_VERSION = "model-comparison/2.6"
 
 
 class _IntervalAgreement(MetricRecord):
@@ -149,6 +150,16 @@ class _LengthSummary(MetricRecord):
         ):
             raise ValueError("interval duration statistics are incomplete or unordered")
         elif self.one_or_two_step_fraction is not None:
+            middle = self.median_steps
+            if (
+                not (middle * (2 if self.interval_count % 2 == 0 else 1)).is_integer()
+                or (self.interval_count == 1 and self.minimum_steps != self.maximum_steps)
+                or (
+                    self.interval_count == 2
+                    and 2 * middle != self.minimum_steps + self.maximum_steps
+                )
+            ):
+                raise ValueError("median duration cannot come from the recorded interval lengths")
             short = self.one_or_two_step_fraction * self.interval_count
             nearest_count = round(short)
             if (
@@ -165,12 +176,18 @@ class _LengthSummary(MetricRecord):
         if not self.interval_count:
             return steps == 0
         assert self.minimum_steps is not None and self.maximum_steps is not None
-        # Both endpoints occur at least once, even when the remaining lengths are unknown.
-        return (
-            self.minimum_steps * (self.interval_count - 1) + self.maximum_steps
-            <= steps
-            <= self.maximum_steps * (self.interval_count - 1) + self.minimum_steps
-        )
+        low, high = self.minimum_steps, self.maximum_steps
+        if self.interval_count <= 2:
+            return steps == (low if self.interval_count == 1 else low + high)
+        assert self.median_steps is not None
+        half = self.interval_count // 2
+        median = self.median_steps
+        # A sorted sample must accommodate both extrema and its middle value(s).
+        if self.interval_count % 2:
+            return half * (low + median) + high <= steps <= low + half * (median + high)
+        lower = (half - 1) * low + 2 * median + (half - 2) * math.ceil(median) + high
+        upper = low + (half - 2) * math.floor(median) + 2 * median + (half - 1) * high
+        return lower <= steps <= upper
 
 
 class _Fragmentation(MetricRecord):
@@ -217,6 +234,42 @@ class _Coverage(MetricRecord):
             self.reference_classified_step_count == 0
         ):
             raise ValueError("eligible coverage must be defined exactly when references exist")
+        return self
+
+
+class _PointScores(DirectionScores):
+    confusion_matrix: list[list[Count]] | None = None
+    abstentions_by_class: list[Count] | None = None
+    sample_count: Count | None = None
+    unavailable_reference_count: Count | None = None
+    defined: bool | None = None
+
+    @model_validator(mode="after")
+    def consistent_confusion(self) -> Self:
+        support = sum(item.support for item in self.per_class.values())
+        if self.sample_count is not None and self.sample_count != support:
+            raise ValueError("per-step sample count differs from the labeled population")
+        if self.defined is not None and self.defined != bool(support):
+            raise ValueError("per-step score availability disagrees with its reference population")
+        matrix = self.confusion_matrix
+        if matrix is None and self.abstentions_by_class is None:
+            return self
+        if (
+            matrix is None
+            or len(matrix) != 3
+            or any(len(row) != 3 for row in matrix)
+            or self.abstentions_by_class is None
+            or len(self.abstentions_by_class) != 3
+        ):
+            raise ValueError("per-step confusion requires all three classes and their abstentions")
+        for i, name in enumerate(self.class_names):
+            counts = self.per_class[name]
+            if (
+                matrix[i][i] != counts.matched
+                or sum(matrix[i]) + self.abstentions_by_class[i] != counts.support
+                or sum(row[i] for row in matrix) != counts.predicted
+            ):
+                raise ValueError("per-step confusion and abstentions disagree with class scores")
         return self
 
 
@@ -308,6 +361,14 @@ class _Experiment(MetricRecord):
                 raise ValueError("experiment direction counts require three rows of three values")
             if not math.isclose(sum(f1(row) for row in counts) / 3, score, abs_tol=1e-12):
                 raise ValueError("experiment F1 disagrees with its counts")
+        check_point_counts(self.point_counts)
+        if any(
+            hits + missed > steps + abstained_or_wrong
+            for (hits, _, missed), (steps, _, abstained_or_wrong) in zip(
+                self.segment_counts, self.point_counts, strict=True
+            )
+        ):
+            raise ValueError("reference intervals exceed their classified steps in an experiment")
         for boundary_counts, score in (
             (self.boundary_counts, self.boundary_f1),
             (self.typed_boundary_counts, self.typed_boundary_f1),
@@ -355,8 +416,9 @@ class _Evaluation(MetricRecord):
     segment_macro_f1: Score
     point_macro_f1: Score
     segment_metrics: DirectionScores
+    strict_segment_metrics: DirectionScores | None = None
     interval_agreement: _IntervalAgreement | None = None
-    point_metrics: DirectionScores
+    point_metrics: _PointScores
     boundary_metrics: _BoundaryScores
     typed_boundary_metrics: _TypedBoundaryScores
     fragmentation: _Fragmentation
@@ -429,6 +491,17 @@ class _Evaluation(MetricRecord):
             raise ValueError("evaluation requires an undefined draw count for per-step macro-F1")
         if self.segment_metrics.iou_threshold != 0.5:
             raise ValueError("unsupported interval matching IoU threshold")
+        strict = self.strict_segment_metrics
+        if strict is not None:
+            if strict.iou_threshold != 0.75:
+                raise ValueError("unsupported strict interval matching IoU threshold")
+            for name in self.segment_metrics.class_names:
+                primary, tighter = self.segment_metrics.per_class[name], strict.per_class[name]
+                if (primary.support, primary.predicted) != (
+                    tighter.support,
+                    tighter.predicted,
+                ) or tighter.matched > primary.matched:
+                    raise ValueError("strict interval counts disagree with the primary evaluation")
         if self.interval_agreement is not None:
             self.interval_agreement.check_population(self.segment_metrics)
         reference_steps = sum(item.support for item in self.point_metrics.per_class.values())
@@ -439,6 +512,11 @@ class _Evaluation(MetricRecord):
             self.coverage.predicted_classified_step_count - eligible_predicted_steps
         )
         unlabeled_steps = self.coverage.observed_step_count - reference_steps
+        if (
+            self.point_metrics.unavailable_reference_count is not None
+            and self.point_metrics.unavailable_reference_count != unlabeled_steps
+        ):
+            raise ValueError("per-step unavailable reference count disagrees with coverage")
         if (
             reference_steps != self.coverage.reference_classified_step_count
             or not 0 <= predictions_without_reference <= unlabeled_steps

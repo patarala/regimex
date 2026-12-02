@@ -37,21 +37,21 @@ class _Experiment(_Recorded):
 
 
 class _Metric(_Recorded):
-    iou_threshold: Annotated[float, Field(ge=0, le=1)]
+    iou_threshold: Annotated[float, Field(ge=0.5, le=0.5, strict=True)]
     class_names: tuple[Literal["sideways"], Literal["growth"], Literal["decline"]]
 
 
 class _Sampling(_Recorded):
     seed: Count
+    experiment_count: Annotated[int, Field(gt=0, strict=True)] | None = None
     repetitions: Annotated[int, Field(ge=1, le=1000)]
     confidence_level: Annotated[float, Field(ge=0.95, le=0.95)]
     segment_draws_pcg64: tuple[Annotated[float, Field(ge=0, le=1)], ...] | None = None
 
     @model_validator(mode="after")
     def complete_draws(self) -> Self:
-        if (
-            self.segment_draws_pcg64 is not None
-            and len(self.segment_draws_pcg64) != self.repetitions
+        if self.segment_draws_pcg64 is not None and len(self.segment_draws_pcg64) != (
+            0 if self.experiment_count == 1 else self.repetitions
         ):
             raise ValueError("saved bootstrap draws must cover every repetition")
         return self
@@ -72,6 +72,8 @@ class _Evidence(_Recorded):
 
     @model_validator(mode="after")
     def complete_population(self) -> Self:
+        if self.confidence_intervals.experiment_count not in (None, self.experiment_count):
+            raise ValueError("bootstrap population differs from the scored experiments")
         ids = {row.experiment_id for row in self.experiment_statistics}
         if len(ids) != self.experiment_count or len(ids) != len(self.experiment_statistics):
             raise ValueError("incomplete validation population")

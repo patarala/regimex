@@ -92,7 +92,9 @@ def test_unavailable_history_keeps_summary_without_reading_member(
     assert metrics.repeat_outcomes == ()
 
 
-@pytest.mark.parametrize("invalid", [b'{"score": NaN}', b'{"score": 1e999}', b"invalid"])
+@pytest.mark.parametrize(
+    "invalid", [b'{"score": NaN}', b'{"score": 1e999}', b'{"score":0,"score":1}', b"invalid"]
+)
 def test_invalid_history_cannot_be_committed(
     tmp_path: Path, spec: TrainingSpec, invalid: bytes
 ) -> None:

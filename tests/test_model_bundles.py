@@ -387,3 +387,16 @@ def test_parent_model_provenance_includes_all_exposed_datasets(tmp_path: Path) -
         TrainingEvidence.model_validate(
             {**training.model_dump(), "parent_models": (parent, parent)}
         )
+
+
+def test_manifest_must_have_one_unambiguous_model_identity(tmp_path: Path) -> None:
+    root = tmp_path / "model"
+    bundle(root)
+    path = root / "manifest.json"
+    path.write_bytes(
+        path.read_bytes().replace(
+            b'"model_version_id":', b'"model_version_id":"other","model_version_id":', 1
+        )
+    )
+    with pytest.raises(BundleIntegrityError, match="ambiguous JSON"):
+        verify(root)

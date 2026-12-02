@@ -80,6 +80,32 @@ def router_features(
     return np.asarray(values, dtype=np.float64)
 
 
+def _labeled_spans(
+    spans: tuple[DirectionSpan, ...], windows: list[tuple[int, int]]
+) -> list[DirectionSpan]:
+    """Clip predictions to the contiguous regions with calibration targets."""
+    selected = []
+    first = 0
+    for span in spans:
+        if span.direction is None:
+            continue
+        while first < len(windows) and windows[first][1] <= span.start:
+            first += 1
+        for index in range(first, len(windows)):
+            left, right = windows[index]
+            if left >= span.stop:
+                break
+            if left <= span.start and span.stop <= right:
+                selected.append(span)
+                break
+            selected.append(
+                span.model_copy(
+                    update={"start": max(span.start, left), "stop": min(span.stop, right)}
+                )
+            )
+    return selected
+
+
 def action_utilities(
     reference: tuple[DirectionSpan, ...],
     decoder: DecoderGrid,
@@ -88,10 +114,21 @@ def action_utilities(
 ) -> DoubleArray:
     """Continuous matched interval overlap, pooled across supported directions."""
     expected = [[s for s in reference if s.direction == name] for name in DIRECTION_NAMES]
+    windows: list[tuple[int, int]] = []
+    for span in reference:
+        if span.direction is None:
+            continue
+        if windows and windows[-1][1] == span.start:
+            windows[-1] = (windows[-1][0], span.stop)
+        else:
+            windows.append((span.start, span.stop))
     utilities = []
     for weight in MIXTURE_WEIGHTS:
         spans = decoder.spans_from_validated((1 - weight) * segment + weight * temporal)
-        observed = [[s for s in spans if s.direction == name] for name in DIRECTION_NAMES]
+        # A predictor may classify rows whose training target is -1.
+        # Those rows cannot reward or penalize a routing decision.
+        scored = _labeled_spans(spans, windows)
+        observed = [[s for s in scored if s.direction == name] for name in DIRECTION_NAMES]
         support = sum(map(len, expected)) + sum(map(len, observed))
         total = sum(matched_iou_sum(a, b) for a, b in zip(expected, observed, strict=True))
         utilities.append(2 * total / support if support else 0.0)

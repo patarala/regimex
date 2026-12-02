@@ -948,3 +948,20 @@ def test_renewed_attestation_cannot_drop_immutable_reserved_or_frozen_source_sco
         ).partition
         == "test"
     )
+
+
+def test_freezing_requires_all_registered_weights_to_match_the_manifest(
+    service: BenchmarkService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from regimex.infrastructure.object_store import ObjectIntegrityError
+
+    development, _ = reserved(service, tmp_path)
+    registered = model(service, tmp_path, development)
+    missing_weights = {role: info for role, info in registered.members.items() if role != "weights"}
+    monkeypatch.setattr(
+        service.database,
+        "get_model",
+        lambda _: registered.model_copy(update={"members": missing_weights}),
+    )
+    with pytest.raises(ObjectIntegrityError, match="membership"):
+        service.freeze(principal(), "fresh", registered.model_version_id)
