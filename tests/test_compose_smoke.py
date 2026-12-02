@@ -4,12 +4,95 @@ import hashlib
 import json
 import os
 import shutil
+import ssl
 import stat
 import subprocess
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 
 import pytest
 from support import compose_service_smoke
+
+
+def test_smoke_download_checks_the_http_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl is required for the local HTTPS fixture")
+    secrets = tmp_path / "secrets"
+    monkeypatch.setattr(compose_service_smoke, "owner", lambda path, uid: None)
+    ca = compose_service_smoke.prepare_secrets(secrets, s3_credentials=None, s3_ca=None)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(secrets / "api.crt", secrets / "api.key")
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            path = self.path.rsplit("/", 1)[-1]
+            body = b"{}" if path != "oversize" else b" " * 65537
+            self.send_response(403 if path == "oversize" else 200)
+            self.send_header(
+                "Content-Type", "text/html" if path == "report" else "application/json"
+            )
+            self.send_header("Content-Length", str(len(body) + (path == "truncated")))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            api = compose_service_smoke.API(f"https://localhost:{server.server_port}", ca, {})
+            assert api.json("/api/v1/status", owner=None) == {}
+            for path, expected, message in (
+                ("1/report", 200, "attachment"),
+                ("report/preview", 200, "text/html"),
+                ("oversize", 403, "unexpected size"),
+                ("truncated", 200, "unexpected size"),
+            ):
+                with pytest.raises(AssertionError, match=message):
+                    api.raw(f"/api/v1/{path}", owner=None, expected=expected)
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def test_smoke_polling_keeps_the_receipt_bound_to_published_outputs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api = compose_service_smoke.API.__new__(compose_service_smoke.API)
+    job: dict[str, compose_service_smoke.JSONValue] = {
+        "operation_id": "job",
+        "kind": "analysis",
+        "resource_id": "analysis",
+        "model": {"model_version_id": "v1"},
+    }
+    receipt: dict[str, compose_service_smoke.JSONValue] = {
+        "analysis_id": "analysis",
+        "snapshot_id": "snapshot",
+        "snapshot_sha256": "digest",
+        "job": job,
+        "polling_url": "/api/v1/analyses/analysis",
+    }
+    published: dict[str, compose_service_smoke.JSONValue] = {
+        **receipt,
+        "job": {**job, "state": "succeeded"},
+        "result_available": True,
+        "report_available": True,
+    }
+    response = published.copy()
+    monkeypatch.setattr(api, "json", lambda path: response)
+    assert api.completed(receipt) == published
+    for field, value, message in (
+        ("snapshot_id", "other", "identity"),
+        ("result_available", False, "publish both"),
+        ("job", {**job, "state": "running"}, "unfinished"),
+        ("job", {**job, "state": "cancelled"}, "did not succeed"),
+    ):
+        response = {**published, field: value}
+        with pytest.raises(AssertionError, match=message):
+            api.completed(receipt)
 
 
 @pytest.mark.parametrize("build", [False, True])

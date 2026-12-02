@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -34,7 +35,7 @@ def run(*args: str, project: bytes | None = None) -> None:
     subprocess.run(command, input=project, check=True)
 
 
-def prebuilt_probe_project(roles: list[str]) -> bytes:
+def probe_project(roles: list[str], *, built: bool) -> tuple[bytes, dict[str, str]]:
     resolved = subprocess.check_output([*COMPOSE, "config", "--format", "json", *roles])
     # Compose's renderer escapes dollars everywhere. Its reader only expands
     # values, so restore literal keys (including label and environment names).
@@ -42,42 +43,49 @@ def prebuilt_probe_project(roles: list[str]) -> bytes:
         resolved,
         object_hook=lambda fields: {key.replace("$$", "$"): value for key, value in fields.items()},
     )
-    images: set[tuple[str, str | None]] = set()
+    images: dict[tuple[str, str | None], str] = {}
+    identities: dict[str, str] = {}
     for role in roles:
         service = project["services"][role]
         image = service.get("image")
+        if not image and built:
+            image = f"{project['name']}-{role}"
         if not image:
             raise ValueError(f"{role} requires an explicit Compose image for --no-build.")
         platform = service.get("platform") or os.environ.get("DOCKER_DEFAULT_PLATFORM")
         if (image, platform) not in images:
             args = ["--platform", platform] if platform else []
-            subprocess.run(
+            identity = subprocess.check_output(
                 ["docker", "image", "inspect", *args, "--format", "{{.Id}}", image],
-                stdout=subprocess.DEVNULL,
-                check=True,
-            )
-            images.add((image, platform))
+                text=True,
+            ).strip()
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", identity):
+                raise ValueError(f"Docker did not return an image ID for {role}.")
+            images[image, platform] = identity
+        identities[role] = service["image"] = images[image, platform]
         # Compose run can build an unavailable image even with --pull never.
         # Its --no-deps probe must have no build recipe for the selected role.
         service.pop("build", None)
-    return json.dumps(project).encode()
+    return json.dumps(project).encode(), identities
 
 
-def replicas(roles: list[str], *, updated: Sequence[str] = ()) -> dict[str, set[str]]:
+def replicas(roles: list[str], *, updated: dict[str, str] | None = None) -> dict[str, set[str]]:
     ids = subprocess.check_output([*COMPOSE, "ps", "--all", "--quiet", *roles], text=True).split()
     containers: dict[str, set[str]] = {role: set() for role in roles}
     if ids:
         fields = (
             '{{.Id}} {{index .Config.Labels "com.docker.compose.service"}} '
             '{{index .Config.Labels "com.docker.compose.oneoff"}} {{.State.Status}} '
-            "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}"
+            "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.Image}}"
         )
         states = subprocess.check_output(["docker", "inspect", "--format", fields, *ids], text=True)
         for state in states.splitlines():
-            identity, role, oneoff, status, health = state.split()
+            identity, role, oneoff, status, health, image = state.split()
             if oneoff.lower() == "true":
                 continue
-            if role in updated and (status != "running" or health != "healthy"):
+            if updated and role in updated and image != updated[role]:
+                raise ValueError(f"{role} is running a different image from its schema probe.")
+            if updated and role in updated and (status != "running" or health != "healthy"):
                 raise ValueError(
                     f"Updated {role} is no longer healthy. Check the deployment first."
                 )
@@ -92,6 +100,17 @@ def replicas(roles: list[str], *, updated: Sequence[str] = ()) -> dict[str, set[
 
 def update(roles: list[str], balancer: Balancer | None = None, *, no_build: bool = False) -> None:
     selected = [role for role in BUILDERS if role in roles]
+
+    def check_listeners(draining: str | None = None) -> None:
+        if balancer is None:
+            return
+        published = {}
+        for role in ("api", "api-standby"):
+            if len(previous[role]) != 1:
+                raise ValueError(f"Expected a single published listener for {role}.")
+            published[role] = subprocess.check_output([*COMPOSE, "port", role, "8000"], text=True)
+        balancer.verify_listeners(published, draining=draining)
+
     if balancer is not None:
         if "api" not in selected:
             raise ValueError("The HAProxy option requires the api role.")
@@ -106,17 +125,10 @@ def update(roles: list[str], balancer: Balancer | None = None, *, no_build: bool
                 "This project has two API listeners. Set REGIMEX_HAPROXY_SOCKET "
                 "or pass --haproxy-socket."
             )
-    if balancer is not None:
-        published = {}
-        for role in ("api", "api-standby"):
-            if len(previous[role]) != 1:
-                raise ValueError(f"Expected a single published listener for {role}.")
-            address = subprocess.check_output([*COMPOSE, "port", role, "8000"], text=True).strip()
-            published[role] = address
-        balancer.verify_listeners(published)
+    check_listeners()
 
     def check_deployment(updated: Sequence[str], replacing: str | None = None) -> None:
-        current = replicas(selected, updated=updated)
+        current = replicas(selected, updated={role: probed_images[role] for role in updated})
         if any(len(current[role]) != len(previous[role]) for role in selected):
             raise ValueError(
                 "Replica counts changed during the update. Repeat with the current scale."
@@ -128,30 +140,29 @@ def update(roles: list[str], balancer: Balancer | None = None, *, no_build: bool
             )
         previous.update(current)
 
-    probe_project = None
-    if no_build:
-        probe_project = prebuilt_probe_project(selected)
-    else:
+    if not no_build:
         builders = dict.fromkeys(BUILDERS.get(role, "api") for role in selected)
         run("build", *builders)
+    project, probed_images = probe_project(selected, built=not no_build)
     for role in selected:
         run(
             "run",
             "--rm",
             "--no-deps",
-            *(("--pull", "never") if no_build else ()),
+            "--pull",
+            "never",
             "-T",
             role,
             "service",
             "health",
             "--component",
             "database",
-            project=probe_project,
+            project=project,
         )
     check_deployment(())
 
     def replace(role: str, index: int) -> None:
-        if balancer is not None and role in {"api", "api-standby"}:
+        if index or balancer is not None:
             check_deployment(selected[:index])
         run(
             "up",
@@ -167,6 +178,8 @@ def update(roles: list[str], balancer: Balancer | None = None, *, no_build: bool
             role,
         )
         check_deployment(selected[: index + 1], replacing=role)
+        if role in {"api", "api-standby"}:
+            check_listeners(draining=role)
 
     for index, role in enumerate(selected):
         if balancer is not None and role in {"api", "api-standby"}:

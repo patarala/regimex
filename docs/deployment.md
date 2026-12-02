@@ -382,8 +382,9 @@ Select any combination of `api`, `analysis-worker`, `admin-worker` and
 `maintenance-worker` on a single-host deployment. For multiple nodes, use
 the [per-node rollout procedure](multi-host.md#route-and-verify-traffic).
 By default the helper builds each required image once. It checks the
-installed schema, queue schema and restore state from the new image before
-replacing a container. It preserves the current replica count of each selected
+installed schema, queue schema and restore state using the resolved image ID before
+replacing a container. After replacement it checks the running container against
+that same ID. If someone retagged the image, the rollout stops. It preserves the current replica count of each selected
 role, including workers scaled with `--scale`. PostgreSQL keeps serving traffic.
 Compose recreates roles whose image or configuration changed, and waits up to
 three minutes for health. Before and after each replacement, the helper checks
@@ -536,8 +537,11 @@ heartbeat plus `REGIMEX_STALE_SECONDS`. Deliveries already scheduled by an
 older worker keep their recorded due times. New workers use the PostgreSQL
 clock for both operation retries and transient queue delivery failures.
 
-Logs are bounded JSON with route templates, status and elapsed time; credentials,
-request bodies and arbitrary query strings are excluded. Docker rotates its local
+HTTP logs record the matched route and status. `headers_ms` measures time to response
+headers. `duration_ms` measures through the last body chunk accepted by the HTTP
+server, or through interruption. Use `response_complete` and `bytes_sent` to
+distinguish a finished download from a partial HTTP 200. For files delegated
+directly to the server, the byte count is unavailable. Docker rotates its local
 logs. Protect logs as operational data.
 
 Before offline maintenance on a single host, block public intake at the

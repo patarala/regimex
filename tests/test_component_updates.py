@@ -23,6 +23,7 @@ def rollout(
     next_states: str = "",
     states_after_up: str = "",
     project: Mapping[str, object] | None = None,
+    image_after_up: str = "",
 ) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
     docker = tmp_path / "docker"
     docker.write_text(
@@ -32,7 +33,7 @@ def rollout(
         "assert os.environ['COMPOSE_FILE'] == 'compose.yaml:compose.s3.yaml'\n"
         "assert os.environ['COMPOSE_PROJECT_NAME'] == 'lab'\n"
         "if args[:2] == ['image', 'inspect']:\n"
-        "    pass\n"
+        "    print('sha256:' + '1' * 64)\n"
         "elif args[0] == 'inspect':\n"
         "    prior = open('calls.jsonl').read()\n"
         "    changed = os.environ['NEXT_STATES'] if '\"inspect\"' in prior else ''\n"
@@ -40,7 +41,8 @@ def rollout(
         "    for index, state in enumerate((changed or os.environ['STATES']).splitlines()):\n"
         "        identity, sep, state = state.rpartition('|')\n"
         "        health = state if len(state.split()) == 4 else state + ' healthy'\n"
-        "        print(identity or str(index), health)\n"
+        "        image = os.environ['IMAGE_AFTER_UP'] if '\"up\"' in prior else ''\n"
+        "        print(identity or str(index), health, image or ('sha256:' + '1' * 64))\n"
         "else:\n"
         "    assert args[:3] == ['compose', '--profile', 'service']\n"
         "    args = args[3:]\n"
@@ -67,7 +69,14 @@ def rollout(
         HAS_STANDBY=str(int(standby)),
         REGIMEX_HAPROXY_SOCKET="",
         FAIL=fail,
-        PROJECT_CONFIG=json.dumps(project),
+        IMAGE_AFTER_UP=image_after_up,
+        PROJECT_CONFIG=json.dumps(
+            project
+            or {
+                "name": "lab",
+                "services": {name: {"image": "example/" + name + ":local"} for name in ROLES},
+            }
+        ),
         DOCKER_DEFAULT_PLATFORM="",
     )
     result = subprocess.run(
@@ -91,11 +100,23 @@ def test_update_checks_new_images_then_replaces_requested_roles_in_reader_order(
     )
     result, calls = rollout(tmp_path, [*reversed(ROLES), "api"], states=states)
     assert result.returncode == 0, result.stderr
-    changes = [args for args in calls if args[0] not in {"ps", "inspect"}]
+    changes = [args for args in calls if args[0] not in {"ps", "inspect", "image", "config"}]
     ordered = ["api", "maintenance-worker", "analysis-worker", "admin-worker"]
     assert changes[0] == ["build", "api", "analysis-worker"]
     assert changes[1:5] == [
-        ["run", "--rm", "--no-deps", "-T", role, "service", "health", "--component", "database"]
+        [
+            "run",
+            "--rm",
+            "--no-deps",
+            "--pull",
+            "never",
+            "-T",
+            role,
+            "service",
+            "health",
+            "--component",
+            "database",
+        ]
         for role in ordered
     ]
     assert [args[-1] for args in changes[5:]] == ordered
@@ -159,8 +180,11 @@ def test_prebuilt_rollout_checks_only_selected_images_before_schema_probes(tmp_p
         assert action[action.index("--pull") + 1] == "never"
     probes = json.loads((tmp_path / "probe-project.json").read_text())
     assert probes["name"] == project["name"] and probes["secrets"] == project["secrets"]
-    assert probes["services"]["api"] == {"image": api["image"]}
-    assert probes["services"]["admin-worker"] == {"image": cpu["image"], "platform": "linux/amd64"}
+    assert probes["services"]["api"] == {"image": "sha256:" + "1" * 64}
+    assert probes["services"]["admin-worker"] == {
+        "image": "sha256:" + "1" * 64,
+        "platform": "linux/amd64",
+    }
 
 
 @pytest.mark.parametrize("reason", ["missing", "no_tag", "probe_failed"])
@@ -431,6 +455,7 @@ def test_prebuilt_probe_preserves_resolved_compose_literals(
     expected = json.loads(subprocess.check_output([*compose, *config], timeout=30))
     service = expected["services"]["api"]
     del service["build"]
+    service["image"] = "sha256:" + "1" * 64
     assert service["environment"] == {escaped: escaped, "FROM_FILE": escaped}
     assert service["labels"] == {escaped: escaped}
     assert service["command"] == ["sh", "-c", f"echo '{escaped}'"]
@@ -450,14 +475,14 @@ def test_prebuilt_probe_preserves_resolved_compose_literals(
                 "{{.Id}}",
                 "example/probe:local",
             ]
-            return subprocess.CompletedProcess(args, 0)
+            return subprocess.CompletedProcess(args, 0, stdout="sha256:" + "1" * 64)
         kwargs["timeout"] = 30
         return run(args, **kwargs)
 
     monkeypatch.delenv("DOCKER_DEFAULT_PLATFORM", raising=False)
     with monkeypatch.context() as scoped:
         scoped.setattr(subprocess, "run", run_without_daemon)
-        probe = runpy.run_path(str(SCRIPT))["prebuilt_probe_project"](["api"])
+        probe, _ = runpy.run_path(str(SCRIPT))["probe_project"](["api"], built=False)
     actual = json.loads(
         subprocess.check_output([*compose, "-f", "-", *config], input=probe, timeout=30)
     )
@@ -495,3 +520,14 @@ def test_replacement_waits_for_queued_work_and_confirmed_routing(
     with pytest.raises(ValueError, match="routing check failed"):
         balancer.replace("api", lambda: changes.append("replace"))
     assert changes == ["drain", "replace", "down", "ready", "drain"]
+
+
+def test_changed_image_tag_stops_rollout_before_another_role(tmp_path: Path) -> None:
+    result, calls = rollout(
+        tmp_path,
+        ["api", "analysis-worker"],
+        states="api False running\nanalysis-worker False running",
+        image_after_up="sha256:" + "9" * 64,
+    )
+    assert result.returncode and "different image from its schema probe" in result.stderr
+    assert [args[-1] for args in calls if args[0] == "up"] == ["api"]

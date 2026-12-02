@@ -19,10 +19,10 @@ from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from functools import partial
+from http.client import HTTPSConnection
 from pathlib import Path
 from typing import cast
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 type JSONValue = str | int | float | bool | list[JSONValue] | dict[str, JSONValue] | None
@@ -256,7 +256,11 @@ def start_application(compose: list[str], environment: dict[str, str]) -> None:
 
 class API:
     def __init__(self, origin: str, ca: Path, tokens: dict[str, str]) -> None:
-        self.origin = origin
+        address = urlsplit(origin)
+        if address.scheme != "https" or not address.hostname:
+            raise ValueError("The smoke client requires an HTTPS origin")
+        self.host = address.hostname
+        self.port = address.port
         self.context = ssl.create_default_context(cafile=str(ca))
         self.tokens = tokens
 
@@ -276,25 +280,42 @@ class API:
             headers["Content-Type"] = "application/json"
         if key is not None:
             headers["Idempotency-Key"] = key
-        request = Request(
-            self.origin + path,
-            data=None if body is None else json.dumps(body).encode(),
-            headers=headers,
-        )
+        if not path.startswith("/api/v1/"):
+            raise AssertionError("The deployment response must link to its local API.")
+        connection = HTTPSConnection(self.host, self.port, context=self.context, timeout=15)
         try:
-            with urlopen(request, context=self.context, timeout=15) as response:
-                status = response.status
-                payload = response.read(16 * 1024**2 + 1)
-        except HTTPError as error:
-            try:
-                status = error.code
-                payload = error.read(65537)
-            finally:
-                error.close()
-        if not isinstance(payload, bytes):
-            raise AssertionError("The deployment HTTP body is not bytes.")
-        if status != expected or len(payload) > 16 * 1024**2:
-            raise AssertionError("The deployment HTTP response has an unexpected status or size.")
+            connection.request(
+                "GET" if body is None else "POST",
+                path,
+                body=None if body is None else json.dumps(body).encode(),
+                headers=headers,
+            )
+            with connection.getresponse() as response:
+                if response.status != expected:
+                    raise AssertionError(f"Expected HTTP {expected}, received {response.status}.")
+                limit = 65536 if expected >= 400 else 16 * 1024**2
+                media = (
+                    "text/html"
+                    if expected < 400 and path.endswith(("/report", "/report/preview"))
+                    else "application/json"
+                )
+                if response.headers.get_content_type() != media:
+                    raise AssertionError(f"Expected a {media} deployment response.")
+                if path.endswith("/report") and expected == 200:
+                    identity = path.rsplit("/", 2)[1]
+                    if (
+                        response.headers.get_content_disposition() != "attachment"
+                        or response.headers.get_filename() != f"regimex-analysis-{identity}.html"
+                    ):
+                        raise AssertionError(
+                            "The report attachment does not identify this analysis."
+                        )
+                length = response.length
+                payload = response.read(limit + 1)
+                if len(payload) > limit or (length is not None and len(payload) != length):
+                    raise AssertionError("The deployment HTTP response has an unexpected size.")
+        finally:
+            connection.close()
         return payload
 
     def json(
@@ -312,16 +333,44 @@ class API:
         return cast(dict[str, JSONValue], value)
 
     def completed(self, run: dict[str, JSONValue]) -> dict[str, JSONValue]:
+        receipt = run["job"]
+        if (
+            not isinstance(receipt, dict)
+            or receipt.get("kind") != "analysis"
+            or receipt.get("resource_id") != run["analysis_id"]
+        ):
+            raise AssertionError("The deployment accepted an unrelated operation.")
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             status = self.json(text(run, "polling_url"))
             job = status["job"]
-            if not isinstance(job, dict) or job.get("state") in {"failed", "cancelled"}:
-                raise AssertionError("The real saved-model analysis did not succeed.")
+            if (
+                not isinstance(job, dict)
+                or any(
+                    status.get(key) != run[key]
+                    for key in ("analysis_id", "snapshot_id", "snapshot_sha256")
+                )
+                or any(
+                    job.get(key) != receipt[key]
+                    for key in ("operation_id", "kind", "resource_id", "model")
+                )
+            ):
+                raise AssertionError(
+                    "The worker status changed analysis, snapshot or model identity."
+                )
             if job.get("state") == "succeeded":
-                if status.get("report_available") is not True:
-                    raise AssertionError("The successful analysis has no committed offline report.")
+                if (
+                    status.get("report_available") is not True
+                    or status.get("result_available") is not True
+                ):
+                    raise AssertionError(
+                        "The successful analysis must publish both report and result."
+                    )
                 return status
+            if job.get("state") not in {"queued", "running"}:
+                raise AssertionError("The real saved-model analysis did not succeed.")
+            if status.get("result_available") or status.get("report_available"):
+                raise AssertionError("The unfinished analysis advertised published output.")
             time.sleep(0.2)
         raise AssertionError("The actual analysis worker timed out.")
 
@@ -535,7 +584,14 @@ def disposable_project(
                         )
                     states.append(state)
                 diagnostic["services"] = states
-        except OSError, ValueError, subprocess.TimeoutExpired:
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            RecursionError,
+            RuntimeError,
+            subprocess.SubprocessError,
+        ):
             diagnostic["services"] = "unavailable"
         print(json.dumps(diagnostic), flush=True)
         raise
@@ -684,11 +740,22 @@ def run(
                 "model_version_id": "active",
             }
             analysis = api.json("/api/v1/analyses", body=body, key=key, expected=202)
+            if (
+                snapshot["content_sha256"] != fixture["export"]["content_sha256"]
+                or analysis["snapshot_id"] != snapshot["snapshot_id"]
+                or analysis["snapshot_sha256"] != snapshot["content_sha256"]
+            ):
+                raise AssertionError("The deployment accepted a different input snapshot.")
             completed = api.completed(analysis)
             saved_result = api.raw(text(completed, "result_url"))
             saved = json.loads(saved_result)
             if not isinstance(saved, dict):
                 raise AssertionError("The saved analysis result is not an object.")
+            for field in ("snapshot_id", "analysis_id", "snapshot_sha256"):
+                if saved[field] != completed[field]:
+                    raise AssertionError(
+                        f"The downloaded result differs from the accepted {field}."
+                    )
             model = saved["model"]
             if (
                 saved["architecture_id"] != architecture
@@ -740,6 +807,10 @@ def run(
             second = api.completed(
                 api.json("/api/v1/analyses", body=body, key="cold-model-reload", expected=202)
             )
+            if second["analysis_id"] == completed["analysis_id"]:
+                raise AssertionError(
+                    "A fresh request after recreation replayed the previous result."
+                )
             restored = api.json(text(second, "result_url"))
             if restored["sequences"] != saved["sequences"]:
                 raise AssertionError("The recreated worker did not reload the saved model exactly.")

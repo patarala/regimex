@@ -95,7 +95,7 @@ class Balancer:
                 f"{peer.get('check_status')}/{peer.get('check_code')}. Expected UP with HTTP 200."
             )
 
-    def verify_listeners(self, published: dict[str, str]) -> None:
+    def verify_listeners(self, published: dict[str, str], *, draining: str | None = None) -> None:
         def endpoint(address: str) -> tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, int]:
             host, _, port = address.rpartition(":")
             return ipaddress.ip_address(host.strip("[]")), int(port)
@@ -121,7 +121,8 @@ class Balancer:
                 raise ValueError(
                     f"HAProxy {name} must point to the published address and port of {role}."
                 )
-            self.check_peer(rows, name)
+            if draining is None or role == draining:
+                self.check_peer(rows, name)
 
     def set_server(self, name: str, field: str, value: str) -> None:
         response = self.command(f"set server regimex_api/{name} {field} {value}")
