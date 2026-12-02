@@ -6,7 +6,7 @@ import {createStorage} from "./storage.js";
 import {$} from "./ui.js";
 
 export function createAnalysisWorkspace({session, deletion, navigate, rememberAnalysis, rememberComparison, isOpen, uuid}) {
-  let opened = false, refreshOnOpen = null;
+  let opened = false, refreshOnOpen = false;
   const getSelection = () => analysis.current;
   const models = createModels({session, getSelection,
     getBusy: () => analysis.busy, getUploadReady: () => analysis.uploadReady,
@@ -62,12 +62,12 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
   function refreshWorkspace(background = false) {
     void models.refresh(background);
     void storage.load();
-    if (!background) void analysis.refreshSaved();
+    void analysis.refreshSaved(background);
+    void deletion.load();
     return history.refresh();
   }
 
   $("refresh-analyses").addEventListener("click", () => {
-    void deletion.load();
     return refreshWorkspace();
   });
 
@@ -82,9 +82,8 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
         void models.load();
         initialHistory = history.load();
       } else if (refreshOnOpen) {
-        if (refreshOnOpen === "workspace") initialHistory = refreshWorkspace(true);
-        else void models.refresh(true);
-        refreshOnOpen = null;
+        initialHistory = refreshWorkspace(true);
+        refreshOnOpen = false;
       }
       await Promise.all([initialHistory, restoreAnalysis(url, resumed)]);
       if (isOpen() && analysis.current?.metadata && analysis.current.id === url.searchParams.get("analysis"))
@@ -92,7 +91,7 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
     },
     clearSelection: analysis.clearSelection,
     close() {
-      if (opened) refreshOnOpen ??= "models";
+      if (opened) refreshOnOpen = true;
       setVisible(false);
     },
     visibilityChanged() {
@@ -103,7 +102,7 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
     },
     refreshAfterReturn() {
       if (isOpen()) void refreshWorkspace(true);
-      else if (opened) refreshOnOpen = "workspace";
+      else if (opened) refreshOnOpen = true;
     },
     refreshModels: () => models.load(),
     deleted(target) {
@@ -115,7 +114,7 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
     },
     reset() {
       opened = false;
-      refreshOnOpen = null;
+      refreshOnOpen = false;
       storage.reset();
       history.reset();
       models.reset();

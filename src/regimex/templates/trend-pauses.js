@@ -34,7 +34,7 @@ function renderTrendPauseList(pauses, enabled, instrumentId, onZoom) {
     button.type = "button";
     button.className = "interval-link";
     button.textContent = `Steps [${pause.start}, ${pause.stop})`;
-    button.setAttribute("aria-label", `Zoom to ${instrumentId} pause at steps [${pause.start}, ${pause.stop})`);
+    button.setAttribute("aria-label", `Inspect ${instrumentId} pause at steps [${pause.start}, ${pause.stop})`);
     button.addEventListener("click", () => onZoom(pause));
     item.append(button, " · " + trendPauseDescription(pause));
     list.append(item);

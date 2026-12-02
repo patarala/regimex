@@ -27,6 +27,9 @@ def test_discard_weights_and_resume_cleanup_with_metrics_and_evaluation(browser:
         "target_id": RUN_ID,
         "target_kind": "model_weights",
         "state": "pending",
+        "pending_objects": 1,
+        "analysis_count": 0,
+        "experiment_count": 0,
         "pending_bytes": 8192,
         "reclaimed_bytes": 0,
     }
@@ -37,6 +40,9 @@ def test_discard_weights_and_resume_cleanup_with_metrics_and_evaluation(browser:
         "target_kind": "model_weights",
         "expires_at": "2099-01-01T00:00:00Z",
         "size_bytes": 8192,
+        "object_count": 1,
+        "analysis_count": 0,
+        "experiment_count": 0,
         "blockers": [{"message": "An evaluation is still running."}],
     }
     submissions: list[str] = []
@@ -58,7 +64,9 @@ def test_discard_weights_and_resume_cleanup_with_metrics_and_evaluation(browser:
                 api.run["weights_deletion_id"] = deletion_id
                 api.run["archived_at"] = "2026-11-21T12:00:00Z"
             else:
-                receipt.update(state="completed", reclaimed_bytes=8192, pending_bytes=0)
+                receipt.update(
+                    state="completed", reclaimed_bytes=8192, pending_bytes=0, pending_objects=0
+                )
         request.fulfill(json=receipt)
 
     page = browser.new_page()
@@ -144,6 +152,9 @@ def test_leaving_run_during_confirmation_keeps_the_receipt_reachable(browser: An
         "target_id": RUN_ID,
         "target_kind": "model_weights",
         "state": "pending",
+        "pending_objects": 1,
+        "analysis_count": 0,
+        "experiment_count": 0,
         "pending_bytes": 8192,
     }
     confirmations: list[Any] = []
@@ -156,6 +167,9 @@ def test_leaving_run_during_confirmation_keeps_the_receipt_reachable(browser: An
                 **receipt,
                 "plan_id": deletion_id,
                 "size_bytes": 8192,
+                "object_count": 1,
+                "analysis_count": 0,
+                "experiment_count": 0,
                 "expires_at": "2099-01-01T00:00:00Z",
                 "blockers": [],
             }

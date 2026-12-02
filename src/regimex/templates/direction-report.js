@@ -111,7 +111,7 @@
     });
   const plotsAvailable = typeof Plotly !== "undefined";
   if (!plotsAvailable) {
-    $("reset").closest(".toolbar").hidden = true;
+    $("reset").hidden = $("quotes").closest("label").hidden = true;
     $("chart-region").hidden = true;
   }
   const guides = [
@@ -160,7 +160,19 @@
     const update = {};
     for (let i = 0; i < panelCount; i++)
       update["xaxis" + (i ? i + 1 : "") + ".range"] = [interval.start - 0.5, interval.stop - 0.5];
-    Plotly.relayout("explorer", update);
+    if (!$("render-error").hidden) { inspectPrices(interval.start); return; }
+    const generation = renderGeneration;
+    Plotly.relayout("explorer", update).catch(() => {
+      if (generation !== renderGeneration) return;
+      fallback("Could not zoom this chart. The interval is available in the table.");
+      inspectPrices(interval.start);
+    });
+  }
+  function inspectPrices(step) {
+    const details = $("price-fallback");
+    details.open = true;
+    pricePage(Math.floor(step / pageSize) * pageSize);
+    details.querySelector("summary").focus();
   }
   function zoom(interval) {
     focusedInterval = interval;
@@ -286,7 +298,13 @@
           $("chart-region").scrollIntoView({block: "start"});
         };
         cell(row, "").append(link);
-      } else cell(row, range);
+      } else {
+        const link = document.createElement("button");
+        link.textContent = range;
+        link.setAttribute("aria-label", "Inspect prices for " + description);
+        link.onclick = () => inspectPrices(interval.start);
+        cell(row, "").append(link);
+      }
       const stats = interval.statistics;
       [
         label(interval),
@@ -522,19 +540,27 @@
     }
   }
   function fallback(message) {
-    current = samples[Number($("sample").value)];
+    const sample = samples[Number($("sample").value)];
+    if (sample !== current) priceOffset = 0;
+    current = sample;
     renderDetails(current.steps, current.intervals, false, false);
-    $("pause-details").hidden = $("pause-empty").hidden = true;
+    if (predicted) updatePauseList();
+    $("chart-region").hidden = true;
+    $("quotes").disabled = true;
+    $("reset").textContent = "Retry chart";
     $("render-error").textContent = message;
     $("render-error").hidden = $("price-fallback").hidden = false;
-    priceOffset = 0;
-    if ($("price-fallback").open) pricePage(0);
+    if ($("price-fallback").open) pricePage(priceOffset);
   }
   function update(keepZoom = false, preserveDetails = false) {
     if (!plotsAvailable) {
       fallback("Keep plotly.min.js next to index.html to display the plots.");
       return;
     }
+    if (current !== samples[Number($("sample").value)]) priceOffset = 0;
+    $("chart-region").hidden = false;
+    $("quotes").disabled = false;
+    $("reset").textContent = "Reset zoom";
     const visibleRange = keepZoom ? $("explorer").layout?.xaxis?.range : null;
     const generation = ++renderGeneration;
     $("render-error").hidden = true;
@@ -588,7 +614,7 @@
   $("quotes").onchange = () => update(true, true);
   $("trend-pauses").onchange = () => {
     updatePauseList();
-    update(true, true);
+    if ($("render-error").hidden) update(true, true);
   };
   watchReportTheme(() => {
     setColors();
@@ -596,7 +622,7 @@
   });
   restoreSelection();
   new ResizeObserver(([entry]) => {
-    if (entry.contentRect.width > 0 && (entry.contentRect.width < 600) !== compact)
+    if ($("render-error").hidden && entry.contentRect.width > 0 && (entry.contentRect.width < 600) !== compact)
       update(true, true);
   }).observe($("chart-region"));
 })();

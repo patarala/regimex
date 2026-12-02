@@ -46,7 +46,10 @@ report. The price chart shows executions and historical quotes. The timeline
 below it shows growth, decline and sideways intervals. A long stretch without
 executions or with missing prices gets an availability status and no direction.
 Select a timeline interval to zoom the charts. The table below lists each
-interval's statistics. An interval ends just before its stop step.
+interval's statistics. An interval ends just before its stop step. Open
+**Observation values by step** in a saved analysis report to read exact prices,
+counts, volumes and class probabilities for the selected instrument. If charts
+cannot load, selecting an interval takes you to its first page of observations.
 
 **Return standard deviation %** describes variability in adjacent log price
 changes inside an interval. It requires at least two observed changes.

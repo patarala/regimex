@@ -27,6 +27,7 @@ def test_freeze_open_evaluate_and_publish_with_validation_evidence(browser: Any)
     api.runs.append(api.run)
     api.actions.append(completed_run(EVALUATION_ID, "evaluation"))
     view: dict[str, Any] = {
+        "binding": {"benchmark_id": BENCHMARK, "owner_id": "operator", "partition": "test"},
         "frozen_choice": None,
         "reservation": {
             "benchmark_id": BENCHMARK,
@@ -50,7 +51,7 @@ def test_freeze_open_evaluate_and_publish_with_validation_evidence(browser: Any)
         mutations.append(operation)
         if operation == "freeze":
             assert request.post_data_json == {"model_version_id": CANDIDATE}
-            view["frozen_choice"] = {"model_version_id": CANDIDATE}
+            view["frozen_choice"] = {**view["binding"], "model_version_id": CANDIDATE}
         elif operation == "open":
             assert request.post_data is None
             assert view["frozen_choice"]
@@ -157,7 +158,10 @@ def test_final_result_alone_does_not_enable_publication(browser: Any) -> None:
     api.actions = [final]
     page = browser.new_page()
     page.route(ORIGIN + "/**", api.dispatch)
-    page.route(f"**/evaluations/{FINAL_ID}/result", lambda r: r.fulfill(json=evaluation_report()))
+    page.route(
+        f"**/evaluations/{FINAL_ID}/result",
+        lambda r: r.fulfill(json={**evaluation_report(), "scope": "controlled_final_benchmark"}),
+    )
     try:
         page.goto(f"{ORIGIN}/training/{RUN_ID}")
         expect(page.locator("#training-final")).to_contain_text("Interval macro-F1")
@@ -177,7 +181,16 @@ def test_benchmark_frozen_for_another_model_is_read_only(browser: Any) -> None:
         "**/benchmarks?*",
         lambda route: route.fulfill(
             json={
-                "frozen_choice": {"model_version_id": "model-other"},
+                "binding": {
+                    "owner_id": "operator",
+                    "partition": "test",
+                    "benchmark_id": api.run["training"]["benchmark_selection_id"],
+                },
+                "frozen_choice": {
+                    "owner_id": "operator",
+                    "model_version_id": "model-other",
+                    "benchmark_id": api.run["training"]["benchmark_selection_id"],
+                },
                 "reservation": {
                     "benchmark_id": api.run["training"]["benchmark_selection_id"],
                     "opened_at": "2026-01-02",

@@ -538,7 +538,10 @@ test("the example follows the same validation and model selection as a file", as
   await flush();
   const validation = ui.pending("/api/v1/validate");
   assert.equal(validation.options.body, body);
-  validation.reply({run_id: "example", step_count: 256, instrument_ids: ["ADA/USD"]});
+  const input = JSON.parse(body);
+  validation.reply({content_sha256: input.content_sha256, source_id: input.source.source_id,
+    source_snapshot_id: input.source.snapshot_id, run_id: input.source.run_id,
+    step_count: input.time_grid.step_count, instrument_ids: input.instruments.map(item => item.instrument_id)});
   await flush();
   assert.match(ui.get("file-summary").textContent, /256 steps/);
   assert.equal(ui.get("classify").disabled, false);
@@ -1079,7 +1082,7 @@ test("sign-out clears an expired session but allows retry after a service failur
   void ui.select(0);
   ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata("finished", "succeeded"));
   await flush();
-  ui.pending(`/api/v1/analyses/${id(1)}/result`).reply({instruments: [], time_grid: {step_count: 12}});
+  ui.pending(`/api/v1/analyses/${id(1)}/result`).reply({instruments: [{instrument_id: "BTC/USD"}], time_grid: {step_count: 12}});
   await flush();
   ui.state.holdSession = true;
   void ui.get("logout").click();
@@ -1576,7 +1579,7 @@ test("late comparison lists cannot expose candidates for an earlier selection", 
   void ui.select(0);
   ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata("job-A", "succeeded"));
   await flush();
-  ui.pending(`/api/v1/analyses/${id(1)}/result`).reply({instruments: [], time_grid: {step_count: 12}});
+  ui.pending(`/api/v1/analyses/${id(1)}/result`).reply({instruments: [{instrument_id: "BTC/USD"}], time_grid: {step_count: 12}});
   await flush();
   ui.state.holdHistory = true;
   ui.get("comparison-controls").open = true;
@@ -1658,7 +1661,7 @@ test("two completed runs from different pages of one experiment can be compared"
   void compare.click();
   ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata("first-job", "succeeded"));
   await flush();
-  ui.pending(`/api/v1/analyses/${id(1)}/result`).reply({instruments: [], time_grid: {step_count: 12}});
+  ui.pending(`/api/v1/analyses/${id(1)}/result`).reply({instruments: [{instrument_id: "BTC/USD"}], time_grid: {step_count: 12}});
   await flush();
   ui.pending(`/api/v1/analyses/${id(21)}`).reply(ui.items[20]);
   await flush();
@@ -1737,7 +1740,7 @@ test("group comparison cannot replace an analysis selected while its first resul
   void ui.select(1);
   ui.pending(`/api/v1/analyses/${id(31)}`).reply(metadata("new-job", "running"));
   await flush();
-  stale.reply({instruments: [], time_grid: {step_count: 12}});
+  stale.reply({instruments: [{instrument_id: "BTC/USD"}], time_grid: {step_count: 12}});
   await flush();
   assert.equal(ui.get("comparison-preview").src, undefined);
   assert.match(ui.get("analysis-identity").textContent, new RegExp(`^${id(31)}`));
@@ -1910,7 +1913,7 @@ test("diagnostic failure does not interrupt polling or loading a completed resul
   void ui.timers.values().next().value();
   ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata("queued-job", "succeeded"));
   await flush();
-  ui.pending(`/api/v1/analyses/${id(1)}/result`).reply({instruments: [], time_grid: {step_count: 12}});
+  ui.pending(`/api/v1/analyses/${id(1)}/result`).reply({instruments: [{instrument_id: "BTC/USD"}], time_grid: {step_count: 12}});
   await flush();
   assert.equal(ui.get("job-detail").textContent, "");
   assert.equal(ui.get("result").hidden, false);
@@ -2159,6 +2162,13 @@ async function startBatch(ui, files) {
   await flush();
 }
 
+function batchStatus(number, state = "running", snapshot = 2000 + number, model = "tcn-1") {
+  const value = metadata(id(number), state);
+  value.snapshot_id = id(snapshot);
+  value.job.model.model_version_id = model;
+  return value;
+}
+
 async function acceptBatchFile(ui, number) {
   ui.pending("/api/v1/snapshots").reply({snapshot_id: id(2000 + number)});
   await flush();
@@ -2177,7 +2187,7 @@ test("a batch recovers from failed status reads and submits remaining work while
   const path = n => `/api/v1/analyses/${id(n)}`;
   ui.pending(path(1)).reply({error: {message: "Unavailable."}}, 503);
   await flush();
-  ui.pending(path(2)).reply(metadata(id(2)));
+  ui.pending(path(2)).reply(batchStatus(2));
   await flush();
   const rows = ui.get("batch-files").children;
   assert.match(rows[0].children[1].textContent, /Retrying automatically/);
@@ -2186,9 +2196,9 @@ test("a batch recovers from failed status reads and submits remaining work while
   await ui.document.emit("visibilitychange");
   void ui.timers.values().next().value();
   await flush();
-  ui.pending(path(1)).reply(metadata(id(1), "succeeded"));
+  ui.pending(path(1)).reply(batchStatus(1, "succeeded"));
   await flush();
-  ui.pending(path(2)).reply(metadata(id(2)));
+  ui.pending(path(2)).reply(batchStatus(2));
   await flush();
   void ui.timers.values().next().value();
   await flush();
@@ -2198,9 +2208,9 @@ test("a batch recovers from failed status reads and submits remaining work while
   ui.document.hidden = false;
   await ui.document.emit("visibilitychange");
   await flush();
-  ui.pending(path(2)).reply(metadata(id(2), "succeeded"));
+  ui.pending(path(2)).reply(batchStatus(2, "succeeded"));
   await flush();
-  ui.pending(path(3)).reply(metadata(id(3), "succeeded"));
+  ui.pending(path(3)).reply(batchStatus(3, "succeeded"));
   await flush();
   assert.match(ui.get("batch-status").textContent, /3 of 3 finished/);
   assert.equal(ui.calls.filter(call => call.url === "/api/v1/analyses").length, 3);
@@ -2221,18 +2231,18 @@ test("batch bounds active jobs, keeps the selected model and retries only failed
   const secondStatus = ui.pending(`/api/v1/analyses/${id(2)}`);
   assert.equal(firstStatus.options.signal.aborted, false);
   assert.equal(secondStatus.options.signal.aborted, false);
-  const failed = metadata(id(2), "failed");
+  const failed = batchStatus(2, "failed");
   failed.job.failure = {message: "Worker unavailable."};
   secondStatus.reply(failed);
   await flush();
   assert.match(rows[1].children[1].textContent, /Failed.*Worker unavailable/);
-  firstStatus.reply(metadata(id(1), "succeeded"));
+  firstStatus.reply(batchStatus(1, "succeeded"));
   await flush();
   assert.equal(ui.get("history-range").textContent, "21–40");
   void ui.timers.values().next().value();
   await flush();
   await acceptBatchFile(ui, 3);
-  ui.pending(`/api/v1/analyses/${id(3)}`).reply(metadata(id(3), "succeeded"));
+  ui.pending(`/api/v1/analyses/${id(3)}`).reply(batchStatus(3, "succeeded"));
   await flush();
   ui.get("upload-model").value = "baseline-1";
   assert.equal(ui.get("batch-retry").hidden, false);
@@ -2270,12 +2280,12 @@ test("batch resumes an ambiguous admission with its original key, then waits for
   assert.equal(JSON.parse(denied.options.body).model_version_id, "new-default");
   denied.reply({error: {message: "Pending operation quota is exhausted."}}, 429);
   await flush();
-  ui.pending(`/api/v1/analyses/${id(10)}`).reply(metadata(id(10), "running"));
+  ui.pending(`/api/v1/analyses/${id(10)}`).reply(batchStatus(10, "running", 2100, "new-default"));
   await flush();
   assert.equal(ui.get("batch-resume").hidden, false);
   void ui.timers.values().next().value();
   await flush();
-  ui.pending(`/api/v1/analyses/${id(10)}`).reply(metadata(id(10), "succeeded"));
+  ui.pending(`/api/v1/analyses/${id(10)}`).reply(batchStatus(10, "succeeded", 2100, "new-default"));
   await flush();
   void ui.timers.values().next().value();
   await flush();
@@ -2342,7 +2352,7 @@ test("retrying one failed file leaves the other failed analysis available", asyn
   await acceptBatchFile(ui, 1);
   const original = await acceptBatchFile(ui, 2);
   for (const number of [1, 2]) {
-    ui.pending(`/api/v1/analyses/${id(number)}`).reply(metadata(id(number), "failed"));
+    ui.pending(`/api/v1/analyses/${id(number)}`).reply(batchStatus(number, "failed"));
     await flush();
   }
   const [first, second] = ui.get("batch-files").children;
@@ -2358,7 +2368,7 @@ test("retrying one failed file leaves the other failed analysis available", asyn
   await secondRetry.click();
   retry.reply({analysis_id: id(3)});
   await flush();
-  ui.pending(`/api/v1/analyses/${id(3)}`).reply(metadata(id(3), "succeeded"));
+  ui.pending(`/api/v1/analyses/${id(3)}`).reply(batchStatus(3, "succeeded", 2002));
   await flush();
   assert.equal(first.children[1].textContent, "Failed");
   assert.equal(first.children[2].hidden, false);
@@ -2671,7 +2681,7 @@ test("an invalid export check cannot enable submission", async () => {
   const ui = await workspace(0);
   await flush();
   void ui.get("try-example").click();
-  ui.pending("/examples/mixed-market.json").reply("{}");
+  ui.pending("/examples/mixed-market.json").reply('{"schema_version":"2.1"}');
   await flush();
   ui.pending("/api/v1/validate").reply({instrument_ids: []});
   await flush();
@@ -2717,7 +2727,7 @@ test("a malformed validation detail preserves the rejection and other field mess
   const ui = await workspace(1);
   await flush();
   void ui.get("try-example").click();
-  ui.pending("/examples/mixed-market.json").reply("{}");
+  ui.pending("/examples/mixed-market.json").reply('{"schema_version":"2.1"}');
   await flush();
   ui.pending("/api/v1/validate").reply({error: {code: "invalid_data", message: "Invalid export.",
     details: [null, {location: ["body", "price"], message: "Missing."}]}}, 422);
@@ -2855,7 +2865,7 @@ test("deletion receipts with the same short ID have distinct accessible targets"
   await flush();
   ui.state.holdDeletions = true;
   void ui.get("pending-deletions-refresh").click();
-  const first = deletionPlan(), second = {...first, target_id: first.target_id.replace(/^0/, "f")};
+  const first = deletionPlan(), second = {...first, plan_id: id(9001), target_id: first.target_id.replace(/^0/, "f")};
   ui.pending("/api/v1/deletions?limit=21&offset=0").reply({items: [deletionReceipt(first, "pending"), deletionReceipt(second, "pending")]});
   await flush();
   const buttons = ui.get("pending-deletion-list").children.map(row => row.children[0]);
@@ -3065,9 +3075,9 @@ test("final benchmark controls reject a mismatched reservation before offering a
   const nodes = new Map(), get = id => { if (!nodes.has(id)) nodes.set(id, new Element()); return nodes.get(id); };
   const {createFinalBenchmark} = await loadWorkspace({document: {getElementById: get}, URLSearchParams}, "training-benchmark.js");
   let benchmark = "other", reads = 0;
-  const final = createFinalBenchmark({session: {json: async () => {
+  const final = createFinalBenchmark({session: {value: {principal: {owner_id: "owner"}}, json: async () => {
     reads++;
-    return {reservation: {benchmark_id: benchmark, selection_started_at: "2026-01-01"}};
+    return {binding: {benchmark_id: benchmark, owner_id: "owner", partition: "test"}, reservation: {benchmark_id: benchmark, selection_started_at: "2026-01-01"}};
   }}, action() {}, refresh() {}});
   const run = {run_id: "test", training: {benchmark_selection_id: "required", model_version_id: "m"}};
   await final.show(run, null, () => true);
@@ -3256,4 +3266,71 @@ test("training names use normalized code points in the JSON editor", async () =>
   }
   for (const display_name of ["🚄".repeat(121), " ", "\ufefftrain", "t\u200drain"])
     assert.throws(() => readTrainingRequest(JSON.stringify({...base, display_name}), JSON.stringify(base)), /120|formatting|null/);
+});
+
+test("upload acknowledgements bind the digest, origin and ordered grid to the selected bytes", async () => {
+  const {describeExport, checkExportReceipt} = await loadWorkspace({}, "uploads.js");
+  const source = {source_id: "exchange", run_id: "run", snapshot_id: "revision"};
+  const text = '{"schema_version":"2.1","content_sha256":"abc","source":' + JSON.stringify(source) +
+    ',"time_grid":{"step_count":2},"instruments":[{"instrument_id":"A"},{"instrument_id":"B"}],"number":1.0}';
+  const parsed = describeExport(text);
+  const receipt = {content_sha256: "abc", source_id: "exchange", run_id: "run", source_snapshot_id: "revision",
+    step_count: 2, instrument_ids: ["A", "B"]};
+  assert.equal(parsed.text, text);
+  checkExportReceipt(parsed, receipt, true);
+  for (const change of [{content_sha256: "another digest"}, {run_id: "other"}, {source_snapshot_id: "other"}])
+    assert.throws(() => checkExportReceipt(parsed, {...receipt, ...change}), /different experiment/);
+  for (const change of [{step_count: 3}, {instrument_ids: ["B", "A"]}])
+    assert.throws(() => checkExportReceipt(parsed, {...receipt, ...change}, true), /grid differs/);
+  assert.throws(() => describeExport('{"schema_version":"2.1","instruments":{}}'), /list of instruments/);
+});
+
+test("persistent malformed sessions return to sign-in after the recovery read", async () => {
+  const ui = await workspace(1);
+  await flush();
+  ui.state.holdSession = true;
+  await ui.window.emit("pagehide", {persisted: true});
+  await ui.window.emit("pageshow", {persisted: true});
+  ui.pending("/api/v1/session").reply({principal: {}});
+  await flush();
+  ui.timers.values().next().value();
+  ui.pending("/api/v1/session").reply({principal: {}});
+  await flush();
+  assert.equal(ui.get("login-panel").hidden, false);
+  assert.match(ui.get("notice").textContent, /incomplete session/);
+});
+
+test("an accepted analysis cannot change its pinned model weights on refresh", async () => {
+  const ui = await workspace(1);
+  await flush();
+  void ui.select(0);
+  const path = "/api/v1/analyses/" + id(1), accepted = metadata("attempt");
+  accepted.job.model.bundle_sha256 = "a".repeat(64);
+  ui.pending(path).reply(accepted);
+  await flush();
+  ui.timers.values().next().value();
+  const changed = structuredClone(accepted);
+  changed.job.model.bundle_sha256 = "b".repeat(64);
+  changed.job.state = "failed";
+  ui.pending(path).reply(changed);
+  await flush();
+  assert.match(ui.get("job-guidance").textContent, /different analysis/);
+  assert.equal(ui.get("job-state").textContent, "Running");
+});
+
+test("revoked chart progress clears previously displayed measurements", async () => {
+  const node = new Element();
+  const {createTrainingProgress} = await loadWorkspace({document: {getElementById: () => node},
+    setTimeout, clearTimeout}, "training-progress.js");
+  let revoked = false, displayed = false;
+  const progress = createTrainingProgress({json: async () => {
+    if (revoked) throw Object.assign(new Error("No access"), {status: 403});
+    return {cursor: 1, attempt: 1, has_more: false, history: {epochs: [{epoch: 1}]}};
+  }}, {show() { displayed = true; }, clear() { displayed = false; }});
+  await progress.poll("/run", 1, {});
+  assert.equal(displayed, true);
+  revoked = true;
+  await progress.poll("/run", 1, {});
+  assert.equal(displayed, false);
+  assert.match(node.textContent, /No access/);
 });

@@ -1,7 +1,7 @@
 import {$, analysisStateLabel, launchSourceLabel, notice, setPreview} from "./ui.js";
 import {createQueueStatus} from "./queue-status.js";
 import {isTransientRequestError} from "./session.js";
-import {createBatch, readExport} from "./uploads.js";
+import {checkExportReceipt, createBatch, describeExport, readExportInput} from "./uploads.js";
 import {createAnalysisSubmissions} from "./analysis-submissions.js";
 
 const stages = {
@@ -24,9 +24,14 @@ const failureActions = {
 };
 const POLL_MS = 1500;
 
+function validInstruments(ids) {
+  return Array.isArray(ids) && ids.length > 0 && ids.every(id => typeof id === "string" && id.trim()) &&
+    new Set(ids).size === ids.length;
+}
+
 export function createAnalysis({session, models, history, comparison, onStorageChange,
   onSelectionChange, onResultReady, rememberAnalysis, showSetup, deleteAnalysis}) {
-  let exportText = null;
+  let exportInput = null;
   let snapshot = null;
   let current = null;
   let result = null;
@@ -48,6 +53,13 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   const queue = createQueueStatus({session, getSelection: () => current});
   const batch = createBatch({session, openAnalysis, submissions, updateActions: models.updateActions,
     refreshHistory: () => { void history.load(); onStorageChange(); }});
+
+  function sameAnalysisInputs(previous, next) {
+    return ["snapshot_id", "snapshot_sha256", "source_id", "run_id", "source_snapshot_id"].every(key => previous[key] == null || next[key] === previous[key]) &&
+      (previous.job.operation_id == null || next.job?.operation_id === previous.job.operation_id) &&
+      ["model_version_id", "bundle_sha256", "inference_policy_sha256"].every(key =>
+        previous.job.model?.[key] == null || next.job?.model?.[key] === previous.job.model[key]);
+  }
 
   function stopPolling() {
     clearTimeout(timer);
@@ -79,7 +91,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     clearCancellation();
     clearFailure();
     queue.reset();
-    current = snapshot = result = exportText = retryAction = null;
+    current = snapshot = result = exportInput = retryAction = null;
     batch.clear();
     busy = false;
     $("export-file").value = "";
@@ -124,7 +136,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       showSetup();
     }
     clearValidation();
-    exportText = snapshot = null;
+    exportInput = snapshot = null;
     batch.clear();
     $("file-details").hidden = true;
     notice();
@@ -155,17 +167,17 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     validation = request;
     const {signal} = request;
     showInput(name, ["Checking export…"]);
-    let text;
+    let input;
     try {
-      text = await readContents(signal);
+      input = await readContents(signal);
       if (signal.aborted) return;
-      const validated = await session.json("/api/v1/validate", {method: "POST", body: text, signal});
+      const validated = await session.json("/api/v1/validate", {method: "POST", body: input.text, signal});
       if (signal.aborted) return;
       if (!Number.isSafeInteger(validated?.step_count) || validated.step_count < 1 ||
-          !Array.isArray(validated.instrument_ids) || !validated.instrument_ids.length ||
-          validated.instrument_ids.some(id => typeof id !== "string" || !id))
+          !validInstruments(validated.instrument_ids))
         throw new Error("The service did not confirm the export grid. Retry the check.");
-      exportText = text;
+      checkExportReceipt(input, validated, true);
+      exportInput = input;
       showInput(name, ["Ready", validated.run_id, `${validated.step_count.toLocaleString()} steps`,
         validated.instrument_ids.join(", ")]);
     } catch (error) {
@@ -173,8 +185,8 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       showInput(name, [error.message]);
       $("file-summary").classList.add("error");
       $("export-file").value = "";
-      if (text !== undefined && isTransientRequestError(error)) {
-        validationRetry = {name, text};
+      if (isTransientRequestError(error) && (input || readContents === readExample)) {
+        validationRetry = {name, read: input ? () => input : readContents};
         $("retry-validation").hidden = false;
       }
     } finally {
@@ -186,16 +198,18 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     if (!files.length || !prepareInput()) return;
     const selected = Array.from(files);
     if (selected.length > 1) batch.choose(selected);
-    else if (selected.length) await validateInput(selected[0].name, () => readExport(selected[0]));
+    else if (selected.length) await validateInput(selected[0].name, () => readExportInput(selected[0]));
+  }
+
+  async function readExample(signal) {
+    const response = await session.request("/examples/mixed-market.json", {signal});
+    return describeExport(await response.text());
   }
 
   async function chooseExample() {
     if (!prepareInput()) return;
     $("export-file").value = "";
-    await validateInput("Mixed market · ADA/USD", async signal => {
-      const response = await session.request("/examples/mixed-market.json", {signal});
-      return response.text();
-    });
+    await validateInput("Mixed market", readExample);
   }
 
   function retry(action) {
@@ -206,10 +220,10 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   async function submit() {
     if (busy || !models.ready || !$("upload-model").value) return;
     if (batch.selected) return batch.start(models.selected("upload-model"));
-    if (!exportText && !snapshot) return;
+    if (!exportInput && !snapshot) return;
     return submitRequest({
       snapshotId: snapshot?.snapshot_id || null,
-      exportText,
+      exportInput,
       model: models.selected("upload-model"),
       key: crypto.randomUUID(),
       label: $("file-name").textContent,
@@ -224,7 +238,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     return submitRequest({
       snapshotId: saved.snapshot_id,
       sourceId: current.id,
-      exportText: null,
+      exportInput: null,
       model: models.selected("rerun-model"),
       key: crypto.randomUUID(),
       label: saved.run_id || saved.snapshot_id,
@@ -261,10 +275,11 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     let historyChanged = false;
     try {
       if (!submission.snapshotId) {
-        const uploaded = await session.json("/api/v1/snapshots", {method: "POST", body: submission.exportText});
+        const uploaded = await session.json("/api/v1/snapshots", {method: "POST", body: submission.exportInput.text});
+        checkExportReceipt(submission.exportInput, uploaded);
         submission.snapshotId = uploaded.snapshot_id;
         historyChanged = true;
-        if (workspace === session.epoch && exportText === submission.exportText) snapshot = uploaded;
+        if (workspace === session.epoch && exportInput === submission.exportInput) snapshot = uploaded;
       }
       if (workspace !== session.epoch) return;
       const analysis = await submissions.request(submission);
@@ -282,7 +297,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       const status = recoverable
         ? "The request was not confirmed. Retry to check or continue it."
         : "The service rejected the request.";
-      $("job-detail").textContent = submission.snapshotId && submission.exportText
+      $("job-detail").textContent = submission.snapshotId && submission.exportInput
         ? `The experiment was saved. ${status}` : status;
       $("job-guidance").textContent = error.message;
       $("job-guidance").hidden = false;
@@ -342,13 +357,24 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       value = accepted?.job ? accepted
         : await session.json(`/api/v1/analyses/${id}`, {signal: controller.signal});
       if (!active()) return;
-      if (value.analysis_id != null && value.analysis_id !== id)
+      if ((value.analysis_id != null && value.analysis_id !== id) ||
+          (value.job?.resource_id != null && value.job.resource_id !== id) ||
+          (value.job?.kind != null && value.job.kind !== "analysis") ||
+          (selection.metadata && !sameAnalysisInputs(selection.metadata, value)))
         throw new Error("The service returned a different analysis. Refresh to try again.");
       const job = value.job;
+      if (!job || !["queued", "running", "cancel_requested", "succeeded", "failed", "cancelled"].includes(job.state) ||
+          (job.state !== "succeeded" && (value.result_available || value.report_available)))
+        throw new Error("The service returned an inconsistent analysis status. Refresh to try again.");
+      if ((value.instrument_ids != null && (!Array.isArray(value.instrument_ids) ||
+            (value.instrument_ids.length && !validInstruments(value.instrument_ids)))) ||
+          (value.step_count != null && (!Number.isSafeInteger(value.step_count) || value.step_count < 1)))
+        throw new Error("The selected analysis has an inconsistent observation grid.");
       if (!selection.metadata && models.ready)
         models.fillSelect("rerun-model", job.model?.model_version_id);
       const savedReport = result && selection.metadata?.report_available === value.report_available;
       selection.metadata = value;
+      selection.lastRead = Date.now();
       models.updateActions();
       $("analysis-title").textContent = value.instrument_ids?.length
         ? value.instrument_ids.join(", ") : "Analysis";
@@ -385,7 +411,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
         : "";
       if (job.state === "queued") queue.check(selection);
       if (failed) {
-        const attempts = Number.isInteger(job.attempt) ? ` · Attempts ${job.attempt}/${job.max_attempts}` : "";
+        const attempts = Number.isInteger(job.attempt) && Number.isInteger(job.max_attempts) ? ` · Attempts ${job.attempt}/${job.max_attempts}` : "";
         $("analysis-identity").textContent +=
           ` · Failure ${job.failure?.code || "unknown"}${attempts}`;
       }
@@ -410,7 +436,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       if (pending) timer = setTimeout(() => poll(selection), POLL_MS);
     } catch (error) {
       if (!active()) return;
-      if (!value && selection.metadata && (error.status === 403 || error.status === 404)) {
+      if (selection.metadata && (error.status === 403 || error.status === 404)) {
         clearSelection();
         rememberAnalysis(null);
         notice(error.message, true);
@@ -440,11 +466,18 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       // Snapshots created before grid summaries were stored only carry this in the result.
       const data = await session.json(`/api/v1/analyses/${id}/result`, {signal});
       if (!active()) return;
-      if ((data.analysis_id != null && data.analysis_id !== id) ||
+      if ((metadata.snapshot_sha256 != null && data.snapshot_sha256 !== metadata.snapshot_sha256) ||
+          (data.model?.model_version_id != null && data.model.model_version_id !== metadata.job.model?.model_version_id) ||
+          (metadata.job.model?.bundle_sha256 != null && data.model?.bundle_sha256 !== metadata.job.model.bundle_sha256) ||
+          (data.analysis_id != null && data.analysis_id !== id) ||
           (data.snapshot_id != null && metadata.snapshot_id != null && data.snapshot_id !== metadata.snapshot_id))
         throw new Error("The result belongs to a different analysis or experiment. Refresh to try again.");
-      instruments = data.instruments.map((item) => item.instrument_id);
-      steps = data.time_grid.step_count;
+      instruments = Array.isArray(data.instruments) ? data.instruments.map(item => item?.instrument_id) : [];
+      steps = data.time_grid?.step_count;
+      if (!Number.isSafeInteger(steps) || steps < 1 || !validInstruments(instruments) ||
+          (metadata.step_count != null && metadata.step_count !== steps) || (metadata.instrument_ids?.length &&
+            (metadata.instrument_ids.length !== instruments.length || metadata.instrument_ids.some((id, i) => id !== instruments[i]))))
+        throw new Error("The saved result has an inconsistent observation grid.");
     }
     result = metadata.result_available;
     $("result-summary").replaceChildren();
@@ -479,7 +512,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   $("retry-validation").addEventListener("click", () => {
     const failed = validationRetry;
     if (!failed || !prepareInput()) return;
-    void validateInput(failed.name, () => failed.text);
+    void validateInput(failed.name, failed.read);
     $("file-name").focus();
   });
   const dropZone = $("drop-zone");
@@ -519,7 +552,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     } catch (error) {
       if (current === selection) {
         notice(error.message, true);
-        if (visible) timer = setTimeout(() => poll(selection), POLL_MS);
+        if (visible) timer = setTimeout(() => poll(selection), Math.max(POLL_MS, error.retryAfter || 0));
       }
     } finally {
       selection.cancelling = false;
@@ -557,7 +590,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     batch.forgetDeleted(target);
     if (target.kind === "experiment" && snapshot?.snapshot_id === target.id) {
       snapshot = null;
-      if (!exportText) $("file-details").hidden = true;
+      if (!exportInput) $("file-details").hidden = true;
       models.updateActions();
     }
     const affected = current && (target.kind === "analysis" ? current.id === target.id
@@ -570,10 +603,11 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   function updateTitle() {
     document.title = (current?.metadata?.run_id || $("analysis-title").textContent) + " · Analyses · Regimex";
   }
-  function refreshSaved() {
+  function refreshSaved(background = false) {
+    if (background && current?.lastRead != null && Date.now() - current.lastRead < POLL_MS) return;
     if (!read && current?.metadata && !current.follow && !current.cancelling) return poll(current);
   }
   return {reset, refreshSaved, open: openAnalysis, chooseExperiment, setVisible, clearSelection, forgetDeleted, updateTitle, get current() { return current; },
-    get busy() { return busy; }, get uploadReady() { return Boolean(exportText || snapshot) || batch.ready; },
+    get busy() { return busy; }, get uploadReady() { return Boolean(exportInput || snapshot) || batch.ready; },
     get batchLocked() { return batch.locked; }};
 }

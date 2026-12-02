@@ -30,6 +30,20 @@ export function createFinalBenchmark({session, action, refresh}) {
     button.onclick = null;
     showTrainingActions($("training-final-actions"), attempt ? [attempt] : [], session);
 
+    function checked(view) {
+      const owner = session.value.principal.owner_id, binding = view?.binding, choice = view?.frozen_choice;
+      if (view?.reservation?.benchmark_id !== id || binding?.benchmark_id !== id ||
+          binding.owner_id !== owner || binding.partition !== "test" ||
+          (choice && (choice.benchmark_id !== id || choice.owner_id !== owner || !choice.model_version_id)))
+        throw new Error("The service returned a different benchmark. Reload before continuing.");
+      if (view.reservation.opened_at && !choice && !view.reservation.freeze)
+        throw new Error("The held-out test is open without a frozen choice. Reload before continuing.");
+      if (choice?.model_version_id === model && run.output?.bundle_sha256 &&
+          choice.bundle_sha256 !== run.output.bundle_sha256)
+        throw new Error("The frozen model has different weights. Reload before continuing.");
+      return view;
+    }
+
     function evaluate() {
       // A lost response, reload or second tab must attach to the same attempt.
       // Only a recorded failure or cancellation starts a different retry.
@@ -53,9 +67,7 @@ export function createFinalBenchmark({session, action, refresh}) {
       try {
         const view = await session.json(api + query);
         if (!valid()) return;
-        if (view.reservation?.benchmark_id !== id)
-          throw new Error("The service returned a different benchmark. Reload before continuing.");
-        reservation = view;
+        reservation = checked(view);
       } catch (error) {
         if (valid()) {
           status.textContent = error.message;
@@ -86,9 +98,13 @@ export function createFinalBenchmark({session, action, refresh}) {
         if (!window.confirm(confirmation)) return;
         reservation = null;
         button.hidden = true;
-        await session.json(api + endpoint + query, {
+        const view = await session.json(api + endpoint + query, {
           method: "POST", body: frozen ? undefined : {model_version_id: model},
         });
+        if (!valid()) return;
+        checked(view);
+        if (view.frozen_choice?.model_version_id !== model || (frozen && !view.reservation.opened_at))
+          throw new Error("The service did not confirm the requested benchmark change. Reload its current state.");
       });
     } else {
       status.textContent = "Model selection has not started for benchmark " + id + ".";

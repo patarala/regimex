@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="color-scheme" content="light dark">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <noscript><style>main > section, main > footer { display: none; }</style></noscript>
   <title>Model comparison</title>
   <link rel="stylesheet" href="comparison.css">
 </head>
@@ -37,7 +38,7 @@
       <h2 id="experiments-heading">Experiments</h2>
       <label for="experiment">Experiment</label><select id="experiment"></select>
       <div id="experiment-metrics" class="table-scroll"></div>
-      <p class="muted">Each score averages all three directions; an absent direction contributes zero. Experiment scores are diagnostic and are not averaged to obtain the overall score.</p>
+      <p class="muted">Interval and step macro-F1 average all three directions. An absent direction contributes zero. Boundary F1 measures transitions. Overall scores use the pooled counts across experiments.</p>
     </section>
     <p><a href="evaluations.json" download>Evaluation JSON</a> · <a href="paired-comparisons.json" download>Paired comparison JSON</a></p>
     <footer><p>Evaluation provenance</p><div id="provenance"></div></footer>

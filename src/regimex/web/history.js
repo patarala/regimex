@@ -53,6 +53,10 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
       if (historyState) query.set("state", historyState);
       const data = await session.json(`/api/v1/experiments?${query}`, {signal: request.signal});
       if (!current()) return;
+      const ids = data?.items?.map(item => item?.snapshot_id);
+      if (!Array.isArray(ids) || ids.length > HISTORY_PAGE_SIZE + 1 || new Set(ids).size !== ids.length ||
+          ids.some(id => typeof id !== "string" || !id) || (data.offset != null && data.offset !== offset))
+        throw new Error("The service returned an inconsistent experiment list. Refresh to try again.");
       const items = data.items.slice(0, HISTORY_PAGE_SIZE);
       // Removing the final item can empty a page. Try its neighbor, then the first page.
       if (!items.length && offset > 0) return history(fallback, 0);
@@ -69,6 +73,14 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
       renderHistory();
     } catch (error) {
       if (!current()) return;
+      if (error.status === 403 || error.status === 404) {
+        historyItems = [];
+        renderHistory();
+        historyOffset = 0;
+        historyHasMore = false;
+        $("history-pages").hidden = true;
+        $("history-range").textContent = "";
+      }
       $("history-error").textContent = error.message;
       $("history-error").hidden = false;
       throw error;

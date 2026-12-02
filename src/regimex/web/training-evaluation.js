@@ -28,7 +28,9 @@ function scoreEntry(label, score, bounds, level, missing = "Unavailable") {
       const interval = element("small", "", "evaluation-score-interval");
       const abbreviation = element("abbr", percent.format(level) + " CI");
       abbreviation.title = percent.format(level) + " confidence interval across experiments";
-      interval.append(abbreviation, " · " + reading(lower) + "–" + reading(upper));
+      const rounded = [reading(lower), reading(upper)];
+      const limits = lower !== upper && rounded[0] === rounded[1] ? [lower, upper] : rounded;
+      interval.append(abbreviation, " · " + limits.join("–"));
       value.append(interval);
     }
   }
@@ -153,7 +155,8 @@ function showReport(content, report) {
 
 const pendingReports = new WeakMap();
 
-function completedEvaluation(session, id, item) {
+function completedEvaluation(session, row, item) {
+  const id = row.run_id;
   const url = "/api/v1/evaluations/" + encodeURIComponent(id) + "/result";
   const result = element("div", "", "evaluation-result");
   const content = element("div");
@@ -177,6 +180,10 @@ function completedEvaluation(session, id, item) {
       const text = await (await session.request(url, {signal: controller.signal})).text();
       if (!result.isConnected) return;
       const report = JSON.parse(text);
+      const model = row.job.model;
+      if ((model && (model.model_version_id !== report.model_version_id || model.bundle_sha256 !== report.bundle_sha256)) ||
+          (row.final_benchmark_id ? report.scope !== "controlled_final_benchmark" : report.scope !== "fixed_model_validation"))
+        throw new Error("The returned evaluation does not match this run.");
       const prepared = element("div");
       showReport(prepared, report);
       const fields = element("details", "", "evaluation-fields");
@@ -207,7 +214,7 @@ function actionRow(session, row) {
   item.dataset.state = row.job.state;
   item.dataset.failure = row.job.failure?.message || "";
   if (row.job.kind === "evaluation" && row.job.state === "succeeded") {
-    item.append(completedEvaluation(session, row.run_id, item));
+    item.append(completedEvaluation(session, row, item));
   } else {
     const date = row.job.created_at;
     const time = element("time", shortDate(date), "evaluation-history-time");

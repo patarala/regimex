@@ -66,6 +66,11 @@ export function createTrainingProgress(session, metrics) {
           if (error.retryAfter) state.retryAt = Date.now() + error.retryAfter;
         } else {
           state.retryAt = Infinity;
+          if (error.status === 403 || error.status === 404) {
+            changed = false;
+            state.history = Object.create(null);
+            metrics.clear();
+          }
           notice.textContent = "Live charts are unavailable for this attempt. " + error.message;
         }
       }

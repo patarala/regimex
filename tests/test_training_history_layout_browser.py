@@ -233,3 +233,34 @@ def test_history_tooltip_keeps_parameter_counts_and_dataset_ids_readable(
             page.keyboard.press("Escape")
     finally:
         page.close()
+
+
+def test_selecting_namesake_runs_identifies_timestamps_and_conflicting_short_ids(
+    browser: Any,
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    ids = [
+        RUN_ID,
+        "00000002-0000-0000-0000-000000000001",
+        "00000003-0000-0000-0000-000000000003",
+    ]
+    api.runs = [completed_run(run_id, "training") for run_id in ids]
+    for run in api.runs:
+        run["display_name"] = "Validation"
+    api.runs[2]["job"]["created_at"] = "2026-01-02T12:00:00Z"
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    try:
+        page.goto(f"{ORIGIN}/training")
+        page.get_by_role("button", name="Select runs").click()
+        selectors = page.locator("#training-runs input[type=checkbox]")
+        expect(selectors).to_have_count(3)
+        labels = [box.get_attribute("aria-label") for box in selectors.all()]
+        assert len(set(labels)) == 3
+        assert {box.inner_text() for box in page.locator(".training-run-id").all()} == {
+            "#00000000…",
+            "#00000002…",
+        }
+    finally:
+        page.close()

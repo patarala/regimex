@@ -74,6 +74,13 @@ export function createTrainingAttempts(session, charts) {
       draw();
     } catch (error) {
       if (context !== state || controller.signal.aborted) return;
+      if (error.status === 403 || error.status === 404) {
+        saved = [];
+        chosen = null;
+        choseAttempt = false;
+        select.replaceChildren();
+        draw();
+      }
       $("training-attempt-label").hidden = !saved.length;
       panel.hidden = retry.hidden = description.hidden = false;
       description.textContent = "Could not load previous attempts. " + error.message;

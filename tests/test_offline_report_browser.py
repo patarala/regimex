@@ -106,7 +106,7 @@ def test_two_sandboxed_previews_share_one_plotting_runtime(browser: Any) -> None
                 frame = page.frame(url=url)
                 assert frame is not None
                 frame.locator("#probability .main-svg").first.wait_for()
-                frame.get_by_role("button", name="Zoom to B/Q steps [2, 4)", exact=True).click()
+                frame.get_by_role("button", name="Inspect B/Q steps [2, 4)", exact=True).click()
                 frame.wait_for_function(
                     """() => {
                         const node = document.getElementById("price");
@@ -258,7 +258,7 @@ def test_offline_download_preserves_original_export(
         bounds = [100 + 0.5 * edge for edge in (selected.start, selected.stop)]
         assert page.locator("#timeline").evaluate("(node) => node.layout.xaxis.range") == bounds
         assert page.locator("#price").evaluate("(node) => node.layout.xaxis.range") == bounds
-        row = page.get_by_role("button", name="Zoom to A/Q steps [20, 22)", exact=True)
+        row = page.get_by_role("button", name="Inspect A/Q steps [20, 22)", exact=True)
         row.focus()
         row.press("Enter")
         page.wait_for_function(
@@ -325,7 +325,7 @@ def test_trend_pauses_on_the_price_chart(browser: Any, tmp_path: Path, width: in
         page.evaluate("Plotly.Fx.hover('price', [{curveNumber: 0, pointNumber: 90}])")
         assert "32 steps · price change 0%" in price.locator(".hoverlayer").text_content()
         page.locator("#pause-count").click()
-        zoom = page.get_by_role("button", name="Zoom to A/Q pause at steps [80, 112)")
+        zoom = page.get_by_role("button", name="Inspect A/Q pause at steps [80, 112)")
         if touch:
             zoom.tap()
         else:
@@ -1106,8 +1106,10 @@ def test_cli_report_without_plotly_retains_tables_and_provenance(
         assert page.locator("#intervals tr").count() > 0
         if failure == "missing":
             assert not page.get_by_role("button", name="Reset zoom").is_visible()
-        assert page.locator("#intervals button").count() == 0
-        page.get_by_text("Observed prices by step").click()
+        page.locator("#intervals button").first.click()
+        assert page.get_by_text("Observed prices by step").evaluate(
+            "node => node === document.activeElement"
+        )
         selector = page.get_by_label("Experiment", exact=True)
         for sample in sources:
             selector.select_option(sample.export.source.snapshot_id)
@@ -1163,6 +1165,14 @@ def test_analysis_preview_keeps_units_intervals_and_download_without_runtime(
     try:
         page.goto(target.as_uri())
         assert page.locator("#plot-error").is_visible()
+        page.get_by_role("button", name="Inspect B/Q steps [2, 4)", exact=True).click()
+        rows = page.locator("#values-body tr")
+        assert rows.count() == export.time_grid.step_count
+        assert rows.nth(2).locator("th").inner_text() == "2"
+        assert rows.nth(2).get_by_role("cell").last.inner_text() == str(
+            result.sequences[1].probabilities[2][-1]
+        ).removesuffix(".0")
+        assert page.locator("#values-caption").inner_text().startswith("B/Q")
         assert page.locator("#quotes").is_disabled()
         assert page.locator("#reset").is_disabled()
         page.locator("#instrument").select_option(index=1)
@@ -1173,5 +1183,42 @@ def test_analysis_preview_keeps_units_intervals_and_download_without_runtime(
             page.locator("#download").click()
         assert downloaded.value.suggested_filename == f"regimex-analysis-{result.analysis_id}.json"
         assert not errors
+    finally:
+        page.close()
+
+
+def test_saved_analysis_values_are_paged_and_follow_interval_selection(
+    browser: Any, tmp_path: Path
+) -> None:
+    from test_analysis_report import digest, report_inputs
+
+    from regimex.application.report import render_analysis_report
+    from regimex.web.report_runtime import preview_html
+
+    export, result = report_inputs(steps=108)
+    report = render_analysis_report(export, result, result_sha256=digest(result))
+    target = tmp_path / "offline-preview.html"
+    target.write_bytes(preview_html(report.html))
+    page = browser.new_page(offline=True)
+    try:
+        page.goto(target.as_uri())
+        details = page.locator("#observation-values")
+        rows = details.locator("tbody tr")
+        assert rows.count() == 0
+        details.locator("summary").click()
+        assert rows.count() == 50
+        details.get_by_role("button", name="Next steps").click()
+        assert rows.first.locator("th").inner_text() == "50"
+        details.get_by_role("button", name="Next steps").click()
+        assert rows.count() == 8
+        assert rows.last.locator("th").inner_text() == "107"
+        assert details.get_by_role("button", name="Previous steps").evaluate(
+            "node => node === document.activeElement"
+        )
+        page.get_by_role("button", name="Inspect B/Q steps [2, 4)", exact=True).click()
+        assert rows.first.locator("th").inner_text() == "0"
+        assert page.locator("#values-caption").inner_text().startswith("B/Q")
+        details.locator("summary").click()
+        page.wait_for_function("document.querySelector('#values-body').childElementCount === 0")
     finally:
         page.close()

@@ -5,7 +5,7 @@ const MAX_BYTES = 16 * 1024 * 1024;
 const ACTIVE_LIMIT = 2;
 const POLL_MS = 2000;
 
-export async function readExport(file) {
+export async function readExportInput(file) {
   if (file.size > MAX_BYTES)
     throw new Error("The export exceeds 16 MiB. Choose an export within the supported limit.");
   if (!file.size) throw new Error("The selected file is empty.");
@@ -16,6 +16,15 @@ export async function readExport(file) {
   } catch {
     throw new Error("Save the export as UTF-8 and choose it again.");
   }
+  return describeExport(text);
+}
+
+// An open tab may still have the upload form that consumes the original text directly.
+export async function readExport(file) {
+  return (await readExportInput(file)).text;
+}
+
+export function describeExport(text) {
   let data;
   try {
     data = JSON.parse(text);
@@ -24,7 +33,22 @@ export async function readExport(file) {
   }
   if (data?.schema_version !== "2.1")
     throw new Error("This file is not a supported experiment export.");
-  return text;
+  if (data.instruments != null && !Array.isArray(data.instruments))
+    throw new Error("The instruments field must be a list of instruments.");
+  return {text, digest: data.content_sha256, source: data.source, steps: data.time_grid?.step_count,
+    instruments: data.instruments?.map(item => item?.instrument_id)};
+}
+
+// Keep the original text for upload. Re-encoding JSON in the browser can change digest-bound numbers.
+export function checkExportReceipt(input, receipt, grid = false) {
+  if ((input.digest != null && receipt?.content_sha256 !== input.digest) ||
+      (input.source && (receipt?.source_id !== input.source.source_id || receipt?.run_id !== input.source.run_id ||
+        receipt?.source_snapshot_id !== input.source.snapshot_id)))
+    throw new Error("The service confirmed a different experiment. Retry before continuing.");
+  if (grid && ((input.steps != null && receipt.step_count !== input.steps) || (input.instruments &&
+      (!Array.isArray(receipt.instrument_ids) || receipt.instrument_ids.length !== input.instruments.length ||
+       input.instruments.some((id, i) => receipt.instrument_ids[i] !== id)))))
+    throw new Error("The confirmed grid differs from the selected export. Retry before continuing.");
 }
 
 function fileRow(file, openAnalysis, retryFailed) {
@@ -103,7 +127,7 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
       if (row.phase === "pending") pending++;
       else if (row.phase === "active") active++;
       else if (row.phase === "failed") failed++;
-      row.retry.hidden = row.phase !== "failed";
+      row.retry.hidden = !["failed", "cancelled"].includes(row.phase);
       row.retry.disabled = Boolean(batch.paused);
     }
     $("classify").hidden = Boolean(batch.model);
@@ -124,9 +148,9 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
   }
   async function submit(batch, row) {
     if (!row.snapshotId) {
-      let text;
+      let input;
       try {
-        text = await readExport(row.file);
+        input = await readExportInput(row.file);
       } catch (error) {
         row.phase = "invalid";
         row.detail.textContent = error.message;
@@ -134,7 +158,8 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
       }
       if (current !== batch) return;
       row.detail.textContent = "Uploading";
-      const uploaded = await session.json("/api/v1/snapshots", {method: "POST", body: text});
+      const uploaded = await session.json("/api/v1/snapshots", {method: "POST", body: input.text});
+      checkExportReceipt(input, uploaded);
       row.snapshotId = uploaded.snapshot_id;
     }
     if (current !== batch) return;
@@ -144,7 +169,7 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
     if (batch.model === "active") batch.model = accepted.job.model.model_version_id;
     row.analysisId = accepted.analysis_id;
     row.phase = "active";
-    row.detail.textContent = "Queued";
+    row.detail.textContent = analysisStateLabel(accepted.job?.state || "queued");
     row.open.hidden = false;
   }
   async function submitPending(batch) {
@@ -186,9 +211,14 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
       try {
         const result = await session.json(`/api/v1/analyses/${row.analysisId}`, {signal: controller.signal});
         if (current !== batch || controller.signal.aborted || row.phase !== "active") return;
-        if (result.analysis_id != null && result.analysis_id !== row.analysisId)
+        if ((result.analysis_id != null && result.analysis_id !== row.analysisId) ||
+            (result.snapshot_id != null && result.snapshot_id !== row.snapshotId) ||
+            (result.job?.resource_id != null && result.job.resource_id !== row.analysisId) ||
+            (result.job?.model?.model_version_id != null && result.job.model.model_version_id !== batch.model))
           throw new Error("The service returned a different analysis.");
         const {job} = result;
+        if (!job || !["queued", "running", "cancel_requested", "succeeded", "failed", "cancelled"].includes(job.state))
+          throw new Error("The service returned an unknown analysis status.");
         row.detail.textContent = job.failure?.message
           ? `${analysisStateLabel(job.state)} · ${job.failure.message}` : analysisStateLabel(job.state);
         if (["succeeded", "failed", "cancelled"].includes(job.state)) {
@@ -253,7 +283,7 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
   });
   function retryFailed(only = null) {
     if (!current || current.paused) return;
-    const rows = current.rows.filter(row => row.phase === "failed" && (!only || row === only));
+    const rows = current.rows.filter(row => only ? row === only && ["failed", "cancelled"].includes(row.phase) : row.phase === "failed");
     if (!rows.length) return;
     for (const row of rows) {
       // A confirmed terminal failure needs a new analysis of the saved snapshot.

@@ -42,6 +42,53 @@
   const paired = sequences.length > 1;
   let leftMargin;
   if (paired) $("price").before($("timeline"));
+  const pageSize = 50;
+  let pageStart = 0;
+  let chartsReady = false;
+  const values = $("observation-values");
+  for (const title of ["Step", "Last price", "Price state", "Best bid", "Best ask", "Executions", "Executed volume", "Accepted buys", "Accepted buy volume", "Accepted sells", "Accepted sell volume",
+    ...result.class_names.map(name => name + " probability")]) {
+    const cell = document.createElement("th");
+    cell.scope = "col";
+    cell.textContent = title;
+    $("values-heading").append(cell);
+  }
+  function showValues(offset) {
+    const rows = selectedRows();
+    pageStart = Math.max(0, Math.min(offset, Math.floor((rows.length - 1) / pageSize) * pageSize));
+    if (!values.open) return;
+    const stop = Math.min(pageStart + pageSize, rows.length);
+    const sequence = sequences[selector.selectedIndex];
+    $("values-caption").textContent = selector.value + " · observations and model probabilities";
+    const fragment = document.createDocumentFragment();
+    for (let step = pageStart; step < stop; step++) {
+      const row = rows[step], tr = document.createElement("tr");
+      for (const [index, value] of [step, row.last_price, row.price_state.replaceAll("_", " "),
+        row.best_bid ?? row.bid_state.replaceAll("_", " "), row.best_ask ?? row.ask_state.replaceAll("_", " "), row.trade_count, row.trade_volume,
+        row.buy_order_count, row.buy_order_volume, row.sell_order_count, row.sell_order_volume,
+        ...sequence.probabilities[step]].entries()) {
+        const cell = document.createElement(index ? "td" : "th");
+        if (!index) cell.scope = "row";
+        cell.textContent = value == null ? "Unavailable" : String(value);
+        tr.append(cell);
+      }
+      fragment.append(tr);
+    }
+    $("values-body").replaceChildren(fragment);
+    $("values-prev").disabled = pageStart === 0;
+    $("values-next").disabled = stop === rows.length;
+    $("values-pages").hidden = rows.length <= pageSize;
+    $("values-range").textContent = `Steps ${pageStart}–${stop - 1} of ${rows.length}`;
+  }
+  values.addEventListener("toggle", () => {
+    if (values.open) showValues(pageStart);
+    else $("values-body").replaceChildren();
+  });
+  for (const [id, delta] of [["values-prev", -pageSize], ["values-next", pageSize]])
+    $(id).addEventListener("click", () => {
+      showValues(pageStart + delta);
+      if ($(id).disabled) $(delta > 0 ? "values-prev" : "values-next").focus();
+    });
   let activeNodes = [];
   let synchronizing = 0;
   let generation = 0;
@@ -104,7 +151,8 @@
     return [line, {
       type: "scatter", mode: "markers", name, legendgroup: name, showlegend: false,
       x: isolated.map(i => line.x[i]), y: isolated.map(i => line.y[i]),
-      marker: {size: 5, color}, hoverinfo: "skip",
+      marker: {size: 5, color, symbol: isolated.map(i => state === "price_state" &&
+        rows[i][state] === "carried" ? "circle-open" : "circle")}, hoverinfo: "skip",
     }];
   }
 
@@ -144,7 +192,7 @@
     // Each panel must map a bin to the same horizontal pixel, including unavailable fields.
     leftMargin = Math.max(paired ? 84 : 65, ...fields.map(field => field.length * 7 + 14));
     const lanes = instrumentLanes(sequences, selector.value, colors, coordinate, timeUnit);
-    const timeline = layout(colors, "Predicted directions", "", paired ? 192 : 160);
+    const timeline = layout(colors, "Predicted directions", "", paired ? Math.max(192, 75 + sequences.length * 22) : 160);
     timeline.barmode = "overlay";
     timeline.hovermode = "closest";
     timeline.yaxis = lanes.axis;
@@ -195,6 +243,8 @@
     }));
     if (current !== generation) return;
     activeNodes = drawn;
+    chartsReady = true;
+    quotes.disabled = $("reset").disabled = false;
     $("timeline").on("plotly_click", (event) => {
       const point = instrumentLanePoint(event);
       if (point) selectInterval(sequences[point.y].instrument_id, ...point.customdata);
@@ -207,41 +257,46 @@
         else if (change["xaxis.range"]) range = change["xaxis.range"];
         else if (change["xaxis.range[0]"] !== undefined) range = [change["xaxis.range[0]"], change["xaxis.range[1]"]];
         if (!Array.isArray(range) || range.length !== 2 || !range.every(Number.isFinite)) return;
-        visibleRange = [...range];
+        // Keep a pan inside the observed time grid, including a partial final bin.
+        const width = range[1] - range[0];
+        let bounded = range;
+        if (range[0] < extent[0] || range[1] > extent[1] || width <= 0) {
+          if (!Number.isFinite(width) || width <= 0 || width >= extent[1] - extent[0]) bounded = extent;
+          else if (range[0] < extent[0]) bounded = [extent[0], extent[0] + width];
+          else bounded = [extent[1] - width, extent[1]];
+        }
+        visibleRange = [...bounded];
         synchronizing++;
-        const targets = change["xaxis.autorange"] ? activeNodes : activeNodes.filter((other) => other !== node);
+        const targets = bounded !== range || change["xaxis.autorange"] ? activeNodes : activeNodes.filter((other) => other !== node);
         Promise.all(targets
-          .map((other) => Plotly.relayout(other, { "xaxis.range": [...range] })))
-          .catch(error => { if (current === generation) failed(error); }).finally(() => { synchronizing--; });
+          .map((other) => Plotly.relayout(other, { "xaxis.range": [...bounded] })))
+          .catch(() => { if (current === generation) failed(); }).finally(() => { synchronizing--; });
       });
     }
   }
-  function failed(error) {
+  function failed() {
     $("plot-error").hidden = false;
-    $("plot-error").textContent = "Could not display the plots: " + String(error);
+    chartsReady = false;
+    activeNodes = [];
+    for (const node of nodes) node.hidden = true;
+    quotes.disabled = $("reset").disabled = true;
+    $("plot-error").textContent = "Charts unavailable. Open Observation values by step to inspect the data.";
   }
   function refresh() {
     const current = ++generation;
     $("plot-error").hidden = true;
-    if (typeof Plotly === "undefined") {
-      activeNodes = [];
-      for (const node of nodes) node.hidden = true;
-      $("quotes").disabled = $("reset").disabled = true;
-      $("plot-error").hidden = false;
-      $("plot-error").textContent = "Charts unavailable. The interval table and JSON download are still available.";
-      return;
-    }
-    draw(current).catch((error) => { if (current === generation) failed(error); });
+    if (typeof Plotly === "undefined") return failed();
+    draw(current).catch(() => { if (current === generation) failed(); });
   }
   function selectedRows() {
     return rowsByInstrument.get(selector.value);
   }
   function refreshPrice() {
-    if (typeof Plotly === "undefined") return;
+    if (!chartsReady || typeof Plotly === "undefined") return;
     const current = generation;
     const instrument = input.instruments[selector.selectedIndex];
     const [node, traces, settings] = priceChart(reportPlotColors(), instrument, selectedRows());
-    Plotly.react(node, traces, settings, config).catch(error => { if (current === generation) failed(error); });
+    Plotly.react(node, traces, settings, config).catch(() => { if (current === generation) failed(); });
   }
   function updatePauseList() {
     const instrument = selector.value;
@@ -255,6 +310,7 @@
       "Time: " + grid.unit + " · bin width: " + grid.bin_width + " · price: " +
       instrument.quote_asset + " / " + instrument.base_asset + " · volume: " +
       instrument.base_asset + " · history [" + grid.origin + ", " + grid.completed_horizon + ")";
+    showValues(0);
     updatePauseList();
     refresh();
   }
@@ -277,9 +333,19 @@
       }
       return Plotly.relayout(node, change);
     }))
-      .catch(error => { if (current === generation) failed(error); }).finally(() => { synchronizing--; });
+      .catch(() => { if (current === generation) failed(); }).finally(() => { synchronizing--; });
   }
   function selectInterval(instrument, start, stop) {
+    if (!chartsReady) {
+      if (selector.value !== instrument) {
+        selector.value = instrument;
+        changeInstrument();
+      }
+      values.open = true;
+      showValues(Math.floor(start / pageSize) * pageSize);
+      values.querySelector("summary").focus();
+      return;
+    }
     const range = [coordinate(start), coordinate(stop)];
     if (selector.value === instrument) {
       setRange(range);
@@ -290,14 +356,13 @@
     }
   }
   for (const row of $("intervals").rows) {
-    if (typeof Plotly === "undefined") break;
     const instrument = input.instruments[Number(row.dataset.instrument)].instrument_id;
     const bounds = row.cells[1];
     const button = document.createElement("button");
     button.type = "button";
     button.className = "interval-link";
     button.textContent = bounds.textContent;
-    button.setAttribute("aria-label", `Zoom to ${instrument} steps ${bounds.textContent}`);
+    button.setAttribute("aria-label", `Inspect ${instrument} steps ${bounds.textContent}`);
     bounds.replaceChildren(button);
   }
   $("intervals").addEventListener("click", event => {
@@ -305,8 +370,10 @@
     if (!row) return;
     const instrument = input.instruments[Number(row.dataset.instrument)].instrument_id;
     selectInterval(instrument, Number(row.dataset.start), Number(row.dataset.stop));
-    selector.focus({preventScroll: true});
-    $("observations").scrollIntoView({block: "start"});
+    if (chartsReady) {
+      selector.focus({preventScroll: true});
+      $("observations").scrollIntoView({block: "start"});
+    }
   });
   $("reset").addEventListener("click", () => setRange(extent, true));
   $("download").addEventListener("click", () => {

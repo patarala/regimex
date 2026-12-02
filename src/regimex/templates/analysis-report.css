@@ -184,3 +184,19 @@ th {
     font-size: 1.15rem;
   }
 }
+
+#observation-values { margin-block: 0.6rem; }
+#observation-values summary { cursor: pointer; width: fit-content; }
+#observation-values caption { text-align: left; padding-block: 0.5rem; }
+#values-pages { margin-block: 0.5rem; }
+@media print {
+  main { max-width: none; padding: 0; }
+  .controls, .modebar, #values-pages { display: none; }
+  .table-scroll { overflow: visible; }
+  table { font-size: 8pt; }
+  th, td { padding: 2pt; white-space: normal; overflow-wrap: anywhere; }
+  tr, .plot, .provenance { break-inside: avoid; }
+}
+@media (scripting: none) {
+  .plot, .controls, #observation-values { display: none; }
+}

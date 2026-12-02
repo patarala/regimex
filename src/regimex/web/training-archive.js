@@ -16,7 +16,7 @@ export function createRunArchive({session, apply, compare, renderRows}) {
   function controls() {
     toggle.textContent = selecting ? "Done" : "Select runs";
     toggle.setAttribute("aria-pressed", String(selecting));
-    toggle.disabled = saving() || stale;
+    toggle.disabled = saving() || (stale && !selecting);
     $("training-selection").hidden = !selecting;
     $("training-compare-selected").disabled = selected.size !== 2 || saving() || stale;
     $("training-selection-count").textContent = selected.size === selectionLimit
@@ -86,6 +86,7 @@ export function createRunArchive({session, apply, compare, renderRows}) {
     if (current && finished(current.job)) void save([current.run_id], !current.archived_at);
   });
   toggle.addEventListener("click", () => {
+    if (toggle.disabled) return;
     selecting = !selecting;
     selected.clear();
     renderRows();
@@ -98,7 +99,7 @@ export function createRunArchive({session, apply, compare, renderRows}) {
     input.dataset.selectRun = row.run_id;
     input.setAttribute("aria-label", "Select " + label);
     input.checked = selected.has(row.run_id);
-    input.disabled = saving() || (!input.checked && selected.size >= selectionLimit);
+    input.disabled = saving() || stale || (!input.checked && selected.size >= selectionLimit);
     input.addEventListener("change", () => {
       if (input.disabled || saving() || stale || !selecting) return;
       if (input.checked) selected.set(row.run_id, archiveState(row));
@@ -124,6 +125,11 @@ export function createRunArchive({session, apply, compare, renderRows}) {
       toggle.hidden = !selecting && !rows.length;
       controls();
     },
-    reset() { selecting = false; selected.clear(); toggle.hidden = true; controls(); },
+    reset() {
+      selecting = stale = false;
+      selected.clear();
+      toggle.hidden = true;
+      controls();
+    },
   };
 }

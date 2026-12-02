@@ -3,6 +3,8 @@ import {bytes} from "./storage.js";
 
 const PAGE_SIZE = 20;
 const ROOT = "/api/v1/deletions";
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const count = n => Number.isSafeInteger(n) && n >= 0;
 const targets = {
   analysis: {label: "Analysis", title: "Delete analysis", path: id => `analyses/${id}`},
   experiment: {label: "Experiment", title: "Delete experiment", path: id => `experiments/${id}`},
@@ -21,6 +23,7 @@ export function createDeletion({session, onApplied}) {
   const dialog = $("deletion-dialog");
   let selection = null;
   let listRequest = 0;
+  let expiryTimer;
   let offset = 0;
   let hasMore = false;
 
@@ -29,6 +32,7 @@ export function createDeletion({session, onApplied}) {
   }
 
   function close() {
+    clearTimeout(expiryTimer);
     selection = null;
     if (dialog.open) dialog.close();
   }
@@ -105,8 +109,23 @@ export function createDeletion({session, onApplied}) {
     $("deletion-refresh").hidden = plan.blockers.length === 0;
   }
 
+  function showExpiry(value) {
+    if (!current(value) || !value.plan || value.confirmed) return;
+    const remaining = Date.parse(value.plan.expires_at) - Date.now();
+    if (remaining > 0) {
+      expiryTimer = setTimeout(() => showExpiry(value), Math.min(remaining, 2147483647));
+      return;
+    }
+    const focused = document.activeElement === $("deletion-confirm");
+    $("deletion-confirm").disabled = true;
+    $("deletion-refresh").hidden = false;
+    $("deletion-status").textContent = "This preview has expired. Refresh it before deleting.";
+    if (focused) $("deletion-refresh").focus();
+  }
+
   async function preview(value) {
     if (!current(value) || value.pending || value.confirmed) return;
+    clearTimeout(expiryTimer);
     value.plan = null;
     setPending(value, "preview");
     $("deletion-archive-option").hidden = true;
@@ -121,11 +140,14 @@ export function createDeletion({session, onApplied}) {
       if (!current(value)) return;
       if (plan.target_id !== value.target.id || plan.target_kind !== value.target.kind)
         throw new Error("The preview describes a different resource. Refresh the preview.");
-      if (!plan.plan_id || !/^[0-9a-f]{64}$/.test(plan.sha256) || !Number.isFinite(Date.parse(plan.expires_at)))
+      if (!uuid.test(plan.plan_id) || !/^[0-9a-f]{64}$/.test(plan.sha256) || !Number.isFinite(Date.parse(plan.expires_at)) ||
+          !["size_bytes", "experiment_count", "analysis_count", "object_count"].every(key => count(plan[key])) ||
+          !Array.isArray(plan.blockers) || plan.blockers.some(item => typeof item?.message !== "string" || !item.message.trim()))
         throw new Error("The deletion preview is incomplete. Refresh the preview.");
       value.plan = plan;
       setPending(value);
       renderPlan(value);
+      showExpiry(value);
     } catch (error) {
       if (!current(value)) return;
       setPending(value);
@@ -138,6 +160,10 @@ export function createDeletion({session, onApplied}) {
   function verifyReceipt(value, receipt) {
     if (value.plan.plan_id !== receipt.deletion_id || value.target.id !== receipt.target_id ||
         value.target.kind !== receipt.target_kind || !["completed", "pending"].includes(receipt.state) ||
+        !["reclaimed_bytes", "pending_bytes", "pending_objects", "experiment_count", "analysis_count"].every(key => count(receipt[key])) ||
+        (receipt.state === "completed" && (receipt.pending_bytes !== 0 || receipt.pending_objects !== 0)) ||
+        (value.plan.analysis_count != null && receipt.analysis_count !== value.plan.analysis_count) ||
+        (value.plan.experiment_count != null && receipt.experiment_count !== value.plan.experiment_count) ||
         !/^[0-9a-f]{64}$/.test(receipt.sha256) || (value.plan.sha256 && receipt.sha256 !== value.plan.sha256))
       throw new Error("The service did not confirm this deletion. Check its status.");
   }
@@ -145,7 +171,7 @@ export function createDeletion({session, onApplied}) {
   function received(value, receipt) {
     verifyReceipt(value, receipt);
     const last = value.receipt;
-    value.plan = {plan_id: receipt.deletion_id, sha256: receipt.sha256};
+    value.plan = {...value.plan, sha256: receipt.sha256};
     value.receipt = receipt;
     value.uncertain = false;
     setPending(value);
@@ -182,7 +208,8 @@ export function createDeletion({session, onApplied}) {
       : `${bytes(receipt.pending_bytes)} still counts toward your storage limit.`;
     $("deletion-blockers").hidden = true;
     $("deletion-warning").hidden = true;
-    $("deletion-status").textContent = receipt.failure || "Some files could not be removed. Retry cleanup to finish.";
+    $("deletion-status").textContent = receipt.failure || (receipt.pending_objects ? "Some files could not be removed. Retry cleanup to finish."
+      : "Files have been removed. Retry cleanup to finalize the receipt.");
     $("deletion-confirm").textContent = "Retry cleanup";
     $("deletion-confirm").disabled = false;
     $("deletion-refresh").hidden = true;
@@ -229,6 +256,7 @@ export function createDeletion({session, onApplied}) {
     if (!value.confirmed && !$("deletion-archive-option").hidden && $("deletion-archive-run").checked)
       body.archive_run = true;
     $("deletion-archive-option").hidden = true;
+    clearTimeout(expiryTimer);
     value.confirmed = true;
     setPending(value, "delete");
     $("deletion-status").textContent = "Deleting…";
@@ -279,6 +307,12 @@ export function createDeletion({session, onApplied}) {
     try {
       const data = await session.json(`${ROOT}?limit=${PAGE_SIZE + 1}&offset=${page}`);
       if (!active()) return;
+      if (!Array.isArray(data?.items) || data.items.length > PAGE_SIZE + 1 ||
+          (data.offset != null && data.offset !== page) ||
+          data.items.some(item => !item || !Object.hasOwn(targets, item.target_kind) ||
+            !uuid.test(item.target_id) || !uuid.test(item.deletion_id) || !count(item.pending_bytes) || item.state !== "pending") ||
+          new Set(data.items.map(item => item.deletion_id)).size !== data.items.length)
+        throw new Error("The service returned an inconsistent list of pending deletions.");
       if (page && !data.items.length) return load(fallback, 0);
       offset = page;
       hasMore = data.items.length > PAGE_SIZE;
@@ -309,6 +343,11 @@ export function createDeletion({session, onApplied}) {
       }
     } catch (error) {
       if (active()) {
+        if (error.status === 403 || error.status === 404) {
+          $("pending-deletion-list").replaceChildren();
+          offset = 0;
+          hasMore = false;
+        }
         $("pending-deletions").hidden = false;
         $("pending-deletion-status").textContent = error.message;
       }

@@ -520,14 +520,15 @@ export function createTrainingMetrics() {
     const fit = historyData?.fits?.at(-1);
     const validated = result || (fit && {selected_seed: fit.seed,
       validation_segment_macro_f1: fit.validation_segment_macro_f1});
-    score.hidden = !validated;
-    if (validated) {
-      let selection = "seed " + validated.selected_seed;
+    score.hidden = !Number.isFinite(validated?.validation_segment_macro_f1);
+    if (!score.hidden) {
+      let selection = Number.isSafeInteger(validated.selected_seed) ? "seed " + validated.selected_seed : "";
       if (history?.rows === "candidates") selection = "selected settings";
       if (history?.rows === "fits" && Number.isInteger(rows.at(-1)?.trees)) selection = treeCount(rows.at(-1).trees);
       score.replaceChildren(element("strong", format(validated.validation_segment_macro_f1)),
         (result?.mixed_validation || result?.direction_quality?.validation_aggregation)
-          ? " equal-source validation interval macro-F1 " : " validation interval macro-F1 ", element("span", "· " + selection));
+          ? " equal-source validation interval macro-F1" : " validation interval macro-F1");
+      if (selection) score.append(" ", element("span", "· " + selection));
       if (historyData?.fits?.length === 1 && Number.isFinite(fit?.validation_interval_agreement)) {
         score.append(" · " + format(fit.validation_interval_agreement) + " validation interval agreement");
       }
@@ -564,7 +565,7 @@ export function createTrainingMetrics() {
         for (const view of figures.values()) view.inspector.hide();
         figures.clear();
         drawn = null;
-        if ((policy?.budget === "fit" || fit) && validated && !result?.history_note) charts.replaceChildren();
+        if ((policy?.budget === "fit" || fit) && !score.hidden && !result?.history_note) charts.replaceChildren();
         else charts.replaceChildren(element("p", result?.history_note || "The run has no recorded metric values to plot."));
         return;
       }

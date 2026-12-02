@@ -86,6 +86,13 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
     try {
       const data = await session.json(`/api/v1/models?published_only=true&limit=${MODEL_PAGE_SIZE + 1}&offset=${offset}`);
       if (workspace !== session.epoch || generation !== modelGeneration || !session.value) return;
+      const ids = data?.items?.map(model => model?.model_version_id);
+      if (!Array.isArray(ids) || ids.length > MODEL_PAGE_SIZE + 1 ||
+          ids.some(id => typeof id !== "string" || !id || id === "active") ||
+          new Set(ids).size !== ids.length || (data.offset != null && data.offset !== offset) ||
+          (data.active_model_version_id != null && (typeof data.active_model_version_id !== "string" ||
+            !data.active_model_version_id || data.active_model_version_id === "active")))
+        throw new Error("The service returned an inconsistent page of published models. Refresh to try again.");
       if (offset > 0 && !data.items.length) return loadModels(0);
       const page = data.items.slice(0, MODEL_PAGE_SIZE);
       const hasMore = data.items.length > MODEL_PAGE_SIZE;
@@ -108,7 +115,11 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
         : admin ? "Publish a model to start an analysis. " : "Ask your administrator to publish a model.",
         empty && !offset && admin);
     } catch (error) {
-      if (workspace === session.epoch && generation === modelGeneration) modelStatus(error.message);
+      if (workspace === session.epoch && generation === modelGeneration) {
+        if (error.status === 403 || error.status === 404) reset();
+        modelStatus(error.message);
+        updateActions();
+      }
     } finally {
       if (workspace === session.epoch && generation === modelGeneration) {
         modelsLoading = changingPage = false;

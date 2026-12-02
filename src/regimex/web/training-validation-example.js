@@ -99,6 +99,28 @@ export function validationExample(direction, sample, kind) {
       (labels[span.label] || span.label) + " " + range(span)).join(", ")));
   }
   details.append(element("p", "Experiment · " + sample.experiment_id, "hint"));
-  figure.append(caption, description, grid, legend, details);
+  const prices = element("details"), select = element("input");
+  prices.append(element("summary", "Price at a step"));
+  select.type = "number";
+  select.min = String(start);
+  select.max = String(stop - 1);
+  select.value = String(Math.max(start, sample.missed_start));
+  const label = element("label", "Step ");
+  label.append(select);
+  const reading = element("output");
+  reading.setAttribute("aria-live", "polite");
+  const read = () => {
+    const step = select.valueAsNumber;
+    if (!Number.isInteger(step) || step < start || step >= stop) {
+      reading.textContent = `Choose a step from ${start} to ${stop - 1}.`;
+      return;
+    }
+    const value = sample.prices[step - start];
+    reading.textContent = Number.isFinite(value) ? `${value} ${sample.price_unit}` : "Unavailable";
+  };
+  select.addEventListener("input", read);
+  read();
+  prices.append(label, " · ", reading);
+  figure.append(caption, description, grid, legend, details, prices);
   return figure;
 }

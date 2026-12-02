@@ -29,6 +29,21 @@
       <button id="download" type="button">Download JSON</button>
     </div>
     <p id="units" class="muted"></p>
+    <details id="observation-values">
+      <summary>Observation values by step</summary>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Observations and model probabilities">
+        <table>
+          <caption id="values-caption"></caption>
+          <thead><tr id="values-heading"></tr></thead>
+          <tbody id="values-body"></tbody>
+        </table>
+      </div>
+      <div class="controls" id="values-pages">
+        <button id="values-prev" type="button">Previous steps</button>
+        <span id="values-range" role="status"></span>
+        <button id="values-next" type="button">Next steps</button>
+      </div>
+    </details>
     <p id="plot-error" role="alert" hidden></p>
     <div id="price" class="plot" aria-label="Execution price and historical quotes"></div>
     <details id="pause-details" hidden>

@@ -302,13 +302,22 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       link.setAttribute("aria-current", row.id === target ? "page" : "false");
       const time = element("time", row.date);
       time.dateTime = row.created;
-      const sameLabel = rows.some(other => other !== row && other.name === row.name && other.date === row.date);
+      const namesakes = rows.filter(other => other !== row && other.name === row.name);
+      const sameTime = namesakes.filter(other => other.date === row.date);
       link.append(historyTitle(row));
       const state = element("span", row.state === "imported" ? "Imported" : analysisStateLabel(row.state));
       state.dataset.state = row.state;
       const meta = element("span", "", "training-run-meta");
       meta.append(time, state);
-      const suffix = sameLabel ? "#" + row.id.slice(-8) : "";
+      let suffix = "";
+      if (sameTime.length) {
+        const short = row.id.slice(-8);
+        if (!sameTime.some(other => other.id.endsWith(short))) suffix = "#" + short;
+        else {
+          const head = row.id.slice(0, 8);
+          suffix = sameTime.some(other => other.id.startsWith(head)) ? "#" + row.id : "#" + head + "…";
+        }
+      }
       if (suffix) meta.append(element("span", suffix, "training-run-id"));
       link.append(meta);
       link.addEventListener("click", event => {
@@ -317,7 +326,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
           chooseFromHistory(row.id);
         }
       });
-      const label = suffix ? row.name + " " + suffix : row.name;
+      const label = [row.name, namesakes.length ? row.date : "", suffix].filter(Boolean).join(" ");
       const check = archive.checkbox(listed.get(row.id), label);
       if (check) item.append(check);
       item.append(link);

@@ -3,12 +3,12 @@ import {$, notice} from "./ui.js";
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 export function isTransientRequestError(error) {
-  return !error.status || error.status === 408 || error.status === 429 || error.status >= 500;
+  return (!error.status && !error.invalidSession) || error.status === 408 || error.status === 429 || error.status >= 500;
 }
 
 function requestError(data, status) {
   const error = data?.error;
-  const message = typeof error?.message === "string" && error.message
+  const message = typeof error?.message === "string" && error.message.trim()
     ? error.message : `The service returned HTTP ${status}. Try again.`;
   if (error?.code !== "invalid_data" || !Array.isArray(error.details)) return message;
   const details = error.details.slice(0, 5).map((item) => {
@@ -93,6 +93,8 @@ export function createSession({onActivate, onReset}) {
     try {
       response = await fetch(path, options);
     } catch {
+      if (options.signal?.reason?.name === "TimeoutError")
+        throw new Error("The service took too long to respond. Try again.");
       throw new Error("Could not connect to the service. Check your connection and try again.");
     }
     if (requestEpoch !== epoch)
@@ -136,8 +138,11 @@ export function createSession({onActivate, onReset}) {
     }
     if (path === "/api/v1/session" && (typeof value?.principal?.owner_id !== "string" ||
         !value.principal.owner_id.trim() || !["admin", "user"].includes(value.principal.role) ||
-        typeof value.csrf_token !== "string" || !value.csrf_token.trim()))
-      throw new Error("The service returned an incomplete session. Try again.");
+        typeof value.csrf_token !== "string" || !value.csrf_token.trim())) {
+      const error = new Error("The service returned an incomplete session. Sign in again.");
+      error.invalidSession = true;
+      throw error;
+    }
     return value;
   }
 
@@ -185,6 +190,7 @@ export function createSession({onActivate, onReset}) {
         ? "This token was not accepted. Enter a valid access token to sign in." : error.message;
       description.hidden = false;
       $("token").setAttribute("aria-describedby", "token-hint login-error");
+      if (isTransientRequestError(error) && !$("token").value) $("token").value = token;
       if (error.status === 401 && !$("token").value) {
         $("token").setAttribute("aria-invalid", "true");
         if (document.activeElement === document.body || $("login-panel").contains(document.activeElement))
@@ -218,7 +224,7 @@ export function createSession({onActivate, onReset}) {
     window.history.replaceState(null, "", new URL("/", location.href));
     notice();
   });
-  async function start(retryDelay = 1000) {
+  async function start(retryDelay = 1000, retriedSession = false) {
     clearTimeout(restoreTimer);
     const workspace = epoch;
     let next;
@@ -226,10 +232,10 @@ export function createSession({onActivate, onReset}) {
       next = await json("/api/v1/session");
     } catch (error) {
       if (workspace !== epoch) return;
-      if (isTransientRequestError(error)) {
+      if (isTransientRequestError(error) || (error.invalidSession && !retriedSession)) {
         $("login-panel").hidden = true;
         notice("Reconnecting to the service…");
-        restoreTimer = setTimeout(() => void start(Math.min(30000, retryDelay * 2)), Math.max(retryDelay, error.retryAfter || 0));
+        restoreTimer = setTimeout(() => void start(Math.min(30000, retryDelay * 2), Boolean(error.invalidSession)), Math.max(retryDelay, error.retryAfter || 0));
         return;
       }
       reset();

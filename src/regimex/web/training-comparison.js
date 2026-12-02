@@ -253,7 +253,10 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
       request.abort();
       if (current !== view || document.hidden) return;
       view.scores = view.pair = null;
-      if (view.runs) render(view, view.runs);
+      if (error.status === 403 || error.status === 404) {
+        view.runs = view.overview = null;
+        content.replaceChildren();
+      } else if (view.runs) render(view, view.runs);
       setText(status, error.message);
       retry.hidden = false;
       if (isTransientRequestError(error)) {

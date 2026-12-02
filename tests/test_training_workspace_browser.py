@@ -214,6 +214,11 @@ class TrainingAPI:
                 ],
             },
             "benchmarks": {
+                "binding": {
+                    "benchmark_id": parse_qs(url.query).get("benchmark_id", ["selection-v1"])[0],
+                    "owner_id": "operator",
+                    "partition": "test",
+                },
                 "reservation": {
                     "benchmark_id": parse_qs(url.query).get("benchmark_id", ["selection-v1"])[0],
                     "selection_started_at": "2026-01-01",
@@ -2320,6 +2325,28 @@ def test_evaluation_only_displays_intervals_for_defined_scores(
         page.close()
 
 
+def test_narrow_evaluation_interval_retains_distinct_endpoints(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.actions.append(completed_run(EVALUATION_ID, "evaluation"))
+    report = evaluation_report()
+    report["confidence_intervals"] = {
+        "confidence_level": 0.95,
+        "experiment_count": 3,
+        "segment_macro_f1_percentile_interval": [0.600001, 0.600002],
+    }
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route(f"**/evaluations/{EVALUATION_ID}/result", lambda r: r.fulfill(json=report))
+    try:
+        page.goto(f"{ORIGIN}/training/{RUN_ID}")
+        expect(page.locator(".evaluation-score-interval")).to_contain_text(
+            "0.600001\N{EN DASH}0.600002"
+        )
+    finally:
+        page.close()
+
+
 def test_inspect_a_missed_validation_interval_on_its_price_grid(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
@@ -2384,6 +2411,14 @@ def test_inspect_a_missed_validation_interval_on_its_price_grid(browser: Any) ->
             figure.locator(".validation-example-grid svg").first.locator("path").get_attribute("d")
         )
         assert path and path.count("M") == 2
+        figure.get_by_text("Price at a step").click()
+        step = figure.get_by_role("spinbutton", name="Step")
+        expect(step).to_have_value("2")
+        expect(figure.locator("output")).to_have_text("102 USD / BTC")
+        step.fill("3")
+        expect(figure.locator("output")).to_have_text("Unavailable")
+        step.fill("6")
+        expect(figure.locator("output")).to_have_text("Choose a step from 1 to 5.")
         figure.get_by_text("Interval boundaries").click()
         expect(figure).to_contain_text("Prediction · Growth [0, 8)")
         expect(figure).to_contain_text(

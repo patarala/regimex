@@ -49,6 +49,13 @@ def test_mixed_market_example_is_a_valid_snapshot() -> None:
     with TestClient(app) as client:
         response = client.get("/examples/mixed-market.json")
         response.raise_for_status()
+        head = client.head("/examples/mixed-market.json")
+        assert head.status_code == 200 and head.content == b""
+        assert head.headers["content-length"] == str(len(response.content))
+        unchanged = client.get(
+            "/examples/mixed-market.json", headers={"If-None-Match": head.headers["etag"]}
+        )
+        assert unchanged.status_code == 304 and unchanged.content == b""
         assert response.headers["content-type"] == "application/json"
         snapshot = parse_export_v2(response.content)
         assert snapshot.time_grid.step_count == 256
@@ -124,6 +131,10 @@ def test_workspace_deep_links_serve_the_app_shell_only_on_known_routes() -> None
             page = client.get(path, follow_redirects=False)
             assert page.status_code == 200, path
             assert page.content == home.content
+            head = client.head(path)
+            assert head.status_code == 200 and head.content == b""
+            assert head.headers["content-length"] == str(len(home.content))
+            assert head.headers["etag"] == home.headers["etag"]
             assert page.headers["content-security-policy"] == policy
         for path in (
             "/training/not-a-run",
