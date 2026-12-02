@@ -1343,3 +1343,25 @@ def test_success_requires_a_matching_report_in_the_same_commit(
     assert summary.operation.state == "succeeded"
     assert summary.result_available and summary.report_available
     assert repository.get_analysis_report(_principal(), operation_id) == report
+
+
+def test_missing_snapshot_table_fails_schema_readiness_on_a_writable_database(
+    repository: DatabaseRepository, tmp_path: Path
+) -> None:
+    from regimex.service_diagnostics import diagnose
+
+    with repository.connection() as connection:
+        connection.execute("ALTER TABLE regimex_snapshots RENAME TO displaced_snapshots")
+    assert not repository.readiness()
+    assert not repository.readiness(require_writable=False)
+    checks = diagnose(
+        ServiceSettings(
+            database_dsn=SecretStr(repository._dsn),
+            database_schema=repository.schema,
+            object_root=tmp_path / "objects",
+            work_root=tmp_path / "work",
+        )
+    ).checks
+    status = {check.name: check.status for check in checks}
+    assert status["database"] == "passed"
+    assert status["schema"] == "failed"

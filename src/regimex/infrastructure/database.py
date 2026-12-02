@@ -201,8 +201,8 @@ class DatabaseRepository:
         try:
             with self.connection() as connection:
                 row = connection.execute(
-                    "SELECT to_regclass('alembic_version'), to_regclass('regimex_operations'), "
-                    "to_regclass('procrastinate_jobs')"
+                    "SELECT to_regclass('alembic_version'), to_regclass('regimex_snapshots'), "
+                    "to_regclass('regimex_operations'), to_regclass('procrastinate_jobs')"
                 ).fetchone()
                 if row is None or any(value is None for value in row):
                     return False
