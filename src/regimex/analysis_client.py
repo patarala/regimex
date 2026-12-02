@@ -114,6 +114,13 @@ async def _submit(
     if model_version != "active" and analysis.job.model.model_version_id != model_version:
         raise ValueError("The service accepted a different model version.")
     analysis.check_snapshot_metadata(export.source, export.instruments, export.time_grid.step_count)
+    if not analysis.instrument_ids:
+        analysis = analysis.model_copy(
+            update={
+                "instrument_ids": tuple(item.instrument_id for item in export.instruments),
+                "step_count": export.time_grid.step_count,
+            }
+        )
     return analysis, _ExportMetadata(
         export.source, export.instruments, export.time_grid.model_dump_json()
     )
@@ -124,6 +131,7 @@ async def _wait_for_success(
 ) -> _Analysis:
     path = f"analyses/{analysis_id}"
     receipt = status
+    known_grid = None
     while True:
         if status is None:
             status = _Analysis.model_validate_json(await request(client, path))
@@ -135,13 +143,22 @@ async def _wait_for_success(
             status.snapshot_id != receipt.snapshot_id
             or status.snapshot_sha256 != receipt.snapshot_sha256
             or status.source_identity != receipt.source_identity
-            or status.instrument_ids != receipt.instrument_ids
-            or status.step_count != receipt.step_count
             or status.job.model != receipt.job.model
             or status.job.operation_id != receipt.job.operation_id
         ):
             raise ValueError("The analysis job, snapshot or model changed while waiting.")
+        # Older API replicas can omit the grid. Pin the first grid supplied by
+        # any replica and carry it into the download if the last receipt omits it.
+        if status.instrument_ids:
+            grid = (status.instrument_ids, status.step_count)
+            if known_grid is not None and grid != known_grid:
+                raise ValueError("The analysis snapshot grid changed while waiting.")
+            known_grid = grid
         if status.job.state == "succeeded":
+            if known_grid is not None and not status.instrument_ids:
+                status = status.model_copy(
+                    update={"instrument_ids": known_grid[0], "step_count": known_grid[1]}
+                )
             return status
         if status.job.state == "failed":
             failure = status.job.failure

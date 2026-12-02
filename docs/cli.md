@@ -37,9 +37,9 @@ an ID, resume the download without submitting again:
 uv run --locked regimex analyze --analysis-id ANALYSIS_UUID --output var/analysis.html
 ```
 
-The CLI retries a status check or download up to twice after a connection
-failure or a temporary HTTP response (408, 429, 502, 503 or 504). It honors
-`Retry-After` within the overall time limit. Waiting stops after 300 seconds
+The CLI retries a status check, download or idempotent submission up to twice
+after a connection failure or a temporary HTTP response (408, 429, 502, 503 or 504). Snapshot retries reuse the exact export. Analysis and training retries
+reuse the original operation key. The CLI honors `Retry-After` within the overall time limit. Waiting stops after 300 seconds
 by default. Use `--timeout SECONDS` to change it. An accepted analysis
 continues on the server after you stop waiting.
 

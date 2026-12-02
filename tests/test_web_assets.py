@@ -3,6 +3,7 @@
 import hashlib
 from importlib.resources import files
 from pathlib import Path
+from typing import BinaryIO
 
 import pytest
 
@@ -12,6 +13,7 @@ pytest.importorskip("httpx2", reason="install the service-test group")
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from regimex.storage import open_binary_input
 from regimex.web import install_web_routes, report_runtime
 
 
@@ -167,3 +169,71 @@ def test_preview_preserves_documents_with_other_or_unavailable_runtimes(
     assert b"/assets/plotly/digest.js" in report_runtime.preview_html(document)
     monkeypatch.setattr(report_runtime, "plot_runtime", lambda: None)
     assert report_runtime.preview_html(document) is document
+
+
+def test_unchanged_browser_module_revalidation_reuses_bytes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import regimex.web as web
+
+    monkeypatch.setattr(web, "files", lambda package: tmp_path)
+    (tmp_path / "panel.js").write_bytes(b"export default 1")
+    app = FastAPI()
+    install_web_routes(app)
+    with TestClient(app) as client:
+        response = client.get("/assets/panel.js")
+        assert response.status_code == 200
+
+        def unexpected(*args: object, **kwargs: object) -> None:
+            pytest.fail("The unchanged file must not be read again")
+
+        monkeypatch.setattr(web, "open_binary_input", unexpected)
+        assert (
+            client.get(
+                "/assets/panel.js", headers={"If-None-Match": response.headers["etag"]}
+            ).status_code
+            == 304
+        )
+        head = client.head("/assets/panel.js")
+        assert head.status_code == 200 and not head.content
+        assert head.headers["content-length"] == str(len(response.content))
+
+
+def test_typo_in_plotting_asset_url_does_not_load_the_plotting_library(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import regimex.web as web
+
+    def unexpected() -> None:
+        pytest.fail("Invalid asset names do not need the plotting library")
+
+    monkeypatch.setattr(web, "plot_runtime", unexpected)
+    app = FastAPI()
+    install_web_routes(app)
+    with TestClient(app) as client:
+        assert client.get("/assets/plotly/missing.js").status_code == 404
+
+
+def test_atomic_module_replacement_during_lookup_returns_the_new_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import regimex.web as web
+
+    monkeypatch.setattr(web, "files", lambda package: tmp_path)
+    asset = tmp_path / "panel.js"
+    asset.write_bytes(b"old")
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"updated")
+
+    def replace_before_open(path: Path) -> BinaryIO:
+        if replacement.exists():
+            replacement.replace(path)
+        return open_binary_input(path)
+
+    monkeypatch.setattr(web, "open_binary_input", replace_before_open)
+    app = FastAPI()
+    install_web_routes(app)
+    with TestClient(app) as client:
+        response = client.get("/assets/panel.js")
+        assert response.status_code == 200 and response.content == b"updated"

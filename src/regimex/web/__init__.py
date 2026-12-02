@@ -1,13 +1,18 @@
 """Bundled standalone upload page; authentication stays at the API boundary."""
 
+import errno
 import hashlib
+import os
 import re
+import stat
+from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 
+from regimex.storage import open_binary_input
 from regimex.web.report_runtime import plot_runtime
 
 _CSP = (
@@ -27,6 +32,20 @@ _ASSET_NAME = re.compile(r"[a-z][a-z0-9_-]*\.(js|css)")
 _MEDIA_TYPES = {"js": "text/javascript", "css": "text/css"}
 
 
+def _identity(info: os.stat_result) -> tuple[int, ...]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@lru_cache(maxsize=64)
+def _installed_asset(path: Path, identity: tuple[int, ...]) -> tuple[bytes, str]:
+    with open_binary_input(path) as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or _identity(info) != identity:
+            raise OSError(errno.ESTALE, "Browser module changed during lookup")
+        body = stream.read()
+    return body, f'"{hashlib.sha256(body).hexdigest()}"'
+
+
 def _asset_response(
     request: Request, body: bytes, media_type: str, headers: dict[str, str]
 ) -> Response:
@@ -36,6 +55,10 @@ def _asset_response(
             tag.strip() in {etag, f"W/{etag}"} for tag in field.split(",")
         ):
             return Response(status_code=304, headers=headers)
+    if request.method == "HEAD":
+        return Response(
+            media_type=media_type, headers={**headers, "Content-Length": str(len(body))}
+        )
     return Response(body, media_type=media_type, headers=headers)
 
 
@@ -48,8 +71,10 @@ def install_web_routes(app: FastAPI) -> None:
             headers=_HEADERS,
         )
 
-    @app.get("/assets/plotly/{digest}.js", include_in_schema=False)
+    @app.api_route("/assets/plotly/{digest}.js", methods=["GET", "HEAD"], include_in_schema=False)
     def report_plotting_script(digest: str, request: Request) -> Response:
+        if not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise HTTPException(404, "Plotting runtime was not found.")
         runtime = plot_runtime()
         if runtime is None or digest != runtime.digest:
             raise HTTPException(404, "Plotting runtime was not found.")
@@ -83,19 +108,34 @@ def install_web_routes(app: FastAPI) -> None:
     ):
         app.add_api_route(path, standalone, methods=["GET"], include_in_schema=False)
 
-    @app.get("/assets/{name}", include_in_schema=False)
+    @app.api_route("/assets/{name}", methods=["GET", "HEAD"], include_in_schema=False)
     def asset(name: str, request: Request) -> Response:
         match = _ASSET_NAME.fullmatch(name)
         if match is None:
             raise HTTPException(404, "Asset was not found.")
         resource = files("regimex.web").joinpath(name)
-        if not resource.is_file() or (isinstance(resource, Path) and resource.is_symlink()):
-            raise HTTPException(404, "Asset was not found.")
         try:
-            body = resource.read_bytes()
-        except FileNotFoundError, IsADirectoryError:
-            # A release may replace the file between lookup and read.
+            if isinstance(resource, Path):
+                for attempt in range(2):
+                    info = resource.lstat()
+                    if not stat.S_ISREG(info.st_mode):
+                        raise FileNotFoundError(name)
+                    try:
+                        body, etag = _installed_asset(resource, _identity(info))
+                        break
+                    except OSError as error:
+                        if error.errno != errno.ESTALE or attempt:
+                            raise
+            else:
+                body = resource.read_bytes()
+                etag = f'"{hashlib.sha256(body).hexdigest()}"'
+        except OSError as error:
+            if error.errno == errno.ESTALE:
+                raise HTTPException(
+                    503, "Browser module is being updated.", headers={"Retry-After": "1"}
+                ) from None
+            if error.errno not in (None, errno.ENOENT, errno.EISDIR, errno.ELOOP):
+                raise
             raise HTTPException(404, "Asset was not found.") from None
-        etag = f'"{hashlib.sha256(body).hexdigest()}"'
         headers = {**_HEADERS, "Cache-Control": "no-cache", "ETag": etag}
         return _asset_response(request, body, _MEDIA_TYPES[match[1]], headers)

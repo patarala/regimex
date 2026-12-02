@@ -682,8 +682,6 @@ def test_submission_replay_after_lost_response(
     mock_http(monkeypatch, service)
     submit = [*command, "--input", str(EXPORT)]
     result = CliRunner().invoke(app, submit)
-    assert result.exit_code == 1 and keys[0] in result.output
-    result = CliRunner().invoke(app, [*submit, "--idempotency-key", keys[0]])
     assert result.exit_code == 0, result.output
     assert keys[0] == keys[1] and (tmp_path / "report.html").read_bytes() == HTML
 
@@ -730,3 +728,81 @@ def test_report_download_rejects_an_unrelated_html_page(
     result = CliRunner().invoke(app, [*command, "--analysis-id", ANALYSIS_ID])
     assert result.exit_code == 1 and "report attachment" in result.output
     assert not (tmp_path / "report.html").exists()
+
+
+def test_snapshot_intake_retries_the_exact_export_after_replacement(
+    command: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uploads: list[bytes] = []
+
+    def service(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path.endswith("/snapshots"):
+            uploads.append(request.content)
+            if len(uploads) == 1:
+                return reply(503, {})
+            return reply(
+                201, {"snapshot_id": SNAPSHOT_ID, "content_sha256": PREDICTION.snapshot_sha256}
+            )
+        return reply(200, HTML) if request.method == "GET" else reply(202, status_for("succeeded"))
+
+    mock_http(monkeypatch, service)
+    result = CliRunner().invoke(app, [*command, "--input", str(EXPORT)])
+    assert result.exit_code == 0, result.output
+    assert uploads == [EXPORT.read_bytes()] * 2
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_mixed_version_replicas_preserve_the_first_known_snapshot_grid(
+    command: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    conflict: bool,
+) -> None:
+    legacy = status_for("queued")
+    legacy.pop("instrument_ids")
+    legacy.pop("step_count")
+    current = status_for("running")
+    final = status_for("succeeded", step_count=PREDICTION.time_grid.step_count + 1)
+    if not conflict:
+        final.pop("instrument_ids")
+        final.pop("step_count")
+    receipts = iter([legacy, current, final])
+
+    def service(request: httpx2.Request) -> httpx2.Response:
+        return reply(200, HTML if request.url.path.endswith("/report") else next(receipts))
+
+    async def immediate(_seconds: float) -> None:
+        pass
+
+    monkeypatch.setattr(asyncio, "sleep", immediate)
+    mock_http(monkeypatch, service)
+    result = CliRunner().invoke(app, [*command, "--analysis-id", ANALYSIS_ID])
+    assert result.exit_code == int(conflict), result.output
+    if conflict:
+        assert "grid changed" in result.output
+
+
+def test_html_polling_checks_the_submitted_grid_after_an_older_intake(
+    command: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def service(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path.endswith("/snapshots"):
+            return reply(
+                201, {"snapshot_id": SNAPSHOT_ID, "content_sha256": PREDICTION.snapshot_sha256}
+            )
+        if request.method == "POST":
+            receipt = status_for("queued")
+            receipt.pop("instrument_ids")
+            receipt.pop("step_count")
+            return reply(202, receipt)
+        assert not request.url.path.endswith("/report")
+        return reply(200, status_for("succeeded", step_count=PREDICTION.time_grid.step_count + 1))
+
+    async def immediate(_seconds: float) -> None:
+        pass
+
+    monkeypatch.setattr(asyncio, "sleep", immediate)
+    mock_http(monkeypatch, service)
+    result = CliRunner().invoke(app, [*command, "--input", str(EXPORT)])
+    assert result.exit_code == 1 and "grid changed" in result.output

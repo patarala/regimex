@@ -21,7 +21,7 @@ from regimex.auth_contracts import canonical_origin
 from regimex.storage import read_file
 
 _JSON_LIMIT = 64 * 1024
-_RETRYABLE_READ_STATUSES = {408, 429, 502, 503, 504}
+_TRANSIENT_STATUSES = {408, 429, 502, 503, 504}
 
 
 def service_origin(value: str) -> str:
@@ -164,11 +164,14 @@ async def request(
     attempt = 0
     while True:
         attempt += 1
-        may_retry = method == "GET" and attempt < 3
+        # Snapshot intake deduplicates the exact export within its owner. Other
+        # writes may only be replayed with the original operation key.
+        replayable = method == "GET" or key is not None or path == "snapshots"
+        may_retry = replayable and attempt < 3
         delay = float(attempt)
         try:
             async with client.stream(method, path, headers=headers, content=content) as response:
-                if not may_retry or response.status_code not in _RETRYABLE_READ_STATUSES:
+                if not may_retry or response.status_code not in _TRANSIENT_STATUSES:
                     return await _checked_body(
                         response, expected_status, media_type, limit, attachment
                     )
