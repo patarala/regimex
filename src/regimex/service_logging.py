@@ -2,11 +2,12 @@
 
 import json
 import logging
+import math
 import os
 import re
 import time
 import warnings
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -14,7 +15,8 @@ from urllib.parse import unquote, urlsplit
 from uuid import UUID, uuid4
 
 if TYPE_CHECKING:
-    from fastapi import FastAPI, Request, Response
+    from fastapi import FastAPI
+    from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
     from regimex.service_settings import ServiceSettings
 
@@ -79,6 +81,9 @@ class RedactingJSONFormatter(logging.Formatter):
             "route",
             "status",
             "duration_ms",
+            "headers_ms",
+            "bytes_sent",
+            "response_complete",
             "attempt",
             "child_process_ms",
             "predictor_reused",
@@ -92,8 +97,10 @@ class RedactingJSONFormatter(logging.Formatter):
             "resource_id",
         ):
             value = getattr(record, name, None)
+            if isinstance(value, float) and not math.isfinite(value):
+                continue
             if isinstance(value, (str, int, float, bool)):
-                item[name] = self._redact(value) if isinstance(value, str) else value
+                item[name] = self._redact(value)[:1024] if isinstance(value, str) else value
         if record.exc_info and record.exc_info[0] is not None:
             item["exception_type"] = record.exc_info[0].__name__
         return json.dumps(item, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
@@ -134,26 +141,51 @@ def service_logging(settings: ServiceSettings) -> Iterator[None]:
 
 def install_http_logging(app: FastAPI) -> None:
     """Log route templates and timing, never caller-supplied URLs or identities."""
-    logger = logging.getLogger("regimex.http")
+    app.add_middleware(_RequestLog)
 
-    @app.middleware("http")
-    async def request_log(
-        request: Request, call_next: Callable[[Request], Awaitable[Response]]
-    ) -> Response:
+
+class _RequestLog:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        from starlette.datastructures import MutableHeaders
+
+        state = scope.setdefault("state", {})
         start = time.monotonic()
         request_id = uuid4().hex
-        request.state.request_id = request_id
+        state["request_id"] = request_id
         status = 500
+        sent = 0
+        headers_at = finished_at = None
+        delegated_file = False
+
+        async def record_response(message: Message) -> None:
+            nonlocal status, sent, headers_at, finished_at, delegated_file
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["X-Request-ID"] = request_id
+                status = message["status"]
+            await send(message)
+            if message["type"] == "http.response.start":
+                headers_at = time.monotonic()
+            elif message["type"] == "http.response.body":
+                sent += len(message.get("body", b""))
+                if not message.get("more_body", False):
+                    finished_at = time.monotonic()
+            elif message["type"] == "http.response.pathsend":
+                delegated_file = True
+                finished_at = time.monotonic()
+
         try:
-            response = await call_next(request)
-            status = response.status_code
-            response.headers["X-Request-ID"] = request_id
-            return response
+            await self.app(scope, receive, record_response)
         finally:
-            route = getattr(request.scope.get("route"), "path", "[unmatched]")
+            route = getattr(scope.get("route"), "path", "[unmatched]")
             method = (
-                request.method
-                if request.method in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+                scope["method"]
+                if scope["method"] in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
                 else "OTHER"
             )
             fields: dict[str, str | int | float] = {
@@ -161,28 +193,35 @@ def install_http_logging(app: FastAPI) -> None:
                 "method": method,
                 "route": route,
                 "status": status,
-                "duration_ms": round((time.monotonic() - start) * 1000, 3),
+                "response_complete": finished_at is not None,
+                "duration_ms": round(((finished_at or time.monotonic()) - start) * 1000, 3),
                 "request_id": request_id,
             }
-            principal = getattr(request.state, "principal", None)
+            if not delegated_file:
+                fields["bytes_sent"] = sent
+            if headers_at is not None:
+                fields["headers_ms"] = round((headers_at - start) * 1000, 3)
+            principal = state.get("principal")
             if principal is not None and principal.role == "integration":
                 fields["token_id"] = str(principal.token_id)
                 if principal.integration_id is not None:
                     fields["integration_id"] = str(principal.integration_id)
             for name in ("integration_id", "token_id"):
-                identity = getattr(request.state, name, None)
+                identity = state.get(name)
                 if isinstance(identity, UUID):
                     fields[name] = str(identity)
-            operation_id = getattr(request.state, "operation_id", None)
+            operation_id = state.get("operation_id")
             if isinstance(operation_id, UUID):
                 fields["operation_id"] = str(operation_id)
-            for name in ("analysis_id", "operation_id", "snapshot_id"):
-                value = request.path_params.get(name)
+            for name in ("analysis_id", "operation_id", "snapshot_id", "run_id", "benchmark_id"):
+                value = scope.get("path_params", {}).get(name)
                 if value is not None:
                     with suppress(ValueError):
                         fields["resource_id"] = str(UUID(str(value)))
                     break
-            logger.info(
-                "HTTP request completed",
+            logging.getLogger("regimex.http").info(
+                "HTTP request completed"
+                if finished_at is not None
+                else "HTTP response interrupted",
                 extra=fields,
             )

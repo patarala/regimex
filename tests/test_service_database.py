@@ -1396,6 +1396,7 @@ def test_missing_snapshot_table_fails_schema_readiness_on_a_writable_database(
     status = {check.name: check.status for check in checks}
     assert status["database"] == "passed"
     assert status["schema"] == "failed"
+    assert status["intake_permissions"] == "skipped"
 
 
 def test_claim_checks_the_document_against_the_locked_operation(

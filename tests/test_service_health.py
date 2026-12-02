@@ -167,14 +167,19 @@ def test_exact_worker_heartbeat_stale_death_unregister_and_database_unavailable(
             ).fetchone() == ("analysis", 1)
         assert queue_status(database, "analysis", stale_seconds=3).state == "available"
         assert not worker_healthy(value, "admin")
-        # Suspend this exact queue process. A different registered worker cannot
-        # satisfy the probe; the actual queue-library heartbeat must become stale.
+        # The local probe sees the suspended process directly. Other nodes must
+        # wait for its last database heartbeat to expire.
         child.send_signal(signal.SIGSTOP)
         try:
             deadline = time.monotonic() + 5
             while worker_healthy(value, "analysis") and time.monotonic() < deadline:
                 time.sleep(0.05)
             assert not worker_healthy(value, "analysis")
+            while (
+                queue_status(database, "analysis", stale_seconds=3).state == "available"
+                and time.monotonic() < deadline
+            ):
+                time.sleep(0.05)
             assert queue_status(database, "analysis", stale_seconds=3).state == "unavailable"
         finally:
             child.send_signal(signal.SIGCONT)
@@ -380,6 +385,7 @@ def test_doctor_reports_missing_model_and_workers_without_private_connection_det
     checks = {item["name"]: item for item in report["checks"]}
     assert report["healthy"] is False
     assert checks["database"]["status"] == checks["schema"]["status"] == "passed"
+    assert checks["intake_permissions"]["status"] == "passed"
     assert checks["storage"]["status"] == "passed"
     assert checks["active_model"]["status"] == checks["analysis_queue"]["status"] == "failed"
     assert checks["model_load"]["status"] == "skipped"
@@ -425,6 +431,15 @@ def certificate(root: Path, name: str) -> tuple[Path, Path]:
     "response",
     [
         b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + b"[" * 1850 + b"]" * 1850,
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+        b'{"database":false,"database":true,"status":"ready"}',
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: -1\r\n\r\n"
+        b'{"database":true,"status":"ready"}',
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+        + b"9" * 5000
+        + b'\r\n\r\n{"database":true,"status":"ready"}',
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\n\r\n"
+        b'{"database":true,"status":"ready"}',
         b"Incomplete HTTP status line\r\n",
         b'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{"status":"ready","database":true}',
         b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
@@ -614,3 +629,70 @@ def test_non_utf8_linux_process_name_preserves_worker_identity(
     monkeypatch.setattr(Path, "read_bytes", lambda path: b"321 (worker) S")
     with pytest.raises(ValueError, match="start time"):
         _process_identity(321)
+
+
+def test_readiness_headers_cannot_extend_the_entire_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    from regimex import service_health
+
+    config = ServiceSettings(
+        database_dsn=SecretStr("unused"), public_origin="http://127.0.0.1", allow_loopback_http=True
+    )
+    client, server = socket.socketpair()
+    with client, server:
+        server.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n")
+        monkeypatch.setattr(socket, "create_connection", lambda *args, **kwargs: client)
+        monkeypatch.setattr(service_health, "PROBE_TIMEOUT_SECONDS", 0.1)
+
+        def finish() -> None:
+            # Release even if a regression removes the total timeout.
+            try:
+                server.sendall(b'\r\n{"status":"ready","database":true}')
+                server.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+        delayed = threading.Timer(1, finish)
+        delayed.start()
+        try:
+            assert not api_healthy(config, component="ready", port=8000)
+        finally:
+            delayed.cancel()
+            delayed.join()
+
+
+def test_http_log_counts_only_delivered_chunks_and_records_interruption(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import asyncio
+
+    from starlette.types import Message, Receive, Scope, Send
+
+    from regimex.service_logging import _RequestLog
+
+    async def simulate(interrupted: bool) -> None:
+        async def handler(scope: Scope, receive: Receive, send: Send) -> None:
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"one", "more_body": True})
+            await send({"type": "http.response.body", "body": b"two"})
+
+        async def send(message: Message) -> None:
+            if "headers" in message:
+                assert dict(message["headers"])[b"x-request-id"]
+            if interrupted and message.get("body") == b"two":
+                raise OSError("receiver disconnected")
+
+        async def receive() -> Message:
+            return {"type": "http.disconnect"}
+
+        await _RequestLog(handler)({"type": "http", "method": "GET"}, receive, send)
+
+    with caplog.at_level(logging.INFO, logger="regimex.http"):
+        asyncio.run(simulate(False))
+        with pytest.raises(OSError):
+            asyncio.run(simulate(True))
+    success, incomplete = caplog.records[-2:]
+    assert vars(success)["response_complete"] and vars(success)["bytes_sent"] == 6
+    assert not vars(incomplete)["response_complete"] and vars(incomplete)["bytes_sent"] == 3
+    assert 0 <= vars(success)["headers_ms"] <= vars(success)["duration_ms"]

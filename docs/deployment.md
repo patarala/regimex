@@ -323,9 +323,10 @@ docker compose --profile ops run --rm ops service doctor
 
 From a source checkout, use `uv run --locked --extra service --extra ml regimex
 service doctor`; add `--extra s3` when configured. Checks cover connectivity,
-schema/restore readiness, readable storage, the active model, fresh workers for
-each queue and restoration of the model's verified weights/preprocessing in an
-isolated local child. Add `--json` for machine-readable output. A required failed
+transaction mode, schema and restore readiness, intake grants, readable storage,
+the active model, fresh workers for each queue and loading the model's verified
+weights and preprocessing in an isolated local process. Add `--json` for
+machine-readable output. A required failed
 or skipped check exits with status 1. The command does not change jobs or
 publication and does not test remote worker environments or prediction quality.
 

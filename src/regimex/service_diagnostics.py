@@ -2,6 +2,7 @@
 
 import tempfile
 import time
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -75,24 +76,35 @@ def diagnose(settings: ServiceSettings) -> DiagnosticReport:
         settings.database_dsn.get_secret_value(), schema=settings.database_schema
     )
     connected = False
+    writable = False
+    grants: bool | None = None
     try:
         with psycopg.connect(
             settings.database_dsn.get_secret_value(), connect_timeout=5
         ) as connection:
-            writable = repository.accepts_writes(connection)
-        connected = True
+            connected = True
+            # Keep role and transaction settings supplied by the operator's DSN.
+            connection.execute("SET LOCAL statement_timeout = '10s'")
+            connection.execute("SET LOCAL lock_timeout = '5s'")
+            writable = connection.execute("SHOW transaction_read_only").fetchone() == ("off",)
+            if writable:
+                # The target schema may be incomplete while PostgreSQL is reachable.
+                with suppress(psycopg.Error):
+                    grants = repository.accepts_writes(connection)
         record(
             "database",
             "passed" if writable else "failed",
             "PostgreSQL accepts writable transactions."
             if writable
-            else "PostgreSQL is read-only for this service. Check the primary and role grants.",
+            else "PostgreSQL is read-only. Check the primary and session settings.",
         )
     except psycopg.Error, OSError:
         record(
             "database",
             "failed",
-            "PostgreSQL is unavailable. Check the database service and credentials.",
+            "PostgreSQL is reachable, but its transaction mode could not be verified."
+            if connected
+            else "PostgreSQL is unavailable. Check the database service and credentials.",
         )
     current_schema = connected and repository.readiness(require_writable=False)
     record(
@@ -104,13 +116,25 @@ def diagnose(settings: ServiceSettings) -> DiagnosticReport:
         if connected
         else "Database connectivity is required to check the schema.",
     )
+    if not current_schema or not writable:
+        record(
+            "intake_permissions", "skipped", "A writable database and current schema are required."
+        )
+    elif grants is True:
+        record("intake_permissions", "passed", "The service role can write intake records.")
+    elif grants is False:
+        record(
+            "intake_permissions", "failed", "Check the service role's table and sequence grants."
+        )
+    else:
+        record("intake_permissions", "failed", "The service role's grants could not be verified.")
     store: ObjectStore | None = None
     try:
         candidate = create_object_store(settings)
         candidate.inventory()
         store = candidate
         record("storage", "passed", "Storage configuration and bounded inventory are readable.")
-    except OSError, ValueError, RuntimeError:
+    except OSError, ValueError, RuntimeError, psycopg.Error:
         record(
             "storage",
             "failed",
@@ -123,7 +147,7 @@ def diagnose(settings: ServiceSettings) -> DiagnosticReport:
             record(
                 "active_model",
                 "passed" if model is not None else "failed",
-                "An active model version is configured."
+                f"Active model: {model.model_version_id!r}."
                 if model is not None
                 else "No active model is configured. Register and activate a model first.",
             )
@@ -155,16 +179,29 @@ def diagnose(settings: ServiceSettings) -> DiagnosticReport:
     if model is not None and store is not None:
         try:
             _model_probe(settings, store, model)
-            record(
-                "model_load",
-                "passed",
-                "The active model restored successfully in a local isolated process. "
-                "Remote worker capability was not tested.",
-            )
+            if repository.get_active_model() != model:
+                record(
+                    "model_load",
+                    "failed",
+                    "The active model changed during the probe. Rerun doctor.",
+                )
+            else:
+                record(
+                    "model_load",
+                    "passed",
+                    "The active model restored successfully in a local isolated process. "
+                    "Remote worker capability was not tested.",
+                )
         except ComputationFailure as error:
             record("model_load", "failed", error.failure.message)
         except TimeBudgetExceeded as error:
             record("model_load", "failed", str(error))
+        except psycopg.Error:
+            record(
+                "model_load",
+                "failed",
+                "Database coordination was unavailable during the model probe.",
+            )
         except OSError, ValueError, RuntimeError, RegistryError:
             record(
                 "model_load",

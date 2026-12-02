@@ -2,13 +2,13 @@
 
 import fcntl
 import ipaddress
-import json
 import os
 import socket
 import ssl
 import stat
+import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from http.client import HTTPException, HTTPResponse
 from pathlib import Path
@@ -24,8 +24,11 @@ from pydantic import AwareDatetime, Field
 from regimex.contracts import StrictModel
 from regimex.diagnostic_contracts import QueueName, QueueStatus
 from regimex.infrastructure.database import DatabaseRepository
+from regimex.json_input import decode_json
 from regimex.service_settings import ServiceSettings
 from regimex.storage import json_bytes, open_binary_input
+
+PROBE_TIMEOUT_SECONDS = 5
 
 
 class WorkerIdentity(StrictModel):
@@ -50,6 +53,8 @@ def _process_identity(pid: int) -> tuple[str, str]:
         raise ValueError("worker process stat has no start time")
     if fields[0] == b"Z":
         raise ValueError("worker process is a zombie")
+    if fields[0] in {b"T", b"t", b"X", b"x"}:
+        raise ValueError("worker process is stopped or dead")
     return boot, fields[19].decode("ascii")
 
 
@@ -138,8 +143,12 @@ def worker_health_lease(settings: ServiceSettings, queue: QueueName) -> Iterator
             raise ValueError(
                 "this queue already has a worker using the configured work directory"
             ) from None
-        worker_identity_path(settings, queue).unlink(missing_ok=True)
-        yield
+        path = worker_identity_path(settings, queue)
+        path.unlink(missing_ok=True)
+        try:
+            yield
+        finally:
+            path.unlink(missing_ok=True)
     finally:
         os.close(descriptor)
 
@@ -173,8 +182,11 @@ class TrackedJobManager(JobManager):
                 slots=self.slots,
             )
             write_worker_identity(self.settings, self.queue, worker_id)
-        except BaseException:
-            await super().unregister_worker(worker_id)
+        except BaseException as error:
+            try:
+                await super().unregister_worker(worker_id)
+            except Exception as cleanup:
+                error.add_note(f"Worker registration cleanup failed ({type(cleanup).__name__}).")
             raise
         return worker_id
 
@@ -240,6 +252,25 @@ def analysis_queue_status(repository: DatabaseRepository, *, stale_seconds: int)
     return queue_status(repository, "analysis", stale_seconds=stale_seconds)
 
 
+@contextmanager
+def _response_deadline(connection: socket.socket) -> Iterator[None]:
+    # A per-read socket timeout starts over after each header or chunk. Shutdown
+    # via a duplicate descriptor also interrupts TLS after wrap_socket takes ownership.
+    with connection.dup() as control:
+
+        def interrupt() -> None:
+            with suppress(OSError):
+                control.shutdown(socket.SHUT_RDWR)
+
+        timer = threading.Timer(PROBE_TIMEOUT_SECONDS, interrupt)
+        timer.start()
+        try:
+            yield
+        finally:
+            timer.cancel()
+            timer.join()
+
+
 def api_healthy(
     settings: ServiceSettings,
     *,
@@ -261,7 +292,10 @@ def api_healthy(
             loopback = host == "localhost"
         connect_host = host if loopback else "127.0.0.1"
     try:
-        with socket.create_connection((connect_host, port), timeout=5) as raw:
+        with (
+            socket.create_connection((connect_host, port), timeout=PROBE_TIMEOUT_SECONDS) as raw,
+            _response_deadline(raw),
+        ):
             connection = raw
             if origin.scheme == "https":
                 context = ssl.create_default_context(
@@ -278,16 +312,33 @@ def api_healthy(
                 with HTTPResponse(connection) as response:
                     response.begin()
                     length = response.length
+                    lengths = response.headers.get_all("Content-Length", [])
+                    encodings = response.headers.get_all("Transfer-Encoding", [])
                     if (
                         response.status != 200
+                        or len(response.headers.get_all("Content-Type", [])) != 1
                         or response.headers.get_content_type() != "application/json"
+                        or (
+                            lengths
+                            and (
+                                len(lengths) != 1
+                                or length is None
+                                or not lengths[0].isascii()
+                                or not lengths[0].isdecimal()
+                            )
+                        )
+                        or (
+                            encodings and (lengths or [v.lower() for v in encodings] != ["chunked"])
+                        )
+                        or response.headers.get("Content-Encoding", "identity").lower()
+                        != "identity"
                         or (length is not None and length > 4096)
                     ):
                         return False
                     payload = response.read(4097)
                     if len(payload) > 4096 or (length is not None and len(payload) != length):
                         return False
-                data = json.loads(payload)
+                data = decode_json(payload)
                 return isinstance(data, dict) and (
                     data.get("database") is True and data.get("status") == "ready"
                     if component == "ready"

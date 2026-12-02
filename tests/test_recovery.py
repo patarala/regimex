@@ -185,6 +185,7 @@ def test_read_only_database_blocks_service_readiness_but_preserves_diagnostics(
     )
     checks = {check.name: check for check in diagnose(settings).checks}
     assert checks["database"].status == "failed" and "read-only" in checks["database"].message
+    assert checks["intake_permissions"].status == "skipped"
     assert checks["schema"].status == checks["storage"].status == "passed"
 
 
@@ -1794,7 +1795,9 @@ def test_read_only_service_role_on_primary_fails_readiness_and_doctor(
             work_root=tmp_path / "work",
         )
     ).checks
-    assert {check.name: check.status for check in checks}["database"] == "failed"
+    status = {check.name: check.status for check in checks}
+    assert status["database"] == status["schema"] == "passed"
+    assert status["intake_permissions"] == "failed"
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux process-group supervision")
@@ -1851,3 +1854,16 @@ def test_restore_checks_store_capacity_before_creating_database_tables(
         assert connection.execute("SELECT to_regnamespace(%s)", (target.schema,)).fetchone() == (
             None,
         )
+
+
+def test_generation_rotation_preserves_omitted_snapshot_metadata() -> None:
+    from test_admin_repository import dataset_records
+
+    _, (snapshot, *_), _ = dataset_records()
+    original = snapshot.model_dump(mode="json", exclude={"instrument_ids", "step_count"})
+    restored = snapshot.object.model_copy(update={"version_id": "restored-generation"})
+    rewritten = recovery._rewrite_document(
+        "regimex_snapshots", original, {restored.key: restored}, {restored.key: snapshot.object}
+    )
+    assert rewritten == {**original, "object": restored.model_dump(mode="json")}
+    assert original["object"]["version_id"] == snapshot.object.version_id
