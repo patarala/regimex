@@ -28,6 +28,13 @@ INPUT_KINDS = {
 }
 
 
+def publish_json(path, value):
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        staged = Path(directory) / path.name
+        write_json(staged, value)
+        staged.replace(path)
+
+
 def journey_summary(metrics):
     counts = {
         "requested": "journey_jobs_requested",
@@ -36,6 +43,7 @@ def journey_summary(metrics):
         "cancelled": "journey_jobs_cancelled",
         "capacity_refusals": "journey_capacity_refusals",
         "verified_iterations": "journeys_verified",
+        "idle_owners": "idle_owners_after_journey",
     }
 
     def value(metric, field):
@@ -89,6 +97,8 @@ def collect_journey_evidence(out: Path, profile: str, *, interrupted: bool = Fal
                 )
             stream.close()
             Path(stream.name).replace(out / "verified.jsonl")
+    elif (out / "verified.jsonl").exists():
+        marker_error = "Verification log is missing; the previous list could not be reconciled"
     summary = out / "summary.json"
     summary_error = None
     metrics = {}
@@ -101,7 +111,7 @@ def collect_journey_evidence(out: Path, profile: str, *, interrupted: bool = Fal
         except ValueError as error:
             summary_error = error
     results = journey_summary(metrics)
-    write_json(out / "journey.json", results)
+    publish_json(out / "journey.json", results)
     if summary_error is not None:
         raise ValueError(f"Invalid k6 summary: {summary_error}") from summary_error
     if marker_error:
@@ -117,20 +127,21 @@ def run_journey(
     inputs = out / "inputs"
     inputs.mkdir()
     required = INPUT_KINDS[profile]
-    seeds = {}
     unique_seeds = secrets.SystemRandom().sample(range(2**32), len(required))
-    for kind, seed in zip(required, unique_seeds, strict=True):
-        steps = 4096 if kind == "long" else 256
-        instruments = 2 if kind == "long" else 1
-        market = sample_snapshot(seed=seed, steps=steps, instruments=instruments)
-        write_json(inputs / f"{kind}.json", market.model_dump(mode="json"))
-        seeds[kind] = {
+    seeds = {
+        kind: {
             "seed": seed,
-            "steps": steps,
-            "instruments": instruments,
-            "content_sha256": market.content_sha256,
+            "steps": 4096 if kind == "long" else 256,
+            "instruments": 2 if kind == "long" else 1,
         }
-    write_json(out / "inputs.json", seeds)
+        for kind, seed in zip(required, unique_seeds, strict=True)
+    }
+    publish_json(out / "inputs.json", seeds)
+    for kind, settings in seeds.items():
+        market = sample_snapshot(**settings)
+        publish_json(inputs / f"{kind}.json", market.model_dump(mode="json"))
+        settings["content_sha256"] = market.content_sha256
+        publish_json(out / "inputs.json", seeds)
     limits = {**env, "REGIMEX_LOAD_JOURNEY": profile, "REGIMEX_LOAD_DIR": str(inputs.resolve())}
     try:
         with (out / "k6.log").open("wb") as log:
@@ -187,6 +198,13 @@ def run_journey(
         raise ValueError("Submitted jobs do not match verified, cancelled and refused outcomes")
     if type(results["http_failures"]) is not int or results["http_failures"] != 0:
         raise ValueError("The journey requires a recorded zero HTTP failure count")
+    expected_iterations = 12 if profile == "browse" else 1
+    if results["verified_iterations"] != expected_iterations:
+        raise ValueError(f"{profile} requires {expected_iterations} completed iterations")
+    if type(results["idle_owners"]) is not int or results["idle_owners"] != 2:
+        raise ValueError("The journey must finish with two idle owners")
+    if bool(cancelled) != (profile == "cancel") or (refusals and profile != "burst"):
+        raise ValueError("The verified outcomes do not exercise the requested journey")
     median, p95 = results["result_median_ms"], results["result_p95_ms"]
     if (
         any(

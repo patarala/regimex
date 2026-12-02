@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from uuid import UUID
 
@@ -29,6 +30,22 @@ def recorded_phases(path: Path) -> dict[UUID, str]:
 
 
 def collect_acceptances(directory: Path, phase: str) -> None:
+    # Concurrent phases append to the same manifest. A phase must see everything
+    # committed by the previous writer before checking whether an ID is new.
+    with (directory / ".jobs.lock").open("a+b") as lock:
+        if sys.platform == "win32":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        _collect_locked(directory, phase)
+
+
+def _collect_locked(directory: Path, phase: str) -> None:
     console = directory / f"{phase}-console.log"
     jobs_path = directory / "jobs.jsonl"
     previous = recorded_phases(jobs_path)

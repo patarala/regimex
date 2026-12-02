@@ -1,6 +1,5 @@
 """Join accepted analysis IDs to operator-side queue and child timings."""
 
-import json
 import os
 import statistics
 import sys
@@ -14,6 +13,7 @@ from uuid import UUID
 
 from regimex.infrastructure.analysis_timings import QueueActivity, queue_activity
 from regimex.infrastructure.database import DatabaseRepository
+from regimex.json_input import decode_json
 from regimex.storage import write_json
 
 CHILD_METRICS = ("child_process", "model_load", "prediction", "report")
@@ -41,10 +41,10 @@ class AnalysisTiming:
 
 def submissions(path: Path) -> dict[UUID, str]:
     jobs: dict[UUID, str] = {}
-    with path.open() as stream:
+    with path.open("rb") as stream:
         for line_number, line in enumerate(stream, start=1):
             try:
-                item = json.loads(line)
+                item = decode_json(line)
                 if not isinstance(item, dict) or not isinstance(item.get("analysis_id"), str):
                     raise ValueError
                 job = UUID(item["analysis_id"])
@@ -68,7 +68,7 @@ def child_records(
         with path.open("rb") as stream:
             for line in stream:
                 try:
-                    record = json.loads(line)
+                    record = decode_json(line)
                 except ValueError, RecursionError:
                     continue
                 if (

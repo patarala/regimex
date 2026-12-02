@@ -28,6 +28,7 @@ import psycopg
 from regimex import __version__
 from regimex.application.load_timings import duration_ms
 from regimex.data_catalog import content_hash
+from regimex.json_input import decode_json
 from regimex.model_bundles import MAX_BUNDLE_MANIFEST_BYTES, ModelBundle
 from regimex.model_registry import InferenceRuntime, read_inference_runtime
 from regimex.storage import digest, read_file, write_json
@@ -302,19 +303,26 @@ def phase(config, cell, env, name):
 
 
 def summarize(cell, name, peak_bytes, arrival_seconds):
-    metrics = json.loads((cell / f"{name}.json").read_bytes())["metrics"]
+    metrics = decode_json((cell / f"{name}.json").read_bytes())["metrics"]
     starts, finishes, accounted = [], [], []
-    with (cell / f"{name}-points.jsonl").open() as stream:
+    event_lists = {
+        "analyses_started": starts,
+        "analyses_verified": finishes,
+        "analyses_accounted": accounted,
+    }
+    with (cell / f"{name}-points.jsonl").open("rb") as stream:
         for line in stream:
-            point = json.loads(line)
-            if point["type"] != "Point" or point["data"]["value"] <= 0:
+            point = decode_json(line)
+            if point["type"] != "Point" or point["metric"] not in event_lists:
                 continue
-            if point["metric"] == "analyses_started":
-                starts.append(datetime.fromisoformat(point["data"]["time"]))
-            elif point["metric"] == "analyses_verified":
-                finishes.append(datetime.fromisoformat(point["data"]["time"]))
-            elif point["metric"] == "analyses_accounted":
-                accounted.append(datetime.fromisoformat(point["data"]["time"]))
+            value = point["data"]["value"]
+            if type(value) is not int or value not in (0, 1):
+                raise ValueError("Expected one k6 counter increment per analysis")
+            if value:
+                timestamp = datetime.fromisoformat(point["data"]["time"])
+                if timestamp.utcoffset() is None:
+                    raise ValueError("k6 timing samples must include a time zone")
+                event_lists[point["metric"]].append(timestamp)
     completed = metrics["analyses_verified"]["count"]
     if not starts or len(starts) != metrics["analyses_started"]["count"]:
         raise ValueError("k6 start samples do not match the summary")
@@ -367,6 +375,26 @@ def summarize(cell, name, peak_bytes, arrival_seconds):
     p95 = duration_ms(summary["result_p95_ms"])
     if median is None or p95 is None or median > p95:
         raise ValueError("Verified load results require ordered, finite latency quantiles")
+    if duration_ms(summary["intake_median_ms"]) is None:
+        raise ValueError("Accepted jobs require a valid intake latency")
+    if summary["dropped"] is not None and (
+        type(summary["dropped"]) is not int or summary["dropped"] != 0
+    ):
+        raise ValueError("k6 dropped scheduled iterations")
+    if name == "sustained":
+        samples, active = summary["after_drain_samples"], summary["active_after_drain"]
+        if type(samples) is not int or samples != 1 or type(active) is not int or active != 0:
+            raise ValueError("The sustained queue must be sampled and empty after drain")
+        for half in ("first", "second"):
+            group = summary[f"queued_{half}_half"]
+            if (
+                type(group["samples"]) is not int
+                or group["samples"] < 1
+                or duration_ms(group["med"]) is None
+                or type(group["max"]) is not int
+                or group["max"] < group["med"]
+            ):
+                raise ValueError(f"Invalid queue observations in the {half} half")
     return {
         **summary,
         "status": "passed",
@@ -605,9 +633,7 @@ def run_cell(config_file, scratch, group, steps, workers, name):
                     **outcome,
                     "status": "passed",
                     "phase": name,
-                    "steps": "mixed"
-                    if name in ("journey-contention", "journey-cancel", "journey-uploads")
-                    else 256,
+                    "steps": measured_steps(name, steps),
                     "workers": workers,
                     "median_stage_ms": {},
                     "stage_groups": {key: value["median_ms"] for key, value in phases.items()},
@@ -672,12 +698,39 @@ def recover_phase_timings(phases, unreadable):
     return recovered
 
 
+def measured_steps(phase, steps):
+    return (
+        "mixed" if phase in ("journey-contention", "journey-cancel", "journey-uploads") else steps
+    )
+
+
+def checked_cell(row, phase, steps, workers):
+    if (
+        not isinstance(row, dict)
+        or row.get("status") != "passed"
+        or row.get("phase") != phase
+        or row.get("workers") != workers
+        or row.get("steps") != measured_steps(phase, steps)
+    ):
+        raise ValueError("Measured result does not match the planned load cell")
+    for key in ("requested", "completed", "accepted", "http_failures", "cgroup_peak_bytes"):
+        if type(row.get(key)) is not int or row[key] < 0:
+            raise ValueError(f"Invalid measured cell counter: {key}")
+    if (
+        row["completed"] < 1
+        or row["http_failures"]
+        or not row["completed"] <= row["accepted"] <= row["requested"]
+    ):
+        raise ValueError("Measured cell has inconsistent completion counts")
+    return row
+
+
 def failed_cell(cell, planned_phase, steps, workers):
     unreadable = set()
 
     def read_artifact(name):
         try:
-            data = json.loads((cell / name).read_bytes())
+            data = decode_json((cell / name).read_bytes())
             if isinstance(data, dict):
                 return data
         except FileNotFoundError:
@@ -689,7 +742,13 @@ def failed_cell(cell, planned_phase, steps, workers):
 
     measured = read_artifact("result.json")
     if measured:
-        return {**measured, "status": "failed", "failure_stage": "after measurement"}
+        try:
+            checked_cell(measured, planned_phase, steps, workers)
+            comparison_lines([measured], 1)
+        except KeyError, TypeError, ValueError, AttributeError:
+            unreadable.add("result.json")
+        else:
+            return {**measured, "status": "failed", "failure_stage": "after measurement"}
 
     # A warm-up summary cannot describe a measured phase that started but never exported.
     phase = "setup"
@@ -720,7 +779,11 @@ def failed_cell(cell, planned_phase, steps, workers):
         "status": "failed",
         **outcomes(metrics, phase),
     }
-    row["cgroup_peak_bytes"] = read_artifact("envelope.json").get("peak_bytes")
+    peak = read_artifact("envelope.json").get("peak_bytes")
+    if peak is not None and (type(peak) is not int or peak < 0):
+        unreadable.add("envelope.json")
+        peak = None
+    row["cgroup_peak_bytes"] = peak
     phases = recover_phase_timings(read_groups("timings.json", "phases"), unreadable)
     row["median_stage_ms"] = phases.get(phase, {}).get("median_ms", {})
     row["predictor_timings"] = predictor_timings({phase: phases.get(phase, {})})
@@ -731,6 +794,7 @@ def failed_cell(cell, planned_phase, steps, workers):
         row.update(journey_summary(read_groups("summary.json", "metrics")))
         row.update(
             phase=planned_phase,
+            steps=measured_steps(planned_phase, steps),
             failure_stage="journey",
             stage_groups={key: value.get("median_ms", {}) for key, value in phases.items()},
             predictor_timings=predictor_timings(phases),
@@ -743,8 +807,8 @@ def failed_cell(cell, planned_phase, steps, workers):
         with points.open("rb") as stream:
             for line in stream:
                 try:
-                    point = json.loads(line)
-                except json.JSONDecodeError, UnicodeDecodeError:
+                    point = decode_json(line)
+                except ValueError:
                     continue
                 if (
                     not isinstance(point, dict)
@@ -777,7 +841,8 @@ def record_cell(out, rows, total, name, steps, workers):
     cell = out / f"{name}-{steps}-{workers}w"
     try:
         yield
-        row = json.loads((cell / "result.json").read_bytes())
+        row = checked_cell(decode_json((cell / "result.json").read_bytes()), name, steps, workers)
+        report(out, [*rows, row], total)
     except (Exception, KeyboardInterrupt, SystemExit) as failure:
         try:
             row = failed_cell(cell, name, steps, workers)
@@ -788,17 +853,22 @@ def record_cell(out, rows, total, name, steps, workers):
             failure.add_note(f"Could not summarize the failed cell: {diagnostic}")
         raise
     rows.append(row)
-    report(out, rows, total)
 
 
 def display(value, divisor=1, digits=None):
-    if value is None:
+    if duration_ms(value) is None:
         return "unavailable"
     return str(value) if digits is None else f"{value / divisor:.{digits}f}"
 
 
 def report(out, rows, total):
+    lines = comparison_lines(rows, total)
     save(out / "comparison.json", rows)
+    publish_text(out / "comparison.md", "\n".join(lines) + "\n")
+    print("\n".join(lines), flush=True)
+
+
+def comparison_lines(rows, total):
     status = "Complete" if len(rows) == total else "Partial"
     if any(row.get("status") == "failed" for row in rows):
         status = "Failed"
@@ -886,7 +956,7 @@ def report(out, rows, total):
                 "started",
                 "accepted",
                 "completed",
-                "quota_refused",
+                "capacity_refusals" if row["phase"].startswith("journey-") else "quota_refused",
                 "submit_failed",
                 "failed",
                 "dropped",
@@ -924,8 +994,7 @@ def report(out, rows, total):
                     f"Active after drain: {row['active_after_drain']}.",
                 ]
             )
-    publish_text(out / "comparison.md", "\n".join(lines) + "\n")
-    print("\n".join(lines), flush=True)
+    return lines
 
 
 def supervise_cell(config_file, scratch, scratch_id, group_name, fd, steps, workers, name):

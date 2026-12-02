@@ -171,3 +171,44 @@ def test_missing_metric_does_not_hide_other_journey_evidence(tmp_path: Path) -> 
     (tmp_path / "summary.json").write_text(json.dumps({"metrics": metrics}))
     _, result = collect(tmp_path, "browse", interrupted=True)
     assert result["accepted"] == 4 and result["http_failures"] is None
+
+
+def test_missing_console_cannot_silently_reuse_older_verifications(tmp_path: Path) -> None:
+    collect = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_journeys.py"))[
+        "collect_journey_evidence"
+    ]
+    previous = {"phase": "browse-first-anchor", "analysis_id": str(UUID(int=3))}
+    evidence = tmp_path / "verified.jsonl"
+    evidence.write_text(json.dumps(previous))
+    with pytest.raises(ValueError, match="previous list"):
+        collect(tmp_path, "browse")
+    assert json.loads(evidence.read_bytes()) == previous
+
+
+def test_partial_fixture_generation_keeps_all_planned_seeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("numpy")
+    from regimex import market_export
+
+    root = Path(__file__).parents[1]
+    fixture = ExportV2.model_validate_json(
+        (root / "tests/fixtures/experiment-v2.json").read_bytes()
+    )
+    calls = 0
+
+    def generate(**settings: int) -> ExportV2:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise OSError("generator interrupted")
+        return fixture
+
+    monkeypatch.setattr(market_export, "sample_snapshot", generate)
+    run = runpy.run_path(str(root / "scripts/load_journeys.py"))["run_journey"]
+    with pytest.raises(OSError, match="interrupted"):
+        run("uploads", tmp_path, {}, "k6")
+    inputs = json.loads((tmp_path / "inputs.json").read_bytes())
+    assert len({settings["seed"] for settings in inputs.values()}) == 3
+    assert inputs["anchor"]["content_sha256"] == fixture.content_sha256
+    assert "content_sha256" not in inputs["long"] and inputs["long"]["steps"] == 4096

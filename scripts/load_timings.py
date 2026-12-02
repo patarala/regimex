@@ -30,3 +30,5 @@ if __name__ == "__main__":
         raise SystemExit(
             "Unable to read queue timing events from the configured database"
         ) from None
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"Could not collect load timings: {error}") from None

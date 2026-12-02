@@ -171,8 +171,8 @@ function isDone(job) {
 }
 
 function finish(jobs, errors = []) {
-  const unique = new Map(jobs.map(job => [job.id, job]));
-  if (unique.size !== jobs.length) errors.push("Distinct requests returned a duplicate analysis ID");
+  const unique = new Map(jobs.map(job => [job.snapshot.owner + ":" + job.id, job]));
+  if (new Set(jobs.map(job => job.id)).size !== jobs.length) errors.push("Distinct requests returned a duplicate analysis ID");
   let pending = [...unique.values()];
   while (pending.length) {
     pending = pending.filter(job => {
@@ -248,7 +248,9 @@ function burst(state) {
   const jobs = [];
   const errors = [];
   for (const owner of owners) requested.add(burstSize, { owner, kind: "anchor" });
-  for (const [i, response] of http.batch(requests).entries()) {
+  const responses = http.batch(requests);
+  if (responses.length !== requests.length) errors.push("The burst did not return every submission outcome");
+  for (const [i, response] of responses.entries()) {
     const snapshot = snapshots[i];
     if ((response.status === 429 || response.status === 503) && rejectionCode(response) === "capacity_limit") {
       refused.add(1, { owner: snapshot.owner, status: String(response.status) });
@@ -312,7 +314,7 @@ function replay(state) {
 function browse(state) {
   const owner = owners[exec.scenario.iterationInTest % owners.length];
   const job = state[owner].job;
-  const experiments = list(owner, "browse experiments", "/experiments?limit=20");
+  const experiments = list(owner, "browse experiments", "/experiments?q=" + encodeURIComponent(job.id) + "&limit=20");
   const history = list(owner, "browse analyses", `/analyses?snapshot_id=${job.snapshot.id}&limit=20`);
   if (!experiments.some(item => item.snapshot_id === job.snapshot.id) || !history.some(item => item.analysis_id === job.id)) {
     fail("The prepared experiment or analysis is missing from history");
@@ -336,8 +338,13 @@ function cancel(state) {
   runAndDrain(jobs => {
     const job = submit(jobs, upload("first", "long"));
     const outcome = request("first", "cancel analysis", `/jobs/${job.operation}/cancel`, "{}").json();
-    if (outcome.operation_id !== job.operation) fail("Cancelled a different operation");
     job.cancelRequested = true;
+    if (outcome.operation_id !== job.operation || outcome.resource_id !== job.id || outcome.kind !== "analysis") {
+      fail("Cancellation receipt belongs to a different analysis");
+    }
+    if (!["cancel_requested", "cancelled", "succeeded", "failed"].includes(outcome.state)) {
+      fail("The cancellation request left the job in an unexpected state");
+    }
     submit(jobs, state.second.anchor);
   });
 }
@@ -362,8 +369,14 @@ export default function (state) {
 }
 
 export function teardown() {
+  const errors = [];
   for (const owner of owners) {
-    if (active(owner).length) fail(`Owner ${owner} still has active jobs`);
-    drained.add(1, { owner });
+    try {
+      if (active(owner).length) fail(`Owner ${owner} still has active jobs`);
+      drained.add(1, { owner });
+    } catch (error) {
+      errors.push(error.message);
+    }
   }
+  if (errors.length) fail(errors.join("\n"));
 }

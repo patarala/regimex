@@ -80,9 +80,12 @@ for example `--profile uploads`.
 | `cancel` | Cancel a long analysis, check its terminal state and the absence of published output, and complete a short job for the other owner. A passing run must observe a cancellation. |
 | `uploads` | Concurrently upload a short and a long export for both owners. Repeat the four uploads, check ownership and stable snapshot IDs, then analyse two of the snapshots. |
 
-The runner generates new seeds for each scenario and records them in `inputs.json`.
+The runner records the planned seeds, grid sizes and instrument counts in
+`inputs.json` before generating the exports. Each completed input gains its digest
+as soon as it is saved.
 Each verified-job marker identifies the scenario, owner and input kind. The runner
-checks those fields before attributing a completion to the scenario.
+checks those fields before attributing a completion to the scenario. A passing run
+also requires its planned number of iterations and a final idle check for both owners.
 A burst defaults to four submissions per owner. The stand accepts
 `--burst-per-owner 2` through `12`. If a later request fails, each scenario
 checks the jobs it has already admitted and reports the original failure.
@@ -176,29 +179,25 @@ uv run --locked --extra ml python scripts/benchmark_inference_process.py
 The script generates four 512-step, two-instrument exports with seeds 42–45
 and verifies the pinned `tcn-0.1.0` bundle. Each export runs first in its own
 process, then all four run sequentially in a new process that loads the model
-once. Both modes use one inference thread. The command prints JSON only after
-the class probabilities match byte for byte on all four inputs.
+once. Both modes use one inference thread. The command checks each snapshot
+identity, original grid size and the byte-for-byte agreement of the probabilities.
+The JSON records the generator and installed Regimex versions. To check for
+order effects from filesystem caching, repeat the command with `--first reused`.
+The `first_mode` field identifies each run's order.
 
 Compare `fresh_total_wall_ms` with `reused_process.wall_ms` for the whole
 batch, including interpreter startup. Each process also records bundle
-restoration, per-export parsing and backend prediction times. Linux also
-reports peak resident memory for each process. File reads
-can benefit from the operating system cache. To measure queueing, report
+restoration, per-export parsing and backend prediction times. The reused process
+revalidates the bundle's files before each subsequent job, as the analysis worker
+does. These reads appear under `reverify_ms`. The initial check is included in
+`restore_ms`. Linux reports the peak resident memory of the inference program
+when `/proc/self/status` is available. To measure queueing, report
 rendering, network traffic and publication, use the service workloads above.
 For a service comparison, run the same sequential workload against one analysis
 worker twice. Use `regimex service worker --queue analysis --fresh-process` for
 the first run and omit `--fresh-process` for the second. Compare
 `analysis_child_finished` log records. `predictor_reused` distinguishes a fresh
 load from digest verification of an already loaded predictor.
-
-In one run, four fresh processes took 10.88 s in total (2.68 s median per
-export). One process handled the same four exports in 2.59 s, including
-1.34 s for model restoration. Its first prediction took 55 ms and the next
-three took 20–22 ms. Peak memory was 271 MiB for the largest fresh process
-and 273 MiB for the reused one. All 4,096 rows had identical probability
-vectors. This measures four sequential CPU jobs. Per-job cancellation,
-memory growth over long runs and serving concurrent users require separate
-service-level tests.
 
 ## Running against an existing test installation
 

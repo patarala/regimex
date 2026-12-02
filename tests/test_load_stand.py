@@ -144,6 +144,11 @@ def test_load_summary_uses_arrival_window_and_drain(
     for metric, change, error in (
         ("analyses_accepted", {"count": 3}, "do not reconcile"),
         ("analysis_to_result", {"med": 5_000, "p(95)": 100}, "latency quantiles"),
+        ("analysis_intake", {"med": -1}, "intake latency"),
+        ("dropped_iterations", {"count": 1}, "dropped scheduled iterations"),
+        ("analysis_after_drain_samples", {"count": True}, "sampled and empty"),
+        ("analysis_active_after_drain", {"max": 1}, "sampled and empty"),
+        ("analysis_queued_first_half", {"med": 2, "max": 1}, "in the first half"),
     ):
         (tmp_path / "sustained.json").write_text(
             json.dumps({"metrics": {**metrics, metric: change}})
@@ -521,7 +526,7 @@ def test_failed_journey_preserves_partial_counts_and_http_failure(
     assert report["predictor_timings"] == {"contention-first-short": modes}
     stand["report"](tmp_path, [report], 1)
     assert (
-        "| contention-first-short | 256 | 2 | warm | 1 | 130.0 | 11.0 | 32.0 |"
+        "| contention-first-short | mixed | 2 | warm | 1 | 130.0 | 11.0 | 32.0 |"
         in (tmp_path / "comparison.md").read_text()
     )
     assert report["result_median_ms"] is None and report["cancelled"] is None
@@ -641,3 +646,40 @@ def test_reconciliation_identifies_malformed_prior_job(
     path.write_text(json.dumps(bad))
     with pytest.raises(ValueError, match="line 1"):
         recorded(path)
+
+
+def test_wrong_measured_cell_recovers_from_its_own_raw_evidence(tmp_path: Path) -> None:
+    pytest.importorskip("psycopg")
+    stand = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_stand.py"))
+    cell = tmp_path / "parallel-512-2w"
+    cell.mkdir()
+    (cell / "parallel-k6.log").touch()
+    (cell / "result.json").write_text('{"phase":"warmup","status":"passed","workers":1}')
+    (cell / "envelope.json").write_text('{"peak_bytes":"invalid"}')
+    points = [
+        b'{"n":' + b"[" * 1500 + b"null" + b"]" * 1500 + b"}",
+        b'{"type":"Point","metric":"http_req_failed","data":{"value":1,"tags":{"status":"502"}}}',
+    ]
+    (cell / "parallel-points.jsonl").write_bytes(b"\n".join(points))
+    with (
+        pytest.raises(ValueError, match="planned load cell"),
+        stand["record_cell"](tmp_path, [], 1, "parallel", 512, 2),
+    ):
+        pass
+    (row,) = json.loads((tmp_path / "comparison.json").read_bytes())
+    assert row["phase"] == "parallel" and row["workers"] == 2 and row["status"] == "failed"
+    assert row["unreadable_artifacts"] == ["envelope.json", "result.json"]
+    assert row["http_failure_samples"][0]["status"] == "502"
+
+
+def test_parallel_phase_collectors_keep_one_acceptance_per_id(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    collect = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_acceptances.py"))[
+        "collect_acceptances"
+    ]
+    write_acceptances(tmp_path, "parallel", list(range(1, 150)), 149)
+    with ThreadPoolExecutor(4) as executor:
+        list(executor.map(lambda _: collect(tmp_path, "parallel"), range(8)))
+    records = (tmp_path / "jobs.jsonl").read_text().splitlines()
+    assert len(records) == len(set(records)) == 149
