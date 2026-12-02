@@ -23,8 +23,13 @@
   const fmt = (value, digits = 2) =>
     value == null || !Number.isFinite(Number(value))
       ? "—"
-      : Number(value).toLocaleString("en", { maximumFractionDigits: digits });
-  const pct = (value) => (value == null ? "—" : fmt(100 * value));
+      : value !== 0 && Math.abs(value) < 0.5 * 10 ** -digits
+        ? Number(value).toExponential(2)
+        : Number(value).toLocaleString("en", {maximumFractionDigits: digits});
+  const pct = (value) => {
+    const label = fmt(value == null ? null : 100 * value);
+    return value < 1 && label === "100" ? ">99.99" : label;
+  };
   const countLabel = (count, noun) => fmt(count, 0) + " " + noun + (count === 1 ? "" : "s");
   const label = (interval) =>
     interval.direction == null
@@ -67,10 +72,10 @@
     $("purpose").textContent = "Model predictions";
     $("dataset-counts").textContent =
       countLabel(summary.experiment_count, "experiment") + " · " +
-      countLabel(summary.totals.instrument_sequences, "instrument");
+      fmt(summary.totals.instrument_sequences, 0) + " instrument series";
   } else {
     $("dataset-counts").textContent =
-      countLabel(experiments.size, "experiment") + " · " + countLabel(samples.length, "instrument");
+      countLabel(experiments.size, "experiment") + " · " + fmt(samples.length, 0) + " instrument series";
     $("eyebrow").textContent = "Regimex / Independent review";
     $("title").textContent = "Review the price history";
     $("purpose").textContent = "Observations for human annotation";
@@ -104,9 +109,10 @@
       }[name];
       $("legend").append(item);
     });
-  if (typeof Plotly === "undefined") {
-    $("explorer").textContent = "Keep plotly.min.js next to index.html to display the plots.";
-    return;
+  const plotsAvailable = typeof Plotly !== "undefined";
+  if (!plotsAvailable) {
+    $("reset").closest(".toolbar").hidden = true;
+    $("chart-region").hidden = true;
   }
   const guides = [
     "<b>Price</b> · solid: last transaction · dotted: bid · dashed: ask",
@@ -237,7 +243,7 @@
     focusedInterval = null;
     intervals.forEach((interval) => {
       const description = "[" + interval.start + ", " + interval.stop + ") " + label(interval);
-      if (!paired) {
+      if (plotsAvailable && !paired) {
         const button = document.createElement("button");
         button.style.borderTopColor = "var(--direction-" + (interval.direction || "unclassified") + ")";
         button.title = description;
@@ -254,7 +260,8 @@
         $("chart-region").focus({preventScroll: true});
         $("chart-region").scrollIntoView({block: "start"});
       };
-      cell(row, "").append(link);
+      if (plotsAvailable) cell(row, "").append(link);
+      else cell(row, link.textContent);
       const stats = interval.statistics;
       [
         label(interval),
@@ -490,6 +497,13 @@
     }
   }
   function update(keepZoom = false, preserveDetails = false) {
+    if (!plotsAvailable) {
+      current = samples[Number($("sample").value)];
+      renderDetails(current.steps, current.intervals, false);
+      $("render-error").textContent = "Keep plotly.min.js next to index.html to display the plots.";
+      $("render-error").hidden = false;
+      return;
+    }
     const visibleRange = keepZoom ? $("explorer").layout?.xaxis.range : null;
     const generation = ++renderGeneration;
     $("render-error").hidden = true;

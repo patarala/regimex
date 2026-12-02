@@ -11,7 +11,7 @@ export function createFinalBenchmark({session, action, refresh}) {
     reservation = null;
     section.hidden = button.hidden = true;
     button.onclick = null;
-    $("training-final-actions").replaceChildren();
+    showTrainingActions($("training-final-actions"), [], session);
   }
 
   function setStep(label, work) {
@@ -48,11 +48,13 @@ export function createFinalBenchmark({session, action, refresh}) {
     }
     if (run.weights_deletion_id) { reset(); return; }
 
-    if (!reservation) {
+    if (reservation?.reservation.benchmark_id !== id) {
       status.textContent = "Loading benchmark…";
       try {
         const view = await session.json(api + query);
         if (!valid()) return;
+        if (view.reservation?.benchmark_id !== id)
+          throw new Error("The service returned a different benchmark. Reload before continuing.");
         reservation = view;
       } catch (error) {
         if (valid()) {

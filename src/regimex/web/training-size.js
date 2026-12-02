@@ -2,7 +2,7 @@ import {$, addFieldHelp, element, option} from "./ui.js";
 import {integerParameterKeys, setParameterOverrides} from "./training-json.js";
 
 export function parameterCountLabel(count) {
-  return count.toLocaleString("en-US") + " parameters";
+  return count.toLocaleString() + (count === 1 ? " parameter" : " parameters");
 }
 
 function editableFields(architecture) {
@@ -49,13 +49,15 @@ export function createSizePicker() {
     return layoutKeys.every(key =>
       JSON.stringify(setting(parameters, key)) === JSON.stringify(setting(preset.parameters, key)));
   }
+  let editedControl = null;
   function refresh() {
     if (controls.size) {
       let parameters;
       try { parameters = readParameters(); } catch { /* JSON editing can temporarily be incomplete. */ }
       for (const [key, control] of controls) {
         control.disabled = !parameters;
-        if (parameters) control.value = setting(parameters, key);
+        if (parameters && (!editedControl || (control !== editedControl && control.validity.valid)))
+          control.value = setting(parameters, key);
       }
     }
     if (!sizes.length) return;
@@ -132,7 +134,9 @@ export function createSizePicker() {
           parametersField.value = setParameterOverrides(parametersField.value, {
             [key]: value === field.default ? undefined : value,
           });
-          parametersField.dispatchEvent(new Event("input", {bubbles: true}));
+          editedControl = input;
+          try { parametersField.dispatchEvent(new Event("input", {bubbles: true})); }
+          finally { editedControl = null; }
         });
       }
       modelFields.hidden = !controls.size;

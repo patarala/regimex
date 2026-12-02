@@ -26,8 +26,9 @@ export function launchSourceLabel(source) {
 
 let dateFormatter;
 export function shortDate(value) {
+  if (value == null || value === "") return "Unavailable";
   const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return date.toString();
+  if (!Number.isFinite(date.getTime())) return "Unavailable";
   dateFormatter ??= new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "short"});
   return dateFormatter.format(date);
 }
@@ -141,7 +142,6 @@ export function bindTooltip(button, note, {field, trigger} = {}) {
         dismissedHoverAt = pointerOnNote;
         document.addEventListener("pointermove", resumeHoverOnMovement);
       }
-      if (document.activeElement === field) button.focus({preventScroll: true});
       close();
       event.stopPropagation();
     }, {capture: true, signal});

@@ -8,8 +8,8 @@ export function importedFacts(run) {
   return [
     ["Model version", model_version_id],
     ["Original run", evidence.run_id],
-    ["Build", build_id],
-    ["Implementation version", implementation_version],
+    ["Training build", build_id],
+    ["Backend version", implementation_version],
     ["Analysis profile", analysis_profile_id],
     ["Bundle SHA-256", run.output?.bundle_sha256],
     ["Model weights", weights.path + " · " + bytes(weights.size_bytes) + (run.weights_deletion_id ? " · removed" : " · saved")],

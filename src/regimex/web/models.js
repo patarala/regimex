@@ -10,12 +10,13 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
   let modelGeneration = 0;
   let modelsReady = false;
   let modelsLoading = false;
+  let changingPage = false;
   function reset() {
     modelGeneration++;
     models = [];
     activeModelId = null;
     modelOffset = 0;
-    modelHasMore = modelsReady = modelsLoading = false;
+    modelHasMore = modelsReady = modelsLoading = changingPage = false;
     $("upload-model").replaceChildren();
     $("rerun-model").replaceChildren();
     $("upload-model").value = $("rerun-model").value = "";
@@ -40,7 +41,7 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
   }
 
   function updateActions() {
-    $("classify").disabled = getBusy() || !session.value || !getUploadReady() || !modelsReady || !$("upload-model").value;
+    $("classify").disabled = changingPage || getBusy() || !session.value || !getUploadReady() || !modelsReady || !$("upload-model").value;
     $("export-file").disabled = getBusy() || getBatchLocked();
     $("try-example").disabled = $("export-file").disabled;
     const unavailable = getBusy() || modelsLoading || !modelsReady;
@@ -49,7 +50,7 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
     const saved = getSelection()?.metadata;
     const terminal = saved && ["succeeded", "failed", "cancelled"].includes(saved.job.state);
     $("rerun-controls").hidden = !terminal || !saved.snapshot_id;
-    $("rerun").disabled = getBusy() || !terminal || !modelsReady || !$("rerun-model").value;
+    $("rerun").disabled = changingPage || getBusy() || !terminal || !modelsReady || !$("rerun-model").value;
     ["models-previous", "rerun-models-previous"].forEach((id) => {
       $(id).hidden = modelOffset === 0;
       $(id).disabled = getBusy() || modelsLoading;
@@ -77,6 +78,7 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
     const workspace = session.epoch;
     const generation = ++modelGeneration;
     modelsLoading = true;
+    changingPage = offset !== modelOffset;
     if (!background || !modelsReady) {
       modelStatus("Loading models…");
       updateActions();
@@ -84,6 +86,7 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
     try {
       const data = await session.json(`/api/v1/models?published_only=true&limit=${MODEL_PAGE_SIZE + 1}&offset=${offset}`);
       if (workspace !== session.epoch || generation !== modelGeneration || !session.value) return;
+      if (offset > 0 && !data.items.length) return loadModels(0);
       const page = data.items.slice(0, MODEL_PAGE_SIZE);
       const hasMore = data.items.length > MODEL_PAGE_SIZE;
       const initialRerun = modelsReady ? null : getSelection()?.metadata?.job.model?.model_version_id;
@@ -108,7 +111,7 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
       if (workspace === session.epoch && generation === modelGeneration) modelStatus(error.message);
     } finally {
       if (workspace === session.epoch && generation === modelGeneration) {
-        modelsLoading = false;
+        modelsLoading = changingPage = false;
         updateActions();
       }
     }

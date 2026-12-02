@@ -186,7 +186,7 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
         setText(status, "Both runs must succeed to compare their validation scores.");
         if (runs.some(run => !finished(run.job))) delay = pollInterval;
       } else {
-        if (!view.pair || (!poll && view.pair.status !== "available")) {
+        if (!view.pair || !poll) {
           setText(status, "Comparing validation evaluations…");
           const query = new URLSearchParams({other_run_id: runs[1].run_id});
           const pair = await session.json(`/api/v1/training-runs/${encodeURIComponent(runs[0].run_id)}/validation-comparison?${query}`,
@@ -215,9 +215,15 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
                 selection_protocol: run.training.selection_protocol};
             }
             const path = "/api/v1/training-runs/" + encodeURIComponent(run.run_id) + "/validation-score";
-            return session.json(path, {signal: request.signal});
+            const measurement = await session.json(path, {signal: request.signal});
+            if (measurement.model_version_id !== run.training.model_version_id)
+              throw new Error("The returned validation score belongs to a different model. Refresh the comparison.");
+            return measurement;
           }));
           if (current !== view || document.hidden) return;
+          if (measurements.some(item => !Number.isFinite(item.validation_segment_macro_f1) ||
+              item.validation_segment_macro_f1 < 0 || item.validation_segment_macro_f1 > 1))
+            throw new Error("The service returned an invalid checkpoint score. Refresh the comparison.");
           view.protocols = measurements.map(item => item.selection_protocol ?? null);
           if (view.protocols[0] !== view.protocols[1]) {
             view.scores = null;

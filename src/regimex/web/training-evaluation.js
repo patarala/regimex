@@ -40,7 +40,8 @@ function showReport(content, report) {
   const cohort = [
     quantity(report.experiment_count, split + "experiment", split + "experiments"),
     quantity(report.instrument_sequence_count, "instrument series", "instrument series"),
-    {automatic: "Automatic references", human: "Human references"}[report.reference_kind],
+    [{automatic: "Automatic references", human: "Human references"}[report.reference_kind],
+      report.reference_policy].filter(Boolean).join(" · "),
   ].filter(Boolean);
   const scores = element("dl", undefined, "evaluation-summary");
   const enoughExperiments = (report.confidence_intervals?.experiment_count ?? report.experiment_count) > 1;
@@ -150,7 +151,9 @@ function showReport(content, report) {
   }
 }
 
-function completedEvaluation(session, id) {
+const pendingReports = new WeakMap();
+
+function completedEvaluation(session, id, item) {
   const url = "/api/v1/evaluations/" + encodeURIComponent(id) + "/result";
   const result = element("div", "", "evaluation-result");
   const content = element("div");
@@ -164,10 +167,12 @@ function completedEvaluation(session, id) {
   download.download = "evaluation-" + id + ".json";
   result.append(status, retry, content, download);
   async function load() {
+    const controller = new AbortController();
+    pendingReports.set(item, controller);
     retry.hidden = true;
     status.textContent = "Loading evaluation…";
     try {
-      const text = await (await session.request(url)).text();
+      const text = await (await session.request(url, {signal: controller.signal})).text();
       if (!result.isConnected) return;
       const report = JSON.parse(text);
       showReport(content, report);
@@ -183,6 +188,8 @@ function completedEvaluation(session, id) {
       if (!result.isConnected) return;
       status.textContent = error.message;
       retry.hidden = false;
+    } finally {
+      pendingReports.delete(item);
     }
   }
   retry.addEventListener("click", load);
@@ -196,7 +203,7 @@ function actionRow(session, row) {
   item.dataset.state = row.job.state;
   item.dataset.failure = row.job.failure?.message || "";
   if (row.job.kind === "evaluation" && row.job.state === "succeeded") {
-    item.append(completedEvaluation(session, row.run_id));
+    item.append(completedEvaluation(session, row.run_id, item));
   } else {
     const date = row.job.created_at;
     const time = element("time", shortDate(date), "evaluation-history-time");
@@ -220,5 +227,9 @@ export function showTrainingActions(list, rows, session) {
       item = actionRow(session, row);
     if (list.children[index] !== item) list.insertBefore(item, list.children[index] || null);
   }
-  while (list.children.length > rows.length) list.lastElementChild.remove();
+  while (list.children.length > rows.length) {
+    const item = list.lastElementChild;
+    pendingReports.get(item)?.abort();
+    item.remove();
+  }
 }

@@ -50,6 +50,7 @@ def imported_run() -> dict[str, Any]:
             "model_version_id": "forest-v1",
             "architecture_id": "adaptive",
             "build_id": "source-e58b",
+            "implementation_version": "3.2.1",
             "analysis_profile_id": "direction-32/2.2",
             "evidence": {
                 "run_id": "offline-fit-3",
@@ -103,6 +104,8 @@ def test_imported_model_keeps_its_evidence_and_existing_run_controls(browser: An
         expect(page).to_have_url(f"{ORIGIN}/training/{IMPORTED}")
         expect(page.locator("#training-detail-title")).to_contain_text("forest-v1")
         expect(page.locator("#training-state")).to_have_text("Imported")
+        expect(page.get_by_text("Training build", exact=True)).to_have_count(1)
+        expect(page.get_by_text("Backend version", exact=True)).to_have_count(1)
         expect(page.locator("#training-created time")).to_contain_text("Imported")
         expect(page.locator("#training-score")).to_contain_text("0.66 validation interval macro-F1")
         for selector in (
@@ -157,6 +160,8 @@ def test_imported_model_keeps_its_evidence_and_existing_run_controls(browser: An
         page.get_by_role("button", name="Run history", exact=True).click()
         expect(view).to_have_value("all")
         expect(page.locator("#training-state")).to_have_text("Imported")
+        expect(page.get_by_text("Training build", exact=True)).to_have_count(1)
+        expect(page.get_by_text("Backend version", exact=True)).to_have_count(1)
         expect(results).to_be_visible()
         later = deepcopy(api.runs[0])
         later.update(run_id=str(UUID(int=41)), display_name="Another terminal fit")
@@ -235,7 +240,13 @@ def test_import_comparison_checks_validation_evidence_and_preserves_exact_settin
 
     def score(route: Any) -> None:
         run = first if IMPORTED in route.request.url else second
-        route.fulfill(json={**run["output"], "selection_protocol": protocols.get(run["run_id"])})
+        route.fulfill(
+            json={
+                **run["output"],
+                "model_version_id": run["training"]["model_version_id"],
+                "selection_protocol": protocols.get(run["run_id"]),
+            }
+        )
 
     page.route("**/validation-score", score)
     try:

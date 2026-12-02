@@ -237,12 +237,14 @@ function chartInspector() {
         if (event.key === "Escape") hide();
       }, {signal});
       window.addEventListener("resize", place, {signal});
+      document.addEventListener("scroll", place, {capture: true, passive: true, signal});
       const resize = new ResizeObserver(place);
       resize.observe(container);
       signal.addEventListener("abort", () => resize.disconnect(), {once: true});
     }
   }
   function locate(event) {
+    if (event.isPrimary === false || (event.type === "pointerdown" && event.button !== 0)) return;
     const rect = control.getBoundingClientRect();
     const percent = 100 * (event.clientX - rect.left - gutter) / Math.max(1, rect.width - gutter - plotRight);
     const nearest = nearestIndex(metric.points.length, i => axis.percent(metric.points[i][0]), percent);
@@ -325,7 +327,7 @@ function valuesTable(history, metric) {
         row.insertCell();
       }
       row.cells[0].textContent = history.field === "regularization" ? String(x) : format(x);
-      row.cells[1].textContent = format(value);
+      row.cells[1].textContent = String(value);
     }
     while (body.rows.length > page.length) body.deleteRow(-1);
     displayed = page;
@@ -506,7 +508,7 @@ export function createTrainingMetrics() {
     const measured = result?.forest_validation_curve?.points;
     const fromSavedWeights = Array.isArray(measured) && measured.length > 1 && !(historyData?.fits?.length > 1);
     const data = fromSavedWeights ? {fits: measured} : historyData;
-    const history = histories.find(schema => Array.isArray(data?.[schema.rows]));
+    const history = histories.find(schema => Array.isArray(data?.[schema.rows]) && data[schema.rows].length);
     const rows = history && data[history.rows];
     const records = rows?.filter(row => row && Number.isFinite(row[history.field]));
     section.hidden = false;

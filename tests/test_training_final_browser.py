@@ -28,7 +28,11 @@ def test_freeze_open_evaluate_and_publish_with_validation_evidence(browser: Any)
     api.actions.append(completed_run(EVALUATION_ID, "evaluation"))
     view: dict[str, Any] = {
         "frozen_choice": None,
-        "reservation": {"selection_started_at": "2026-01-01", "opened_at": None},
+        "reservation": {
+            "benchmark_id": BENCHMARK,
+            "selection_started_at": "2026-01-01",
+            "opened_at": None,
+        },
     }
     mutations: list[str] = []
     page = browser.new_page(viewport={"width": 390, "height": 844})
@@ -174,7 +178,11 @@ def test_benchmark_frozen_for_another_model_is_read_only(browser: Any) -> None:
         lambda route: route.fulfill(
             json={
                 "frozen_choice": {"model_version_id": "model-other"},
-                "reservation": {"opened_at": "2026-01-02", "selection_started_at": "2026-01-01"},
+                "reservation": {
+                    "benchmark_id": api.run["training"]["benchmark_selection_id"],
+                    "opened_at": "2026-01-02",
+                    "selection_started_at": "2026-01-01",
+                },
             }
         ),
     )

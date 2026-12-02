@@ -40,7 +40,7 @@ export function readTrainingRequest(text, base, {fromRun = false, forForm = fals
     throw new Error("Provide a nonempty string for analysis_profile_id.");
   if (request.display_name != null && typeof request.display_name !== "string")
     throw new Error("Provide a string or null for display_name.");
-  const inputTokens = JSON.parse(taggedTokens(text));
+  const inputTokens = JSON.parse(taggedTokens(text, true));
   checkPolicyNumbers(standalone ? inputTokens : inputTokens.spolicy, forForm);
   const id = resolveArchitectureId?.(request.architecture_id) ?? request.architecture_id;
   if (!standalone && id === request.architecture_id) return {request, body: text};
@@ -61,14 +61,28 @@ function decimalValue(token) {
   return Number.isSafeInteger(power) ? significant + "e" + power : token;
 }
 
-function taggedTokens(text) {
+function taggedTokens(text, rejectDuplicates = false) {
+  if (rejectDuplicates) {
+    // JSON.parse keeps only the last occurrence, which would silently change an edited run.
+    const objects = [];
+    for (const [token] of text.matchAll(/"(?:\\.|[^"\\])*"\s*:?|[{}]/g)) {
+      if (token === "{") objects.push(new Set());
+      else if (token === "}") objects.pop();
+      else if (token.endsWith(":")) {
+        const name = JSON.parse(token.slice(0, -1));
+        const fields = objects.at(-1);
+        if (!fields || fields.has(name)) throw new Error("Duplicate or misplaced JSON field: " + name + ".");
+        fields.add(name);
+      }
+    }
+  }
   // Keep original number literals and distinguish them from user-supplied strings.
   return text.replace(stringsAndNumbers, token =>
     token.startsWith('"') ? '"s' + token.slice(1) : '"n' + token + '"');
 }
 
 export function integerParameterKeys(text) {
-  const entries = Object.entries(JSON.parse(taggedTokens(text)));
+  const entries = Object.entries(JSON.parse(taggedTokens(text, true)));
   return new Set(entries.filter(([, token]) => typeof token === "string" && /^n-?\d+$/.test(token))
     .map(([key]) => key.slice(1)));
 }
@@ -157,13 +171,13 @@ export function differentSettings(left, right) {
 export function trainingFieldsBody(fields, settings) {
   const tagged = JSON.parse(taggedTokens(JSON.stringify(fields)));
   for (const [key, text] of Object.entries(settings))
-    if (text !== undefined) tagged["s" + key] = JSON.parse(taggedTokens(text));
+    if (text !== undefined) tagged["s" + key] = JSON.parse(taggedTokens(text, true));
   return formatTagged(tagged);
 }
 
 export function setParameterOverrides(text, overrides) {
   // Editing a preset must preserve the numeric literals of unrelated model settings.
-  const parameters = JSON.parse(taggedTokens(text.trim() || "{}"));
+  const parameters = JSON.parse(taggedTokens(text.trim() || "{}", true));
   if (!isObject(parameters)) throw new Error("Model configuration must be a JSON object.");
   for (const [key, value] of Object.entries(overrides)) {
     if (value === undefined) delete parameters["s" + key];

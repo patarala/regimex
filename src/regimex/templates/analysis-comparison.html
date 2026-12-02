@@ -41,7 +41,7 @@
     <div class="inspector">
       <label for="inspect-step">Inspect step</label>
       <input id="inspect-step" type="range" min="0" step="1" value="0">
-      <output id="inspection" for="inspect-step"></output>
+      <output id="inspection" for="inspect-step" aria-live="off"></output>
     </div>
     <p id="difference-summary" class="summary" aria-live="polite"></p>
     <p class="muted">Amber: different directions · hatched: different availability. Differences do not measure accuracy.</p>
@@ -50,6 +50,11 @@
   <section aria-labelledby="differences-title">
     <h2 id="differences-title">Differences in the displayed range</h2>
     <p id="differences-empty" hidden>No differences in this range.</p>
+    <nav id="difference-pages" aria-label="Difference ranges" hidden>
+      <button id="difference-previous" type="button">Previous</button>
+      <span id="difference-page" role="status"></span>
+      <button id="difference-next" type="button">Next</button>
+    </nav>
     <div class="table-scroll" id="differences-table">
       <table><thead><tr><th>Steps [start, stop)</th><th>A</th><th>B</th><th>Difference</th></tr></thead><tbody id="differences"></tbody></table>
     </div>

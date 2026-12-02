@@ -33,12 +33,17 @@ export function createRunNameEditor({session, getRun, applyName}) {
     const stamp = edit, workspace = session.epoch, id = getRun().run_id;
     const path = "/api/v1/training-runs/" + encodeURIComponent(id);
     const name = input.value.trim() ? input.value : null;
+    const submittedRevision = revision;
+    const expectedName = name?.trim().normalize("NFC") || null;
     const current = () => stamp === edit && workspace === session.epoch;
     input.disabled = save.disabled = true;
     status.textContent = "Saving…";
     try {
       const result = await session.json(path + "/name", {method: "PATCH",
-        body: {display_name: name, expected_revision: revision}});
+        body: {display_name: name, expected_revision: submittedRevision}});
+      if (result.run_id !== id || !Number.isSafeInteger(result.revision) || result.revision < submittedRevision ||
+          result.display_name !== expectedName)
+        throw new Error("The service did not confirm the name for this run. Refresh before retrying.");
       if (workspace === session.epoch) applyName(id, result.display_name, result.revision);
       if (current()) close(editorHadFocus());
     } catch (error) {
@@ -48,9 +53,11 @@ export function createRunNameEditor({session, getRun, applyName}) {
         try {
           const latest = await session.json(path);
           if (!current()) return;
+          if (latest.run_id !== id || !Number.isSafeInteger(latest.name_revision) || latest.name_revision < revision)
+            throw new Error("Could not verify the current name. Refresh this run before retrying.");
           revision = latest.name_revision;
           applyName(id, latest.display_name, revision);
-          if (latest.display_name === (name?.trim().normalize("NFC") || null)) close(editorHadFocus());
+          if (latest.display_name === expectedName) close(editorHadFocus());
           else status.textContent = "The name changed elsewhere. Review the current name above and save again.";
         } catch (refreshError) { if (current()) status.textContent = refreshError.message; }
       }

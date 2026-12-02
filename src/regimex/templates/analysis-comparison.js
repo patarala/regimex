@@ -82,8 +82,11 @@
       text("No observed prices in this range", {x: (left + right) / 2, y: 108, "text-anchor": "middle"});
       return;
     }
-    let low = Math.min(...known);
-    let high = Math.max(...known);
+    let low = known[0], high = known[0];
+    for (const price of known) {
+      low = Math.min(low, price);
+      high = Math.max(high, price);
+    }
     if (low === high) {
       const padding = Math.max(low * 0.01, Number.MIN_VALUE);
       low = Math.max(0, low - padding);
@@ -149,12 +152,32 @@
       ...item, start: Math.max(start, item.start), stop: Math.min(stop, item.stop),
     }));
     const totals = {direction: 0, availability: 0};
-    $("differences").replaceChildren();
-    items.forEach((item) => {
+    for (const item of items) {
       totals[item.kind] += item.stop - item.start;
       const fill = item.kind === "direction" ? "light-dark(#e9bc68, #916d31)" : "url(#unavailable)";
       const rect = band(item, differenceY, 18, fill);
       rect.append(element("title", {}, `${item.kind} difference · [${item.start}, ${item.stop})`));
+    }
+    displayedDifferences = items;
+    differencePage = 0;
+    showDifferencePage();
+    $("differences-empty").hidden = items.length > 0;
+    $("differences-table").hidden = items.length === 0;
+    $("difference-summary").textContent = items.length
+      ? `${totals.direction.toLocaleString()} steps with different directions · ${totals.availability.toLocaleString()} with different availability`
+      : "Predictions agree in this range.";
+  }
+  const differencesPerPage = 50;
+  let displayedDifferences = [], differencePage = 0;
+  function showDifferencePage() {
+    const first = differencePage * differencesPerPage;
+    const items = displayedDifferences.slice(first, first + differencesPerPage);
+    $("difference-pages").hidden = displayedDifferences.length <= differencesPerPage;
+    $("difference-previous").disabled = differencePage === 0;
+    $("difference-next").disabled = first + items.length >= displayedDifferences.length;
+    $("difference-page").textContent = `${first + 1}–${first + items.length} of ${displayedDifferences.length}`;
+    $("differences").replaceChildren();
+    for (const item of items) {
       const row = document.createElement("tr");
       const range = document.createElement("button");
       range.type = "button";
@@ -174,12 +197,24 @@
         row.append(cell);
       });
       $("differences").append(row);
+    }
+  }
+  for (const [id, delta] of [["difference-previous", -1], ["difference-next", 1]]) {
+    $(id).addEventListener("click", () => {
+      differencePage += delta;
+      showDifferencePage();
+      if ($(id).disabled) $(delta > 0 ? "difference-previous" : "difference-next").focus();
     });
-    $("differences-empty").hidden = items.length > 0;
-    $("differences-table").hidden = items.length === 0;
-    $("difference-summary").textContent = items.length
-      ? `${totals.direction.toLocaleString()} steps with different directions · ${totals.availability.toLocaleString()} with different availability`
-      : "Predictions agree in this range.";
+  }
+  function stateAt(intervals, step) {
+    // Intervals are ordered and cover the grid. Pointer moves only need one interval per lane.
+    let low = 0, high = intervals.length - 1;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (intervals[middle].stop <= step) low = middle + 1;
+      else high = middle;
+    }
+    return intervals[low].state;
   }
   function inspect(step) {
     const series = data.series[selected];
@@ -188,7 +223,7 @@
     inspected = step;
     $("inspect-step").value = String(step);
     const labels = series.intervals.map((intervals) =>
-      stateLabel(intervals.find((item) => item.start <= step && item.stop > step).state));
+      stateLabel(stateAt(intervals, step)));
     const price = series.prices[step];
     const priceText = price === null ? "unavailable" : `${price} (${series.price_states[step]})`;
     const bounds = `[${axis.boundary(step)}, ${axis.boundary(step + 1)})`;
@@ -196,6 +231,7 @@
     $("inspection").textContent =
       `Step ${step} · ${interval} · Price ${priceText}` +
       ` · A: ${labels[0]} · B: ${labels[1]}`;
+    $("inspect-step").setAttribute("aria-valuetext", $("inspection").textContent);
     if (cursor) {
       cursor.setAttribute("x1", center(step));
       cursor.setAttribute("x2", center(step));
@@ -327,7 +363,7 @@
     ["Input SHA-256", data.snapshot_sha256],
     ["Renderer", data.renderer_version],
   ];
-  if (JSON.stringify(data.analyses[0].analysis) !== JSON.stringify(data.analyses[1].analysis)) {
+  if (Object.entries(data.analyses[0].analysis).some(([key, value]) => value !== data.analyses[1].analysis[key])) {
     $("policy-note").textContent = "These analyses use different interval settings; availability and minimum interval length can differ.";
     $("policy-note").hidden = false;
   }

@@ -14,10 +14,10 @@ export function createTrainingProgress(session, metrics) {
     if (!current || current.attempt !== attempt || current.path !== path) {
       stop();
       metrics.clear();
-      current = {path, attempt, cursor: 0, history: {}, request: null};
+      current = {path, attempt, cursor: 0, history: Object.create(null), request: null, retryAt: 0};
     }
     const state = current;
-    if (state.request) return;
+    if (state.request || Date.now() < state.retryAt) return;
     const request = new AbortController();
     state.request = request;
     const timeout = setTimeout(() => request.abort(), 15000);
@@ -36,10 +36,10 @@ export function createTrainingProgress(session, metrics) {
         if (!page.history || typeof page.history !== "object" || Array.isArray(page.history))
           throw new Error("Missing training progress history.");
         const groups = Object.entries(page.history);
-        if (!Number.isSafeInteger(page.cursor) || page.cursor < state.cursor ||
+        if (typeof page.has_more !== "boolean" || !Number.isSafeInteger(page.cursor) || page.cursor < state.cursor ||
             (page.has_more && page.cursor === state.cursor) ||
-            groups.some(([, rows]) => !Array.isArray(rows)) ||
-            (page.cursor > state.cursor && !groups.some(([, rows]) => rows.length)))
+            groups.some(([, rows]) => !Array.isArray(rows) || rows.some(row => !row || typeof row !== "object" || Array.isArray(row))) ||
+            groups.reduce((count, [, rows]) => count + rows.length, 0) !== page.cursor - state.cursor)
           throw new Error("Incomplete training progress page.");
         if (page.cursor === state.cursor) break;
         const firstPage = state.cursor === 0;
@@ -54,8 +54,11 @@ export function createTrainingProgress(session, metrics) {
           changed = false;
         }
       } while (state === current);
-    } catch {
-      if (state === current) notice.hidden = false;
+    } catch (error) {
+      if (state === current) {
+        notice.hidden = false;
+        if (error.retryAfter) state.retryAt = Date.now() + error.retryAfter;
+      }
     } finally {
       clearTimeout(timeout);
       state.request = null;

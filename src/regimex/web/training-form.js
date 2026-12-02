@@ -26,8 +26,13 @@ export function datasetName(id) {
 
 function choices(id, items, empty) {
   const select = $(id);
+  const labels = new Set(), ambiguous = new Set();
+  for (const [, label] of items) {
+    if (labels.has(label)) ambiguous.add(label);
+    labels.add(label);
+  }
   select.replaceChildren(...(items.length ? items.map(([value, label]) => {
-    const item = option(value, label);
+    const item = option(value, ambiguous.has(label) ? label + " · " + value : label);
     item.title = value;
     return item;
   }) : [option("", empty)]));
@@ -135,7 +140,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     const referencesFor = partition => references
       .filter(row => row.partition === partition && row.current_training_profile)
       .map(row => [row.reference_set_id, [
-        row.kind === "automatic" ? "Automatic" : "Human", row.reviewer, shortId(row.reference_set_id),
+        row.kind === "automatic" ? "Automatic" : "Human", row.policy, row.reviewer, shortId(row.reference_set_id),
       ].filter(Boolean).join(" · ")]);
     return {
       profile: benchmarks.analysis_profile_id,
@@ -185,6 +190,8 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
       datasetOptions(outputs.development, valid),
     ]);
     if (!valid() || jsonBase) return false;
+    if (dataset.dataset_id !== outputs.development)
+      throw new Error("The returned dataset does not match the prepared training data. Reload the preparation.");
     const selected = {"training-labels": outputs.train, "training-validation": outputs.validation,
       "training-benchmark": benchmark};
     if (dependent.some(id => !options[id].some(([value]) => value === selected[id])))

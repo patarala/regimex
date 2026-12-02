@@ -63,7 +63,7 @@ function runContext(row) {
 const historyDateFormatters = new Map();
 function historyDate(value) {
   const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return date.toString();
+  if (value == null || !Number.isFinite(date.getTime())) return "Unavailable";
   const includeYear = date.getFullYear() !== new Date().getFullYear();
   if (!historyDateFormatters.has(includeYear))
     historyDateFormatters.set(includeYear, new Intl.DateTimeFormat(undefined, {
@@ -248,8 +248,8 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     $("training-import-data").removeAttribute("download");
     $("training-import-data").hidden = true;
     showTiming(null);
-    $("training-actions").replaceChildren();
-    $("training-publications").replaceChildren();
+    showTrainingActions($("training-actions"), [], session);
+    showTrainingActions($("training-publications"), [], session);
   }
 
   function close() {
@@ -426,14 +426,23 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   }
 
   async function eachPage(path, isCurrent, onFirstPage) {
-    const rows = [];
+    const rows = [], seen = new Set();
     const join = path.includes("?") ? "&" : "?";
-    while (isCurrent()) {
-      const page = await session.json(path + join + "limit=100&offset=" + rows.length);
+    for (let offset = 0; isCurrent(); offset += 100) {
+      const page = await session.json(path + join + "limit=100&offset=" + offset);
       if (!isCurrent()) break;
-      if (!rows.length) onFirstPage?.(page);
-      rows.push(...page.items);
+      if (!Array.isArray(page.items) || page.items.length > 100 || (page.offset != null && page.offset !== offset))
+        throw new Error("The service returned an incomplete catalog page. Refresh to try again.");
+      if (!offset) onFirstPage?.(page);
+      const previousSize = seen.size;
+      for (const row of page.items) {
+        const id = row.run_id ?? row.reference_set_id ?? row.dataset_id ?? row.architecture_id;
+        if (!id) throw new Error("A catalog entry is missing its identifier. Refresh to try again.");
+        if (!seen.has(id)) rows.push(row);
+        seen.add(id);
+      }
       if (page.items.length < 100) break;
+      if (seen.size === previousSize) throw new Error("The service repeated a catalog page. Refresh to try again.");
     }
     return rows;
   }

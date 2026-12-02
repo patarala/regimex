@@ -148,6 +148,7 @@ def test_model_comparison_tables_follow_system_theme_offline(browser: Any, tmp_p
 
     target = tmp_path / "models"
     first, second = evaluation("baseline" + "x" * 100), evaluation("tcn")
+    second.pop("strict_segment_metrics")
     identifier = "exchange-run-with-shared-prefix-2026-26"
     for record in (first, second):
         details: Any = record["experiment_statistics"]
@@ -161,6 +162,12 @@ def test_model_comparison_tables_follow_system_theme_offline(browser: Any, tmp_p
         page.goto((target / "index.html").as_uri())
         page.locator("tbody").first.wait_for()
         assert page.locator("#experiment option:checked").inner_text() == identifier
+        header = page.get_by_role("columnheader", name="Interval macro-F1 · IoU ≥ 0.75 ↑")
+        column = header.evaluate("th => th.cellIndex + 1")
+        assert page.locator(f"#overview tbody tr td:nth-child({column})").all_inner_texts() == [
+            "1.000",
+            "—",
+        ]
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         surface = page.locator("section").first
         dark = surface.evaluate("el => getComputedStyle(el).backgroundColor")
@@ -1036,5 +1043,62 @@ def test_comparison_keeps_the_inspected_step_when_switching_instruments(
           document.querySelector("#inspect-step").dispatchEvent(new Event("input"));
           return node.firstChild === content;
         }""")
+    finally:
+        page.close()
+
+
+def test_long_difference_list_keeps_page_size_and_inspection_in_sync(
+    browser: Any, tmp_path: Path
+) -> None:
+    export = _export(steps=480)
+    first = prediction_for(export, direction=Direction.GROWTH)
+    second = _with_intervals(
+        prediction_for(export, direction=Direction.DECLINE),
+        export,
+        tuple(
+            (4 * step, 4 * (step + 1), Direction.DECLINE if step % 2 else Direction.SIDEWAYS)
+            for step in range(120)
+        ),
+    )
+    target = tmp_path / "comparison.html"
+    target.write_bytes(_render(export, first, second))
+    page = browser.new_page(offline=True)
+    try:
+        page.goto(target.as_uri())
+        assert page.locator("#differences tr").count() == 50
+        page.get_by_role("button", name="Next", exact=True).click()
+        page.get_by_role("button", name="Next", exact=True).click()
+        assert page.locator("#difference-page").inner_text() == "101\N{EN DASH}120 of 120"
+        assert page.locator("#differences tr").count() == 20
+        page.get_by_role("button", name="Zoom to steps 476 through 479").click()
+        slider = page.get_by_label("Inspect step")
+        assert slider.input_value() == "476"
+        assert "B: ↓ Decline" in str(slider.get_attribute("aria-valuetext"))
+        assert not page.locator("#difference-pages").is_visible()
+    finally:
+        page.close()
+
+
+def test_cli_report_without_plotly_retains_tables_and_provenance(
+    browser: Any, tmp_path: Path
+) -> None:
+    from test_inspection import predictions, source
+
+    from regimex.visualization import render_snapshot_report
+
+    sources = (source(0), source(1))
+    output = tmp_path / "report"
+    render_snapshot_report(sources, output, results=predictions(sources))
+    (output / "plotly.min.js").unlink()
+    page = browser.new_page(offline=True)
+    try:
+        page.goto((output / "index.html").as_uri())
+        assert page.locator("#render-error").is_visible()
+        assert page.locator("#intervals tr").count() > 0
+        assert not page.get_by_role("button", name="Reset zoom").is_visible()
+        selector = page.get_by_label("Experiment", exact=True)
+        for sample in sources:
+            selector.select_option(sample.export.source.snapshot_id)
+            assert sample.export.content_sha256 in page.locator("#provenance").inner_text()
     finally:
         page.close()

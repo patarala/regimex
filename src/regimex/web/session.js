@@ -6,10 +6,10 @@ export function isTransientRequestError(error) {
   return !error.status || error.status === 408 || error.status === 429 || error.status >= 500;
 }
 
-function requestError(data) {
+function requestError(data, status) {
   const error = data?.error;
   const message = typeof error?.message === "string" && error.message
-    ? error.message : "The request could not be completed.";
+    ? error.message : `The service returned HTTP ${status}. Try again.`;
   if (error?.code !== "invalid_data" || !Array.isArray(error.details)) return message;
   const details = error.details.slice(0, 5).map((item) => {
     const location = Array.isArray(item?.location) ? item.location : [];
@@ -102,7 +102,7 @@ export function createSession({onActivate, onReset}) {
       if (requestEpoch !== epoch)
         throw new Error("The workspace changed. Refresh the page to continue.");
       const expired = response.status === 401 && path !== "/api/v1/session";
-      const error = new Error(expired ? "Your session has expired. Sign in to continue." : requestError(data));
+      const error = new Error(expired ? "Your session has expired. Sign in to continue." : requestError(data, response.status));
       error.status = response.status;
       if (response.status === 503 || response.status === 429) {
         const after = response.headers?.get("retry-after")?.trim();

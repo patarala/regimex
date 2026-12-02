@@ -2978,3 +2978,91 @@ test("refreshing archived attempt history clears a previous attempt when none re
   assert.equal(choice.children.length, 0);
   assert.equal(draws.at(-1), latest);
 });
+
+test("the JSON editors reject repeated settings even when keys use different escapes", async () => {
+  const {readTrainingRequest, setParameterOverrides, trainingFieldsBody} = await loadWorkspace({}, "training-json.js");
+  const base = JSON.stringify({dataset_id: "d", architecture_id: "tcn", labels_reference_set_id: "l",
+    validation_reference_set_id: "v", benchmark_selection_id: "b", parameters: {}, policy: {epochs: 3}});
+  const duplicate = '{"depth":4,"de\\u0070th":9}';
+  assert.throws(() => readTrainingRequest(base.replace('"parameters":{}', '"parameters":' + duplicate), base), /Duplicate.*depth/);
+  assert.throws(() => setParameterOverrides(duplicate, {channels: 32}), /Duplicate.*depth/);
+  assert.throws(() => trainingFieldsBody({}, {training_runtime: duplicate}), /Duplicate.*depth/);
+  const nested = '{"left":{"a":1},"right":{"a":2},"literal":"} fake \\"a\\":"}';
+  assert.deepEqual(JSON.parse(setParameterOverrides(nested, {})), JSON.parse(nested));
+});
+
+test("training progress cannot skip measurements and retries at the server's deadline", async () => {
+  const notice = new Element(), paths = [], shown = [];
+  const {createTrainingProgress} = await loadWorkspace({document: {getElementById: () => notice},
+    setTimeout, clearTimeout, AbortController}, "training-progress.js");
+  let reply = {attempt: 2, cursor: 9, has_more: false, history: {epochs: [{epoch: 1}]}};
+  const progress = createTrainingProgress({json: async path => {
+    paths.push(path);
+    if (reply instanceof Error) throw reply;
+    return reply;
+  }}, {clear() {}, show: data => shown.push(data)});
+  await progress.poll("/run", 2, {});
+  assert.equal(notice.hidden, false);
+  assert.deepEqual(shown, []);
+  reply = Object.assign(new Error("Busy"), {retryAfter: 90000});
+  await progress.poll("/run", 2, {});
+  await progress.poll("/run", 2, {});
+  assert.deepEqual(paths, ["/run?attempt=2&after=0", "/run?attempt=2&after=0"]);
+  reply = {attempt: 3, cursor: 1, has_more: false, history: {epochs: [{epoch: 1}]}};
+  await progress.poll("/run", 3, {});
+  assert.equal(shown[0].epochs.length, 1);
+});
+
+test("unrecorded times are distinguishable from the Unix epoch", async () => {
+  const {shortDate} = await loadWorkspace({}, "ui.js");
+  assert.equal(shortDate(null), "Unavailable");
+  assert.equal(shortDate("broken timestamp"), "Unavailable");
+  assert.notEqual(shortDate(0), "Unavailable");
+});
+
+test("browsing a vanished model page locks submission and recovers the first page", async () => {
+  const ui = await workspace();
+  await flush();
+  ui.models.splice(0, ui.models.length, ...Array.from({length: 51}, (_, i) => ({model_version_id: "m" + i})));
+  ui.state.activeModelId = "m0";
+  await ui.get("refresh-analyses").click();
+  const saved = metadata("old-analysis", "failed");
+  saved.job.model.model_version_id = "m0";
+  void ui.select(0);
+  ui.pending(`/api/v1/analyses/${id(1)}`).reply(saved);
+  await flush();
+  assert.equal(ui.get("rerun").disabled, false);
+  ui.state.holdModels = true;
+  const paging = ui.get("models-next").click();
+  assert.equal(ui.get("rerun").disabled, true);
+  ui.state.holdModels = false;
+  ui.models.splice(1);
+  ui.pending("/api/v1/models?published_only=true&limit=51&offset=50").reply({items: [], active_model_version_id: "m0"});
+  await paging;
+  assert.equal(ui.get("models-previous").hidden, true);
+  assert.equal(ui.get("models-next").hidden, true);
+  assert.equal(ui.get("rerun-model").value, "m0");
+  assert.equal(ui.get("rerun").disabled, false);
+});
+
+test("final benchmark controls reject a mismatched reservation before offering a freeze", async () => {
+  const nodes = new Map(), get = id => { if (!nodes.has(id)) nodes.set(id, new Element()); return nodes.get(id); };
+  const {createFinalBenchmark} = await loadWorkspace({document: {getElementById: get}, URLSearchParams}, "training-benchmark.js");
+  let benchmark = "other", reads = 0;
+  const final = createFinalBenchmark({session: {json: async () => {
+    reads++;
+    return {reservation: {benchmark_id: benchmark, selection_started_at: "2026-01-01"}};
+  }}, action() {}, refresh() {}});
+  const run = {run_id: "test", training: {benchmark_selection_id: "required", model_version_id: "m"}};
+  await final.show(run, null, () => true);
+  assert.equal(get("training-final-next").textContent, "Reload benchmark");
+  benchmark = "required";
+  await final.show(run, null, () => true);
+  assert.equal(get("training-final-next").textContent, "Freeze this model");
+  await final.show(run, null, () => true);
+  assert.equal(reads, 2);
+  run.training.benchmark_selection_id = "next";
+  await final.show(run, null, () => true);
+  assert.equal(reads, 3);
+  assert.equal(get("training-final-next").textContent, "Reload benchmark");
+});

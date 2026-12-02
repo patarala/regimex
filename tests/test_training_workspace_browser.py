@@ -214,7 +214,11 @@ class TrainingAPI:
                 ],
             },
             "benchmarks": {
-                "reservation": {"selection_started_at": "2026-01-01", "opened_at": None},
+                "reservation": {
+                    "benchmark_id": parse_qs(url.query).get("benchmark_id", ["selection-v1"])[0],
+                    "selection_started_at": "2026-01-01",
+                    "opened_at": None,
+                },
                 "frozen_choice": None,
             },
             "storage": {
@@ -524,7 +528,7 @@ def test_training_help_opens_on_keyboard_focus_and_survives_form_updates(browser
         expect(note).to_be_visible()
         page.keyboard.press("Escape")
         expect(note).to_be_hidden()
-        expect(button).to_be_focused()
+        expect(field).to_be_focused()
         expect(field).to_have_value(before)
 
         button.press("Enter")
@@ -2162,6 +2166,19 @@ def test_evaluation_retries_without_resubmitting_and_ignores_old_responses(brows
         elif len(requests) == 3:
             route.fulfill(json=evaluation_report())
 
+    # Exercise a late response from a transport that has already started delivering
+    # the first report. The regular cancellation path has its own browser test.
+    page.add_init_script("""(() => {
+        const original = window.fetch;
+        let first = true;
+        window.fetch = function(path, options) {
+            if (first && String(path).endsWith("/result")) {
+                first = false;
+                return original.call(this, path, {...options, signal: undefined});
+            }
+            return original.apply(this, arguments);
+        };
+    })();""")
     page.route("**" + path, send_report)
     results = page.locator(".evaluation-result")
     try:
@@ -3101,8 +3118,10 @@ def test_adaptive_form_edits_forest_settings_and_round_trips_json(browser: Any, 
         assert gap == pytest.approx(row_gap) and gap > 0
         features.select_option("multiscale")
         weights.select_option("interval")
-        trees.fill("24")
+        trees.fill("")
         depth.fill("8")
+        expect(trees).to_have_value("")
+        trees.fill("24")
         page.get_by_text("Training policy", exact=True).click()
         expect(page.get_by_label("Maximum epochs")).to_have_count(0)
         expect(page.get_by_label("Random seed", exact=True)).to_have_value("173")
@@ -3422,5 +3441,34 @@ def test_open_tab_can_enter_lazy_sections_with_previous_module_exports(browser: 
         fields = page.locator(".evaluation-fields")
         fields.locator("summary").click()
         expect(fields.locator("pre")).to_contain_text("9007199254740993")
+    finally:
+        page.close()
+
+
+def test_leaving_a_training_run_aborts_its_pending_evaluation_download(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.runs.append(api.run)
+    api.actions.append(completed_run(EVALUATION_ID, "evaluation"))
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.add_init_script("""(() => {
+        const original = window.fetch;
+        window.fetch = function(path, options) {
+            if (String(path).endsWith("/result")) {
+                window.evaluationSignal = options.signal;
+                return new Promise((resolve, reject) => {
+                    options.signal.addEventListener("abort", () => reject(options.signal.reason));
+                });
+            }
+            return original.apply(this, arguments);
+        };
+    })();""")
+    try:
+        page.goto(f"{ORIGIN}/training/{RUN_ID}")
+        expect(page.get_by_text("Loading evaluation…", exact=True)).to_be_visible()
+        page.get_by_role("button", name="New run", exact=True).click()
+        expect(page.get_by_role("heading", name="New training run")).to_be_visible()
+        assert page.evaluate("window.evaluationSignal.aborted")
     finally:
         page.close()

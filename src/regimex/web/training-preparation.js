@@ -106,6 +106,12 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     try {
       const next = await session.json(api + "/" + id);
       if (!active(stamp)) return;
+      if (next.preparation_id != null && next.preparation_id !== id) {
+        record = inventory = null;
+        busy = check.checked = false;
+        show("The service returned a different preparation. Refresh to try again.", true);
+        return;
+      }
       record = next;
       population.value = record.request.population ?? "exchange";
       for (const field of ["development", "final", "steps"]) $("preparation-" + field).value = record.request[field];
@@ -192,6 +198,8 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
           browser_seeds: {development: saved.devSeed, final: saved.finalSeed}},
       });
       if (!active(stamp)) return;
+      if (accepted.workspace_url !== "/training/new?preparation=" + saved.id)
+        throw new Error("The service did not confirm the saved preparation. Retry the request.");
       try { localStorage.removeItem(key); } catch { /* Replaying is idempotent. */ }
       await navigate(preparationPath(accepted.workspace_url));
     } catch (error) {
@@ -252,6 +260,7 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     try {
       const page = await session.json(api + `?limit=${pageSize + 1}&offset=${offset}`);
       if (stamp !== historyRevision) return;
+      if (offset > 0 && !page.items.length) return list(0);
       historyOffset = offset;
       rows.replaceChildren(...page.items.slice(0, pageSize).map(row => {
         const item = element("li");
