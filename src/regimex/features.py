@@ -117,21 +117,23 @@ class Preprocessor:
                 # Keep the input precision without overflowing the sum of the middle pair.
                 median = np.median(known.astype(np.float64), overwrite_input=True)
                 fill[column] = median.astype(known.dtype)
-        complete = np.where(np.isnan(training), fill, training)
-        mean = complete.mean(axis=0)
-        scale = complete.std(axis=0)
+        numeric = training[:, :numeric_width]
+        complete = np.where(np.isnan(numeric), fill[:numeric_width], numeric)
+        mean = np.zeros_like(fill)
+        scale = np.ones_like(fill)
+        mean[:numeric_width] = complete.mean(axis=0)
+        scale[:numeric_width] = complete.std(axis=0)
         scale[scale < 1e-12] = 1.0
-        mean[numeric_width:] = 0.0
-        scale[numeric_width:] = 1.0
         return cls(fill, mean, scale)
 
     def transform(self, values: FloatArray) -> FloatArray:
         if values.ndim != 2 or values.shape[1] != len(self.fill) or np.isinf(values).any():
             raise ValueError("incompatible features")
         with np.errstate(over="ignore"):
-            result = (
-                (np.where(np.isnan(values), self.fill, values) - self.mean) / self.scale
-            ).astype(np.float32)
+            complete = np.where(np.isnan(values), self.fill, values)
+            complete -= self.mean
+            complete /= self.scale
+            result = complete.astype(np.float32)
         if not np.isfinite(result).all():
             raise ValueError("preprocessing produced nonfinite values")
         return result

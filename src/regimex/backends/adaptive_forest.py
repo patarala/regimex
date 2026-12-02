@@ -179,19 +179,31 @@ class DirectionContextModel:
         """Average successive tree votes without traversing a tree twice."""
         if (
             not tree_counts
+            or any(
+                isinstance(count, bool) or not isinstance(count, (int, np.integer))
+                for count in tree_counts
+            )
             or tree_counts[0] < 1
             or tree_counts[-1] > len(self.offsets)
             or any(a >= b for a, b in pairwise(tree_counts))
         ):
             raise ValueError("Tree counts must be increasing prefixes of this forest")
-        if x.ndim != 2 or x.shape[1] != _WIDTH or not np.isfinite(x).all():
+        if (
+            x.ndim != 2
+            or x.shape[1] != _WIDTH
+            or x.dtype.kind not in "fiu"
+            or not np.isfinite(x).all()
+        ):
             raise ValueError("Expected finite adaptive context features")
         if not len(x):
             for _ in tree_counts:
                 yield np.empty((0, 3))
             return
         # The fitted sklearn trees compare their thresholds with float32 inputs.
-        values = x.astype(np.float32)
+        with np.errstate(over="ignore"):
+            values = x.astype(np.float32, copy=False)
+        if not np.isfinite(values).all():
+            raise ValueError("Forest features must be representable as float32")
         changes = np.flatnonzero(np.any(values[1:] != values[:-1], axis=1)) + 1
         lengths = None
         if len(changes) < len(values) - 1:
@@ -367,7 +379,12 @@ class ForestTrainingRows:
 
 def training_rows(x: Floats, targets: Ints) -> ForestTrainingRows:
     """Collapse repeated feature/target pairs within one instrument, preserving both weights."""
-    if targets.ndim != 1 or x.shape != (targets.size, _WIDTH) or not np.isfinite(x).all():
+    if (
+        targets.ndim != 1
+        or x.shape != (targets.size, _WIDTH)
+        or x.dtype.kind not in "fiu"
+        or not np.isfinite(x).all()
+    ):
         raise ValueError("Expected aligned finite training rows and direction targets")
     if targets.dtype != np.int64 or np.any((targets < -1) | (targets > 2)):
         raise ValueError("Expected original-grid direction targets or -1 for unavailable steps")
@@ -400,15 +417,42 @@ def fit_training_rows(
     from sklearn.ensemble import ExtraTreesClassifier  # type: ignore[import-untyped]
 
     _check_dimensions(trees, max_depth)
+    for row in rows:
+        if (
+            row.table.dtype.kind not in "fiu"
+            or row.table.ndim != 2
+            or row.table.shape[1] != _WIDTH + 1
+            or not np.isfinite(row.table).all()
+            or not np.isin(row.table[:, -1], (0, 1, 2)).all()
+        ):
+            raise ValueError("Compressed forest rows require valid features and direction indices")
+        if (
+            row.counts.dtype.kind not in "iu"
+            or row.counts.shape != (len(row.table),)
+            or np.any(row.counts <= 0)
+            or row.interval_weights.shape != row.counts.shape
+            or row.interval_weights.dtype.kind not in "fiu"
+            or not np.isfinite(row.interval_weights).all()
+            or np.any(row.interval_weights <= 0)
+        ):
+            raise ValueError("Compressed forest rows require positive aligned sample weights")
     table = np.concatenate([row.table for row in rows])
     counts = np.concatenate([row.counts for row in rows])
     labels = table[:, -1].astype(np.int64)
     if not np.array_equal(np.unique(labels), np.arange(3)):
         raise ValueError("Training requires all three directions")
     if interval_weighting:
-        weights = np.concatenate([row.interval_weights for row in rows])
+        weights = np.concatenate([row.interval_weights for row in rows], dtype=np.float64)
         # Retain the original class frequencies while giving shorter intervals more weight.
-        normalization = np.bincount(labels, weights=counts) / np.bincount(labels, weights=weights)
+        class_counts = np.bincount(labels, weights=counts)
+        with np.errstate(over="ignore", under="ignore", divide="ignore"):
+            normalization = class_counts / np.bincount(labels, weights=weights)
+        if not np.isfinite(normalization).all() or np.any(normalization == 0):
+            # A common factor within each class cancels when restoring its frequency.
+            maxima = np.zeros(3)
+            np.maximum.at(maxima, labels, weights)
+            weights /= maxima[labels]
+            normalization = class_counts / np.bincount(labels, weights=weights)
         weights *= normalization[labels]
     else:
         weights = counts.astype(np.float64)

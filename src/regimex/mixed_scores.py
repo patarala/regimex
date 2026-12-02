@@ -1,6 +1,6 @@
 """Interval F1 for the two reference sources in a mixed preparation."""
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
@@ -42,6 +42,10 @@ class MixedIntervalScores(StrictModel):
     def equal_weight_matches_sources(self) -> Self:
         if self.simulator is None and self.known_direction is None:
             raise ValueError("Mixed scores require at least one measured source.")
+        if self.simulator is None or self.known_direction is None:
+            measured = self.simulator or self.known_direction
+            if measured is not None and self.pooled_macro_f1 != (measured.interval_macro_f1 or 0.0):
+                raise ValueError("A single measured source must reproduce the pooled interval F1")
         mean = (
             (self.simulator.interval_macro_f1 + self.known_direction.interval_macro_f1) / 2
             if self.simulator is not None
@@ -53,3 +57,27 @@ class MixedIntervalScores(StrictModel):
         if mean != self.equal_source_macro_f1:
             raise ValueError("Equal-source F1 requires the arithmetic mean of both source scores.")
         return self
+
+    def check_counts(
+        self, groups: Iterable[tuple[ReferenceSource | None, Sequence[Sequence[int]]]]
+    ) -> None:
+        totals = {source: [[0, 0, 0] for _ in range(3)] for source in REFERENCE_SOURCES}
+        sizes = dict.fromkeys(REFERENCE_SOURCES, 0)
+        for source, counts in groups:
+            if source is None:
+                raise ValueError("Mixed scores differ from their experiment sources.")
+            sizes[source] += 1
+            for total, row in zip(totals[source], counts, strict=True):
+                for i, count in enumerate(row):
+                    total[i] += count
+        for source, score in zip(
+            REFERENCE_SOURCES, (self.simulator, self.known_direction), strict=True
+        ):
+            if score is None and not sizes[source]:
+                continue
+            if (
+                score is None
+                or sizes[source] != score.group_count
+                or source_macro_f1(totals[source]) != score.interval_macro_f1
+            ):
+                raise ValueError("Source F1 disagrees with its per-experiment interval counts.")

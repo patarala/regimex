@@ -731,3 +731,24 @@ def test_fragmentation_median_agrees_with_short_interval_majority() -> None:
     assert _LengthSummary.model_validate(tied).covers_steps(16)
     with pytest.raises(ValueError, match="short interval fraction"):
         _LengthSummary.model_validate({**tied, "median_steps": 9})
+
+
+def test_paired_comparison_checks_scores_against_their_population() -> None:
+    from regimex.paired_scores import compare_interval_scores
+
+    left, right = evaluation("baseline"), evaluation("tcn")
+    assert (
+        compare_interval_scores(left, {**right, "segment_macro_f1": 0.0}).status
+        == "insufficient_evidence"
+    )
+    confidence = cast(dict[str, JsonValue], right["confidence_intervals"])
+    for bounds in ([0.9, 0.1], [1.01, 1.1], ["0", "1"]):
+        confidence["segment_macro_f1_percentile_interval"] = cast(JsonValue, bounds)
+        assert compare_interval_scores(left, right).status == "insufficient_evidence"
+
+
+def test_one_model_manifest_cannot_identify_two_versions_in_a_comparison(tmp_path: Path) -> None:
+    left, right = evaluation("baseline"), evaluation("tcn")
+    right["bundle_sha256"] = left["bundle_sha256"]
+    with pytest.raises(ValueError, match="multiple model versions"):
+        render_model_comparison((left, right), tmp_path / "comparison")

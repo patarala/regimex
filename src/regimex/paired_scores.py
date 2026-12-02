@@ -9,9 +9,15 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from regimex.contracts import Identifier, StrictModel
-from regimex.mixed_scores import MIXED_SELECTION_PROTOCOL, MixedSelectionProtocol
+from regimex.mixed_scores import (
+    MIXED_SELECTION_PROTOCOL,
+    MixedIntervalScores,
+    MixedSelectionProtocol,
+    interval_macro_f1,
+)
 from regimex.operations import Sha256
 
+Score = Annotated[float, Field(strict=True, ge=0, le=1)]
 Count = Annotated[int, Field(strict=True, ge=0)]
 Counts = tuple[Count, Count, Count]
 type EvaluationScope = Literal["fixed_model_validation", "controlled_final_benchmark"]
@@ -46,18 +52,21 @@ class _Sampling(_Recorded):
     experiment_count: Annotated[int, Field(gt=0, strict=True)] | None = None
     repetitions: Annotated[int, Field(ge=1, le=1000, strict=True)]
     confidence_level: Annotated[float, Field(ge=0.95, le=0.95, strict=True)]
-    segment_draws_pcg64: tuple[Annotated[float, Field(ge=0, le=1, strict=True)], ...] | None = None
-    segment_macro_f1_percentile_interval: tuple[float, float] | None = None
+    segment_draws_pcg64: tuple[Score, ...] | None = None
+    segment_macro_f1_percentile_interval: tuple[Score, Score] | None = None
 
     @model_validator(mode="after")
     def complete_draws(self) -> Self:
-        if self.segment_draws_pcg64 and self.segment_macro_f1_percentile_interval is not None:
+        interval = self.segment_macro_f1_percentile_interval
+        if interval is not None and interval[0] > interval[1]:
+            raise ValueError("Bootstrap quantiles must be ordered")
+        if self.segment_draws_pcg64 and interval is None:
+            raise ValueError("Cached draws require their reported percentile interval")
+        if self.segment_draws_pcg64 and interval is not None:
             measured = _percentile_interval(sorted(self.segment_draws_pcg64))
             if any(
                 not isclose(saved, calculated, rel_tol=0, abs_tol=1e-12)
-                for saved, calculated in zip(
-                    self.segment_macro_f1_percentile_interval, measured, strict=True
-                )
+                for saved, calculated in zip(interval, measured, strict=True)
             ):
                 raise ValueError("cached draws do not reproduce the reported interval")
         return self
@@ -74,6 +83,9 @@ class _Evidence(_Recorded):
     analysis_profile_sha256: Sha256
     decoder_version: str
     experiment_count: Annotated[int, Field(gt=0, strict=True)]
+    segment_macro_f1: Score | None = None
+    equal_source_macro_f1: Score | None = None
+    mixed_interval_scores: MixedIntervalScores | None = None
     segment_metrics: _Metric
     confidence_intervals: _Sampling
     experiment_statistics: tuple[_Experiment, ...]
@@ -90,6 +102,32 @@ class _Evidence(_Recorded):
         ids = {row.experiment_id for row in self.experiment_statistics}
         if len(ids) != self.experiment_count or len(ids) != len(self.experiment_statistics):
             raise ValueError("incomplete validation population")
+        rows = self.experiment_statistics
+        if self.segment_macro_f1 is not None:
+            pooled = [
+                [sum(row.segment_counts[c][i] for row in rows) for i in range(3)] for c in range(3)
+            ]
+            if not isclose(
+                self.segment_macro_f1, interval_macro_f1(pooled), rel_tol=0, abs_tol=1e-12
+            ):
+                raise ValueError("Recorded overall score differs from the paired experiment counts")
+        summary = self.mixed_interval_scores
+        if summary:
+            summary.check_counts((row.reference_source, row.segment_counts) for row in rows)
+            if (
+                "equal_source_macro_f1" in self.model_fields_set
+                and self.equal_source_macro_f1 != summary.equal_source_macro_f1
+            ) or (
+                self.segment_macro_f1 is not None
+                and summary.pooled_macro_f1 != self.segment_macro_f1
+            ):
+                raise ValueError(
+                    "Recorded pooled or equal-source score differs from its source evidence"
+                )
+        elif (
+            self.primary_metric == "equal_source_macro_f1" or self.equal_source_macro_f1 is not None
+        ):
+            raise ValueError("Equal-source scores require their source evidence")
         return self
 
 

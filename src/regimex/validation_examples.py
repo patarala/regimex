@@ -3,7 +3,7 @@
 from pydantic import JsonValue
 
 from regimex.directions import DIRECTION_NAMES, DirectionSpan
-from regimex.evaluation import matched_interval_indices
+from regimex.evaluation import matched_interval_indices, validate_interval_grid
 from regimex.model_contracts import ObservationInputs
 
 
@@ -24,6 +24,13 @@ def missed_interval_examples(
     min_duration: int,
 ) -> dict[str, JsonValue]:
     """Include one actual miss per direction, preferring different experiments."""
+    if type(min_duration) is not int or min_duration < 1:
+        raise ValueError("Validation example context must have positive duration")
+    for info, expected_spans, actual_spans in zip(
+        inputs.info, references, predictions, strict=True
+    ):
+        validate_interval_grid(expected_spans, info.instrument_id, info.step_count)
+        validate_interval_grid(actual_spans, info.instrument_id, info.step_count)
     examples: dict[str, JsonValue] = {}
     used_experiments: set[str] = set()
     for name in DIRECTION_NAMES:

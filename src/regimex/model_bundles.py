@@ -9,9 +9,10 @@ import errno
 import hashlib
 import os
 import stat
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from fractions import Fraction
+from itertools import chain
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal, Self
 
@@ -228,8 +229,31 @@ class TrainingEvidence(StrictModel):
             self.parent_models
         ):
             raise ValueError("each parent model must have a unique manifest")
+        reference_identities: dict[str, ReferenceIdentity] = {}
         parents_by_digest: dict[str, ParentModelEvidence] = {}
-        for parent in self.iter_parent_models():
+        lineage: Iterable[TrainingEvidence | ParentModelEvidence] = chain(
+            (self,), self.iter_parent_models()
+        )
+        for record in lineage:
+            for identity in (record.labels, record.validation_references):
+                if reference_identities.setdefault(identity.content_sha256, identity) != identity:
+                    raise ValueError(
+                        "A reference digest cannot identify conflicting annotation metadata"
+                    )
+            if not isinstance(record, ParentModelEvidence):
+                continue
+            parent = record
+            if len({model.manifest_sha256 for model in parent.parent_models}) != len(
+                parent.parent_models
+            ):
+                raise ValueError("Repeated immediate parent in the recorded model ancestry")
+            if (
+                parent.labels.direction_semantics_sha256
+                != parent.validation_references.direction_semantics_sha256
+            ):
+                raise ValueError(
+                    "A parent model cannot have incompatible training and validation semantics"
+                )
             if parents_by_digest.setdefault(parent.manifest_sha256, parent) != parent:
                 raise ValueError("a parent manifest cannot identify conflicting training evidence")
         if sum(Fraction(str(s.weight_fraction)) for s in self.additional_training_sources) >= 1:

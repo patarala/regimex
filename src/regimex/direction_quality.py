@@ -96,10 +96,17 @@ class DirectionQualityEvidence(StrictModel):
         if self.bundle_sha256 != bundle_sha256:
             raise ValueError("Direction scores belong to another bundle.")
         _validate_cells(self.rows)
+        cohorts: dict[str, int] = {}
+        measurements: dict[str, tuple[str, float]] = {}
         cohort_splits: dict[str, Split] = {}
         for row in self.rows:
             if cohort_splits.setdefault(row.cohort_sha256, row.split) != row.split:
                 raise ValueError("Direction evidence splits contain overlapping groups.")
+            if cohorts.setdefault(row.cohort_sha256, row.group_count) != row.group_count:
+                raise ValueError("A cohort identity cannot describe different numbers of groups")
+            value = (row.cohort_sha256, row.interval_macro_f1)
+            if measurements.setdefault(row.measurement_sha256, value) != value:
+                raise ValueError("A measurement digest cannot describe different groups or scores")
         train_labels = [training.labels]
         validation_labels = [training.validation_references]
         train = {s.references_sha256 for s in training.additional_training_sources}

@@ -426,3 +426,19 @@ def test_bundle_member_prefix_and_dag_ancestry_are_unambiguous(tmp_path: Path) -
     conflicting = ancestor.model_copy(update={"dataset_sha256": "f" * 64})
     with pytest.raises(ValidationError, match="conflicting training evidence"):
         TrainingEvidence.model_validate({**training, "parent_models": (conflicting, other)})
+
+
+def test_lineage_requires_reconstructible_reference_and_parent_identities(tmp_path: Path) -> None:
+    from regimex.model_bundles import ParentModelEvidence
+
+    model = bundle(tmp_path / "model")
+    parent = ParentModelEvidence.from_bundle(model, "a" * 64)
+    different_label = parent.labels.model_copy(update={"policy": "another-policy"})
+    first = parent.model_copy(update={"labels": different_label})
+    with pytest.raises(ValueError, match="reference digest"):
+        TrainingEvidence.model_validate({**model.training.model_dump(), "parent_models": (first,)})
+    second = parent.model_copy(
+        update={"manifest_sha256": "b" * 64, "parent_models": (parent, parent)}
+    )
+    with pytest.raises(ValueError, match="Repeated immediate parent"):
+        TrainingEvidence.model_validate({**model.training.model_dump(), "parent_models": (second,)})

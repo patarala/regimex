@@ -7,7 +7,7 @@ from itertools import pairwise
 from typing import Self
 
 import numpy as np
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from regimex.contracts import StrictModel
 from regimex.directions import DIRECTION_NAMES, DirectionSpan
@@ -38,6 +38,11 @@ def router_features(
     *,
     version: RoutedFeatureVersion = RoutedFeatureVersion.LOG_DIFFERENCES,
 ) -> DoubleArray:
+    if not rows:
+        raise ValueError("Router features require an instrument grid")
+    version = RoutedFeatureVersion(version)
+    for probabilities in (segment, temporal):
+        probabilities_valid(probabilities, len(rows))
     prices = np.array([r.last_price for r in rows], dtype=np.float64)
     if version == RoutedFeatureVersion.LOG_DIFFERENCES:
         prices = np.log(prices)
@@ -114,10 +119,22 @@ def action_utilities(
     temporal: DoubleArray,
 ) -> DoubleArray:
     """Continuous matched interval overlap, pooled across supported directions."""
+    length = len(decoder.observations)
+    end = 0
+    for span in reference:
+        if (
+            span.instrument_id != decoder.observations[0].instrument_id
+            or not end <= span.start < span.stop <= length
+        ):
+            raise ValueError(
+                "Router calibration targets must belong to one ordered instrument grid"
+            )
+        end = span.stop
+    probabilities_valid(segment, length)
     if np.array_equal(segment, temporal):
-        probabilities_valid(segment, len(decoder.observations))
         # Every routing action gives the same distribution, so all centered utilities are zero.
         return np.zeros(len(MIXTURE_WEIGHTS), dtype=np.float64)
+    probabilities_valid(temporal, length)
     expected = [[s for s in reference if s.direction == name] for name in DIRECTION_NAMES]
     windows: list[tuple[int, int]] = []
     for span in reference:
@@ -150,6 +167,18 @@ class RouterCalibration(StrictModel):
         default=None, ge=0, le=1, exclude_if=lambda value: value is None
     )
 
+    @model_validator(mode="after")
+    def consistent_route(self) -> Self:
+        if self.trees_with_splits > self.trees or (
+            self.trees_with_splits and self.calibration_instruments < 2 * self.min_samples_leaf
+        ):
+            raise ValueError("Router split count is incompatible with its calibration population")
+        if self.constant_temporal_weight is not None and (
+            self.trees_with_splits or self.constant_temporal_weight not in MIXTURE_WEIGHTS
+        ):
+            raise ValueError("The fixed route must be a supported mixture from a constant forest")
+        return self
+
 
 @dataclass(frozen=True)
 class UtilityForest:
@@ -159,6 +188,10 @@ class UtilityForest:
     feature: IntArray
     threshold: DoubleArray
     value: DoubleArray
+
+    def __post_init__(self) -> None:
+        for array in self.arrays().values():
+            array.setflags(write=False)
 
     def arrays(self) -> Mapping[str, IntArray | DoubleArray]:
         return {
@@ -215,7 +248,12 @@ class UtilityForest:
 
     def weight(self, features: DoubleArray) -> np.float64:
         # The fitted sklearn estimator compares float32 inputs with float64 thresholds.
-        row = features.astype(np.float32)
+        if features.shape != (FEATURE_COUNT,) or features.dtype.kind not in "iuf":
+            raise ValueError("Utility forest requires one real router feature vector")
+        with np.errstate(over="ignore"):
+            row = features.astype(np.float32, copy=False)
+        if not np.isfinite(row).all():
+            raise ValueError("Utility forest features must be finite in tree precision")
         nodes = self.offsets[:-1].copy()
         while (moving := self.left[nodes] != -1).any():
             current = nodes[moving]
@@ -237,8 +275,6 @@ class UtilityForest:
         self, instruments: int, parameters: RoutedExpertsParameters
     ) -> RouterCalibration:
         split_trees = int(np.count_nonzero(np.diff(self.offsets) > 1))
-        if split_trees and instruments < 2 * parameters.min_samples_leaf:
-            raise ValueError("Too few calibration instruments for the saved router splits")
         # A forest of root leaves returns the same mixture for any feature vector.
         return RouterCalibration(
             calibration_instruments=instruments,
@@ -259,6 +295,22 @@ class UtilityForest:
     ) -> Self:
         from sklearn.ensemble import ExtraTreesRegressor  # type: ignore[import-untyped]
 
+        if (
+            not len(x)
+            or x.shape != (len(x), FEATURE_COUNT)
+            or y.shape != (len(x), len(MIXTURE_WEIGHTS))
+            or weights.shape != (len(x),)
+        ):
+            raise ValueError(
+                "Router training arrays must align on instruments, features and actions"
+            )
+        if (
+            any(a.dtype.kind not in "fiu" or not np.isfinite(a).all() for a in (x, y, weights))
+            or not (weights > 0).all()
+        ):
+            raise ValueError(
+                "Router training requires finite observations and positive group weights"
+            )
         model = ExtraTreesRegressor(
             n_estimators=parameters.trees,
             max_depth=parameters.max_depth,

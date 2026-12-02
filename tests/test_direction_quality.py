@@ -406,3 +406,23 @@ def test_scientific_corpus_replays_multiple_snapshots_under_their_recorded_polic
         assert (
             labels[member.source_namespace, member.snapshot_id].experiment_id == member.snapshot_id
         )
+
+
+def test_repeated_measurement_or_cohort_identity_preserves_its_contents() -> None:
+    base = report(cohort()).summarize("7" * 64)
+    row = base.rows[0]
+    other = row.model_copy(update={"reference": "known_direction", "reference_sha256": "9" * 64})
+    for change in ({"group_count": row.group_count + 1}, {"interval_macro_f1": 0.01}):
+        repeated = base.model_copy(update={"rows": (row, other.model_copy(update=change))})
+        with pytest.raises(ValueError, match=r"cohort identity|measurement digest"):
+            repeated.validate_for(base.bundle_sha256, training_evidence())
+
+
+def test_single_source_summary_matches_its_only_measurement() -> None:
+    from regimex.mixed_scores import MixedIntervalScores, SourceIntervalScore
+
+    source = SourceIntervalScore(group_count=2, interval_macro_f1=0.5)
+    with pytest.raises(ValueError, match="single measured source"):
+        MixedIntervalScores(
+            simulator=source, known_direction=None, pooled_macro_f1=0.99, equal_source_macro_f1=None
+        )

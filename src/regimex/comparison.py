@@ -10,10 +10,8 @@ from pydantic import Field, JsonValue, model_validator
 from regimex.contracts import Identifier
 from regimex.directions import DIRECTION_NAMES
 from regimex.mixed_scores import (
-    REFERENCE_SOURCES,
     MixedIntervalScores,
     ReferenceSource,
-    source_macro_f1,
 )
 from regimex.operations import Sha256
 from regimex.paired_scores import compare_interval_scores, paired_draws
@@ -449,21 +447,9 @@ class _Evaluation(MetricRecord):
                 row.reference_source is None for row in self.experiment_statistics
             ):
                 raise ValueError("Mixed scores differ from the pooled score or experiment sources.")
-            for source in REFERENCE_SOURCES:
-                rows = [r for r in self.experiment_statistics if r.reference_source == source]
-                score = summary.simulator if source == "simulator" else summary.known_direction
-                if score is None and not rows:
-                    continue
-                totals = [
-                    [sum(r.segment_counts[c][column] for r in rows) for column in range(3)]
-                    for c in range(len(DIRECTION_NAMES))
-                ]
-                if (
-                    not score
-                    or len(rows) != score.group_count
-                    or source_macro_f1(totals) != score.interval_macro_f1
-                ):
-                    raise ValueError("Source F1 disagrees with its per-experiment interval counts.")
+            summary.check_counts(
+                (r.reference_source, r.segment_counts) for r in self.experiment_statistics
+            )
 
     @model_validator(mode="after")
     def consistent_summary(self) -> Self:
@@ -641,6 +627,8 @@ def render_model_comparison(evaluations: tuple[dict[str, JsonValue], ...], outpu
         raise ValueError("comparison requires at least two fixed-model evaluations")
     if len({item.model_version_id for item in parsed}) != len(parsed):
         raise ValueError("comparison model version IDs must be unique")
+    if len({item.bundle_sha256 for item in parsed}) != len(parsed):
+        raise ValueError("A model bundle cannot identify multiple model versions")
     first = parsed[0]
     shared = (
         "evaluation_version",

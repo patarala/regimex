@@ -323,3 +323,54 @@ def test_numeric_weights_check_directory_and_array_layout() -> None:
         _arrays(data.getvalue(), {"scores": ArrayLayout((3,), np.dtype("float64"))}, 128)
     with pytest.raises(ResourceBudgetExceeded):
         _arrays(data.getvalue(), spec, 15)
+
+
+def test_router_calibration_requires_aligned_expert_predictions_and_targets() -> None:
+    from regimex.backends.routed_forest import action_utilities
+    from regimex.backends.routed_training import _references
+    from regimex.segmentation import DecoderGrid
+
+    rows = inputs("calibrate", (32,)).observations[0]
+    decoder = DecoderGrid(rows, AnalysisConfig(min_duration=4))
+    scores = np.tile([0.0, 1.0, 0.0], (len(rows), 1))
+    refs = _references(np.ones(len(rows), dtype=np.int64), rows[0].instrument_id)
+    with pytest.raises(ValueError, match="class scores"):
+        action_utilities(refs, decoder, scores[:1], scores)
+    with pytest.raises(ValueError, match="instrument grid"):
+        action_utilities(
+            (refs[0].model_copy(update={"instrument_id": "unrelated"}),), decoder, scores, scores
+        )
+    with pytest.raises(ValueError, match="class scores"):
+        router_features(rows, scores, scores[:1])
+
+
+def test_utility_forest_requires_finite_features_and_positive_group_weights() -> None:
+    from regimex.backends.routed_forest import RouterCalibration
+
+    parameters = RoutedExpertsParameters(trees=1, max_depth=1, min_samples_leaf=1)
+    x = np.zeros((2, FEATURE_COUNT))
+    y = np.zeros((2, len(MIXTURE_WEIGHTS)))
+    with pytest.raises(ValueError, match="positive group weights"):
+        UtilityForest.fit(x, y, np.array([1.0, -0.5]), parameters, 1)
+    model = UtilityForest.fit(x, y, np.ones(2), parameters, 1)
+    for invalid in [
+        np.full(FEATURE_COUNT, np.inf),
+        np.full(FEATURE_COUNT, 1e299),
+        np.zeros(FEATURE_COUNT - 1),
+    ]:
+        with pytest.raises(ValueError, match=r"feature|precision"):
+            model.weight(invalid)
+    with pytest.raises(ValueError, match="read-only"):
+        model.left[0] = 3
+    with pytest.raises(ValueError, match="split count"):
+        RouterCalibration(
+            calibration_instruments=2, trees=2, trees_with_splits=3, min_samples_leaf=1
+        )
+    with pytest.raises(ValueError, match="fixed route"):
+        RouterCalibration(
+            calibration_instruments=2,
+            trees=2,
+            trees_with_splits=0,
+            min_samples_leaf=1,
+            constant_temporal_weight=0.1,
+        )

@@ -58,7 +58,14 @@ class IntervalEvaluationData(Protocol):
     def references(self) -> tuple[tuple[DirectionSpan, ...], ...]: ...
 
 
-def dense_labels(intervals: tuple[DirectionSpan, ...], length: int) -> IntArray:
+def dense_labels(
+    intervals: tuple[DirectionSpan, ...], length: int, *, instrument_id: str | None = None
+) -> IntArray:
+    if not intervals:
+        raise ValueError("dense targets require a complete nonempty instrument grid")
+    validate_interval_grid(
+        intervals, intervals[0].instrument_id if instrument_id is None else instrument_id, length
+    )
     result = np.full(length, -1, dtype=np.int64)
     for interval in intervals:
         if interval.direction is not None:
@@ -73,7 +80,7 @@ def probabilities_valid(probabilities: DoubleArray, rows: int) -> None:
         or not np.isfinite(probabilities).all()
         or (probabilities < 0).any()
         or (probabilities > 1).any()
-        or not np.allclose(probabilities.sum(axis=1), 1, atol=1e-6, rtol=0)
+        or not np.allclose(probabilities.sum(axis=1, dtype=np.float64), 1, atol=1e-6, rtol=0)
     ):
         raise ValueError("invalid class scores")
 
@@ -492,12 +499,14 @@ def _typed_summary(counts: IntArray, lags: list[int]) -> dict[str, JsonValue]:
 def validate_interval_grid(
     intervals: tuple[DirectionSpan, ...], instrument_id: str, length: int
 ) -> None:
+    if isinstance(length, bool) or not isinstance(length, (int, np.integer)) or length < 1:
+        raise ValueError("evaluation requires a positive integer grid length")
     previous = 0
     for interval in intervals:
         if (
             interval.instrument_id != instrument_id
             or interval.start != previous
-            or interval.stop > length
+            or not interval.start < interval.stop <= length
         ):
             raise ValueError(
                 "evaluation intervals must cover their instrument without overlaps or gaps"
@@ -805,12 +814,12 @@ def report(
         start, stop = int(sequences.offsets[index]), int(sequences.offsets[index + 1])
         if stop - start != info.step_count:
             raise ValueError("evaluation sequence lengths disagree with metadata")
-        validate_interval_grid(reference, info.instrument_id, info.step_count)
-        validate_interval_grid(predicted, info.instrument_id, info.step_count)
-        labels = dense_labels(reference, info.step_count)
+        labels = dense_labels(reference, info.step_count, instrument_id=info.instrument_id)
         if not np.array_equal(labels, sequences.labels[start:stop]):
             raise ValueError("evaluation references disagree with dense targets")
-        predicted_labels = dense_labels(predicted, info.step_count)
+        predicted_labels = dense_labels(
+            predicted, info.step_count, instrument_id=info.instrument_id
+        )
         segment_counts = _segment_counts(
             reference, predicted, overlap=overlap, strict_counts=strict_segment_total
         )

@@ -744,3 +744,35 @@ def test_checkpoint_cannot_score_other_instruments_or_shortened_grids() -> None:
         ):
             with pytest.raises(ValueError, match="evaluation intervals"):
                 measure((original,), (estimate,))
+
+
+def test_dense_labels_reject_mixed_instruments_and_partial_or_overlapping_grids() -> None:
+    base = intervals(rows(4), [(0, 2, Direction.SIDEWAYS), (2, 4, Direction.GROWTH)])
+    for spans in (
+        (base[0],),
+        (base[0], base[1].model_copy(update={"start": 1})),
+        (base[0], base[1].model_copy(update={"instrument_id": "B/Q"})),
+    ):
+        with pytest.raises(ValueError):
+            evaluation.dense_labels(spans, 4)
+
+
+def test_probability_validation_sums_in_a_wider_dtype() -> None:
+    rounded = np.full((1, 3), 1 / 3, dtype=np.float16)
+    assert rounded.sum() == 1
+    with pytest.raises(ValueError, match="class scores"):
+        evaluation.probabilities_valid(rounded, 1)
+
+
+def test_missed_interval_example_cannot_attach_another_series() -> None:
+    from test_baseline_backend import inputs
+
+    from regimex.validation_examples import missed_interval_examples
+
+    data = inputs("val", (10,))
+    reference = (intervals(rows(10, data.info[0].instrument_id), [(0, 10, Direction.GROWTH)]),)
+    other = (intervals(rows(10, "Other"), [(0, 10, Direction.DECLINE)]),)
+    with pytest.raises(ValueError, match="cover their instrument"):
+        missed_interval_examples(data, reference, other, min_duration=3)
+    with pytest.raises(ValueError):
+        missed_interval_examples(data, reference * 2, reference, min_duration=3)
