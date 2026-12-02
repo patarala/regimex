@@ -1,4 +1,4 @@
-import {$, element, isPlainLinkClick} from "./ui.js";
+import {$, element, isPlainLinkClick, shortDate} from "./ui.js";
 import {isTransientRequestError} from "./session.js";
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -22,8 +22,10 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
   const sizes = [$("preparation-development"), $("preparation-final")];
   const defaults = sizes.map(input => input.valueAsNumber);
   const schemaLimit = Number(sizes[0].max);
+  const pendingByOwner = new Map();
   let id, record, inventory, pending, olderSetup, timer, busy = false, limitReady = false, formReady = false;
   let revision = 0, historyRevision = 0, historyOffset = 0, retryDelay = 1500;
+  let historyRead, progressRead;
   const active = stamp => stamp === revision && session.value?.principal.role === "admin";
 
   function updateDevelopmentDefault() {
@@ -39,9 +41,12 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
   }
   function rememberPending(value) {
     pending = value;
+    const key = pendingKey();
+    if (value) pendingByOwner.set(key, value);
+    else pendingByOwner.delete(key);
     try {
-      if (value) window.sessionStorage.setItem(pendingKey(), JSON.stringify(value));
-      else window.sessionStorage.removeItem(pendingKey());
+      if (value) window.sessionStorage.setItem(key, JSON.stringify(value));
+      else window.sessionStorage.removeItem(key);
     } catch { /* An in-memory retry is still available in this tab. */ }
   }
   function fields() {
@@ -103,9 +108,12 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
 
   async function refresh(stamp = revision) {
     clearTimeout(timer);
+    progressRead?.abort();
+    const request = new AbortController();
+    progressRead = request;
     try {
-      const next = await session.json(api + "/" + id);
-      if (!active(stamp)) return;
+      const next = await session.json(api + "/" + id, {signal: request.signal});
+      if (!active(stamp) || request.signal.aborted) return;
       if (next.preparation_id != null && next.preparation_id !== id) {
         record = inventory = null;
         busy = check.checked = false;
@@ -114,12 +122,17 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
       }
       record = next;
       population.value = record.request.population ?? "exchange";
+      updateDevelopmentDefault();
       for (const field of ["development", "final", "steps"]) $("preparation-" + field).value = record.request[field];
       counts();
       if (record.outputs.test && !record.benchmark_id) {
         const query = new URLSearchParams({dataset_id: record.outputs.development, final_dataset_id: record.outputs.final});
-        const reviewed = await session.json(options + "inventory?" + query);
-        if (!active(stamp)) return;
+        const reviewed = await session.json(options + "inventory?" + query, {signal: request.signal});
+        if (!active(stamp) || request.signal.aborted) return;
+        if (!Number.isSafeInteger(reviewed.revision) || reviewed.revision < -1 ||
+            !Number.isSafeInteger(reviewed.dataset_count) || reviewed.dataset_count < 0 ||
+            !Array.isArray(reviewed.source_namespaces) || !reviewed.source_namespaces.every(s => typeof s === "string" && s))
+          throw new Error("The data inventory is incomplete. Refresh before confirming it.");
         if (inventory?.revision !== reviewed.revision) check.checked = false;
         inventory = reviewed;
       } else {
@@ -132,8 +145,9 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
       if (!document.hidden && !record.outputs.test && !["failed", "cancelled"].includes(record.state))
         timer = setTimeout(() => void refresh(stamp), 1500);
     } catch (error) {
-      if (!active(stamp)) return;
+      if (!active(stamp) || request.signal.aborted) return;
       busy = false;
+      if (error.status === 403 || error.status === 404) record = null;
       inventory = null;
       check.checked = false;
       if (isTransientRequestError(error)) {
@@ -147,6 +161,9 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     ++revision;
     ++historyRevision;
     clearTimeout(timer);
+    progressRead?.abort();
+    historyRead?.abort();
+    retryDelay = 1500;
     record = id = inventory = pending = olderSetup = null;
     historyOffset = 0;
     $("preparation-list").replaceChildren();
@@ -154,6 +171,8 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     busy = false;
     check.checked = false;
     recent.open = panel.open = false;
+    const scope = $("preparation-sources").closest?.("details");
+    if (scope) scope.open = false;
     form.reset();
     updateDevelopmentDefault();
     show();
@@ -163,7 +182,7 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     id = idToShow;
     if (!id && session.value?.principal.role === "admin") {
       try {
-        const previous = JSON.parse(window.sessionStorage.getItem(pendingKey()));
+        const previous = pendingByOwner.get(pendingKey()) ?? JSON.parse(window.sessionStorage.getItem(pendingKey()));
         if (uuid.test(previous?.id) && ["development", "final", "steps"].every(k => Number.isSafeInteger(previous.request?.[k]))) {
           pending = previous;
           population.value = pending.request.population ?? "exchange";
@@ -175,7 +194,7 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
       try {
         const key = "regimex.training-preparation.v1." + session.value.principal.owner_id;
         const saved = JSON.parse(localStorage.getItem(key));
-        if (saved?.id) olderSetup = {key, saved};
+        if (uuid.test(saved?.id)) olderSetup = {key, saved};
       } catch { /* Storage can be unavailable in private sessions. */ }
     }
     show();
@@ -198,7 +217,8 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
           browser_seeds: {development: saved.devSeed, final: saved.finalSeed}},
       });
       if (!active(stamp)) return;
-      if (accepted.workspace_url !== "/training/new?preparation=" + saved.id)
+      if (accepted.workspace_url !== "/training/new?preparation=" + saved.id ||
+          (accepted.preparation_id != null && accepted.preparation_id !== saved.id))
         throw new Error("The service did not confirm the saved preparation. Retry the request.");
       try { localStorage.removeItem(key); } catch { /* Replaying is idempotent. */ }
       await navigate(preparationPath(accepted.workspace_url));
@@ -221,7 +241,7 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
         const accepted = await session.json(api + "/" + pending.id, {method: "PUT", body: request});
         if (active(stamp)) {
           const path = "/training/new?preparation=" + pending.id;
-          if (accepted.workspace_url !== path)
+          if (accepted.workspace_url !== path || (accepted.preparation_id != null && accepted.preparation_id !== pending.id))
             throw new Error("The service did not confirm this preparation. Retry the request.");
           rememberPending(null);
           await navigate(preparationPath(path));
@@ -254,27 +274,45 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
   }
   async function list(offset) {
     const stamp = ++historyRevision;
+    historyRead?.abort();
+    const request = new AbortController();
+    historyRead = request;
     const rows = $("preparation-list");
     const previous = $("preparation-previous"), next = $("preparation-next");
     previous.disabled = next.disabled = true;
     try {
-      const page = await session.json(api + `?limit=${pageSize + 1}&offset=${offset}`);
-      if (stamp !== historyRevision) return;
+      const page = await session.json(api + `?limit=${pageSize + 1}&offset=${offset}`, {signal: request.signal});
+      if (stamp !== historyRevision || request.signal.aborted) return;
+      if (!Array.isArray(page.items) || page.items.length > pageSize + 1 ||
+          (page.offset != null && page.offset !== offset) ||
+          new Set(page.items.map(row => row.workspace_url)).size !== page.items.length)
+        throw new Error("The preparation history page is inconsistent. Reopen it to try again.");
       if (offset > 0 && !page.items.length) return list(0);
-      historyOffset = offset;
       rows.replaceChildren(...page.items.slice(0, pageSize).map(row => {
         const item = element("li");
-        const link = element("a", `${new Date(row.created_at).toLocaleString()} · ${stageLabel(row)}`);
+        const target = row.workspace_url?.match(/^\/training\/new\?preparation=([0-9a-f-]+)$/i)?.[1];
+        if (!uuid.test(target) || (row.preparation_id != null && row.preparation_id !== target))
+          throw new Error("The service returned a mismatched preparation link. Reopen the history to try again.");
+        const link = element("a", `${shortDate(row.created_at)} · ${stageLabel(row)}`);
         link.href = preparationPath(row.workspace_url);
         link.dataset.workspaceLink = "";
         item.append(link);
         return item;
       }));
+      historyOffset = offset;
       if (!page.items.length) rows.append(element("li", "No saved preparations."));
       previous.hidden = !offset;
       next.hidden = page.items.length <= pageSize;
     } catch (error) {
-      if (stamp === historyRevision) rows.replaceChildren(element("li", error.message));
+      if (stamp === historyRevision && !request.signal.aborted) {
+        const item = element("li", error.message + " ");
+        const retry = element("button", "Retry", "quiet");
+        retry.type = "button";
+        retry.addEventListener("click", () => void list(offset));
+        item.append(retry);
+        rows.replaceChildren(item);
+        previous.hidden = next.hidden = true;
+      }
     } finally {
       if (stamp === historyRevision) previous.disabled = next.disabled = false;
     }
@@ -283,7 +321,10 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     clearTimeout(timer);
     if (!document.hidden && id && !busy) void refresh(++revision);
   });
-  recent.addEventListener("toggle", () => { if (recent.open) void list(0); });
+  recent.addEventListener("toggle", () => {
+    if (recent.open) void list(0);
+    else historyRead?.abort();
+  });
   $("preparation-previous").addEventListener("click", () => void list(Math.max(0, historyOffset - pageSize)));
   $("preparation-next").addEventListener("click", () => void list(historyOffset + pageSize));
   form.addEventListener("submit", submit);

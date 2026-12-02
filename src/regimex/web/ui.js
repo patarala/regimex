@@ -143,6 +143,7 @@ export function bindTooltip(button, note, {field, trigger} = {}) {
         document.addEventListener("pointermove", resumeHoverOnMovement);
       }
       close();
+      event.preventDefault();
       event.stopPropagation();
     }, {capture: true, signal});
     document.addEventListener("focusin", event => {

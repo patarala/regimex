@@ -511,10 +511,18 @@ def test_adopt_started_browser_preparation_reuses_its_jobs(
     assert ctx.client.put(path, json=request, headers=ctx.headers).json() == current
 
 
-def test_unconfirmed_preparation_reuses_its_request_after_reload(browser: Any) -> None:
+@pytest.mark.parametrize("storage", [True, False], ids=["reload", "navigation-without-storage"])
+def test_unconfirmed_preparation_reuses_its_request_after_reload(
+    browser: Any, storage: bool
+) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
     page = browser.new_page()
+    if not storage:
+        page.add_init_script(
+            "Object.defineProperty(window, 'sessionStorage', "
+            "{get() { throw new DOMException('Storage disabled', 'SecurityError'); }});"
+        )
     page.route(ORIGIN + "/**", api.dispatch)
     attempts: list[tuple[str, dict[str, Any]]] = []
 
@@ -530,7 +538,11 @@ def test_unconfirmed_preparation_reuses_its_request_after_reload(browser: Any) -
         field.fill("37")
         page.get_by_role("button", name="Generate datasets").click()
         expect(page.get_by_role("button", name="Retry request")).to_be_visible()
-        page.reload()
+        if storage:
+            page.reload()
+        else:
+            page.get_by_role("link", name="Analyses", exact=True).click()
+            page.go_back()
         expect(field).to_have_value("37")
         page.get_by_role("button", name="Retry request").click()
         expect(page.locator("#preparation-status")).to_contain_text("Could not connect")

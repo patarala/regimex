@@ -657,8 +657,10 @@ def test_single_instrument_timeline_tracks_plot_after_zoom_pan_and_resize(
         assert page.locator("#focus-summary").is_hidden()
         assert buttons.first.is_hidden()
         assert buttons.last.is_visible()
+        interval = page.locator("#intervals tr").first.element_handle()
         page.get_by_role("button", name="Reset zoom").click()
         assert buttons.first.is_visible() and buttons.last.is_visible()
+        assert interval is not None and interval.evaluate("row => row.isConnected")
     finally:
         page.close()
 
@@ -932,6 +934,8 @@ def test_difference_zoom_and_partial_terminal_bin(browser: Any, tmp_path: Path, 
         page.get_by_label("Start step").fill("")
         page.get_by_role("button", name="Apply range").click()
         assert page.get_by_role("alert").is_visible()
+        assert page.get_by_label("Start step").get_attribute("aria-invalid") == "true"
+        assert page.locator(":focus").get_attribute("id") == "range-start"
         assert tick_offsets() == [40, 48.25, 56.5, 64.75, 73]
         # Inspect a point 31 time units into the zoomed 33-unit range.
         position = page.locator("#chart").evaluate("""(svg) => {
@@ -1079,8 +1083,9 @@ def test_long_difference_list_keeps_page_size_and_inspection_in_sync(
         page.close()
 
 
+@pytest.mark.parametrize("failure", ["missing", "rejected"])
 def test_cli_report_without_plotly_retains_tables_and_provenance(
-    browser: Any, tmp_path: Path
+    browser: Any, tmp_path: Path, failure: str
 ) -> None:
     from test_inspection import predictions, source
 
@@ -1089,17 +1094,52 @@ def test_cli_report_without_plotly_retains_tables_and_provenance(
     sources = (source(0), source(1))
     output = tmp_path / "report"
     render_snapshot_report(sources, output, results=predictions(sources))
-    (output / "plotly.min.js").unlink()
+    runtime = output / "plotly.min.js"
+    if failure == "missing":
+        runtime.unlink()
+    else:
+        runtime.write_text("window.Plotly = {react: async () => { throw Error('Cannot draw'); }};")
     page = browser.new_page(offline=True)
     try:
         page.goto((output / "index.html").as_uri())
         assert page.locator("#render-error").is_visible()
         assert page.locator("#intervals tr").count() > 0
-        assert not page.get_by_role("button", name="Reset zoom").is_visible()
+        if failure == "missing":
+            assert not page.get_by_role("button", name="Reset zoom").is_visible()
+        assert page.locator("#intervals button").count() == 0
+        page.get_by_text("Observed prices by step").click()
         selector = page.get_by_label("Experiment", exact=True)
         for sample in sources:
             selector.select_option(sample.export.source.snapshot_id)
             assert sample.export.content_sha256 in page.locator("#provenance").inner_text()
+            assert page.locator("#price-rows tr").count() == sample.export.time_grid.step_count
+    finally:
+        page.close()
+
+
+def test_blind_report_pages_original_observations_without_plotly(
+    browser: Any, tmp_path: Path
+) -> None:
+    from regimex.market_export import sample_snapshot
+    from regimex.visualization import review_reference
+
+    export = sample_snapshot(seed=11, steps=128, instruments=1)
+    review_reference(export, tmp_path / "blind")
+    (tmp_path / "blind" / "plotly.min.js").unlink()
+    page = browser.new_page(offline=True)
+    try:
+        page.goto((tmp_path / "blind" / "index.html").as_uri())
+        page.get_by_text("Observed prices by step").click()
+        rows = page.locator("#price-rows tr")
+        assert rows.count() == 100
+        page.get_by_role("button", name="Next steps").click()
+        assert rows.count() == 28
+        assert rows.first.locator("td").first.inner_text() == "100"
+        assert rows.last.locator("td").first.inner_text() == "127"
+        assert page.get_by_role("button", name="Previous steps").evaluate(
+            "button => button === document.activeElement"
+        )
+        assert page.locator("#intervals tr").count() == 0
     finally:
         page.close()
 

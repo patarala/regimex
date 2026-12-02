@@ -23,16 +23,16 @@
     <h2 id="chart-title">Prices and direction intervals</h2>
     <form id="range-form" class="controls" novalidate>
       <label><span id="instrument-label">Instrument</span><select id="instrument" aria-labelledby="instrument-label"></select></label>
-      <label>Start step <input id="range-start" type="number" min="0" step="1" value="0" required></label>
-      <label>Stop step <input id="range-stop" type="number" min="1" step="1" required></label>
+      <label>Start step <input id="range-start" type="number" min="0" step="1" value="0" aria-errormessage="range-error" required></label>
+      <label>Stop step <input id="range-stop" type="number" min="1" step="1" aria-errormessage="range-error" required></label>
       <button id="apply-range" type="submit">Apply range</button>
       <button id="reset-range" type="button">Reset zoom</button>
     </form>
     <p id="range-error" class="error" role="alert" hidden></p>
     <p id="units" class="muted"></p>
     <p class="legend">↑ Growth · ↓ Decline · → Sideways · Ø No trades · ? Insufficient data</p>
-    <p class="muted guidance">Solid price: observed · dashed price: carried · gaps: unavailable. Set a step range or drag with a mouse to zoom.</p>
-    <div id="chart-container" class="chart-scroll" tabindex="0" aria-label="Comparison chart; scroll horizontally on small screens">
+    <p class="muted guidance">Solid lines and filled points show observed prices. Dashed lines and hollow points show carried prices. Gaps indicate unavailable prices. Set a step range or drag to zoom.</p>
+    <div id="chart-container" class="chart-scroll" role="region" tabindex="0" aria-label="Comparison chart; scroll horizontally on small screens">
       <svg id="chart" viewBox="0 0 1000 416" role="img" aria-labelledby="svg-title svg-description">
         <title id="svg-title">Shared prices and two predicted interval timelines</title>
         <desc id="svg-description">A and B use the same original time axis. The differences row distinguishes direction disagreement from availability disagreement.</desc>

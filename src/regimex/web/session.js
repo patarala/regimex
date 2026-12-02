@@ -135,7 +135,8 @@ export function createSession({onActivate, onReset}) {
         throw new Error("The service did not confirm the analysis.");
     }
     if (path === "/api/v1/session" && (typeof value?.principal?.owner_id !== "string" ||
-        !value.principal.owner_id || typeof value.csrf_token !== "string" || !value.csrf_token))
+        !value.principal.owner_id.trim() || !["admin", "user"].includes(value.principal.role) ||
+        typeof value.csrf_token !== "string" || !value.csrf_token.trim()))
       throw new Error("The service returned an incomplete session. Try again.");
     return value;
   }
@@ -164,6 +165,16 @@ export function createSession({onActivate, onReset}) {
     notice();
     const token = $("token").value.trim();
     $("token").value = "";
+    if (!token) {
+      setSigningIn(false);
+      const description = $("login-error");
+      description.hidden = false;
+      description.textContent = "Enter your access token.";
+      $("token").setAttribute("aria-invalid", "true");
+      $("token").setAttribute("aria-describedby", "token-hint login-error");
+      $("token").focus();
+      return;
+    }
     let next;
     try {
       next = await json("/api/v1/session", { method: "POST", body: { token } });

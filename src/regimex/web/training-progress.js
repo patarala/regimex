@@ -1,4 +1,7 @@
 import {$} from "./ui.js";
+import {isTransientRequestError} from "./session.js";
+
+const coordinates = {candidates: "regularization", epochs: "epoch", updates: "update", fits: "trees"};
 
 export function createTrainingProgress(session, metrics) {
   const notice = $("training-progress-notice");
@@ -17,7 +20,7 @@ export function createTrainingProgress(session, metrics) {
       current = {path, attempt, cursor: 0, history: Object.create(null), request: null, retryAt: 0};
     }
     const state = current;
-    if (state.request || Date.now() < state.retryAt) return;
+    if (state.request || document.hidden || Date.now() < state.retryAt) return;
     const request = new AbortController();
     state.request = request;
     const timeout = setTimeout(() => request.abort(), 15000);
@@ -38,7 +41,8 @@ export function createTrainingProgress(session, metrics) {
         const groups = Object.entries(page.history);
         if (typeof page.has_more !== "boolean" || !Number.isSafeInteger(page.cursor) || page.cursor < state.cursor ||
             (page.has_more && page.cursor === state.cursor) ||
-            groups.some(([, rows]) => !Array.isArray(rows) || rows.some(row => !row || typeof row !== "object" || Array.isArray(row))) ||
+            groups.some(([series, rows]) => !Object.hasOwn(coordinates, series) || !Array.isArray(rows) ||
+              rows.some(row => !Number.isFinite(row?.[coordinates[series]]) || row[coordinates[series]] <= 0)) ||
             groups.reduce((count, [, rows]) => count + rows.length, 0) !== page.cursor - state.cursor)
           throw new Error("Incomplete training progress page.");
         if (page.cursor === state.cursor) break;
@@ -57,7 +61,13 @@ export function createTrainingProgress(session, metrics) {
     } catch (error) {
       if (state === current) {
         notice.hidden = false;
-        if (error.retryAfter) state.retryAt = Date.now() + error.retryAfter;
+        if (isTransientRequestError(error)) {
+          notice.textContent = "Could not update the charts. Retrying…";
+          if (error.retryAfter) state.retryAt = Date.now() + error.retryAfter;
+        } else {
+          state.retryAt = Infinity;
+          notice.textContent = "Live charts are unavailable for this attempt. " + error.message;
+        }
       }
     } finally {
       clearTimeout(timeout);

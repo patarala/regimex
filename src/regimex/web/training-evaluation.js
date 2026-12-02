@@ -46,7 +46,7 @@ function showReport(content, report) {
   const scores = element("dl", undefined, "evaluation-summary");
   const enoughExperiments = (report.confidence_intervals?.experiment_count ?? report.experiment_count) > 1;
   const uncertainty = enoughExperiments ? report.confidence_intervals : null;
-  const hasPointScore = report.point_metrics?.defined !== false;
+  const hasPointScore = report.point_metrics?.defined !== false && report.coverage?.reference_classified_step_count !== 0;
   const intervals = report.segment_metrics;
   const strict = report.strict_segment_metrics;
   const hasStrictScore = Number.isFinite(strict?.macro_f1) && Number.isFinite(intervals?.iou_threshold) &&
@@ -167,6 +167,8 @@ function completedEvaluation(session, id, item) {
   download.download = "evaluation-" + id + ".json";
   result.append(status, retry, content, download);
   async function load() {
+    if (pendingReports.has(item)) return;
+    const retryFocused = document.activeElement === retry;
     const controller = new AbortController();
     pendingReports.set(item, controller);
     retry.hidden = true;
@@ -175,19 +177,21 @@ function completedEvaluation(session, id, item) {
       const text = await (await session.request(url, {signal: controller.signal})).text();
       if (!result.isConnected) return;
       const report = JSON.parse(text);
-      showReport(content, report);
+      const prepared = element("div");
+      showReport(prepared, report);
       const fields = element("details", "", "evaluation-fields");
       const json = element("pre");
       fields.append(element("summary", "All fields"), json);
       fields.addEventListener("toggle", () => {
         if (fields.open && !json.textContent) json.textContent = trainingJSON.prettyJSON?.(text) ?? text;
       });
-      content.append(fields);
+      content.replaceChildren(...prepared.childNodes, fields);
       status.hidden = true;
     } catch (error) {
       if (!result.isConnected) return;
       status.textContent = error.message;
       retry.hidden = false;
+      if (retryFocused && document.activeElement === document.body) retry.focus();
     } finally {
       pendingReports.delete(item);
     }

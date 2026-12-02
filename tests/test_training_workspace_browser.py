@@ -3472,3 +3472,52 @@ def test_leaving_a_training_run_aborts_its_pending_evaluation_download(browser: 
         assert page.evaluate("window.evaluationSignal.aborted")
     finally:
         page.close()
+
+
+def test_unconfirmed_evaluation_keeps_its_request_key(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    keys: list[str] = []
+
+    def queue(route: Any) -> None:
+        keys.append(route.request.headers["idempotency-key"])
+        if len(keys) == 1:
+            route.fulfill(json=completed_run(EVALUATION_ID, "publication"))
+        else:
+            api.post(route, "evaluations")
+
+    page.route("**/api/v1/evaluations", queue)
+    try:
+        page.goto(f"{ORIGIN}/training/{RUN_ID}")
+        evaluate = page.get_by_role("button", name="Evaluate model")
+        evaluate.click()
+        expect(page.locator("#training-notice")).to_contain_text("did not confirm")
+        evaluate.click()
+        expect(page.locator("#training-actions table")).to_be_visible()
+        assert len(keys) == 2 and keys[0] == keys[1]
+    finally:
+        page.close()
+
+
+def test_expired_access_removes_open_run_and_model_controls(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.run["display_name"] = "Previously accessible run"
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    try:
+        page.goto(f"{ORIGIN}/training/{RUN_ID}")
+        expect(page.locator("#training-detail-title")).to_have_text("Previously accessible run")
+        api.runs.clear()
+        page.route(
+            f"**/training-runs/{RUN_ID}",
+            lambda route: route.fulfill(status=403, json={"error": {"message": "Access changed"}}),
+        )
+        page.locator("#training-refresh").click()
+        expect(page.locator("#training-notice")).to_have_text("Access changed")
+        expect(page.locator("#training-detail")).to_be_hidden()
+        expect(page.locator("#training-runs")).to_be_empty()
+    finally:
+        page.close()

@@ -19,6 +19,12 @@
   }
   const table = (id, headings, rows) => {
     const element = document.createElement("table");
+    const region = document.getElementById(id);
+    const headingId = region.closest("section").getAttribute("aria-labelledby");
+    element.setAttribute("aria-labelledby", headingId);
+    region.setAttribute("role", "region");
+    region.setAttribute("aria-labelledby", headingId);
+    region.tabIndex = 0;
     const head = element.createTHead().insertRow();
     headings.forEach(text => {
       const cell = document.createElement("th");
@@ -29,21 +35,25 @@
     const body = element.createTBody();
     rows.forEach(values => {
       const row = body.insertRow();
-      values.forEach(value => {
-        const cell = row.insertCell();
+      values.forEach((value, column) => {
+        const cell = document.createElement(column ? "td" : "th");
+        if (!column) cell.scope = "row";
+        row.append(cell);
         if (value instanceof Node) cell.append(value);
         else cell.textContent = String(value);
       });
     });
-    document.getElementById(id).replaceChildren(element);
+    region.replaceChildren(element);
   };
   const score = (value, interval) => {
     const element = document.createElement("span");
     element.textContent = number(value);
+    if (Number.isFinite(value)) element.title = String(value);
     if (value !== null && interval && first.experiment_count > 1) {
       const range = document.createElement("span");
       range.className = "range";
-      range.textContent = `[${number(interval[0])}, ${number(interval[1])}]`;
+      const bounds = interval.map(number);
+      range.textContent = `[${(interval[0] !== interval[1] && bounds[0] === bounds[1] ? interval : bounds).join(", ")}]`;
       element.append(range);
     }
     return element;

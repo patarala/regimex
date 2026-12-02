@@ -11,7 +11,7 @@ export function createTrainingAttempts(session, charts) {
     $("training-metrics").toggleAttribute("data-attempt-preview", Boolean(attempt));
     if (attempt) {
       const shown = Object.values(attempt.history).reduce((sum, rows) => sum + rows.length, 0);
-      const points = !shown ? "No measurements were recorded." : shown < attempt.recorded_points
+      const points = !attempt.recorded_points ? "No measurements were recorded." : shown < attempt.recorded_points
         ? `Showing ${shown} of ${attempt.recorded_points} measurements.`
         : `${shown} measurement${shown === 1 ? "" : "s"} recorded.`;
       description.textContent = [shortDate(attempt.ended_at), attempt.failure?.message, points].filter(Boolean).join(" · ");
@@ -44,6 +44,14 @@ export function createTrainingAttempts(session, charts) {
     try {
       const rows = await session.json(state.path, {signal: controller.signal});
       if (context !== state || controller.signal.aborted) return;
+      if (!Array.isArray(rows) || new Set(rows.map(row => row.attempt)).size !== rows.length ||
+          rows.some(row => !Number.isSafeInteger(row.attempt) || row.attempt < 1 || row.attempt > state.attempt ||
+            !["failed", "cancelled", "retry"].includes(row.outcome) ||
+            !Number.isSafeInteger(row.recorded_points) || row.recorded_points < 0 ||
+            !row.history || Array.isArray(row.history) || typeof row.history !== "object" ||
+            Object.values(row.history).some(points => !Array.isArray(points)) ||
+            Object.values(row.history).reduce((total, points) => total + points.length, 0) > row.recorded_points))
+        throw new Error("The service returned an inconsistent attempt history.");
       saved = rows;
       if (!saved.length) {
         chosen = null;
@@ -78,7 +86,7 @@ export function createTrainingAttempts(session, charts) {
     if (job.attempt === 1 && hasCurrent) return;
     const key = [path, job.attempt, hasCurrent, job.state === "succeeded"].join("/");
     if (context?.key === key) return;
-    context = {key, path, hasCurrent, policy, success: job.state === "succeeded"};
+    context = {key, path, attempt: job.attempt, hasCurrent, policy, success: job.state === "succeeded"};
     void load(context);
   }
 

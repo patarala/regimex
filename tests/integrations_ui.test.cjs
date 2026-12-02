@@ -559,3 +559,17 @@ test("inconsistent usage is shown as unavailable rather than a full quota", asyn
   await flush();
   assert.equal(page.get("connection-storage-usage").textContent, "Storage usage unavailable.");
 });
+
+test("a connection receipt for another owner leaves the creation draft available", async () => {
+  const page = await workspace();
+  await page.controller.show();
+  page.get("connection-new-name").value = "Desk";
+  page.get("connection-new-owner").value = "owner";
+  page.get("connection-new-source").value = "market";
+  page.get("connection-create").fire("submit");
+  page.calls.at(-1).resolve({...connection("three"), display_name: "Desk"});
+  await flush();
+  assert.deepEqual(page.routes, []);
+  assert.equal(page.get("connection-new-name").value, "Desk");
+  assert.match(page.get("connection-notice").textContent, /could not be confirmed/);
+});

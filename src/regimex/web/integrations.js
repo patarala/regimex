@@ -421,13 +421,15 @@ export function createIntegrations({session, navigate}) {
     event.preventDefault();
     void write(async (stamp) => {
       let result;
+      const body = {
+        display_name: $("connection-new-name").value.trim().normalize("NFC"),
+        owner_id: $("connection-new-owner").value.trim(),
+        source_namespace: $("connection-new-source").value.trim(),
+      };
       try {
-        result = await session.json(ROOT, {method: "POST", body: {
-          display_name: $("connection-new-name").value.trim(),
-          owner_id: $("connection-new-owner").value.trim(),
-          source_namespace: $("connection-new-source").value.trim(),
-        }});
-        if (!result?.integration_id) throw new Error("Missing connection ID.");
+        result = await session.json(ROOT, {method: "POST", body});
+        if (!result?.integration_id || Object.entries(body).some(([field, value]) => result[field] !== value))
+          throw new Error("The new connection was not confirmed.");
       } catch (error) {
         if (error.status && error.status < 500 && error.status !== 408) throw error;
         if (!current(stamp)) return;

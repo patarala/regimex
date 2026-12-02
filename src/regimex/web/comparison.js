@@ -1,4 +1,4 @@
-import {$, notice, option, setPreview} from "./ui.js";
+import {$, notice, option, setPreview, shortDate} from "./ui.js";
 import {isTransientRequestError} from "./session.js";
 
 const COMPARISON_PAGE_SIZE = 20;
@@ -10,6 +10,10 @@ export function createComparison({session, getSelection, openComparison, remembe
   let comparisonOffset = 0;
   let comparisonHasMore = false;
   let comparisonItems = [];
+  function eligible(item, selection) {
+    return item?.analysis_id && item.analysis_id !== selection.id &&
+      item.snapshot_id === selection.metadata.snapshot_id && item.job?.state === "succeeded" && item.result_available;
+  }
   function cancelRestore() {
     if (!restoring) return;
     clearTimeout(restoring.timer);
@@ -59,16 +63,19 @@ export function createComparison({session, getSelection, openComparison, remembe
       });
       const data = await session.json(`/api/v1/analyses?${query}`);
       if (!active()) return;
+      if (!Array.isArray(data.items) || data.items.length > COMPARISON_PAGE_SIZE + 1 ||
+          (data.offset != null && data.offset !== offset) ||
+          new Set(data.items.map(item => item.analysis_id)).size !== data.items.length)
+        throw new Error("The completed analyses page is inconsistent. Refresh to try again.");
+      if (offset > 0 && !data.items.length) return comparisonPage(0, refresh);
       comparisonOffset = offset;
       comparisonHasMore = data.items.length > COMPARISON_PAGE_SIZE;
-      comparisonItems = data.items.slice(0, COMPARISON_PAGE_SIZE).filter((item) =>
-        item.analysis_id !== selection.id && item.snapshot_id === selection.metadata.snapshot_id
-        && item.job.state === "succeeded" && item.result_available);
+      comparisonItems = data.items.slice(0, COMPARISON_PAGE_SIZE).filter(item => eligible(item, selection));
       const picker = $("comparison-target");
       const previousTarget = picker.value;
       picker.replaceChildren(option("", "Choose an analysis"));
       comparisonItems.forEach((item) => {
-        const date = new Date(item.job.created_at).toLocaleString();
+        const date = shortDate(item.job.created_at);
         picker.append(option(item.analysis_id,
           `${item.job.model?.model_version_id || "Model unavailable"} · ${date} · ${item.analysis_id.slice(-8)}`));
       });
@@ -88,11 +95,14 @@ export function createComparison({session, getSelection, openComparison, remembe
         // A paginated list cannot establish that the other run was deleted.
         if (offset || comparisonHasMore) {
           try {
-            await session.json("/api/v1/analyses/" + encodeURIComponent(viewed));
-            return;
+            const row = await session.json("/api/v1/analyses/" + encodeURIComponent(viewed));
+            if (!active() || comparedId !== viewed) return;
+            if (row.analysis_id !== viewed)
+              throw new Error("The service returned a different comparison target. Refresh to try again.");
+            if (eligible(row, selection)) return;
           } catch (error) {
             if (!active() || comparedId !== viewed) return;
-            if (error.status !== 404) throw error;
+            if (error.status !== 404 && error.status !== 403) throw error;
           }
         }
         showReport();
@@ -175,14 +185,14 @@ export function createComparison({session, getSelection, openComparison, remembe
       } catch (error) {
         if (!active()) return;
         if (!isTransientRequestError(error)) {
-          if (error.status === 404) forgetAnalysis(id);
+          if (error.status === 404 || error.status === 403) forgetAnalysis(id);
           cancelRestore();
           comparisonError = error.message;
           notice(comparisonError, true);
           return;
         }
         notice(RETRY_NOTICE);
-        request.timer = setTimeout(readTarget, delay);
+        request.timer = setTimeout(readTarget, Math.max(delay, error.retryAfter || 0));
         delay = Math.min(30000, delay * 2);
         return;
       }
@@ -212,6 +222,9 @@ export function createComparison({session, getSelection, openComparison, remembe
     cancelRestore();
     showReport();
     rememberComparison(null);
+    const picker = $("comparison-target");
+    if ($("comparison-controls").open && !picker.disabled) picker.focus();
+    else $("analysis-title").focus();
   });
   return {reset, restore, cancelRestore, forgetAnalysis};
 }

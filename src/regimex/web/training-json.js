@@ -1,4 +1,5 @@
 import {requiresPolicyInteger} from "./training-policy.js";
+import {displayName} from "./display-name.js";
 import {canonicalArchitectureId} from "./training-architectures.js";
 
 const identifiers = [
@@ -40,6 +41,8 @@ export function readTrainingRequest(text, base, {fromRun = false, forForm = fals
     throw new Error("Provide a nonempty string for analysis_profile_id.");
   if (request.display_name != null && typeof request.display_name !== "string")
     throw new Error("Provide a string or null for display_name.");
+  if (request.display_name != null && !displayName(request.display_name, "run"))
+    throw new Error("Use null or omit display_name to keep the default run name.");
   const inputTokens = JSON.parse(taggedTokens(text, true));
   checkPolicyNumbers(standalone ? inputTokens : inputTokens.spolicy, forForm);
   const id = resolveArchitectureId?.(request.architecture_id) ?? request.architecture_id;

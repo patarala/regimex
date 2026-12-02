@@ -344,6 +344,11 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     let page;
     try {
       page = await readRecords(api + "training-runs?archive=" + view + "&limit=" + (pageSize + 1) + "&offset=" + offset);
+      if (!Array.isArray(page.items) || page.items.length > pageSize + 1 ||
+          (page.offset != null && page.offset !== offset) ||
+          new Set(page.items.map(row => row.run_id)).size !== page.items.length ||
+          page.items.some(row => !uuid.test(row.run_id) || row.job?.kind !== "training" || !row.training))
+        throw new Error("The service returned an inconsistent run history page. Refresh to try again.");
     } catch (error) {
       if (valid()) {
         history.setAttribute("aria-busy", "false");
@@ -393,11 +398,14 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   }
 
   // A network error can arrive after the server committed. Reuse that exact request's key.
-  async function post(path, body) {
+  async function post(path, body, kind) {
     const request = JSON.stringify([path, trainingRequestKey(body)]);
     const key = pending.get(request) || crypto.randomUUID();
     pending.set(request, key);
     const result = await session.json(path, {method: "POST", body, headers: {"Idempotency-Key": key}});
+    if (!uuid.test(result?.run_id) || result.job?.kind !== kind ||
+        (result.job.resource_id != null && result.job.resource_id !== result.run_id))
+      throw new Error("The service did not confirm the " + kind + " request. Refresh this run before retrying.");
     if (pending.get(request) === key) pending.delete(request);
     return result;
   }
@@ -519,7 +527,8 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     const account = session.epoch, workspace = epoch;
     let saved = false;
     try {
-      await session.request(api + "training-runs/archive", {method: "PATCH", body: {run_ids: ids, archived}});
+      const response = await session.request(api + "training-runs/archive", {method: "PATCH", body: {run_ids: ids, archived}});
+      if (response.status !== 204) throw new Error("The service did not confirm the archive update. Refresh the run history.");
       saved = true;
       if (current(workspace))
         message(ids.length + (ids.length === 1 ? " run " : " runs ") + (archived ? "archived." : "restored."));
@@ -600,6 +609,12 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       run.weights_deletion_id ? null : session.json(api + "models?published_only=true&limit=1"),
     ]);
     if (!valid()) return false;
+    if (!run.weights_deletion_id && models?.active_model_version_id !== null &&
+        (typeof models?.active_model_version_id !== "string" || !models.active_model_version_id)) {
+      activeModel = undefined;
+      $("training-publish").hidden = $("training-delete-weights").hidden = $("training-publication").hidden = true;
+      throw new Error("The service did not identify the current default model. Refresh this run.");
+    }
     const attempts = rows.filter(row => row.job.kind === "evaluation");
     const validation = currentEvaluation(attempts.filter(row => !row.final_benchmark_id));
     const final = currentEvaluation(attempts.filter(row => row.final_benchmark_id &&
@@ -611,6 +626,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     $("training-downstream").hidden = false;
     const finalView = benchmark.show(run, final, valid);
     if (run.weights_deletion_id) {
+      pendingDownstream = false;
       showRemovedWeights();
       await finalView;
       return false;
@@ -646,6 +662,8 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     if (metricsLoaded) return;
     const result = await session.json(route(run.run_id) + "/metrics");
     if (!valid()) return;
+    if (result.model_version_id != null && result.model_version_id !== run.training.model_version_id)
+      throw new Error("The returned training metrics belong to a different model. Refresh this run.");
     const policy = isImported(run) ? run.training.configuration?.training_policy : run.training.policy;
     metrics.show(result.history, result, policy, run.training.architecture_id);
     $("training-metric-data").href = route(run.run_id) + "/metrics";
@@ -675,7 +693,17 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     const before = run.job.state;
     try {
       if (fetchRun) {
-        const next = await readRun(run.run_id);
+        let next;
+        try { next = await readRun(run.run_id); }
+        catch (error) {
+          if (valid() && (error.status === 404 || error.status === 403)) {
+            deselect();
+            message(error.message, true);
+            void list();
+            return;
+          }
+          throw error;
+        }
         if (!valid()) return;
         if (next.name_revision > run.name_revision) applyName(run.run_id, next.display_name, next.name_revision);
         run = withSavedChanges(next, run);
@@ -933,7 +961,11 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     if (!$("training-submit").disabled) void submitDraft();
   });
   $("training-cancel").addEventListener("click", () => action(async stamp => {
-    const job = await session.json(api + "jobs/" + encodeURIComponent(run.run_id) + "/cancel", {method: "POST"});
+    const id = run.run_id;
+    const job = await session.json(api + "jobs/" + encodeURIComponent(id) + "/cancel", {method: "POST"});
+    if ((job.operation_id != null && job.operation_id !== id) || (job.resource_id != null && job.resource_id !== id) ||
+        job.kind !== "training" || !["cancel_requested", "succeeded", "failed", "cancelled"].includes(job.state))
+      throw new Error("The service did not confirm the cancellation state for this run. Refresh its status.");
     if (selected(stamp)) {
       run = {...run, job};
       facts();
@@ -944,7 +976,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     if (!run || isImported(run) || run.weights_deletion_id) return;
     const spec = run.training;
     await post(api + "evaluations", {model_version_id: spec.model_version_id, dataset_id: spec.dataset_id,
-      reference_set_id: spec.validation_reference_set_id, partition: "validation"});
+      reference_set_id: spec.validation_reference_set_id, partition: "validation"}, "evaluation");
     if (selected(stamp)) pendingDownstream = true;
   }));
   $("training-publish").addEventListener("click", () => action(async (stamp) => {
@@ -956,7 +988,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     if (!window.confirm(confirmation)) return;
     const evidence = imported ? {imported_training_run_id: run.run_id} : {evaluation_run_id: evaluation.run_id};
     await post(api + "models/publish?" + new URLSearchParams({model_version_id: id}),
-      {...evidence, expected_previous: activeModel});
+      {...evidence, expected_previous: activeModel}, "publication");
     if (selected(stamp)) {
       pendingDownstream = true;
       message("Publication queued.");

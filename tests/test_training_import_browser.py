@@ -40,6 +40,7 @@ def imported_run() -> dict[str, Any]:
         "name_revision": 0,
         "display_name": None,
         "job": {
+            "kind": "training",
             "state": "succeeded",
             "stage": "imported",
             "created_at": "2026-01-02T10:00:00Z",

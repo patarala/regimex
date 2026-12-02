@@ -53,8 +53,14 @@
   function line(x1, y1, x2, y2, className) {
     svg.append(element("line", {x1, y1, x2, y2, class: className}));
   }
-  function visible(item) {
-    return item.start < stop && item.stop > start;
+  function* visibleIntervals(items) {
+    let low = 0, high = items.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (items[mid].stop <= start) low = mid + 1;
+      else high = mid;
+    }
+    for (let i = low; i < items.length && items[i].start < stop; i++) yield items[i];
   }
   function band(item, y, height, fill, className = "") {
     const a = Math.max(start, item.start);
@@ -77,15 +83,17 @@
   }
   function paintPrices(series) {
     left = 82;
-    const known = series.prices.slice(start, stop).filter((value) => value !== null);
-    if (!known.length) {
+    let low = Infinity, high = -Infinity;
+    for (let step = start; step < stop; step++) {
+      const price = series.prices[step];
+      if (price !== null) {
+        low = Math.min(low, price);
+        high = Math.max(high, price);
+      }
+    }
+    if (high === -Infinity) {
       text("No observed prices in this range", {x: (left + right) / 2, y: 108, "text-anchor": "middle"});
       return;
-    }
-    let low = known[0], high = known[0];
-    for (const price of known) {
-      low = Math.min(low, price);
-      high = Math.max(high, price);
     }
     if (low === high) {
       const padding = Math.max(low * 0.01, Number.MIN_VALUE);
@@ -125,7 +133,9 @@
       const point = `${position} ${y(price)}`;
       const state = series.price_states[step] === "carried" ? "carried" : "observed";
       if (previous !== null) paths[state].push(`M${previous} L${point}`);
-      else svg.append(element("circle", {cx: position, cy: y(price), r: 2.5, fill: "var(--ink)"}));
+      else svg.append(element("circle", {cx: position, cy: y(price), r: 2.5,
+        fill: state === "carried" ? "var(--paper)" : "var(--ink)",
+        stroke: state === "carried" ? "var(--muted)" : "none"}));
       previous = point;
     }
     for (const [state, segments] of Object.entries(paths)) {
@@ -135,7 +145,7 @@
   function paintIntervals(series) {
     series.intervals.forEach((intervals, index) => {
       text(index === 0 ? "A" : "B", {x: left - 18, y: laneY[index] + 23, "text-anchor": "end"});
-      intervals.filter(visible).forEach((interval) => {
+      for (const interval of visibleIntervals(intervals)) {
         const style = states[interval.state];
         const rect = band(interval, laneY[index], 34, style.fill);
         rect.setAttribute("stroke", "var(--paper)");
@@ -144,11 +154,11 @@
         const b = Math.min(stop, interval.stop);
         if (x(b) - x(a) > 24)
           text(style.symbol, {x: (x(a) + x(b)) / 2, y: laneY[index] + 23, "text-anchor": "middle"});
-      });
+      }
     });
   }
   function differences(series) {
-    const items = series.differences.filter(visible).map((item) => ({
+    const items = Array.from(visibleIntervals(series.differences), item => ({
       ...item, start: Math.max(start, item.start), stop: Math.min(stop, item.stop),
     }));
     const totals = {direction: 0, availability: 0};
@@ -275,6 +285,7 @@
     $("inspect-step").min = String(start);
     $("inspect-step").max = String(stop - 1);
     $("range-error").hidden = true;
+    for (const id of ["range-start", "range-stop"]) $(id).removeAttribute("aria-invalid");
     inspected = null;
     inspect(step);
   }
@@ -282,16 +293,20 @@
     if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b > count || a >= b) {
       $("range-error").textContent = `Choose integer steps with 0 ≤ start < stop ≤ ${count}.`;
       $("range-error").hidden = false;
+      const invalid = !Number.isInteger(a) || a < 0 || a >= count ? $("range-start") : $("range-stop");
+      for (const id of ["range-start", "range-stop"]) $(id).removeAttribute("aria-invalid");
+      invalid.setAttribute("aria-invalid", "true");
+      invalid.focus();
       return;
     }
     start = a;
     stop = b;
     render();
   }
-  function pointerX(event) {
+  function pointerX(event, clamp = true) {
     const box = svg.getBoundingClientRect();
     const position = (event.clientX - box.left) / box.width * width;
-    return Math.max(left, Math.min(right, position));
+    return clamp ? Math.max(left, Math.min(right, position)) : position;
   }
   function stepAt(position) {
     if (position === right) return stop;
@@ -305,6 +320,8 @@
   }
   svg.addEventListener("pointerdown", (event) => {
     if (drag || event.button !== 0 || event.pointerType === "touch") return;
+    const point = pointerX(event, false);
+    if (point < left || point > right) return;
     drag = {x: pointerX(event), pointer: event.pointerId};
     svg.setPointerCapture(event.pointerId);
     brush = element("rect", {x: drag.x, y: top, width: 0, height: 323, class: "brush"});
@@ -312,7 +329,8 @@
   });
   svg.addEventListener("pointermove", (event) => {
     if (event.pointerType === "touch" || (drag && event.pointerId !== drag.pointer)) return;
-    const position = pointerX(event);
+    const position = pointerX(event, Boolean(drag));
+    if (position < left || position > right) return;
     if (drag) {
       brush.setAttribute("x", Math.min(position, drag.x));
       brush.setAttribute("width", Math.abs(position - drag.x));

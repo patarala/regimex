@@ -1,4 +1,5 @@
 import {analysisStateLabel, isPlainLinkClick, notice, shortDate} from "./ui.js";
+import {displayName} from "./display-name.js";
 
 const PAGE_SIZE = 20;
 
@@ -23,7 +24,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   let hasMore = false;
   let items = [];
   let pendingOffset = null;
-  let editRevision = null;
+  let editRevision = null, originalName = null;
   let editing = 0;
   const selected = new Map();
   const node = element("li", "history-experiment");
@@ -296,6 +297,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     if (!isActive()) return;
     editing++;
     editRevision = value.name_revision;
+    originalName = value.display_name ?? null;
     input.value = value.display_name || "";
     input.disabled = save.disabled = false;
     nameStatus.textContent = "";
@@ -310,26 +312,23 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   editor.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (save.disabled || !isActive()) return;
-    const displayName = input.value.trim().normalize("NFC");
-    if (/[\p{Cc}\p{Cf}\p{Cs}]/u.test(displayName)) {
-      nameStatus.textContent = "Remove control or invisible formatting characters from the name.";
+    let name;
+    try { name = displayName(input.value, "experiment"); }
+    catch (error) {
+      nameStatus.textContent = error.message;
       input.focus();
-      return;
-    }
-    if (Array.from(displayName).length > 120) {
-      nameStatus.textContent = "Use at most 120 characters for the experiment name.";
       return;
     }
     const edit = editing;
     const workspace = session.epoch;
     const active = () => isActive() && workspace === session.epoch && edit === editing;
-    const body = {display_name: displayName || null, expected_revision: editRevision};
+    const body = {display_name: name, expected_revision: editRevision};
     input.disabled = save.disabled = true;
     nameStatus.textContent = "Saving…";
     try {
       const saved = await session.json(`/api/v1/experiments/${value.snapshot_id}/name`, {method: "PATCH", body});
       if (!active()) return;
-      if (saved.snapshot_id !== value.snapshot_id || saved.revision !== editRevision + 1 ||
+      if (saved.snapshot_id !== value.snapshot_id || saved.revision !== editRevision + Number(originalName !== name) ||
           saved.display_name !== body.display_name)
         throw new Error("The service did not confirm this name. Refresh the experiment history and try again.");
       update({...value, display_name: saved.display_name, name_revision: saved.revision});
@@ -346,6 +345,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
           await refresh();
           if (active()) {
             editRevision = value.name_revision;
+            originalName = value.display_name ?? null;
             nameStatus.textContent = "The name changed elsewhere. Review the current name above and save again.";
           }
         } catch (refreshError) {

@@ -10,7 +10,7 @@ const vm = require("node:vm");
 
 const root = path.resolve(__dirname, "..");
 const markup = fs.readFileSync(path.join(root, "src/regimex/web/index.html"), "utf8");
-const session = {principal: {owner_id: "test-owner"}, csrf_token: "test-csrf"};
+const session = {principal: {owner_id: "test-owner", role: "user"}, csrf_token: "test-csrf"};
 const id = (number) => `00000000-0000-0000-0000-${String(number).padStart(12, "0")}`;
 const flush = async () => { for (let i = 0; i < 4; i++) await new Promise(setImmediate); };
 
@@ -57,7 +57,7 @@ function response(value, status = 200, headers = {}) {
 
 async function loadWorkspace(context, entryFile = "app.js") {
   const directory = path.join(root, "src/regimex/web");
-  const sandbox = vm.createContext(context);
+  const sandbox = vm.createContext({AbortController, ...context});
   const modules = new Map();
   const imports = new Map();
   const link = (specifier, parent) => load(path.resolve(path.dirname(parent.identifier), specifier));
@@ -1821,6 +1821,20 @@ test("rename conflicts refresh the server name and preserve the draft for explic
     {display_name: "My name", expected_revision: 1});
 });
 
+test("saving the original experiment name accepts the unchanged database revision", async () => {
+  const ui = await workspace(1);
+  await flush();
+  const card = ui.get("history-list").children[0];
+  await byClass(card, "experiment-rename").click();
+  const form = byClass(card, "experiment-name");
+  void form.emit("submit", {preventDefault() {}});
+  ui.pending(`/api/v1/experiments/${id(1000)}/name`).reply({
+    snapshot_id: id(1000), display_name: null, revision: 0,
+  });
+  await flush();
+  assert.equal(form.hidden, true);
+});
+
 test("a late rename cannot alter another session's experiment cards", async () => {
   const ui = await workspace(1);
   await flush();
@@ -1831,6 +1845,7 @@ test("a late rename cannot alter another session's experiment cards", async () =
   void editor.emit("submit", {preventDefault() {}});
   const stale = ui.pending(`/api/v1/experiments/${id(1000)}/name`);
   await ui.get("logout").click();
+  ui.get("token").value = "test-token";
   await ui.get("login-form").emit("submit", {preventDefault() {}});
   stale.reply({snapshot_id: id(1000), display_name: "Old session name", revision: 1});
   await flush();
@@ -1946,6 +1961,7 @@ test("an earlier session's diagnostics cannot overwrite a new session", async ()
   await flush();
   const stale = ui.pending("/api/v1/service-status");
   await ui.get("logout").click();
+  ui.get("token").value = "test-token";
   await ui.get("login-form").emit("submit", {preventDefault() {}});
   void ui.select(1);
   ui.pending(`/api/v1/analyses/${id(2)}`).reply(queuedMetadata());
@@ -2549,7 +2565,7 @@ test("failed preparation inventory reads remove the checked review until it is v
     if (!elements.has(id)) elements.set(id, new Element());
     return elements.get(id);
   };
-  const {createDataPreparation} = await loadWorkspace({document, URLSearchParams, setTimeout: () => 1, clearTimeout},
+  const {createDataPreparation} = await loadWorkspace({document, URLSearchParams, AbortController, setTimeout: () => 1, clearTimeout},
     "training-preparation.js");
   let reads = 0;
   const session = {value: {principal: {role: "admin"}}, async json(path) {
@@ -3179,4 +3195,65 @@ test("unchanged pending cleanup does not reload experiments or storage again", a
   ui.pending(path).reply(pending);
   await flush();
   assert.equal(requests(), before);
+});
+
+test("whitespace credentials stay out of the sign-in request", async () => {
+  const ui = await workspace(1);
+  await flush();
+  await ui.get("logout").click();
+  ui.get("token").value = "   ";
+  const before = ui.calls.length;
+  await ui.get("login-form").emit("submit", {preventDefault() {}});
+  assert.equal(ui.calls.length, before);
+  assert.equal(ui.get("token").getAttribute("aria-invalid"), "true");
+  assert.match(ui.get("login-error").textContent, /Enter your access token/);
+});
+
+test("inconsistent comparison pages preserve the previous choices", async () => {
+  const ui = await savedComparisonChoices();
+  ui.state.holdHistory = true;
+  const refresh = ui.get("comparison-refresh").click();
+  ui.pending(`/api/v1/analyses?snapshot_id=${id(1000)}&state=succeeded&limit=21&offset=0`)
+    .reply({offset: 20, items: [ui.items[0], ui.items[0]]});
+  await refresh;
+  assert.match(ui.get("comparison-status").textContent, /inconsistent/);
+  assert.equal(ui.get("comparison-target").value, id(2));
+});
+
+test("training progress preserves the cursor for a misfiled series and stops on a permanent failure", async () => {
+  const status = new Element(), document = {hidden: true, getElementById: () => status};
+  const {createTrainingProgress} = await loadWorkspace({document, setTimeout, clearTimeout}, "training-progress.js");
+  const calls = [], plotted = [];
+  let reply = {attempt: 1, cursor: 1, has_more: false, history: {epochs: [{update: 4}]}};
+  const progress = createTrainingProgress({json: async path => {
+    calls.push(path);
+    if (reply instanceof Error) throw reply;
+    return reply;
+  }}, {clear() {}, show: data => plotted.push(data)});
+  await progress.poll("/progress", 1, {});
+  assert.equal(calls.length, 0);
+  document.hidden = false;
+  await progress.poll("/progress", 1, {});
+  assert.deepEqual(plotted, []);
+  reply = Object.assign(new Error("No access"), {status: 403});
+  await progress.poll("/progress", 1, {});
+  await progress.poll("/progress", 1, {});
+  assert.equal(calls.length, 2);
+  assert.match(calls[1], /after=0/);
+  assert.match(status.textContent, /No access/);
+  reply = {attempt: 2, cursor: 1, has_more: false, history: {epochs: [{epoch: 1}]}};
+  await progress.poll("/progress", 2, {});
+  assert.equal(plotted.length, 1);
+});
+
+test("training names use normalized code points in the JSON editor", async () => {
+  const {readTrainingRequest} = await loadWorkspace({}, "training-json.js");
+  const base = {dataset_id: "d", labels_reference_set_id: "l", validation_reference_set_id: "v",
+    benchmark_selection_id: "b", architecture_id: "tcn", parameters: {}, policy: {}};
+  for (const display_name of ["e\u0301".repeat(120), "🚄".repeat(120)]) {
+    const text = JSON.stringify({...base, display_name});
+    assert.equal(readTrainingRequest(text, text).body, text);
+  }
+  for (const display_name of ["🚄".repeat(121), " ", "\ufefftrain", "t\u200drain"])
+    assert.throws(() => readTrainingRequest(JSON.stringify({...base, display_name}), JSON.stringify(base)), /120|formatting|null/);
 });

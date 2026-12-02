@@ -38,6 +38,18 @@
             title="Highlight brief stretches of nearly flat execution prices within a predicted rise or decline." /> Pauses within trends</label>
         </div>
         <p id="render-error" role="alert" hidden></p>
+        <details id="price-fallback" hidden>
+          <summary>Observed prices by step</summary>
+          <div class="table-wrap" tabindex="0" role="region" aria-label="Price observations">
+            <table><thead><tr><th>Step</th><th>Last price</th><th>Price status</th><th>Best bid</th><th>Best ask</th></tr></thead>
+              <tbody id="price-rows"></tbody></table>
+          </div>
+          <div class="toolbar" id="price-pages">
+            <button type="button" id="price-prev">Previous steps</button>
+            <span id="price-page" role="status"></span>
+            <button type="button" id="price-next">Next steps</button>
+          </div>
+        </details>
         <p id="sample-meta" class="small muted"></p>
         <p id="class-summary"></p>
         <div id="legend" class="legend"></div>

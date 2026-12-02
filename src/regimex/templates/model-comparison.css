@@ -67,6 +67,10 @@ select {
   max-width: 100%;
   overflow-x: auto;
 }
+.table-scroll:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 table {
   border-collapse: collapse;
   width: 100%;
@@ -130,4 +134,13 @@ dd {
   dd {
     margin-bottom: 6px;
   }
+}
+@media print {
+  @page { size: landscape; }
+  main, section { max-width: none; padding: 0; }
+  section { border: 0; }
+  .table-scroll { overflow: visible; }
+  table { table-layout: fixed; font-size: 9pt; }
+  th, td { padding: 3pt; white-space: normal; overflow-wrap: anywhere; }
+  tr { break-inside: avoid; }
 }

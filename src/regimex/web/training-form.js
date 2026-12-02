@@ -1,4 +1,5 @@
 import {$, addFieldHelp, option} from "./ui.js";
+import {displayName} from "./display-name.js";
 import {parseTrainingJSON, readTrainingRequest, trainingFieldsBody, trainingRequestKey} from "./training-json.js";
 import {createTrainingPolicy, policyDraft, validateTrainingLimits} from "./training-policy.js";
 import {createSizePicker, validateModelFields} from "./training-size.js";
@@ -160,7 +161,10 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     for (const key of dependent) choices(key, [], id ? "Loading…" : "Choose a dataset first");
     firstDataset.hidden = Boolean(id) || !$("training-dataset").disabled;
     updateSubmit();
-    if (!id) return;
+    if (!id) {
+      if (!$("training-dataset").disabled) feedback("The saved dataset is unavailable. Choose a development dataset to continue.");
+      return;
+    }
     try {
       const options = await datasetOptions(id, valid);
       if (!valid()) return;
@@ -175,6 +179,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
           ["Reserve a benchmark", "reserve_api_v1_benchmarks_post"],
           ["Start benchmark selection", "selection_start_api_v1_benchmarks_selection_start_post"]);
       else if (!architectures.size) feedback("Install a training backend to start a run.");
+      else if (!currentArchitecture) feedback("The saved architecture is unavailable. Choose an installed training backend.");
       else if (dependent.some(field => !$(field).value))
         feedback("A saved selection is unavailable. Choose the missing labels or benchmark to continue.");
     } catch (error) {
@@ -203,6 +208,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
         dataset.partitions.train + " training · " + dataset.partitions.validation + " validation"));
     }
     picker.disabled = false;
+    if (picker.value !== dataset.dataset_id) analysisProfile = undefined;
     picker.value = dataset.dataset_id;
     firstDataset.hidden = true;
     setDatasetOptions(options);
@@ -336,8 +342,14 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     for (const id of selectors) $(id).replaceChildren();
     feedback();
   }
-  $("training-dataset").addEventListener("change", loadDataset);
-  $("training-architecture").addEventListener("change", selectArchitecture);
+  $("training-dataset").addEventListener("change", () => {
+    analysisProfile = undefined;
+    return loadDataset();
+  });
+  $("training-architecture").addEventListener("change", () => {
+    selectArchitecture();
+    if (currentArchitecture && dependent.every(id => $(id).value)) feedback();
+  });
   for (const id of dependent) $(id).addEventListener("change", () => {
     if (dependent.every(field => $(field).value) && architectures.size) feedback();
     updateSubmit();
@@ -346,6 +358,8 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
   for (const id of ["training-parameters", ...runtimes])
     $(id).addEventListener("input", () => $(id).removeAttribute("aria-invalid"));
   function formJSON() {
+    try { displayName($("training-name").value, "run"); }
+    catch (error) { $("training-name").focus(); throw error; }
     sizePicker.validate();
     const parameters = readSettings("training-parameters") ?? "{}";
     try {

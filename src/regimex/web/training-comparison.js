@@ -126,7 +126,10 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
         ? "Equal-source validation interval macro-F1" : protocols.some(Boolean)
           ? "Pooled validation interval macro-F1" : "Validation interval macro-F1";
       const [left, right] = view.scores;
-      const rounded = view.scores.map(value => value.toFixed(4));
+      const rounded = view.scores.map(value => {
+        const label = value.toFixed(4);
+        return (value > 0 && label === "0.0000") || (value < 1 && label === "1.0000") ? String(value) : label;
+      });
       rows.unshift([label, ...(left !== right && rounded[0] === rounded[1] ? view.scores.map(String) : rounded)]);
     }
     if (!view.overview) {
@@ -192,6 +195,9 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
           const pair = await session.json(`/api/v1/training-runs/${encodeURIComponent(runs[0].run_id)}/validation-comparison?${query}`,
             {signal: request.signal});
           if (current !== view || document.hidden) return;
+          if (!["available", "missing_evaluation", "different_population", "insufficient_evidence"].includes(pair?.status) ||
+              (pair.status === "available" && !completePair(pair)))
+            throw new Error("The service returned an incomplete paired comparison. Refresh to try again.");
           view.pair = pair;
         }
         if (view.pair.status === "available") {
@@ -207,7 +213,7 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
           return;
         }
         // A later import can attach verified selection evidence to either completed fit.
-        if (!view.scores || (!poll && runs.some(isImported))) {
+        if (!view.scores || !poll) {
           setText(status, "Loading validation scores…");
           const measurements = await Promise.all(runs.map(async run => {
             if (!isImported(run) && run.output?.validation_segment_macro_f1 != null) {
@@ -246,6 +252,8 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
     } catch (error) {
       request.abort();
       if (current !== view || document.hidden) return;
+      view.scores = view.pair = null;
+      if (view.runs) render(view, view.runs);
       setText(status, error.message);
       retry.hidden = false;
       if (isTransientRequestError(error)) {
@@ -273,4 +281,14 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
   }
   retry.addEventListener("click", () => refresh());
   return {close, show, refresh, updateHeadings};
+}
+
+function completePair(pair) {
+  const {scores, delta, experiment_count: count, percentile_interval: interval} = pair;
+  return Array.isArray(scores) && scores.length === 2 &&
+    scores.every(value => Number.isFinite(value) && value >= 0 && value <= 1) &&
+    Number.isFinite(delta) && Math.abs(delta - (scores[1] - scores[0])) <= Number.EPSILON &&
+    Number.isSafeInteger(count) && count > 0 &&
+    (interval == null || (Array.isArray(interval) && interval.length === 2 &&
+      interval.every(value => Number.isFinite(value) && Math.abs(value) <= 1) && interval[0] <= interval[1]));
 }

@@ -28,6 +28,7 @@ button, select, input[type="number"] {
 }
 button { cursor: pointer; }
 .controls :is(button, select, input) { border-color: var(--field-border); }
+.controls input[aria-invalid="true"] { border-color: var(--error); }
 button:hover { background: var(--hover); }
 button:focus-visible, select:focus-visible, input:focus-visible, .chart-scroll:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 2px;
@@ -71,4 +72,10 @@ footer dd { margin: 0; overflow-wrap: anywhere; }
   .controls label:first-child { flex-basis: 100%; }
   footer dl { grid-template-columns: 1fr; gap: 2px; }
   footer dd { margin-bottom: 7px; }
+}
+@media print {
+  .chart-scroll, .table-scroll { overflow: visible; max-height: none; }
+  svg { min-width: 0; }
+  th { position: static; }
+  tr { break-inside: avoid; }
 }

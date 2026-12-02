@@ -133,6 +133,29 @@
   let renderGeneration = 0;
   let compact;
   let focusedInterval;
+  const pageSize = 100;
+  let priceOffset = 0;
+  function pricePage(offset) {
+    priceOffset = offset;
+    const steps = current.steps.slice(offset, offset + pageSize);
+    $("price-rows").replaceChildren(...steps.map(step => {
+      const {last_price, best_bid, best_ask} = current.observations;
+      const row = document.createElement("tr");
+      for (const value of [step, last_price[step], human(current.availability.price_state[step]), best_bid[step], best_ask[step]])
+        cell(row, value ?? "—");
+      return row;
+    }));
+    $("price-prev").disabled = offset === 0;
+    $("price-next").disabled = offset + pageSize >= current.steps.length;
+    $("price-pages").hidden = current.steps.length <= pageSize;
+    $("price-page").textContent = `Steps ${steps[0]}–${steps.at(-1)} of ${current.steps.length} steps`;
+  }
+  for (const [id, delta] of [["price-prev", -pageSize], ["price-next", pageSize]])
+    $(id).onclick = () => {
+      pricePage(priceOffset + delta);
+      if ($(id).disabled) $(delta > 0 ? "price-prev" : "price-next").focus();
+    };
+  $("price-fallback").ontoggle = () => { if ($("price-fallback").open && current) pricePage(priceOffset); };
   function zoomRange(interval) {
     const update = {};
     for (let i = 0; i < panelCount; i++)
@@ -189,7 +212,7 @@
       }
     });
   }
-  function renderDetails(steps, intervals, paired) {
+  function renderDetails(steps, intervals, paired, canZoom = true) {
     const classified = intervals.reduce(
       (sum, interval) => sum + (interval.direction == null ? 0 : interval.stop - interval.start),
       0,
@@ -236,14 +259,14 @@
     $("config").textContent = JSON.stringify(analysis, null, 2);
     $("timeline").replaceChildren();
     $("intervals").replaceChildren();
-    $("timeline").hidden = blind || paired;
+    $("timeline").hidden = blind || paired || !canZoom;
     $("interval-wrap").hidden = blind;
     $("focus-summary").textContent = "";
     $("focus-summary").hidden = true;
     focusedInterval = null;
     intervals.forEach((interval) => {
       const description = "[" + interval.start + ", " + interval.stop + ") " + label(interval);
-      if (plotsAvailable && !paired) {
+      if (canZoom && !paired) {
         const button = document.createElement("button");
         button.style.borderTopColor = "var(--direction-" + (interval.direction || "unclassified") + ")";
         button.title = description;
@@ -252,16 +275,18 @@
         $("timeline").append(button);
       }
       const row = document.createElement("tr");
-      const link = document.createElement("button");
-      link.textContent = "[" + interval.start + ", " + interval.stop + ")";
-      link.setAttribute("aria-label", "Zoom to " + description);
-      link.onclick = () => {
-        zoom(interval);
-        $("chart-region").focus({preventScroll: true});
-        $("chart-region").scrollIntoView({block: "start"});
-      };
-      if (plotsAvailable) cell(row, "").append(link);
-      else cell(row, link.textContent);
+      const range = "[" + interval.start + ", " + interval.stop + ")";
+      if (canZoom) {
+        const link = document.createElement("button");
+        link.textContent = range;
+        link.setAttribute("aria-label", "Zoom to " + description);
+        link.onclick = () => {
+          zoom(interval);
+          $("chart-region").focus({preventScroll: true});
+          $("chart-region").scrollIntoView({block: "start"});
+        };
+        cell(row, "").append(link);
+      } else cell(row, range);
       const stats = interval.statistics;
       [
         label(interval),
@@ -496,26 +521,32 @@
       });
     }
   }
+  function fallback(message) {
+    current = samples[Number($("sample").value)];
+    renderDetails(current.steps, current.intervals, false, false);
+    $("pause-details").hidden = $("pause-empty").hidden = true;
+    $("render-error").textContent = message;
+    $("render-error").hidden = $("price-fallback").hidden = false;
+    priceOffset = 0;
+    if ($("price-fallback").open) pricePage(0);
+  }
   function update(keepZoom = false, preserveDetails = false) {
     if (!plotsAvailable) {
-      current = samples[Number($("sample").value)];
-      renderDetails(current.steps, current.intervals, false);
-      $("render-error").textContent = "Keep plotly.min.js next to index.html to display the plots.";
-      $("render-error").hidden = false;
+      fallback("Keep plotly.min.js next to index.html to display the plots.");
       return;
     }
-    const visibleRange = keepZoom ? $("explorer").layout?.xaxis.range : null;
+    const visibleRange = keepZoom ? $("explorer").layout?.xaxis?.range : null;
     const generation = ++renderGeneration;
     $("render-error").hidden = true;
+    if (!$("price-fallback").hidden) preserveDetails = false;
+    $("price-fallback").hidden = true;
     $("explorer").hidden = false;
     render(generation, visibleRange, preserveDetails).catch((error) => {
       // A late failure from a previous selection cannot hide the current view.
       if (generation !== renderGeneration) return;
-      $("render-error").textContent = "Could not display this selection: " + error.message;
-      $("render-error").hidden = false;
+      fallback("Could not display the chart: " + error.message);
       $("explorer").hidden = true;
       $("timeline").hidden = true;
-      $("interval-wrap").hidden = true;
     });
   }
   function selectionHash() {
@@ -541,7 +572,19 @@
     selectInstruments(samples[Number($("sample").value)].instrument_id);
     selectView(false);
   };
-  $("reset").onclick = () => update();
+  $("reset").onclick = () => {
+    if (!$("explorer").layout || !$("render-error").hidden) { update(); return; }
+    const change = {};
+    for (let i = 0; i < panelCount; i++) {
+      const suffix = i ? String(i + 1) : "";
+      change["xaxis" + suffix + ".range"] = [-0.5, current.steps.length - 0.5];
+      if (i < 4) change["yaxis" + suffix + ".autorange"] = true;
+    }
+    focusedInterval = null;
+    $("focus-summary").hidden = true;
+    const generation = renderGeneration;
+    Plotly.relayout("explorer", change).catch(() => { if (generation === renderGeneration) update(); });
+  };
   $("quotes").onchange = () => update(true, true);
   $("trend-pauses").onchange = () => {
     updatePauseList();
