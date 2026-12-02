@@ -69,9 +69,24 @@ def test_short_attempt_relays_complete_rows_on_exit(
 
 
 def test_unreportable_measurement_keeps_subsequent_rows(tmp_path: Path) -> None:
+    first: dict[str, JsonValue] = {"epoch": 1, "training_loss": 0.4, "seed": 1}
+    second = first | {"epoch": 2}
     with progress.record_training_progress(tmp_path) as record:
-        record({"epoch": 1})
+        record(first)
         record({"note": "x" * progress._MAX_LINE_BYTES})
-        record({"epoch": 2})
+        record(first | {"epoch": 0})
+        record(second)
     rows, _ = progress._read_batch(tmp_path / progress.PROGRESS_FILENAME, 0)
-    assert rows == [{"epoch": 1}, {"epoch": 2}]
+    assert rows == [first, second]
+
+
+def test_progress_spool_stops_writing_at_the_preview_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(progress, "MAX_PROGRESS_POINTS", 2)
+    with progress.record_training_progress(tmp_path) as record:
+        for i in (1, 2, 3):
+            record({"epoch": i, "training_loss": 0.2, "seed": 1})
+    rows, offset = progress._read_batch(tmp_path / progress.PROGRESS_FILENAME, 0)
+    assert [row["epoch"] for row in rows] == [1, 2]
+    assert offset == (tmp_path / progress.PROGRESS_FILENAME).stat().st_size

@@ -1105,6 +1105,7 @@ def test_analysis_reports_rendering_during_render_and_verification_afterward(
     stages = []
     render = report.render_analysis_report
     read_output = analysis_worker._read_output
+    verify_report = analysis_worker._verify_report
 
     def run_child(
         payload: dict[str, Any], root: Path, *, heartbeat: Callable[[], None], **kwargs: object
@@ -1126,7 +1127,13 @@ def test_analysis_reports_rendering_during_render_and_verification_afterward(
         return read_output(path, limit, digest)
 
     monkeypatch.setattr(analysis_worker, "supervise_child", run_child)
+
+    def verify_html(path: Path, digest: str, checkpoint: Callable[[], None]) -> None:
+        stages.append(service.repository.get_operation(owner, operation_id).stage)
+        verify_report(path, digest, checkpoint)
+
     monkeypatch.setattr(analysis_worker, "_read_output", verify)
+    monkeypatch.setattr(analysis_worker, "_verify_report", verify_html)
     completed = service.run_analysis(operation_id)
     assert completed is not None and completed.state == "succeeded"
     assert stages == ["predicting", "rendering", "verifying", "verifying"]
@@ -1401,6 +1408,15 @@ def test_existing_tcn_import_keeps_repeat_outcomes_after_weight_deletion(
                 run.run_id,
             ),
         )
+    assert (
+        runs.repository.save_training_metrics(
+            owner,
+            run.run_id,
+            bundle_sha256=checksum,
+            metrics=saved.model_copy(update={"repeat_outcomes": ()}),
+        )
+        == saved
+    )
     preview = runs.preview_weight_deletion(owner, run.run_id)
     DeletionService(DeletionRepository(database), service.store).apply(
         owner,
@@ -1690,3 +1706,36 @@ def test_direct_activation_waiting_on_weight_removal_cannot_publish(
         with pytest.raises(NotFound):
             activation.result(10)
     assert database.get_active_model() is None
+
+
+def test_report_metadata_reads_a_single_database_snapshot(
+    service: AnalysisService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from test_service_database import _principal, _submit
+
+    analysis_id = _submit(service.repository)
+    opened = 0
+    connect = service.repository.connection
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        nonlocal opened
+        opened += 1
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(service.repository, "connection", counted)
+    assert service.get_report_metadata(_principal(), analysis_id) is None
+    assert opened == 1
+
+
+def test_report_verification_checkpoints_during_large_file_reads(tmp_path: Path) -> None:
+    data = b"x" * (3 * 1024**2)
+    report = tmp_path / "report.html"
+    report.write_bytes(data)
+    checks = []
+
+    def check() -> None:
+        checks.append(True)
+
+    analysis_worker._verify_report(report, hashlib.sha256(data).hexdigest(), check)
+    assert len(checks) >= 3

@@ -11,7 +11,6 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
-from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -23,9 +22,9 @@ from regimex.data_catalog import NoValidationDirections
 from regimex.infrastructure.object_store import ObjectCapacityError
 from regimex.model_registry import RegistryError
 from regimex.operations import OperationFailure
-from regimex.process_lifetime import bind_to_parent
+from regimex.process_lifetime import bind_to_parent, child_finished, stop_child_group
 from regimex.resource_limits import ResourceBudgetExceeded, TimeBudgetExceeded
-from regimex.storage import json_bytes
+from regimex.storage import json_bytes, open_binary_input
 from regimex.storage_contracts import StorageBusy, StorageQuotaExceeded
 
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
@@ -171,77 +170,36 @@ class ChildLimits:
             raise ValueError("child computation limits must be positive integers")
 
 
-def _scratch_size(root: Path) -> int:
+def _scratch_size(root: Path, limit: int) -> int:
     total = 0
     directories = [root]
     while directories:
         directory = directories.pop()
         try:
-            paths = list(directory.iterdir())
+            entries = os.scandir(directory)
         except FileNotFoundError:
             if directory == root:
                 raise
             # The child can rename an output directory after we measure it.
             continue
-        for path in paths:
-            try:
-                info = path.lstat()
-            except FileNotFoundError:
-                # Individual outputs can also disappear during a live scan.
-                continue
-            if stat.S_ISREG(info.st_mode):
-                total += info.st_size
-            elif stat.S_ISDIR(info.st_mode):
-                directories.append(path)
-            else:
-                raise ValueError(
-                    "computation scratch may contain only regular files and directories"
-                )
-    return total
-
-
-def _child_finished(child: subprocess.Popen[bytes]) -> bool:
-    # Keep the leader waitable until all group signals have been sent. Reaping
-    # it here would allow its numeric PID/PGID to be reused by another process.
-    return os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
-
-
-def _stop_child(child: subprocess.Popen[bytes]) -> None:
-    # The session leader can finish before its descendants. Keep the grace
-    # period and forced cleanup scoped to the group created for this child.
-    try:
-        os.killpg(child.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        child.wait(timeout=5)
-        return
-
-    # A waitable leader keeps its PGID reserved. killpg(pgid, 0) would see
-    # that leader for the entire grace period even after all work has exited.
-    if not _child_finished(child) or _has_group_members(child.pid):
-        deadline = time.monotonic() + 1
-        while time.monotonic() < deadline:
-            if _child_finished(child) and not _has_group_members(child.pid):
-                break
-            time.sleep(0.05)
-    with suppress(ProcessLookupError):
-        os.killpg(child.pid, signal.SIGKILL)
-    child.wait(timeout=5)
-
-
-def _has_group_members(leader: int) -> bool:
-    try:
-        with os.scandir("/proc") as entries:
+        with entries:
             for entry in entries:
-                if entry.name.isdecimal() and int(entry.name) != leader:
-                    try:
-                        if os.getpgid(int(entry.name)) == leader:
-                            return True
-                    except ProcessLookupError:
-                        continue
-    except OSError:
-        # An unavailable process table still permits group-wide cleanup.
-        return True
-    return False
+                path = Path(entry.path)
+                try:
+                    info = path.lstat()
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    total += info.st_size
+                    if total > limit:
+                        return total
+                elif stat.S_ISDIR(info.st_mode):
+                    directories.append(path)
+                else:
+                    raise ValueError(
+                        "computation scratch may contain only regular files and directories"
+                    )
+    return total
 
 
 def write_child_request(payload: dict[str, JsonValue], root: Path, limits: ChildLimits) -> Path:
@@ -252,7 +210,8 @@ def write_child_request(payload: dict[str, JsonValue], root: Path, limits: Child
             )
         )
     request_data = json_bytes(payload)
-    if _scratch_size(root) + len(request_data) > limits.scratch_bytes:
+    remaining = limits.scratch_bytes - len(request_data)
+    if remaining < 0 or _scratch_size(root, remaining) > remaining:
         raise ComputationFailure(
             OperationFailure(
                 code="capacity_limit",
@@ -302,7 +261,7 @@ def check_child_limits(root: Path, limits: ChildLimits, elapsed: float) -> None:
                 message="The computation exceeded its time limit.",
             )
         )
-    if _scratch_size(root) > limits.scratch_bytes:
+    if _scratch_size(root, limits.scratch_bytes) > limits.scratch_bytes:
         raise ComputationFailure(
             OperationFailure(
                 code="capacity_limit",
@@ -314,15 +273,16 @@ def check_child_limits(root: Path, limits: ChildLimits, elapsed: float) -> None:
 def read_child_result(root: Path, returncode: int) -> dict[str, JsonValue]:
     if returncode != 0:
         failure_path = root / "child-failure.json"
-        # A signal may interrupt the error handler halfway through writing this file.
-        if (
-            returncode == _FAILURE_RECORDED
-            and failure_path.is_file()
-            and not failure_path.is_symlink()
-        ):
-            with failure_path.open("rb") as stream:
-                failure = OperationFailure.model_validate_json(stream.read(8193))
-            raise ComputationFailure(failure)
+        if returncode == _FAILURE_RECORDED:
+            try:
+                with open_binary_input(failure_path) as stream:
+                    if stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                        data = stream.read(8193)
+                        if len(data) <= 8192:
+                            raise ComputationFailure(OperationFailure.model_validate_json(data))
+            except OSError, ValueError:
+                # The worker may lose its scratch volume or its recorded error.
+                pass
         raise ComputationFailure(_failure_from_exit(returncode))
     result_path = root / "child-result.json"
     if result_path.is_symlink() or not result_path.is_file():
@@ -382,13 +342,13 @@ def supervise_child(
             start_new_session=True,
         )
         try:
-            while not _child_finished(child):
+            while not child_finished(child):
                 heartbeat()
                 check_child_limits(root, limits, time.monotonic() - started)
                 time.sleep(0.1)
             finished = time.monotonic()
         finally:
-            _stop_child(child)
+            stop_child_group(child)
         heartbeat()
         # Descendants can finish writing after their leader exits. Stop the
         # whole group before the final budget scan and output validation.

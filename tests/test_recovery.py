@@ -1784,3 +1784,45 @@ def test_read_only_service_role_on_primary_fails_readiness_and_doctor(
         )
     ).checks
     assert {check.name: check.status for check in checks}["database"] == "failed"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux process-group supervision")
+def test_recovery_tool_collects_writers_when_the_leader_exits(tmp_path: Path) -> None:
+    marker = tmp_path / "late-output"
+    child_code = (
+        "import pathlib,sys,time; time.sleep(0.5); pathlib.Path(sys.argv[1]).write_text('late')"
+    )
+    launcher = (
+        "import subprocess,sys; subprocess.Popen([sys.executable,'-c',sys.argv[1],sys.argv[2]])"
+    )
+    recovery._run_tool(
+        [sys.executable, "-c", launcher, child_code, str(marker)],
+        deadline=time.monotonic() + 5,
+        output_limit=1024,
+    )
+    time.sleep(0.65)
+    assert not marker.exists()
+
+
+def test_restore_commands_with_database_connections_are_noninteractive(
+    minimal: MinimalBackup,
+    databases: DatabaseFactory,
+    tools: PostgresTools,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from typing import Any
+
+    real_run = recovery._run_tool
+    tools_used: set[str] = set()
+
+    def check_command(command: list[str], *args: Any, **kwargs: Any) -> None:
+        if any(value.startswith("--dbname=") for value in command):
+            assert "--no-password" in command
+            tools_used.add(Path(command[0]).name)
+        real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(recovery, "_run_tool", check_command)
+    target = databases(minimal.source.schema)
+    restore(minimal, target, local(tmp_path / "noninteractive-target"), tools)
+    assert tools_used == {tools.pg_dump.name, tools.pg_restore.name}

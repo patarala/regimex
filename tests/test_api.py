@@ -224,6 +224,16 @@ def test_liveness_database_readiness_and_deployment_configuration_are_distinct(
     }
 
 
+@pytest.mark.parametrize(("path", "status"), [("live", 200), ("ready", 200), ("models", 503)])
+def test_health_probes_can_check_headers_without_caching_a_status(
+    boundary_client: TestClient, path: str, status: int
+) -> None:
+    response = boundary_client.head(f"/health/{path}")
+    assert response.status_code == status and response.content == b""
+    assert response.headers["cache-control"] == "no-store"
+    assert boundary_client.get(f"/health/{path}").headers["cache-control"] == "no-store"
+
+
 def test_database_failure_uses_stable_error_without_echoing_connection_details() -> None:
     class Unavailable(_ValidationService):
         def authenticate(self, raw_token: str) -> Principal:
@@ -247,6 +257,8 @@ def test_database_failure_uses_stable_error_without_echoing_connection_details()
     [
         ({"Content-Length": str(16 * 1024**2 + 1)}, 413),
         ({"Content-Length": "-1"}, 400),
+        ({"Content-Length": "+2"}, 400),
+        ({"Content-Length": "0_2"}, 400),
         ({"Content-Length": "not-a-number"}, 400),
         ({"Content-Length": "4"}, 400),
         ({"Content-Encoding": "gzip"}, 415),
@@ -285,7 +297,10 @@ def test_single_chunk_json_reaches_the_handler_without_a_copy() -> None:
     )
 
 
-def test_chunked_limit_is_enforced_before_forwarding_or_reading_remaining_chunks() -> None:
+@pytest.mark.parametrize(("declared", "status"), [(None, 413), ("6", 400)])
+def test_chunked_limit_is_enforced_before_forwarding_or_reading_remaining_chunks(
+    declared: str | None, status: int
+) -> None:
     async def exercise() -> None:
         forwarded = False
         messages: list[Message] = [
@@ -305,15 +320,20 @@ def test_chunked_limit_is_enforced_before_forwarding_or_reading_remaining_chunks
             nonlocal forwarded
             forwarded = True
 
-        middleware = BoundedJSONBody(application, max_bytes=8)
+        middleware = BoundedJSONBody(application, max_bytes=8 if declared is None else 1024)
         await middleware(
-            {"type": "http", "path": "/api/v1/snapshots", "method": "POST", "headers": []},
+            {
+                "type": "http",
+                "path": "/api/v1/snapshots",
+                "method": "POST",
+                "headers": [] if declared is None else [(b"content-length", declared.encode())],
+            },
             receive,
             send,
         )
         assert not forwarded
         assert len(messages) == 1
-        assert sent[0]["status"] == 413
+        assert sent[0]["status"] == status
 
     asyncio.run(exercise())
 

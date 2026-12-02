@@ -8,13 +8,11 @@ this module makes no online backup or distributed transaction claim.
 import hashlib
 import os
 import re
-import signal
 import stat
 import subprocess
 import tempfile
 import time
 from collections.abc import Callable
-from contextlib import suppress
 from datetime import UTC, datetime
 from functools import wraps
 from pathlib import Path
@@ -39,6 +37,7 @@ from regimex.infrastructure.maintenance import (
 )
 from regimex.infrastructure.object_store import LocalObjectStore, ObjectInfo, ObjectStore
 from regimex.infrastructure.s3_object_store import S3ObjectStore
+from regimex.process_lifetime import child_finished, stop_child_group
 from regimex.recovery_contracts import (
     RECOVERY_REVISION,
     BackupManifest,
@@ -258,6 +257,7 @@ def _run_tool(
         command,
         env=_libpq_environment(dsn) if dsn is not None else None,
         stdout=subprocess.DEVNULL if stdout is None else stdout,
+        stdin=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     ) as process:
@@ -270,27 +270,20 @@ def _run_tool(
                 raise ValueError("A PostgreSQL recovery output exceeds its byte limit.")
 
         try:
-            while process.poll() is None:
+            while not child_finished(process):
                 check_deadline(deadline)
                 within_output_limit()
                 time.sleep(max(0, min(0.05, deadline - time.monotonic())))
-            check_deadline(deadline)
-            if process.returncode:
-                raise RuntimeError(
-                    f"{Path(command[0]).name} exited with status {process.returncode} "
-                    "during offline recovery."
-                )
-            within_output_limit()
         finally:
-            if process.poll() is None:
-                with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGTERM)
-                try:
-                    process.wait(timeout=max(0, min(5, deadline - time.monotonic())))
-                except subprocess.TimeoutExpired:
-                    with suppress(ProcessLookupError):
-                        os.killpg(process.pid, signal.SIGKILL)
-                    process.wait(timeout=5)
+            # A tool wrapper can exit before a child that still owns archive files.
+            stop_child_group(process)
+        check_deadline(deadline)
+        if process.returncode:
+            raise RuntimeError(
+                f"{Path(command[0]).name} exited with status {process.returncode} "
+                "during offline recovery."
+            )
+        within_output_limit()
 
 
 def _schema(value: str) -> str:
@@ -532,6 +525,7 @@ def backup_service(
                 [
                     str(tools.pg_dump),
                     "--format=custom",
+                    "--no-password",
                     "--no-owner",
                     "--no-privileges",
                     "--schema=" + schema,
@@ -602,6 +596,7 @@ def _empty_database(
             [
                 str(tools.pg_dump),
                 "--format=custom",
+                "--no-password",
                 "--schema-only",
                 "--dbname=" + _tool_database(connection),
                 "--file=" + str(dump),
@@ -708,6 +703,7 @@ def restore_service(
         transfer_objects("check_empty", store, (), backup, deadline=deadline)
         command = [
             str(tools.pg_restore),
+            "--no-password",
             "--no-owner",
             "--no-privileges",
             "--single-transaction",

@@ -460,3 +460,23 @@ def test_limit_configuration_propagates_and_rejects_ineffective_values(
         )
     with pytest.raises(ValidationError):
         ServiceSettings(database_dsn=SecretStr("unused"), integration_max_pending=0)
+
+
+def test_retry_delay_covers_both_exhausted_request_budgets(database: DatabaseRepository) -> None:
+    from regimex.infrastructure.integration_limits import IntegrationRateLimited
+
+    principal, _ = _identity(database)
+    limits = _limits(database, total=1, subject=1)
+    limits.consume(principal)
+    with database.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_integration_request_windows "
+            "SET started_at=clock_timestamp()-interval '45 seconds' WHERE owner_id=''"
+        )
+    with pytest.raises(IntegrationRateLimited, match="user") as failure:
+        limits.consume(principal)
+    assert 45 < failure.value.retry_after_seconds <= 60
+    with database.connection() as connection:
+        assert connection.execute(
+            "SELECT sum(request_count) FROM regimex_integration_request_windows"
+        ).fetchone() == (2,)

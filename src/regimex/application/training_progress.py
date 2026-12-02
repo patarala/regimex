@@ -13,6 +13,7 @@ from uuid import UUID
 
 from pydantic import JsonValue, TypeAdapter
 
+from regimex.admin_contracts import MAX_PROGRESS_POINTS, progress_measurement
 from regimex.service_contracts import ServiceError, StaleAttempt
 from regimex.storage import json_bytes, open_binary_input
 
@@ -30,19 +31,22 @@ _LOG = logging.getLogger("regimex.training")
 def record_training_progress(root: Path) -> Iterator[Callable[[dict[str, JsonValue]], None]]:
     stream: BinaryIO | None = None
     disabled = False
+    written = 0
 
     def record(row: dict[str, JsonValue]) -> None:
-        nonlocal stream, disabled
-        if disabled:
+        nonlocal stream, disabled, written
+        if disabled or written >= MAX_PROGRESS_POINTS:
             return
         try:
-            data = json_bytes(row)
+            data = json_bytes(progress_measurement(row))
             if len(data) > _MAX_LINE_BYTES:
                 return
             if stream is None:
                 stream = (root / PROGRESS_FILENAME).open("xb", buffering=0)
             if stream.write(data) != len(data):
                 disabled = True
+            else:
+                written += 1
         except ValueError, TypeError:
             return
         except OSError:

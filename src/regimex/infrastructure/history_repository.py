@@ -10,9 +10,7 @@ from regimex.service_contracts import (
     Conflict,
     HistoryState,
     Principal,
-    SnapshotRecord,
 )
-from regimex.storage import json_bytes
 
 if TYPE_CHECKING:
     from regimex.infrastructure.database import DatabaseRepository
@@ -109,11 +107,8 @@ class HistoryRepository:
                 ORDER BY created_at DESC, analysis_id DESC NULLS LAST, snapshot_id DESC
                 LIMIT %s OFFSET %s
             )
-            SELECT p.analysis_id, p.snapshot_id, o.document, a.result IS NOT NULL,
-                   EXISTS(SELECT 1 FROM regimex_analysis_reports r
-                          WHERE r.analysis_id=p.analysis_id),
-                   s.document, s.display_name, s.name_revision,
-                   p.analysis_count, p.successful_count, p.matching_count
+            SELECT s.display_name, s.name_revision, p.analysis_count, p.successful_count,
+                   p.matching_count, {self.database.summary_columns()}
             FROM page p JOIN regimex_snapshots s ON s.snapshot_id=p.snapshot_id
             LEFT JOIN regimex_analyses a ON a.analysis_id=p.analysis_id
             LEFT JOIN regimex_operations o ON o.operation_id=a.operation_id
@@ -125,7 +120,8 @@ class HistoryRepository:
             ).fetchall()
             summaries = []
             for row in rows:
-                snapshot = SnapshotRecord.model_validate_json(json_bytes(row[5]))
+                name, revision, count, successful, matching, *summary_row = row
+                snapshot, latest = self.database.snapshot_and_latest_analysis(tuple(summary_row))
                 summaries.append(
                     ExperimentSummary(
                         snapshot_id=snapshot.snapshot_id,
@@ -134,14 +130,12 @@ class HistoryRepository:
                         instrument_ids=snapshot.instrument_ids,
                         step_count=snapshot.step_count,
                         created_at=snapshot.created_at,
-                        display_name=cast(str | None, row[6]),
-                        name_revision=cast(int, row[7]),
-                        analysis_count=cast(int, row[8]),
-                        successful_analysis_count=cast(int, row[9]),
-                        matching_analysis_count=cast(int, row[10]),
-                        latest_analysis=(
-                            None if row[0] is None else self.database._summary_row(row[:6])
-                        ),
+                        display_name=cast(str | None, name),
+                        name_revision=cast(int, revision),
+                        analysis_count=cast(int, count),
+                        successful_analysis_count=cast(int, successful),
+                        matching_analysis_count=cast(int, matching),
+                        latest_analysis=latest,
                     )
                 )
             return tuple(summaries)

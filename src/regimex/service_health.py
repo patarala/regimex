@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from http.client import HTTPException, HTTPResponse
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, cast
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -41,11 +41,16 @@ def _process_identity(pid: int) -> tuple[str, str]:
     # Linux procfs start ticks plus the boot identity protect against PID reuse.
     # A PID alone cannot identify the worker that registered a database heartbeat.
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-    process = Path(f"/proc/{pid}/stat").read_text()
-    fields = process[process.rindex(")") + 2 :].split()
-    if fields[0] == "Z":
+    # The Linux task name is an arbitrary byte string. Only the numeric fields
+    # after its closing parenthesis belong to the health identity.
+    process = Path(f"/proc/{pid}/stat").read_bytes()
+    _, delimiter, values = process.rpartition(b") ")
+    fields = values.split()
+    if not delimiter or len(fields) < 20 or not fields[19].isdigit():
+        raise ValueError("worker process stat has no start time")
+    if fields[0] == b"Z":
         raise ValueError("worker process is a zombie")
-    return boot, fields[19]
+    return boot, fields[19].decode("ascii")
 
 
 def worker_identity_path(settings: ServiceSettings, queue: QueueName) -> Path:
@@ -196,13 +201,14 @@ def queue_status(
             row = connection.execute(
                 "SELECT count(*), count(*) FILTER (WHERE q.slots > "
                 "(SELECT count(*) FROM procrastinate_jobs j "
-                "WHERE j.worker_id=w.id AND j.status='doing')) "
+                "WHERE j.worker_id=w.id AND j.status='doing')), now() "
                 "FROM regimex_worker_queues q JOIN procrastinate_workers w "
                 "ON q.worker_id=w.id WHERE q.queue_name=%s "
                 "AND w.last_heartbeat >= now() - %s * interval '1 second'",
                 (queue, stale_seconds),
             ).fetchone()
         assert row is not None
+        checked_at = cast(datetime, row[2])
         if row[0] == 0:
             return QueueStatus(
                 state="unavailable",

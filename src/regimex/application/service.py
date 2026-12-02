@@ -564,33 +564,35 @@ class AnalysisService:
     def get_report_metadata(
         self, principal: Principal, analysis_id: UUID
     ) -> AnalysisReportRecord | None:
-        summary = self.get_analysis_summary(principal, analysis_id)
-        report = self.repository.get_analysis_report(principal, analysis_id)
+        return self._report_with_summary(principal, analysis_id)[1]
+
+    def _report_with_summary(
+        self, principal: Principal, analysis_id: UUID
+    ) -> tuple[AnalysisSummary, AnalysisReportRecord | None]:
+        summary, report = self.repository.report_with_summary(principal, analysis_id)
         if report is None:
-            return None
-        snapshot = self.get_snapshot(principal, summary.snapshot_id)
+            return summary, None
         if (
             summary.operation.state != "succeeded"
             or report.analysis_id != analysis_id
             or report.owner_id != principal.owner_id
-            or report.snapshot_id != snapshot.snapshot_id
-            or report.snapshot_sha256 != snapshot.content_sha256
+            or report.snapshot_id != summary.snapshot_id
+            or report.snapshot_sha256 != summary.snapshot_sha256
             or report.result_sha256 != summary.operation.result_sha256
             or report.model != summary.operation.model
             or (report.source.source_id, report.source.run_id, report.source.snapshot_id)
-            != (snapshot.source_id, snapshot.run_id, snapshot.source_snapshot_id)
+            != (summary.source_id, summary.run_id, summary.source_snapshot_id)
             or report.object.size_bytes > MAX_REPORT_BYTES
         ):
             raise ObjectIntegrityError("report identity differs from its committed analysis")
-        return report
+        return summary, report
 
     def read_report(self, principal: Principal, analysis_id: UUID) -> bytes:
         # Authorization precedes object access, including integration source/run
         # checks. Reading a report never starts rendering or a scientific task.
-        summary = self.get_analysis_summary(principal, analysis_id)
+        summary, report = self._report_with_summary(principal, analysis_id)
         if summary.operation.state != "succeeded":
             raise Conflict("The analysis has no committed successful report.")
-        report = self.get_report_metadata(principal, analysis_id)
         if report is None:
             raise NotFound("This saved analysis has no available offline report.")
         source = self._verified_result(principal, analysis_id)[1].source

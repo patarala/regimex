@@ -1163,7 +1163,7 @@ class AdminService:
             beat()
 
     def run_admin(self, operation_id: UUID) -> AdminRunRecord | None:
-        operation = self.analysis_service.repository.claim_operation(operation_id)
+        operation = self.analysis_service.repository.claim_operation(operation_id, queue="admin")
         if operation is None:
             return None
         token = operation.attempt_token

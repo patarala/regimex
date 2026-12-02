@@ -143,6 +143,8 @@ class ServiceSettings(StrictModel):
         ):
             value = os.environ.get(f"REGIMEX_{name.upper()}")
             if value is not None:
+                if name.endswith("_root") and not value.strip():
+                    raise ValueError(f"REGIMEX_{name.upper()} requires a directory path")
                 values[name] = Path(value) if name.endswith("_root") else value
         allowance = os.environ.get("REGIMEX_ALLOW_LOOPBACK_HTTP")
         if allowance is not None:
@@ -221,6 +223,8 @@ class ServiceSettings(StrictModel):
             if name in strings:
                 values[name] = value
             elif name in paths:
+                if not value.strip():
+                    raise ValueError(f"REGIMEX_S3_{name.upper()} requires a path")
                 values[name] = Path(value)
             elif name in integers:
                 try:

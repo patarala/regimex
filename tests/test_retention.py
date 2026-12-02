@@ -758,3 +758,21 @@ def test_only_delete_marker_does_not_charge_absent_payload(
         context.principal, plan.plan_id, expected_sha256=plan.sha256, attestation=stopped()
     )
     assert quotas.owner_usage(context.principal).reserved_bytes == 0
+
+
+@pytest.mark.parametrize("changes", [{"api_stopped": 1}, {"statement": " \t"}])
+def test_offline_confirmation_requires_explicit_boolean_and_statement(
+    changes: dict[str, object],
+) -> None:
+    with pytest.raises(ValueError):
+        ServicesStoppedAttestation.model_validate(stopped().model_dump() | changes)
+
+
+def test_offline_snapshot_reports_missing_search_path(context: Context) -> None:
+    with psycopg.connect(context.repository.database._dsn, autocommit=True) as connection:
+        connection.execute("SET search_path=unavailable_schema")
+        with (
+            pytest.raises(Conflict, match="schema is unavailable"),
+            quiescent_transaction(connection),
+        ):
+            pytest.fail("the absent schema cannot be locked")

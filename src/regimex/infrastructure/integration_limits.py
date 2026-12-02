@@ -83,6 +83,7 @@ class IntegrationLimitsRepository:
         assert row is not None
         now = cast(datetime, row[0])
         windows: list[tuple[str, datetime, int]] = []
+        refusal: IntegrationRateLimited | None = None
         for owner, maximum in (
             ("", self.requests_per_minute),
             (principal.owner_id, self.subject_requests_per_minute),
@@ -97,8 +98,11 @@ class IntegrationLimitsRepository:
                 started, count = cast(datetime, row[0]), cast(int, row[1])
             if count >= maximum:
                 remaining = math.ceil((started + timedelta(seconds=60) - now).total_seconds())
-                raise IntegrationRateLimited(remaining, subject=bool(owner))
+                if refusal is None or remaining > refusal.retry_after_seconds:
+                    refusal = IntegrationRateLimited(remaining, subject=bool(owner))
             windows.append((owner, started, count + 1))
+        if refusal is not None:
+            raise refusal
         for owner, started, count in windows:
             connection.execute(
                 "INSERT INTO regimex_integration_request_windows "

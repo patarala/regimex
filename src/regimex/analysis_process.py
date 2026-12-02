@@ -20,9 +20,6 @@ from pydantic import JsonValue, TypeAdapter
 
 from regimex.computation_worker import (
     ChildLimits,
-    _child_finished,
-    _has_group_members,
-    _stop_child,
     check_child_limits,
     child_environment,
     read_child_result,
@@ -30,7 +27,12 @@ from regimex.computation_worker import (
     set_child_file_and_memory_limits,
     write_child_request,
 )
-from regimex.process_lifetime import bind_to_parent
+from regimex.process_lifetime import (
+    bind_to_parent,
+    child_finished,
+    has_group_members,
+    stop_child_group,
+)
 from regimex.storage import json_bytes
 
 # Reclaim native allocations periodically, even if a worker always serves the same version.
@@ -91,7 +93,7 @@ class AnalysisProcess:
             try:
                 session.channel.close()
             finally:
-                _stop_child(session.process)
+                stop_child_group(session.process)
 
     def run(
         self,
@@ -116,7 +118,7 @@ class AnalysisProcess:
         if session and (
             session.identity != identity
             or started - session.last_used >= _IDLE_SECONDS
-            or _child_finished(session.process)
+            or child_finished(session.process)
         ):
             self.close()
             session = None
@@ -133,7 +135,7 @@ class AnalysisProcess:
             while True:
                 heartbeat()
                 check_child_limits(root, limits, time.monotonic() - started)
-                if _child_finished(session.process):
+                if child_finished(session.process):
                     self.close()
                     assert session.process.returncode is not None
                     if session.process.returncode == 0:
@@ -150,7 +152,7 @@ class AnalysisProcess:
                     time.sleep(0.01)
             session.completed += 1
             session.last_used = time.monotonic()
-            if session.completed >= _MAX_JOBS or _has_group_members(session.process.pid):
+            if session.completed >= _MAX_JOBS or has_group_members(session.process.pid):
                 # Stop any descendants before accepting the files they could still be writing.
                 self.close()
             heartbeat()

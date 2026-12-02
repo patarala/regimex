@@ -228,3 +228,15 @@ def test_invalid_public_origin_does_not_echo_credentials(monkeypatch: pytest.Mon
     with pytest.raises(ValueError) as failure:
         ServiceSettings.from_env()
     assert "private-secret" not in str(failure.value)
+
+
+@pytest.mark.parametrize("name", ["WORK_ROOT", "OBJECT_ROOT", "S3_LOCK_ROOT", "S3_CA_BUNDLE"])
+def test_blank_explicit_path_cannot_select_current_directory(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("REGIMEX_DATABASE_DSN", "dbname=fixture")
+    if name.startswith("S3_"):
+        monkeypatch.setenv("REGIMEX_OBJECT_BACKEND", "s3")
+    monkeypatch.setenv("REGIMEX_" + name, " ")
+    with pytest.raises(ValueError, match="REGIMEX_" + name + " requires"):
+        ServiceSettings.from_env()

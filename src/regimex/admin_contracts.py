@@ -593,6 +593,27 @@ class UpdateProgress(TemporalProgress):
 type ProgressPoint = CandidateProgress | EpochProgress | UpdateProgress | ForestFitProgress
 
 
+_PROGRESS_POINT = RootModel[ProgressPoint]
+_CHART_FIELDS = {
+    "epoch",
+    "update",
+    "regularization",
+    "trees",
+    "max_depth",
+    "seed",
+    "training_loss",
+    "stop_reason",
+    "best_step",
+    "validation_segment_macro_f1",
+    "validation_interval_agreement",
+}
+
+
+def progress_measurement(row: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    point = _PROGRESS_POINT.model_validate({k: v for k, v in row.items() if k in _CHART_FIELDS})
+    return point.root.model_dump(mode="json")
+
+
 class TrainingProgress(StrictModel):
     attempt: Annotated[int, Field(ge=0)]
     cursor: Annotated[int, Field(ge=0, le=MAX_PROGRESS_POINTS)]

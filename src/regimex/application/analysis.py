@@ -6,6 +6,7 @@ import os
 import stat
 import tempfile
 import time
+from collections.abc import Callable
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
@@ -84,6 +85,26 @@ def _read_output(path: Path, limit: int, expected_sha256: str) -> bytes:
     return data
 
 
+def _verify_report(path: Path, expected_sha256: str, checkpoint: Callable[[], None]) -> None:
+    checksum = hashlib.sha256()
+    size = 0
+    with open_binary_input(path) as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_REPORT_BYTES:
+            raise ObjectIntegrityError("computed report is not a bounded regular file")
+        while True:
+            checkpoint()
+            chunk = stream.read(min(1024 * 1024, MAX_REPORT_BYTES - size + 1))
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > MAX_REPORT_BYTES:
+                raise ObjectIntegrityError("computed report exceeds its size limit")
+            checksum.update(chunk)
+    if checksum.hexdigest() != expected_sha256:
+        raise ObjectIntegrityError("computed report differs from its manifest")
+
+
 def run_analysis(
     service: AnalysisService,
     operation_id: UUID,
@@ -91,7 +112,7 @@ def run_analysis(
     worker_id: str,
     process: AnalysisProcess | None = None,
 ) -> Operation | None:
-    operation = service.repository.claim_operation(operation_id)
+    operation = service.repository.claim_operation(operation_id, queue="analysis")
     if operation is None:
         return None
     assert operation.attempt_token is not None
@@ -211,7 +232,7 @@ def run_analysis(
 
                 validate_analysis_result(export, result, result_sha256=files.result_sha256)
                 path = root / "analysis-report.html"
-                _read_output(path, MAX_REPORT_BYTES, files.report_sha256)
+                _verify_report(path, files.report_sha256, heartbeat.poll)
                 heartbeat.check("committing")
                 report_object = service.store_owned_object(
                     operation.owner_id,

@@ -1,6 +1,7 @@
 """Exercise request admission on one worker event loop, independently of transport keep-alive."""
 
 import asyncio
+import threading
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, cast
 
@@ -18,7 +19,10 @@ def test_overload_precedes_body_reads_and_keeps_static_assets_available() -> Non
 
     class Readiness:
         def is_ready(self, *, require_model: bool = False) -> bool:
-            return True
+            probe_entered.set()
+            return finish_probe.wait(5)
+
+    probe_entered, finish_probe = threading.Event(), threading.Event()
 
     async def exercise() -> None:
         app = create_app(cast("AnalysisAPIService", Readiness()), http_concurrency_limit=2)
@@ -53,12 +57,18 @@ def test_overload_precedes_body_reads_and_keeps_static_assets_available() -> Non
                 assert refused.headers["retry-after"] == "1"
                 assert refused.headers["connection"] == "close"
                 assert refused.headers["cache-control"] == "no-store"
-                for path in ("/", "/training", "/api/v1/jobs", "/health/models", "/health/ready"):
+                for path in ("/", "/training", "/api/v1/jobs", "/health/models"):
                     assert (await client.get(path)).status_code == 503
+                probe = asyncio.create_task(client.get("/health/ready"))
+                assert await asyncio.to_thread(probe_entered.wait, 2)
+                assert (await client.get("/health/ready")).status_code == 503
+                finish_probe.set()
+                assert (await probe).status_code == 200
                 for path in ("/health/live", "/assets/ui.js"):
                     assert (await client.get(path)).status_code == 200
                 assert (await client.post("/assets/ui.js")).status_code == 503
             finally:
+                finish_probe.set()
                 finish.set()
                 await asyncio.gather(*uploads)
             assert (await client.get("/health/ready")).status_code == 200
@@ -113,5 +123,33 @@ def test_stream_holds_slot_until_completion_or_cancellation_and_errors_release_i
             with pytest.raises(RuntimeError, match="handler failed"):
                 await client.get("/fail")
             assert (await client.get("/other")).status_code == 200
+
+    asyncio.run(exercise())
+
+
+def test_liveness_remains_available_when_the_sync_request_pool_is_busy() -> None:
+    httpx = pytest.importorskip("httpx2")
+    pytest.importorskip("fastapi")
+    pytest.importorskip("psycopg")
+    from anyio.to_thread import current_default_thread_limiter
+
+    from regimex.api import create_app
+
+    async def exercise() -> None:
+        app = create_app(cast("AnalysisAPIService", object()))
+        limiter = current_default_thread_limiter()
+        original = limiter.total_tokens
+        limiter.total_tokens = 1
+        try:
+            async with (
+                limiter,
+                httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url="http://test"
+                ) as client,
+            ):
+                live = await asyncio.wait_for(client.get("/health/live"), 1)
+                assert live.status_code == 200
+        finally:
+            limiter.total_tokens = original
 
     asyncio.run(exercise())

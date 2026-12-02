@@ -1032,7 +1032,7 @@ def test_worker_retries_a_transient_delivery_before_claim_on_database_time(
     operation_id = _submit(repository)
     app = create_worker_app(settings, service)
 
-    def disconnect(*_args: object) -> None:
+    def disconnect(*_args: object, **_kwargs: object) -> None:
         raise psycopg.OperationalError("brief loss of the claim connection")
 
     monkeypatch.setattr(service.repository, "claim_operation", disconnect)
@@ -1365,3 +1365,89 @@ def test_missing_snapshot_table_fails_schema_readiness_on_a_writable_database(
     status = {check.name: check.status for check in checks}
     assert status["database"] == "passed"
     assert status["schema"] == "failed"
+
+
+def test_claim_checks_the_document_against_the_locked_operation(
+    repository: DatabaseRepository,
+) -> None:
+    analysis_id = _submit(repository)
+    with repository.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_operations SET document=jsonb_set(document,'{operation_id}', "
+            "to_jsonb(%s::text)) WHERE operation_id=%s",
+            (str(uuid4()), analysis_id),
+        )
+    with pytest.raises(Conflict, match="stored identity"):
+        repository.claim_operation(analysis_id)
+    with repository.connection() as connection:
+        assert connection.execute(
+            "SELECT state FROM regimex_operations WHERE operation_id=%s", (analysis_id,)
+        ).fetchone() == ("queued",)
+
+
+def test_wrong_queue_cannot_consume_the_first_attempt(repository: DatabaseRepository) -> None:
+    operation_id = _submit(repository)
+    assert repository.claim_operation(operation_id, queue="admin") is None
+    claimed = repository.claim_operation(operation_id, queue="analysis")
+    assert claimed is not None and claimed.attempt == 1
+
+
+def test_snapshot_identity_is_checked_in_single_and_history_reads(
+    repository: DatabaseRepository,
+) -> None:
+    analysis_id = _submit(repository)
+    summary = repository.get_analysis_summary(_principal(), analysis_id)
+    with repository.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_snapshots SET document=jsonb_set(document,'{snapshot_id}', "
+            "to_jsonb(%s::text)) WHERE snapshot_id=%s",
+            (str(uuid4()), summary.snapshot_id),
+        )
+    with pytest.raises(Conflict, match="snapshot identity"):
+        repository.get_snapshot(_principal(), summary.snapshot_id)
+    with pytest.raises(Conflict, match="snapshot identity"):
+        repository.list_analysis_summaries(_principal())
+    with pytest.raises(Conflict, match="snapshot identity"):
+        repository.list_snapshots(_principal())
+
+
+def test_history_rejects_job_pointing_to_another_analysis(repository: DatabaseRepository) -> None:
+    analysis_id = _submit(repository)
+    with repository.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_operations SET document=jsonb_set(document,'{resource_id}', "
+            "to_jsonb(%s::text)) WHERE operation_id=%s",
+            (str(uuid4()), analysis_id),
+        )
+    from regimex.infrastructure.history_repository import HistoryRepository
+
+    with pytest.raises(Conflict, match="does not belong"):
+        repository.get_analysis_summary(_principal(), analysis_id)
+    with pytest.raises(Conflict, match="does not belong"):
+        HistoryRepository(repository).list_experiments(_principal())
+
+
+def test_model_reads_match_the_pinned_version_in_active_and_listed_rows(
+    repository: DatabaseRepository,
+) -> None:
+    principal, _ = _ready(repository)
+    with repository.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_models SET document=jsonb_set(document,'{model_version_id}', "
+            "to_jsonb(%s::text))",
+            ("unregistered",),
+        )
+    for version in ("active", "baseline-1"):
+        with pytest.raises(Conflict, match="registered identity"):
+            repository.get_model(version)
+    with pytest.raises(Conflict, match="registered identity"):
+        repository.list_models(principal)
+
+
+def test_wrong_queue_delivery_cannot_block_repair(repository: DatabaseRepository) -> None:
+    operation_id = _submit(repository)
+    with repository.connection() as connection:
+        connection.execute("UPDATE procrastinate_jobs SET queue_name='admin'")
+    (repaired,) = repository.recover_queued_deliveries()
+    assert repaired.operation_id == operation_id and repaired.attempt == 1
+    assert not repository.recover_queued_deliveries()

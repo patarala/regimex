@@ -80,12 +80,19 @@ def store_training_metrics(
     )
     if inserted.rowcount:
         return metrics
+    has_supplement = (
+        metrics.forest_validation_curve is not None or metrics.direction_quality is not None
+    )
+    if has_supplement:
+        # Merge against the latest committed measurements, even with concurrent imports.
+        connection.execute(
+            "SELECT operation_id FROM regimex_training_metrics WHERE operation_id=%s FOR UPDATE",
+            (run.run_id,),
+        )
     # Two readers can open a pre-migration run before either saves its result.
     saved = read_training_metrics(connection, run.operation.owner_id, run.run_id)
     if saved is None:
         raise Conflict("Metrics differ from the committed training result.")
-    if metrics.forest_validation_curve is None and metrics.direction_quality is None:
-        return saved
     if (
         metrics.forest_validation_curve is not None
         and saved.forest_validation_curve is not None
@@ -93,11 +100,21 @@ def store_training_metrics(
     ):
         raise Conflict("A different validation curve is already recorded for this forest.")
     # Registration holds the model lock. Keep the original history and its numeric representation.
-    supplemental = {"forest_validation_curve", "direction_quality"}
-    if json_bytes(saved.model_dump(mode="json", exclude=supplemental)) != json_bytes(
-        metrics.model_dump(mode="json", exclude=supplemental)
+    excluded = {"forest_validation_curve", "direction_quality"}
+    if not has_supplement:
+        # Legacy readers may have fewer optional measurements than the retained result.
+        if metrics.history is None:
+            excluded.update(("history", "history_note"))
+        if not metrics.repeat_outcomes:
+            excluded.add("repeat_outcomes")
+        if metrics.mixed_validation is None:
+            excluded.add("mixed_validation")
+    if json_bytes(saved.model_dump(mode="json", exclude=excluded)) != json_bytes(
+        metrics.model_dump(mode="json", exclude=excluded)
     ):
         raise Conflict("Additional measurements differ from the saved training result.")
+    if not has_supplement:
+        return saved
     merged = saved.model_copy(
         update={
             "forest_validation_curve": metrics.forest_validation_curve

@@ -581,3 +581,33 @@ def test_structured_logs_redact_quoted_assignments_and_complete_authorization(me
     record.action = message
     result = formatter.format(record)
     assert not any(secret in result for secret in ("PASSWORD_TAIL_729", "AUTH_SECRET_929"))
+
+
+def test_queue_availability_uses_the_clock_that_checked_the_heartbeat(
+    database: DatabaseRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime, timedelta, tzinfo
+
+    class SkewedClock:
+        @staticmethod
+        def now(tz: tzinfo | None = None) -> datetime:
+            return datetime.now(tz) - timedelta(days=2)
+
+    monkeypatch.setattr("regimex.service_health.datetime", SkewedClock)
+    start = datetime.now(UTC)
+    reported = queue_status(database, "analysis", stale_seconds=5)
+    assert reported.state == "unavailable"
+    assert start <= reported.checked_at <= datetime.now(UTC)
+
+
+def test_non_utf8_linux_process_name_preserves_worker_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from regimex.service_health import _process_identity
+
+    raw = b"321 (worker) \xff) S " + b"0 " * 18 + b"12345"
+    monkeypatch.setattr(Path, "read_bytes", lambda path: raw)
+    assert _process_identity(321)[1] == "12345"
+    monkeypatch.setattr(Path, "read_bytes", lambda path: b"321 (worker) S")
+    with pytest.raises(ValueError, match="start time"):
+        _process_identity(321)

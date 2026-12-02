@@ -540,12 +540,16 @@ class S3ObjectStore:
         expected_size = _size(head.get("ContentLength"))
         if materialized_size is not None and expected_size != materialized_size:
             raise ObjectIntegrityError("stored object differs from expected size or SHA-256")
+        if checkpoint is not None:
+            checkpoint()
         response = self._request(
             lambda: client.get_object(
                 Bucket=self.config.bucket, Key=self._full_key(key), VersionId=version
             )
         )
         body = cast(_ResponseBody, response.get("Body"))
+        if not callable(getattr(body, "__enter__", None)):
+            raise ObjectIntegrityError("S3 returned an unreadable object body")
         try:
             # read1() returns after one network read. Waiting for a whole block
             # could delay the cancellation check on a slow but active connection.
@@ -567,10 +571,10 @@ class S3ObjectStore:
                     )
                     if checkpoint is not None:
                         checkpoint()
-                    if not block:
-                        break
                     if not isinstance(block, bytes):
                         raise ObjectIntegrityError("S3 returned a nonbinary object payload")
+                    if not block:
+                        break
                     size += len(block)
                     if size > self.max_object_bytes:
                         raise ObjectCapacityError(
@@ -1002,7 +1006,7 @@ class S3ObjectStore:
         }
         result: list[S3ObjectVersion] = []
         seen: set[tuple[str, str]] = set()
-        previous_marker: tuple[str, str] | None = None
+        markers: set[tuple[str, str]] = set()
         for _ in range(_MAX_LIST_PAGES):
             if checkpoint is not None:
                 checkpoint()
@@ -1032,9 +1036,9 @@ class S3ObjectStore:
                 _string(response.get("NextKeyMarker"), bound=1024),
                 _string(response.get("NextVersionIdMarker"), bound=256, empty=True),
             )
-            if next_marker == previous_marker:
+            if next_marker in markers:
                 raise ObjectIntegrityError("S3 inventory pagination made no progress")
-            previous_marker = next_marker
+            markers.add(next_marker)
             arguments.update(KeyMarker=next_marker[0], VersionIdMarker=next_marker[1])
         raise ObjectCapacityError("S3 inventory exceeds the bounded page limit")
 
@@ -1054,7 +1058,7 @@ class S3ObjectStore:
         }
         result: list[S3MultipartUpload] = []
         seen: set[tuple[str, str]] = set()
-        previous_marker: tuple[str, str] | None = None
+        markers: set[tuple[str, str]] = set()
         for _ in range(_MAX_LIST_PAGES):
             response = self._request(lambda: client.list_multipart_uploads(**arguments))
             for row in _rows(response.get("Uploads", [])):
@@ -1079,9 +1083,9 @@ class S3ObjectStore:
                 _string(response.get("NextKeyMarker"), bound=1024),
                 _string(response.get("NextUploadIdMarker"), empty=True),
             )
-            if next_marker == previous_marker:
+            if next_marker in markers:
                 raise ObjectIntegrityError("S3 multipart pagination made no progress")
-            previous_marker = next_marker
+            markers.add(next_marker)
             arguments.update(KeyMarker=next_marker[0], UploadIdMarker=next_marker[1])
         raise ObjectCapacityError("S3 multipart inventory exceeds the bounded page limit")
 

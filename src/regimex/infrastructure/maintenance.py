@@ -13,7 +13,7 @@ from typing import Literal, cast
 
 import psycopg
 from psycopg import sql
-from pydantic import AwareDatetime, Field
+from pydantic import AwareDatetime, Field, field_validator
 
 from regimex.contracts import StrictModel
 from regimex.service_contracts import Conflict
@@ -31,6 +31,28 @@ class ServicesStoppedAttestation(StrictModel):
     maintenance_stopped: Literal[True]
     garbage_collection_stopped: Literal[True]
     exclusive_object_access: Literal[True]
+
+    @field_validator("statement")
+    @classmethod
+    def statement_has_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("A stopped-services assertion requires a statement.")
+        return value
+
+    @field_validator(
+        "api_stopped",
+        "analysis_workers_stopped",
+        "administrative_workers_stopped",
+        "maintenance_stopped",
+        "garbage_collection_stopped",
+        "exclusive_object_access",
+        mode="before",
+    )
+    @classmethod
+    def explicitly_confirmed(cls, value: object) -> bool:
+        if value is not True:
+            raise ValueError("An offline maintenance condition must be explicitly confirmed.")
+        return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,7 +119,7 @@ def quiescent_transaction(
         raise ValueError("The maintenance idle timeout must be a nonnegative integer.")
     if schema is None:
         row = connection.execute("SELECT current_schema()").fetchone()
-        if row is None:
+        if row is None or row[0] is None:
             raise Conflict("The maintenance schema is unavailable.")
         schema = cast(str, row[0])
     schema = _schema(schema)

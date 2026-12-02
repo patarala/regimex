@@ -827,3 +827,80 @@ def test_incomplete_listing_cannot_establish_an_empty_namespace(
     monkeypatch.setattr(objects, "_request", lambda operation: operation())
     with pytest.raises(ObjectIntegrityError, match="pagination metadata"):
         (objects._multipart_uploads if multipart else objects._inventory)(client)
+
+
+@pytest.mark.parametrize("multipart", [False, True])
+def test_listing_stops_at_nonconsecutive_repeated_markers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, multipart: bool
+) -> None:
+    from types import SimpleNamespace
+
+    objects = S3ObjectStore(
+        plain_config(tmp_path / "coordination"), max_object_bytes=4, max_total_bytes=4
+    )
+    markers = iter(["a", "b", "a"])
+
+    def listing(**_args: object) -> dict[str, object]:
+        marker = next(markers)
+        return {
+            "IsTruncated": True,
+            "NextKeyMarker": marker,
+            "NextUploadIdMarker": "id",
+            "NextVersionIdMarker": "id",
+        }
+
+    client = cast(
+        _Client,
+        SimpleNamespace(
+            list_multipart_uploads=listing,
+            list_object_versions=listing,
+        ),
+    )
+    monkeypatch.setattr(objects, "_request", lambda operation: operation())
+    with pytest.raises(ObjectIntegrityError, match="no progress"):
+        (objects._multipart_uploads if multipart else objects._inventory)(client)
+
+
+def test_empty_s3_object_requires_binary_stream_termination(
+    actual_s3: Context, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    objects = actual_s3.objects
+    info = objects.put("empty", source(tmp_path, b""), expected_sha256=digest(b""))
+    monkeypatch.setattr(
+        actual_s3.client,
+        "get_object",
+        lambda **kwargs: {
+            "Body": nullcontext(SimpleNamespace(read1=lambda *args, **options: None)),
+            "VersionId": info.version_id,
+            "ContentLength": 0,
+        },
+    )
+    with pytest.raises(ObjectIntegrityError, match="nonbinary"):
+        objects.stat("empty")
+
+
+def test_cancellation_after_object_head_stops_before_download(
+    actual_s3: Context, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    objects = actual_s3.objects
+    info = objects.put("slow-head", source(tmp_path), expected_sha256=digest(b"payload"))
+    head = objects._head
+    stopped = False
+
+    def finish_head(*args: Any) -> dict[str, object]:
+        nonlocal stopped
+        record = head(*args)
+        stopped = True
+        return record
+
+    def checkpoint() -> None:
+        if stopped:
+            raise ComputationCancelled()
+
+    monkeypatch.setattr(objects, "_head", finish_head)
+    monkeypatch.setattr(actual_s3.client, "get_object", lambda **kwargs: pytest.fail("downloaded"))
+    with pytest.raises(ComputationCancelled):
+        objects.stat(info.key, checkpoint=checkpoint)

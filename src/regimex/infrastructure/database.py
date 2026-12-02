@@ -70,6 +70,59 @@ def _read_operation(document: object) -> Operation:
     return Operation.model_validate_json(json_bytes(document))
 
 
+def _checked_operation(row: tuple[object, ...]) -> Operation:
+    operation = _read_operation(row[0])
+    if (
+        operation.operation_id,
+        operation.owner_id,
+        operation.kind,
+        operation.state,
+        operation.heartbeat_at,
+    ) != row[1:]:
+        raise Conflict("The operation document differs from its stored identity or lease.")
+    return operation
+
+
+_SNAPSHOT_COLUMNS = (
+    "s.document,s.snapshot_id,s.owner_id,s.source_id,s.run_id,s.source_snapshot_id,"
+    "s.content_sha256,s.object_key"
+)
+
+
+def _snapshot_record(row: tuple[object, ...]) -> SnapshotRecord:
+    snapshot = SnapshotRecord.model_validate_json(json_bytes(row[0]))
+    identity = (
+        snapshot.snapshot_id,
+        snapshot.owner_id,
+        snapshot.source_id,
+        snapshot.run_id,
+        snapshot.source_snapshot_id,
+        snapshot.content_sha256,
+        snapshot.object.key,
+    )
+    if identity != row[1:]:
+        raise Conflict("Stored metadata differs from the requested snapshot identity.")
+    return snapshot
+
+
+def _model_record(row: tuple[object, ...]) -> ModelRecord:
+    model = ModelRecord.model_validate_json(json_bytes(row[0]))
+    if (
+        model.model_version_id,
+        model.architecture_id,
+        model.bundle_sha256,
+        model.manifest.key,
+    ) != row[1:]:
+        raise Conflict("The model document differs from its registered identity.")
+    return model
+
+
+_MODEL_SELECT = (
+    "SELECT m.document,m.model_version_id,m.architecture_id,m.bundle_sha256,m.manifest_key "
+    "FROM regimex_models m "
+)
+
+
 def _schema_name(schema: str) -> str:
     if re.fullmatch(r"[a-z][a-z0-9_]{0,62}", schema) is None:
         raise ValueError("database schema must be a lowercase PostgreSQL identifier")
@@ -345,13 +398,13 @@ class DatabaseRepository:
 
         require_snapshot_identity(connection, owner_id, source_id, run_id, source_snapshot_id)
         row = connection.execute(
-            "SELECT document FROM regimex_snapshots WHERE "
+            f"SELECT {_SNAPSHOT_COLUMNS} FROM regimex_snapshots s WHERE "
             "owner_id=%s AND source_id=%s AND run_id=%s AND source_snapshot_id=%s",
             (owner_id, source_id, run_id, source_snapshot_id),
         ).fetchone()
         if row is None:
             return None
-        existing = SnapshotRecord.model_validate_json(json_bytes(row[0]))
+        existing = _snapshot_record(row)
         if existing.content_sha256 != content_sha256:
             raise Conflict("The source snapshot identity already has different content.")
         return existing
@@ -409,11 +462,12 @@ class DatabaseRepository:
         connection: psycopg.Connection[tuple[object, ...]], snapshot_id: UUID
     ) -> SnapshotRecord:
         row = connection.execute(
-            "SELECT document FROM regimex_snapshots WHERE snapshot_id=%s", (snapshot_id,)
+            f"SELECT {_SNAPSHOT_COLUMNS} FROM regimex_snapshots s WHERE snapshot_id=%s",
+            (snapshot_id,),
         ).fetchone()
         if row is None:
             raise NotFound()
-        return SnapshotRecord.model_validate_json(json_bytes(row[0]))
+        return _snapshot_record(row)
 
     def get_snapshot(self, principal: Principal, snapshot_id: UUID) -> SnapshotRecord:
         result = self.get_snapshot_internal(snapshot_id)
@@ -427,18 +481,17 @@ class DatabaseRepository:
             return ()
         with self.connection() as connection:
             rows = connection.execute(
-                "SELECT s.document FROM unnest(%s::uuid[]) WITH ORDINALITY AS requested(id, pos) "
+                f"SELECT {_SNAPSHOT_COLUMNS} FROM unnest(%s::uuid[]) "
+                "WITH ORDINALITY AS requested(id, pos) "
                 "JOIN regimex_snapshots s ON s.snapshot_id=requested.id AND s.owner_id=%s "
                 "ORDER BY requested.pos",
                 (list(snapshot_ids), principal.owner_id),
             ).fetchall()
         if len(rows) != len(snapshot_ids):
             raise NotFound()
-        records = tuple(SnapshotRecord.model_validate_json(json_bytes(row[0])) for row in rows)
-        for requested, record in zip(snapshot_ids, records, strict=True):
+        records = tuple(_snapshot_record(row) for row in rows)
+        for record in records:
             self._authorize_snapshot(principal, record)
-            if record.snapshot_id != requested:
-                raise Conflict("Stored metadata differs from the requested snapshot identity.")
         return records
 
     @staticmethod
@@ -457,7 +510,7 @@ class DatabaseRepository:
     ) -> tuple[SnapshotRecord, ...]:
         self._page(limit, offset)
         with self.connection() as connection:
-            query = "SELECT document FROM regimex_snapshots WHERE owner_id=%s"
+            query = f"SELECT {_SNAPSHOT_COLUMNS} FROM regimex_snapshots s WHERE owner_id=%s"
             parameters: list[object] = [principal.owner_id]
             if principal.role == "integration":
                 query += " AND source_id=%s"
@@ -468,7 +521,7 @@ class DatabaseRepository:
             rows = connection.execute(
                 query + " ORDER BY snapshot_id LIMIT %s OFFSET %s", [*parameters, limit, offset]
             ).fetchall()
-        return tuple(SnapshotRecord.model_validate_json(json_bytes(row[0])) for row in rows)
+        return tuple(_snapshot_record(row) for row in rows)
 
     def register_model(self, principal: Principal, record: ModelRecord) -> ModelRecord:
         self._admin(principal)
@@ -545,13 +598,13 @@ class DatabaseRepository:
     ) -> ModelRecord:
         if model_version_id == "active":
             row = connection.execute(
-                "SELECT m.document FROM regimex_models m JOIN regimex_deployment d "
+                _MODEL_SELECT + "JOIN regimex_deployment d "
                 "ON m.model_version_id=d.model_version_id WHERE d.singleton "
-                "AND m.weights_deletion_id IS NULL"
+                "AND m.weights_deletion_id IS NULL" + (" FOR SHARE OF m" if lock else "")
             ).fetchone()
         else:
             row = connection.execute(
-                "SELECT document FROM regimex_models WHERE model_version_id=%s "
+                _MODEL_SELECT + "WHERE model_version_id=%s "
                 "AND weights_deletion_id IS NULL" + (" FOR SHARE" if lock else ""),
                 (model_version_id,),
             ).fetchone()
@@ -559,7 +612,7 @@ class DatabaseRepository:
             raise NotFound(
                 "No registered model matches the requested version or active deployment."
             )
-        return ModelRecord.model_validate_json(json_bytes(row[0]))
+        return _model_record(row)
 
     def get_model(self, model_version_id: str) -> ModelRecord:
         with self.connection() as connection:
@@ -581,7 +634,7 @@ class DatabaseRepository:
     ) -> tuple[ModelRecord, ...]:
         self._page(limit, offset)
         with self.connection() as connection:
-            query = "SELECT document FROM regimex_models m WHERE weights_deletion_id IS NULL"
+            query = _MODEL_SELECT + "WHERE weights_deletion_id IS NULL"
             if published_only or principal.role != "admin":
                 query += (
                     " AND EXISTS (SELECT 1 FROM regimex_publication_audit p "
@@ -590,7 +643,7 @@ class DatabaseRepository:
             rows = connection.execute(
                 query + " ORDER BY model_version_id LIMIT %s OFFSET %s", (limit, offset)
             ).fetchall()
-        return tuple(ModelRecord.model_validate_json(json_bytes(row[0])) for row in rows)
+        return tuple(_model_record(row) for row in rows)
 
     @staticmethod
     def _published(
@@ -894,36 +947,72 @@ class DatabaseRepository:
             return record
 
     @staticmethod
-    def _summary_row(row: tuple[object, ...]) -> AnalysisSummary:
-        snapshot = SnapshotRecord.model_validate_json(json_bytes(row[5]))
+    def snapshot_and_latest_analysis(
+        row: tuple[object, ...],
+    ) -> tuple[SnapshotRecord, AnalysisSummary | None]:
+        (
+            analysis_id,
+            has_result,
+            has_report,
+            job,
+            job_id,
+            owner,
+            kind,
+            state,
+            heartbeat,
+            *metadata,
+        ) = row
+        snapshot = _snapshot_record(tuple(metadata))
+        if analysis_id is None:
+            return snapshot, None
         summary = AnalysisSummary(
-            analysis_id=cast(UUID, row[0]),
-            snapshot_id=cast(UUID, row[1]),
+            analysis_id=cast(UUID, analysis_id),
+            snapshot_id=snapshot.snapshot_id,
             snapshot_sha256=snapshot.content_sha256,
             source_id=snapshot.source_id,
             run_id=snapshot.run_id,
             source_snapshot_id=snapshot.source_snapshot_id,
             instrument_ids=snapshot.instrument_ids,
             step_count=snapshot.step_count,
-            operation=_read_operation(row[2]),
-            result_available=cast(bool, row[3]),
-            report_available=cast(bool, row[4]),
+            operation=_checked_operation((job, job_id, owner, kind, state, heartbeat)),
+            result_available=cast(bool, has_result),
+            report_available=cast(bool, has_report),
         )
+        if (
+            summary.operation.kind != "analysis"
+            or summary.operation.resource_id != str(summary.analysis_id)
+            or summary.operation.owner_id != snapshot.owner_id
+        ):
+            raise Conflict("The stored job does not belong to this analysis and snapshot.")
         if summary.report_available and not summary.result_available:
             raise Conflict("The report is visible without a committed result.")
         if (summary.operation.state == "succeeded") != summary.result_available:
             raise Conflict("The analysis result visibility differs from its committed state.")
+        return snapshot, summary
+
+    @classmethod
+    def _summary_row(cls, row: tuple[object, ...]) -> AnalysisSummary:
+        _, summary = cls.snapshot_and_latest_analysis(row)
+        assert summary is not None
         return summary
 
     @staticmethod
-    def _summary_query(principal: Principal) -> tuple[str, list[object]]:
-        scope, parameters = analysis_scope(principal)
-        return (
-            "SELECT a.analysis_id,a.snapshot_id,o.document,a.result IS NOT NULL, "
-            "EXISTS(SELECT 1 FROM regimex_analysis_reports r WHERE r.analysis_id=a.analysis_id), "
-            "s.document " + scope,
-            parameters,
+    def summary_columns(*, include_report: bool = False) -> str:
+        reports = "FROM regimex_analysis_reports r WHERE r.analysis_id=a.analysis_id"
+        report = (
+            f"(SELECT r.document {reports})" if include_report else f"EXISTS(SELECT 1 {reports})"
         )
+        return (
+            f"a.analysis_id,a.result IS NOT NULL,{report},o.document,o.operation_id,"
+            f"o.owner_id,o.kind,o.state,o.heartbeat_at,{_SNAPSHOT_COLUMNS}"
+        )
+
+    @classmethod
+    def _summary_query(
+        cls, principal: Principal, *, include_report: bool = False
+    ) -> tuple[str, list[object]]:
+        scope, parameters = analysis_scope(principal)
+        return f"SELECT {cls.summary_columns(include_report=include_report)} {scope}", parameters
 
     @classmethod
     def _summary(
@@ -1007,7 +1096,10 @@ class DatabaseRepository:
         lock: bool = False,
         principal: Principal | None = None,
     ) -> Operation:
-        query = "SELECT o.document FROM regimex_operations o WHERE o.operation_id=%s"
+        query = (
+            "SELECT o.document,o.operation_id,o.owner_id,o.kind,o.state,o.heartbeat_at "
+            "FROM regimex_operations o WHERE o.operation_id=%s"
+        )
         parameters: list[object] = [operation_id]
         if principal is not None:
             # Establish ownership before reporting an unsupported stored version.
@@ -1037,7 +1129,7 @@ class DatabaseRepository:
         row = connection.execute(query, parameters).fetchone()
         if row is None:
             raise NotFound()
-        operation = _read_operation(row[0])
+        operation = _checked_operation(row)
         if principal is not None and (
             operation.owner_id != principal.owner_id
             or (operation.kind != "analysis" and principal.role != "admin")
@@ -1096,10 +1188,13 @@ class DatabaseRepository:
                 self._save(connection, cancelled)
             return cancelled
 
-    def claim_operation(self, operation_id: UUID) -> Operation | None:
+    def claim_operation(
+        self, operation_id: UUID, *, queue: Literal["analysis", "admin"] | None = None
+    ) -> Operation | None:
         with self.connection() as connection:
             operation = self._operation(connection, operation_id, lock=True)
-            if operation.state != "queued":
+            intended_queue = "analysis" if operation.kind == "analysis" else "admin"
+            if operation.state != "queued" or (queue is not None and queue != intended_queue):
                 return None
             operation = start_attempt(operation, uuid4(), self._now(connection, operation))
             self._save(connection, operation)
@@ -1118,22 +1213,28 @@ class DatabaseRepository:
     def get_analysis_report(
         self, principal: Principal, analysis_id: UUID
     ) -> AnalysisReportRecord | None:
+        return self.report_with_summary(principal, analysis_id)[1]
+
+    def report_with_summary(
+        self, principal: Principal, analysis_id: UUID
+    ) -> tuple[AnalysisSummary, AnalysisReportRecord | None]:
+        query, parameters = self._summary_query(principal, include_report=True)
         with self.connection() as connection:
-            summary = self._summary(connection, principal, analysis_id)
-            if not summary.report_available:
-                return None
             row = connection.execute(
-                "SELECT document FROM regimex_analysis_reports WHERE analysis_id=%s",
-                (analysis_id,),
+                query + " AND a.analysis_id=%s", [*parameters, analysis_id]
             ).fetchone()
-            if row is None:
-                raise Conflict("The report metadata is absent after its visibility check.")
-            if (
-                isinstance(row[0], dict)
-                and row[0].get("renderer_version") not in SAVED_REPORT_RENDERERS
-            ):
-                raise UnsupportedContract()
-            return AnalysisReportRecord.model_validate_json(json_bytes(row[0]))
+        if row is None:
+            raise NotFound()
+        document = row[2]
+        summary = self._summary_row((*row[:2], document is not None, *row[3:]))
+        if document is None:
+            return summary, None
+        if (
+            isinstance(document, dict)
+            and document.get("renderer_version") not in SAVED_REPORT_RENDERERS
+        ):
+            raise UnsupportedContract()
+        return summary, AnalysisReportRecord.model_validate_json(json_bytes(document))
 
     @contextmanager
     def completion_transaction(
@@ -1259,7 +1360,8 @@ class DatabaseRepository:
             if stale_before > now:
                 raise ValueError("stale cutoff must not be in the future")
             rows = connection.execute(
-                "SELECT document FROM regimex_operations WHERE "
+                "SELECT document,operation_id,owner_id,kind,state,heartbeat_at "
+                "FROM regimex_operations WHERE "
                 "state IN ('running','cancel_requested') AND heartbeat_at<=%s "
                 "AND document->'version'=%s "
                 "ORDER BY heartbeat_at LIMIT %s FOR UPDATE SKIP LOCKED",
@@ -1267,7 +1369,7 @@ class DatabaseRepository:
             ).fetchall()
             recovered: list[Operation] = []
             for row in rows:
-                operation = _read_operation(row[0])
+                operation = _checked_operation(row)
                 operation = recover_stale(operation, stale_before, max(now, operation.updated_at))
                 self._save(
                     connection,
@@ -1324,17 +1426,21 @@ class DatabaseRepository:
                     (stalled_worker_seconds, limit),
                 )
             rows = connection.execute(
-                "SELECT o.document FROM regimex_operations o WHERE o.state='queued' "
+                "SELECT o.document,o.operation_id,o.owner_id,o.kind,o.state,o.heartbeat_at "
+                "FROM regimex_operations o WHERE o.state='queued' "
                 "AND o.document->'version'=%s "
                 "AND NOT EXISTS (SELECT 1 FROM regimex_deliveries d "
                 "JOIN procrastinate_jobs j ON j.id=d.job_id "
-                "WHERE d.operation_id=o.operation_id AND j.status IN ('todo','doing')) "
+                "WHERE d.operation_id=o.operation_id AND j.status IN ('todo','doing') "
+                "AND j.queue_name=CASE WHEN o.kind='analysis' THEN 'analysis' ELSE 'admin' END "
+                "AND j.task_name='regimex.' || j.queue_name "
+                "AND j.args->>'operation_id'=o.operation_id::text) "
                 "ORDER BY o.operation_id LIMIT %s FOR UPDATE OF o SKIP LOCKED",
                 (Jsonb(OPERATION_VERSION), limit),
             ).fetchall()
             recovered: list[Operation] = []
             for row in rows:
-                operation = _read_operation(row[0])
+                operation = _checked_operation(row)
                 token = uuid4()
                 # A lost delivery consumes an attempt without any time in a worker.
                 recovered_at = self._now(connection, operation)

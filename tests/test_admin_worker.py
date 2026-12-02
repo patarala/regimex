@@ -24,6 +24,7 @@ from regimex.computation_worker import (
     supervise_child,
 )
 from regimex.data_catalog import NoValidationDirections
+from regimex.process_lifetime import child_finished, stop_child_group
 from regimex.resource_limits import ResourceBudgetExceeded, TimeBudgetExceeded
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux child supervision")
@@ -46,11 +47,11 @@ def test_finished_leader_stays_waitable_until_group_cleanup(
 
     try:
         deadline = time.monotonic() + 5
-        while not computation_worker._child_finished(child):
+        while not child_finished(child):
             assert time.monotonic() < deadline
             time.sleep(0.01)
         monkeypatch.setattr(os, "killpg", signal_owned_group)
-        computation_worker._stop_child(child)
+        stop_child_group(child)
         assert child.returncode == 0
         assert signal.SIGTERM in calls and signal.SIGKILL in calls
         with pytest.raises(ChildProcessError):
@@ -499,3 +500,27 @@ for index in range(2):
         assert error.value.failure.code == "capacity_limit"
         assert ("scratch" if limit == "scratch" else "time limit") in str(error.value)
     assert len(children) == 1 and children[0].returncode == 0
+
+
+def test_over_budget_scratch_stops_before_scanning_more_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    nested = tmp_path / "weights"
+    nested.mkdir()
+    (tmp_path / "partial").write_bytes(b"x" * 100)
+    scan = os.scandir
+
+    def stop_after_budget(path: str | Path) -> Any:
+        assert Path(path) != nested, "quota was already exceeded at the root"
+        return scan(path)
+
+    monkeypatch.setattr(os, "scandir", stop_after_budget)
+    with pytest.raises(ComputationFailure, match="scratch"):
+        computation_worker.check_child_limits(tmp_path, ChildLimits(10, 1024**3, 10, 1), 0)
+
+
+def test_partial_failure_record_is_reported_as_a_worker_failure(tmp_path: Path) -> None:
+    (tmp_path / "child-failure.json").write_bytes(b'{"code":')
+    with pytest.raises(ComputationFailure) as failure:
+        computation_worker.read_child_result(tmp_path, computation_worker._FAILURE_RECORDED)
+    assert failure.value.failure.code == "infrastructure_failure"

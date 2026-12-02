@@ -288,6 +288,7 @@ class RequestAdmission:
         self.app = app
         self.limit = limit
         self.active = 0
+        self.extra_readiness_probe = False
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or (
@@ -298,18 +299,31 @@ class RequestAdmission:
             return
         # Each server worker has one event loop. Checking and reserving a slot
         # without an await keeps admissions atomic without queueing request bodies.
-        if self.active >= self.limit:
+        # A busy, healthy replica must still be able to answer its load balancer.
+        use_probe_slot = (
+            self.active >= self.limit
+            and scope["method"] in {"GET", "HEAD"}
+            and scope["path"] == "/health/ready"
+            and not self.extra_readiness_probe
+        )
+        if self.active >= self.limit and not use_probe_slot:
             await JSONResponse(
                 _error("capacity_limit", "The server is handling its maximum number of requests."),
                 status_code=503,
                 headers={"Retry-After": "1", "Connection": "close", "Cache-Control": "no-store"},
             )(scope, receive, send)
             return
-        self.active += 1
+        if use_probe_slot:
+            self.extra_readiness_probe = True
+        else:
+            self.active += 1
         try:
             await self.app(scope, receive, send)
         finally:
-            self.active -= 1
+            if use_probe_slot:
+                self.extra_readiness_probe = False
+            else:
+                self.active -= 1
 
 
 class BoundedJSONBody:
@@ -335,11 +349,9 @@ class BoundedJSONBody:
         headers = scope.get("headers", [])
         lengths = [value for key, value in headers if key.lower() == b"content-length"]
         try:
-            if len(lengths) > 1:
+            if len(lengths) > 1 or (lengths and not lengths[0].isdigit()):
                 raise ValueError
             declared = int(lengths[0]) if lengths else None
-            if declared is not None and declared < 0:
-                raise ValueError
         except ValueError:
             await JSONResponse(_error("invalid_request", "Invalid Content-Length."), 400)(
                 scope, receive, send
@@ -369,6 +381,13 @@ class BoundedJSONBody:
                     if len(body) + len(chunk) > self.max_bytes:
                         await JSONResponse(
                             _error("capacity_limit", "JSON exceeds the 16 MiB limit."), 413
+                        )(scope, receive, send)
+                        return
+                    if declared is not None and len(body) + len(chunk) > declared:
+                        await JSONResponse(
+                            _error("invalid_request", "Content-Length does not match the body."),
+                            400,
+                            headers={"Connection": "close"},
                         )(scope, receive, send)
                         return
                     if not body:
@@ -658,20 +677,23 @@ def create_app(
     Limit = Annotated[int, Query(ge=1, le=100)]
     Offset = Annotated[int, Query(ge=0, le=1_000_000)]
 
-    @app.get("/health/live", include_in_schema=False)
-    def live() -> dict[str, str]:
+    @app.api_route("/health/live", methods=["GET", "HEAD"], include_in_schema=False)
+    async def live(response: Response) -> dict[str, str]:
+        response.headers["Cache-Control"] = "no-store"
         return {"status": "alive"}
 
-    @app.get("/health/ready", include_in_schema=False)
+    @app.api_route("/health/ready", methods=["GET", "HEAD"], include_in_schema=False)
     def ready(response: Response) -> dict[str, JsonValue]:
         database = service.is_ready()
         response.status_code = 200 if database else 503
+        response.headers["Cache-Control"] = "no-store"
         return {"status": "ready" if database else "unavailable", "database": database}
 
-    @app.get("/health/models", include_in_schema=False)
+    @app.api_route("/health/models", methods=["GET", "HEAD"], include_in_schema=False)
     def model_readiness(response: Response) -> dict[str, JsonValue]:
         configured = service.is_ready(require_model=True)
         response.status_code = 200 if configured else 503
+        response.headers["Cache-Control"] = "no-store"
         return {"deployment_configured": configured, "worker_capability": "not_probed"}
 
     @app.get("/api/v1/connection")

@@ -38,6 +38,7 @@ from regimex.admin_contracts import (
     TrainingSpec,
     admin_request_hash,
     legacy_repeat_outcomes,
+    progress_measurement,
 )
 from regimex.contracts import MAX_INPUT_BYTES
 from regimex.data_catalog import validate_reference_membership
@@ -71,19 +72,6 @@ _RECORDED_SPEC = RootModel[AdminSpec | ImportedTrainingSpec]
 _EXTERNAL_EVALUATIONS = TypeAdapter(tuple[ExternalEvaluation, ...])
 _POINT = RootModel[ProgressPoint]
 _JSON = TypeAdapter(dict[str, JsonValue])
-_CHART_FIELDS = {
-    "epoch",
-    "update",
-    "regularization",
-    "trees",
-    "max_depth",
-    "seed",
-    "training_loss",
-    "stop_reason",
-    "best_step",
-    "validation_segment_macro_f1",
-    "validation_interval_agreement",
-}
 Connection = psycopg.Connection[tuple[object, ...]]
 _RUN_SELECT = (
     "SELECT r.operation_id,r.request,r.output,o.document,t.display_name,"
@@ -631,12 +619,7 @@ class AdminRepository:
             1 <= first_cursor <= MAX_PROGRESS_POINTS - len(rows) + 1
         ):
             raise ValueError("Training progress batch exceeds the preview limits.")
-        points = [
-            _POINT.model_validate({k: v for k, v in row.items() if k in _CHART_FIELDS}).model_dump(
-                mode="json"
-            )
-            for row in rows
-        ]
+        points = [progress_measurement(row) for row in rows]
         with self.database.connection(heartbeat=True) as connection:
             operation = self.database._operation(connection, run_id, lock=True)
             if (
@@ -645,12 +628,36 @@ class AdminRepository:
                 or operation.state != "running"
             ):
                 raise StaleAttempt()
-            connection.execute(
-                "INSERT INTO regimex_training_progress (operation_id,attempt,position,measurement) "
-                "SELECT %s,%s,%s+n-1,measurement FROM jsonb_array_elements(%s) "
-                "WITH ORDINALITY AS batch(measurement,n) ON CONFLICT DO NOTHING",
-                (run_id, operation.attempt, first_cursor, Jsonb(points)),
-            )
+            key = (run_id, operation.attempt)
+            last = connection.execute(
+                "SELECT coalesce(max(position),0) FROM regimex_training_progress "
+                "WHERE operation_id=%s AND attempt=%s",
+                key,
+            ).fetchone()
+            assert last is not None
+            last_position = cast(int, last[0])
+            if first_cursor > last_position + 1:
+                raise Conflict("Training progress is missing an earlier batch.")
+            if first_cursor <= last_position:
+                overlap = min(last_position - first_cursor + 1, len(points))
+                saved = connection.execute(
+                    "SELECT measurement FROM regimex_training_progress "
+                    "WHERE operation_id=%s AND attempt=%s AND position BETWEEN %s AND %s "
+                    "ORDER BY position",
+                    (*key, first_cursor, first_cursor + overlap - 1),
+                ).fetchall()
+                if [row[0] for row in saved] != points[:overlap]:
+                    raise Conflict("A different training measurement already occupies this cursor.")
+                points = points[overlap:]
+                first_cursor += overlap
+            if points:
+                connection.execute(
+                    "INSERT INTO regimex_training_progress "
+                    "(operation_id,attempt,position,measurement) "
+                    "SELECT %s,%s,%s+n-1,measurement FROM jsonb_array_elements(%s) "
+                    "WITH ORDINALITY AS batch(measurement,n)",
+                    (*key, first_cursor, Jsonb(points)),
+                )
 
     def training_attempts(self, principal: Principal, run_id: UUID) -> tuple[TrainingAttempt, ...]:
         self.database._admin(principal)

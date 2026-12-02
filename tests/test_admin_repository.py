@@ -1707,3 +1707,111 @@ def test_automatic_reference_commit_is_fenced_and_bound_to_requested_profile(
     assert repository.get_reference_set(principal(), record.references.reference_set_id) == record
     with pytest.raises(StaleAttempt):
         repository.complete_reference(run.run_id, token, record)
+
+
+def test_progress_batch_retry_must_match_previous_positions(repository: AdminRepository) -> None:
+    _, spec = ready_training(repository)
+    run = repository.submit(principal(), spec, idempotency_key="progress-cursors")
+    token = claim(repository, run.run_id)
+    point: dict[str, JsonValue] = {"regularization": 1.0, "validation_segment_macro_f1": 0.5}
+    with pytest.raises(Conflict, match="missing an earlier"):
+        repository.append_training_progress(run.run_id, token, 2, [point])
+    repository.append_training_progress(run.run_id, token, 1, [point])
+    with pytest.raises(Conflict, match="different training measurement"):
+        repository.append_training_progress(run.run_id, token, 1, [point | {"regularization": 2.0}])
+    repository.append_training_progress(run.run_id, token, 1, [point, point])
+    page = repository.training_progress(principal(), run.run_id, attempt=1, after=0)
+    assert page.cursor == 2 and page.model_dump()["history"]["candidates"] == [point, point]
+
+
+def test_repeated_training_metrics_cannot_change_recorded_scores(
+    repository: AdminRepository,
+) -> None:
+    _, spec = ready_training(repository)
+    run = repository.submit(principal(), spec, idempotency_key="recorded-metrics")
+    token = claim(repository, run.run_id)
+    model = candidate(spec)
+    metrics = training_metrics(spec)
+    repository.complete_training(run.run_id, token, model, metrics=metrics)
+    other = metrics.model_copy(
+        update={"validation_segment_macro_f1": metrics.validation_segment_macro_f1 / 2}
+    )
+    with pytest.raises(Conflict, match="differ from the saved training"):
+        repository.save_training_metrics(
+            principal(), run.run_id, bundle_sha256=model.bundle_sha256, metrics=other
+        )
+
+
+def test_concurrent_training_curve_cannot_overwrite_committed_evidence(
+    repository: AdminRepository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+    from threading import Event
+
+    from regimex.admin_contracts import ForestValidationCurve, ForestValidationPoint
+    from regimex.infrastructure import training_metrics as persistence
+
+    _, spec = ready_training(repository)
+    run = repository.submit(principal(), spec, idempotency_key="concurrent-evidence")
+    model = candidate(spec)
+    metrics = training_metrics(spec)
+    repository.complete_training(run.run_id, claim(repository, run.run_id), model, metrics=metrics)
+
+    def measured(first_score: float) -> TrainingMetrics:
+        curve = ForestValidationCurve(
+            bundle_sha256=model.bundle_sha256,
+            dataset_sha256="b" * 64,
+            validation_reference_sha256="c" * 64,
+            metric="decoded_segment_macro_f1/iou-0.50",
+            points=(
+                ForestValidationPoint(trees=1, validation_segment_macro_f1=first_score),
+                ForestValidationPoint(trees=2, validation_segment_macro_f1=0.75),
+            ),
+        )
+        return metrics.model_copy(update={"forest_validation_curve": curve})
+
+    first, conflicting = measured(0.5), measured(0.6)
+    first_read, second_read, first_committed = Event(), Event(), Event()
+    read = persistence.read_training_metrics
+
+    def synchronize_reads(
+        connection: Connection, owner: str, run_id: UUID
+    ) -> TrainingMetrics | None:
+        saved = read(connection, owner, run_id)
+        if not first_read.is_set():
+            first_read.set()
+            # Release the first writer once the second has read the same old row
+            # or is waiting for the row lock before it can read.
+            deadline = time.monotonic() + 5
+            while not second_read.wait(0.01):
+                connection.execute("SELECT pg_stat_clear_snapshot()")
+                waiting = connection.execute(
+                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE "
+                    "pg_backend_pid()=ANY(pg_blocking_pids(pid)))"
+                ).fetchone()
+                if waiting == (True,):
+                    break
+                assert time.monotonic() < deadline
+        else:
+            second_read.set()
+            assert first_committed.wait(5)
+        return saved
+
+    def save(metrics_to_save: TrainingMetrics) -> TrainingMetrics:
+        return repository.save_training_metrics(
+            principal(), run.run_id, bundle_sha256=model.bundle_sha256, metrics=metrics_to_save
+        )
+
+    monkeypatch.setattr(persistence, "read_training_metrics", synchronize_reads)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        saving_first = pool.submit(save, first)
+        assert first_read.wait(5)
+        saving_second = pool.submit(save, conflicting)
+        try:
+            assert saving_first.result(6) == first
+        finally:
+            first_committed.set()
+        with pytest.raises(Conflict, match="different validation curve"):
+            saving_second.result(5)
+    assert repository.get_training_metrics(principal(), run.run_id) == first
