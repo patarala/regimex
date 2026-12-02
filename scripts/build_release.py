@@ -63,7 +63,7 @@ def json_bytes(value: object) -> bytes:
 def safe_path(name: str) -> PurePosixPath:
     path = PurePosixPath(name)
     if (
-        not name
+        not path.parts
         or path.is_absolute()
         or path.as_posix() != name
         or any(part in {".", ".."} for part in path.parts)
@@ -98,6 +98,11 @@ def source_snapshot(
         )
     files: dict[str, bytes] = {}
     modes: dict[str, int] = {}
+    deleted = set(git(root, "ls-files", "--deleted", "-z").split("\0")) if allow_dirty else set()
+    working_modes = (
+        allow_dirty
+        and git(root, "config", "--type=bool", "--default=true", "core.filemode").strip() == "true"
+    )
     for entry in git(root, "ls-files", "--stage", "-z").split("\0"):
         if not entry:
             continue
@@ -110,8 +115,12 @@ def source_snapshot(
             raise ValueError(f"Tracked file is outside the source allowlist: {name}")
         if any(part.startswith(".") for part in path.parts[1:]) or "__pycache__" in path.parts:
             raise ValueError(f"Hidden source files and caches are not allowed: {name}")
-        files[name] = regular_file(root, name).read_bytes()
-        modes[name] = 0o755 if mode == "100755" else 0o644
+        if name in deleted:
+            continue
+        file = regular_file(root, name)
+        files[name] = file.read_bytes()
+        executable = bool(file.stat().st_mode & stat.S_IXUSR) if working_modes else mode == "100755"
+        modes[name] = 0o755 if executable else 0o644
     if not allow_dirty:
         archive = subprocess.check_output(
             ["git", "-C", str(root), "-c", "tar.umask=0000", "archive", commit]

@@ -291,6 +291,7 @@ def test_assets_are_verified_and_old_evidence_is_identified(source: Path, tmp_pa
     [
         "../private.json",
         "/tmp/private.json",
+        ".",
         "models/../../private.json",
         ".env",
         "documents/private.key",
@@ -303,6 +304,7 @@ def test_unsafe_asset_entries_fail_before_build(source: Path, tmp_path: Path, na
     output = tmp_path / "output"
     result = build(source, output, "--assets", str(assets))
     assert result.returncode != 0
+    assert "Traceback" not in result.stderr
     assert not output.exists()
 
 
@@ -330,3 +332,16 @@ def test_linked_asset_directory_is_rejected(source: Path, tmp_path: Path) -> Non
     result = build(source, tmp_path / "output", "--assets", str(linked_assets))
     assert result.returncode != 0
     assert "Symbolic links are not allowed" in result.stderr
+
+
+def test_working_tree_preview_captures_deletions_and_executable_changes(source: Path) -> None:
+    (source / "src/regimex/__main__.py").unlink()
+    module = source / "src/regimex/__init__.py"
+    module.chmod(0o755)
+    capture = runpy.run_path(str(BUILDER))["source_snapshot"]
+    files, modes = capture(source, "HEAD", allow_dirty=True)
+    assert "src/regimex/__main__.py" not in files
+    assert modes["src/regimex/__init__.py"] == 0o755
+    run("git", "config", "core.filemode", "false", cwd=source)
+    _, modes = capture(source, "HEAD", allow_dirty=True)
+    assert modes["src/regimex/__init__.py"] == 0o644

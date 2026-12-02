@@ -32,8 +32,10 @@ def rollout(
         "    prior = open('calls.jsonl').read()\n"
         "    changed = os.environ['NEXT_STATES'] if '\"inspect\"' in prior else ''\n"
         "    if '\"up\"' in prior: changed = os.environ['STATES_AFTER_UP'] or changed\n"
-        "    for state in (changed or os.environ['STATES']).splitlines():\n"
-        "        print(state if len(state.split()) == 4 else state + ' healthy')\n"
+        "    for index, state in enumerate((changed or os.environ['STATES']).splitlines()):\n"
+        "        identity, sep, state = state.rpartition('|')\n"
+        "        health = state if len(state.split()) == 4 else state + ' healthy'\n"
+        "        print(identity or str(index), health)\n"
         "else:\n"
         "    assert args[:3] == ['compose', '--profile', 'service']\n"
         "    args = args[3:]\n"
@@ -202,3 +204,14 @@ def test_shared_image_update_only_applies_to_the_selected_role(
     updates = [args for args in calls if args[0] == "up"]
     assert len(updates) == 1 and updates[0][-1] == role
     assert "--force-recreate" not in updates[0]
+
+
+def test_replacement_at_unchanged_scale_stops_a_stale_rollout(tmp_path: Path) -> None:
+    result, calls = rollout(
+        tmp_path,
+        ["analysis-worker"],
+        states="old|analysis-worker False running",
+        next_states="new|analysis-worker False running",
+    )
+    assert result.returncode and "replaced concurrently" in result.stderr
+    assert all(args[0] != "up" for args in calls)

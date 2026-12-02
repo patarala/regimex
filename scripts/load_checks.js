@@ -30,7 +30,7 @@ export function validDigest(value) {
 }
 
 function sameMetadata(expected, actual) {
-  if (expected === actual) return true;
+  if (Object.is(expected, actual)) return true;
   if (expected === null || actual === null || typeof expected !== "object" || typeof actual !== "object" ||
     Array.isArray(expected) !== Array.isArray(actual)) return false;
   const keys = Object.keys(expected);

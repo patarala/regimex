@@ -21,8 +21,16 @@ case "${REGIMEX_LOAD_MODEL:-}" in
 esac
 command -v k6 >/dev/null || { echo "Install Grafana k6 and add it to PATH." >&2; exit 1; }
 token_file=${REGIMEX_LOAD_TOKEN_FILE:-var/load-instance/credentials/user.token}
-token=$(cat "$token_file")
-test -n "$token" || { echo "The local test user's token file is empty." >&2; exit 1; }
+token=$(uv run --locked --extra ml python -c '
+from pathlib import Path
+import sys
+from regimex.service_client import read_token
+
+try:
+    print(read_token(Path(sys.argv[1])))
+except (OSError, ValueError) as error:
+    sys.exit(str(error))
+' "$token_file")
 
 mkdir -p var/load-test
 REGIMEX_LOAD_DIR=$(mktemp -d "$PWD/var/load-test/run-XXXXXXXX")

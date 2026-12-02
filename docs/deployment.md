@@ -301,7 +301,8 @@ See [storage](storage.md) for S3 settings, quotas and recovery.
 ## Health, shutdown and maintenance
 
 `/health/live` checks the API process. `/health/ready` requires a writable
-database, the expected schema and a completed restore.
+database, a login that can insert snapshots, operations and queue jobs, the
+expected schema and a completed restore.
 `/health/models` checks active deployment metadata without testing inference.
 `service health --component ready` and `--component models` use the host in
 the public origin when it is a loopback address or `localhost`. For other
@@ -359,8 +360,8 @@ installed schema, queue schema and restore state from the new image before
 replacing a container. It preserves the current replica count of each selected
 role, including workers scaled with `--scale`. PostgreSQL keeps serving traffic.
 Compose recreates roles whose image or configuration changed, and waits up to
-three minutes for health. The helper checks replica counts before starting the
-rollout and after each replacement. It also verifies that every role updated
+three minutes for health. Before and after each replacement, the helper checks
+replica counts and detects concurrent replacement of other selected containers. It also verifies that every role updated
 so far is still healthy, including at the end of the rollout. Repeating
 the command with the same image and configuration keeps healthy containers
 running. The singleton API can briefly drop requests, and queued work can wait

@@ -3,12 +3,41 @@
 import json
 import runpy
 import subprocess
+import sys
 from pathlib import Path
 from uuid import UUID
 
 import pytest
 
 from regimex.exports import ExportV2
+
+
+@pytest.mark.parametrize(
+    "file_option", ["REGIMEX_LOAD_TOKEN_FILE", "REGIMEX_LOAD_SECOND_TOKEN_FILE"]
+)
+def test_standalone_journeys_reject_invalid_credential_files(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    file_option: str,
+) -> None:
+    token = tmp_path / "valid.token"
+    token.write_bytes(b"test-bearer")
+    invalid = tmp_path / "invalid.token"
+    invalid.write_bytes(b"invalid token")
+    monkeypatch.setenv("REGIMEX_LOAD_MODEL", "test-model")
+    monkeypatch.setenv("REGIMEX_LOAD_TOKEN_FILE", str(token))
+    monkeypatch.setenv("REGIMEX_LOAD_SECOND_TOKEN_FILE", str(token))
+    monkeypatch.setenv(file_option, str(invalid))
+    monkeypatch.setattr(sys, "argv", ["load_journeys.py", "browse"])
+    module = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_journeys.py"))
+    with pytest.raises(SystemExit) as failure:
+        module["main"]()
+    assert failure.value.code == 2
+    assert (
+        f"{file_option}: The token file must contain a single ASCII bearer token."
+        in capsys.readouterr().err
+    )
 
 
 def test_corrupt_marker_preserves_later_verifications(tmp_path: Path) -> None:
@@ -55,3 +84,41 @@ def test_timeout_preserves_verified_jobs_and_original_error(
         assert "collecting k6 evidence" in failure.value.__notes__[0]
     else:
         assert json.loads((tmp_path / "journey.json").read_bytes())["completed"] is None
+
+
+@pytest.mark.parametrize(
+    ("extra", "error"),
+    [
+        ({}, "without exercising"),
+        ({"journey_jobs_cancelled": {"count": False}}, "invalid k6 counter"),
+    ],
+)
+def test_successful_k6_exit_with_empty_or_invalid_evidence_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: dict[str, dict[str, bool]], error: str
+) -> None:
+    pytest.importorskip("numpy")
+    from regimex import market_export
+
+    root = Path(__file__).parents[1]
+    run = runpy.run_path(str(root / "scripts/load_journeys.py"))["run_journey"]
+    fixture = ExportV2.model_validate_json(
+        (root / "tests/fixtures/experiment-v2.json").read_bytes()
+    )
+    monkeypatch.setattr(market_export, "sample_snapshot", lambda **_: fixture)
+    metrics = {
+        name: {"count": 0}
+        for name in (
+            "journey_jobs_requested",
+            "journey_jobs_accepted",
+            "journey_results_verified",
+            "journey_jobs_cancelled",
+            "journey_capacity_refusals",
+            "journeys_verified",
+        )
+    }
+    (tmp_path / "summary.json").write_text(json.dumps({"metrics": {**metrics, **extra}}))
+    monkeypatch.setattr(
+        subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess([], 0)
+    )
+    with pytest.raises(ValueError, match=error):
+        run("browse", tmp_path, {}, "k6")

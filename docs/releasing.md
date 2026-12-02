@@ -68,8 +68,9 @@ To package the current tracked changes locally, run:
 uv run --locked python scripts/build_release.py --allow-dirty --output-dir release/preview
 ```
 
-A preview includes edits to tracked files. Stage new files that belong in the
-preview.
+A preview includes working-tree edits and deletions. It also picks up changes
+to executable permissions on filesystems where Git tracks them. Stage new files
+that belong in the preview.
 
 For version 0.1.0, verify the archive and its contents with:
 

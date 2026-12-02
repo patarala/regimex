@@ -27,12 +27,12 @@ def collect_acceptances(directory: Path, phase: str) -> None:
     recorded = 0
     marker_error = None
     if console.is_file():
-        with console.open() as lines, jobs_path.open("a") as jobs:
+        with console.open("rb") as lines, jobs_path.open("a") as jobs:
             for line in lines:
-                if not line.startswith("REGIMEX_ACCEPTED "):
+                if not line.startswith(b"REGIMEX_ACCEPTED "):
                     continue
                 try:
-                    record = json.loads(line.removeprefix("REGIMEX_ACCEPTED "))
+                    record = json.loads(line.removeprefix(b"REGIMEX_ACCEPTED "))
                     if record["phase"] != phase:
                         raise ValueError("k6 acceptance marker has the wrong phase")
                     if not isinstance(record["analysis_id"], str):
@@ -60,6 +60,8 @@ def collect_acceptances(directory: Path, phase: str) -> None:
         raise ValueError(f"{phase}: current log is missing a previously recorded acceptance")
     summary = json.loads((directory / f"{phase}.json").read_bytes())
     expected = summary["metrics"]["analyses_accepted"]["count"]
+    if type(expected) is not int or expected < 0:
+        raise ValueError(f"{phase}: k6 must report a nonnegative integer acceptance count")
     if recorded != expected:
         raise ValueError(f"{phase}: expected {expected} acceptance records, found {recorded}")
 

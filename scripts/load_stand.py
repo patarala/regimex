@@ -25,6 +25,7 @@ from uuid import uuid4
 
 import psycopg
 
+from regimex.application.load_timings import duration_ms
 from regimex.data_catalog import content_hash
 from regimex.model_registry import InferenceRuntime, read_inference_runtime
 from regimex.storage import write_json
@@ -34,8 +35,21 @@ CLI = [sys.executable, "-m", "regimex"]
 SEEDS = (42, 43, 44, 45)
 
 
+def publish_text(path: Path, text: str) -> None:
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, delete=False
+    ) as pending:
+        temporary = Path(pending.name)
+        try:
+            pending.write(text)
+            pending.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 def save(path, data):
-    path.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
+    publish_text(path, json.dumps(data, indent=2, allow_nan=False) + "\n")
 
 
 def clean_env():
@@ -595,8 +609,39 @@ def predictor_timings(phases):
     }
 
 
+def recover_phase_timings(phases, unreadable):
+    def mapping(value):
+        if isinstance(value, dict):
+            return value
+        unreadable.add("timings.json")
+        return {}
+
+    def medians(group):
+        measurements = {}
+        for stage, value in mapping(group.get("median_ms")).items():
+            measurements[stage] = duration_ms(value)
+            if measurements[stage] is None and value is not None:
+                unreadable.add("timings.json")
+        return measurements
+
+    recovered = {}
+    for phase, group in phases.items():
+        modes = {}
+        for mode, summary in mapping(group.get("by_predictor", {})).items():
+            if not isinstance(summary, dict):
+                unreadable.add("timings.json")
+                continue
+            complete = summary.get("complete")
+            if type(complete) is not int or complete < 0:
+                unreadable.add("timings.json")
+                complete = None
+            modes[mode] = {"complete": complete, "median_ms": medians(summary)}
+        recovered[phase] = {"median_ms": medians(group), "by_predictor": modes}
+    return recovered
+
+
 def failed_cell(cell, planned_phase, steps, workers):
-    unreadable = []
+    unreadable = set()
 
     def read_artifact(name):
         try:
@@ -607,7 +652,7 @@ def failed_cell(cell, planned_phase, steps, workers):
             return {}
         except OSError, ValueError:
             pass
-        unreadable.append(name)
+        unreadable.add(name)
         return {}
 
     measured = read_artifact("result.json")
@@ -620,7 +665,21 @@ def failed_cell(cell, planned_phase, steps, workers):
         if (cell / f"{candidate}-k6.log").exists() or (cell / f"{candidate}.json").exists():
             phase = candidate
             break
-    metrics = read_artifact(f"{phase}.json").get("metrics", {})
+
+    def read_groups(filename, field):
+        artifact = read_artifact(filename)
+        if not artifact:
+            return {}
+        groups = artifact.get(field)
+        if not isinstance(groups, dict):
+            unreadable.add(filename)
+            return {}
+        valid = {name: group for name, group in groups.items() if isinstance(group, dict)}
+        if len(valid) != len(groups):
+            unreadable.add(filename)
+        return valid
+
+    metrics = read_groups(f"{phase}.json", "metrics")
     row = {
         "phase": phase,
         "planned_phase": planned_phase,
@@ -630,23 +689,23 @@ def failed_cell(cell, planned_phase, steps, workers):
         **outcomes(metrics, phase),
     }
     row["cgroup_peak_bytes"] = read_artifact("envelope.json").get("peak_bytes")
-    phases = read_artifact("timings.json").get("phases", {})
+    phases = recover_phase_timings(read_groups("timings.json", "phases"), unreadable)
     row["median_stage_ms"] = phases.get(phase, {}).get("median_ms", {})
     row["predictor_timings"] = predictor_timings({phase: phases.get(phase, {})})
     points = cell / f"{phase}-points.jsonl"
     if planned_phase.startswith("journey-") and (cell / "k6.log").is_file():
         from load_journeys import journey_summary
 
-        row.update(journey_summary(read_artifact("summary.json").get("metrics", {})))
+        row.update(journey_summary(read_groups("summary.json", "metrics")))
         row.update(
             phase=planned_phase,
             failure_stage="journey",
-            stage_groups={key: value["median_ms"] for key, value in phases.items()},
+            stage_groups={key: value.get("median_ms", {}) for key, value in phases.items()},
             predictor_timings=predictor_timings(phases),
         )
         points = cell / "points.jsonl"
     if unreadable:
-        row["unreadable_artifacts"] = unreadable
+        row["unreadable_artifacts"] = sorted(unreadable)
     if points.exists():
         failures = Counter()
         with points.open("rb") as stream:
@@ -656,14 +715,24 @@ def failed_cell(cell, planned_phase, steps, workers):
                 except json.JSONDecodeError, UnicodeDecodeError:
                     continue
                 if (
-                    point.get("type") == "Point"
-                    and point.get("metric") == "http_req_failed"
-                    and point["data"]["value"] == 1
+                    not isinstance(point, dict)
+                    or point.get("type") != "Point"
+                    or point.get("metric") != "http_req_failed"
                 ):
-                    tags = point["data"]["tags"]
-                    failures[
-                        (tags.get("name", "unknown request"), tags.get("status", "unknown status"))
-                    ] += 1
+                    continue
+                data = point.get("data")
+                if not isinstance(data, dict) or data.get("value") != 1:
+                    continue
+                tags = data.get("tags")
+                if not isinstance(tags, dict):
+                    tags = {}
+                request, status = tags.get("name"), tags.get("status")
+                failures[
+                    (
+                        request if isinstance(request, str) else "unknown request",
+                        str(status) if isinstance(status, (str, int)) else "unknown status",
+                    )
+                ] += 1
         row["http_failure_samples"] = [
             {"request": request, "status": status, "count": count}
             for (request, status), count in sorted(failures.items())
@@ -776,7 +845,7 @@ def report(out, rows, total):
                     ]
                     lines.append(
                         f"| {phase_name} | {row['steps']} | {row['workers']} | "
-                        f"{mode} | {group['complete']} | " + " | ".join(values) + " |"
+                        f"{mode} | {display(group['complete'])} | " + " | ".join(values) + " |"
                     )
     for row in rows:
         if row.get("status") == "failed":
@@ -823,7 +892,7 @@ def report(out, rows, total):
                     f"Active after drain: {row['active_after_drain']}.",
                 ]
             )
-    (out / "comparison.md").write_text("\n".join(lines) + "\n")
+    publish_text(out / "comparison.md", "\n".join(lines) + "\n")
     print("\n".join(lines), flush=True)
 
 

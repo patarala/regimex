@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 from uuid import UUID
 
+from regimex.service_client import read_token
 from regimex.storage import write_json
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -136,6 +137,18 @@ def run_journey(
     verified, results = collect_journey_evidence(out)
     completed, cancelled = results["completed"], results["cancelled"]
     accepted, refusals = results["accepted"], results["capacity_refusals"]
+    for key in (
+        "requested",
+        "accepted",
+        "completed",
+        "cancelled",
+        "capacity_refusals",
+        "verified_iterations",
+    ):
+        if type(results[key]) is not int or results[key] < 0:
+            raise ValueError(f"Missing or invalid k6 counter: {key}")
+    if not results["verified_iterations"] or not results["requested"]:
+        raise ValueError("The journey finished without exercising its workload")
     if (
         verified != completed
         or accepted != completed + cancelled
@@ -156,7 +169,10 @@ def main() -> None:
     for option in ("REGIMEX_LOAD_TOKEN_FILE", "REGIMEX_LOAD_SECOND_TOKEN_FILE"):
         if not env.get(option):
             parser.error(f"Set {option} to the dedicated test owner's token file")
-        env[option.removesuffix("_FILE")] = Path(env[option]).read_text().strip()
+        try:
+            env[option.removesuffix("_FILE")] = read_token(Path(env[option]))
+        except (OSError, ValueError) as error:
+            parser.error(f"{option}: {error}")
     if not env["REGIMEX_LOAD_TOKEN"] or not env["REGIMEX_LOAD_SECOND_TOKEN"]:
         parser.error("Both test credentials must be nonempty")
     if env["REGIMEX_LOAD_TOKEN"] == env["REGIMEX_LOAD_SECOND_TOKEN"]:

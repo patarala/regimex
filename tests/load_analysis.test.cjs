@@ -142,7 +142,7 @@ test("a verified result needs the resolved model and a complete classification o
   const instrument = { instrument_id: "ETH/USD", base_asset: "ETH", quote_asset: "USD",
     initial_price: 100, units: { price_unit: "quote_asset_per_base_asset", volume_unit: "base_asset",
       price_decimal_places: 2, volume_decimal_places: 4 } };
-  const snapshot = { id: "snapshot", digest: "ab".repeat(32), grid: { step_count: 2 },
+  const snapshot = { id: "snapshot", digest: "ab".repeat(32), grid: { step_count: 2, origin: -0 },
     source: { source_id: "exchange", source_version: "1", configuration_id: "config", run_id: "run-1",
       snapshot_id: "close", state_revision: "1", run_status: "completed", consistency: "atomic_completed_snapshot" },
     instruments: [instrument], latest: null };
@@ -188,6 +188,7 @@ test("a verified result needs the resolved model and a complete classification o
     result => { delete result.source; },
     result => { result.source.run_id = "another-run"; },
     result => { result.source.state_revision = "2"; },
+    result => { result.time_grid.origin = 0; },
     result => { result.instruments[0].quote_asset = "EUR"; },
     result => { result.instruments[0].units.price_decimal_places = 8; },
     result => { result.instruments[0].instrument_id = "other"; },

@@ -6,7 +6,6 @@ import argparse
 import shlex
 import subprocess
 import sys
-from collections import Counter
 from collections.abc import Sequence
 
 # The API reads analysis reports. Analysis workers read models published by admin workers.
@@ -24,18 +23,18 @@ def run(*args: str) -> None:
     subprocess.run([*COMPOSE, *args], check=True)
 
 
-def replicas(roles: list[str], *, updated: Sequence[str] = ()) -> Counter[str]:
+def replicas(roles: list[str], *, updated: Sequence[str] = ()) -> dict[str, set[str]]:
     ids = subprocess.check_output([*COMPOSE, "ps", "--all", "--quiet", *roles], text=True).split()
-    counts: Counter[str] = Counter()
+    containers: dict[str, set[str]] = {role: set() for role in roles}
     if ids:
         fields = (
-            '{{index .Config.Labels "com.docker.compose.service"}} '
+            '{{.Id}} {{index .Config.Labels "com.docker.compose.service"}} '
             '{{index .Config.Labels "com.docker.compose.oneoff"}} {{.State.Status}} '
             "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}"
         )
         states = subprocess.check_output(["docker", "inspect", "--format", fields, *ids], text=True)
         for state in states.splitlines():
-            role, oneoff, status, health = state.split()
+            identity, role, oneoff, status, health = state.split()
             if oneoff.lower() == "true":
                 continue
             if role in updated and (status != "running" or health != "healthy"):
@@ -44,22 +43,29 @@ def replicas(roles: list[str], *, updated: Sequence[str] = ()) -> Counter[str]:
                 )
             if status not in {"running", "restarting"}:
                 raise ValueError(f"{role} has a {status} container. Check the deployment first.")
-            counts[role] += 1
+            containers[role].add(identity)
     for role in roles:
-        if not counts[role]:
+        if not containers[role]:
             raise ValueError(f"No running {role} in this Compose project.")
-    return counts
+    return containers
 
 
 def update(roles: list[str]) -> None:
     selected = [role for role in BUILDERS if role in roles]
-    counts = replicas(selected)
+    previous = replicas(selected)
 
-    def check_deployment(updated: Sequence[str]) -> None:
-        if replicas(selected, updated=updated) != counts:
+    def check_deployment(updated: Sequence[str], replacing: str | None = None) -> None:
+        current = replicas(selected, updated=updated)
+        if any(len(current[role]) != len(previous[role]) for role in selected):
             raise ValueError(
                 "Replica counts changed during the update. Repeat with the current scale."
             )
+
+        if any(current[role] != previous[role] for role in selected if role != replacing):
+            raise ValueError(
+                "A container was replaced concurrently. Check the deployment before continuing."
+            )
+        previous.update(current)
 
     builders = dict.fromkeys(BUILDERS[role] for role in selected)
     run("build", *builders)
@@ -77,10 +83,10 @@ def update(roles: list[str]) -> None:
             "--wait-timeout",
             "180",
             "--scale",
-            f"{role}={counts[role]}",
+            f"{role}={len(previous[role])}",
             role,
         )
-        check_deployment(selected[: index + 1])
+        check_deployment(selected[: index + 1], replacing=role)
 
 
 if __name__ == "__main__":

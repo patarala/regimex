@@ -28,6 +28,7 @@ def write_acceptances(path: Path, phase: str, identities: list[int], count: int)
         ([1, 2], 2, None),
         ([1, 2, 1, 3], 4, "4 acceptances reused 3 unique analysis IDs"),
         ([1, 2], 3, "expected 3 acceptance records, found 2"),
+        ([1], True, "integer acceptance count"),
     ],
 )
 def test_phase_checks_acceptance_marks_across_virtual_users(
@@ -326,6 +327,7 @@ def test_interrupted_cell_preserves_evidence_from_intact_files(tmp_path: Path) -
         (cell / name).write_bytes(b'{"')
     (cell / "envelope.json").write_text('{"peak_bytes":1234}')
     (cell / "sustained-points.jsonl").write_bytes(
+        b'null\n{"type":"Point","metric":"http_req_failed"}\n'
         b'{"type":"Point","metric":"http_req_failed",'
         b'"data":{"value":1,"tags":{"name":"poll analysis","status":"503"}}}\n{"\xc3'
     )
@@ -510,3 +512,100 @@ def test_failed_journey_preserves_partial_counts_and_http_failure(
     assert report["http_failure_samples"] == [
         {"request": "poll analysis", "status": "0", "count": 1}
     ]
+
+
+def test_acceptances_ignore_unrelated_binary_console_output(tmp_path: Path) -> None:
+    collect = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_acceptances.py"))[
+        "collect_acceptances"
+    ]
+    write_acceptances(tmp_path, "parallel", [1], 1)
+    log = tmp_path / "parallel-console.log"
+    log.write_bytes(b"diagnostic: \xff\n" + log.read_bytes())
+    collect(tmp_path, "parallel")
+    assert str(UUID(int=1)) in (tmp_path / "jobs.jsonl").read_text()
+
+
+def test_partially_typed_k6_metrics_leave_other_measurements_available(tmp_path: Path) -> None:
+    pytest.importorskip("psycopg")
+    failed = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_stand.py"))["failed_cell"]
+    (tmp_path / "sustained.json").write_text(
+        '{"metrics":{"http_req_failed":null,"analyses_verified":{"count":4}}}'
+    )
+    (tmp_path / "timings.json").write_text('{"phases":null}')
+    row = failed(tmp_path, "sustained", 512, 2)
+    assert row["completed"] == 4 and row["http_failures"] is None
+    assert set(row["unreadable_artifacts"]) == {"sustained.json", "timings.json"}
+
+
+@pytest.mark.parametrize("phase", ["sustained", "journey-browse"])
+def test_failed_cell_reports_the_readable_parts_of_nested_timing_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    pytest.importorskip("psycopg")
+    scripts = Path(__file__).parents[1] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    stand = runpy.run_path(str(scripts / "load_stand.py"))
+    cell = tmp_path / f"{phase}-512-2w"
+    cell.mkdir()
+    (cell / ("k6.log" if phase.startswith("journey-") else f"{phase}-k6.log")).touch()
+    (cell / "timings.json").write_text(
+        json.dumps(
+            {
+                "phases": {
+                    phase: {
+                        "median_ms": None,
+                        "by_predictor": {
+                            "cold": {"complete": 2, "median_ms": {"model_load": 6, "report": []}},
+                            "warm": {"complete": False, "median_ms": "truncated"},
+                            "other": [],
+                        },
+                    },
+                    "another": {"median_ms": {"queue_wait": 4}, "by_predictor": 1},
+                }
+            }
+        )
+    )
+    with (
+        pytest.raises(RuntimeError, match="k6 stopped"),
+        stand["record_cell"](tmp_path, [], 1, phase, 512, 2),
+    ):
+        raise RuntimeError("k6 stopped")
+    (row,) = json.loads((tmp_path / "comparison.json").read_bytes())
+    assert row["unreadable_artifacts"] == ["timings.json"]
+    assert row["predictor_timings"][phase] == {
+        "cold": {"complete": 2, "median_ms": {"model_load": 6, "report": None}},
+        "warm": {"complete": None, "median_ms": {}},
+    }
+    markdown = (tmp_path / "comparison.md").read_text()
+    assert "# Failed load comparison" in markdown and "Could not read timings.json." in markdown
+    assert f"| {phase} | 512 | 2 | cold | 2 | unavailable | 6.0 | unavailable |" in markdown
+    assert f"| {phase} | 512 | 2 | warm | unavailable |" in markdown
+    if phase.startswith("journey-"):
+        assert row["stage_groups"] == {phase: {}, "another": {"queue_wait": 4}}
+        assert "| another | 512 | 2 | 4.0 |" in markdown
+    else:
+        assert row["median_stage_ms"] == {}
+
+
+def test_live_load_results_stay_readable_until_the_next_complete_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("psycopg")
+    publish = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_stand.py"))[
+        "publish_text"
+    ]
+    path = tmp_path / "comparison.json"
+    old = '{"completed":1}'
+    publish(path, old)
+
+    def interrupted(staged: Path, destination: Path) -> None:
+        assert destination.read_text() == old
+        assert staged.read_text() == '{"completed":2}'
+        raise OSError("interrupted publication")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", interrupted)
+        with pytest.raises(OSError, match="interrupted publication"):
+            publish(path, '{"completed":2}')
+    assert list(tmp_path.iterdir()) == [path]
+    assert path.read_text() == old
