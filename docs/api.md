@@ -596,6 +596,8 @@ settings are rejected. See [metrics](quality.md).
 
 ## Health and error handling
 
+The three health endpoints accept `GET` and `HEAD` and send `Cache-Control: no-store`.
+Use `HEAD` for a status-only load-balancer probe.
 `/health/live` checks the API process. `/health/ready` checks that the database
 accepts writes, has the expected schema and has finished any restore.
 `/health/models` also validates the active model's stored

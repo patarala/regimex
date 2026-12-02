@@ -36,6 +36,11 @@ at least half their union (IoU ≥ 0.50). The evaluator takes the largest set
 of one-to-one matches. A missed reference lowers recall, and an extra predicted
 interval lowers precision.
 
+In the comparison report, a dash in the precision column means the model never
+predicted that direction. A dash in recall means the reference contains no
+intervals or steps of that direction. The displayed counts give the denominator.
+All three directions still contribute to macro-F1 under the recorded zero-support policy.
+
 New evaluation reports also score the same predictions at **IoU ≥ 0.75**.
 Compare this value (`strict_segment_metrics.macro_f1`) with the primary score
 to see how often a direction was found with close agreement on its extent.

@@ -140,6 +140,8 @@ services:
   api-standby:
     <<: *api-service
     profiles: [standby]
+    # The standby joins an already migrated installation.
+    depends_on: {}
     ports: ["${REGIMEX_BIND_ADDRESS:-127.0.0.1}:${REGIMEX_STANDBY_PORT:-8444}:8000"]
 
   analysis-worker:

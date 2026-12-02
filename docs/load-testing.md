@@ -81,6 +81,8 @@ for example `--profile uploads`.
 | `uploads` | Concurrently upload a short and a long export for both owners. Repeat the four uploads, check ownership and stable snapshot IDs, then analyse two of the snapshots. |
 
 The runner generates new seeds for each scenario and records them in `inputs.json`.
+Each verified-job marker identifies the scenario, owner and input kind. The runner
+checks those fields before attributing a completion to the scenario.
 A burst defaults to four submissions per owner. The stand accepts
 `--burst-per-owner 2` through `12`. If a later request fails, each scenario
 checks the jobs it has already admitted and reports the original failure.

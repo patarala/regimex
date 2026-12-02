@@ -75,6 +75,22 @@ def test_effective_compose_storage(compose: list[str], s3: bool) -> None:
     assert api["environment"]["REGIMEX_HTTP_CONNECTION_LIMIT"] == "20"
     assert str(api["ports"][0]["published"]) == "12443"
     standby = services["api-standby"]
+    standby_services = subprocess.check_output(
+        [
+            *compose,
+            "--env-file",
+            os.devnull,
+            *files,
+            "--profile",
+            "standby",
+            "config",
+            "--services",
+        ],
+        cwd=ROOT,
+        env=env,
+        text=True,
+    )
+    assert standby_services.splitlines() == ["api-standby"]
     assert standby["profiles"] == ["standby"]
     assert str(standby["ports"][0]["published"]) != str(api["ports"][0]["published"])
     for field in (
