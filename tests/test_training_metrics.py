@@ -188,7 +188,6 @@ def test_incomplete_or_rewound_histories_cannot_invent_stopping_reasons(tmp_path
         manifest, "tcn", TrainingPolicy(optimizer="adamw", seeds=(11, 23), epochs=3)
     )
     for steps in ((3, 2), (4,), (0,)):
-        history: dict[str, JsonValue] = {
-            "epochs": [*({"seed": 11, "epoch": step} for step in steps), {"seed": 23, "epoch": 3}]
-        }
-        assert not legacy_repeat_outcomes(spec, history)
+        epochs: list[JsonValue] = [{"seed": 11, "epoch": step} for step in steps]
+        epochs.append({"seed": 23, "epoch": 3})
+        assert not legacy_repeat_outcomes(spec, {"epochs": epochs})
