@@ -6,6 +6,7 @@ import html
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import cache
 from importlib.metadata import version
 
 from regimex.analysis_result import AnalysisResult
@@ -126,8 +127,7 @@ def validate_analysis_result(
     # Revalidation prevents a mutated nested dict or model_copy bypass from
     # converting an invalid provenance object into a trusted report.
     export = _verified_export(export)
-    grid = SnapshotGrid.from_export(export, experiment_id=export.content_sha256)
-    return export, _result_for_export(export, grid, result, result_sha256)
+    return export, result_for_verified_export(export, result, result_sha256=result_sha256)
 
 
 def _verified_export(export: ExportV2) -> ExportV2:
@@ -137,9 +137,10 @@ def _verified_export(export: ExportV2) -> ExportV2:
     return parse_export_v2(data)
 
 
-def _result_for_export(
-    export: ExportV2, grid: SnapshotGrid, result: AnalysisResult | bytes, result_sha256: str
+def result_for_verified_export(
+    export: ExportV2, result: AnalysisResult | bytes, *, result_sha256: str
 ) -> AnalysisResult:
+    """Check result bytes, model identity, intervals and statistics against a verified snapshot."""
     # A committed digest covers the stored numeric spelling, including integer probabilities.
     result_bytes = (
         result if isinstance(result, bytes) else json_bytes(result.model_dump(mode="json"))
@@ -167,7 +168,7 @@ def _result_for_export(
         intervals=tuple(
             interval for sequence in result.sequences for interval in sequence.intervals
         ),
-    ).validate_for(grid)
+    ).validate_for(SnapshotGrid.from_export(export, experiment_id=export.content_sha256))
     return result
 
 
@@ -175,7 +176,11 @@ def render_analysis_report(
     export: ExportV2, result: AnalysisResult, *, result_sha256: str
 ) -> RenderedReport:
     """Render the whole requested snapshot with its verified saved predictions."""
-    export, result = validate_analysis_result(export, result, result_sha256=result_sha256)
+    return render_snapshot_report(_verified_export(export), result, result_sha256=result_sha256)
+
+
+@cache
+def _plotly_runtime() -> tuple[bytes, str, str]:
     # Plotly stays optional for CLI/API startup. Missing visualization capability
     # fails this worker attempt explicitly, before the result is published.
     try:
@@ -188,6 +193,15 @@ def render_analysis_report(
     plotly_version = version("plotly")
     if "</script" in plotly_js.lower():
         raise ObjectIntegrityError("embedded plotting runtime contains an unsafe HTML delimiter")
+    return plotly_js.encode("utf-8"), plotly_version, _hash_source(plotly_js)
+
+
+def render_snapshot_report(
+    export: ExportV2, result: AnalysisResult | bytes, *, result_sha256: str
+) -> RenderedReport:
+    """Render a verified input snapshot with its digest-bound prediction."""
+    result = result_for_verified_export(export, result, result_sha256=result_sha256)
+    plotly_js, plotly_version, plotly_hash = _plotly_runtime()
     template = report_assets("analysis-report.html")
     css = report_assets("report-theme.css", "analysis-report.css")
     script = report_assets(
@@ -242,14 +256,13 @@ def render_analysis_report(
     csp = (
         "default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; "
         "img-src data: blob:; style-src 'unsafe-inline'; script-src "
-        + " ".join(_hash_source(item) for item in (plotly_js, payload, script))
+        + " ".join((plotly_hash, _hash_source(payload), _hash_source(script)))
     )
     replacements = {
         "@@LICENSES@@": license_notices(include_plotly=True),
         "@@CSP@@": html.escape(csp, quote=True),
         "@@CSS@@": css,
         "@@TITLE@@": html.escape(str(result.analysis_id)),
-        "@@PLOTLY@@": plotly_js,
         "@@PAYLOAD@@": payload,
         "@@SCRIPT@@": script,
         "@@INTERVALS@@": _interval_table(result),
@@ -257,8 +270,9 @@ def render_analysis_report(
     }
     # Substitute once: user identifiers may themselves contain template tokens.
     # Replacing sequentially could otherwise corrupt JSON or inject later assets.
-    template = re.sub(r"@@[A-Z_]+@@", lambda match: replacements[match[0]], template)
-    rendered = template.encode("utf-8")
+    encoded = {key.encode("ascii"): value.encode("utf-8") for key, value in replacements.items()}
+    encoded[b"@@PLOTLY@@"] = plotly_js
+    rendered = re.sub(rb"@@[A-Z_]+@@", lambda match: encoded[match[0]], template.encode("utf-8"))
     if len(rendered) > MAX_REPORT_BYTES:
         raise ObjectCapacityError("the complete offline report exceeds its 16 MiB object limit")
     return RenderedReport(rendered, REPORT_RENDERER_VERSION, plotly_version)

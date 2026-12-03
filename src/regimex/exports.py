@@ -7,9 +7,10 @@ enforced by the application. Its digest covers canonical content, not JSON layou
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass
-from decimal import Decimal
 from fractions import Fraction
+from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
@@ -92,14 +93,14 @@ class InstrumentUnits(StrictModel):
 
 
 def decimal_places(value: float) -> int:
-    # Decimal.normalize() could round significant digits under the caller's context.
-    decimal = Decimal(str(value)).as_tuple()
-    places = max(0, -int(decimal.exponent))
-    for digit in reversed(decimal.digits):
-        if digit != 0 or places == 0:
-            break
-        places -= 1
-    return places
+    """Count fractional places in the decimal spelling used for this finite value."""
+    if value.is_integer():
+        return 0
+    if not math.isfinite(value):
+        raise ValueError("precision requires a finite number")
+    coefficient, _, exponent = str(value).partition("e")
+    places = len(coefficient.partition(".")[2].rstrip("0"))
+    return max(0, places - int(exponent)) if exponent else places
 
 
 def _check_precision(value: float | None, places: int) -> None:
@@ -228,6 +229,8 @@ class ExportPayloadV2(StrictModel):
         previous_price: dict[str, float | None] = {
             identifier: instrument.initial_price for identifier, instrument in instruments.items()
         }
+        # Quotes and volumes recur across bins. Discard cached values after this grid.
+        check_precision = lru_cache(maxsize=256)(_check_precision)
         for row in self.observations:
             identifier = row.instrument_id
             if identifier not in instruments or row.step >= self.time_grid.step_count:
@@ -238,9 +241,9 @@ class ExportPayloadV2(StrictModel):
             self._validate_capabilities(row)
             units = instruments[identifier].units
             for price in (row.last_price, row.best_bid, row.best_ask):
-                _check_precision(price, units.price_decimal_places)
+                check_precision(price, units.price_decimal_places)
             for volume in (row.trade_volume, row.buy_order_volume, row.sell_order_volume):
-                _check_precision(volume, units.volume_decimal_places)
+                check_precision(volume, units.volume_decimal_places)
             known_price = previous_price[identifier]
             if (
                 row.price_state == "carried"
@@ -292,7 +295,8 @@ class ExportPayloadV2(StrictModel):
                 raise ValueError("complete historical quotes cannot contain unknown sides")
 
 
-def _content_digest(payload: ExportPayloadV2) -> str:
+def export_content_sha256(payload: ExportPayloadV2) -> str:
+    """Hash the validated payload using the canonical wire representation."""
     content = payload.model_dump(mode="json", exclude={"content_sha256"})
     canonical = json.dumps(content, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     return hashlib.sha256(canonical).hexdigest()
@@ -309,7 +313,7 @@ class ExportV2(ExportPayloadV2):
 
     @model_validator(mode="after")
     def immutable_content(self) -> Self:
-        if self.content_sha256 != _content_digest(self):
+        if self.content_sha256 != export_content_sha256(self):
             raise ValueError("export content SHA-256 mismatch")
         return self
 
@@ -336,7 +340,8 @@ class SnapshotGrid:
 def seal_export(payload: ExportPayloadV2) -> ExportV2:
     """Create a checked immutable snapshot; assigning unique identities is external."""
     return ExportV2(
-        **payload.model_dump(exclude={"content_sha256"}), content_sha256=_content_digest(payload)
+        **payload.model_dump(exclude={"content_sha256"}),
+        content_sha256=export_content_sha256(payload),
     )
 
 

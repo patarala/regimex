@@ -8,9 +8,9 @@ import numpy as np
 from pydantic import JsonValue
 
 from regimex.analysis_result import AnalysisResult, PredictionSequence
-from regimex.directions import DIRECTION_NAMES, DirectionAnnotations
+from regimex.directions import DIRECTION_NAMES
 from regimex.evaluation import probabilities_valid
-from regimex.exports import ExportV2, SnapshotGrid, load_export_v2
+from regimex.exports import ExportV2, export_content_sha256, load_export_v2
 from regimex.model_bundles import ModelBundle, verify_model_bundle
 from regimex.model_contracts import LoadedPredictor, ModelBackend, ObservationInputs
 from regimex.model_registry import ArchitectureRegistry, InferenceRuntime, RegistryError
@@ -114,12 +114,6 @@ def _predict_analysis(
             )
         )
         start = stop
-    # This validates predictions only; no automatic reference is read or scored.
-    DirectionAnnotations(
-        experiment_id=export.content_sha256,
-        policy_config=predictor.analysis.model_dump(mode="json"),
-        intervals=tuple(item for sequence in sequences for item in sequence.intervals),
-    ).validate_for(SnapshotGrid.from_export(export, experiment_id=export.content_sha256))
     assert analysis.operation.model is not None
     result = AnalysisResult(
         analysis_id=analysis.analysis_id,
@@ -171,7 +165,7 @@ def compute(
     payload: dict[str, JsonValue], root: Path, *, resident: ResidentPredictor | None = None
 ) -> dict[str, JsonValue]:
     """Read private materialized inputs; the child has no database or storage client."""
-    from regimex.application.report import render_analysis_report
+    from regimex.application.report import render_snapshot_report
 
     export = load_export_v2(root / "export.json")
     snapshot = SnapshotRecord.model_validate_json(json_bytes(payload["snapshot"]))
@@ -211,7 +205,11 @@ def compute(
     # The supervisor uses this private output to observe the handoff to rendering.
     (root / "analysis-result.json").write_bytes(result_bytes)
     report_started = time.perf_counter_ns()
-    rendered = render_analysis_report(export, result, result_sha256=result_sha256)
+    # The backend received the observation objects. Bind the report to the snapshot
+    # originally read from storage even if a backend modified one of those rows.
+    if export_content_sha256(export) != snapshot.content_sha256:
+        raise ValueError("the predictor modified the input snapshot")
+    rendered = render_snapshot_report(export, result_bytes, result_sha256=result_sha256)
     report_finished = time.perf_counter_ns()
     (root / "analysis-report.html").write_bytes(rendered.html)
     return {

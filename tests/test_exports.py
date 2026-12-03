@@ -14,6 +14,7 @@ from regimex.exports import (
     ExportPayloadV2,
     ExportV2,
     ModelTimeGrid,
+    decimal_places,
     load_export_v2,
     parse_export_v2,
     seal_export,
@@ -215,6 +216,14 @@ def test_grid_validation_is_independent_of_the_callers_decimal_context() -> None
     with localcontext() as context:
         context.prec = 2
         assert ModelTimeGrid.model_validate_json(json.dumps(grid)).step_count == 3
+
+
+@pytest.mark.parametrize(
+    ("value", "places"),
+    [(0.0, 0), (12.125, 3), (0.0001, 4), (1e-5, 5), (1.25e-20, 22), (5e-324, 324), (1e30, 0)],
+)
+def test_unit_precision_follows_the_canonical_decimal_spelling(value: float, places: int) -> None:
+    assert decimal_places(value) == places
 
 
 @pytest.mark.parametrize("field", ["initial_price", "last_price", "trade_volume"])

@@ -7,12 +7,12 @@ from typing import TYPE_CHECKING
 
 from regimex.application.report import (
     _hash_source,
-    _result_for_export,
     _script_json,
     _verified_export,
+    result_for_verified_export,
 )
 from regimex.directions import DirectionInterval
-from regimex.exports import ExportObservation, ExportV2, SnapshotGrid
+from regimex.exports import ExportObservation, ExportV2
 from regimex.infrastructure.object_store import ObjectCapacityError, ObjectIntegrityError
 from regimex.model_registry import canonical_architecture_id
 from regimex.report_assets import report_assets
@@ -103,9 +103,8 @@ def render_analysis_comparison(
     rendering boundary. SVG rendering needs no scientific or plotting packages.
     """
     export = _verified_export(export)
-    checked_grid = SnapshotGrid.from_export(export, experiment_id=export.content_sha256)
-    first = _result_for_export(export, checked_grid, first, first_sha256)
-    second = _result_for_export(export, checked_grid, second, second_sha256)
+    first = result_for_verified_export(export, first, result_sha256=first_sha256)
+    second = result_for_verified_export(export, second, result_sha256=second_sha256)
     if first.snapshot_id != second.snapshot_id:
         raise ObjectIntegrityError("comparison analyses must belong to the same saved snapshot")
     if first.analysis_id == second.analysis_id:

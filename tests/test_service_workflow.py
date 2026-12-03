@@ -1103,7 +1103,7 @@ def test_analysis_reports_rendering_during_render_and_verification_afterward(
     queued = service.submit_analysis(owner, snapshot.snapshot_id, idempotency_key="progress")
     operation_id = queued.operation.operation_id
     stages = []
-    render = report.render_analysis_report
+    render = report.render_snapshot_report
     read_output = analysis_worker._read_output
     verify_report = analysis_worker._verify_report
 
@@ -1119,7 +1119,7 @@ def test_analysis_reports_rendering_during_render_and_verification_afterward(
             stages.append(service.repository.get_operation(owner, operation_id).stage)
             return render(*args, **kwargs)
 
-        monkeypatch.setattr(report, "render_analysis_report", observe_render)
+        monkeypatch.setattr(report, "render_snapshot_report", observe_render)
         return analysis_computation.compute(payload, root)
 
     def verify(path: Path, limit: int, digest: str) -> bytes:

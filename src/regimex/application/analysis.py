@@ -227,9 +227,9 @@ def run_analysis(
                 )
                 heartbeat.check("verifying")
                 result_bytes = _read_output(result_path, MAX_INPUT_BYTES, files.result_sha256)
-                from regimex.application.report import validate_analysis_result
+                from regimex.application.report import result_for_verified_export
 
-                _, result = validate_analysis_result(
+                result = result_for_verified_export(
                     export, result_bytes, result_sha256=files.result_sha256
                 )
                 if (
