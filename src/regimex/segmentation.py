@@ -3,6 +3,7 @@
 import math
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from itertools import pairwise, permutations
 from sys import float_info
 
 import numpy as np
@@ -34,6 +35,7 @@ from regimex.observation_availability import known_no_executions
 
 # Keep a batch's candidate scores under 512 KiB unless one endpoint alone needs more.
 _DECODER_COST_BUFFER_ELEMENTS = 65_536
+_MIN_DECODER_PROBABILITY = 1e-12
 
 
 def eligible_mask(
@@ -450,35 +452,145 @@ def _competitive_starts(
     return candidates[keep]
 
 
+def _pointwise_path_is_optimal(
+    losses: NDArray[np.float64],
+    known: NDArray[np.int64] | None,
+    boundaries: NDArray[np.int64],
+    config: AnalysisConfig,
+    tolerance: float,
+) -> bool:
+    lengths = np.diff(boundaries)
+    if np.any(lengths < max(config.min_duration, config.minimum_observations)):
+        return False
+    if known is not None:
+        counts = np.diff(known[boundaries])
+        if np.any(counts < config.minimum_observations) or np.any(
+            counts / lengths < config.minimum_price_coverage
+        ):
+            return False
+    ordered = np.sort(losses, axis=1)
+    margins = ordered[:, 1] - ordered[:, 0]
+    if margins.min() <= tolerance:
+        return False
+    # A path that visits the winning label in every run must switch at least
+    # as often. Missing a run can save at most its two neighboring switches,
+    # but sacrifices at least the sum of its pointwise margins.
+    smallest_run_gap = float(np.add.reduceat(margins, boundaries[:-1]).min())
+    return (smallest_run_gap - tolerance) / 2 > config.decoder_switch_penalty
+
+
+def _possible_switches(
+    losses: NDArray[np.float64],
+    known: NDArray[np.int64],
+    changes: NDArray[np.int64],
+    config: AnalysisConfig,
+    minimum: int,
+    tolerance: float,
+) -> NDArray[np.int64]:
+    """Keep every boundary that can beat a feasible path, including numerical ties."""
+    size = len(losses)
+    width = max(minimum, config.minimum_observations)
+    # Subtract the unconstrained best loss at each step. The remaining loss and
+    # switch penalties are nonnegative, so any feasible path gives an upper bound.
+    regret = np.vstack(
+        (
+            np.zeros((1, losses.shape[1])),
+            np.cumsum(losses - losses.min(axis=1, keepdims=True), axis=0),
+        )
+    )
+    bound = regret[-1].min()
+    cuts = [0]
+    for boundary in changes:
+        if boundary - cuts[-1] >= width and size - boundary >= width:
+            cuts.append(int(boundary))
+    cuts.append(size)
+    if len(cuts) > 2:
+        counts = np.diff(known[cuts])
+        if np.all(
+            (counts >= config.minimum_observations)
+            & (counts / np.diff(cuts) >= config.minimum_price_coverage)
+        ):
+            costs = np.diff(regret[cuts], axis=0)
+            labels = costs.argmin(axis=1)
+            switches = np.count_nonzero(labels[1:] != labels[:-1])
+            if not switches or config.decoder_switch_penalty <= bound / switches:
+                bound = min(
+                    bound, costs.min(axis=1).sum() + config.decoder_switch_penalty * switches
+                )
+
+    # A switch has two different classes on its flanks for at least width steps.
+    # Even granting perfect predictions elsewhere, those costs and one switch
+    # must fit within the bound. Check this necessary condition for all positions.
+    positions = np.arange(width, size - width + 1, dtype=np.int64)
+    left = regret[positions] - regret[positions - width]
+    right = regret[positions + width] - regret[positions]
+    best = np.full(len(positions), np.inf)
+    for previous_label, next_label in permutations(range(losses.shape[1]), 2):
+        np.minimum(best, left[:, previous_label] + right[:, next_label], out=best)
+    keep: NDArray[np.bool_] = best <= (bound - config.decoder_switch_penalty) + tolerance
+    return positions[keep]
+
+
 def _decode_block(
     probabilities: NDArray[np.float64],
-    observations: tuple[Observation, ...],
+    known: NDArray[np.int64] | None,
     config: AnalysisConfig,
 ) -> list[tuple[int, int, Direction]]:
     size = len(probabilities)
-    losses = -np.log(np.maximum(probabilities, 1e-12))
     label_count = len(DIRECTION_NAMES)
-    cumulative = np.vstack((np.zeros((1, label_count)), np.cumsum(losses, axis=0))).T.copy()
     minimum = min(size, config.min_duration)
-    known = np.concatenate(
-        (
-            np.zeros(1, dtype=np.int64),
-            np.cumsum([row.last_price is not None for row in observations]),
-        )
-    )
-    if known[-1] < config.minimum_observations or known[-1] / size < config.minimum_price_coverage:
+    price_count = size if known is None else int(known[-1])
+    if (
+        price_count < config.minimum_observations
+        or price_count / size < config.minimum_price_coverage
+    ):
         raise ValueError("scores cannot be decoded with the observation constraints")
-    if size < 2 * minimum or known[-1] < 2 * config.minimum_observations:
+    # A path has at most size segments. Cover the rounding error of the original
+    # prefix sums, path additions, and regret bounds before excluding any switch.
+    maximum_cost = max(-math.log(_MIN_DECODER_PROBABILITY) * size, config.decoder_switch_penalty)
+    tolerance = 64 * float_info.epsilon * size * maximum_cost
+    winners = probabilities.argmax(axis=1)
+    changes = np.flatnonzero(winners[:-1] != winners[1:]) + 1
+    unsplit = not len(changes) and config.decoder_switch_penalty > tolerance
+    if unsplit:
+        winner = int(winners[0])
+        first = probabilities[0]
+        # A probability margin lower-bounds the log-loss margin. If an earlier
+        # class could tie in the cumulative sums, use their original arithmetic.
+        if winner == 0 or first[winner] - first[:winner].max() > tolerance:
+            return [(0, size, Direction(DIRECTION_NAMES[winner]))]
+    losses = -np.log(np.maximum(probabilities, _MIN_DECODER_PROBABILITY))
+    can_split = size >= 2 * minimum and price_count >= 2 * config.minimum_observations
+    if can_split and len(changes):
+        boundaries = np.r_[0, changes, size]
+        if _pointwise_path_is_optimal(losses, known, boundaries, config, tolerance):
+            return [
+                (int(start), int(stop), Direction(DIRECTION_NAMES[winners[start]]))
+                for start, stop in pairwise(boundaries)
+            ]
+    cumulative = np.vstack((np.zeros((1, label_count)), np.cumsum(losses, axis=0))).T.copy()
+    if unsplit or not can_split:
         return [(0, size, Direction(DIRECTION_NAMES[int(cumulative[:, -1].argmin())]))]
-
-    starts = np.zeros((size + 1, label_count), dtype=np.int64)
+    all_prices_known = known is None
+    if known is None:
+        known = np.arange(size + 1, dtype=np.int64)
+    possible = _possible_switches(losses, known, changes, config, minimum, tolerance)
+    if not len(possible):
+        return [(0, size, Direction(DIRECTION_NAMES[int(cumulative[:, -1].argmin())]))]
+    sparse = 2 * len(possible) < size
+    grid = np.r_[0, possible, size] if sparse else np.arange(size + 1)
+    eligible_after = (
+        _always_eligible_after(known, minimum, config) if not sparse and size >= 256 else None
+    )
+    if sparse:
+        known = known[grid]
+        cumulative = cumulative[:, grid]
+    starts = np.zeros((len(grid), label_count), dtype=np.int64)
     # At each possible split, cache the cheapest predecessor distinct from the
     # next label. Its cost and class are independent of the end of the new interval.
-    previous_cost = np.full((label_count, size + 1), np.inf)
-    previous_label = np.zeros((label_count, size + 1), dtype=np.int64)
-    steps = np.arange(size + 1)
-    all_prices_known = known[-1] == size
-    eligible_after = _always_eligible_after(known, minimum, config) if size >= 256 else None
+    previous_cost = np.full((label_count, len(grid)), np.inf)
+    previous_label = np.zeros((label_count, len(grid)), dtype=np.int64)
+    steps = np.arange(len(grid))
     retained = steps[:0]
     # The offset comparison reassociates two additions and a subtraction. All finite
     # prefix optima are bounded above by the unsplit cost. Keep near-ties and score
@@ -490,27 +602,37 @@ def _decode_block(
     )
     # Each split precedes its endpoint by at least minimum steps. Endpoints within
     # that distance share only already-computed predecessors and can run together.
-    first_stop = minimum
-    while first_stop <= size:
-        new_start = max(minimum, first_stop - minimum)
+    first_candidate = int(grid.searchsorted(minimum))
+    first_stop = next_candidate = first_candidate
+    while first_stop < len(grid):
+        independent_end = (
+            int(grid.searchsorted(grid[first_stop] + minimum))
+            if sparse
+            else min(first_stop + minimum, len(grid))
+        )
         max_candidates = (
-            first_stop if eligible_after is None else len(retained) + first_stop - new_start
+            first_stop if eligible_after is None else len(retained) + first_stop - next_candidate
         )
-        batch_size = min(
-            minimum, max(1, _DECODER_COST_BUFFER_ELEMENTS // (label_count * max(1, max_candidates)))
-        )
-        end = min(first_stop + batch_size, size + 1)
+        batch_size = max(1, _DECODER_COST_BUFFER_ELEMENTS // (label_count * max(1, max_candidates)))
+        end = min(first_stop + batch_size, independent_end)
         stops = steps[first_stop:end]
+        stop_positions = grid[first_stop:end]
+        known_at_stop = known[first_stop:end]
         end_cost = cumulative[:, first_stop:end].T
-        eligible = (known[stops] >= config.minimum_observations) & (
-            known[stops] / stops >= config.minimum_price_coverage
+        eligible = (known_at_stop >= config.minimum_observations) & (
+            known_at_stop / stop_positions >= config.minimum_price_coverage
         )
         cost = np.where(eligible[:, None], end_cost, np.inf)
-        candidates: slice | NDArray[np.int64] = slice(minimum, end - minimum)
+        limit = (
+            int(grid.searchsorted(stop_positions[-1] - minimum, side="right"))
+            if sparse
+            else end - minimum
+        )
+        candidates: slice | NDArray[np.int64] = slice(first_candidate, limit)
         candidate_steps = steps[candidates]
         if eligible_after is not None and len(candidate_steps):
             retained = _competitive_starts(
-                np.concatenate((retained, steps[new_start : end - minimum])),
+                np.concatenate((retained, steps[next_candidate:limit])),
                 previous_cost,
                 cumulative,
                 eligible_after,
@@ -524,12 +646,13 @@ def _decode_block(
                 eligible_after = None
                 continue
             candidates = candidate_steps = retained
+            next_candidate = limit
         if len(candidate_steps):
-            lengths = stops[:, None] - candidate_steps
+            lengths = stop_positions[:, None] - (grid[candidates] if sparse else candidate_steps)
             if all_prices_known:
                 sufficient = lengths >= max(minimum, config.minimum_observations)
             else:
-                counts = known[stops, None] - known[candidates]
+                counts = known_at_stop[:, None] - known[candidates]
                 sufficient = (
                     (lengths >= minimum)
                     & (counts >= config.minimum_observations)
@@ -556,11 +679,11 @@ def _decode_block(
     result = []
     if not np.isfinite(cost[-1]).any():
         raise ValueError("scores cannot be decoded with the observation constraints")
-    stop = size
+    stop = len(grid) - 1
     label = int(np.argmin(cost[-1]))
     while stop:
         start = int(starts[stop, label])
-        result.append((start, stop, Direction(DIRECTION_NAMES[label])))
+        result.append((int(grid[start]), int(grid[stop]), Direction(DIRECTION_NAMES[label])))
         label = int(previous_label[label, start])
         stop = start
     result.reverse()
@@ -586,23 +709,34 @@ class DecoderGrid:
 
     observations: tuple[Observation, ...]
     config: AnalysisConfig
-    _blocks: tuple[tuple[int, int, IntervalStatus], ...] = field(
+    _blocks: tuple[tuple[int, int, IntervalStatus, NDArray[np.int64] | None], ...] = field(
         init=False, repr=False, compare=False
     )
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "_blocks", observation_blocks(self.observations, self.config))
+        blocks = []
+        for start, stop, status in observation_blocks(self.observations, self.config):
+            known = None
+            rows = self.observations[start:stop]
+            if status == "observed" and any(row.last_price is None for row in rows):
+                # Cache incomplete price coverage across checkpoints. A complete block
+                # has exactly as many prices as steps and needs no additional storage.
+                known = np.empty(stop - start + 1, dtype=np.int64)
+                known[0] = 0
+                known[1:] = [r.last_price is not None for r in rows]
+                np.cumsum(known, out=known)
+                known.setflags(write=False)
+            blocks.append((start, stop, status, known))
+        object.__setattr__(self, "_blocks", tuple(blocks))
 
     def _ranges(
         self, scores: NDArray[np.float64]
     ) -> Iterator[tuple[int, int, Direction | None, IntervalStatus]]:
-        for start, stop, status in self._blocks:
+        for start, stop, status, known in self._blocks:
             if status != "observed":
                 yield start, stop, None, status
                 continue
-            for left, right, direction in _decode_block(
-                scores[start:stop], self.observations[start:stop], self.config
-            ):
+            for left, right, direction in _decode_block(scores[start:stop], known, self.config):
                 yield start + left, start + right, direction, status
 
     def spans_from_validated(self, scores: NDArray[np.float64]) -> tuple[DirectionSpan, ...]:

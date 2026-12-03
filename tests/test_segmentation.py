@@ -643,6 +643,53 @@ def test_decoder_matches_exhaustive_split_search(
     )
 
 
+@pytest.mark.parametrize("with_gaps", [False, True])
+def test_sparse_switches_preserve_duration_coverage_and_original_steps(with_gaps: bool) -> None:
+    # Short excursions around a reversal make the pointwise best path infeasible.
+    direction = np.repeat([0, 2, 1, 0, 1, 2], [71, 3, 5, 6, 79, 76])
+    scores = np.full((len(direction), 3), 0.02)
+    scores[np.arange(len(scores)), direction] = 0.96
+    prices = [
+        None if with_gaps and 56 <= step < 100 and step % 3 else 100.0
+        for step in range(len(direction))
+    ]
+    config = AnalysisConfig(min_duration=10, minimum_observations=14, minimum_price_coverage=0.75)
+    cumulative = np.vstack((np.zeros(3), np.cumsum(-np.log(scores), axis=0)))
+    expected = reference_duration_path(cumulative.tolist(), prices, config)
+    assert 2 <= len(expected) < 6
+    intervals = segmentation.decode(scores, experiment(prices).observations, config)
+    assert tuple((i.start, i.stop, i.direction) for i in intervals) == expected
+
+
+@pytest.mark.parametrize("middle_gain,kept", [(5.0, False), (7.0, True)])
+def test_omitting_a_middle_run_can_save_two_switch_penalties(
+    middle_gain: float, kept: bool
+) -> None:
+    config = AnalysisConfig(min_duration=32, decoder_switch_penalty=3)
+    weights = np.tile([0.96, 0.02, 0.02], (160, 1))
+    weights[64:96] = [1.0, math.exp(middle_gain / 32), 0.01]
+    scores = weights / weights.sum(axis=1, keepdims=True)
+    rows = experiment([100.0] * len(scores)).observations
+    expected = (
+        [(0, 64, Direction.SIDEWAYS), (64, 96, Direction.GROWTH), (96, 160, Direction.SIDEWAYS)]
+        if kept
+        else [(0, 160, Direction.SIDEWAYS)]
+    )
+    assert [
+        (i.start, i.stop, i.direction) for i in segmentation.decode(scores, rows, config)
+    ] == expected
+
+
+def test_uniform_winner_preserves_the_class_order_of_cumulative_costs() -> None:
+    # The second probability wins every step by one ULP. Its accumulated
+    # log loss can still round to exactly the first class's accumulated loss.
+    scores = np.tile([0.49, np.nextafter(0.49, 1.0), 0.02], (512, 1))
+    expected = tuple(Direction)[np.cumsum(-np.log(scores), axis=0)[-1].argmin()]
+    rows = experiment([100.0] * len(scores)).observations
+    spans = segmentation.decode_spans(scores, rows)
+    assert [(s.start, s.stop, s.direction) for s in spans] == [(0, 512, expected)]
+
+
 @pytest.mark.parametrize(
     "coverage,expected",
     [(math.nextafter(0.8, 0), (2, 11)), (0.8, (2, 11)), (math.nextafter(0.8, 1), (11, 12))],
