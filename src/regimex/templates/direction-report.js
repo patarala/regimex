@@ -20,12 +20,14 @@
     stats.price_change_percent == null && stats.first_price_step !== stats.last_price_step
       ? "out of range"
       : fmt(stats.price_change_percent);
+  const integer = new Intl.NumberFormat("en", {maximumFractionDigits: 0});
+  const decimal = new Intl.NumberFormat("en", {maximumFractionDigits: 2});
   const fmt = (value, digits = 2) =>
     value == null || !Number.isFinite(Number(value))
       ? "—"
       : value !== 0 && Math.abs(value) < 0.5 * 10 ** -digits
         ? Number(value).toExponential(2)
-        : Number(value).toLocaleString("en", {maximumFractionDigits: digits});
+        : (digits === 0 ? integer : decimal).format(value);
   const pct = (value) => {
     const label = fmt(value == null ? null : 100 * value);
     return value < 1 && label === "100" ? ">99.99" : label;
@@ -131,6 +133,10 @@
   let panelCount = 4;
   let current;
   let renderGeneration = 0;
+  let plottedGeneration = 0;
+  let plottedQuoteIndices = [];
+  const priceHover = (notes) => "Step %{x}<br>%{hovertext} · %{customdata}" +
+    (notes ? "%{text}" : "") + "<extra>Last transaction price</extra>";
   let compact;
   let focusedInterval;
   const pageSize = 100;
@@ -355,13 +361,9 @@
     const traces = [];
     function line(name, values, panel, color, extras = {}) {
       const suffix = panel ? String(panel + 1) : "";
-      // A single value between gaps has no line segment to draw.
-      const markerSizes = values.map((value, i) =>
-        value != null && values[i - 1] == null && values[i + 1] == null ? 5 : 0);
-      traces.push({
+      const trace = {
         type: "scatter",
-        mode: markerSizes.some((size) => size > 0) ? "lines+markers" : "lines",
-        marker: {color, size: markerSizes},
+        mode: "lines",
         name,
         x: steps,
         y: values,
@@ -373,14 +375,23 @@
         hovertext: values.map(value => value === null ? "" : String(value)),
         hovertemplate: "Step %{x}<br>%{hovertext}<extra>" + name + "</extra>",
         ...extras,
+      };
+      traces.push(trace);
+      // Only isolated observations need a marker; a full marker trace also creates invisible SVG nodes.
+      const isolated = isolatedObservationSteps(values);
+      if (isolated.length) traces.push({
+        type: "scatter", mode: "markers", name, showlegend: false, hoverinfo: "skip",
+        xaxis: trace.xaxis, yaxis: trace.yaxis, visible: trace.visible,
+        x: isolated.map(i => steps[i]), y: isolated.map(i => values[i]),
+        marker: {color, size: 5},
       });
     }
     line("Last transaction price", observations.last_price, 0, colors.price, {
       customdata: current.availability.price_state,
       text: overlay.notes,
-      hovertemplate: "Step %{x}<br>%{hovertext} · %{customdata}" +
-        (overlay.notes ? "%{text}" : "") + "<extra>Last transaction price</extra>",
+      hovertemplate: priceHover(overlay.notes),
     });
+    const firstQuote = traces.length;
     line("Best bid", observations.best_bid, 0, colors.growth, {
       line: { color: colors.growth, dash: "dot", width: 0.8 },
       visible: $("quotes").checked,
@@ -389,6 +400,7 @@
       line: { color: colors.decline, dash: "dash", width: 0.8 },
       visible: $("quotes").checked,
     });
+    const quoteIndices = Array.from({length: traces.length - firstQuote}, (_, i) => firstQuote + i);
     const returns = observations.last_price.map((price, index, prices) => {
       const previous = prices[index - 1];
       if (price == null || previous == null) return null;
@@ -525,6 +537,8 @@
       modeBarButtonsToRemove: ["toImage"],
     });
     if (generation !== renderGeneration) return;
+    plottedGeneration = generation;
+    plottedQuoteIndices = quoteIndices;
     if (predicted) {
       $("explorer").on("plotly_afterplot", alignTimeline);
       alignTimeline();
@@ -611,10 +625,25 @@
     const generation = renderGeneration;
     Plotly.relayout("explorer", change).catch(() => { if (generation === renderGeneration) update(); });
   };
-  $("quotes").onchange = () => update(true, true);
+  $("quotes").onchange = () => {
+    // A quote can be the only price. Rebuild that panel's empty-state annotation when needed.
+    if (renderGeneration !== plottedGeneration || !current.observations.last_price.some(v => v != null)) {
+      update(true, true);
+      return;
+    }
+    const generation = renderGeneration;
+    Plotly.restyle("explorer", "visible", $("quotes").checked, plottedQuoteIndices)
+      .catch(() => { if (generation === renderGeneration) update(true, true); });
+  };
   $("trend-pauses").onchange = () => {
     updatePauseList();
-    if ($("render-error").hidden) update(true, true);
+    if (!current.trend_pauses.length || !$("render-error").hidden) return;
+    if (plottedGeneration !== renderGeneration) { update(true, true); return; }
+    const pauses = $("trend-pauses").checked ? current.trend_pauses : [];
+    const overlay = trendPauseOverlay(pauses, current.steps.length, step => step - 0.5, colors.sideways);
+    const generation = renderGeneration;
+    updateTrendPauseOverlay($("explorer"), overlay, priceHover(overlay.notes))
+      .catch(() => { if (generation === renderGeneration) update(true, true); });
   };
   watchReportTheme(() => {
     setColors();

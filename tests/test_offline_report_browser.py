@@ -147,7 +147,8 @@ def test_model_comparison_tables_follow_system_theme_offline(browser: Any, tmp_p
     from regimex.comparison import render_model_comparison
 
     target = tmp_path / "models"
-    first, second = evaluation("baseline" + "x" * 100), evaluation("tcn")
+    first, second = evaluation("baseline"), evaluation("tcn")
+    first["model_version_id"] = "baseline" + "x" * 100
     second.pop("strict_segment_metrics")
     identifier = "exchange-run-with-shared-prefix-2026-26"
     for record in (first, second):
@@ -342,8 +343,10 @@ def test_trend_pauses_on_the_price_chart(browser: Any, tmp_path: Path, width: in
         page.locator("#pause-empty").wait_for()
         band.wait_for(state="detached")
         assert page.locator("#pause-list button").count() == 0
+        price.evaluate("p => { p.on('plotly_afterplot', () => p.dataset.redrawn = 'true'); }")
         toggle.uncheck()
         assert page.locator("#pause-empty").is_hidden()
+        assert price.get_attribute("data-redrawn") is None
         assert page.locator("#plot-error").is_hidden()
     finally:
         page.close()
@@ -603,6 +606,15 @@ def test_cli_pause_selection_keeps_zoom_on_instrument_change(browser: Any, tmp_p
         toggle = page.get_by_label("Pauses within trends")
         assert not toggle.is_checked()
         toggle.check()
+        graph = page.locator("#explorer")
+        page.evaluate("Plotly.Fx.hover('explorer', [{curveNumber: 0, pointNumber: 90}])")
+        assert "32 steps" in graph.locator(".hoverlayer").text_content()
+        direction_shapes = graph.evaluate("p => p.layout.shapes.filter(s => !s.name).length")
+        toggle.uncheck()
+        assert graph.evaluate("p => p.layout.shapes.length") == direction_shapes
+        page.evaluate("Plotly.Fx.hover('explorer', [{curveNumber: 0, pointNumber: 90}])")
+        assert "32 steps" not in graph.locator(".hoverlayer").text_content()
+        toggle.check()
         page.locator("#pause-count").click()
         page.locator("#pause-list button").click()
         axis_range = page.locator("#explorer").evaluate("plot => plot.layout.xaxis.range")
@@ -611,6 +623,10 @@ def test_cli_pause_selection_keeps_zoom_on_instrument_change(browser: Any, tmp_p
         page.locator("#pause-empty").wait_for()
         assert page.locator("#explorer").evaluate("plot => plot.layout.xaxis.range") == axis_range
         assert page.locator("#pause-details").is_hidden()
+        graph.evaluate("p => { p.on('plotly_afterplot', () => p.dataset.redrawn = 'true'); }")
+        toggle.uncheck()
+        assert page.locator("#pause-empty").is_hidden()
+        assert graph.get_attribute("data-redrawn") is None
     finally:
         page.close()
 
@@ -757,8 +773,12 @@ def test_cli_report_draws_isolated_observations_without_connecting_gaps(
         )
         page.evaluate("Plotly.Fx.hover('explorer', [{curveNumber: 0, pointNumber: 3}])")
         assert "1000000000000000.4" in page.locator("#explorer .hoverlayer").text_content()
-        markers = price.locator(".point").evaluate_all(
-            "(nodes) => nodes.filter(node => node.getBBox().width > 0).map(node => node.__data__.x)"
+        markers = (
+            page.locator("#explorer .scatterlayer")
+            .first.locator(".trace")
+            .nth(1)
+            .locator(".point")
+            .evaluate_all("(nodes) => nodes.map(node => node.__data__.x)")
         )
         assert markers == [0, 5, 7]
         returns = page.locator("#explorer").evaluate(

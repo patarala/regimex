@@ -17,12 +17,18 @@ function trendPauseOverlay(pauses, stepCount, boundary, color) {
   const shapes = pauses.map((pause) => {
     notes.fill("<br>" + trendPauseDescription(pause), pause.start, pause.stop);
     return {
-      type: "rect", xref: "x", yref: "y domain",
+      type: "rect", name: "trend-pause", xref: "x", yref: "y domain",
       x0: boundary(pause.start), x1: boundary(pause.stop), y0: 0, y1: 1,
       fillcolor: color, opacity: 0.22, line: {width: 0}, layer: "below",
     };
   });
   return {shapes, notes};
+}
+
+function updateTrendPauseOverlay(graph, overlay, hovertemplate) {
+  const intervals = (graph.layout.shapes || []).filter(shape => shape.name !== "trend-pause");
+  return Plotly.update(graph, {text: [overlay.notes ?? null], hovertemplate: [hovertemplate]},
+    {shapes: [...intervals, ...overlay.shapes]}, [0]);
 }
 
 function renderTrendPauseList(pauses, enabled, instrumentId, onZoom) {

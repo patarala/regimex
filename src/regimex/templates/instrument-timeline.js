@@ -57,6 +57,14 @@ function instrumentLanePoint(event) {
   return event.points.find((point) => point.data.meta === "instrument-lane");
 }
 
+function isolatedObservationSteps(values) {
+  const steps = [];
+  for (let i = 0; i < values.length; i++) {
+    if (values[i] != null && values[i - 1] == null && values[i + 1] == null) steps.push(i);
+  }
+  return steps;
+}
+
 function unavailableLanes(fields, stepCount, valueAt, boundary, colors) {
   const traces = [];
   const stateFields = {last_price: "price_state", best_bid: "bid_state", best_ask: "ask_state"};

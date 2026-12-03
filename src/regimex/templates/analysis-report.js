@@ -131,6 +131,10 @@
     responsive: true, displaylogo: false, scrollZoom: false,
     modeBarButtonsToRemove: ["toImage", "sendDataToCloud", "select2d", "lasso2d", "autoScale2d"],
   };
+  function observationHover(name, state, notes) {
+    return "%{x}<br>%{y}" + (state ? "<br>%{customdata}" : "") +
+      (notes ? "%{text}" : "") + "<extra>" + name + "</extra>";
+  }
   function observationTraces(rows, field, name, color, dash = "solid", hoverNotes) {
     const state = { last_price: "price_state", best_bid: "bid_state", best_ask: "ask_state" }[field];
     const line = {
@@ -139,14 +143,10 @@
       line: { color, width: 1.7, dash },
       customdata: state ? rows.map((row) => row[state]) : undefined,
       text: hoverNotes,
-      hovertemplate: "%{x}<br>%{y}" + (state ? "<br>%{customdata}" : "") +
-        (hoverNotes ? "%{text}" : "") + "<extra>" + name + "</extra>",
+      hovertemplate: observationHover(name, state, hoverNotes),
     };
     // Plotly can hover every original bin on a line. Only isolated observations need glyphs.
-    const isolated = [];
-    for (let i = 0; i < line.y.length; i++) {
-      if (line.y[i] != null && line.y[i - 1] == null && line.y[i + 1] == null) isolated.push(i);
-    }
+    const isolated = isolatedObservationSteps(line.y);
     if (!isolated.length) return [line];
     return [line, {
       type: "scatter", mode: "markers", name, legendgroup: name, showlegend: false,
@@ -319,7 +319,13 @@
   quotes.addEventListener("change", refreshPrice);
   pauseToggle.addEventListener("change", () => {
     updatePauseList();
-    refreshPrice();
+    const pauses = data.report.trend_pauses[selector.selectedIndex];
+    if (!pauses.length || !chartsReady) return;
+    const overlay = trendPauseOverlay(pauseToggle.checked ? pauses : [], times.length,
+      coordinate, reportPlotColors().sideways);
+    const current = generation;
+    updateTrendPauseOverlay($("price"), overlay, observationHover("Last price", "price_state", overlay.notes))
+      .catch(() => { if (current === generation) failed(); });
   });
   function setRange(range, resetZoom = false) {
     visibleRange = [...range];
