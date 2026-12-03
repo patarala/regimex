@@ -2060,6 +2060,7 @@ async function drawAnalysisReport(timeGrid, lastBinFraction = 1, pauses = []) {
       probabilities: Array.from({length: 4}, () => [.1, .8, .1])}],
   });
   const plots = [];
+  const updates = [];
   vm.runInNewContext(reportScript("analysis-report.js"), {
     ...reportEnvironment(get),
     Plotly: {
@@ -2068,6 +2069,16 @@ async function drawAnalysisReport(timeGrid, lastBinFraction = 1, pauses = []) {
         node.layout = layout;
         plots.push(node);
       },
+      update: async (node, data, layout, indices) => {
+        updates.push({node, indices: Array.from(indices)});
+        indices.forEach((index, i) => {
+          for (const [field, values] of Object.entries(data)) {
+            if (values[i] === null) delete node.data[index][field];
+            else node.data[index][field] = values[i];
+          }
+        });
+        Object.assign(node.layout, layout);
+      },
       relayout: async (node, change) => {
         node.layout.xaxis.range = change["xaxis.range"];
         await node.emit("plotly_relayout", change);
@@ -2075,11 +2086,11 @@ async function drawAnalysisReport(timeGrid, lastBinFraction = 1, pauses = []) {
     },
   });
   await flush();
-  return {get, plots};
+  return {get, plots, updates};
 }
 
 test("price pause bands follow the original grid and affect only the price chart", async () => {
-  const {get, plots} = await drawAnalysisReport(
+  const {get, plots, updates} = await drawAnalysisReport(
     {origin: 100, completed_horizon: 108, bin_width: 2}, 1,
     [{start: 1, stop: 3, direction: "growth", price_change_percent: -0.0123456}],
   );
@@ -2091,8 +2102,11 @@ test("price pause bands follow the original grid and affect only the price chart
   const toggle = get("trend-pauses");
   toggle.checked = true;
   await toggle.emit("change");
-  assert.equal(plots.length, 1);
-  assert.equal(plots[0], price);
+  assert.equal(plots.length, 0);
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].node, price);
+  assert.deepEqual(updates[0].indices, [0]);
+  assert.match(price.data[0].hovertemplate, /%\{text\}/);
   const [shape] = price.layout.shapes;
   assert.deepEqual([shape.x0, shape.x1], [102, 106]);
   const notes = Array.from(price.data[0].text);
@@ -2104,6 +2118,11 @@ test("price pause bands follow the original grid and affect only the price chart
   assert.deepEqual(Array.from(get("timeline").layout.xaxis.range), [102, 106]);
   toggle.checked = false;
   await toggle.emit("change");
+  assert.equal(plots.length, 0);
+  assert.equal(updates.length, 2);
+  assert.equal(updates[1].node, price);
+  assert.deepEqual(updates[1].indices, [0]);
+  assert.doesNotMatch(price.data[0].hovertemplate, /%\{text\}/);
   assert.deepEqual(Array.from(price.layout.xaxis.range), [102, 106]);
   assert.equal(price.data[0].text, undefined);
   assert.equal(price.layout.shapes.length, 0);
