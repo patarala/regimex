@@ -452,8 +452,8 @@ def test_checkpoint_score_matches_pooled_report_without_boundary_diagnostics(
     agreement = report["interval_agreement"]
     assert isinstance(agreement, dict)
     monkeypatch.setattr(
-        "regimex.evaluation._typed_boundary_counts",
-        lambda *_: pytest.fail("unused boundary diagnostics"),
+        "regimex.evaluation._interval_diagnostics",
+        lambda *_: pytest.fail("checkpoint scoring computed full-report diagnostics"),
     )
     assert evaluator(flat) == expected
     with patch.object(
