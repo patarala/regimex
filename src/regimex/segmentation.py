@@ -726,11 +726,14 @@ def _decode_block(
 def _score_values(
     probabilities: NDArray[np.float32] | NDArray[np.float64], size: int
 ) -> NDArray[np.float64]:
-    values = np.asarray(probabilities, dtype=np.float64)
-    if values.shape != (size, len(DIRECTION_NAMES)):
+    scores = np.asarray(probabilities)
+    if scores.shape != (size, len(DIRECTION_NAMES)):
         raise ValueError("scores must have one row per observation and one column per direction")
-    if not np.isfinite(values).all() or (values < 0).any() or (values > 1).any():
+    if scores.dtype.kind not in "fiu":
+        raise ValueError("scores must be real numbers")
+    if not np.isfinite(scores).all() or (scores < 0).any() or (scores > 1).any():
         raise ValueError("scores must be finite values between zero and one")
+    values = scores.astype(np.float64, copy=False)
     if not np.allclose(values.sum(axis=1), 1.0, atol=1e-6, rtol=0):
         raise ValueError("each score row must sum to one")
     return values

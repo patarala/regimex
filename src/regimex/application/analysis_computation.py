@@ -15,7 +15,7 @@ from regimex.exports import ExportV2, export_content_sha256
 from regimex.model_bundles import ModelBundle, verify_model_bundle
 from regimex.model_contracts import LoadedPredictor, ModelBackend, ObservationInputs
 from regimex.model_registry import ArchitectureRegistry, InferenceRuntime, RegistryError
-from regimex.segmentation import DECODER_VERSION, decode
+from regimex.segmentation import DECODER_VERSION, DecoderGrid
 from regimex.service_contracts import AnalysisRecord, ModelRecord, SnapshotRecord
 from regimex.storage import json_bytes, read_file
 
@@ -105,7 +105,7 @@ def _predict_analysis(
     for info, rows in zip(inputs.info, inputs.observations, strict=True):
         stop = start + info.step_count
         sequence_values = values[start:stop]
-        intervals = decode(sequence_values, rows, predictor.analysis)
+        intervals = DecoderGrid(rows, predictor.analysis).intervals_from_validated(sequence_values)
         sideways, growth, decline = sequence_values.T.tolist()
         sequences.append(
             PredictionSequence(

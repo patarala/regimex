@@ -770,6 +770,15 @@ def test_decoder_and_annotation_share_availability_and_validate_scores() -> None
         segmentation.decode(scores[:-1], data.observations)
 
 
+def test_decoder_rejects_nonreal_scores_before_converting_to_float() -> None:
+    rows = experiment([100.0] * 8).observations
+    for row in (["0", "1", "0"], [False, True, False], [2j, 1 - 2j, 0]):
+        scores = np.tile(row, (len(rows), 1))
+        for decode in (segmentation.decode, segmentation.decode_spans):
+            with pytest.raises(ValueError, match="real numbers"):
+                decode(scores, rows)
+
+
 def test_human_references_require_explicit_provenance_and_keep_human_directions() -> None:
     data = experiment([100.0] * 64)
     automatic = segmentation.annotate(data)
