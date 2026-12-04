@@ -26,7 +26,7 @@ class PredictionSequence(StrictModel):
         if not self.probabilities or not self.intervals:
             raise ValueError("predictions require the complete nonempty observation grid")
         for row in self.probabilities:
-            if any(value < 0 or value > 1 for value in row) or abs(sum(row) - 1) > 1e-6:
+            if min(row) < 0 or max(row) > 1 or abs(sum(row) - 1) > 1e-6:
                 raise ValueError("probability rows must be normalized and bounded")
         previous = 0
         for interval in self.intervals:

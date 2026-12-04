@@ -270,6 +270,14 @@ def test_exact_numeric_results_survive_storage_and_normalization_is_rejected(
         repository.result_document(_principal(), analysis_id)
 
 
+def test_missing_restore_guard_reports_schema_unavailable(repository: DatabaseRepository) -> None:
+    with repository.connection() as connection:
+        connection.execute("DROP TABLE regimex_restore_state")
+    with pytest.raises(ServiceError) as failure, repository.connection():
+        pytest.fail("A connection without the restore guard was admitted")
+    assert (failure.value.status_code, failure.value.code) == (503, "schema_unavailable")
+
+
 def test_incomplete_restore_is_unready_and_cannot_admit_resources_or_be_reset_by_migrate(
     repository: DatabaseRepository,
 ) -> None:

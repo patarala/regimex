@@ -202,14 +202,14 @@ class DatabaseRepository:
             # Check before opening the caller's transaction so maintenance can
             # select its own isolation level. Restores never overwrite a live DB.
             connection.autocommit = True
-            guard = connection.execute("SELECT to_regclass('regimex_restore_state')").fetchone()
-            if guard is None or guard[0] is None:
+            try:
+                state = connection.execute(
+                    "SELECT ready FROM regimex_restore_state WHERE singleton"
+                ).fetchone()
+            except psycopg.errors.UndefinedTable as exc:
                 raise ServiceError(
                     "schema_unavailable", "Apply service migrations before serving requests.", 503
-                )
-            state = connection.execute(
-                "SELECT ready FROM regimex_restore_state WHERE singleton"
-            ).fetchone()
+                ) from exc
             if state != (True,):
                 raise ServiceError(
                     "restore_incomplete", "Offline restoration has not completed.", 503

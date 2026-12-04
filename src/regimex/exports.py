@@ -14,7 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationInfo, model_validator
 
 from regimex.contracts import (
     MAX_INPUT_BYTES,
@@ -36,6 +36,8 @@ DecimalPlaces = Annotated[int, Field(ge=0, le=MAX_DECIMAL_PLACES)]
 Coverage = Literal["complete", "partial", "unavailable"]
 PriceState = Literal["observed", "carried", "no_execution", "unknown"]
 QuoteState = Literal["observed", "empty", "unknown"]
+
+_SUPERVISOR_VERIFIED = object()
 
 
 class SourceIdentity(StrictModel):
@@ -98,9 +100,13 @@ def decimal_places(value: float) -> int:
         return 0
     if not math.isfinite(value):
         raise ValueError("precision requires a finite number")
-    coefficient, _, exponent = str(value).partition("e")
+    spelling = str(value)
+    if "e" not in spelling:
+        # A non-integral float's shortest fixed-point spelling has no trailing zero.
+        return len(spelling) - spelling.index(".") - 1
+    coefficient, _, exponent = spelling.partition("e")
     places = len(coefficient.partition(".")[2].rstrip("0"))
-    return max(0, places - int(exponent)) if exponent else places
+    return max(0, places - int(exponent))
 
 
 def _check_precision(value: float | None, places: int) -> None:
@@ -217,7 +223,9 @@ class ExportPayloadV2(StrictModel):
     ]
 
     @model_validator(mode="after")
-    def complete_observation_grid(self) -> Self:
+    def complete_observation_grid(self, info: ValidationInfo) -> Self:
+        if info.context is _SUPERVISOR_VERIFIED:
+            return self
         instruments = {instrument.instrument_id: instrument for instrument in self.instruments}
         if len(instruments) != len(self.instruments):
             raise ValueError("instrument identifiers must be unique")
@@ -281,9 +289,9 @@ class ExportPayloadV2(StrictModel):
                 ),
             ),
         ):
-            if coverage == "unavailable" and any(value is not None for value in values):
+            if coverage == "unavailable" and values.count(None) != len(values):
                 raise ValueError("unavailable aggregate capabilities must contain only nulls")
-            if coverage == "complete" and any(value is None for value in values):
+            if coverage == "complete" and None in values:
                 raise ValueError("complete aggregate capabilities cannot contain nulls")
         for state in (row.bid_state, row.ask_state):
             coverage = capability.historical_quotes.coverage
@@ -312,7 +320,9 @@ class ExportV2(ExportPayloadV2):
     )
 
     @model_validator(mode="after")
-    def immutable_content(self) -> Self:
+    def immutable_content(self, info: ValidationInfo) -> Self:
+        if info.context is _SUPERVISOR_VERIFIED:
+            return self
         if self.content_sha256 != export_content_sha256(self):
             raise ValueError("export content SHA-256 mismatch")
         return self
@@ -356,3 +366,14 @@ def parse_export_v2(data: bytes) -> ExportV2:
         raise ValueError("export exceeds the 16 MiB input size limit")
     decode_json(data)
     return ExportV2.model_validate_json(data)
+
+
+def _reopen_verified_snapshot(data: bytes, *, size_bytes: int, object_sha256: str) -> ExportV2:
+    """Rebuild typed rows in a worker from the same bytes its supervisor fully validated."""
+    if (
+        len(data) != size_bytes
+        or size_bytes > MAX_INPUT_BYTES
+        or hashlib.sha256(data).hexdigest() != object_sha256
+    ):
+        raise ValueError("the materialized snapshot differs from its stored bytes")
+    return ExportV2.model_validate_json(data, context=_SUPERVISOR_VERIFIED)

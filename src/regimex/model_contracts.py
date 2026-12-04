@@ -98,6 +98,7 @@ class ObservationInputs:
             )
         identities = set()
         experiment_grids: dict[str, ModelTimeGrid] = {}
+        observation_fields = ExportObservation.model_fields.keys()
         for info, rows, grid, instrument in zip(
             self.info, self.observations, self.time_grids, self.instruments, strict=True
         ):
@@ -138,7 +139,7 @@ class ObservationInputs:
             for step, row in enumerate(rows):
                 if (
                     type(row) is not ExportObservation
-                    or set(row.__dict__) != set(ExportObservation.model_fields)
+                    or row.__dict__.keys() != observation_fields
                     or row.step != step
                     or row.instrument_id != info.instrument_id
                 ):

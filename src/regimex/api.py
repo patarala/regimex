@@ -28,6 +28,7 @@ from regimex.api_operations import OperationView as OperationView
 from regimex.api_operations import submission_source
 from regimex.application.integration_access import authorize_request, required_scopes
 from regimex.application.service import snapshot_bytes
+from regimex.application.snapshot_upload import SnapshotUpload
 from regimex.auth_contracts import MAX_LOGIN_BYTES, ExternalIdentifier
 from regimex.contracts import MAX_INPUT_BYTES, Identifier, StrictModel
 from regimex.diagnostic_contracts import QueueStatus
@@ -38,7 +39,7 @@ from regimex.history_contracts import (
     ExperimentNameUpdate,
     ExperimentSummary,
 )
-from regimex.http_json import json_body, json_body_schema
+from regimex.http_json import json_body, json_body_schema, parsed_json_body
 from regimex.infrastructure.object_store import ObjectIntegrityError
 from regimex.model_registry import ArchitectureInfo, canonical_architecture_id
 from regimex.operations import (
@@ -84,7 +85,7 @@ class AnalysisAPIService(Protocol):
         self, principal: Principal, integration_id: UUID
     ) -> StorageUsage: ...
 
-    def create_snapshot(self, principal: Principal, export: ExportV2) -> SnapshotRecord: ...
+    def create_snapshot(self, principal: Principal, export: SnapshotUpload) -> SnapshotRecord: ...
 
     def get_snapshot(self, principal: Principal, snapshot_id: UUID) -> SnapshotRecord: ...
 
@@ -679,6 +680,7 @@ def create_app(
 
     Identity = Annotated[Principal, Depends(principal)]
     Export = Annotated[ExportV2, Depends(json_body(ExportV2))]
+    Upload = Annotated[SnapshotUpload, Depends(parsed_json_body(SnapshotUpload))]
     Intake = Annotated[AnalysisRequest, Depends(json_body(AnalysisRequest))]
     NameUpdate = Annotated[ExperimentNameUpdate, Depends(json_body(ExperimentNameUpdate))]
     Limit = Annotated[int, Query(ge=1, le=100)]
@@ -735,7 +737,7 @@ def create_app(
         )
 
     @app.post("/api/v1/snapshots", status_code=201, openapi_extra=json_body_schema(ExportV2))
-    def create_snapshot(identity: Identity, export: Export, response: Response) -> SnapshotView:
+    def create_snapshot(identity: Identity, export: Upload, response: Response) -> SnapshotView:
         record = service.create_snapshot(identity, export)
         response.headers["Location"] = f"{_prefix(identity)}/snapshots/{record.snapshot_id}"
         return _snapshot(record, prefix=_prefix(identity))
@@ -959,7 +961,7 @@ def create_app(
         )
         def integration_analysis_intake(
             identity: Identity,
-            export: Export,
+            export: Upload,
             request: Request,
             response: Response,
             idempotency_key: Annotated[Identifier, Header(alias="Idempotency-Key")],

@@ -148,6 +148,19 @@ def test_content_identity_ignores_json_layout_and_detects_metadata_changes() -> 
         snapshot.source.run_id = "mutated"
 
 
+@pytest.mark.parametrize("invalid", ["grid", "content_sha256"])
+def test_untrusted_validation_context_cannot_skip_snapshot_verification(invalid: str) -> None:
+    data = seal_export(validated(payload())).model_dump(mode="json")
+    if invalid == "grid":
+        data["observations"].reverse()
+        error = "ordered, contiguous"
+    else:
+        data["content_sha256"] = "0" * 64
+        error = "SHA-256 mismatch"
+    with pytest.raises(ValidationError, match=error):
+        ExportV2.model_validate_json(json.dumps(data), context={"verified": True})
+
+
 @pytest.mark.parametrize("status", ["running", "cancelled", "stopped", "failed"])
 def test_only_completed_atomic_runs_are_accepted(status: str) -> None:
     data = payload()

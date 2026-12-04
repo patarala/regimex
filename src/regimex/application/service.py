@@ -6,9 +6,12 @@ import math
 import os
 import stat
 import tempfile
+from collections import OrderedDict
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Lock
 from typing import TYPE_CHECKING, cast
 from uuid import UUID, uuid4
 
@@ -16,6 +19,7 @@ from pydantic import JsonValue, ValidationError
 
 from regimex.analysis_result import AnalysisResult as AnalysisResult
 from regimex.analysis_result import PredictionSequence as PredictionSequence
+from regimex.application.snapshot_upload import SnapshotUpload
 from regimex.contracts import MAX_INPUT_BYTES
 from regimex.diagnostic_contracts import QueueStatus
 from regimex.exports import (
@@ -47,7 +51,7 @@ from regimex.model_bundles import (
     verify_model_bundle,
 )
 from regimex.model_registry import ArchitectureInfo, ArchitectureRegistry, InferenceRuntime
-from regimex.operations import LaunchSource, Operation
+from regimex.operations import LaunchSource, Operation, ResolvedModel
 from regimex.report_contracts import MAX_REPORT_BYTES, AnalysisReportRecord
 from regimex.service_contracts import (
     AnalysisRecord,
@@ -165,6 +169,59 @@ def materialize_bundle(
         materialize_object(store, info, path, checkpoint=checkpoint)
 
 
+@dataclass(frozen=True, slots=True)
+class _ResultIdentity:
+    analysis_id: UUID
+    snapshot_id: UUID
+    snapshot_sha256: str
+    model: ResolvedModel
+    step_count: int
+    instrument_ids: tuple[str, ...]
+    source: SourceIdentity
+
+    @classmethod
+    def from_document(cls, payload: bytes) -> _ResultIdentity:
+        try:
+            result = AnalysisResult.model_validate_json(payload)
+        except ValidationError:
+            document = json.loads(payload)
+            if not isinstance(document, dict) or document.get("result_version") != "2.0":
+                raise UnsupportedContract() from None
+            raise
+        if "result_version" not in result.model_fields_set:
+            raise UnsupportedContract()
+        runtime_sha256 = hashlib.sha256(
+            json_bytes(result.inference_runtime.model_dump(mode="json"))
+        ).hexdigest()
+        if runtime_sha256 != result.model.inference_policy_sha256:
+            raise ObjectIntegrityError("analysis result identity differs from its resource")
+        return cls(
+            result.analysis_id,
+            result.snapshot_id,
+            result.snapshot_sha256,
+            result.model,
+            result.time_grid.step_count,
+            tuple(item.instrument_id for item in result.instruments),
+            result.source,
+        )
+
+    def verify_resource(self, analysis_id: UUID, summary: AnalysisSummary) -> None:
+        if (
+            self.analysis_id != analysis_id
+            or self.snapshot_id != summary.snapshot_id
+            or self.snapshot_sha256 != summary.snapshot_sha256
+            or self.model != summary.operation.model
+            or (
+                summary.step_count is not None
+                and (self.step_count, self.instrument_ids)
+                != (summary.step_count, summary.instrument_ids)
+            )
+            or (self.source.source_id, self.source.run_id, self.source.snapshot_id)
+            != (summary.source_id, summary.run_id, summary.source_snapshot_id)
+        ):
+            raise ObjectIntegrityError("analysis result identity differs from its resource")
+
+
 class AnalysisService:
     def __init__(
         self,
@@ -201,6 +258,10 @@ class AnalysisService:
             )
         ):
             raise ValueError("pending quota and heartbeat interval must be positive")
+        # Cache only validated identities. Authorization and the digest of the stored
+        # bytes are checked by the repository on every download.
+        self._result_identities: OrderedDict[str, _ResultIdentity] = OrderedDict()
+        self._result_cache_lock = Lock()
         self.repository = repository
         self.store = store
         self.registry = registry
@@ -340,8 +401,15 @@ class AnalysisService:
 
         return analysis_queue_status(self.repository, stale_seconds=self.stale_seconds)
 
-    def create_snapshot(self, principal: Principal, export: ExportV2) -> SnapshotRecord:
-        export = ExportV2.model_validate_json(export.model_dump_json())
+    def create_snapshot(
+        self, principal: Principal, export: ExportV2 | SnapshotUpload
+    ) -> SnapshotRecord:
+        # In-process callers can supply unchecked model_copy() updates.
+        export = (
+            export.export
+            if type(export) is SnapshotUpload
+            else ExportV2.model_validate_json(export.model_dump_json())
+        )
         if (
             principal.role == "integration"
             and export.source.source_id != principal.source_namespace
@@ -559,39 +627,23 @@ class AnalysisService:
 
     def _verified_result(
         self, principal: Principal, analysis_id: UUID
-    ) -> tuple[bytes, AnalysisResult]:
+    ) -> tuple[bytes, SourceIdentity]:
         summary, payload = self.repository.result_document(principal, analysis_id)
-        try:
-            result = AnalysisResult.model_validate_json(payload)
-        except ValidationError:
-            document = json.loads(payload)
-            if not isinstance(document, dict) or document.get("result_version") != "2.0":
-                raise UnsupportedContract() from None
-            raise
-        if "result_version" not in result.model_fields_set:
-            raise UnsupportedContract()
-        if (
-            result.analysis_id != analysis_id
-            or result.snapshot_id != summary.snapshot_id
-            or result.snapshot_sha256 != summary.snapshot_sha256
-            or result.model != summary.operation.model
-            or hashlib.sha256(
-                json_bytes(result.inference_runtime.model_dump(mode="json"))
-            ).hexdigest()
-            != result.model.inference_policy_sha256
-            or (
-                summary.step_count is not None
-                and (
-                    result.time_grid.step_count != summary.step_count
-                    or tuple(item.instrument_id for item in result.instruments)
-                    != summary.instrument_ids
-                )
-            )
-            or (result.source.source_id, result.source.run_id, result.source.snapshot_id)
-            != (summary.source_id, summary.run_id, summary.source_snapshot_id)
-        ):
-            raise ObjectIntegrityError("analysis result identity differs from its resource")
-        return payload, result
+        digest = summary.operation.result_sha256
+        if digest is None:
+            raise ObjectIntegrityError("analysis result has no committed digest")
+        with self._result_cache_lock:
+            identity = self._result_identities.get(digest)
+            if identity is not None:
+                self._result_identities.move_to_end(digest)
+        if identity is None:
+            identity = _ResultIdentity.from_document(payload)
+            with self._result_cache_lock:
+                self._result_identities[digest] = identity
+                if len(self._result_identities) > 128:
+                    self._result_identities.popitem(last=False)
+        identity.verify_resource(analysis_id, summary)
+        return payload, identity.source
 
     def get_result(self, principal: Principal, analysis_id: UUID) -> dict[str, JsonValue]:
         return cast(dict[str, JsonValue], json.loads(self.read_result(principal, analysis_id)))
@@ -633,7 +685,7 @@ class AnalysisService:
             raise Conflict("The analysis has no committed successful report.")
         if report is None:
             raise NotFound("This saved analysis has no available offline report.")
-        source = self._verified_result(principal, analysis_id)[1].source
+        source = self._verified_result(principal, analysis_id)[1]
         return self._read_report_file(report, source)
 
     def _read_report_file(self, report: AnalysisReportRecord, source: SourceIdentity) -> bytes:
@@ -650,9 +702,7 @@ class AnalysisService:
     def delivery_documents(
         self, principal: Principal, analysis_id: UUID, *, include_report: bool
     ) -> Iterator[tuple[str, bytes]]:
-        payload, result = self._verified_result(principal, analysis_id)
-        source = result.source
-        del result
+        payload, source = self._verified_result(principal, analysis_id)
         yield "result.json", payload
         del payload
         if include_report:

@@ -21,9 +21,10 @@ psycopg = pytest.importorskip("psycopg", reason="install the service extra")
 
 from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
-from pydantic import JsonValue
+from pydantic import JsonValue, ValidationError
 from starlette.types import Message, Receive, Scope, Send
 
+from regimex import exports
 from regimex.api import AnalysisAPIService, BoundedJSONBody, create_app
 from regimex.application.service import AnalysisResult, AnalysisService, PredictionSequence
 from regimex.directions import AnalysisConfig, DirectionInterval, summarize_interval
@@ -418,6 +419,7 @@ class Block(importlib.abc.MetaPathFinder):
         if fullname.split('.')[0] in blocked:
             raise AssertionError('Scientific import at API startup: ' + fullname)
 sys.meta_path.insert(0, Block())
+from regimex import exports
 from regimex.api import AnalysisAPIService, create_app
 create_app(cast(AnalysisAPIService, object())).openapi()
 """
@@ -1002,6 +1004,46 @@ def analysis_result_fixture(
     )
 
 
+@pytest.mark.parametrize(
+    "body",
+    [b'{"schema_version":"2.1","schema_version":"2.1"}', b'{"value":1e999}', b'{"x":0}'],
+)
+def test_invalid_upload_has_the_same_diagnostics_as_validation(
+    boundary_client: TestClient, body: bytes
+) -> None:
+    headers = {**authorization(), "Content-Type": "application/json"}
+    validation = boundary_client.post("/api/v1/validate", headers=headers, content=body)
+    upload = boundary_client.post("/api/v1/snapshots", headers=headers, content=body)
+    assert validation.status_code == upload.status_code == 422
+    assert validation.json() == upload.json()
+
+
+def test_http_upload_checks_the_digest_once_and_python_copies_are_revalidated(
+    persistent_api: PersistentAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = EXPORT.read_bytes()
+    copied = ExportV2.model_validate_json(body).model_copy(update={"content_sha256": "0" * 64})
+    checked: list[str] = []
+    digest = exports.export_content_sha256
+
+    def track_digest(payload: ExportPayloadV2) -> str:
+        checked.append(payload.source.snapshot_id)
+        return digest(payload)
+
+    monkeypatch.setattr(exports, "export_content_sha256", track_digest)
+    response = persistent_api.client.post(
+        "/api/v1/snapshots",
+        headers={**persistent_api.headers(), "Content-Type": "application/json"},
+        content=body,
+    )
+    assert response.status_code == 201, response.text
+    assert checked == [copied.source.snapshot_id]
+    with pytest.raises(ValidationError, match="SHA-256 mismatch"):
+        persistent_api.service.create_snapshot(
+            persistent_api.service.authenticate(persistent_api.tokens["alice"]), copied
+        )
+
+
 def test_committed_result_survives_application_recreation_and_download_is_private(
     persistent_api: PersistentAPI, tmp_path: Path
 ) -> None:
@@ -1064,6 +1106,18 @@ def test_committed_result_survives_application_recreation_and_download_is_privat
         assert replay.json() == status.json()
         assert replay.json()["result_available"] is True
         assert replay.json()["report_available"] is True
+        assert (
+            restarted.get(accepted["result_url"], headers=api.headers()).content == response.content
+        )
+        with api.repository.connection() as connection:
+            connection.execute(
+                "UPDATE regimex_snapshots SET document=jsonb_set(document,'{step_count}',"
+                "to_jsonb(%s::integer)) WHERE snapshot_id=%s",
+                (result.time_grid.step_count + 1, snapshot_id),
+            )
+        inconsistent = restarted.get(accepted["result_url"], headers=api.headers())
+        assert inconsistent.status_code == 409
+        assert inconsistent.json()["error"]["code"] == "incompatible_artifact"
 
 
 def test_comparison_authorizes_both_saved_analyses_and_serves_offline_html(

@@ -1107,6 +1107,45 @@ def test_child_checks_the_materialized_snapshot_even_when_json_values_match(
         compute({"snapshot": snapshot.model_dump(mode="json")}, tmp_path)
 
 
+def test_backend_cannot_publish_after_changing_the_verified_snapshot(
+    service: AnalysisService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from regimex.application.analysis_computation import compute
+    from regimex.backends.baseline import BaselinePredictor
+    from regimex.features import DoubleArray
+    from regimex.model_contracts import ObservationInputs
+
+    published_model(service, tmp_path)
+    owner = principal(service.repository)
+    snapshot = service.create_snapshot(owner, source(2007).export)
+    queued = service.submit_analysis(owner, snapshot.snapshot_id, idempotency_key="mutated-input")
+    predict = BaselinePredictor.predict
+    child_failures: list[tuple[str, bool]] = []
+
+    def modify_input(
+        predictor: BaselinePredictor, inputs: ObservationInputs, *, runtime: InferenceRuntime
+    ) -> DoubleArray:
+        probabilities = predict(predictor, inputs, runtime=runtime)
+        instrument = inputs.instruments[0]
+        object.__setattr__(instrument, "initial_price", instrument.initial_price + 1)
+        return probabilities
+
+    def run_child(payload: dict[str, Any], root: Path, **kwargs: object) -> dict[str, Any]:
+        try:
+            return compute(payload, root)
+        except ValueError as error:
+            child_failures.append((str(error), (root / "analysis-report.html").exists()))
+            raise
+
+    monkeypatch.setattr(BaselinePredictor, "predict", modify_input)
+    monkeypatch.setattr(analysis_worker, "supervise_child", run_child)
+    terminal = service.run_analysis(queued.operation.operation_id)
+    assert child_failures == [("the predictor modified the input snapshot", False)]
+    assert terminal is not None and terminal.state == "failed"
+    summary = service.get_analysis_summary(owner, queued.analysis_id)
+    assert not summary.result_available and not summary.report_available
+
+
 def test_supervisor_verifies_computed_statistics_before_publication(
     service: AnalysisService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

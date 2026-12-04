@@ -21,16 +21,13 @@ def json_body[T: BaseModel](
     model: type[T], *, validate: Callable[[bytes], T] | None = None
 ) -> Callable[[Request], Awaitable[T]]:
     def validate_json(body: bytes) -> T:
-        if validate is not None:
-            return validate(body)
-        try:
-            decode_json(body)
-        except ValueError as error:
-            raise RequestValidationError(
-                [{"loc": ("body",), "type": "json_invalid", "msg": "Invalid or ambiguous JSON."}]
-            ) from error
+        decode_json(body)
         return model.model_validate_json(body)
 
+    return parsed_json_body(validate or validate_json)
+
+
+def parsed_json_body[T](validate: Callable[[bytes], T]) -> Callable[[Request], Awaitable[T]]:
     async def parse(request: Request) -> T:
         if not has_json_content_type(request):
             raise HTTPException(415, "Content-Type must be application/json.")
@@ -38,11 +35,15 @@ def json_body[T: BaseModel](
         try:
             # Strict tuples and UUIDs use JSON validation rules. Validating an
             # already-decoded dict would reject their ordinary JSON representation.
-            return await run_in_threadpool(validate_json, body)
+            return await run_in_threadpool(validate, body)
         except ValidationError as exc:
             raise RequestValidationError(
                 exc.errors(include_input=False, include_context=False, include_url=False), body=None
             ) from exc
+        except ValueError as error:
+            raise RequestValidationError(
+                [{"loc": ("body",), "type": "json_invalid", "msg": "Invalid or ambiguous JSON."}]
+            ) from error
 
     return parse
 

@@ -11,7 +11,7 @@ from regimex.analysis_result import AnalysisResult, PredictionSequence
 from regimex.contracts import MAX_INPUT_BYTES
 from regimex.directions import DIRECTION_NAMES
 from regimex.evaluation import probabilities_valid
-from regimex.exports import ExportV2, export_content_sha256
+from regimex.exports import ExportV2, _reopen_verified_snapshot, export_content_sha256
 from regimex.model_bundles import ModelBundle, verify_model_bundle
 from regimex.model_contracts import LoadedPredictor, ModelBackend, ObservationInputs
 from regimex.model_registry import ArchitectureRegistry, InferenceRuntime, RegistryError
@@ -104,13 +104,13 @@ def _predict_analysis(
     start = 0
     for info, rows in zip(inputs.info, inputs.observations, strict=True):
         stop = start + info.step_count
-        intervals = decode(values[start:stop], rows, predictor.analysis)
+        sequence_values = values[start:stop]
+        intervals = decode(sequence_values, rows, predictor.analysis)
+        sideways, growth, decline = sequence_values.T.tolist()
         sequences.append(
             PredictionSequence(
                 instrument_id=info.instrument_id,
-                probabilities=tuple(
-                    (float(row[0]), float(row[1]), float(row[2])) for row in values[start:stop]
-                ),
+                probabilities=tuple(zip(sideways, growth, decline, strict=True)),
                 intervals=intervals,
             )
         )
@@ -170,16 +170,11 @@ def compute(
     from regimex.infrastructure.object_store import ObjectCapacityError
 
     snapshot = SnapshotRecord.model_validate_json(json_bytes(payload["snapshot"]))
-    data = read_file(root / "export.json", MAX_INPUT_BYTES)
-    if (
-        len(data) != snapshot.object.size_bytes
-        or hashlib.sha256(data).hexdigest() != snapshot.object.sha256
-    ):
-        raise ValueError("the materialized snapshot differs from its stored bytes")
-    # The supervisor checked the complete JSON, including duplicate fields, before
-    # dispatch. The object digest binds that check to the bytes being parsed here.
-    export = ExportV2.model_validate_json(data)
-    del data
+    export = _reopen_verified_snapshot(
+        read_file(root / "export.json", MAX_INPUT_BYTES),
+        size_bytes=snapshot.object.size_bytes,
+        object_sha256=snapshot.object.sha256,
+    )
     analysis = AnalysisRecord.model_validate_json(json_bytes(payload["analysis"]))
     model = ModelRecord.model_validate_json(json_bytes(payload["model"]))
     bundle_path = payload["bundle_path"]

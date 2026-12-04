@@ -160,18 +160,31 @@ def _candidates(
         eligible &= (
             (det > 0) & (gain > 0) & (4 * center_slope < np.minimum(slope_left, slope_right))
         )
+        if not eligible.any():
+            continue
         # The shared fit can assign a positive slope to a locally flat flank.
         # Require both immediate sides to move, and both longer sides to sustain it.
         eligible &= _directional(left, flank, flank_change, config)
         eligible &= _directional(right, flank, flank_change, config)
-        eligible &= _directional(_sums(prefix, 0, s, 0), s, minimum_change, config)
-        eligible &= _directional(_sums(prefix, e, size, e), size - e, minimum_change, config)
+        candidates = np.flatnonzero(eligible)
+        if not candidates.size:
+            continue
+        candidate_starts, candidate_ends = s[candidates], e[candidates]
+        sustained = _directional(
+            _sums(prefix, 0, candidate_starts, 0), candidate_starts, minimum_change, config
+        )
+        sustained &= _directional(
+            _sums(prefix, candidate_ends, size, candidate_ends),
+            size - candidate_ends,
+            minimum_change,
+            config,
+        )
 
         tick = np.zeros_like(gain)
         if tick_size is not None:
             center_price_log = origin + sign * _divide(mid.y, mid.n)
             tick = np.logaddexp(0, math.log(tick_size) - center_price_log)
-        for i in np.flatnonzero(eligible):
+        for i in candidates[sustained]:
             found.append(
                 _Candidate(
                     int(s[i]),
