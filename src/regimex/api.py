@@ -62,7 +62,7 @@ from regimex.service_contracts import (
 from regimex.service_settings import DEFAULT_HTTP_QUEUE_LIMIT
 from regimex.storage import json_bytes
 from regimex.storage_contracts import StorageUsage
-from regimex.web import busy_page, is_workspace_page
+from regimex.web import busy_page, install_web_routes, is_workspace_page
 from regimex.web.report_runtime import preview_html
 
 if TYPE_CHECKING:
@@ -618,6 +618,9 @@ def create_app(
             "backend's subject and run assertions to its configured source scope."
         ),
     )
+    # Starlette matches routes in declaration order. A cold browser requests
+    # many modules before making its first authenticated API call.
+    install_web_routes(app)
     app.add_middleware(BoundedJSONBody, timeout_seconds=body_timeout_seconds)
     app.add_middleware(RequestAdmission, limit=http_concurrency_limit, queue_limit=http_queue_limit)
     app.state.request_models = (
@@ -625,6 +628,10 @@ def create_app(
         AnalysisRequest,
         ExperimentNameUpdate,
     )
+    if auth_service is not None:
+        from regimex.auth_api import install_session_routes
+
+        install_session_routes(app, auth_service)
     bearer = HTTPBearer(auto_error=False)
     integration_limits = None if auth_service is None else auth_service.integration_limits
 
@@ -1007,11 +1014,8 @@ def create_app(
             raise ValueError("Benchmark routes require the administrative evaluation service")
         install_benchmark_routes(app, benchmark_service, admin_service, authenticate=principal)
     if auth_service is not None:
-        from regimex.auth_api import install_session_routes
         from regimex.infrastructure.integration_repository import IntegrationRepository
         from regimex.integration_api import install_delegated_routes, install_integration_routes
-
-        install_session_routes(app, auth_service)
 
         @app.post(
             "/api/v1/integration/analysis-intake",
@@ -1097,7 +1101,4 @@ def create_app(
             app, IntegrationRepository(auth_service.repository.database), authenticate=principal
         )
         install_delegated_routes(app)
-    from regimex.web import install_web_routes
-
-    install_web_routes(app)
     return app

@@ -149,6 +149,13 @@ def install_web_routes(app: FastAPI) -> None:
         headers = {**_HEADERS, "Cache-Control": cache_control, "ETag": etag}
         return _asset_response(request, body, media_type, headers)
 
+    @app.api_route("/assets/{name}", methods=["GET", "HEAD"], include_in_schema=False)
+    async def asset(name: str, request: Request) -> Response:
+        match = _ASSET_NAME.fullmatch(name)
+        if match is None:
+            raise HTTPException(404, "Asset was not found.")
+        return await resource(request, name, _MEDIA_TYPES[match[1]], "no-cache")
+
     @app.api_route("/examples/mixed-market.json", methods=["GET", "HEAD"], include_in_schema=False)
     async def mixed_market_example(request: Request) -> Response:
         return await resource(request, "mixed-market.json", "application/json", "no-cache")
@@ -179,10 +186,3 @@ def install_web_routes(app: FastAPI) -> None:
 
     for path in _WORKSPACE_ROUTES:
         app.add_api_route(path, standalone, methods=["GET", "HEAD"], include_in_schema=False)
-
-    @app.api_route("/assets/{name}", methods=["GET", "HEAD"], include_in_schema=False)
-    async def asset(name: str, request: Request) -> Response:
-        match = _ASSET_NAME.fullmatch(name)
-        if match is None:
-            raise HTTPException(404, "Asset was not found.")
-        return await resource(request, name, _MEDIA_TYPES[match[1]], "no-cache")
