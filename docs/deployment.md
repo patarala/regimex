@@ -490,8 +490,8 @@ have been upgraded. New jobs pin their generator or annotation policy in the
 queue payload. The upgraded worker can finish jobs already queued under the
 previous policy.
 
-Release 0.2.0 introduces automatic reference policies
-`retrospective-directions/4.0` and `exchange-and-drift/2.0`. Drain and
+New preparations use automatic reference policies
+`retrospective-directions/4.1` and `exchange-and-drift/2.1`. Drain and
 upgrade the administrative workers before allowing the new API to submit
 reference generation or dataset preparation. Older workers cannot read
 these policy IDs. Existing references and fitted models retain their

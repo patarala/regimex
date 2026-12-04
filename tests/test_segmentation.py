@@ -105,6 +105,43 @@ def test_fit_quality_of_a_small_trend_scales_with_its_variance(
     assert [item.direction for item in flat.intervals] == [Direction.SIDEWAYS]
 
 
+def test_isolated_execution_affects_observed_statistics_but_not_the_fitted_trend() -> None:
+    prices = [100 * math.exp(0.00016 * step) for step in range(64)]
+    clean = experiment(prices)
+    prices[32] *= 0.97
+    data = experiment(prices)
+    (current,) = segmentation.annotate(data).intervals
+    (previous,) = segmentation.annotate(data, policy="retrospective-directions/4.0").intervals
+    assert previous.direction == Direction.SIDEWAYS
+    assert (current.start, current.stop, current.direction) == (0, 64, Direction.GROWTH)
+    assert current.statistics == previous.statistics == summarize_interval(data.observations, 0, 64)
+    assert current.statistics != summarize_interval(clean.observations, 0, 64)
+
+
+@pytest.mark.parametrize(
+    "offsets",
+    [
+        [0] * 8 + [1] * 8,
+        [0] * 8 + [1, 1] + [0] * 8,
+        [0] * 8 + [1, 0, 1] + [0] * 8,
+        [0, 0, 1, 0],
+    ],
+)
+def test_price_filter_preserves_level_shifts_and_ambiguous_reversals(offsets: list[int]) -> None:
+    values = np.asarray(offsets, dtype=np.float64) * 0.05
+    filtered = segmentation._fit_prices_without_isolated_prints(values, AnalysisConfig())
+    np.testing.assert_array_equal(filtered, values)
+
+
+def test_price_filter_interpolates_between_executions_on_the_original_grid() -> None:
+    values = np.array([0, 0, 0, 0, np.nan, 0.02, np.nan, np.nan, 0.001, 0.001])
+    expected = values.copy()
+    expected[5] = 0.001 * (5 - 3) / (8 - 3)
+    actual = segmentation._fit_prices_without_isolated_prints(values, AnalysisConfig())
+    np.testing.assert_allclose(actual, expected)
+    assert values[5] == 0.02
+
+
 def test_execution_support_is_distinct_from_price_coverage_and_unknown_activity() -> None:
     prices = [100.0] * 8 + [102.0] * 12 + [105.0] * 12
     counts = [int(step in (0, 8, 20)) for step in range(len(prices))]
@@ -445,7 +482,7 @@ def test_previous_annotation_shape_is_rejected(change: str) -> None:
 @pytest.mark.parametrize("previous", ["1.0", "2.0"])
 def test_previous_automatic_policy_is_not_silently_reinterpreted(previous: str) -> None:
     payload = segmentation.annotate(experiment([100.0] * 32)).model_dump(mode="json")
-    assert payload["policy"] == "retrospective-directions/4.0"
+    assert payload["policy"] == "retrospective-directions/4.1"
     payload["policy"] = f"retrospective-directions/{previous}"
     with pytest.raises(ValidationError, match="automatic policy"):
         DirectionAnnotations.model_validate_json(json.dumps(payload))

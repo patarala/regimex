@@ -12,6 +12,7 @@ from regimex.data_catalog import SnapshotGrid
 from regimex.directions import (
     DIRECTION_POLICY,
     DIRECTION_POLICY_3_1,
+    DIRECTION_POLICY_4_0,
     AnalysisConfig,
     AutomaticPolicy,
     DirectionInterval,
@@ -29,6 +30,7 @@ ACTIVITY_CAPS = {"activity-20": 0.20, "activity-50": 0.50, "activity-80": 0.80}
 METHODS = (
     "current",
     DIRECTION_POLICY_3_1,
+    DIRECTION_POLICY_4_0,
     DIRECTION_POLICY,
     "median9",
     *CANDIDATES,
@@ -82,7 +84,7 @@ def label_sequence(
         raise ValueError(f"Unknown label method {method!r}")
     if method == "current":
         return retrospective_intervals(rows, config)
-    if method in (DIRECTION_POLICY_3_1, DIRECTION_POLICY):
+    if method in (DIRECTION_POLICY_3_1, DIRECTION_POLICY_4_0, DIRECTION_POLICY):
         return retrospective_intervals(rows, config, cast(AutomaticPolicy, method))
     result = []
     for start, stop, status in observation_blocks(rows, config):

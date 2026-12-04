@@ -571,7 +571,7 @@ def test_unversioned_jobs_replay_with_their_original_generator_and_reference_pol
     )
     assert (
         service.get_reference_set(principal, "new-labels").references.policy
-        == "retrospective-directions/4.0"
+        == "retrospective-directions/4.1"
     )
 
 

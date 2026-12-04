@@ -17,7 +17,7 @@ from regimex.directions import (
 from regimex.directions import (
     DIRECTION_NAMES,
     DIRECTION_POLICY,
-    DIRECTION_POLICY_3_1,
+    DIRECTION_POLICY_4_0,
     PREVIOUS_DIRECTION_POLICY,
     AnalysisConfig,
     AnnotationGrid,
@@ -28,6 +28,7 @@ from regimex.directions import (
     DirectionSpan,
     IntervalStatus,
     instrument_observations,
+    is_exchange_direction_policy,
     observation_blocks,
     summarize_interval,
 )
@@ -203,6 +204,35 @@ class _FittedRun:
     log_movement: float
 
 
+def _fit_prices_without_isolated_prints(
+    values: NDArray[np.float64], config: AnalysisConfig
+) -> NDArray[np.float64]:
+    """Interpolate a single off-level execution only when its neighbors corroborate each other."""
+    steps = np.flatnonzero(np.isfinite(values))
+    if len(steps) < 5:
+        return values
+    prices = values[steps]
+    returns = np.diff(prices)
+    noise = max(config.noise_floor, 1.4826 * float(np.median(np.abs(returns - np.median(returns)))))
+    incoming, outgoing = returns[:-1], returns[1:]
+    excursion = np.minimum(np.abs(incoming), np.abs(outgoing))
+    reverses = (
+        (np.signbit(incoming) != np.signbit(outgoing))
+        & (excursion > 6 * noise)
+        & (np.abs(incoming + outgoing) <= excursion / 3)
+    )
+    # An alternating sequence provides no independent evidence for which level to keep.
+    flagged = np.r_[False, reverses, False]
+    isolated = np.flatnonzero(flagged[1:-1] & ~flagged[:-2] & ~flagged[2:]) + 1
+    if not len(isolated):
+        return values
+    left, right = isolated - 1, isolated + 1
+    fraction = (steps[isolated] - steps[left]) / (steps[right] - steps[left])
+    fitted = values.copy()
+    fitted[steps[isolated]] = prices[left] + fraction * (prices[right] - prices[left])
+    return fitted
+
+
 def _directions(
     values: NDArray[np.float64],
     config: AnalysisConfig,
@@ -365,9 +395,10 @@ def retrospective_intervals(
     policy: AutomaticPolicy = DIRECTION_POLICY,
 ) -> tuple[DirectionInterval, ...]:
     """Label one complete instrument grid using the specified reference policy."""
-    if policy not in (PREVIOUS_DIRECTION_POLICY, DIRECTION_POLICY_3_1, DIRECTION_POLICY):
+    if not is_exchange_direction_policy(policy):
         raise ValueError("Choose a supported retrospective direction policy")
     intervals = []
+    execution_aware = policy in (DIRECTION_POLICY_4_0, DIRECTION_POLICY)
     for start, stop, status in observation_blocks(rows, config):
         if status != "observed":
             intervals.append(_interval(rows, start, stop, None, status, policy=policy))
@@ -375,7 +406,7 @@ def retrospective_intervals(
         block = rows[start:stop]
         values = _log_prices(block, config)
         coverage = None
-        if policy == DIRECTION_POLICY:
+        if execution_aware:
             # A carried close is a known price but gives no new evidence about a slope.
             coverage = np.isfinite(values)
             values[[known_no_executions(row) for row in block]] = np.nan
@@ -384,11 +415,13 @@ def retrospective_intervals(
                     _interval(rows, start, stop, Direction.SIDEWAYS, status, policy=policy)
                 )
                 continue
+            if policy == DIRECTION_POLICY:
+                values = _fit_prices_without_isolated_prints(values, config)
         for left, right, direction in _directions(values, config, policy, price_coverage=coverage):
             intervals.append(
                 _interval(rows, start + left, start + right, direction, status, policy=policy)
             )
-    return tuple(_plateaus(rows, intervals, config) if policy == DIRECTION_POLICY else intervals)
+    return tuple(_plateaus(rows, intervals, config) if execution_aware else intervals)
 
 
 def annotate(

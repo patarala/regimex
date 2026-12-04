@@ -1604,7 +1604,7 @@ def test_mixed_preparation_trains_and_publishes_routed_experts(
     report = api.client.get(f"/api/v1/evaluations/{evaluation_id}/result", headers=api.headers)
     assert report.status_code == 200, report.text
     metrics = report.json()
-    assert metrics["reference_policy"] == "exchange-and-drift/2.0"
+    assert metrics["reference_policy"] == "exchange-and-drift/2.1"
     assert metrics["mixed_interval_scores"] == summary
     assert metrics["primary_metric"] == "equal_source_macro_f1"
     assert metrics["segment_macro_f1"] == summary["pooled_macro_f1"]

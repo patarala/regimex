@@ -13,45 +13,58 @@ from regimex.contracts import MAX_STEPS, Identifier, Instrument, Observation, St
 from regimex.observation_availability import known_no_executions
 
 type AutomaticPolicy = Literal[
-    "retrospective-directions/3.0", "retrospective-directions/3.1", "retrospective-directions/4.0"
+    "retrospective-directions/3.0",
+    "retrospective-directions/3.1",
+    "retrospective-directions/4.0",
+    "retrospective-directions/4.1",
 ]
 PREVIOUS_DIRECTION_POLICY: Literal["retrospective-directions/3.0"] = "retrospective-directions/3.0"
 DIRECTION_POLICY_3_1: Literal["retrospective-directions/3.1"] = "retrospective-directions/3.1"
-DIRECTION_POLICY: Literal["retrospective-directions/4.0"] = "retrospective-directions/4.0"
+DIRECTION_POLICY_4_0: Literal["retrospective-directions/4.0"] = "retrospective-directions/4.0"
+DIRECTION_POLICY: Literal["retrospective-directions/4.1"] = "retrospective-directions/4.1"
 type MixedDirectionPolicy = Literal[
-    "exchange-and-drift/1.0", "exchange-and-drift/1.1", "exchange-and-drift/2.0"
+    "exchange-and-drift/1.0",
+    "exchange-and-drift/1.1",
+    "exchange-and-drift/2.0",
+    "exchange-and-drift/2.1",
 ]
 PREVIOUS_MIXED_DIRECTION_POLICY: Literal["exchange-and-drift/1.0"] = "exchange-and-drift/1.0"
 MIXED_DIRECTION_POLICY_1_1: Literal["exchange-and-drift/1.1"] = "exchange-and-drift/1.1"
-MIXED_DIRECTION_POLICY: Literal["exchange-and-drift/2.0"] = "exchange-and-drift/2.0"
+MIXED_DIRECTION_POLICY_2_0: Literal["exchange-and-drift/2.0"] = "exchange-and-drift/2.0"
+MIXED_DIRECTION_POLICY: Literal["exchange-and-drift/2.1"] = "exchange-and-drift/2.1"
 type ReferencePolicy = AutomaticPolicy | MixedDirectionPolicy
-SAVED_DIRECTION_POLICIES = (
+_EXCHANGE_POLICIES = (
     PREVIOUS_DIRECTION_POLICY,
     DIRECTION_POLICY_3_1,
+    DIRECTION_POLICY_4_0,
     DIRECTION_POLICY,
+)
+_MIXED_POLICIES = (
     PREVIOUS_MIXED_DIRECTION_POLICY,
     MIXED_DIRECTION_POLICY_1_1,
+    MIXED_DIRECTION_POLICY_2_0,
     MIXED_DIRECTION_POLICY,
 )
+SAVED_DIRECTION_POLICIES = (*_EXCHANGE_POLICIES, *_MIXED_POLICIES)
 DEFAULT_ANALYSIS_PROFILE = "direction-32/2.2"
 DECODER_VERSION = "duration-viterbi/1.0"
 
 
 def is_exchange_direction_policy(value: str) -> TypeIs[AutomaticPolicy]:
-    return value in (PREVIOUS_DIRECTION_POLICY, DIRECTION_POLICY_3_1, DIRECTION_POLICY)
+    return value in _EXCHANGE_POLICIES
 
 
 def is_mixed_direction_policy(value: str) -> TypeIs[MixedDirectionPolicy]:
-    return value in (
-        PREVIOUS_MIXED_DIRECTION_POLICY,
-        MIXED_DIRECTION_POLICY_1_1,
-        MIXED_DIRECTION_POLICY,
-    )
+    return value in _MIXED_POLICIES
 
 
 def exchange_policy(policy: MixedDirectionPolicy) -> AutomaticPolicy:
     """The exchange component is part of the saved mixed policy, including on retries."""
-    return DIRECTION_POLICY if policy == MIXED_DIRECTION_POLICY else DIRECTION_POLICY_3_1
+    if policy == MIXED_DIRECTION_POLICY:
+        return DIRECTION_POLICY
+    if policy == MIXED_DIRECTION_POLICY_2_0:
+        return DIRECTION_POLICY_4_0
+    return DIRECTION_POLICY_3_1
 
 
 class AnnotationGrid(Protocol):
