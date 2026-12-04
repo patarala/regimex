@@ -8,15 +8,16 @@ import numpy as np
 from pydantic import JsonValue
 
 from regimex.analysis_result import AnalysisResult, PredictionSequence
+from regimex.contracts import MAX_INPUT_BYTES
 from regimex.directions import DIRECTION_NAMES
 from regimex.evaluation import probabilities_valid
-from regimex.exports import ExportV2, export_content_sha256, load_export_v2
+from regimex.exports import ExportV2, export_content_sha256
 from regimex.model_bundles import ModelBundle, verify_model_bundle
 from regimex.model_contracts import LoadedPredictor, ModelBackend, ObservationInputs
 from regimex.model_registry import ArchitectureRegistry, InferenceRuntime, RegistryError
 from regimex.segmentation import DECODER_VERSION, decode
 from regimex.service_contracts import AnalysisRecord, ModelRecord, SnapshotRecord
-from regimex.storage import json_bytes
+from regimex.storage import json_bytes, read_file
 
 
 def restore_predictor(
@@ -165,10 +166,20 @@ def compute(
     payload: dict[str, JsonValue], root: Path, *, resident: ResidentPredictor | None = None
 ) -> dict[str, JsonValue]:
     """Read private materialized inputs; the child has no database or storage client."""
-    from regimex.application.report import render_snapshot_report
+    from regimex.application.report import render_computed_report
+    from regimex.infrastructure.object_store import ObjectCapacityError
 
-    export = load_export_v2(root / "export.json")
     snapshot = SnapshotRecord.model_validate_json(json_bytes(payload["snapshot"]))
+    data = read_file(root / "export.json", MAX_INPUT_BYTES)
+    if (
+        len(data) != snapshot.object.size_bytes
+        or hashlib.sha256(data).hexdigest() != snapshot.object.sha256
+    ):
+        raise ValueError("the materialized snapshot differs from its stored bytes")
+    # The supervisor checked the complete JSON, including duplicate fields, before
+    # dispatch. The object digest binds that check to the bytes being parsed here.
+    export = ExportV2.model_validate_json(data)
+    del data
     analysis = AnalysisRecord.model_validate_json(json_bytes(payload["analysis"]))
     model = ModelRecord.model_validate_json(json_bytes(payload["model"]))
     bundle_path = payload["bundle_path"]
@@ -200,6 +211,8 @@ def compute(
         export, snapshot, analysis, model, predictor, manifest
     )
     result_bytes = json_bytes(result.model_dump(mode="json"))
+    if len(result_bytes) > MAX_INPUT_BYTES:
+        raise ObjectCapacityError("analysis report inputs exceed their accepted size limits")
     result_sha256 = hashlib.sha256(result_bytes).hexdigest()
     prediction_finished = time.perf_counter_ns()
     # The supervisor uses this private output to observe the handoff to rendering.
@@ -209,7 +222,9 @@ def compute(
     # originally read from storage even if a backend modified one of those rows.
     if export_content_sha256(export) != snapshot.content_sha256:
         raise ValueError("the predictor modified the input snapshot")
-    rendered = render_snapshot_report(export, result_bytes, result_sha256=result_sha256)
+    # The supervisor independently parses these bytes and checks the intervals and statistics
+    # against its own snapshot before publication. Here the exact result is still in hand.
+    rendered = render_computed_report(export, result, result_sha256=result_sha256)
     report_finished = time.perf_counter_ns()
     (root / "analysis-report.html").write_bytes(rendered.html)
     return {

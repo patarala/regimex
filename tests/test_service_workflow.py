@@ -1092,6 +1092,48 @@ def test_actual_queue_executes_registered_baseline(
     assert report["phases"]["serial"]["median_ms"]["prediction"] == timing["prediction_ms"]
 
 
+def test_child_checks_the_materialized_snapshot_even_when_json_values_match(
+    service: AnalysisService, tmp_path: Path
+) -> None:
+    from regimex.application.analysis_computation import compute
+
+    snapshot = service.create_snapshot(principal(service.repository), source(2007).export)
+    path = tmp_path / "export.json"
+    service._materialize_snapshot(snapshot, path)
+    original = path.read_bytes()
+    assert original.endswith(b"\n")
+    path.write_bytes(original[:-1] + b" ")
+    with pytest.raises(ValueError, match="differs from its stored bytes"):
+        compute({"snapshot": snapshot.model_dump(mode="json")}, tmp_path)
+
+
+def test_supervisor_verifies_computed_statistics_before_publication(
+    service: AnalysisService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from regimex.application.analysis_computation import compute
+
+    published_model(service, tmp_path)
+    owner = principal(service.repository)
+    snapshot = service.create_snapshot(owner, source(2007).export)
+    queued = service.submit_analysis(owner, snapshot.snapshot_id, idempotency_key="statistics")
+
+    def inaccurate_child(payload: dict[str, Any], root: Path, **kwargs: object) -> dict[str, Any]:
+        files = compute(payload, root)
+        path = root / "analysis-result.json"
+        result = json.loads(path.read_bytes())
+        result["sequences"][0]["intervals"][0]["statistics"]["trade_count"] = 1_000_000
+        data = json_bytes(result)
+        path.write_bytes(data)
+        files["result_sha256"] = hashlib.sha256(data).hexdigest()
+        return files
+
+    monkeypatch.setattr(analysis_worker, "supervise_child", inaccurate_child)
+    terminal = service.run_analysis(queued.operation.operation_id)
+    assert terminal is not None and terminal.state == "failed"
+    summary = service.get_analysis_summary(owner, queued.analysis_id)
+    assert not summary.result_available and not summary.report_available
+
+
 def test_analysis_reports_rendering_during_render_and_verification_afterward(
     service: AnalysisService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1103,7 +1145,7 @@ def test_analysis_reports_rendering_during_render_and_verification_afterward(
     queued = service.submit_analysis(owner, snapshot.snapshot_id, idempotency_key="progress")
     operation_id = queued.operation.operation_id
     stages = []
-    render = report.render_snapshot_report
+    render = report.render_computed_report
     read_output = analysis_worker._read_output
     verify_report = analysis_worker._verify_report
 
@@ -1119,7 +1161,7 @@ def test_analysis_reports_rendering_during_render_and_verification_afterward(
             stages.append(service.repository.get_operation(owner, operation_id).stage)
             return render(*args, **kwargs)
 
-        monkeypatch.setattr(report, "render_snapshot_report", observe_render)
+        monkeypatch.setattr(report, "render_computed_report", observe_render)
         return analysis_computation.compute(payload, root)
 
     def verify(path: Path, limit: int, digest: str) -> bytes:

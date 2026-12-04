@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cache
 from importlib.metadata import version
+from operator import attrgetter
 
 from regimex.analysis_result import AnalysisResult
 from regimex.contracts import MAX_INPUT_BYTES, Observation
@@ -201,6 +202,13 @@ def render_snapshot_report(
 ) -> RenderedReport:
     """Render a verified input snapshot with its digest-bound prediction."""
     result = result_for_verified_export(export, result, result_sha256=result_sha256)
+    return render_computed_report(export, result, result_sha256=result_sha256)
+
+
+def render_computed_report(
+    export: ExportV2, result: AnalysisResult, *, result_sha256: str
+) -> RenderedReport:
+    """Render the result just computed on this snapshot, or a verified saved result."""
     plotly_js, plotly_version, plotly_hash = _plotly_runtime()
     template = report_assets("analysis-report.html")
     css = report_assets("report-theme.css", "analysis-report.css")
@@ -215,6 +223,7 @@ def render_snapshot_report(
     # Row order is part of the export digest. Use instrument indexes so long
     # identifiers are not repeated in every observation of a multi-instrument run.
     fields = tuple(name for name in ExportObservation.model_fields if name != "instrument_id")
+    observation_values = attrgetter(*fields)
     instrument_indexes = {
         instrument.instrument_id: index for index, instrument in enumerate(export.instruments)
     }
@@ -222,7 +231,7 @@ def render_snapshot_report(
     instrument_rows: list[list[ExportObservation]] = [[] for _ in export.instruments]
     for row in export.observations:
         index = instrument_indexes[row.instrument_id]
-        observations.append([index, *(getattr(row, name) for name in fields)])
+        observations.append((index, *observation_values(row)))
         instrument_rows[index].append(row)
     trend_pauses = [
         report_trend_pauses(rows, sequence.intervals, result.analysis)
