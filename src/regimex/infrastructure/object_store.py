@@ -71,6 +71,11 @@ def _check_digest(value: str) -> None:
         raise ValueError("expected SHA-256 must be 64 lowercase hexadecimal characters")
 
 
+def _check_read_size(size: int, limit: int) -> None:
+    if type(size) is not int or not 0 <= size <= limit:
+        raise ValueError("expected object size exceeds the configured byte limit")
+
+
 class ObjectInfo(StrictModel):
     key: str
     size_bytes: Annotated[int, Field(ge=0)]
@@ -104,6 +109,10 @@ class ObjectStore(Protocol):
 
     def stat(self, key: str, *, checkpoint: Callable[[], None] | None = None) -> ObjectInfo:
         """Read and hash the current generation, returning its verified identity."""
+        ...
+
+    def read_bytes(self, expected: ObjectInfo) -> bytes:
+        """Return the verified contents of the current committed generation."""
         ...
 
     def materialize(
@@ -770,6 +779,25 @@ class LocalObjectStore:
         with self._pinned_object(parts, shared=True, checkpoint=checkpoint) as (_, source):
             return _info(key, source, limit=self.max_object_bytes, checkpoint=checkpoint)
 
+    def read_bytes(self, expected: ObjectInfo) -> bytes:
+        _check_read_size(expected.size_bytes, self.max_object_bytes)
+        parts = _key_parts(expected.key)
+        with self._pinned_object(parts, shared=True) as (_, source):
+            if _stored_version(source) != expected.version_id:
+                raise ObjectIntegrityError("object generation differs from its committed metadata")
+            if os.fstat(source).st_size != expected.size_bytes:
+                raise ObjectIntegrityError("stored object differs from expected size or SHA-256")
+            with open(source, "rb", closefd=False) as reader:
+                data = reader.read(expected.size_bytes + 1)
+            if (
+                len(data) != expected.size_bytes
+                or hashlib.sha256(data).hexdigest() != expected.sha256
+            ):
+                raise ObjectIntegrityError("stored object differs from expected size or SHA-256")
+            if _stored_version(source) != expected.version_id:
+                raise ObjectIntegrityError("stored object version changed during download")
+            return data
+
     def materialize(
         self,
         key: str,
@@ -782,11 +810,7 @@ class LocalObjectStore:
     ) -> ObjectInfo:
         parts = _key_parts(key)
         _check_digest(expected_sha256)
-        if (
-            type(expected_size_bytes) is not int
-            or not 0 <= expected_size_bytes <= self.max_object_bytes
-        ):
-            raise ValueError("expected object size exceeds the configured byte limit")
+        _check_read_size(expected_size_bytes, self.max_object_bytes)
         _absolute_parts(destination)
         if destination.absolute().is_relative_to(self.root):
             raise ValueError("materialization destination must be outside the object-store root")

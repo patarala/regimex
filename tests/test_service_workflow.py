@@ -358,10 +358,10 @@ def test_real_baseline_result_survives_restart_and_redelivery(
     )
     assert restarted.read_report(scoped, queued.analysis_id) == report_bytes
 
-    def denied_materialize(*args: object, **kwargs: object) -> ObjectInfo:
+    def denied_read(*args: object, **kwargs: object) -> bytes:
         raise AssertionError("denied scoped report must not access storage")
 
-    monkeypatch.setattr(service.store, "materialize", denied_materialize)
+    monkeypatch.setattr(service.store, "read_bytes", denied_read)
     for denied in (
         scoped.model_copy(update={"run_scope": "wrong-run"}),
         scoped.model_copy(update={"source_namespace": "wrong-source"}),
@@ -1628,10 +1628,10 @@ def test_cancellation_after_report_upload_cannot_publish_result_or_report(
         )
     intruder = principal(service.repository, "different-owner")
 
-    def forbidden_materialize(*args: object, **kwargs: object) -> ObjectInfo:
+    def forbidden_read(*args: object, **kwargs: object) -> bytes:
         raise AssertionError("unauthorized report request must not access object storage")
 
-    monkeypatch.setattr(service.store, "materialize", forbidden_materialize)
+    monkeypatch.setattr(service.store, "read_bytes", forbidden_read)
     with pytest.raises(NotFound):
         service.read_report(intruder, queued.analysis_id)
 

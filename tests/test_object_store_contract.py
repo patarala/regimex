@@ -128,7 +128,7 @@ def test_immutable_lifecycle(backend: Backend, tmp_path: Path) -> None:
         )
         == info
     )
-    assert destination.read_bytes() == b"payload"
+    assert objects.read_bytes(info) == destination.read_bytes() == b"payload"
     destination.write_bytes(b"independent download mutation")
     assert objects.stat(info.key) == info
     objects.delete(info)
@@ -140,7 +140,7 @@ def test_immutable_lifecycle(backend: Backend, tmp_path: Path) -> None:
 def test_empty_payload_with_zero_capacity(backend: Backend, tmp_path: Path) -> None:
     objects = backend.create(0, 0)
     info = objects.put("empty", source(tmp_path, b""), expected_sha256=digest(b""))
-    assert info.size_bytes == 0
+    assert objects.read_bytes(info) == b"" and info.size_bytes == 0
     objects.delete(info)
 
 
@@ -169,6 +169,10 @@ def test_failed_materialization_exposes_no_destination(
             destination,
             expected_sha256="0" * 64 if wrong == "digest" else info.sha256,
             expected_size_bytes=info.size_bytes + 1 if wrong == "size" else info.size_bytes,
+        )
+    with pytest.raises(ObjectIntegrityError):
+        objects.read_bytes(
+            info.model_copy(update={"sha256": "0" * 64} if wrong == "digest" else {"size_bytes": 8})
         )
     assert not destination.exists()
     assert not tuple(tmp_path.rglob(".regimex-temporary-*"))
@@ -324,6 +328,9 @@ def test_deleted_and_recreated_generation_rejects_stale_delete(
     with pytest.raises(ObjectIntegrityError, match="generation"):
         materialize_object(objects, original, destination)
     assert not destination.exists()
+    with pytest.raises(ObjectIntegrityError, match="generation"):
+        objects.read_bytes(original)
+    assert objects.read_bytes(recreated) == b"payload"
     materialize_object(objects, recreated, destination)
     assert destination.read_bytes() == b"payload"
     with pytest.raises(ObjectConflictError):

@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Never, cast
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -1019,25 +1020,20 @@ def test_invalid_upload_has_the_same_diagnostics_as_validation(
 
 
 def test_http_upload_checks_the_digest_once_and_python_copies_are_revalidated(
-    persistent_api: PersistentAPI, monkeypatch: pytest.MonkeyPatch
+    persistent_api: PersistentAPI,
 ) -> None:
     body = EXPORT.read_bytes()
     copied = ExportV2.model_validate_json(body).model_copy(update={"content_sha256": "0" * 64})
-    checked: list[str] = []
-    digest = exports.export_content_sha256
-
-    def track_digest(payload: ExportPayloadV2) -> str:
-        checked.append(payload.source.snapshot_id)
-        return digest(payload)
-
-    monkeypatch.setattr(exports, "export_content_sha256", track_digest)
-    response = persistent_api.client.post(
-        "/api/v1/snapshots",
-        headers={**persistent_api.headers(), "Content-Type": "application/json"},
-        content=body,
-    )
-    assert response.status_code == 201, response.text
-    assert checked == [copied.source.snapshot_id]
+    with patch.object(
+        exports, "export_content_sha256", wraps=exports.export_content_sha256
+    ) as digest:
+        response = persistent_api.client.post(
+            "/api/v1/snapshots",
+            headers={**persistent_api.headers(), "Content-Type": "application/json"},
+            content=body,
+        )
+        assert response.status_code == 201, response.text
+        digest.assert_called_once()
     with pytest.raises(ValidationError, match="SHA-256 mismatch"):
         persistent_api.service.create_snapshot(
             persistent_api.service.authenticate(persistent_api.tokens["alice"]), copied

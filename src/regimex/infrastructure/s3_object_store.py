@@ -34,6 +34,7 @@ from regimex.infrastructure.object_store import (
     _absolute_parts,
     _anonymous_temporary_file,
     _check_digest,
+    _check_read_size,
     _child_directory,
     _incomplete_uploads,
     _key_parts,
@@ -512,7 +513,7 @@ class S3ObjectStore:
         client: _Client,
         key: str,
         *,
-        destination: int | None = None,
+        write: Callable[[bytes], object] | None = None,
         version_id: str | None = None,
         materialized_size: int | None = None,
         checkpoint: Callable[[], None] | None = None,
@@ -572,8 +573,8 @@ class S3ObjectStore:
                     if size > expected_size:
                         raise ObjectIntegrityError("S3 payload exceeds its recorded size")
                     checksum.update(block)
-                    if destination is not None:
-                        _write_all(destination, block)
+                    if write is not None:
+                        write(block)
                 if size != expected_size:
                     raise ObjectIntegrityError("S3 payload differs from its recorded size")
         except self._sdk().core_error, self._sdk().http_error:
@@ -802,6 +803,19 @@ class S3ObjectStore:
         with self._access(shared=True):
             return self._read(self._ready(), key, version_id=version_id)
 
+    def read_bytes(self, expected: ObjectInfo) -> bytes:
+        _check_read_size(expected.size_bytes, self.max_object_bytes)
+        self._full_key(expected.key)
+        with self._access(shared=True), io.BytesIO() as data:
+            info = self._read(
+                self._ready(), expected.key, write=data.write, materialized_size=expected.size_bytes
+            )
+            if info.version_id != expected.version_id:
+                raise ObjectIntegrityError("object generation differs from its committed metadata")
+            if info.sha256 != expected.sha256:
+                raise ObjectIntegrityError("stored object differs from expected size or SHA-256")
+            return data.getvalue()
+
     def materialize(
         self,
         key: str,
@@ -814,11 +828,7 @@ class S3ObjectStore:
     ) -> ObjectInfo:
         self._full_key(key)
         _check_digest(expected_sha256)
-        if (
-            type(expected_size_bytes) is not int
-            or not 0 <= expected_size_bytes <= self.max_object_bytes
-        ):
-            raise ValueError("expected object size exceeds the configured byte limit")
+        _check_read_size(expected_size_bytes, self.max_object_bytes)
         _absolute_parts(destination)
         if destination.absolute().is_relative_to(self.root):
             raise ValueError(
@@ -838,7 +848,7 @@ class S3ObjectStore:
                 info = self._read(
                     self._ready(),
                     key,
-                    destination=temporary,
+                    write=lambda block: _write_all(temporary, block),
                     materialized_size=expected_size_bytes,
                     checkpoint=checkpoint,
                 )

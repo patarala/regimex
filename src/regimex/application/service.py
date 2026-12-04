@@ -81,8 +81,12 @@ if TYPE_CHECKING:
     from regimex.service_contracts import AnalysisSummary
 
 
-def snapshot_bytes(export: ExportV2) -> bytes:
-    data = json_bytes(export.model_dump(mode="json"))
+def snapshot_bytes(export: ExportV2 | SnapshotUpload) -> bytes:
+    data = (
+        export.canonical_bytes
+        if type(export) is SnapshotUpload
+        else json_bytes(export.model_dump(mode="json"))
+    )
     if len(data) > MAX_INPUT_BYTES:
         raise ServiceError(
             "capacity_limit", "Canonical export exceeds the 16 MiB input size limit.", 413
@@ -405,11 +409,12 @@ class AnalysisService:
         self, principal: Principal, export: ExportV2 | SnapshotUpload
     ) -> SnapshotRecord:
         # In-process callers can supply unchecked model_copy() updates.
-        export = (
-            export.export
+        upload = (
+            export
             if type(export) is SnapshotUpload
             else ExportV2.model_validate_json(export.model_dump_json())
         )
+        export = upload.export if type(upload) is SnapshotUpload else upload
         if (
             principal.role == "integration"
             and export.source.source_id != principal.source_namespace
@@ -417,7 +422,7 @@ class AnalysisService:
             raise Forbidden("The snapshot source differs from this integration credential.")
         if principal.run_scope is not None and export.source.run_id != principal.run_scope:
             raise Forbidden("The snapshot run differs from this integration's asserted run.")
-        data = snapshot_bytes(export)
+        data = snapshot_bytes(upload)
         source = export.source
         with owner_payload_lock(self.repository, principal.owner_id) as connection:
             existing = self.repository.existing_snapshot(
@@ -691,13 +696,9 @@ class AnalysisService:
     def _read_report_file(self, report: AnalysisReportRecord, source: SourceIdentity) -> bytes:
         if report.source != source:
             raise ObjectIntegrityError("report source differs from its saved result")
-        with tempfile.TemporaryDirectory(prefix="report-read-", dir=self.work_root) as temporary:
-            path = Path(temporary) / "report.html"
-            materialize_object(self.store, report.object, path)
-            payload = path.read_bytes()
-        if len(payload) > MAX_REPORT_BYTES:
+        if report.object.size_bytes > MAX_REPORT_BYTES:
             raise ObjectIntegrityError("the stored report exceeds its download limit")
-        return payload
+        return self.store.read_bytes(report.object)
 
     def delivery_documents(
         self, principal: Principal, analysis_id: UUID, *, include_report: bool

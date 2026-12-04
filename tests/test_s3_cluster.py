@@ -349,51 +349,45 @@ def test_namespace_and_limit_mismatch_fail_before_provider_access(
             other.check()
 
 
-def test_materialization_and_exact_deletion_on_different_nodes(
+@pytest.mark.parametrize("operation", ("materialize", "read_bytes"))
+def test_checked_read_and_exact_deletion_on_different_nodes(
+    operation: str,
     nodes: Nodes,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from regimex.infrastructure.object_store import ObjectInfo
-
     first, second = nodes.first, nodes.second
     file = source(tmp_path, b"abcd")
     known = first.put("read-me", file, expected_sha256=digest(b"abcd"))
     inside, deleting, release = Event(), Event(), Event()
-    old_read = first._read
+    client = first._sdk().client
+    get_object = client.get_object
 
-    def slow(
-        client: _Client,
-        key: str,
-        *,
-        destination: int | None = None,
-        version_id: str | None = None,
-        materialized_size: int | None = None,
-        checkpoint: Callable[[], None] | None = None,
-    ) -> ObjectInfo:
-        if destination is not None:
-            inside.set()
-            assert release.wait(10)
-        return old_read(
-            client,
-            key,
-            destination=destination,
-            version_id=version_id,
-            checkpoint=checkpoint,
-            materialized_size=materialized_size,
+    def slow_get(**kwargs: object) -> dict[str, object]:
+        inside.set()
+        assert release.wait(10)
+        return get_object(**kwargs)
+
+    monkeypatch.setattr(client, "get_object", slow_get)
+
+    def download() -> bytes:
+        if operation == "read_bytes":
+            return first.read_bytes(known)
+        saved = tmp_path / "download"
+        assert (
+            first.materialize(
+                known.key, saved, expected_size_bytes=known.size_bytes, expected_sha256=known.sha256
+            )
+            == known
         )
-
-    monkeypatch.setattr(first, "_read", slow)
+        return saved.read_bytes()
 
     def remove() -> None:
         deleting.set()
         second.delete(known)
 
-    saved = tmp_path / "download"
     with ThreadPoolExecutor(max_workers=2) as pool:
-        reader = pool.submit(
-            first.materialize, known.key, saved, expected_size_bytes=4, expected_sha256=known.sha256
-        )
+        reader = pool.submit(download)
         try:
             assert inside.wait(10)
             deletion = pool.submit(remove)
@@ -402,8 +396,7 @@ def test_materialization_and_exact_deletion_on_different_nodes(
                 deletion.result(0.15)
         finally:
             release.set()
-        assert reader.result(10) == known
+        assert reader.result(10) == b"abcd"
         deletion.result(10)
-    assert saved.read_bytes() == b"abcd"
     with pytest.raises(FileNotFoundError):
         second.stat(known.key)

@@ -679,7 +679,6 @@ def create_app(
         return identity
 
     Identity = Annotated[Principal, Depends(principal)]
-    Export = Annotated[ExportV2, Depends(json_body(ExportV2))]
     Upload = Annotated[SnapshotUpload, Depends(parsed_json_body(SnapshotUpload))]
     Intake = Annotated[AnalysisRequest, Depends(json_body(AnalysisRequest))]
     NameUpdate = Annotated[ExperimentNameUpdate, Depends(json_body(ExperimentNameUpdate))]
@@ -720,12 +719,13 @@ def create_app(
         )
 
     @app.post("/api/v1/validate", openapi_extra=json_body_schema(ExportV2))
-    def validate_export(identity: Identity, export: Export) -> ValidationResult:
+    def validate_export(identity: Identity, upload: Upload) -> ValidationResult:
+        export = upload.export
         if identity.role == "integration" and export.source.source_id != identity.source_namespace:
             raise Forbidden("The export source is outside this integration credential's scope.")
         if identity.run_scope is not None and export.source.run_id != identity.run_scope:
             raise Forbidden("The export run is outside this integration request's scope.")
-        snapshot_bytes(export)
+        snapshot_bytes(upload)
         return ValidationResult(
             schema_version=export.schema_version,
             content_sha256=export.content_sha256,

@@ -8,7 +8,8 @@ enforced by the application. Its digest covers canonical content, not JSON layou
 import hashlib
 import json
 import math
-from dataclasses import dataclass
+from collections.abc import Iterator
+from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
@@ -303,11 +304,46 @@ class ExportPayloadV2(StrictModel):
                 raise ValueError("complete historical quotes cannot contain unknown sides")
 
 
-def export_content_sha256(payload: ExportPayloadV2) -> str:
-    """Hash the validated payload using the canonical wire representation."""
+def _canonical_json(value: object) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+
+
+@dataclass(slots=True)
+class _SnapshotEncoding:
+    values: dict[str, bytes] = field(default_factory=dict)
+
+    def _chunks(self) -> Iterator[bytes]:
+        yield b"{"
+        for index, key in enumerate(sorted(self.values)):
+            if index:
+                yield b","
+            yield _canonical_json(key)
+            yield b":"
+            yield self.values[key]
+        yield b"}"
+
+    def digest(self, content: dict[str, object]) -> str:
+        # The stored document inserts one sorted member into the hashed payload.
+        # Retain the encoded values so the observations array is serialized once.
+        self.values = {key: _canonical_json(value) for key, value in content.items()}
+        digest = hashlib.sha256()
+        for chunk in self._chunks():
+            digest.update(chunk)
+        return digest.hexdigest()
+
+    def sealed_bytes(self, verified_digest: str) -> bytes:
+        self.values["content_sha256"] = _canonical_json(verified_digest)
+        return b"".join((*self._chunks(), b"\n"))
+
+
+def export_content_sha256(
+    payload: ExportPayloadV2, *, encoding: _SnapshotEncoding | None = None
+) -> str:
+    """Hash validated JSON-mode content and optionally retain its stored representation."""
     content = payload.model_dump(mode="json", exclude={"content_sha256"})
-    canonical = json.dumps(content, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
-    return hashlib.sha256(canonical).hexdigest()
+    if encoding is not None:
+        return encoding.digest(content)
+    return hashlib.sha256(_canonical_json(content)).hexdigest()
 
 
 class ExportV2(ExportPayloadV2):
@@ -323,7 +359,8 @@ class ExportV2(ExportPayloadV2):
     def immutable_content(self, info: ValidationInfo) -> Self:
         if info.context is _SUPERVISOR_VERIFIED:
             return self
-        if self.content_sha256 != export_content_sha256(self):
+        encoding = info.context if isinstance(info.context, _SnapshotEncoding) else None
+        if self.content_sha256 != export_content_sha256(self, encoding=encoding):
             raise ValueError("export content SHA-256 mismatch")
         return self
 
@@ -361,11 +398,22 @@ def load_export_v2(path: Path) -> ExportV2:
     return parse_export_v2(read_file(path, MAX_INPUT_BYTES))
 
 
-def parse_export_v2(data: bytes) -> ExportV2:
+def _parse_export(data: bytes, encoding: _SnapshotEncoding | None) -> ExportV2:
     if len(data) > MAX_INPUT_BYTES:
         raise ValueError("export exceeds the 16 MiB input size limit")
     decode_json(data)
-    return ExportV2.model_validate_json(data)
+    return ExportV2.model_validate_json(data, context=encoding)
+
+
+def parse_export_v2(data: bytes) -> ExportV2:
+    return _parse_export(data, None)
+
+
+def parse_snapshot_upload(data: bytes) -> tuple[ExportV2, bytes]:
+    """Validate original JSON and produce the canonical bytes to persist."""
+    encoding = _SnapshotEncoding()
+    export = _parse_export(data, encoding)
+    return export, encoding.sealed_bytes(export.content_sha256)
 
 
 def _reopen_verified_snapshot(data: bytes, *, size_bytes: int, object_sha256: str) -> ExportV2:

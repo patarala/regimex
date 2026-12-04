@@ -17,6 +17,7 @@ from regimex.exports import (
     decimal_places,
     load_export_v2,
     parse_export_v2,
+    parse_snapshot_upload,
     seal_export,
 )
 
@@ -98,6 +99,30 @@ def payload() -> dict[str, Any]:
 
 def validated(data: dict[str, Any]) -> ExportPayloadV2:
     return ExportPayloadV2.model_validate_json(json.dumps(data))
+
+
+def test_upload_stores_the_same_canonical_bytes_that_its_content_hash_describes() -> None:
+    data = payload()
+    data["capabilities"]["historical_quotes"]["provenance"] = 'Quoted "content_sha256", λ and 🌙'
+    data["observations"][0]["sell_order_volume"] = -0.0
+    data["observations"][0]["sell_order_count"] = 0
+    data["instruments"][0]["initial_price"] = 1e-7
+    data["instruments"][0]["units"]["price_decimal_places"] = 8
+    for row in data["observations"]:
+        if row["price_state"] == "carried":
+            row["last_price"] = 1e-7
+    original = seal_export(validated(data))
+    wire = original.model_dump(mode="json")
+    # JSON integer spellings for typed floats are normalized before hashing.
+    wire["time_grid"]["origin"] = 100
+    parsed, stored = parse_snapshot_upload(json.dumps(wire, ensure_ascii=False, indent=2).encode())
+    expected = json.dumps(original.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    assert parsed == original
+    assert stored == (expected + "\n").encode("ascii")
+    assert b"-0.0" in stored and b"1e-07" in stored
+    wire["content_sha256"] = "0" * 64
+    with pytest.raises(ValidationError, match="SHA-256 mismatch"):
+        parse_snapshot_upload(json.dumps(wire).encode())
 
 
 def test_v2_roundtrip_preserves_zero_missing_and_trailing_inactivity(tmp_path: Path) -> None:

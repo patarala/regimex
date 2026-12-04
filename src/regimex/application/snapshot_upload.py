@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import final
 
-from regimex.exports import ExportV2, parse_export_v2
+from regimex.exports import ExportV2, parse_snapshot_upload
 
 
 @final
@@ -12,6 +12,9 @@ class SnapshotUpload:
     """Only original JSON bytes can construct a checked upload."""
 
     export: ExportV2
+    canonical_bytes: bytes
 
     def __init__(self, body: bytes) -> None:
-        object.__setattr__(self, "export", parse_export_v2(body))
+        export, canonical_bytes = parse_snapshot_upload(body)
+        object.__setattr__(self, "export", export)
+        object.__setattr__(self, "canonical_bytes", canonical_bytes)
