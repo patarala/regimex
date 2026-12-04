@@ -118,27 +118,27 @@ class HistoryRepository:
             rows = connection.execute(
                 query, [*filter_parameters, *scope_parameters, limit, offset]
             ).fetchall()
-            summaries = []
-            for row in rows:
-                name, revision, count, successful, matching, *summary_row = row
-                snapshot, latest = self.database.snapshot_and_latest_analysis(tuple(summary_row))
-                summaries.append(
-                    ExperimentSummary(
-                        snapshot_id=snapshot.snapshot_id,
-                        source_id=snapshot.source_id,
-                        run_id=snapshot.run_id,
-                        instrument_ids=snapshot.instrument_ids,
-                        step_count=snapshot.step_count,
-                        created_at=snapshot.created_at,
-                        display_name=cast(str | None, name),
-                        name_revision=cast(int, revision),
-                        analysis_count=cast(int, count),
-                        successful_analysis_count=cast(int, successful),
-                        matching_analysis_count=cast(int, matching),
-                        latest_analysis=latest,
-                    )
+        summaries = []
+        for row in rows:
+            name, revision, count, successful, matching, *summary_row = row
+            snapshot, latest = self.database.snapshot_and_latest_analysis(tuple(summary_row))
+            summaries.append(
+                ExperimentSummary(
+                    snapshot_id=snapshot.snapshot_id,
+                    source_id=snapshot.source_id,
+                    run_id=snapshot.run_id,
+                    instrument_ids=snapshot.instrument_ids,
+                    step_count=snapshot.step_count,
+                    created_at=snapshot.created_at,
+                    display_name=cast(str | None, name),
+                    name_revision=cast(int, revision),
+                    analysis_count=cast(int, count),
+                    successful_analysis_count=cast(int, successful),
+                    matching_analysis_count=cast(int, matching),
+                    latest_analysis=latest,
                 )
-            return tuple(summaries)
+            )
+        return tuple(summaries)
 
     def rename(
         self, principal: Principal, snapshot_id: UUID, update: ExperimentNameUpdate

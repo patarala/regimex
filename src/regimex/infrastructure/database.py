@@ -1317,7 +1317,7 @@ class DatabaseRepository:
                 "a.analysis_id DESC LIMIT %s OFFSET %s",
                 [*parameters, limit, offset],
             ).fetchall()
-            return tuple(self._summary_row(row) for row in rows)
+        return tuple(self._summary_row(row) for row in rows)
 
     def list_analyses(
         self, principal: Principal, *, limit: int = 100, offset: int = 0

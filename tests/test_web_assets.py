@@ -41,6 +41,7 @@ def test_packaged_browser_assets_are_available_without_authentication() -> None:
             assert response.content == resource.read_bytes()
         assert client.get("/assets/__init__.py").status_code == 404
         assert client.get("/assets/missing.js").status_code == 404
+        assert client.get("/assets/" + "a" * 256 + ".js").status_code == 404
 
 
 def test_mixed_market_example_is_a_valid_snapshot() -> None:
@@ -76,11 +77,13 @@ def test_concurrent_asset_requests_share_io_and_keep_their_own_response_headers(
 
     def read(name: str) -> tuple[bytes, str]:
         reads.append(name)
-        entered.set()
-        assert finish.wait(3)
+        if name == "theme.js":
+            entered.set()
+            assert finish.wait(3)
         return b"content", '"current"'
 
     monkeypatch.setattr(web, "_read_browser_resource", read)
+    monkeypatch.setattr(web, "_ASSET_CACHE_SIZE", 1)
     app = FastAPI()
     install_web_routes(app)
 
@@ -97,13 +100,17 @@ def test_concurrent_asset_requests_share_io_and_keep_their_own_response_headers(
                 cancelled.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await cancelled
+                busy = await client.get("/assets/other.js")
+                assert busy.status_code == 503 and busy.headers["retry-after"] == "1"
+                assert (await client.get("/")).status_code == 200
             finally:
                 finish.set()
             assert (await fresh).content == b"content"
             assert (await cached).status_code == 304
-            assert reads == ["theme.js"]
+            assert reads == ["theme.js", "index.html"]
             assert (await client.head(path)).headers["content-length"] == "7"
-            assert reads == ["theme.js", "theme.js"]
+            assert (await client.get("/assets/other.js")).status_code == 200
+            assert reads == ["theme.js", "index.html", "theme.js", "other.js"]
 
     asyncio.run(exercise())
 

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, NotRequired, Protocol
 from uuid import UUID
 from zipfile import ZIP_STORED, ZipFile
 
+from anyio import CapacityLimiter, to_thread
 from fastapi import Depends, FastAPI, Header, Query, Request, Response, Security
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
@@ -763,9 +764,12 @@ def create_app(
         response.headers["Cache-Control"] = "no-store"
         return {"status": "alive"}
 
+    # Readiness also needs a database thread when ordinary handlers occupy theirs.
+    readiness_worker = CapacityLimiter(1)
+
     @app.api_route("/health/ready", methods=["GET", "HEAD"], include_in_schema=False)
-    def ready(response: Response) -> dict[str, JsonValue]:
-        database = service.is_ready()
+    async def ready(response: Response) -> dict[str, JsonValue]:
+        database = await to_thread.run_sync(service.is_ready, limiter=readiness_worker)
         response.status_code = 200 if database else 503
         response.headers["Cache-Control"] = "no-store"
         return {"status": "ready" if database else "unavailable", "database": database}

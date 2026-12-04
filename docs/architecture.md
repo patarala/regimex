@@ -165,10 +165,12 @@ If upload or polling latency rises while workers have spare capacity, measure
 the API and database separately. Each API process admits up to
 `REGIMEX_HTTP_CONCURRENCY_LIMIT` active requests. A request holds its slot
 until the response finishes. The workspace HTML, static assets and liveness
-probe bypass this limit. Concurrent requests for the same installed browser
-module share a file lookup. Later visits revalidate the file. When ordinary
-slots fill, one extra readiness probe can still reach
-the database. Ordinary requests arriving together can wait up to two seconds
+probe bypass this limit. Concurrent requests for the same browser module
+share a file lookup. Up to 64 distinct resource lookups can wait or run at
+once, with an extra lookup available for the workspace HTML. Later visits
+revalidate the file. Readiness uses
+a separate database-check thread and can take one extra HTTP slot when
+ordinary slots fill. Ordinary requests arriving together can wait up to two seconds
 for an active slot. Readers and submitters acquire slots in arrival order.
 The queue holds up to `REGIMEX_HTTP_QUEUE_LIMIT` requests. Requests with more
 than 4 KiB of declared body data or a streaming upload share a smaller allowance

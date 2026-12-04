@@ -132,7 +132,7 @@ def test_stream_holds_slot_until_completion_or_cancellation_and_errors_release_i
     asyncio.run(exercise())
 
 
-def test_liveness_remains_available_when_the_sync_request_pool_is_busy() -> None:
+def test_health_probes_remain_available_when_the_sync_request_pool_is_busy() -> None:
     httpx = pytest.importorskip("httpx2")
     pytest.importorskip("fastapi")
     pytest.importorskip("psycopg")
@@ -140,8 +140,12 @@ def test_liveness_remains_available_when_the_sync_request_pool_is_busy() -> None
 
     from regimex.api import create_app
 
+    class Readiness:
+        def is_ready(self, *, require_model: bool = False) -> bool:
+            return True
+
     async def exercise() -> None:
-        app = create_app(cast("AnalysisAPIService", object()))
+        app = create_app(cast("AnalysisAPIService", Readiness()))
         limiter = current_default_thread_limiter()
         original = limiter.total_tokens
         limiter.total_tokens = 1
@@ -154,6 +158,9 @@ def test_liveness_remains_available_when_the_sync_request_pool_is_busy() -> None
             ):
                 live = await asyncio.wait_for(client.get("/health/live"), 1)
                 assert live.status_code == 200
+                probe = asyncio.create_task(client.get("/health/ready"))
+                ready = await asyncio.wait_for(probe, 1)
+                assert ready.status_code == 200 and ready.json()["database"] is True
         finally:
             limiter.total_tokens = original
 

@@ -33,6 +33,7 @@ _HEADERS = {
 }
 _ASSET_NAME = re.compile(r"[a-z][a-z0-9_-]*\.(js|css)")
 _MEDIA_TYPES = {"js": "text/javascript", "css": "text/css"}
+_ASSET_CACHE_SIZE = 64
 _WORKSPACE_ROUTES = (
     "/",
     "/training",
@@ -66,7 +67,7 @@ def _identity(info: os.stat_result) -> tuple[int, ...]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=_ASSET_CACHE_SIZE)
 def _installed_asset(path: Path, identity: tuple[int, ...]) -> tuple[bytes, str]:
     with open_binary_input(path) as stream:
         info = os.fstat(stream.fileno())
@@ -116,7 +117,7 @@ def _read_browser_resource(name: str) -> tuple[bytes, str]:
             raise HTTPException(
                 503, "Browser resource is being updated.", headers={"Retry-After": "1"}
             ) from None
-        if error.errno not in (None, errno.ENOENT, errno.EISDIR, errno.ELOOP):
+        if error.errno not in (None, errno.ENOENT, errno.EISDIR, errno.ELOOP, errno.ENAMETOOLONG):
             raise
         raise HTTPException(404, "Asset was not found.") from None
     return body, etag
@@ -133,6 +134,14 @@ def install_web_routes(app: FastAPI) -> None:
     ) -> Response:
         task = pending.get(name)
         if task is None:
+            # Bound distinct lookups, including misses, even if clients disconnect
+            # before the file workers finish. Keep the workspace shell available.
+            if name != "index.html" and len(pending) >= _ASSET_CACHE_SIZE:
+                raise HTTPException(
+                    503,
+                    "Browser resources are busy. Try again in a moment.",
+                    headers={"Retry-After": "1", "Cache-Control": "no-store"},
+                )
             task = asyncio.create_task(
                 to_thread.run_sync(_read_browser_resource, name, limiter=file_workers)
             )
