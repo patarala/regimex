@@ -487,6 +487,51 @@ def test_typed_boundary_matching_cannot_cross_reference_or_prediction_gaps() -> 
         assert result["typed_boundary_metrics"]["alignment"]["matched"] == 0
 
 
+def test_interval_point_table_counts_every_step_including_overlapping_gaps() -> None:
+    observations = rows(14)
+    reference = intervals(
+        observations,
+        [(0, 3, None), (3, 5, Direction.DECLINE), (5, 9, None), (9, 14, Direction.GROWTH)],
+    )
+    predicted = intervals(
+        observations,
+        [(0, 1, None), (1, 4, Direction.GROWTH), (4, 6, None), (6, 14, Direction.SIDEWAYS)],
+    )
+    expected = evaluation._point_table(dense_labels(reference, 14), dense_labels(predicted, 14))
+    np.testing.assert_array_equal(
+        evaluation._interval_diagnostics(reference, predicted)[0], expected
+    )
+    np.testing.assert_array_equal(
+        evaluation._interval_diagnostics(predicted, reference)[0], expected.T
+    )
+
+
+def test_typed_alignment_cannot_cross_overlapping_or_abutting_gaps() -> None:
+    observations = rows(20)
+    for stop in (10, 11):
+        reference = intervals(
+            observations,
+            [
+                (0, 3, Direction.GROWTH),
+                (3, 8, Direction.DECLINE),
+                (8, stop, None),
+                (stop, 20, Direction.GROWTH),
+            ],
+        )
+        predicted = intervals(
+            observations,
+            [
+                (0, 10, Direction.DECLINE),
+                (10, 13, None),
+                (13, 16, Direction.GROWTH),
+                (16, 20, Direction.DECLINE),
+            ],
+        )
+        _, counts, lags = evaluation._interval_diagnostics(reference, predicted)
+        np.testing.assert_array_equal(counts, [0, 1, 1])
+        assert lags == []
+
+
 def test_typed_alignment_maximizes_count_before_minimizing_absolute_lag() -> None:
     assert evaluation._aligned_lags([10, 14], [13, 18]) == [3, 4]
     assert evaluation._aligned_lags([10, 14], [13]) == [-1]

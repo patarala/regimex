@@ -29,6 +29,7 @@ STRICT_IOU_THRESHOLD = 0.75
 BOUNDARY_TOLERANCE = 4
 BOOTSTRAP_SEED = 1729
 ExperimentCounts = tuple[IntArray, IntArray, IntArray, IntArray]
+_POINT_TABLE_INDEX = {name: index for index, name in enumerate((None, *DIRECTION_NAMES))}
 
 
 class EvaluationSequence(Protocol):
@@ -413,36 +414,59 @@ def _aligned_lags(reference: list[int], predicted: list[int]) -> list[int]:
     return list(reversed(lags))
 
 
-def _typed_boundary_counts(
-    reference: tuple[DirectionSpan, ...],
-    predicted: tuple[DirectionSpan, ...],
-    labels: IntArray,
-    predicted_labels: IntArray,
-) -> tuple[IntArray, list[int]]:
-    available = (labels >= 0) & (predicted_labels >= 0)
-    blocks = np.cumsum(np.r_[True, available[1:] != available[:-1]])
-    groups: dict[tuple[int, str, str], tuple[list[int], list[int]]] = {}
-    totals = [0, 0]
-    for side, intervals in enumerate((reference, predicted)):
-        for left, right in pairwise(intervals):
-            if (
-                left.direction is None
-                or right.direction is None
-                or left.direction == right.direction
-            ):
-                continue
-            totals[side] += 1
-            step = right.start
-            if not available[step - 1] or not available[step]:
-                continue
-            key = (int(blocks[step]), left.direction.value, right.direction.value)
-            groups.setdefault(key, ([], []))[side].append(step)
+def _interval_diagnostics(
+    reference: tuple[DirectionSpan, ...], predicted: tuple[DirectionSpan, ...]
+) -> tuple[IntArray, IntArray, list[int]]:
+    """Count steps and typed transitions on two complete partitions of the same grid."""
+    width = len(_POINT_TABLE_INDEX)
+    table = [[0] * width for _ in range(width)]
+    reference_transitions: dict[tuple[int, int, int], list[int]] = {}
+    predicted_transitions: dict[tuple[int, int, int], list[int]] = {}
+    reference_total = predicted_total = 0
+    left = right = start = ended_gaps = 0
+    previous_row = previous_column = 0
+    while left < len(reference):
+        expected, actual = reference[left], predicted[right]
+        stop = min(expected.stop, actual.stop)
+        row = _POINT_TABLE_INDEX[expected.direction]
+        column = _POINT_TABLE_INDEX[actual.direction]
+        table[row][column] += stop - start
+
+        # A transition can be aligned only when both sides classify both adjacent steps.
+        # All eligible transitions between the same gaps share the count of earlier gap ends.
+        common = previous_row and previous_column and row and column
+        if row != previous_row and previous_row and row:
+            reference_total += 1
+            if common:
+                reference_transitions.setdefault((ended_gaps, previous_row, row), []).append(start)
+        if column != previous_column and previous_column and column:
+            predicted_total += 1
+            if common:
+                predicted_transitions.setdefault((ended_gaps, previous_column, column), []).append(
+                    start
+                )
+        if expected.stop == stop:
+            left += 1
+            if not row:
+                ended_gaps += 1
+        if actual.stop == stop:
+            right += 1
+            if not column:
+                ended_gaps += 1
+        start = stop
+        previous_row, previous_column = row, column
+
     matched = 0
     lags = []
-    for expected, actual in groups.values():
-        matched += _boundary_matches(expected, actual)
-        lags.extend(_aligned_lags(expected, actual))
-    return np.asarray([matched, totals[1] - matched, totals[0] - matched], dtype=np.int64), lags
+    for group, expected_steps in reference_transitions.items():
+        actual_steps = predicted_transitions.get(group)
+        if actual_steps:
+            matched += _boundary_matches(expected_steps, actual_steps)
+            lags.extend(_aligned_lags(expected_steps, actual_steps))
+    typed = np.asarray(
+        [matched, predicted_total - matched, reference_total - matched], dtype=np.int64
+    )
+    return np.asarray(table, dtype=np.int64), typed, lags
 
 
 def lag_summary(lags: list[int]) -> dict[str, JsonValue]:
@@ -817,13 +841,11 @@ def report(
         labels = dense_labels(reference, info.step_count, instrument_id=info.instrument_id)
         if not np.array_equal(labels, sequences.labels[start:stop]):
             raise ValueError("evaluation references disagree with dense targets")
-        predicted_labels = dense_labels(
-            predicted, info.step_count, instrument_id=info.instrument_id
-        )
+        validate_interval_grid(predicted, info.instrument_id, info.step_count)
         segment_counts = _segment_counts(
             reference, predicted, overlap=overlap, strict_counts=strict_segment_total
         )
-        point_table = _point_table(labels, predicted_labels)
+        point_table, typed_counts, lags = _interval_diagnostics(reference, predicted)
         point_total += point_table
         point_counts = _point_direction_counts(point_table)
         expected_boundaries = _boundaries(reference)
@@ -833,7 +855,6 @@ def report(
             [matched, len(actual_boundaries) - matched, len(expected_boundaries) - matched],
             dtype=np.int64,
         )
-        typed_counts, lags = _typed_boundary_counts(reference, predicted, labels, predicted_labels)
         grouped_lags.setdefault(info.experiment_id, []).extend(lags)
         sequence_indices.setdefault(info.experiment_id, []).append(index)
         segment_total += segment_counts
