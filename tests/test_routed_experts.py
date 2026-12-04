@@ -14,6 +14,8 @@ pytest.importorskip("sklearn")
 from test_tcn_backend import inputs, policy, provenance, rehash
 
 from regimex.backends import routed_experts
+from regimex.backends.epoch_history import EpochRecord
+from regimex.backends.routed_codec import import_residual_bundle
 from regimex.backends.routed_experts import (
     ExpertPreprocessing,
     RoutedExpertsBackend,
@@ -29,16 +31,19 @@ from regimex.backends.routed_forest import (
     UtilityForest,
     router_features,
 )
+from regimex.backends.routed_residual import ResidualCorrection, residual_array_layout
 from regimex.backends.routed_training import calibration_split
 from regimex.backends.segment_moe import BlockScale
 from regimex.backends.segment_moe_layout import BLOCK_FEATURE_COUNT
 from regimex.backends.tcn import fit_preprocessing
 from regimex.directions import AnalysisConfig
 from regimex.features import DoubleArray
+from regimex.model_bundles import ModelBundle, ParentModelEvidence, RepeatOutcome
 from regimex.model_contracts import TrainingInputs
 from regimex.model_registry import InferenceRuntime, RoutedExpertsParameters, TrainingRuntime
 from regimex.resource_limits import ResourceBudgetExceeded
-from regimex.storage import write_json
+from regimex.storage import content_hash, write_json
+from regimex.storage import digest as file_digest
 
 
 def sample() -> TrainingInputs:
@@ -210,6 +215,144 @@ def test_router_utility_and_checkpoint_reload(tmp_path: Path) -> None:
     )
     assert previous.feature_version == RoutedFeatureVersion.LOG_DIFFERENCES
     np.testing.assert_array_equal(previous.predict(validation, runtime=runtime), expected)
+
+
+def test_imported_residual_restores_exact_parent_and_respects_cache_budget(tmp_path: Path) -> None:
+    backend = RoutedExpertsBackend()
+    runtime = InferenceRuntime(threads=1)
+    validation = inputs("validation", (48, 57))
+    fit = backend.fit(
+        sample(),
+        validation,
+        parameters=RoutedExpertsParameters(trees=3, max_depth=2, min_samples_leaf=1),
+        policy=policy().model_copy(update={"epochs": 1}),
+        analysis=AnalysisConfig(min_duration=4),
+        runtime=TrainingRuntime(threads=1),
+        evaluator=lambda probs: float(probs[:, 0].mean()),
+    )
+    parent_root = tmp_path / "parent"
+    original = provenance(fit)
+    parent_info = original.model_copy(
+        update={
+            "training": original.training.model_copy(
+                update={"repeat_outcomes": fit.repeat_outcomes}
+            )
+        }
+    )
+    parent_digest = backend.write_bundle(
+        fit, parent_root, provenance=parent_info, analysis=fit.predictor.analysis
+    )
+    parent = ModelBundle.from_manifest_bytes((parent_root / "manifest.json").read_bytes())
+    seed = original.training.selected_seed
+    trained = original.training.model_copy(
+        update={
+            "seeds": (seed,),
+            "parent_models": (ParentModelEvidence.from_bundle(parent, parent_digest),),
+            "repeat_outcomes": (
+                RepeatOutcome(seed=seed, step=8, best_step=6, reason="epoch_limit"),
+            ),
+        }
+    )
+    epochs = tuple(
+        EpochRecord(
+            seed=seed,
+            epoch=epoch,
+            training_loss=1.0 / epoch,
+            validation_segment_macro_f1=trained.validation_segment_macro_f1 if epoch == 6 else None,
+        )
+        for epoch in range(1, 9)
+    )
+    child_info = original.model_copy(
+        update={
+            "model_version_id": "corrected",
+            "training": trained,
+            "environment_sha256": content_hash({}),
+        }
+    )
+    arrays = {
+        key: np.zeros(shape, dtype=dtype) for key, (shape, dtype) in residual_array_layout().items()
+    }
+    arrays["residual.scale"].fill(1)
+    arrays["residual.head.4.bias"][1] = 2
+    source = tmp_path / "correction.npz"
+    np.savez(source, allow_pickle=False, **arrays)
+    receipt_path = tmp_path / "selection.json"
+    weight_digest = file_digest(source)
+    write_json(
+        receipt_path,
+        {
+            "parent_manifest_sha256": parent_digest,
+            "correction_sha256": weight_digest,
+            "selected_epoch": 6,
+            "seed": seed,
+            "selected_mix": 0.5,
+            "validation_segment_macro_f1": trained.validation_segment_macro_f1,
+            "epochs_completed": 8,
+            "optimizer": "AdamW",
+        },
+    )
+    output = tmp_path / "bundle"
+
+    def pack(*, history: tuple[EpochRecord, ...] = epochs, mix: float = 0.5) -> str:
+        return import_residual_bundle(
+            parent_root,
+            source,
+            output,
+            parent_manifest_sha256=parent_digest,
+            correction_sha256=weight_digest,
+            selection_path=receipt_path,
+            selection_sha256=file_digest(receipt_path),
+            selected_epoch=6,
+            mix=mix,
+            environment={},
+            provenance=child_info,
+            epochs=history,
+        )
+
+    with pytest.raises(ValueError, match="selection receipt"):
+        pack(history=epochs[:-1])
+    with pytest.raises(ValueError, match="selection receipt"):
+        pack(mix=0.25)
+    original_bytes = source.read_bytes()
+    source.write_bytes(b"incorrect weights")
+    with pytest.raises(ValueError, match="selected digest"):
+        pack()
+    source.write_bytes(original_bytes)
+    assert not output.exists()
+    sha = pack()
+    corrected = backend.load_bundle(output, manifest_sha256=sha, runtime=runtime)
+    base = backend.load_bundle(parent_root, manifest_sha256=parent_digest, runtime=runtime)
+    direct = ResidualCorrection.from_arrays(arrays, mix=0.5)
+    probabilities = base.predict(validation, runtime=runtime)
+    per_instrument = np.split(probabilities, [len(validation.observations[0])])
+    expected = np.concatenate(
+        [
+            direct.predict(rows, scores, base.analysis)
+            for rows, scores in zip(validation.observations, per_instrument, strict=True)
+        ]
+    )
+    assert not np.array_equal(expected, probabilities)
+    np.testing.assert_array_equal(corrected.predict(validation, runtime=runtime), expected)
+    assert base.correction is None and corrected.correction is not None
+    # A budget that fits only the original tensors must reject the correction on restore and use.
+    with np.load(parent_root / "weights.npz", allow_pickle=False) as archive:
+        bytes_used = sum(value.nbytes for value in archive.values()) + 16 * BLOCK_FEATURE_COUNT
+    limited = InferenceRuntime(threads=1, model_cache_budget_bytes=bytes_used)
+    base.check_cache(limited)
+    with pytest.raises(ResourceBudgetExceeded):
+        backend.load_bundle(output, manifest_sha256=sha, runtime=limited)
+    with pytest.raises(ResourceBudgetExceeded):
+        corrected.predict(validation, runtime=limited)
+    receipt = json.loads((output / "history.json").read_bytes())
+    receipt["epochs"][5]["validation_segment_macro_f1"] = None
+    write_json(output / "history.json", receipt)
+    with pytest.raises(ValueError, match="validation history"):
+        backend.load_bundle(output, manifest_sha256=rehash(output), runtime=runtime)
+    receipt["epochs"][5]["validation_segment_macro_f1"] = trained.validation_segment_macro_f1
+    receipt["parent_manifest_sha256"] = "0" * 64
+    write_json(output / "history.json", receipt)
+    with pytest.raises(ValueError, match="fitted parent"):
+        backend.load_bundle(output, manifest_sha256=rehash(output), runtime=runtime)
 
 
 def test_constant_router_summary_describes_selected_repeat(monkeypatch: pytest.MonkeyPatch) -> None:

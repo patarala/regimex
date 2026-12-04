@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import tempfile
 import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -14,9 +15,14 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
 import numpy as np
 import torch
 from numpy.typing import NDArray
-from pydantic import Field, JsonValue, RootModel
+from pydantic import ConfigDict, Field, JsonValue, RootModel
 
-from regimex.backends.epoch_history import HistoryRecord, ValidationRecord, validate_epoch_selection
+from regimex.backends.epoch_history import (
+    EpochRecord,
+    HistoryRecord,
+    ValidationRecord,
+    validate_epoch_selection,
+)
 from regimex.backends.routed_experts import (
     ARCHITECTURE_ID,
     VERSION,
@@ -33,6 +39,7 @@ from regimex.backends.routed_forest import (
     RouterCalibration,
     UtilityForest,
 )
+from regimex.backends.routed_residual import ResidualCorrection, residual_array_layout
 from regimex.backends.segment_moe import BlockScale
 from regimex.backends.tcn_layout import TEMPORAL_NAMES
 from regimex.backends.weight_archives import check_zip_directory
@@ -42,9 +49,12 @@ from regimex.directions import DECODER_VERSION, DIRECTION_NAMES, AnalysisConfig
 from regimex.features import DoubleArray, IntArray
 from regimex.json_input import decode_json
 from regimex.model_bundles import (
+    MAX_BUNDLE_MANIFEST_BYTES,
     BundleMember,
     BundleRole,
     ModelBundle,
+    ParentModelEvidence,
+    TrainingEvidence,
     read_bundle_json,
     verify_model_bundle,
 )
@@ -61,6 +71,7 @@ from regimex.temporal import TemporalPreprocessor
 from regimex.torch_runtime import configure_torch_threads
 
 _PREPROCESSING = "routed-expert-standardization/1.0"
+_RESIDUAL_FEATURES = "routed-price-shape-residual/1.0"
 _ROLES: dict[BundleRole, str] = {
     "configuration": "configuration.json",
     "history": "history.json",
@@ -89,14 +100,74 @@ class ImportedConfiguration(StrictModel):
     weights_sha256: Sha256
 
 
+class ResidualConfiguration(StrictModel):
+    codec_version: Literal["routed-residual/1.0"] = "routed-residual/1.0"
+    parameters: RoutedExpertsParameters
+    environment: dict[str, JsonValue]
+    analysis: AnalysisConfig
+    parent_features: RoutedFeatureVersion
+    mix: float = Field(gt=0, le=1)
+    weights_sha256: Sha256
+
+
 type Configuration = Annotated[
-    NativeConfiguration | ImportedConfiguration, Field(discriminator="codec_version")
+    NativeConfiguration | ImportedConfiguration | ResidualConfiguration,
+    Field(discriminator="codec_version"),
 ]
 
 
 class ImportedHistory(StrictModel):
     source_manifest_sha256: Sha256
     calibration_seed: int
+
+
+class ResidualHistory(StrictModel):
+    parent_manifest_sha256: Sha256
+    correction_sha256: Sha256
+    selection_sha256: Sha256
+    selected_epoch: int = Field(ge=1)
+    selected_seed: int
+    selected_mix: float = Field(gt=0, le=1)
+    epochs: tuple[EpochRecord, ...] = Field(default=(), max_length=1000, exclude_if=lambda v: not v)
+
+
+class ResidualSelection(StrictModel):
+    """Fields shared by selection receipts from independent training workflows."""
+
+    model_config = ConfigDict(extra="ignore")
+    parent_manifest_sha256: Sha256
+    correction_sha256: Sha256
+    seed: int
+    selected_epoch: int = Field(ge=1, le=1000)
+    selected_mix: float = Field(gt=0, le=1)
+    validation_segment_macro_f1: float = Field(ge=0, le=1)
+    epochs_completed: int | None = Field(default=None, ge=1, le=1000)
+
+
+def _validate_residual_checkpoint(evidence: TrainingEvidence, history: ResidualHistory) -> None:
+    if not history.epochs and not evidence.repeat_outcomes:
+        return
+    if len(evidence.repeat_outcomes) != 1:
+        raise ValueError("A residual training history requires one selected repeat")
+    (outcome,) = evidence.repeat_outcomes
+    if (
+        outcome.seed != history.selected_seed
+        or outcome.best_step != history.selected_epoch
+        or outcome.step != len(history.epochs)
+        or any(
+            row.epoch != epoch or row.seed != outcome.seed
+            for epoch, row in enumerate(history.epochs, 1)
+        )
+    ):
+        raise ValueError("Residual training history differs from the selected repeat")
+    scored = [row for row in history.epochs if row.validation_segment_macro_f1 is not None]
+    best = max(scored, key=lambda row: cast(float, row.validation_segment_macro_f1), default=None)
+    if (
+        best is None
+        or best.epoch != history.selected_epoch
+        or best.validation_segment_macro_f1 != evidence.validation_segment_macro_f1
+    ):
+        raise ValueError("Residual checkpoint differs from its validation history")
 
 
 class ImportedValidation(StrictModel):
@@ -198,10 +269,15 @@ def _predictor(
     analysis: AnalysisConfig,
     runtime: InferenceRuntime,
     feature_version: RoutedFeatureVersion,
+    *,
+    residual_mix: float | None = None,
 ) -> RoutedPredictor:
     with torch.random.fork_rng(devices=[]):
         segment, temporal = SegmentExperts(), temporal_network()
-    arrays = _arrays(path, _layout(segment, temporal, parameters), runtime.model_cache_budget_bytes)
+    layout = _layout(segment, temporal, parameters)
+    if residual_mix is not None:
+        layout.update({key: ArrayLayout(*spec) for key, spec in residual_array_layout().items()})
+    arrays = _arrays(path, layout, runtime.model_cache_budget_bytes)
     for prefix, m in (("segment", segment), ("tcn", temporal)):
         m.load_state_dict(
             {k: torch.from_numpy(arrays[f"{prefix}.{k}"]) for k in m.state_dict()}, strict=True
@@ -229,12 +305,17 @@ def _predictor(
         forest,
         analysis,
         feature_version=feature_version,
+        correction=(
+            ResidualCorrection.from_arrays(arrays, mix=residual_mix)
+            if residual_mix is not None
+            else None
+        ),
     )
     result.check_cache(runtime)
     return result
 
 
-def _numeric_weights(model: RoutedPredictor) -> bytes:
+def _numeric_weights(model: RoutedPredictor, extra: Mapping[str, Weights] | None = None) -> bytes:
     arrays: dict[str, Weights] = {
         f"{prefix}.{key}": t.detach().cpu().numpy()
         for prefix, net in (("segment", model.segment), ("tcn", model.temporal))
@@ -245,6 +326,8 @@ def _numeric_weights(model: RoutedPredictor) -> bytes:
         {"tcn_stats.fill": pre.fill, "tcn_stats.mean": pre.mean, "tcn_stats.scale": pre.scale}
     )
     arrays.update({"calibration." + k: v for k, v in model.forest.arrays().items()})
+    if extra is not None:
+        arrays.update(extra)
     out = BytesIO()
     np.savez(out, allow_pickle=False, **arrays)
     return out.getvalue()
@@ -255,7 +338,7 @@ def _write(
     records: Mapping[BundleRole, StrictModel],
     weights: bytes,
     provenance: BundleProvenance,
-    feature_version: RoutedFeatureVersion,
+    feature_version: str,
 ) -> str:
     with output_directory(root) as stage:
         for role, record in records.items():
@@ -267,7 +350,7 @@ def _write(
             implementation_version=VERSION,
             interface_version="1.0",
             observation_version="2.1",
-            feature_version=feature_version.value,
+            feature_version=feature_version,
             preprocessing_version=_PREPROCESSING,
             decoder_version=DECODER_VERSION,
             class_names=("sideways", "growth", "decline"),
@@ -291,6 +374,7 @@ def write_fit(
         not isinstance(result, RoutedFitResult)
         or not isinstance(model, RoutedPredictor)
         or model.workspace is None
+        or model.correction is not None
     ):
         raise TypeError("Routed expert bundles require a fitted workspace predictor")
     config = NativeConfiguration.model_validate(model.workspace.model_dump())
@@ -352,10 +436,17 @@ def load(root: Path, manifest_sha256: str, runtime: InferenceRuntime) -> RoutedP
         or bundle.preprocessing_version != _PREPROCESSING
     ):
         raise ValueError("Incompatible routed expert codec or observation features")
-    feature_version = RoutedFeatureVersion(bundle.feature_version)
     config = read_bundle_json(
         root / _ROLES["configuration"], RootModel[Configuration], limit=128 << 10
     ).root
+    residual_mix = None
+    if isinstance(config, ResidualConfiguration):
+        if bundle.feature_version != _RESIDUAL_FEATURES:
+            raise ValueError("Residual configuration requires observed price-shape features")
+        feature_version = config.parent_features
+        residual_mix = config.mix
+    else:
+        feature_version = RoutedFeatureVersion(bundle.feature_version)
     evidence = bundle.training
     if (
         analysis_profile_hash(config.analysis) != bundle.analysis_profile_sha256
@@ -373,7 +464,7 @@ def load(root: Path, manifest_sha256: str, runtime: InferenceRuntime) -> RoutedP
         )
         valid_seeds = config.training_policy.seeds
         selected_seed, score = validation.selected_seed, validation.score
-    else:
+    elif isinstance(config, ImportedConfiguration):
         imported = read_bundle_json(root / _ROLES["validation"], ImportedValidation)
         receipt = read_bundle_json(root / _ROLES["history"], ImportedHistory)
         if (
@@ -385,6 +476,20 @@ def load(root: Path, manifest_sha256: str, runtime: InferenceRuntime) -> RoutedP
         ):
             raise ValueError("Imported calibration source differs from the native envelope")
         valid_seeds = (receipt.calibration_seed,)
+        selected_seed, score = imported.selected_seed, imported.score
+    else:
+        imported = read_bundle_json(root / _ROLES["validation"], ImportedValidation)
+        residual = read_bundle_json(root / _ROLES["history"], ResidualHistory)
+        _validate_residual_checkpoint(evidence, residual)
+        if (
+            tuple(p.manifest_sha256 for p in evidence.parent_models)
+            != (residual.parent_manifest_sha256,)
+            or config.mix != residual.selected_mix
+            or config.weights_sha256
+            != next(m.sha256 for m in bundle.members if m.role == "weights")
+        ):
+            raise ValueError("Residual correction differs from its fitted parent or weights")
+        valid_seeds = (residual.selected_seed,)
         selected_seed, score = imported.selected_seed, imported.score
     if (
         valid_seeds != evidence.seeds
@@ -400,6 +505,7 @@ def load(root: Path, manifest_sha256: str, runtime: InferenceRuntime) -> RoutedP
         config.analysis,
         runtime,
         feature_version,
+        residual_mix=residual_mix,
     )
     if selected_router is not None and selected_router != model.forest.calibration_summary(
         selected_router.calibration_instruments, config.parameters
@@ -475,4 +581,128 @@ def import_portable_bundle(
         weights,
         provenance,
         feature_version,
+    )
+
+
+def import_residual_bundle(
+    parent_root: Path,
+    correction_path: Path,
+    output: Path,
+    *,
+    parent_manifest_sha256: str,
+    correction_sha256: str,
+    selection_path: Path,
+    selection_sha256: str,
+    selected_epoch: int,
+    mix: float,
+    environment: dict[str, JsonValue],
+    provenance: BundleProvenance,
+    epochs: tuple[EpochRecord, ...] = (),
+) -> str:
+    """Seal the selected numeric correction and its verified, frozen Routed parent."""
+    with open_binary_input(selection_path) as stream:
+        raw_selection = stream.read((1 << 20) + 1)
+    if (
+        len(raw_selection) > 1 << 20
+        or hashlib.sha256(raw_selection).hexdigest() != selection_sha256
+    ):
+        raise ValueError("Residual selection receipt differs from its pinned digest")
+    decode_json(raw_selection)
+    selection = ResidualSelection.model_validate_json(raw_selection)
+    evidence = provenance.training
+    if (
+        selection.parent_manifest_sha256 != parent_manifest_sha256
+        or selection.correction_sha256 != correction_sha256
+        or selection.selected_epoch != selected_epoch
+        or selection.selected_mix != mix
+        or selection.seed != evidence.selected_seed
+        or selection.validation_segment_macro_f1 != evidence.validation_segment_macro_f1
+        or (selection.epochs_completed is not None and selection.epochs_completed != len(epochs))
+    ):
+        raise ValueError("Residual fit differs from its pinned selection receipt")
+    parent = verify_model_bundle(
+        parent_root,
+        manifest_sha256=parent_manifest_sha256,
+        architecture_id=ARCHITECTURE_ID,
+        implementation_version=VERSION,
+    )
+    if (
+        {m.role: m.path for m in parent.members} != _ROLES
+        or parent.feature_version == _RESIDUAL_FEATURES
+        or parent.model_version_id == provenance.model_version_id
+        or parent.analysis_profile != provenance.analysis_profile
+        or parent.analysis_profile_sha256 != provenance.analysis_profile_sha256
+        or content_hash(environment) != provenance.environment_sha256
+        or evidence.parent_models
+        != (ParentModelEvidence.from_bundle(parent, parent_manifest_sha256),)
+        or evidence.seeds != (evidence.selected_seed,)
+    ):
+        raise ValueError("Residual fit provenance is incompatible with its frozen parent")
+    history = ResidualHistory(
+        parent_manifest_sha256=parent_manifest_sha256,
+        correction_sha256=correction_sha256,
+        selection_sha256=selection_sha256,
+        selected_epoch=selected_epoch,
+        selected_seed=evidence.selected_seed,
+        selected_mix=mix,
+        epochs=epochs,
+    )
+    _validate_residual_checkpoint(evidence, history)
+
+    # Keep one private copy from verification through decoding. The caller may
+    # replace the source files after the first manifest check.
+    with tempfile.TemporaryDirectory(prefix="routed-parent-") as directory:
+        snapshot = Path(directory)
+        limits = {
+            "manifest.json": MAX_BUNDLE_MANIFEST_BYTES,
+            _ROLES["history"]: 16 << 20,
+            _ROLES["weights"]: _MAX_WEIGHTS,
+            _ROLES["configuration"]: 128 << 10,
+            _ROLES["validation"]: 1 << 20,
+            _ROLES["preprocessing"]: 1 << 20,
+        }
+        for name, limit in limits.items():
+            with open_binary_input(parent_root / name) as stream:
+                data = stream.read(limit + 1)
+            if len(data) > limit:
+                raise ValueError("Frozen routed parent exceeds its codec size limit")
+            (snapshot / name).write_bytes(data)
+        model = load(snapshot, parent_manifest_sha256, InferenceRuntime(threads=1))
+        source = read_bundle_json(snapshot / _ROLES["configuration"], RootModel[Configuration]).root
+
+    with open_binary_input(correction_path) as stream:
+        correction = stream.read(_MAX_WEIGHTS + 1)
+    if (
+        len(correction) > _MAX_WEIGHTS
+        or hashlib.sha256(correction).hexdigest() != correction_sha256
+    ):
+        raise ValueError("Residual weights differ from their selected digest")
+    layout = {key: ArrayLayout(*spec) for key, spec in residual_array_layout().items()}
+    arrays = _arrays(correction, layout, _MAX_WEIGHTS)
+    ResidualCorrection.from_arrays(arrays, mix=mix)
+    weights = _numeric_weights(model, arrays)
+    if len(weights) > _MAX_WEIGHTS:
+        raise ValueError("Combined routed weights exceed the codec size limit")
+    configuration = ResidualConfiguration(
+        parameters=source.parameters,
+        environment=environment,
+        analysis=model.analysis,
+        parent_features=model.feature_version,
+        mix=mix,
+        weights_sha256=hashlib.sha256(weights).hexdigest(),
+    )
+    return _write(
+        output,
+        {
+            "configuration": configuration,
+            "preprocessing": model.preprocessing.segment,
+            "history": history,
+            "validation": ImportedValidation(
+                selected_seed=evidence.selected_seed,
+                score=evidence.validation_segment_macro_f1,
+            ),
+        },
+        weights,
+        provenance,
+        _RESIDUAL_FEATURES,
     )

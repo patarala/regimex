@@ -28,16 +28,16 @@ def test_block_return_lags_measure_steps_on_the_bundle_feature_grid() -> None:
 
 
 def test_slope_survives_an_intercept_change_and_missing_observations() -> None:
-    from regimex.backends.segment_moe_features import _piece_evidence
+    from regimex.backends.price_segments import piece_evidence
 
     values = np.linspace(0, 0.03, 65)
     values[29:] += 0.4
     values[[4, 11, 48]] = np.nan
-    movement, fit, simple_movement, simple_fit = _piece_evidence(values)
+    movement, fit, simple_movement, simple_fit = piece_evidence(values)
     assert movement == pytest.approx(3.0)
     assert fit == pytest.approx(1.0)
     assert simple_movement > 3 and simple_fit < fit
-    assert _piece_evidence(np.array([np.nan, 0.0])) == (0, 0, 0, 0)
+    assert piece_evidence(np.array([np.nan, 0.0])) == (0, 0, 0, 0)
 
 
 def test_geometry_preserves_original_steps_and_resets_at_unavailable_blocks() -> None:

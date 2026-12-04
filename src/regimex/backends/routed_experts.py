@@ -18,6 +18,7 @@ from regimex.backends.routed_forest import (
     UtilityForest,
     router_features,
 )
+from regimex.backends.routed_residual import ResidualCorrection
 from regimex.backends.segment_moe import BlockScale, SegmentTable
 from regimex.backends.segment_moe_features import segment_features
 from regimex.backends.segment_moe_layout import BLOCK_FEATURE_COUNT, GATE_WIDTH, NEIGHBOR_RADIUS
@@ -155,6 +156,7 @@ class RoutedPredictor:
     analysis: AnalysisConfig
     workspace: WorkspaceSettings | None = None
     feature_version: RoutedFeatureVersion = RoutedFeatureVersion.LOG_DIFFERENCES
+    correction: ResidualCorrection | None = None
     architecture_id = ARCHITECTURE_ID
     implementation_version = VERSION
     class_names = DIRECTION_NAMES
@@ -164,6 +166,8 @@ class RoutedPredictor:
         used = sum(t.numel() * t.element_size() for t in tensors)
         used += sum(a.nbytes for a in self.forest.arrays().values())
         used += 8 * (3 * len(TEMPORAL_NAMES) + 2 * BLOCK_FEATURE_COUNT)
+        if self.correction is not None:
+            used += self.correction.size_bytes
         if used > runtime.model_cache_budget_bytes:
             raise ResourceBudgetExceeded("Routed experts exceed the inference model cache budget")
 
@@ -195,6 +199,8 @@ class RoutedPredictor:
                         )
                     )
                 observed = (1 - weight) * segment + weight * temporal
+            if self.correction is not None:
+                observed = self.correction.predict(instrument.rows, observed, self.analysis)
             stop = offset + len(instrument.rows)
             if observed.shape != (stop - offset, len(DIRECTION_NAMES)) or stop > row_count:
                 raise ValueError("Routed expert probabilities differ from the instrument grid")
