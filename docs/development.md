@@ -51,21 +51,23 @@ REGIMEX_REQUIRE_BROWSER_TESTS=1 uv run --locked --all-extras --group browser-tes
 
 ### Check an algorithm proof
 
-The [Lean proofs](../proofs/) cover discrete steps in snapshot validation,
-observation masking, segment partitioning, interval scoring and pause detection.
-Each file names the Python operation it models. For instance, the interval
-scoring proof compares the count obtained by intersecting spans with the count
-obtained by expanding both grids one step at a time.
+The [Lean proofs](../proofs/) cover snapshot validation order, observation masks,
+segment partitioning, decoder split eligibility, interval scoring and pause detection.
+Each file names the Python operation it models. For example, the scoring proof
+shows that intersecting spans counts the same steps as expanding both grids.
+When changing an operation, check its theorem assumptions and run its Python tests
+to exercise the serializers, arrays or floating-point arithmetic used at runtime.
 
-Run the proofs with Lean 4.8.0 from the checkout root.
+With `elan` installed, run the following command from the checkout root.
+The [toolchain file](../proofs/lean-toolchain) selects the compiler. An existing
+installation of that Lean version on `PATH` also works offline.
 
 ```sh
-sh -ec 'for proof in proofs/*.lean; do lean -DwarningAsError=true "$proof"; done'
+sh proofs/check.sh
 ```
 
-For changes to one of these operations, run its Python tests as well. They check
-the actual serializers, array operations and numerical results on the supported
-runtime.
+The [proof workflow](../.github/workflows/proofs.yml) runs the same command when
+proof files or the workflow change. Lean is a development tool used only for this check.
 
 ## Review a user journey
 
