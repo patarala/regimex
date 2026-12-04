@@ -1,4 +1,4 @@
-import {$, analysisStateLabel, launchSourceLabel, notice, setPreview} from "./ui.js";
+import {$, analysisStateLabel, launchSourceLabel, notice} from "./ui.js";
 import {createQueueStatus} from "./queue-status.js";
 import {isTransientRequestError} from "./session.js";
 import {checkExportReceipt, createBatch, describeExport, readExportInput} from "./uploads.js";
@@ -78,7 +78,6 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   }
 
   function clearReport() {
-    setPreview("report-preview");
     $("download-report").hidden = true;
     $("download-report").removeAttribute("href");
     comparison.reset();
@@ -499,7 +498,6 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       $("download-report").href = `/api/v1/analyses/${id}/report`;
       $("download-report").download = `regimex-analysis-${id}.html`;
       $("download-report").hidden = false;
-      setPreview("report-preview", `/api/v1/analyses/${id}/report/preview`);
     }
     $("comparison-controls").hidden = !metadata.snapshot_id;
   }

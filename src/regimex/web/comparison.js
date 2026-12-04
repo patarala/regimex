@@ -25,6 +25,7 @@ export function createComparison({session, getSelection, openComparison, remembe
   function reset() {
     cancelRestore();
     clearComparison();
+    setPreview("report-preview");
     $("comparison-controls").hidden = true;
     $("comparison-controls").open = false;
     comparisonGeneration++;
@@ -146,7 +147,8 @@ export function createComparison({session, getSelection, openComparison, remembe
 
   function showReport() {
     clearComparison();
-    $("report-preview").hidden = !getSelection()?.metadata?.report_available;
+    const report = $("download-report").getAttribute("href");
+    setPreview("report-preview", report ? report + "/preview" : null);
   }
 
   function forgetAnalysis(id) {
@@ -168,10 +170,14 @@ export function createComparison({session, getSelection, openComparison, remembe
     cancelRestore();
     if (comparisonError && $("notice").textContent === comparisonError) notice();
     comparisonError = "";
-    if (id === comparedId) return;
     const selection = getSelection();
-    showReport();
-    if (!id || !selection?.metadata) return;
+    if (!id || !selection?.metadata) return showReport();
+    if (id === comparedId) return;
+    clearComparison();
+    // Keep an already-open report visible during navigation. A direct comparison
+    // link only needs the comparison document and can leave the report unloaded.
+    const frame = $("report-preview");
+    frame.hidden = frame.getAttribute("src") === null;
     const request = {id, controller: new AbortController(), timer: null};
     restoring = request;
     const active = () => restoring === request && selection === getSelection() && isCurrent();
@@ -186,11 +192,13 @@ export function createComparison({session, getSelection, openComparison, remembe
         if (!active()) return;
         if (!isTransientRequestError(error)) {
           if (error.status === 404 || error.status === 403) forgetAnalysis(id);
+          showReport();
           cancelRestore();
           comparisonError = error.message;
           notice(comparisonError, true);
           return;
         }
+        showReport();
         notice(RETRY_NOTICE);
         request.timer = setTimeout(readTarget, Math.max(delay, error.retryAfter || 0));
         delay = Math.min(30000, delay * 2);
@@ -199,6 +207,7 @@ export function createComparison({session, getSelection, openComparison, remembe
       if (!active()) return;
       cancelRestore();
       if (other?.analysis_id !== id || !display(selection, other)) {
+        showReport();
         rememberComparison(null, true);
         comparisonError = "Choose another completed analysis of this experiment to compare.";
         notice(comparisonError, true);

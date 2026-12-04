@@ -3030,9 +3030,12 @@ def test_opening_training_preserves_report_and_comparison_history(browser: Any) 
         for analysis_id in (first, second)
     }
 
+    report_requests: list[str] = []
+
     def analysis_response(route: Any) -> None:
         url = urlsplit(route.request.url)
         if url.path.endswith("/report/preview"):
+            report_requests.append(url.path)
             route.fulfill(content_type="text/html", body="<p>Price chart</p>")
         elif url.path.endswith("/comparison/preview"):
             assert parse_qs(url.query)["other"] == [second]
@@ -3073,8 +3076,14 @@ def test_opening_training_preserves_report_and_comparison_history(browser: Any) 
         page.go_forward()
         expect(comparison).to_be_visible()
         expect(page).to_have_url(comparison_url)
+        report_requests.clear()
         page.reload()
         expect(comparison).to_be_visible()
+        assert report_requests == []
+        assert page.locator("#report-preview").get_attribute("src") is None
+        page.get_by_role("button", name="Back to analysis", exact=True).click()
+        expect(report).to_be_visible()
+        assert report_requests == [f"/api/v1/analyses/{first}/report/preview"]
     finally:
         page.close()
 
