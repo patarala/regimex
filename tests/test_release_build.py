@@ -86,7 +86,7 @@ def asset_pack(root: Path, files: dict[str, bytes]) -> Path:
 
 
 def test_release_builds_installable_packages_with_stable_hashes(
-    source: Path, tmp_path: Path
+    source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (source / ".env").write_text("PRIVATE_VALUE=must-not-be-shipped\n")
     (source / "untracked.json").write_text('{"private": true}\n')
@@ -127,6 +127,12 @@ def test_release_builds_installable_packages_with_stable_hashes(
     python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     run("uv", "pip", "install", "--python", str(python), "--no-deps", str(wheel), cwd=tmp_path)
     assert run(str(python), "-m", "regimex", cwd=tmp_path).stdout.strip() == "installed-release-ok"
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    (tmp_path / ".gitignore").write_text("*.py\n")
+    (tmp_path / ".hgignore").write_text("syntax: glob\n*.html\n")
+    for variable in ("TMPDIR", "TMP", "TEMP"):
+        monkeypatch.setenv(variable, str(scratch))
     repeated = build(source, output)
     assert repeated.returncode == 0, repeated.stderr
     assert archive_path.read_bytes() == original

@@ -374,7 +374,16 @@ def build_distributions(root: Path, timestamp: int) -> dict[str, bytes]:
             str(root),
         ],
         check=True,
-        env={**os.environ, "SOURCE_DATE_EPOCH": str(timestamp)},
+        # uv unpacks the sdist before building its wheel. Keep that second build
+        # inside the same VCS boundary as the first.
+        env={
+            **os.environ,
+            "SOURCE_DATE_EPOCH": str(timestamp),
+            "TMPDIR": str(root.parent),
+            "TMP": str(root.parent),
+            "TEMP": str(root.parent),
+            "UV_CACHE_DIR": str(root.parent / "uv-cache"),
+        },
     )
     wheels = list(output.glob("*.whl"))
     sdists = list(output.glob("*.tar.gz"))
@@ -609,7 +618,12 @@ def build_release(root: Path, output: Path, assets: Path | None, *, allow_dirty:
     target = output / f"{prefix}.zip"
     # All packages use this immutable snapshot, even if the working tree changes later.
     with tempfile.TemporaryDirectory(prefix="regimex-release-") as temporary:
-        staging = Path(temporary) / prefix
+        workspace = Path(temporary)
+        # Hatch searches ancestors for both ignore files and force-includes them in the sdist.
+        # Stop discovery outside the snapshot even when TMPDIR is inside another checkout.
+        for boundary in (".git", ".hg"):
+            (workspace / boundary).mkdir()
+        staging = workspace / prefix
         write_snapshot(staging, source, modes)
         distributions = build_distributions(staging, timestamp)
         files = {
