@@ -2,6 +2,73 @@
 
 To measure a running Compose or source deployment, [point k6 at a dedicated test instance](#running-against-an-existing-test-installation). To compare worker counts at a fixed resource budget, run the disposable stand from a source checkout. It starts its own PostgreSQL cluster, API and workers, registers the model, and records completed analyses and queue timings.
 
+## Can 100 people use the workspace at once?
+
+Run the signed-in workspace workload from a Linux source checkout with PostgreSQL
+16 and k6 installed. Set `REGIMEX_PG_BINDIR` if the PostgreSQL binaries are
+outside `PATH`. Supply a published model bundle. The command starts a temporary
+loopback installation using the service's default HTTP limits.
+
+```sh
+sh scripts/load_test.sh --workspace --users 100 --duration-seconds 120 \
+  --bundle release/models/tcn
+```
+
+Each user signs in to a distinct account, uploads a 256-step, two-instrument
+experiment and submits an analysis. The two workers finish these jobs before
+timing starts. Every user opens the Analyses page with an empty browser cache.
+The first visits arrive over 1.5 seconds. k6 loads the HTML, CSS and JavaScript
+dependency graph with up to six simultaneous connections per user. It checks
+their SHA-256 digests, restores the session and loads experiments, models,
+storage usage and pending deletions in that order. During the measurement each
+user reads status and history, downloads results and waits 1.5 seconds between
+visits. One user in ten also submits a job using a session cookie and CSRF
+token. k6 checks the owner-specific IDs, pinned model and complete prediction
+grid. It must download and verify each new result within three minutes of submission.
+
+A pass requires every user to finish, zero failed HTTP requests and p95 below
+five seconds for the cold open. History, status and result reads must each have
+p95 below one second. Each user must make at least one read per three seconds
+on average during the window.
+`summary.json` in the printed directory records the latency distributions and
+counts. `run.json` records the versions, bundle, CPU affinity, worker count and
+duration. By default the service and k6 share the caller's CPU allocation. To
+isolate the load generator, start the stand under `taskset` and give k6 its own
+logical CPU IDs via `--client-cpus`. The following command assumes logical CPUs
+0–7 are on eight distinct cores.
+
+```sh
+taskset -c 0-3 sh scripts/load_test.sh --workspace --users 100 --client-cpus 4,5,6,7 \
+  --bundle release/models/tcn
+```
+
+`cpu_ids` and `client_cpu_ids` record the effective placement of the service
+processes and k6 respectively. Other programs on the host can use those CPUs,
+so keep their load comparable across runs. Browser rendering and external
+network latency need separate measurements.
+
+### Reference measurement
+
+At service revision `9ce05a6`, one API process, PostgreSQL 16 and two analysis
+workers shared four logical CPUs on distinct cores. k6 used four other cores
+and connected over loopback HTTP. Each owner had one completed 256-step,
+two-instrument analysis. The workers used `routed-residual-20261204` with two
+inference threads. One owner in ten submitted an additional analysis during
+the measurement.
+
+| Concurrent users | Window | HTTP failures / requests | New results verified | Cold open p95 | API read p95 | Submit to verified result p95 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 120 s | 0 / 12,124 | 10 / 10 | 4.38 s | 553 ms | 2.73 s |
+| 120 | 60 s | 0 / 8,461 | 12 / 12 | 5.75 s | 831 ms | 4.65 s |
+
+Cold-open latency runs from a user's first HTML request through the final home
+panel. The read percentile includes session, panel, history, status and result
+requests. At 100 users the status endpoint had a p95 of 82 ms. The result
+latency starts immediately before submission and ends after k6 checks the
+downloaded predictions. All 100 users finished their sessions and met every
+threshold. All 120 users in the shorter run also finished. That run exceeded
+the five-second cold-open target.
+
 ## Prepare a resource-limited stand
 
 Use a Linux account with a delegated cgroup v2 subtree. Set
@@ -44,8 +111,11 @@ unavailable interval with a null direction.
 
 The whole stand, including PostgreSQL and k6, shares two CPU cores, 3 GiB of
 memory and zero swap by default. Use `--cpus`, `--memory-mib` and
-`--http-concurrency-limit` to change the budget. The API admits eight concurrent
-requests by default and allows 24 additional connections for idle sockets.
+`--http-concurrency-limit` to change the budget. By default an API process
+handles eight active requests and can queue 128 more for up to two seconds.
+The default transport capacity allows at least 800 open connections, including
+idle browser connections. Uploads have their own bound within the request
+queue. [HTTP limits](deployment.md#configuration-and-capacity)
 
 The sustained executor schedules arrivals independently of completions. The default requests 12 analyses. To vary the arrival rate, window and client pool, run e.g.
 

@@ -114,14 +114,14 @@ export function rejectionCode(response) {
   return "unknown";
 }
 
-export function checkAnalysisJob(job, id) {
+export function checkAnalysisJob(job, id, channel = "api") {
   if (job?.kind !== "analysis" || job.resource_id !== id) fail("Status has a job for a different resource");
-  if (job?.launch_source?.channel !== "api" || job.launch_source.command !== null) {
-    fail("Direct API submission has an unexpected launch source");
+  if (job?.launch_source?.channel !== channel || job.launch_source.command !== null) {
+    fail("Submission has an unexpected launch source");
   }
 }
 
-export function checkStatus(view, { id, operation, snapshot, pinned }) {
+export function checkStatus(view, { id, operation, snapshot, pinned }, channel = "api") {
   if (view.analysis_id !== id || view.job?.operation_id !== operation ||
       view.snapshot_id !== snapshot.id || view.snapshot_sha256 !== snapshot.digest ||
       !sameMetadata(pinned, view.job.model)) {
@@ -137,5 +137,5 @@ export function checkStatus(view, { id, operation, snapshot, pinned }) {
   if (view.job.state !== "succeeded" && (view.result_available || view.report_available)) {
     fail("Status reports published output before success");
   }
-  checkAnalysisJob(view.job, id);
+  checkAnalysisJob(view.job, id, channel);
 }

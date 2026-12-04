@@ -11,9 +11,13 @@ case "${1:-}" in
         shift
         exec uv run --locked --extra ml python scripts/load_journeys.py "$@"
         ;;
+    --workspace)
+        shift
+        exec uv run --locked --extra service --extra ml --extra viz python scripts/load_workspace.py "$@"
+        ;;
 esac
 if [ "$#" -gt 0 ] && { [ "$#" -ne 1 ] || [ "$1" != --sustained ]; }; then
-    echo "Usage: sh scripts/load_test.sh [--stand [OPTIONS] | --journeys [PROFILE] | --sustained]" >&2
+    echo "Usage: sh scripts/load_test.sh [--stand [OPTIONS] | --workspace [OPTIONS] | --journeys [PROFILE] | --sustained]" >&2
     exit 2
 fi
 case "${REGIMEX_LOAD_MODEL:-}" in

@@ -1,0 +1,239 @@
+"""Measure concurrent signed-in users on a disposable loopback installation."""
+
+import argparse
+import hashlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def cpu_ids(raw):
+    try:
+        values = [int(field) for field in raw.split(",")]
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("Use comma-separated logical CPU IDs") from error
+    if not values or min(values) < 0 or len(set(values)) != len(values):
+        raise argparse.ArgumentTypeError("Use distinct nonnegative CPU IDs")
+    return sorted(values)
+
+
+@contextmanager
+def on_cpus(requested):
+    original = os.sched_getaffinity(0)
+    try:
+        if requested is not None:
+            os.sched_setaffinity(0, requested)
+        actual = sorted(os.sched_getaffinity(0))
+        if requested is not None and actual != requested:
+            raise ValueError(f"Only CPUs {actual} from the requested set are available")
+        yield actual
+    finally:
+        if requested is not None:
+            os.sched_setaffinity(0, original)
+
+
+def sign_in(origin, owner, token):
+    request = Request(
+        f"{origin}/api/v1/session",
+        data=json.dumps({"token": token}).encode(),
+        headers={"Origin": origin, "Content-Type": "application/json"},
+    )
+    with urlopen(request, timeout=15) as response:
+        cookie = response.headers["Set-Cookie"].split(";", 1)[0]
+        session = json.load(response)
+    if session["principal"] != {"owner_id": owner, "role": "user"}:
+        raise ValueError("Session belongs to a different owner")
+    return {"cookie": cookie, "csrf": session["csrf_token"]}
+
+
+def prepare_users(count, env, scratch, out):
+    """Populate owner-scoped histories before the timed browser workload starts."""
+    from load_stand import save
+
+    from regimex.infrastructure.database import DatabaseRepository
+    from regimex.market_export import sample_snapshot
+
+    origin = env["REGIMEX_PUBLIC_ORIGIN"]
+    db = DatabaseRepository(env["REGIMEX_DATABASE_DSN"])
+    sample = sample_snapshot(seed=42, steps=256, instruments=2)
+    raw = sample.model_dump_json().encode()
+    save(out / "input.json", sample.model_dump(mode="json"))
+    users = []
+    tokens = []
+    for index in range(count):
+        owner = f"workspace-{index}"
+        token = db.create_token(owner, "user")
+        tokens.append(token)
+        session = sign_in(origin, owner, token)
+        headers = {
+            "Cookie": session["cookie"],
+            "Origin": origin,
+            "X-CSRF-Token": session["csrf"],
+            "Content-Type": "application/json",
+        }
+        upload = Request(f"{origin}/api/v1/snapshots", data=raw, headers=headers)
+        with urlopen(upload, timeout=15) as response:
+            snapshot = json.load(response)
+            if response.status != 201 or snapshot["content_sha256"] != sample.content_sha256:
+                raise ValueError("The saved snapshot differs from the prepared input")
+        submit = Request(
+            f"{origin}/api/v1/analyses",
+            data=json.dumps(
+                {
+                    "snapshot_id": snapshot["snapshot_id"],
+                    "model_version_id": env["REGIMEX_LOAD_MODEL"],
+                }
+            ).encode(),
+            headers={**headers, "Idempotency-Key": "prior-analysis"},
+        )
+        with urlopen(submit, timeout=15) as response:
+            anchor = json.load(response)
+            if response.status != 202 or anchor["snapshot_id"] != snapshot["snapshot_id"]:
+                raise ValueError("The prepared job references a different snapshot")
+        users.append(
+            {
+                "owner": owner,
+                "snapshot": snapshot["snapshot_id"],
+                "analysis": anchor["analysis_id"],
+                "operation": anchor["job"]["operation_id"],
+            }
+        )
+    for key in ("snapshot", "analysis", "operation"):
+        if len({user[key] for user in users}) != count:
+            raise ValueError(f"Duplicate {key} among the prepared users")
+
+    print(f"Waiting for {count} prepared analyses to finish", flush=True)
+    deadline = time.monotonic() + 900
+    for user, token in zip(users, tokens, strict=True):
+        status = Request(
+            f"{origin}/api/v1/analyses/{user['analysis']}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        while time.monotonic() < deadline:
+            with urlopen(status, timeout=15) as response:
+                view = json.load(response)
+            if view["analysis_id"] != user["analysis"] or view["snapshot_id"] != user["snapshot"]:
+                raise ValueError("The prepared analysis changed identity")
+            if view["job"]["state"] == "succeeded" and view["result_available"]:
+                break
+            if view["job"]["state"] not in ("queued", "running"):
+                raise RuntimeError(f"Prepared analysis reached {view['job']['state']}")
+            time.sleep(0.5)
+        else:
+            raise TimeoutError("Prepared analyses did not drain within 15 minutes")
+
+    # A slow model can consume the initial session lifetime during fixture preparation.
+    for user, token in zip(users, tokens, strict=True):
+        user.update(sign_in(origin, user["owner"], token))
+    if len({user["cookie"] for user in users}) != count:
+        raise ValueError("Owners received duplicate browser sessions")
+    path = scratch / "sessions.json"
+    save(path, users)
+    return path
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--users", type=int, default=100)
+    parser.add_argument("--duration-seconds", type=int, default=120)
+    parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument(
+        "--client-cpus",
+        type=cpu_ids,
+        metavar="ID,ID",
+        help="logical CPUs for k6 only (default: inherit the service affinity)",
+    )
+    parser.add_argument("--bundle", type=Path, default=ROOT / "release/models/tcn")
+    parser.add_argument("--runtime-file", type=Path)
+    parser.add_argument("--output", type=Path, help="new directory for measurements")
+    args = parser.parse_args()
+    if not 100 <= args.users <= 250 or not 30 <= args.duration_seconds <= 600:
+        parser.error("Use 100-250 users and a 30-600 second measurement window")
+    if not 1 <= args.workers <= 8:
+        parser.error("Use 1-8 analysis workers")
+    from load_stand import clean_env, disposable_services, installation_config, save, versions
+
+    try:
+        with on_cpus(args.client_cpus) as client_cpus:
+            installation = installation_config(args.bundle, args.runtime_file)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    config = {
+        **installation,
+        "users": args.users,
+        "duration_seconds": args.duration_seconds,
+        "workers": args.workers,
+        "cpu_ids": sorted(os.sched_getaffinity(0)),
+        "client_cpu_ids": client_cpus,
+    }
+    config["versions"] = versions(config)
+    if args.output:
+        out = args.output.resolve()
+        out.mkdir(mode=0o700, parents=True)
+    else:
+        parent = ROOT / "var/load-test"
+        parent.mkdir(parents=True, exist_ok=True)
+        out = Path(tempfile.mkdtemp(prefix="workspace-", dir=parent))
+    print(f"Load artifacts: {out}", flush=True)
+    save(out / "run.json", config)
+    with (
+        tempfile.TemporaryDirectory(prefix="workspace-", dir=out) as directory,
+        disposable_services(config, Path(directory), out, args.workers) as (env, _),
+    ):
+        sessions = prepare_users(args.users, env, Path(directory), out)
+        assets = ROOT / "src/regimex/web"
+        digests = {
+            file.name: hashlib.sha256(file.read_bytes()).hexdigest()
+            for file in assets.iterdir()
+            if file.suffix in (".html", ".js", ".css")
+        }
+        save(out / "asset-digests.json", digests)
+        print(
+            f"Running {args.users} browser sessions for {args.duration_seconds} seconds", flush=True
+        )
+        # The load generator needs browser credentials and expected public model metadata.
+        load_env = {key: value for key, value in env.items() if key.startswith("REGIMEX_LOAD_")}
+        run_env = {
+            **clean_env(),
+            **load_env,
+            "REGIMEX_LOAD_SESSIONS": str(sessions),
+            "REGIMEX_LOAD_ASSETS": str(out / "asset-digests.json"),
+            "REGIMEX_LOAD_INPUT": str(out / "input.json"),
+            "REGIMEX_LOAD_DURATION_SECONDS": str(args.duration_seconds),
+        }
+        # The server, PostgreSQL and workers already inherited the original CPU mask.
+        with on_cpus(args.client_cpus), (out / "k6.log").open("wb") as log:
+            result = subprocess.run(
+                [
+                    config["k6"],
+                    "run",
+                    "--quiet",
+                    "--no-usage-report",
+                    "--summary-export",
+                    out / "summary.json",
+                    ROOT / "scripts/load_workspace.js",
+                ],
+                env=run_env,
+                stdout=log,
+                stderr=log,
+                timeout=args.duration_seconds + 230,
+            )
+        if result.returncode:
+            raise RuntimeError(f"k6 exited {result.returncode}. See {out / 'k6.log'}")
+    print(
+        f"Passed. Open {out / 'summary.json'} for per-route latency and request counts.", flush=True
+    )
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda number, _frame: sys.exit(128 + number))
+    main()

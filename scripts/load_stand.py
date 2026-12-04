@@ -129,6 +129,30 @@ def inference_policy(path):
     }
 
 
+def installation_config(bundle, runtime_file):
+    bundle = bundle.resolve()
+    manifest = bundle / "manifest.json"
+    if not manifest.is_file():
+        raise ValueError("supply --bundle pointing to an unpacked Regimex model directory")
+    try:
+        manifest_bytes = read_file(manifest, MAX_BUNDLE_MANIFEST_BYTES)
+        model = ModelBundle.from_manifest_bytes(manifest_bytes)
+    except (OSError, ValueError) as error:
+        raise ValueError(f"Cannot load bundle manifest: {error}") from error
+    pgdir = os.environ.get("REGIMEX_PG_BINDIR")
+    if not pgdir and not shutil.which("initdb") and shutil.which("pg_config"):
+        pgdir = subprocess.check_output(["pg_config", "--bindir"], text=True).strip()
+    return {
+        **inference_policy(runtime_file),
+        "bundle": str(bundle),
+        "model": model.model_version_id,
+        "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+        "k6": bin_path("k6"),
+        "initdb": bin_path("initdb", pgdir),
+        "postgres": bin_path("postgres", pgdir),
+    }
+
+
 def versions(config):
     env = clean_env()
     recorded = {
@@ -444,31 +468,9 @@ def outcomes(metrics, name):
     }
 
 
-def run_cell(config_file, scratch, group, steps, workers, name):
-    config = json.loads(config_file.read_bytes())
-    out = config_file.parent
-    cell = out / f"{name}-{steps}-{workers}w"
-    cell.mkdir()
-    os.sched_setaffinity(0, config["cpu_ids"])
-    quota, period = (group / "cpu.max").read_text().split()
-    if (
-        str(os.getpid()) not in (group / "cgroup.procs").read_text().splitlines()
-        or quota == "max"
-        or int(quota) != len(config["cpu_ids"]) * int(period)
-        or set(config["cpu_ids"]) != os.sched_getaffinity(0)
-        or int((group / "memory.max").read_text()) != config["memory_bytes"]
-        or (group / "memory.swap.max").read_text().strip() != "0"
-    ):
-        raise RuntimeError("The requested cgroup CPU, memory or swap limit is not active")
-    envelope = {
-        "cgroup": "/" + str(group.resolve().relative_to(CGROUP_ROOT)),
-        "cpu_ids": sorted(os.sched_getaffinity(0)),
-        "cpu_max": [int(quota), int(period)],
-        "memory_max": config["memory_bytes"],
-        "swap_max": 0,
-    }
-    save(cell / "envelope.json", envelope)
-
+@contextmanager
+def disposable_services(config, scratch, cell, workers, *, users=()):
+    """Start an isolated PostgreSQL, API and analysis workers on loopback."""
     env = clean_env()
     pg_port = port()
     password = secrets.token_urlsafe(32)
@@ -518,9 +520,7 @@ def run_cell(config_file, scratch, group, steps, workers, name):
         service = [*CLI, "service"]
         setup_log = cell / "setup.log"
         once([*service, "migrate"], env, setup_log)
-        accounts = [("admin", "admin"), ("user", "user")]
-        if name.startswith("journey-"):
-            accounts.append(("second-user", "user"))
+        accounts = [("admin", "admin"), *((name, "user") for name in users)]
         for account, role in accounts:
             once(
                 [
@@ -557,7 +557,9 @@ def run_cell(config_file, scratch, group, steps, workers, name):
             env,
             setup_log,
         )
-        api_env = {**env, "REGIMEX_HTTP_CONCURRENCY_LIMIT": str(config["http_concurrency_limit"])}
+        api_env = dict(env)
+        if config.get("http_concurrency_limit") is not None:
+            api_env["REGIMEX_HTTP_CONCURRENCY_LIMIT"] = str(config["http_concurrency_limit"])
         services = [
             pg,
             launch(stack, [*service, "serve", "--port", str(api_port)], api_env, cell / "api.log"),
@@ -585,14 +587,46 @@ def run_cell(config_file, scratch, group, steps, workers, name):
 
         wait_ready(services, ready, "API and analysis workers")
         env.update(
-            REGIMEX_LOAD_TOKEN=(scratch / "user").read_text().strip(),
             REGIMEX_LOAD_PORT=str(api_port),
             REGIMEX_LOAD_MODEL=config["model"],
             REGIMEX_LOAD_EXPECTED_BUNDLE_SHA256=config["manifest_sha256"],
             REGIMEX_LOAD_EXPECTED_POLICY_SHA256=config["inference_policy_sha256"],
             REGIMEX_LOAD_EXPECTED_RUNTIME=json.dumps(config["inference_runtime"]),
-            REGIMEX_LOAD_DIR=str(out / "inputs" / str(steps)),
         )
+
+        yield env, logs
+
+
+def run_cell(config_file, scratch, group, steps, workers, name):
+    config = json.loads(config_file.read_bytes())
+    out = config_file.parent
+    cell = out / f"{name}-{steps}-{workers}w"
+    cell.mkdir()
+    os.sched_setaffinity(0, config["cpu_ids"])
+    quota, period = (group / "cpu.max").read_text().split()
+    if (
+        str(os.getpid()) not in (group / "cgroup.procs").read_text().splitlines()
+        or quota == "max"
+        or int(quota) != len(config["cpu_ids"]) * int(period)
+        or set(config["cpu_ids"]) != os.sched_getaffinity(0)
+        or int((group / "memory.max").read_text()) != config["memory_bytes"]
+        or (group / "memory.swap.max").read_text().strip() != "0"
+    ):
+        raise RuntimeError("The requested cgroup CPU, memory or swap limit is not active")
+    envelope = {
+        "cgroup": "/" + str(group.resolve().relative_to(CGROUP_ROOT)),
+        "cpu_ids": sorted(os.sched_getaffinity(0)),
+        "cpu_max": [int(quota), int(period)],
+        "memory_max": config["memory_bytes"],
+        "swap_max": 0,
+    }
+    save(cell / "envelope.json", envelope)
+
+    journey = name.startswith("journey-")
+    accounts = ("user", "second-user") if journey else ("user",)
+    with disposable_services(config, scratch, cell, workers, users=accounts) as (env, logs):
+        env["REGIMEX_LOAD_TOKEN"] = (scratch / "user").read_text().strip()
+        env["REGIMEX_LOAD_DIR"] = str(out / "inputs" / str(steps))
 
         def collect_stages(jobs):
             once(
@@ -608,8 +642,6 @@ def run_cell(config_file, scratch, group, steps, workers, name):
                 env,
                 cell / "timings.log",
             )
-
-        journey = name.startswith("journey-")
 
         def collect():
             envelope["peak_bytes"] = int((group / "memory.peak").read_text())
@@ -1150,37 +1182,23 @@ def main():
     cpus = sorted(os.sched_getaffinity(0))
     if options.cpus > len(cpus):
         parser.error(f"only {len(cpus)} CPUs are available")
-    bundle = options.bundle.resolve()
-    manifest = bundle / "manifest.json"
-    if not manifest.is_file():
-        parser.error("supply --bundle pointing to an unpacked Regimex model directory")
-    try:
-        manifest_bytes = read_file(manifest, MAX_BUNDLE_MANIFEST_BYTES)
-        model = ModelBundle.from_manifest_bytes(manifest_bytes)
-    except (OSError, ValueError) as error:
-        parser.error(f"Cannot load bundle manifest: {error}")
     if not (ROOT / "scripts/load_timings.py").is_file():
         parser.error("the disposable stand requires the scripts/load_timings.py stage collector")
-    pgdir = os.environ.get("REGIMEX_PG_BINDIR")
-    if not pgdir and not shutil.which("initdb") and shutil.which("pg_config"):
-        pgdir = subprocess.check_output(["pg_config", "--bindir"], text=True).strip()
+    try:
+        installation = installation_config(options.bundle, options.runtime_file)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     config = {
-        **inference_policy(options.runtime_file),
+        **installation,
         "http_concurrency_limit": options.http_concurrency_limit,
         "cpu_ids": cpus[: options.cpus],
         "cgroup_parent": str(parent_group),
         "memory_bytes": options.memory_mib * 2**20,
-        "bundle": str(bundle),
-        "model": model.model_version_id,
-        "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
         "rate_per_minute": options.rate_per_minute,
         "duration_seconds": options.duration_seconds,
         "max_vus": options.max_vus,
         "burst_per_owner": options.burst_per_owner,
         "profile": options.profile,
-        "k6": bin_path("k6"),
-        "initdb": bin_path("initdb", pgdir),
-        "postgres": bin_path("postgres", pgdir),
     }
     config["versions"] = versions(config)
     if options.output:

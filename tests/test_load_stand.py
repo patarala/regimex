@@ -683,3 +683,29 @@ def test_parallel_phase_collectors_keep_one_acceptance_per_id(tmp_path: Path) ->
         list(executor.map(lambda _: collect(tmp_path, "parallel"), range(8)))
     records = (tmp_path / "jobs.jsonl").read_text().splitlines()
     assert len(records) == len(set(records)) == 149
+
+
+def test_workspace_uses_the_effective_client_affinity_and_restores_the_server_affinity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    workspace = runpy.run_path(str(scripts / "load_workspace.py"))
+    affinity = {0, 1}
+
+    def set_affinity(pid: int, requested: set[int] | list[int]) -> None:
+        assert pid == 0
+        # The kernel intersects a request with the enclosing cpuset.
+        selected = set(requested) & {0, 1, 2, 3}
+        affinity.clear()
+        affinity.update(selected)
+
+    monkeypatch.setattr(os, "sched_setaffinity", set_affinity)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: affinity.copy())
+    with workspace["on_cpus"](workspace["cpu_ids"]("3,2")) as client:
+        assert affinity == {2, 3}
+        assert client == [2, 3]
+    assert affinity == {0, 1}
+    with pytest.raises(ValueError, match="Only CPUs"), workspace["on_cpus"]([1, 4]):
+        pytest.fail("A narrowed CPU mask must fail before launching k6")
+    assert affinity == {0, 1}
