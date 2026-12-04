@@ -429,7 +429,7 @@ def test_constant_route_matches_full_mixture_and_skips_unused_features(
     if weight == 0:
         monkeypatch.setattr(routed_experts, "prepare_observations", unused)
     elif weight == 1:
-        monkeypatch.setattr(routed_experts, "segment_features", unused)
+        monkeypatch.setattr(routed_experts, "segment_features_from_blocks", unused)
     np.testing.assert_array_equal(model.predict(rows, runtime=runtime), np.concatenate(expected))
 
 

@@ -67,7 +67,7 @@ def _best_predecessors(
     levels = np.arange(len(penalties))
     # Prefer independently solvable endpoints. Even when nearby costs depend
     # on one another, calculating their residuals in small batches is cheaper.
-    batch_size = min(16, max(8, min_duration // stride))
+    batch_size = 16 if len(penalties) == 1 else min(16, max(8, min_duration // stride))
     for first in range(1, len(nodes), batch_size):
         stop = min(first + batch_size, len(nodes))
         limit = limits[stop - 1]
@@ -85,6 +85,15 @@ def _best_predecessors(
             parents[:, first:stop] = best
             costs[:, first:stop] = options[levels[:, None], np.arange(stop - first), best]
             costs[:, first:stop] += penalties[:, None]
+        elif len(penalties) == 1:
+            # Segment MoE fits one penalty. Keep this recurrence one-dimensional.
+            row_cost, row_parent, penalty = costs[0], parents[0], penalties[0]
+            for i in range(first, stop):
+                count = limits[i]
+                candidates = row_cost[:count] + residual[i - first, :count]
+                index = candidates.argmin()
+                row_parent[i] = index
+                row_cost[i] = candidates[index] + penalty
         else:
             for i in range(first, stop):
                 count = limits[i]
@@ -109,15 +118,28 @@ def _partitions(
     width = config.min_duration
     if size < 2 * width:
         return [[0, size] for _ in scales]
-    # At most 512 interior candidates keep the dynamic program bounded on long exports.
-    stride = max(2, math.ceil(size / 512))
-    inside = np.arange((-start) % stride, size, stride)
-    nodes = np.r_[0, inside[(inside >= width) & (inside <= size - width)], size]
     with np.errstate(over="ignore"):
         scaled_noise = math.sqrt(config.boundary_penalty) * noise * math.sqrt(math.log(size))
         penalties = np.asarray(scales) * scaled_noise * scaled_noise
     if not np.isfinite(penalties).all():
         return [[0, size] for _ in scales]
+    # Every additional piece costs at least one penalty, even with zero fit error.
+    # The unsplit span is the first predecessor, so it also wins a tied cost.
+    known = prefix[-1, 0]
+    required_fraction = config.minimum_price_coverage
+    covered = (
+        known >= size * required_fraction if legacy_coverage else known / size >= required_fraction
+    )
+    if (
+        known >= config.minimum_observations
+        and covered
+        and (prefix[-1, 5] == 0 or line_residuals(prefix, 0, size) <= min(penalties))
+    ):
+        return [[0, size] for _ in scales]
+    # At most 512 interior candidates keep the dynamic program bounded on long exports.
+    stride = max(2, math.ceil(size / 512))
+    inside = np.arange((-start) % stride, size, stride)
+    nodes = np.r_[0, inside[(inside >= width) & (inside <= size - width)], size]
     required_prices = _required_prices(size, config, legacy_coverage)
     parents = _best_predecessors(prefix, nodes, width, stride, required_prices, penalties)
     results = []

@@ -102,6 +102,23 @@ def test_multiscale_cuts_respect_missing_prices_and_the_shifted_grid() -> None:
     ]
 
 
+def test_flat_partition_respects_bundle_price_coverage() -> None:
+    pytest.importorskip("numpy")
+    from test_segmentation import experiment
+
+    from regimex.backends.multiscale_segments import profile_partition
+    from regimex.backends.price_segments import price_blocks
+    from regimex.directions import AnalysisConfig
+
+    prices = [100.0 if i % 20 < 11 else None for i in range(100)]
+    config = AnalysisConfig(min_duration=10, minimum_price_coverage=0.55)
+    ((start, _, prefix, noise),) = price_blocks(experiment(prices).observations, config)
+    assert profile_partition(prefix, start, config, noise) == [0, 100]
+    # The previous codec requires 56 observations for the complete span and
+    # accepts 11 and 44 observations for these two shorter spans.
+    assert profile_partition(prefix, start, config, noise, legacy_coverage=True) == [0, 20, 100]
+
+
 @pytest.mark.parametrize("width", [4, 32])
 def test_annotation_and_feature_partitions_keep_a_minimum_length_middle_piece(width: int) -> None:
     np = pytest.importorskip("numpy")

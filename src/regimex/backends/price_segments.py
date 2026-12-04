@@ -1,7 +1,8 @@
 """Price-block statistics shared by adaptive forests and Segment MoE."""
 
 import math
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
+from typing import NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -14,23 +15,46 @@ Floats = NDArray[np.float64]
 Ints = NDArray[np.int64]
 
 
-def price_blocks(
+class PriceBlock(NamedTuple):
+    start: int
+    prices: Floats
+    changes: Floats
+
+
+def observed_prices(
     rows: tuple[Observation, ...], config: AnalysisConfig, *, legacy_prices: bool = False
-) -> Iterator[tuple[int, Floats, Floats, float]]:
-    """Prepare log prices, line-fit moments and noise from each available block."""
+) -> Iterator[PriceBlock]:
+    """Build price channels separately within each observed block."""
     for start, stop, status in observation_blocks(rows, config):
         if status != "observed":
             continue
-        raw = np.array([row.last_price for row in rows[start:stop]], dtype=np.float64)
-        present = np.isfinite(raw)
+        raw = np.fromiter(
+            (row.last_price for row in rows[start:stop]), dtype=np.float64, count=stop - start
+        )
+        first = np.isfinite(raw).argmax()
         if legacy_prices:
             log_price = np.log(raw)
-            log_price -= log_price[present][0]
+            log_price -= log_price[first]
             diff = np.diff(log_price)
         else:
-            log_price = log_price_changes(raw, float(raw[present][0]))
+            log_price = log_price_changes(raw, float(raw[first]))
             diff = log_price_changes(raw[1:], raw[:-1])
-        size = len(raw)
+        yield PriceBlock(start, log_price, diff)
+
+
+def price_blocks(
+    rows: tuple[Observation, ...], config: AnalysisConfig, *, legacy_prices: bool = False
+) -> Iterator[tuple[int, Floats, Floats, float]]:
+    return profile_blocks(observed_prices(rows, config, legacy_prices=legacy_prices), config)
+
+
+def profile_blocks(
+    blocks: Iterable[PriceBlock], config: AnalysisConfig
+) -> Iterator[tuple[int, Floats, Floats, float]]:
+    """Prepare line-fit moments and noise for segment partitioning."""
+    for start, log_price, diff in blocks:
+        present = np.isfinite(log_price)
+        size = len(log_price)
         x = np.arange(size, dtype=np.float64) * present
         y = np.where(present, log_price, 0.0)
         moments = np.column_stack((present, x, y, x * x, x * y, y * y))
@@ -77,18 +101,19 @@ def piece_evidence(values: Floats) -> tuple[float, float, float, float]:
     y = y - y.mean()
     xx, xy, yy = x @ x, x @ y, y @ y
 
-    # Candidate zero fits one intercept. Subtracting the between-group sums of
-    # squares below fits two intercepts with one shared slope at each eligible cut.
+    # Removing between-group sums of squares fits two intercepts with one slope.
+    # Candidate zero keeps a single intercept, so its correction is zero.
     cuts = np.arange(2, len(y) - 1)
-    sum_x, sum_y = x.cumsum()[cuts - 1], y.cumsum()[cuts - 1]
-    sizes = 1 / cuts + 1 / (len(y) - cuts)
-    within_xx = np.maximum(np.r_[xx, xx - sum_x * sum_x * sizes], 1e-24)
-    within_xy = np.r_[xy, xy - sum_x * sum_y * sizes]
-    within_yy = np.maximum(np.r_[yy, yy - sum_y * sum_y * sizes], 0.0)
+    sum_x = np.concatenate(([0.0], x.cumsum()[cuts - 1]))
+    sum_y = np.concatenate(([0.0], y.cumsum()[cuts - 1]))
+    sizes = np.concatenate(([0.0], 1 / cuts + 1 / (len(y) - cuts)))
+    within_xx = np.maximum(xx - sum_x * sum_x * sizes, 1e-24)
+    within_xy = xy - sum_x * sum_y * sizes
+    within_yy = np.maximum(yy - sum_y * sum_y * sizes, 0.0)
     error = np.maximum(within_yy - within_xy * within_xy / within_xx, 0.0)
     tolerance = 32 * np.finfo(float).eps * max(float(yy), 1e-18)
-    # Prefer the unsplit fit when a level change does not reduce residual error.
-    best = np.flatnonzero(error <= error.min() + tolerance)[0]
+    # The first qualifying candidate preserves the unsplit or earliest tied fit.
+    best = (error <= error.min() + tolerance).argmax()
     movement = np.clip(100 * within_xy / within_xx, -300, 300)
     fit = np.clip(within_xy * within_xy / within_xx / np.maximum(within_yy, 1e-20), 0, 1)
     return float(movement[best]), float(fit[best]), float(movement[0]), float(fit[0])

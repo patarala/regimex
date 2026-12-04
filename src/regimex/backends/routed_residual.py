@@ -1,6 +1,6 @@
 """Refine routed probabilities with the price shape around each original step."""
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from itertools import pairwise
 from typing import Self
@@ -11,7 +11,7 @@ from numpy.typing import NDArray
 from torch import Tensor, nn
 
 from regimex.backends.multiscale_segments import profile_partition
-from regimex.backends.price_segments import piece_evidence, price_blocks
+from regimex.backends.price_segments import PriceBlock, observed_prices, piece_evidence
 from regimex.contracts import Observation
 from regimex.directions import DIRECTION_NAMES, AnalysisConfig
 from regimex.evaluation import probabilities_valid
@@ -126,14 +126,20 @@ def _block_features(
 
 
 def residual_features(
-    rows: tuple[Observation, ...], probabilities: DoubleArray, analysis: AnalysisConfig
+    rows: tuple[Observation, ...],
+    probabilities: DoubleArray,
+    analysis: AnalysisConfig,
+    *,
+    price_series: Iterable[PriceBlock] | None = None,
 ) -> tuple[FloatArray, FloatArray]:
     log_odds = np.log(probabilities.clip(1e-8, 1))
     log_odds -= log_odds.mean(axis=1, keepdims=True)
     features = np.zeros((len(rows), _FEATURE_COUNT), dtype=np.float32)
     features[:, :_CLASSES] = log_odds.clip(-10, 10)
     executed = np.array([not known_no_executions(row) for row in rows])
-    for start, prices, _, _ in price_blocks(rows, analysis):
+    if price_series is None:
+        price_series = observed_prices(rows, analysis)
+    for start, prices, _ in price_series:
         block = slice(start, start + len(prices))
         _block_features(features[block], prices, executed[block], start, analysis)
     return features, log_odds.astype(np.float32)
@@ -188,9 +194,16 @@ class ResidualCorrection:
 
     @torch.inference_mode()
     def predict(
-        self, rows: tuple[Observation, ...], probabilities: DoubleArray, analysis: AnalysisConfig
+        self,
+        rows: tuple[Observation, ...],
+        probabilities: DoubleArray,
+        analysis: AnalysisConfig,
+        *,
+        price_series: Iterable[PriceBlock] | None = None,
     ) -> DoubleArray:
-        features, prior = residual_features(rows, probabilities, analysis)
+        features, prior = residual_features(
+            rows, probabilities, analysis, price_series=price_series
+        )
         inputs = torch.from_numpy(((features - self.mean) / self.scale).clip(-8, 8))
         prior_tensor = torch.from_numpy(prior)
         # The fitted head added its correction in float32. Retain the rounding

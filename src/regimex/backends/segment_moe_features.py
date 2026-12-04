@@ -1,5 +1,6 @@
 """Compute Segment MoE features on observed price blocks, on the original time grid."""
 
+from collections.abc import Iterable
 from enum import StrEnum
 from itertools import pairwise
 from typing import Self
@@ -8,7 +9,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from regimex.backends.multiscale_segments import profile_partition
-from regimex.backends.price_segments import Floats, price_blocks
+from regimex.backends.price_segments import Floats, PriceBlock, observed_prices, profile_blocks
 from regimex.backends.price_segments import piece_evidence as _piece_evidence
 from regimex.backends.segment_moe_layout import (
     BLOCK_FEATURE_COUNT,
@@ -80,12 +81,22 @@ def segment_features(
     version: SegmentFeatureVersion = SegmentFeatureVersion.STABLE_LOG_RATIOS,
 ) -> tuple[NDArray[np.int64], Float32Array, Float32Array]:
     """Return original-grid spans, adjacent-piece evidence and block evidence per span."""
+    prices = observed_prices(
+        rows, config, legacy_prices=version != SegmentFeatureVersion.STABLE_LOG_RATIOS
+    )
+    return segment_features_from_blocks(prices, config, version=version)
+
+
+def segment_features_from_blocks(
+    price_series: Iterable[PriceBlock],
+    config: AnalysisConfig,
+    *,
+    version: SegmentFeatureVersion = SegmentFeatureVersion.STABLE_LOG_RATIOS,
+) -> tuple[NDArray[np.int64], Float32Array, Float32Array]:
     spans = []
     contexts = []
     blocks = []
-    for start, prices, prefix, noise in price_blocks(
-        rows, config, legacy_prices=version != SegmentFeatureVersion.STABLE_LOG_RATIOS
-    ):
+    for start, prices, prefix, noise in profile_blocks(price_series, config):
         cuts = profile_partition(
             prefix,
             start,

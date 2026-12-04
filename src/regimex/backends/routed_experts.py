@@ -12,6 +12,7 @@ from pydantic import JsonValue
 from torch import Tensor, nn
 
 from regimex.backends import ROUTED_EXPERTS_VERSION
+from regimex.backends.price_segments import PriceBlock, observed_prices
 from regimex.backends.routed_forest import (
     RoutedFeatureVersion,
     RouterCalibration,
@@ -20,7 +21,7 @@ from regimex.backends.routed_forest import (
 )
 from regimex.backends.routed_residual import ResidualCorrection
 from regimex.backends.segment_moe import BlockScale, SegmentTable
-from regimex.backends.segment_moe_features import segment_features
+from regimex.backends.segment_moe_features import segment_features_from_blocks
 from regimex.backends.segment_moe_layout import BLOCK_FEATURE_COUNT, GATE_WIDTH, NEIGHBOR_RADIUS
 from regimex.backends.segment_moe_network import AccumulationExpert, ContextExpert
 from regimex.backends.tcn import prepare_observations
@@ -89,6 +90,7 @@ class InstrumentFeatures:
     index: int
     preprocessing: ExpertPreprocessing
     analysis: AnalysisConfig
+    price_series: tuple[PriceBlock, ...] | None = None
 
     @property
     def rows(self) -> tuple[ExportObservation, ...]:
@@ -97,7 +99,12 @@ class InstrumentFeatures:
     # Validation reuses these features across checkpoints. A single-expert route needs only one.
     @cached_property
     def segments(self) -> SegmentTable:
-        spans, contexts, blocks = segment_features(self.rows, self.analysis)
+        prices = (
+            self.price_series
+            if self.price_series is not None
+            else observed_prices(self.rows, self.analysis)
+        )
+        spans, contexts, blocks = segment_features_from_blocks(prices, self.analysis)
         table = SegmentTable(
             spans, torch.from_numpy(contexts), torch.from_numpy(blocks), len(self.rows)
         )
@@ -126,12 +133,19 @@ class ExpertPreprocessing:
         inputs: ObservationInputs,
         analysis: AnalysisConfig,
         check_budget: Callable[[], None] | None = None,
+        *,
+        share_price_series: bool = False,
     ) -> Iterator[InstrumentFeatures]:
         require_observation_inputs(inputs)
         for index in range(len(inputs.observations)):
             if check_budget is not None:
                 check_budget()
-            yield InstrumentFeatures(inputs, index, self, analysis)
+            prices = (
+                tuple(observed_prices(inputs.observations[index], analysis))
+                if share_price_series
+                else None
+            )
+            yield InstrumentFeatures(inputs, index, self, analysis, prices)
 
 
 class WorkspaceSettings(StrictModel):
@@ -200,7 +214,9 @@ class RoutedPredictor:
                     )
                 observed = (1 - weight) * segment + weight * temporal
             if self.correction is not None:
-                observed = self.correction.predict(instrument.rows, observed, self.analysis)
+                observed = self.correction.predict(
+                    instrument.rows, observed, self.analysis, price_series=instrument.price_series
+                )
             stop = offset + len(instrument.rows)
             if observed.shape != (stop - offset, len(DIRECTION_NAMES)) or stop > row_count:
                 raise ValueError("Routed expert probabilities differ from the instrument grid")
@@ -217,7 +233,9 @@ class RoutedPredictor:
         self.check_cache(runtime)
         configure_torch_threads(runtime.threads)
         return self.predictions(
-            self.preprocessing.instruments(inputs, self.analysis),
+            self.preprocessing.instruments(
+                inputs, self.analysis, share_price_series=self.correction is not None
+            ),
             runtime.max_batch_size,
             inputs.row_count,
         )
