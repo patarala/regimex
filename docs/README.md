@@ -8,6 +8,7 @@
 | Generate an experiment or submit a job from a shell | [Command-line workflows](cli.md) |
 | Call the service from a simulator | [Integration guide](integration.md) and [JSON export schema](../schemas/experiment-v2.schema.json) |
 | Install or update the service | [Single-host deployment](deployment.md) or [multiple application nodes](multi-host.md) |
+| Upgrade from 0.2.0 | [Release changes and upgrade order](changes.md) |
 | Operate an installation | [Access and keys](access.md), [storage and recovery](storage.md), [load testing](load-testing.md) |
 | Modify or package Regimex | [Development setup and checks](development.md) and [release packaging](releasing.md) |
 

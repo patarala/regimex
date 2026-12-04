@@ -95,12 +95,13 @@ channel so they can verify their copy before use.
 
 ## Which version to use
 
-The package release comes from `project.version` in `pyproject.toml`. Read it
-with `regimex --version`; a running API also includes it in
-`/openapi.json` under `info.x-regimex-version`. The adjacent `info.version`
-identifies the HTTP API contract. When preparing a release, use `uv version`
-to update the project and lockfile together. Use a minor release for new
-features and a patch release for compatible fixes.
+The installed CLI prints its package version with `regimex --version`.
+A running API exposes the same value at `/openapi.json` under
+`info.x-regimex-version`. The adjacent `info.version` identifies the HTTP
+API contract. To prepare a feature release, run `uv version --bump minor`.
+For compatible fixes use `uv version --bump patch`. Both commands update
+`pyproject.toml` and `uv.lock`. Record user-visible changes and any required
+upgrade order in the [release notes](changes.md) before building the archive.
 
 A model version ID identifies one fitted bundle. Its backend implementation
 version is checked when loading the saved weights. New runs record the
