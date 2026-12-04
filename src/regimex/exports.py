@@ -15,7 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, ValidationInfo, model_validator
+from pydantic import Field, TypeAdapter, ValidationInfo, model_validator
 
 from regimex.contracts import (
     MAX_INPUT_BYTES,
@@ -398,22 +398,40 @@ def load_export_v2(path: Path) -> ExportV2:
     return parse_export_v2(read_file(path, MAX_INPUT_BYTES))
 
 
-def _parse_export(data: bytes, encoding: _SnapshotEncoding | None) -> ExportV2:
-    if len(data) > MAX_INPUT_BYTES:
-        raise ValueError("export exceeds the 16 MiB input size limit")
-    decode_json(data)
-    return ExportV2.model_validate_json(data, context=encoding)
+_EXPORT_JSON = TypeAdapter(ExportV2)
 
 
 def parse_export_v2(data: bytes) -> ExportV2:
-    return _parse_export(data, None)
+    export, _ = parse_snapshot_upload(data)
+    return export
+
+
+def _validate_and_encode_snapshot(data: bytes) -> tuple[ExportV2, bytes]:
+    encoding = _SnapshotEncoding()
+    export = ExportV2.model_validate_json(data, context=encoding)
+    return export, encoding.sealed_bytes(export.content_sha256)
 
 
 def parse_snapshot_upload(data: bytes) -> tuple[ExportV2, bytes]:
     """Validate original JSON and produce the canonical bytes to persist."""
-    encoding = _SnapshotEncoding()
-    export = _parse_export(data, encoding)
-    return export, encoding.sealed_bytes(export.content_sha256)
+    if len(data) > MAX_INPUT_BYTES:
+        raise ValueError("export exceeds the 16 MiB input size limit")
+    # Both single-line writers start with an object key. Scan formatted input
+    # first so its decoded JSON tree can be freed before building typed rows.
+    if not data.startswith(b'{"') or data.find(b"\n", 0, -1) >= 0:
+        decode_json(data)
+        return _validate_and_encode_snapshot(data)
+    try:
+        export, canonical = _validate_and_encode_snapshot(data)
+    except ValueError:
+        # Report invalid JSON numbers and duplicate fields before schema errors.
+        decode_json(data)
+        raise
+    # Both writers emit unique field names and finite numbers for a validated export.
+    # Only an exact byte match establishes that the original input has those properties.
+    if data != canonical and data != _EXPORT_JSON.dump_json(export):
+        decode_json(data)
+    return export, canonical
 
 
 def _reopen_verified_snapshot(data: bytes, *, size_bytes: int, object_sha256: str) -> ExportV2:

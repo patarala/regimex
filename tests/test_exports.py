@@ -508,10 +508,39 @@ def test_export_schema_contains_no_supervision_or_generator_inputs() -> None:
     assert schema["additionalProperties"] is False
 
 
-def test_digest_bound_snapshot_rejects_two_values_for_one_field() -> None:
-    from regimex.exports import parse_export_v2
-
+@pytest.mark.parametrize(
+    ("prefix", "error"),
+    [(b'"trade_count":0,', "Duplicate JSON field"), (b'"trade_count":1e999,', "finite range")],
+)
+@pytest.mark.parametrize("valid_digest", [True, False])
+def test_snapshot_preserves_json_errors_when_a_later_field_wins(
+    prefix: bytes, error: str, valid_digest: bool
+) -> None:
     document = seal_export(validated(payload())).model_dump_json().encode()
-    ambiguous = b'{"content_sha256":"stale",' + document[1:]
-    with pytest.raises(ValueError, match="Duplicate JSON field"):
-        parse_export_v2(ambiguous)
+    if not valid_digest:
+        document = document.replace(b'"content_sha256":"', b'"content_sha256":"invalid')
+    ambiguous = document.replace(b'"trade_count":0', prefix + b'"trade_count":0', 1)
+    with pytest.raises(ValueError, match=error):
+        parse_snapshot_upload(ambiguous)
+
+
+def test_only_exact_snapshot_encodings_can_skip_the_strict_json_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from regimex import exports
+    from regimex.json_input import decode_json
+
+    snapshot = seal_export(validated(payload()))
+    compact = snapshot.model_dump_json().encode()
+    canonical = json.dumps(snapshot.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    stored = (canonical + "\n").encode()
+    scanned: list[bytes] = []
+
+    def scan(data: bytes) -> Any:
+        scanned.append(data)
+        return decode_json(data)
+
+    monkeypatch.setattr(exports, "decode_json", scan)
+    for data in (compact, stored, compact + b"\n", stored.rstrip()):
+        assert parse_snapshot_upload(data) == (snapshot, stored)
+    assert scanned == [compact + b"\n", stored.rstrip()]
