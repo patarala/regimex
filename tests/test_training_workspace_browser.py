@@ -3465,9 +3465,21 @@ def test_open_tab_can_enter_lazy_sections_with_previous_module_exports(browser: 
     api.actions.append(completed_run(EVALUATION_ID, "evaluation"))
     report = evaluation_report()
     report["provenance_counter"] = 9007199254740993
+    example = ASSETS / "mixed-market.json"
+    export = json.loads(example.read_bytes())
+    receipt = {
+        "schema_version": export["schema_version"],
+        "content_sha256": export["content_sha256"],
+        "source_id": export["source"]["source_id"],
+        "run_id": export["source"]["run_id"],
+        "source_snapshot_id": export["source"]["snapshot_id"],
+        "step_count": export["time_grid"]["step_count"],
+        "instrument_ids": [item["instrument_id"] for item in export["instruments"]],
+    }
     exports = {
         "ui.js": "$ isPlainLinkClick analysisStateLabel launchSourceLabel shortDate notice "
         "element option bindTooltip addFieldHelp setPreview",
+        "session.js": "createSession isTransientRequestError",
         "uploads.js": "readExport createBatch",
         "training-json.js": "readTrainingRequest integerParameterKeys readTrainingRuns "
         "renamedConfiguration differentSettings trainingFieldsBody setParameterOverrides "
@@ -3492,15 +3504,20 @@ def test_open_tab_can_enter_lazy_sections_with_previous_module_exports(browser: 
 
     page.route(ORIGIN + "/**", dispatch)
     page.route("**/api/v1/admin/integrations?*", lambda route: route.fulfill(json={"items": []}))
+    page.route("**/api/v1/validate", lambda route: route.fulfill(json=receipt))
     page.route(
         "**/api/v1/validate",
-        lambda route: route.fulfill(json={"step_count": 4, "instrument_ids": ["BTC/USD"]}),
+        lambda route: route.fulfill(json={**receipt, "source_snapshot_id": "different"}),
+        times=1,
     )
     page.route(f"**/evaluations/{EVALUATION_ID}/result", lambda route: route.fulfill(json=report))
     try:
         page.goto(ORIGIN)
         expect(page.locator("#history-empty")).to_be_visible()
-        page.locator("#export-file").set_input_files(ASSETS / "mixed-market.json")
+        page.locator("#export-file").set_input_files(example)
+        expect(page.locator("#file-summary")).to_contain_text("a different experiment")
+        expect(page.locator("#classify")).to_be_disabled()
+        page.locator("#export-file").set_input_files(example)
         expect(page.locator("#classify")).to_be_enabled()
         assert "training.js" not in loaded
         page.evaluate("window.originalDocument = document")

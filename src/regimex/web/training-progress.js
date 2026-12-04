@@ -1,5 +1,5 @@
 import {$} from "./ui.js";
-import {automaticRetryMessage, isTransientRequestError} from "./session.js";
+import {automaticRetryMessage, isTransientRequestError} from "./request-retry.js";
 
 const coordinates = {candidates: "regularization", epochs: "epoch", updates: "update", fits: "trees"};
 

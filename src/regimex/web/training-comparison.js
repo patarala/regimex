@@ -1,6 +1,6 @@
 import {$, analysisStateLabel, element, shortDate} from "./ui.js";
 import {finished} from "./training-archive.js";
-import {isTransientRequestError} from "./session.js";
+import {isTransientRequestError} from "./request-retry.js";
 import {architectureName} from "./training-architectures.js";
 import {differentSettings} from "./training-json.js";
 import {isImported} from "./training-import.js";

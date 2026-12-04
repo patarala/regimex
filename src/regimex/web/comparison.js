@@ -1,5 +1,5 @@
 import {$, notice, option, setPreview, shortDate} from "./ui.js";
-import {isTransientRequestError} from "./session.js";
+import {isTransientRequestError} from "./request-retry.js";
 
 const COMPARISON_PAGE_SIZE = 20;
 const RETRY_NOTICE = "Reconnecting to the comparison…";

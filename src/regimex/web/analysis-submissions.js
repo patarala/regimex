@@ -1,5 +1,5 @@
 import {$, element} from "./ui.js";
-import {isTransientRequestError, retryWait} from "./session.js";
+import {isTransientRequestError, retryWait} from "./request-retry.js";
 import {createSubmissionStore} from "./submission-store.js";
 
 export function createAnalysisSubmissions({session, resume, onForget, isBusy, belongsToBatch}) {
