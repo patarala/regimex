@@ -1119,6 +1119,8 @@ def test_committed_result_survives_application_recreation_and_download_is_privat
 def test_comparison_authorizes_both_saved_analyses_and_serves_offline_html(
     persistent_api: PersistentAPI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from regimex import exports
+
     api = persistent_api
     snapshot_id = upload(api)
     model = register_metadata(api)
@@ -1157,7 +1159,11 @@ def test_comparison_authorizes_both_saved_analyses_and_serves_offline_html(
         saved.append(analysis_id)
         digests.append(report.result_sha256)
     path = f"/api/v1/analyses/{saved[0]}/comparison"
-    download = api.client.get(path, params={"other": str(saved[1])}, headers=api.headers())
+    with patch.object(
+        exports, "export_content_sha256", wraps=exports.export_content_sha256
+    ) as hash_export:
+        download = api.client.get(path, params={"other": str(saved[1])}, headers=api.headers())
+        hash_export.assert_called_once()
     assert download.status_code == 200, download.text
     assert "Analysis comparison" in download.text
     assert all(digest in download.text for digest in digests)

@@ -25,7 +25,7 @@ from regimex.diagnostic_contracts import QueueStatus
 from regimex.exports import (
     ExportV2,
     SourceIdentity,
-    parse_export_v2,
+    parse_snapshot_upload,
 )
 from regimex.history_contracts import (
     ExperimentName,
@@ -474,8 +474,9 @@ class AnalysisService:
         return self.read_snapshot_export(self.get_snapshot(principal, snapshot_id))
 
     def read_snapshot_export(self, record: SnapshotRecord) -> ExportV2:
-        with tempfile.TemporaryDirectory(prefix="snapshot-read-", dir=self.work_root) as temporary:
-            return self._materialize_snapshot(record, Path(temporary) / "export.json")
+        if record.object.size_bytes > MAX_INPUT_BYTES:
+            raise ObjectIntegrityError("stored snapshot exceeds the input size limit")
+        return self._parse_stored_snapshot(record, self.store.read_bytes(record.object))
 
     def _materialize_snapshot(
         self, record: SnapshotRecord, path: Path, *, checkpoint: Callable[[], None] | None = None
@@ -483,7 +484,13 @@ class AnalysisService:
         if record.object.size_bytes > MAX_INPUT_BYTES:
             raise ObjectIntegrityError("stored snapshot exceeds the input size limit")
         materialize_object(self.store, record.object, path, checkpoint=checkpoint)
-        export = parse_export_v2(path.read_bytes())
+        return self._parse_stored_snapshot(record, path.read_bytes())
+
+    @staticmethod
+    def _parse_stored_snapshot(record: SnapshotRecord, data: bytes) -> ExportV2:
+        export, canonical = parse_snapshot_upload(data)
+        if len(canonical) > MAX_INPUT_BYTES:
+            raise ObjectIntegrityError("canonical stored snapshot exceeds the input size limit")
         if (
             export.content_sha256,
             export.source.source_id,
@@ -593,10 +600,10 @@ class AnalysisService:
         second_result = self.read_result(principal, second_id)
         assert first.operation.result_sha256 is not None
         assert second.operation.result_sha256 is not None
-        from regimex.application.analysis_comparison import render_analysis_comparison
+        from regimex.application.analysis_comparison import render_snapshot_comparison
 
         try:
-            return render_analysis_comparison(
+            return render_snapshot_comparison(
                 export,
                 first_result,
                 second_result,

@@ -102,7 +102,24 @@ def render_analysis_comparison(
     The application authorizes both analysis resources before calling this pure
     rendering boundary. SVG rendering needs no scientific or plotting packages.
     """
-    export = _verified_export(export)
+    return render_snapshot_comparison(
+        _verified_export(export),
+        first,
+        second,
+        first_sha256=first_sha256,
+        second_sha256=second_sha256,
+    )
+
+
+def render_snapshot_comparison(
+    export: ExportV2,
+    first: AnalysisResult | bytes,
+    second: AnalysisResult | bytes,
+    *,
+    first_sha256: str,
+    second_sha256: str,
+) -> RenderedComparison:
+    """Compare two digest-bound results against a freshly verified stored snapshot."""
     first = result_for_verified_export(export, first, result_sha256=first_sha256)
     second = result_for_verified_export(export, second, result_sha256=second_sha256)
     if first.snapshot_id != second.snapshot_id:
