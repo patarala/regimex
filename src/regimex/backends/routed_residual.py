@@ -1,0 +1,205 @@
+"""Refine routed probabilities with the price shape around each original step."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from itertools import pairwise
+from typing import Self
+
+import numpy as np
+import torch
+from numpy.typing import NDArray
+from torch import Tensor, nn
+
+from regimex.backends.multiscale_segments import profile_partition
+from regimex.backends.price_segments import piece_evidence, price_blocks
+from regimex.contracts import Observation
+from regimex.directions import DIRECTION_NAMES, AnalysisConfig
+from regimex.evaluation import probabilities_valid
+from regimex.features import DoubleArray, FloatArray
+from regimex.observation_availability import known_no_executions
+
+# Column order is part of the numeric weight codec. The three routed log odds are
+# followed by five neighboring pieces, four centered windows and block statistics.
+_PIECE_WIDTH = 9
+_RADII = (8, 16, 32, 64)
+_CLASSES = len(DIRECTION_NAMES)
+_PIECES_END = _CLASSES + 5 * _PIECE_WIDTH
+_WINDOWS_END = _PIECES_END + 4 * len(_RADII)
+_FEATURE_COUNT = _WINDOWS_END + 5
+
+
+def residual_array_layout() -> dict[str, tuple[tuple[int, ...], np.dtype[np.float32]]]:
+    shapes = {
+        "residual.mean": (_FEATURE_COUNT,),
+        "residual.scale": (_FEATURE_COUNT,),
+        "residual.head.0.weight": (48, _FEATURE_COUNT),
+        "residual.head.0.bias": (48,),
+        "residual.head.2.weight": (24, 48),
+        "residual.head.2.bias": (24,),
+        "residual.head.4.weight": (_CLASSES, 24),
+        "residual.head.4.bias": (_CLASSES,),
+    }
+    return {key: (shape, np.dtype(np.float32)) for key, shape in shapes.items()}
+
+
+def _piece_features(signal: DoubleArray, executed: NDArray[np.bool_]) -> tuple[float, ...]:
+    positions = np.flatnonzero(np.isfinite(signal))
+    movement, fit, simple, simple_fit = piece_evidence(signal)
+    width = len(signal)
+    change = coverage = 0.0
+    if len(positions) >= 2:
+        left, right = positions[0], positions[-1]
+        change = 100 * (signal[right] - signal[left])
+        coverage = (right - left) / (width - 1)
+    return (
+        float(np.arcsinh(2 * movement)),
+        fit,
+        float(np.arcsinh(2 * simple)),
+        simple_fit,
+        float(np.arcsinh(2 * change)),
+        float(np.log1p(width) / 6),
+        len(positions) / width,
+        coverage,
+        float(executed.mean()),
+    )
+
+
+def _block_features(
+    block: FloatArray,
+    prices: DoubleArray,
+    executed: NDArray[np.bool_],
+    start: int,
+    analysis: AnalysisConfig,
+) -> None:
+    size = len(prices)
+    step = np.arange(size)
+    known = executed & np.isfinite(prices)
+    signal = np.where(known, prices, np.nan)
+    y = np.where(known, prices, 0.0)
+    moments = np.column_stack((known, step * known, y, step**2 * known, step * y, y**2))
+    prefix = np.vstack((np.zeros(6), moments.cumsum(axis=0)))
+    cuts = [0, size]
+    if known.sum() >= 2 * analysis.minimum_observations:
+        # Carried prices establish block availability. Only execution prices may
+        # supply support for a split in this second, observation-only partition.
+        profile = analysis.model_copy(update={"minimum_price_coverage": 1 / size})
+        moves = np.diff(signal)
+        moves = moves[np.isfinite(moves)]
+        noise = analysis.noise_floor
+        if len(moves):
+            noise = max(noise, float(1.4826 * np.median(np.abs(moves - np.median(moves)))))
+        cuts = profile_partition(prefix, start, profile, noise)
+    pieces = np.array([_piece_features(signal[a:b], known[a:b]) for a, b in pairwise(cuts)])
+    neighbors = np.pad(pieces, ((2, 2), (0, 0)))
+    for i, (left, right) in enumerate(pairwise(cuts)):
+        block[left:right, _CLASSES:_PIECES_END] = neighbors[i : i + 5].ravel()
+        local_steps = step[left:right]
+        block[left:right, _WINDOWS_END] = np.minimum(local_steps - left, 64) / 64
+        block[left:right, _WINDOWS_END + 1] = np.minimum(right - local_steps - 1, 64) / 64
+
+    for i, radius in enumerate(_RADII):
+        starts = np.maximum(0, step - radius)
+        stops = np.minimum(size, step + radius + 1)
+        count, x, y, xx, xy, yy = (prefix[stops] - prefix[starts]).T
+        denominator = np.maximum(count, 1)
+        x_spread = xx - x * x / denominator
+        y_spread = yy - y * y / denominator
+        covariance = xy - x * y / denominator
+        slope = covariance / np.maximum(x_spread, 1e-12)
+        fit = (covariance**2 / np.maximum(x_spread * y_spread, 1e-16)).clip(0, 1)
+        length = stops - starts
+        column = _PIECES_END + 4 * i
+        block[:, column : column + 4] = np.column_stack(
+            (
+                np.arcsinh(200 * slope * length),
+                fit,
+                count / length,
+                np.arcsinh(200 * np.sqrt(np.maximum(y_spread / denominator, 0))),
+            )
+        )
+    block[:, _WINDOWS_END + 2] = known.mean()
+    moves = np.diff(prices)
+    nonzero = np.abs(moves[np.isfinite(moves) & (moves != 0)])
+    if len(nonzero):
+        block[:, _WINDOWS_END + 3] = np.log1p(1000 * np.median(nonzero))
+        block[:, _WINDOWS_END + 4] = np.log1p(1000 * np.quantile(nonzero, 0.9))
+
+
+def residual_features(
+    rows: tuple[Observation, ...], probabilities: DoubleArray, analysis: AnalysisConfig
+) -> tuple[FloatArray, FloatArray]:
+    log_odds = np.log(probabilities.clip(1e-8, 1))
+    log_odds -= log_odds.mean(axis=1, keepdims=True)
+    features = np.zeros((len(rows), _FEATURE_COUNT), dtype=np.float32)
+    features[:, :_CLASSES] = log_odds.clip(-10, 10)
+    executed = np.array([not known_no_executions(row) for row in rows])
+    for start, prices, _, _ in price_blocks(rows, analysis):
+        block = slice(start, start + len(prices))
+        _block_features(features[block], prices, executed[block], start, analysis)
+    return features, log_odds.astype(np.float32)
+
+
+@dataclass(frozen=True, slots=True)
+class ResidualCorrection:
+    network: nn.Sequential
+    mean: FloatArray
+    scale: FloatArray
+    mix: float
+
+    @classmethod
+    def from_arrays(
+        cls, weights: Mapping[str, FloatArray | DoubleArray | NDArray[np.int64]], *, mix: float
+    ) -> Self:
+        if not 0 < mix <= 1:
+            raise ValueError("Residual mixing strength must be positive and at most one")
+        layout = residual_array_layout()
+        if {k for k in weights if k.startswith("residual.")} != set(layout):
+            raise ValueError("Unexpected residual weight members")
+        for name, (shape, dtype) in layout.items():
+            array = weights[name]
+            if array.shape != shape or array.dtype != dtype or not np.isfinite(array).all():
+                raise ValueError(f"Invalid residual tensor {name}")
+        mean = np.array(weights["residual.mean"], dtype=np.float32, copy=True)
+        scale = np.array(weights["residual.scale"], dtype=np.float32, copy=True)
+        if np.any(scale <= 0):
+            raise ValueError("Residual feature scales must be positive")
+        mean.setflags(write=False)
+        scale.setflags(write=False)
+        with torch.random.fork_rng(devices=[]):
+            network = nn.Sequential(
+                nn.Linear(_FEATURE_COUNT, 48),
+                nn.SiLU(),
+                nn.Linear(48, 24),
+                nn.SiLU(),
+                nn.Linear(24, _CLASSES),
+            )
+        network.load_state_dict(
+            {key: torch.from_numpy(weights["residual.head." + key]) for key in network.state_dict()}
+        )
+        return cls(network.eval().requires_grad_(False), mean, scale, mix)
+
+    @property
+    def size_bytes(self) -> int:
+        return (
+            self.mean.nbytes
+            + self.scale.nbytes
+            + sum(param.numel() * param.element_size() for param in self.network.parameters())
+        )
+
+    @torch.inference_mode()
+    def predict(
+        self, rows: tuple[Observation, ...], probabilities: DoubleArray, analysis: AnalysisConfig
+    ) -> DoubleArray:
+        features, prior = residual_features(rows, probabilities, analysis)
+        inputs = torch.from_numpy(((features - self.mean) / self.scale).clip(-8, 8))
+        prior_tensor = torch.from_numpy(prior)
+        # The fitted head added its correction in float32. Retain the rounding
+        # from that addition before blending log odds and normalizing in float64.
+        output: Tensor = self.network(inputs)
+        delta = ((output + prior_tensor) - prior_tensor).numpy()
+        odds = prior.astype(np.float64) + self.mix * delta
+        odds -= odds.max(axis=1, keepdims=True)
+        values = np.exp(odds)
+        probabilities = values / values.sum(axis=1, keepdims=True)
+        probabilities_valid(probabilities, len(rows))
+        return probabilities

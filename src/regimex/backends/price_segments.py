@@ -66,6 +66,34 @@ def line_fit(x: Floats, y: Floats) -> tuple[float, float]:
     return movement, fit
 
 
+def piece_evidence(values: Floats) -> tuple[float, float, float, float]:
+    """Fit a common slope on either side of a possible price-level change."""
+    finite = np.isfinite(values)
+    x = np.flatnonzero(finite).astype(float)
+    y = values[finite]
+    if len(y) < 2:
+        return 0.0, 0.0, 0.0, 0.0
+    x = (x - x.mean()) / (len(values) - 1)
+    y = y - y.mean()
+    xx, xy, yy = x @ x, x @ y, y @ y
+
+    # Candidate zero fits one intercept. Subtracting the between-group sums of
+    # squares below fits two intercepts with one shared slope at each eligible cut.
+    cuts = np.arange(2, len(y) - 1)
+    sum_x, sum_y = x.cumsum()[cuts - 1], y.cumsum()[cuts - 1]
+    sizes = 1 / cuts + 1 / (len(y) - cuts)
+    within_xx = np.maximum(np.r_[xx, xx - sum_x * sum_x * sizes], 1e-24)
+    within_xy = np.r_[xy, xy - sum_x * sum_y * sizes]
+    within_yy = np.maximum(np.r_[yy, yy - sum_y * sum_y * sizes], 0.0)
+    error = np.maximum(within_yy - within_xy * within_xy / within_xx, 0.0)
+    tolerance = 32 * np.finfo(float).eps * max(float(yy), 1e-18)
+    # Prefer the unsplit fit when a level change does not reduce residual error.
+    best = np.flatnonzero(error <= error.min() + tolerance)[0]
+    movement = np.clip(100 * within_xy / within_xx, -300, 300)
+    fit = np.clip(within_xy * within_xy / within_xx / np.maximum(within_yy, 1e-20), 0, 1)
+    return float(movement[best]), float(fit[best]), float(movement[0]), float(fit[0])
+
+
 def scaled_movement(value: float, scale: float) -> float:
     ratio = float(value) / float(scale)
     if math.isfinite(ratio):

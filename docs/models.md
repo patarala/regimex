@@ -283,6 +283,17 @@ relative log-price changes directly so changing price units preserves small
 movements near the router's threshold. Bundles with version `1.0`, including
 historical portable imports, retain their original differences of log prices.
 
+A routed bundle with feature version `routed-price-shape-residual/1.0` includes
+an additional neural correction fitted to a frozen parent model. For each step,
+it combines the parent's centered log probabilities with features of execution
+prices around that step. The features describe the fitted piece, two neighboring
+pieces on either side, four centered windows and activity in the available
+block. A two-layer network with 48 and 24 hidden units adjusts the three class
+logits. The bundle stores its mixing strength, feature scales and weights. The
+worker applies the correction before decoding. Fitting the standard routed
+architecture in Training produces the temporal and segment branches described
+above. [Price-shape correction](../src/regimex/backends/routed_residual.py)
+
 At inference, the forest chooses the highest-scoring blend from observations
 and branch predictions alone. The shared decoder then produces the intervals.
 The default router uses 96 trees, maximum depth 8 and a minimum leaf size
