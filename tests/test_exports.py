@@ -312,6 +312,27 @@ def test_two_instruments_share_the_grid_and_quote_asset() -> None:
         validated(data)
 
 
+def test_interleaved_instruments_keep_separate_prices_and_precision() -> None:
+    data = payload()
+    second = deepcopy(data["instruments"][0])
+    second.update(instrument_id="B/Q", base_asset="B", initial_price=90.0)
+    second["units"]["price_decimal_places"] = 1
+    data["instruments"].append(second)
+    first_trade = data["observations"][0]
+    first_trade.update(price_state="observed", trade_count=1, trade_volume=1.0, last_price=101.25)
+    second_trade = first_trade | {"instrument_id": "B/Q", "last_price": 91.5}
+    carry = {"step": 1, "price_state": "carried", "trade_count": 0, "trade_volume": 0.0}
+    final = second_trade | carry
+    data["observations"] = [first_trade, second_trade, first_trade | carry, final]
+    assert validated(data).observations[-1].last_price == 91.5
+    final["last_price"] = 101.25
+    with pytest.raises(ValidationError, match="numeric precision"):
+        validated(data)
+    final["last_price"] = 91.6
+    with pytest.raises(ValidationError, match="carried price differs"):
+        validated(data)
+
+
 @pytest.mark.parametrize(
     "field,value",
     [

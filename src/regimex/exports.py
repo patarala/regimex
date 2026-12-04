@@ -140,16 +140,16 @@ class ExportObservation(Observation):
         price_present = self.price_state in ("observed", "carried")
         if price_present != (self.last_price is not None):
             raise ValueError("last price must agree with its explicit price state")
-        for execution_total in (self.trade_count, self.trade_volume):
-            if execution_total is None:
-                continue
-            if self.price_state == "observed" and execution_total == 0:
-                raise ValueError("an observed execution price requires an execution")
-            if self.price_state in ("carried", "no_execution") and execution_total != 0:
-                raise ValueError("a carried or absent execution price requires no executions")
-        for state, price in ((self.bid_state, self.best_bid), (self.ask_state, self.best_ask)):
-            if (state == "observed") != (price is not None):
-                raise ValueError("quote value must agree with its explicit quote-side state")
+        if self.price_state == "observed" and (self.trade_count == 0 or self.trade_volume == 0):
+            raise ValueError("an observed execution price requires an execution")
+        if self.price_state in ("carried", "no_execution") and (
+            self.trade_count or self.trade_volume
+        ):
+            raise ValueError("a carried or absent execution price requires no executions")
+        has_bid = self.best_bid is not None
+        has_ask = self.best_ask is not None
+        if has_bid != (self.bid_state == "observed") or has_ask != (self.ask_state == "observed"):
+            raise ValueError("quote value must agree with its explicit quote-side state")
         return self
 
 
@@ -212,6 +212,14 @@ class SourceCapabilities(StrictModel):
         return fields
 
 
+@dataclass(slots=True)
+class _InstrumentCursor:
+    known_price: float | None
+    price_places: int
+    volume_places: int
+    next_step: int = 0
+
+
 class ExportPayloadV2(StrictModel):
     schema_version: Literal["2.1"]
     source: SourceIdentity
@@ -227,33 +235,38 @@ class ExportPayloadV2(StrictModel):
     def complete_observation_grid(self, info: ValidationInfo) -> Self:
         if info.context is _SUPERVISOR_VERIFIED:
             return self
-        instruments = {instrument.instrument_id: instrument for instrument in self.instruments}
-        if len(instruments) != len(self.instruments):
+        cursors = {
+            instrument.instrument_id: _InstrumentCursor(
+                known_price=instrument.initial_price,
+                price_places=instrument.units.price_decimal_places,
+                volume_places=instrument.units.volume_decimal_places,
+            )
+            for instrument in self.instruments
+        }
+        if len(cursors) != len(self.instruments):
             raise ValueError("instrument identifiers must be unique")
         if len({instrument.quote_asset for instrument in self.instruments}) != 1:
             raise ValueError("instruments must share a quote asset")
-        if len(self.observations) != self.time_grid.step_count * len(instruments):
+        step_count = self.time_grid.step_count
+        if len(self.observations) != step_count * len(cursors):
             raise ValueError("observations must cover the entire completed instrument/time grid")
-        previous_step = dict.fromkeys(instruments, -1)
-        previous_price: dict[str, float | None] = {
-            identifier: instrument.initial_price for identifier, instrument in instruments.items()
-        }
-        # Quotes and volumes recur across bins. Discard cached values after this grid.
-        check_precision = lru_cache(maxsize=256)(_check_precision)
+        # A long run revisits prices and volumes after thousands of intervening values.
+        # Bound the cache to one grid and release it as soon as validation finishes.
+        check_precision = lru_cache(maxsize=MAX_STEPS)(_check_precision)
+        validate_capabilities = self._validate_capabilities
         for row in self.observations:
-            identifier = row.instrument_id
-            if identifier not in instruments or row.step >= self.time_grid.step_count:
+            cursor = cursors.get(row.instrument_id)
+            if cursor is None or row.step >= step_count:
                 raise ValueError("observation references an unknown instrument or step")
-            if row.step != previous_step[identifier] + 1:
+            if row.step != cursor.next_step:
                 raise ValueError("observation steps must be ordered, contiguous, and unique")
-            previous_step[identifier] = row.step
-            self._validate_capabilities(row)
-            units = instruments[identifier].units
+            cursor.next_step += 1
+            validate_capabilities(row)
             for price in (row.last_price, row.best_bid, row.best_ask):
-                check_precision(price, units.price_decimal_places)
+                check_precision(price, cursor.price_places)
             for volume in (row.trade_volume, row.buy_order_volume, row.sell_order_volume):
-                check_precision(volume, units.volume_decimal_places)
-            known_price = previous_price[identifier]
+                check_precision(volume, cursor.volume_places)
+            known_price = cursor.known_price
             if (
                 row.price_state == "carried"
                 and known_price is not None
@@ -265,7 +278,7 @@ class ExportPayloadV2(StrictModel):
             # Unknown observations may hide executions. Either known zero total
             # proves inactivity even when the other total and price are lost.
             if row.last_price is not None or not known_no_executions(row):
-                previous_price[identifier] = row.last_price
+                cursor.known_price = row.last_price
         return self
 
     def _validate_capabilities(self, row: ExportObservation) -> None:
@@ -294,14 +307,11 @@ class ExportPayloadV2(StrictModel):
                 raise ValueError("unavailable aggregate capabilities must contain only nulls")
             if coverage == "complete" and None in values:
                 raise ValueError("complete aggregate capabilities cannot contain nulls")
-        for state in (row.bid_state, row.ask_state):
-            coverage = capability.historical_quotes.coverage
-            if coverage == "unavailable" and state != "unknown":
-                raise ValueError(
-                    "unavailable historical quotes cannot claim an observed/empty side"
-                )
-            if coverage == "complete" and state == "unknown":
-                raise ValueError("complete historical quotes cannot contain unknown sides")
+        coverage = capability.historical_quotes.coverage
+        if coverage == "unavailable" and (row.bid_state != "unknown" or row.ask_state != "unknown"):
+            raise ValueError("unavailable historical quotes cannot claim an observed/empty side")
+        if coverage == "complete" and (row.bid_state == "unknown" or row.ask_state == "unknown"):
+            raise ValueError("complete historical quotes cannot contain unknown sides")
 
 
 def _canonical_json(value: object) -> bytes:
