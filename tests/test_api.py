@@ -1225,6 +1225,14 @@ def test_status_and_lists_read_metadata_without_loading_large_committed_results(
         raise AssertionError("A metadata route attempted to load the full JSON result")
 
     monkeypatch.setattr(api.repository, "_analysis", full_result_read)
+    replay = api.client.post(
+        "/api/v1/analyses",
+        json={"snapshot_id": str(snapshot_id)},
+        headers={**api.headers("integration"), "Idempotency-Key": "large-result-metadata"},
+    )
+    assert replay.status_code == 202
+    assert replay.json()["analysis_id"] == accepted["analysis_id"]
+    assert replay.json()["result_available"] is True
     monkeypatch.setattr(api.repository, "get_analysis_internal", full_result_read)
     monkeypatch.setattr(api.repository, "get_analysis", full_result_read)
     for route in (accepted["polling_url"], accepted["job"]["polling_url"]):

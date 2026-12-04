@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 from uuid import UUID, uuid4
 
-from pydantic import JsonValue
+from pydantic import JsonValue, ValidationError
 
 from regimex.analysis_result import AnalysisResult as AnalysisResult
 from regimex.analysis_result import PredictionSequence as PredictionSequence
@@ -440,6 +440,26 @@ class AnalysisService:
         launch_source: LaunchSource | None = None,
         retry_of: UUID | None = None,
     ) -> AnalysisRecord:
+        receipt = self.accept_analysis(
+            principal,
+            snapshot_id,
+            model_version_id=model_version_id,
+            idempotency_key=idempotency_key,
+            launch_source=launch_source,
+            retry_of=retry_of,
+        )
+        return self.repository.record_for_receipt(principal, receipt)
+
+    def accept_analysis(
+        self,
+        principal: Principal,
+        snapshot_id: UUID,
+        *,
+        model_version_id: str = "active",
+        idempotency_key: str,
+        launch_source: LaunchSource | None = None,
+        retry_of: UUID | None = None,
+    ) -> AnalysisSummary:
         # Hash the requested alias, not today's active resolution: a replay must
         # retain the immutable model selected by the first accepted request.
         request = {
@@ -448,7 +468,7 @@ class AnalysisService:
             "retry_of": str(retry_of) if retry_of is not None else None,
         }
         request_sha256 = hashlib.sha256(json_bytes(request)).hexdigest()
-        return self.repository.submit_analysis(
+        return self.repository.accept_analysis(
             principal,
             snapshot_id,
             model_version_id=model_version_id,
@@ -540,23 +560,21 @@ class AnalysisService:
     def _verified_result(
         self, principal: Principal, analysis_id: UUID
     ) -> tuple[bytes, AnalysisResult]:
-        record, summary = self.repository.analysis_with_summary(principal, analysis_id)
-        if record.operation.state != "succeeded" or record.result is None:
-            raise Conflict("The analysis has no committed successful result.")
-        if record.result.get("result_version") != "2.0":
+        summary, payload = self.repository.result_document(principal, analysis_id)
+        try:
+            result = AnalysisResult.model_validate_json(payload)
+        except ValidationError:
+            document = json.loads(payload)
+            if not isinstance(document, dict) or document.get("result_version") != "2.0":
+                raise UnsupportedContract() from None
+            raise
+        if "result_version" not in result.model_fields_set:
             raise UnsupportedContract()
-        payload = json_bytes(record.result)
-        if (
-            len(payload) > MAX_INPUT_BYTES
-            or hashlib.sha256(payload).hexdigest() != record.operation.result_sha256
-        ):
-            raise ObjectIntegrityError("analysis result bytes differ from the committed result")
-        result = AnalysisResult.model_validate_json(payload)
         if (
             result.analysis_id != analysis_id
-            or result.snapshot_id != record.snapshot_id
+            or result.snapshot_id != summary.snapshot_id
             or result.snapshot_sha256 != summary.snapshot_sha256
-            or result.model != record.operation.model
+            or result.model != summary.operation.model
             or hashlib.sha256(
                 json_bytes(result.inference_runtime.model_dump(mode="json"))
             ).hexdigest()

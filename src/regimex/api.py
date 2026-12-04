@@ -47,7 +47,6 @@ from regimex.operations import (
     Sha256,
 )
 from regimex.service_contracts import (
-    AnalysisRecord,
     AnalysisSummary,
     Forbidden,
     HistoryState,
@@ -91,7 +90,7 @@ class AnalysisAPIService(Protocol):
 
     def read_snapshot(self, principal: Principal, snapshot_id: UUID) -> ExportV2: ...
 
-    def submit_analysis(
+    def accept_analysis(
         self,
         principal: Principal,
         snapshot_id: UUID,
@@ -100,7 +99,7 @@ class AnalysisAPIService(Protocol):
         idempotency_key: str,
         launch_source: LaunchSource | None = None,
         retry_of: UUID | None = None,
-    ) -> AnalysisRecord: ...
+    ) -> AnalysisSummary: ...
 
     def list_analysis_summaries(
         self,
@@ -758,7 +757,7 @@ def create_app(
         response: Response,
         idempotency_key: Annotated[Identifier, Header(alias="Idempotency-Key")],
     ) -> AnalysisView:
-        record = service.submit_analysis(
+        record = service.accept_analysis(
             identity,
             intake.snapshot_id,
             model_version_id=intake.model_version_id,
@@ -767,9 +766,7 @@ def create_app(
         )
         request.state.operation_id = record.operation.operation_id
         response.headers["Location"] = f"{_prefix(identity)}/analyses/{record.analysis_id}"
-        return _analysis(
-            service.get_analysis_summary(identity, record.analysis_id), prefix=_prefix(identity)
-        )
+        return _analysis(record, prefix=_prefix(identity))
 
     @app.get("/api/v1/analyses")
     def list_analyses(
@@ -969,7 +966,7 @@ def create_app(
             retry_of: UUID | None = None,
         ) -> AnalysisIntakeView:
             snapshot = service.create_snapshot(identity, export)
-            record = service.submit_analysis(
+            record = service.accept_analysis(
                 identity,
                 snapshot.snapshot_id,
                 idempotency_key=idempotency_key,
@@ -978,9 +975,7 @@ def create_app(
             )
             request.state.operation_id = record.operation.operation_id
             prefix = _prefix(identity)
-            analysis = _analysis(
-                service.get_analysis_summary(identity, record.analysis_id), prefix=prefix
-            )
+            analysis = _analysis(record, prefix=prefix)
             response.headers["Location"] = analysis.polling_url
             return AnalysisIntakeView(
                 snapshot=_snapshot(snapshot, prefix=prefix), analysis=analysis

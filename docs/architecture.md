@@ -37,6 +37,11 @@ A simulator backend can do both in one request to
 first, so it can be reused if analysis submission fails. Both paths enqueue
 the same worker task. [Simulator request sequence](integration.md#request-sequence)
 
+Repeating a submission with the same idempotency key returns the original job
+and its pinned model. The API reads job metadata even when the predictions are
+already available. A result download reads the saved JSON, checks its digest
+and validates its snapshot and model identities.
+
 The worker renews its claim while downloading inputs, computing and saving the
 report. Both renewal and recovery use the PostgreSQL clock, so workers on
 different hosts share the same timeout. A retry gets a new attempt token. The

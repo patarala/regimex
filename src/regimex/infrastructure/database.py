@@ -18,7 +18,7 @@ from uuid import UUID, uuid4
 
 import procrastinate
 import psycopg
-from psycopg.types.json import Json, Jsonb
+from psycopg.types.json import Jsonb
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from regimex.contracts import MAX_INPUT_BYTES
@@ -27,6 +27,7 @@ from regimex.infrastructure.heartbeat_connection import HeartbeatConnection
 from regimex.infrastructure.history_repository import analysis_filters, analysis_scope, search_text
 from regimex.infrastructure.maintenance import guard_migration, service_application_name
 from regimex.infrastructure.object_store import ObjectInfo
+from regimex.json_input import decode_json
 from regimex.operations import (
     OPERATION_VERSION,
     LaunchSource,
@@ -847,6 +848,41 @@ class DatabaseRepository:
         integration_max_pending: int = 32,
         retry_of: UUID | None = None,
     ) -> AnalysisRecord:
+        receipt = self.accept_analysis(
+            principal,
+            snapshot_id,
+            model_version_id=model_version_id,
+            idempotency_key=idempotency_key,
+            request_sha256=request_sha256,
+            launch_source=launch_source,
+            max_pending=max_pending,
+            integration_max_pending=integration_max_pending,
+            retry_of=retry_of,
+        )
+        return self.record_for_receipt(principal, receipt)
+
+    def record_for_receipt(self, principal: Principal, receipt: AnalysisSummary) -> AnalysisRecord:
+        if receipt.result_available:
+            return self.get_analysis(principal, receipt.analysis_id)
+        return AnalysisRecord(
+            analysis_id=receipt.analysis_id,
+            snapshot_id=receipt.snapshot_id,
+            operation=receipt.operation,
+        )
+
+    def accept_analysis(
+        self,
+        principal: Principal,
+        snapshot_id: UUID,
+        *,
+        model_version_id: str = "active",
+        idempotency_key: str,
+        launch_source: LaunchSource | None = None,
+        request_sha256: str,
+        max_pending: int = 8,
+        integration_max_pending: int = 32,
+        retry_of: UUID | None = None,
+    ) -> AnalysisSummary:
         if max_pending < 1 or not 1 <= integration_max_pending <= 1000:
             raise ValueError("pending quotas must be positive and integration quota at most 1000")
         with self.connection() as connection:
@@ -866,8 +902,7 @@ class DatabaseRepository:
                 (principal.owner_id, idempotency_key),
             ).fetchone()
             if row is not None:
-                replay = self._analysis(connection, cast(UUID, row[0]))
-                self._authorize_snapshot(principal, self._snapshot(connection, replay.snapshot_id))
+                replay = self._summary(connection, principal, cast(UUID, row[0]))
                 if row[1] == request_sha256:
                     return replay
                 # A stored request can predate recording the retry's predecessor.
@@ -968,9 +1003,7 @@ class DatabaseRepository:
                 ),
             )
             self._enqueue(connection, operation)
-            return AnalysisRecord(
-                analysis_id=operation_id, snapshot_id=snapshot_id, operation=operation
-            )
+            return self._summary(connection, principal, operation_id)
 
     @staticmethod
     def _analysis(
@@ -1027,6 +1060,37 @@ class DatabaseRepository:
                 raise Conflict("The stored job does not belong to the requested analysis.")
             return record, summary
 
+    def result_document(
+        self, principal: Principal, analysis_id: UUID
+    ) -> tuple[AnalysisSummary, bytes]:
+        scope, parameters = analysis_scope(principal)
+        with self.connection() as connection:
+            row = connection.execute(
+                f"SELECT {self.summary_columns()},"
+                f"convert_to(a.result::text,'UTF8') {scope} AND a.analysis_id=%s",
+                [*parameters, analysis_id],
+                binary=True,
+            ).fetchone()
+        if row is None:
+            raise NotFound()
+        summary = self._summary_row(row[:-1])
+        if not summary.result_available:
+            raise Conflict("The analysis has no committed successful result.")
+        payload = cast(bytes, row[-1])
+        digest = summary.operation.result_sha256
+        if hashlib.sha256(payload).hexdigest() != digest:
+            # Earlier writes used the driver's JSON spacing and key order. Their
+            # committed digest covers the same canonical bytes as current writes.
+            try:
+                payload = json_bytes(decode_json(payload))
+            except ValueError as exc:
+                raise Conflict("The persisted analysis result is invalid.") from exc
+            if hashlib.sha256(payload).hexdigest() != digest:
+                raise Conflict("The persisted analysis result does not match its committed digest.")
+        if len(payload) > MAX_INPUT_BYTES:
+            raise Conflict("The persisted analysis result exceeds its download limit.")
+        return summary, payload
+
     @staticmethod
     def snapshot_and_latest_analysis(
         row: tuple[object, ...],
@@ -1041,6 +1105,7 @@ class DatabaseRepository:
             kind,
             state,
             heartbeat,
+            model_version_id,
             *metadata,
         ) = row
         snapshot = _snapshot_record(tuple(metadata))
@@ -1063,6 +1128,8 @@ class DatabaseRepository:
             summary.operation.kind != "analysis"
             or summary.operation.resource_id != str(summary.analysis_id)
             or summary.operation.owner_id != snapshot.owner_id
+            or summary.operation.model is None
+            or summary.operation.model.model_version_id != model_version_id
         ):
             raise Conflict("The stored job does not belong to this analysis and snapshot.")
         if summary.report_available and not summary.result_available:
@@ -1085,7 +1152,7 @@ class DatabaseRepository:
         )
         return (
             f"a.analysis_id,a.result IS NOT NULL,{report},o.document,o.operation_id,"
-            f"o.owner_id,o.kind,o.state,o.heartbeat_at,{_SNAPSHOT_COLUMNS}"
+            f"o.owner_id,o.kind,o.state,o.heartbeat_at,a.model_version_id,{_SNAPSHOT_COLUMNS}"
         )
 
     @classmethod
@@ -1394,8 +1461,8 @@ class DatabaseRepository:
                 ),
             )
             connection.execute(
-                "UPDATE regimex_analyses SET result=%s WHERE operation_id=%s",
-                (Json(checked), operation_id),
+                "UPDATE regimex_analyses SET result=%s::json WHERE operation_id=%s",
+                (payload.decode("utf-8"), operation_id),
             )
             self._save(connection, completed)
             return completed

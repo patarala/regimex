@@ -230,6 +230,17 @@ def test_exact_numeric_results_survive_storage_and_normalization_is_rejected(
     saved = repository.get_analysis(_principal(), analysis_id)
     assert json_bytes(saved.result) == expected
     assert saved.operation.result_sha256 == hashlib.sha256(expected).hexdigest()
+    assert repository.result_document(_principal(), analysis_id)[1] == expected
+    with repository.connection() as connection:
+        stored = connection.execute(
+            "SELECT result::text FROM regimex_analyses WHERE analysis_id=%s", (analysis_id,)
+        ).fetchone()
+        assert stored == (expected.decode(),)
+        connection.execute(
+            "UPDATE regimex_analyses SET result=%s WHERE analysis_id=%s",
+            (psycopg.types.json.Json(payload), analysis_id),
+        )
+    assert repository.result_document(_principal(), analysis_id)[1] == expected
     with repository.connection() as connection:
         types = {
             str(row[0]): str(row[1])
@@ -255,6 +266,8 @@ def test_exact_numeric_results_survive_storage_and_normalization_is_rejected(
         )
     with pytest.raises(Conflict, match="committed digest"):
         repository.get_analysis(_principal(), analysis_id)
+    with pytest.raises(Conflict, match="committed digest"):
+        repository.result_document(_principal(), analysis_id)
 
 
 def test_incomplete_restore_is_unready_and_cannot_admit_resources_or_be_reset_by_migrate(
