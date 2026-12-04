@@ -1,9 +1,9 @@
 # API workflows
 
-Start the service using the [usage guide](usage.md). Open `/docs`, select
-**Authorize**, enter your token and use **Try it out** to send a request.
-Resource paths in this guide are relative to `/api/v1`. Health checks use
-`/health` at the server root.
+On a running [Regimex installation](deployment.md#start-the-service), open
+`/docs`, select **Authorize**, enter your token and use **Try it out** to send
+a request. Resource paths in this guide are relative to `/api/v1`. The health
+probes are at `/health/live`, `/health/ready` and `/health/models` on the same host.
 
 Catalog links carry dataset and reference-set identifiers as query parameters, including
 identifiers containing slashes or other reserved characters. To resolve an identifier directly,

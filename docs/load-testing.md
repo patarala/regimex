@@ -69,6 +69,14 @@ downloaded predictions. All 100 users finished their sessions and met every
 threshold. All 120 users in the shorter run also finished. That run exceeded
 the five-second cold-open target.
 
+A repeat of the 100-user run at `3b1b0e6` measured CPU time from the start
+of k6 until it exited, after the 100 initial analyses had finished. The API
+averaged 0.62 logical CPUs, PostgreSQL 0.23 and both workers together 0.04.
+That is 22% of the four CPUs available to the service on average and 43% in
+the busiest one-second interval. The counts include child processes. k6 ran
+on its separate CPUs. For a workload dominated by new analyses, use the
+[worker and queue workloads](#workloads) to measure that mix directly.
+
 ## Prepare a resource-limited stand
 
 Use a Linux account with a delegated cgroup v2 subtree. Set
