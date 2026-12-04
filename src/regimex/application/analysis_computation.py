@@ -166,7 +166,7 @@ def compute(
     payload: dict[str, JsonValue], root: Path, *, resident: ResidentPredictor | None = None
 ) -> dict[str, JsonValue]:
     """Read private materialized inputs; the child has no database or storage client."""
-    from regimex.application.report import render_computed_report
+    from regimex.application.report import EncodedAnalysisResult, render_computed_report
     from regimex.infrastructure.object_store import ObjectCapacityError
 
     snapshot = SnapshotRecord.model_validate_json(json_bytes(payload["snapshot"]))
@@ -205,7 +205,8 @@ def compute(
     result, backend_predict_ms = _predict_analysis(
         export, inputs, snapshot, analysis, model, predictor, manifest
     )
-    result_bytes = json_bytes(result.model_dump(mode="json"))
+    encoded = EncodedAnalysisResult(result)
+    result_bytes = encoded.as_bytes()
     if len(result_bytes) > MAX_INPUT_BYTES:
         raise ObjectCapacityError("analysis report inputs exceed their accepted size limits")
     result_sha256 = hashlib.sha256(result_bytes).hexdigest()
@@ -219,7 +220,7 @@ def compute(
         raise ValueError("the predictor modified the input snapshot")
     # The supervisor independently parses these bytes and checks the intervals and statistics
     # against its own snapshot before publication. Here the exact result is still in hand.
-    rendered = render_computed_report(export, result, result_sha256=result_sha256)
+    rendered = render_computed_report(export, encoded, result_sha256=result_sha256)
     report_finished = time.perf_counter_ns()
     (root / "analysis-report.html").write_bytes(rendered.html)
     return {

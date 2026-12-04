@@ -12,7 +12,7 @@ from support.report_fixtures import prediction_for
 
 pytest.importorskip("plotly")
 
-from regimex.application.report import render_analysis_report
+from regimex.application.report import EncodedAnalysisResult, render_analysis_report
 from regimex.application.service import AnalysisResult, PredictionSequence
 from regimex.directions import (
     AnalysisConfig,
@@ -146,6 +146,23 @@ def report_inputs(
 
 def digest(result: AnalysisResult) -> str:
     return hashlib.sha256(json_bytes(result.model_dump(mode="json"))).hexdigest()
+
+
+def test_shared_probabilities_preserve_canonical_result_and_chart_bytes() -> None:
+    _, result = report_inputs(steps=2, long_ids=True, interleaved=True)
+    first, second = result.sequences
+    numeric_edges = ((-0.0, 1e-100, 1.0), (1e-7, 0.9999999, 0.0))
+    result = result.model_copy(
+        update={"sequences": (first.model_copy(update={"probabilities": numeric_edges}), second)}
+    )
+    document = result.model_dump(mode="json")
+    encoded = EncodedAnalysisResult(result)
+    assert encoded.as_bytes() == json_bytes(document)
+    chart = document["sequences"]
+    for sequence in chart:
+        for interval in sequence["intervals"]:
+            del interval["instrument_id"]
+    assert encoded.sequences_json(for_chart=True) + b"\n" == json_bytes(chart)
 
 
 def test_only_canonical_worker_bytes_are_admitted_for_publication() -> None:

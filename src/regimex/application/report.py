@@ -4,7 +4,7 @@ import base64
 import hashlib
 import html
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
 from importlib.metadata import version
@@ -28,6 +28,41 @@ class RenderedReport:
     html: bytes
     renderer_version: str
     plotly_version: str
+
+
+def _json_value(value: object) -> bytes:
+    return json_bytes(value).removesuffix(b"\n")
+
+
+def _object_with_array(fields: Mapping[str, object], name: str, encoded_array: bytes) -> bytes:
+    """Preserve canonical key order when one array is already encoded."""
+    members = {key: _json_value(value) for key, value in fields.items()}
+    members[name] = encoded_array
+    entries = (_json_value(key) + b":" + value for key, value in sorted(members.items()))
+    return b"{" + b",".join(entries) + b"}"
+
+
+class EncodedAnalysisResult:
+    """Share the exact probability arrays between the saved prediction and the HTML chart."""
+
+    def __init__(self, result: AnalysisResult) -> None:
+        self.result = result
+        self._probabilities = tuple(_json_value(item.probabilities) for item in result.sequences)
+
+    def sequences_json(self, *, for_chart: bool) -> bytes:
+        sequences = []
+        for sequence, probabilities in zip(self.result.sequences, self._probabilities, strict=True):
+            fields = sequence.model_dump(mode="json", exclude={"probabilities"})
+            if for_chart:
+                # The chart groups intervals by instrument and stores its identifier once.
+                for interval in fields["intervals"]:
+                    del interval["instrument_id"]
+            sequences.append(_object_with_array(fields, "probabilities", probabilities))
+        return b"[" + b",".join(sequences) + b"]"
+
+    def as_bytes(self) -> bytes:
+        header = self.result.model_dump(mode="json", exclude={"sequences"})
+        return _object_with_array(header, "sequences", self.sequences_json(for_chart=False)) + b"\n"
 
 
 def _script_json(data: bytes) -> str:
@@ -211,9 +246,11 @@ def render_snapshot_report(
 
 
 def render_computed_report(
-    export: ExportV2, result: AnalysisResult, *, result_sha256: str
+    export: ExportV2, result: AnalysisResult | EncodedAnalysisResult, *, result_sha256: str
 ) -> RenderedReport:
     """Render the result just computed on this snapshot, or a verified saved result."""
+    encoded = result if isinstance(result, EncodedAnalysisResult) else EncodedAnalysisResult(result)
+    result = encoded.result
     plotly_js, plotly_version, plotly_hash = _plotly_runtime()
     template = report_assets("analysis-report.html")
     css = report_assets("report-theme.css", "analysis-report.css")
@@ -242,21 +279,14 @@ def render_computed_report(
         report_trend_pauses(rows, sequence.intervals, result.analysis)
         for rows, sequence in zip(instrument_rows, result.sequences, strict=True)
     ]
-    sequences = []
-    for sequence in result.sequences:
-        item = sequence.model_dump(mode="json")
-        for interval in item["intervals"]:
-            interval.pop("instrument_id")
-        sequences.append(item)
     payload = _script_json(
-        json_bytes(
+        _object_with_array(
             {
                 "export": export.model_dump(mode="json", exclude={"observations"}),
                 "result": result.model_dump(mode="json", exclude={"sequences"}),
                 "last_bin_fraction": float(export.time_grid.last_bin_fraction),
                 "observation_fields": fields,
                 "observations": observations,
-                "sequences": sequences,
                 "report": {
                     "renderer_version": REPORT_RENDERER_VERSION,
                     "plotly_version": plotly_version,
@@ -264,8 +294,11 @@ def render_computed_report(
                     "trend_pauses": trend_pauses,
                     "selection": "whole requested completed snapshot",
                 },
-            }
+            },
+            "sequences",
+            encoded.sequences_json(for_chart=True),
         )
+        + b"\n"
     )
     csp = (
         "default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; "
@@ -284,9 +317,9 @@ def render_computed_report(
     }
     # Substitute once: user identifiers may themselves contain template tokens.
     # Replacing sequentially could otherwise corrupt JSON or inject later assets.
-    encoded = {key.encode("ascii"): value.encode("utf-8") for key, value in replacements.items()}
-    encoded[b"@@PLOTLY@@"] = plotly_js
-    rendered = re.sub(rb"@@[A-Z_]+@@", lambda match: encoded[match[0]], template.encode("utf-8"))
+    assets = {key.encode("ascii"): value.encode("utf-8") for key, value in replacements.items()}
+    assets[b"@@PLOTLY@@"] = plotly_js
+    rendered = re.sub(rb"@@[A-Z_]+@@", lambda match: assets[match[0]], template.encode("utf-8"))
     if len(rendered) > MAX_REPORT_BYTES:
         raise ObjectCapacityError("the complete offline report exceeds its 16 MiB object limit")
     return RenderedReport(rendered, REPORT_RENDERER_VERSION, plotly_version)
