@@ -1,5 +1,5 @@
 import {$, element} from "./ui.js";
-import {isTransientRequestError} from "./session.js";
+import {isTransientRequestError, retryWait} from "./session.js";
 import {createSubmissionStore} from "./submission-store.js";
 
 export function createAnalysisSubmissions({session, resume, onForget, isBusy, belongsToBatch}) {
@@ -59,6 +59,9 @@ export function createAnalysisSubmissions({session, resume, onForget, isBusy, be
       store.add(owner, record);
     }
     submission.key = record.key;
+    const wait = record.retryAt - Date.now();
+    if (Number.isSafeInteger(wait) && wait > 0 && wait <= 2147483647)
+      throw Object.assign(new Error(`The service asked this request to wait. Retry in ${retryWait(wait)}.`), {retryAfter: wait});
     inFlight.add(record.key);
     render();
     try {
@@ -77,7 +80,8 @@ export function createAnalysisSubmissions({session, resume, onForget, isBusy, be
       store.confirm(owner, record.key);
       return accepted;
     } catch (error) {
-      if (!isTransientRequestError(error) && error.status !== 401) store.confirm(owner, record.key);
+      if (error.retryAfter) store.defer(owner, record, error.retryAfter);
+      else if (!isTransientRequestError(error) && error.status !== 401) store.confirm(owner, record.key);
       throw error;
     } finally {
       inFlight.delete(record.key);

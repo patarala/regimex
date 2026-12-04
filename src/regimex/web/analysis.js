@@ -1,6 +1,6 @@
 import {$, analysisStateLabel, launchSourceLabel, notice} from "./ui.js";
 import {createQueueStatus} from "./queue-status.js";
-import {isTransientRequestError} from "./session.js";
+import {automaticRetryMessage, isTransientRequestError} from "./session.js";
 import {checkExportReceipt, createBatch, describeExport, readExportInput} from "./uploads.js";
 import {createAnalysisSubmissions} from "./analysis-submissions.js";
 
@@ -23,6 +23,7 @@ const failureActions = {
   attempts_exhausted: "Ask your administrator to check worker availability before starting a new analysis.",
 };
 const POLL_MS = 1500;
+const QUEUED_POLL_MS = 5000;
 
 function validInstruments(ids) {
   return Array.isArray(ids) && ids.length > 0 && ids.every(id => typeof id === "string" && id.trim()) &&
@@ -293,8 +294,9 @@ export function createAnalysis({session, models, history, comparison, onStorageC
         return;
       }
       $("progress").hidden = true;
-      const status = recoverable
-        ? "The request was not confirmed. Retry to check or continue it."
+      const status = error.status === 429 || error.busy || error.retryAfter
+        ? "Retry to continue with the same request."
+        : recoverable ? "The request was not confirmed. Retry to check or continue it."
         : "The service rejected the request.";
       $("job-detail").textContent = submission.snapshotId && submission.exportInput
         ? `The experiment was saved. ${status}` : status;
@@ -346,6 +348,11 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   async function poll(selection, accepted = null) {
     if (current !== selection || !session.value || !visible) return;
     stopPolling();
+    const remaining = (selection.readAfter || 0) - Date.now();
+    if (remaining > 0) {
+      timer = setTimeout(() => poll(selection), remaining);
+      return;
+    }
     const controller = new AbortController();
     read = controller;
     selection.follow = true;
@@ -408,7 +415,17 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       $("job-guidance").textContent = failed
         ? failureActions[job.failure?.code] || "Contact your administrator with the analysis ID under Details."
         : "";
-      if (job.state === "queued") queue.check(selection);
+      let pollDelay = POLL_MS;
+      if (job.state === "queued") {
+        selection.queueSeenAt ??= Date.now();
+        const reported = Date.parse(job.updated_at || job.created_at);
+        const queuedSince = Number.isFinite(reported) ? Math.min(reported, selection.queueSeenAt) : selection.queueSeenAt;
+        const longWait = Date.now() - queuedSince >= QUEUED_POLL_MS;
+        queue.check(selection, longWait);
+        // Spread queued tabs over time while checking a newly submitted job promptly.
+        const base = longWait ? QUEUED_POLL_MS : POLL_MS;
+        pollDelay = base + Math.floor(Math.random() * base / 5);
+      } else selection.queueSeenAt = null;
       if (failed) {
         const attempts = Number.isInteger(job.attempt) && Number.isInteger(job.max_attempts) ? ` · Attempts ${job.attempt}/${job.max_attempts}` : "";
         $("analysis-identity").textContent +=
@@ -432,7 +449,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       selection.retryDelay = POLL_MS;
       selection.follow = pending;
       retry(null);
-      if (pending) timer = setTimeout(() => poll(selection), POLL_MS);
+      if (pending) timer = setTimeout(() => poll(selection), pollDelay);
     } catch (error) {
       if (!active()) return;
       if (selection.metadata && (error.status === 403 || error.status === 404)) {
@@ -445,10 +462,11 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       $("progress").hidden = true;
       if (!selection.metadata) $("job-detail").textContent = "";
       selection.follow = isTransientRequestError(error);
-      $("job-guidance").textContent = error.message + (selection.follow ? " Retrying automatically…" : "");
+      $("job-guidance").textContent = selection.follow ? automaticRetryMessage(error) : error.message;
       $("job-guidance").hidden = false;
       retry(() => poll(selection));
       if (selection.follow) {
+        if (error.retryAfter) selection.readAfter = Date.now() + error.retryAfter;
         timer = setTimeout(() => poll(selection), Math.max(selection.retryDelay, error.retryAfter || 0));
         selection.retryDelay = Math.min(selection.retryDelay * 2, 30000);
       }

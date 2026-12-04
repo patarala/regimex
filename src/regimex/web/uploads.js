@@ -1,5 +1,5 @@
 import {$, analysisStateLabel} from "./ui.js";
-import {isTransientRequestError} from "./session.js";
+import {automaticRetryMessage, isTransientRequestError} from "./session.js";
 
 const MAX_BYTES = 16 * 1024 * 1024;
 const ACTIVE_LIMIT = 2;
@@ -145,6 +145,7 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
   function pause(batch, error, mayResume = false) {
     batch.paused = error.message;
     batch.resumeAfterCompletion = mayResume;
+    if (error.retryAfter) batch.readAfter = Math.max(batch.readAfter || 0, Date.now() + error.retryAfter);
   }
   async function submit(batch, row) {
     if (!row.snapshotId) {
@@ -229,7 +230,7 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
         if (current !== batch || controller.signal.aborted || row.phase !== "active") return;
         row.detail.textContent = error.message;
         if (isTransientRequestError(error)) {
-          row.detail.textContent += " Retrying automatically…";
+          row.detail.textContent = automaticRetryMessage(error);
           unavailable = true;
           retryAfter = Math.max(retryAfter, error.retryAfter || 0);
         } else {
@@ -250,7 +251,7 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
     if (current !== batch || batch.processing || !needsPolling(batch)) return;
     clearTimeout(timer);
     batch.processing = true;
-    const submitted = !batch.paused && await submitPending(batch);
+    const submitted = !batch.paused && !(batch.readAfter > Date.now()) && await submitPending(batch);
     if (current !== batch) {
       if (submitted && batch.workspace === session.epoch) refreshHistory();
       return;
@@ -265,8 +266,8 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
     if (!needsPolling(batch)) return;
     const canSubmit = !batch.paused && pending && active < ACTIVE_LIMIT;
     if (active || canSubmit)
-      timer = setTimeout(() => advance(batch), canSubmit ? 0
-        : Math.max(batch.readDelay || POLL_MS, (batch.readAfter || 0) - Date.now()));
+      timer = setTimeout(() => advance(batch), Math.max(canSubmit ? 0 : batch.readDelay || POLL_MS,
+        (batch.readAfter || 0) - Date.now()));
   }
   function start(model) {
     if (!current || current.model || !model) return;

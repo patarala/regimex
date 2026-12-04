@@ -1,5 +1,5 @@
 import {$} from "./ui.js";
-import {isTransientRequestError} from "./session.js";
+import {automaticRetryMessage, isTransientRequestError} from "./session.js";
 
 const coordinates = {candidates: "regularization", epochs: "epoch", updates: "update", fits: "trees"};
 
@@ -62,7 +62,7 @@ export function createTrainingProgress(session, metrics) {
       if (state === current) {
         notice.hidden = false;
         if (isTransientRequestError(error)) {
-          notice.textContent = "Could not update the charts. Retrying…";
+          notice.textContent = automaticRetryMessage(error);
           if (error.retryAfter) state.retryAt = Date.now() + error.retryAfter;
         } else {
           state.retryAt = Infinity;

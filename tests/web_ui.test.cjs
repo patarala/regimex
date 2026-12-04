@@ -1061,9 +1061,10 @@ test("a validation outage can be retried with the original export", async () => 
 test("a history outage leaves the saved analysis open and refresh recovers the list", async () => {
   const ui = await workspace(1, {href: `http://localhost/?analysis=${id(1)}`, holdHistory: true});
   await flush();
+  const selected = ui.pending(`/api/v1/analyses/${id(1)}`);
   ui.pending("/api/v1/experiments?limit=21&offset=0").reply({error: {message: "History unavailable."}}, 503);
   await flush();
-  ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata("finished", "failed"));
+  selected.reply(metadata("finished", "failed"));
   await flush();
   assert.equal(ui.get("login-panel").hidden, true);
   assert.equal(ui.get("analysis-panel").hidden, false);
@@ -1074,6 +1075,46 @@ test("a history outage leaves the saved analysis open and refresh recovers the l
   await ui.get("refresh-analyses").click();
   assert.equal(ui.get("history-error").hidden, true);
   assert.equal(ui.get("history-list").children.length, 1);
+});
+
+test("cold navigation loads panels one at a time and an unavailable panel does not block the rest", async () => {
+  const ui = await workspace(1, {holdHistory: true});
+  await flush();
+  ui.state.holdModels = ui.state.holdStorage = ui.state.holdDeletions = true;
+  const history = "/api/v1/experiments?limit=21&offset=0";
+  const models = "/api/v1/models?published_only=true&limit=51&offset=0";
+  const storage = "/api/v1/storage";
+  const deletions = "/api/v1/deletions?limit=21&offset=0";
+  const calls = () => ui.calls.map(call => call.url).filter(url => url !== "/api/v1/session");
+  assert.deepEqual(calls(), [history]);
+  await ui.window.emit("focus");
+  [...ui.timers.values()].find(callback => callback.delay === 80)();
+  assert.deepEqual(calls(), [history]);
+  ui.pending(history).reply({error: {message: "History unavailable."}}, 503);
+  await flush();
+  assert.deepEqual(calls(), [history, models]);
+  ui.pending(models).reply({items: ui.models, active_model_version_id: "tcn-1"});
+  await flush();
+  assert.deepEqual(calls(), [history, models, storage]);
+  assert.ok(ui.get("upload-model").children.length > 1);
+  ui.pending(storage).reply({error: {message: "Storage unavailable."}}, 503);
+  await flush();
+  assert.deepEqual(calls(), [history, models, storage, deletions]);
+  ui.pending(deletions).reply({items: []});
+  await flush();
+  assert.equal(ui.get("history-error").textContent, "History unavailable.");
+  assert.equal(ui.get("storage-usage").textContent, "Storage usage unavailable.");
+});
+
+test("signing out during cold navigation drops the remaining panel reads", async () => {
+  const ui = await workspace(1, {holdHistory: true});
+  await flush();
+  const history = ui.pending("/api/v1/experiments?limit=21&offset=0");
+  await ui.get("logout").click();
+  history.reply({items: []});
+  await flush();
+  assert.equal(ui.calls.some(call => call.url.startsWith("/api/v1/models?") || call.url === "/api/v1/storage"), false);
+  assert.equal(ui.get("workspace").hidden, true);
 });
 
 test("sign-out clears an expired session but allows retry after a service failure", async () => {
@@ -1162,6 +1203,38 @@ test("upload retries keep the captured model, snapshot and request identity", as
   assert.equal(repeated.options.body, original.options.body);
   assert.equal(repeated.options.headers["Idempotency-Key"], original.options.headers["Idempotency-Key"]);
   assert.equal(ui.calls.filter((call) => call.url === "/api/v1/snapshots").length, 1);
+});
+
+test("analysis submission explains capacity and preserves the same request through an outage", async () => {
+  const ui = await workspace(1);
+  await flush();
+  void ui.select(0);
+  ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata("original", "failed"));
+  await flush();
+  void ui.get("rerun").click();
+  const original = ui.pending("/api/v1/analyses");
+  original.reply({error: {code: "capacity_limit", message: "Too many active requests."}}, 503, {"retry-after": "5"});
+  await flush();
+  assert.match(ui.get("job-guidance").textContent, /busy handling other requests.*5 seconds/);
+  assert.match(ui.get("job-detail").textContent, /continue with the same request/);
+  ui.state.now += 2000;
+  await ui.get("retry").click();
+  await flush();
+  assert.equal(ui.calls.filter(call => call.url === "/api/v1/analyses").length, 1);
+  assert.match(ui.get("job-guidance").textContent, /Retry in 3 seconds/);
+  for (const [status, error, message] of [
+    [429, {code: "capacity_limit", message: "Wait for one of your jobs to finish."}, /one of your jobs/],
+    [503, {code: "restore_incomplete", message: "Recovery in progress."}, /Recovery in progress/],
+  ]) {
+    ui.state.now += 5000;
+    void ui.get("retry").click();
+    const again = ui.pending("/api/v1/analyses");
+    assert.equal(again.options.headers["Idempotency-Key"], original.options.headers["Idempotency-Key"]);
+    assert.equal(again.options.body, original.options.body);
+    again.reply({error}, status);
+    await flush();
+    assert.match(ui.get("job-guidance").textContent, message);
+  }
 });
 
 test("saved experiments rerun without upload and deliberate runs have distinct identities", async () => {
@@ -1889,14 +1962,35 @@ test("queued analyses show worker availability and elapsed wait with bounded che
   ui.pending(`/api/v1/analyses/${id(1)}`).reply(queuedMetadata());
   await flush();
   assert.equal(ui.calls.filter((call) => call.url === "/api/v1/service-status").length, 1);
-  ui.state.now += 5000;
+  ui.state.now += 15000;
   void ui.timers.values().next().value();
   ui.pending(`/api/v1/analyses/${id(1)}`).reply(queuedMetadata());
   await flush();
   assert.equal(ui.calls.filter((call) => call.url === "/api/v1/service-status").length, 2);
   ui.pending("/api/v1/service-status").reply({state: "unavailable", message: "No worker has a recent heartbeat."});
   await flush();
-  assert.match(ui.get("job-detail").textContent, /26s.*No worker has a recent heartbeat/);
+  assert.match(ui.get("job-detail").textContent, /36s.*No worker has a recent heartbeat/);
+});
+
+test("short queues skip worker diagnostics and long queues stagger reads until work starts", async () => {
+  const ui = await workspace(1);
+  await flush();
+  void ui.select(0);
+  const path = `/api/v1/analyses/${id(1)}`;
+  const waiting = queuedMetadata();
+  waiting.job.updated_at = new Date(ui.state.now).toISOString();
+  for (const [elapsed, base] of [[0, 1500], [2000, 1500], [4000, 5000]]) {
+    ui.state.now += elapsed;
+    ui.pending(path).reply(waiting);
+    await flush();
+    const [timer] = ui.timers.values();
+    assert.ok(timer.delay >= base && timer.delay < base * 1.2);
+    assert.equal(ui.calls.filter(call => call.url === "/api/v1/service-status").length, base === 5000 ? 1 : 0);
+    void timer();
+  }
+  ui.pending(path).reply(metadata("queued-job", "running"));
+  await flush();
+  assert.equal(ui.timers.values().next().value.delay, 1500);
 });
 
 test("diagnostic failure does not interrupt polling or loading a completed result", async () => {
@@ -2740,6 +2834,20 @@ test("a quiet maintenance period delays polling for the interval supplied by the
   ui.pending(`/api/v1/analyses/${id(1)}`).reply({}, 503, {"retry-after": "120"});
   await flush();
   assert.ok([...ui.timers.values()].some(callback => callback.delay === 120000));
+  assert.match(ui.get("job-guidance").textContent, /busy or temporarily unavailable.*Waiting at least 120 seconds before retrying/);
+  ui.document.hidden = true;
+  await ui.document.emit("visibilitychange");
+  ui.state.now += 30000;
+  ui.document.hidden = false;
+  await ui.document.emit("visibilitychange");
+  await flush();
+  const path = `/api/v1/analyses/${id(1)}`;
+  assert.equal(ui.calls.filter(call => call.url === path).length, 1);
+  const remaining = [...ui.timers.values()].find(callback => callback.delay === 90000);
+  assert.ok(remaining);
+  ui.state.now += 90000;
+  void remaining();
+  assert.ok(ui.pending(path));
 });
 
 test("a malformed validation detail preserves the rejection and other field messages", async () => {
@@ -2922,7 +3030,7 @@ test("closing the batch cancels every pending status request despite independent
   assert.ok(reads.every(signal => signal.aborted));
 });
 
-test("checking another section reloads the published model catalog on return", async () => {
+test("returning to Analyses reuses recent data and refreshes the catalog after publication", async () => {
   const get = id => {
     if (!elements.has(id)) elements.set(id, new Element());
     return elements.get(id);
@@ -2930,7 +3038,9 @@ test("checking another section reloads the published model catalog on return", a
   const elements = new Map(), calls = [];
   const document = {getElementById: get, createElement: () => new Element()};
   const url = new URL("http://localhost/");
+  let now = Date.now();
   const {createAnalysisWorkspace} = await loadWorkspace({document, window: new Element(), URL, URLSearchParams,
+    Date: class extends Date { static now() { return now; } },
     location: url, crypto: require("node:crypto"), clearTimeout, setTimeout}, "analysis-workspace.js");
   let active = "old";
   const session = {value: {principal: {owner_id: "owner", role: "admin"}}, epoch: 1, json: async path => {
@@ -2944,11 +3054,18 @@ test("checking another section reloads the published model catalog on return", a
   await analysis.show(url);
   await flush();
   analysis.close();
+  await analysis.show(url);
+  assert.equal(calls.filter(path => path.includes("/models?")).length, 1);
+  analysis.close();
   active = "new";
+  now += 6000;
   await analysis.show(url);
   await flush();
   assert.equal(calls.filter(path => path.includes("/models?")).length, 2);
   assert.ok(get("upload-model").children.some(option => String(option.textContent).includes("Default · new")));
+  active = "published";
+  await analysis.refreshModels();
+  assert.ok(get("upload-model").children.some(option => String(option.textContent).includes("Default · published")));
 });
 
 test("refreshing the run list only formats the configuration of an opened run", async () => {
@@ -3179,6 +3296,25 @@ test("batch polling respects the longest requested Retry-After even when the tab
   await flush();
   assert.equal(ui.calls.filter(call => call.url === path(1)).length, 1);
   assert.ok([...ui.timers.values()].some(callback => callback.delay === 120000));
+});
+
+test("resuming a throttled batch waits for the server before resubmitting its saved request", async () => {
+  const ui = await workspace(1);
+  await flush();
+  await startBatch(ui, [batchFile("a.json"), batchFile("b.json")]);
+  ui.pending("/api/v1/snapshots").reply({snapshot_id: id(2100)});
+  await flush();
+  const first = ui.pending("/api/v1/analyses");
+  first.reply({error: {code: "rate_limit", message: "Request limit reached."}}, 429, {"retry-after": "10"});
+  await flush();
+  await ui.get("batch-resume").click();
+  assert.equal(ui.calls.filter(call => call.url === "/api/v1/analyses").length, 1);
+  const [wake] = ui.timers.values();
+  assert.equal(wake.delay, 10000);
+  ui.state.now += 10000;
+  void wake();
+  const again = ui.pending("/api/v1/analyses");
+  assert.equal(again.options.headers["Idempotency-Key"], first.options.headers["Idempotency-Key"]);
 });
 
 test("successful analyses without stored results explain why no output can be opened", async () => {

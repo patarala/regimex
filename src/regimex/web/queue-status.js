@@ -1,6 +1,6 @@
 import {$} from "./ui.js";
 
-const QUEUE_CHECK_INTERVAL = 5000;
+const QUEUE_CHECK_INTERVAL = 15000;
 const queuedStages = {
   retry_pending: "Waiting to retry",
   retry_wait: "Waiting to retry",
@@ -35,17 +35,22 @@ export function createQueueStatus({session, getSelection}) {
     const job = selection.metadata.job;
     const duration = queueWait(job);
     const waiting = queuedStageLabel(job.stage, "Waiting to start");
-    $("job-detail").textContent = `${waiting}${duration ? ` · ${duration}` : ""}. `
-      + (queueStatus?.message || "Checking worker availability…");
+    const message = queueCheckPending ? "Checking worker availability…"
+      : Date.now() < nextCheck ? queueStatus?.message : null;
+    $("job-detail").textContent = `${waiting}${duration ? ` · ${duration}` : ""}.`
+      + (message ? " " + message : "");
   }
 
-  function checkQueueStatus(selection) {
-    showQueueStatus(selection);
-    if (queueCheckPending || Date.now() < nextCheck) return;
+  function checkQueueStatus(selection, longWait) {
+    if (!longWait || queueCheckPending || Date.now() < nextCheck) {
+      showQueueStatus(selection);
+      return;
+    }
     const workspace = session.epoch;
     const check = new AbortController();
     queueCheckPending = check;
     nextCheck = Date.now() + QUEUE_CHECK_INTERVAL;
+    showQueueStatus(selection);
     // Queue diagnostics are advisory; normal polling and result loading remain independent.
     void session.json("/api/v1/service-status", {signal: check.signal}).then((value) => {
       if (workspace === session.epoch && queueCheckPending === check) queueStatus = value;

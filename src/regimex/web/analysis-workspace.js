@@ -5,8 +5,12 @@ import {createAnalysis} from "./analysis.js";
 import {createStorage} from "./storage.js";
 import {$} from "./ui.js";
 
+const NAVIGATION_FRESH_MS = 5000;
+
 export function createAnalysisWorkspace({session, deletion, navigate, rememberAnalysis, rememberComparison, isOpen, uuid}) {
   let opened = false, refreshOnOpen = false;
+  let lastWorkspaceRead = -Infinity;
+  let initialRead = null;
   const getSelection = () => analysis.current;
   const models = createModels({session, getSelection,
     getBusy: () => analysis.busy, getUploadReady: () => analysis.uploadReady,
@@ -59,7 +63,28 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
     return resumed;
   }
 
+  async function loadInitialPanels() {
+    const epoch = session.epoch;
+    initialRead = epoch;
+    try {
+      // Each panel displays its own errors. Keep the two actions users need first:
+      // opening a saved experiment and starting an analysis with a published model.
+      for (const load of [history.load, models.load, storage.load, deletion.load]) {
+        if (initialRead !== epoch) return;
+        if (!isOpen()) {
+          opened = false;
+          return;
+        }
+        await load();
+      }
+    } finally {
+      if (initialRead === epoch) initialRead = null;
+    }
+  }
+
   function refreshWorkspace(background = false) {
+    if (background && initialRead !== null) return;
+    lastWorkspaceRead = Date.now();
     void models.refresh(background);
     void storage.load();
     void analysis.refreshSaved(background);
@@ -77,12 +102,11 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
       let initialHistory;
       if (!opened) {
         opened = true;
-        void storage.load();
-        void deletion.load();
-        void models.load();
-        initialHistory = history.load();
+        refreshOnOpen = false;
+        lastWorkspaceRead = Date.now();
+        initialHistory = loadInitialPanels();
       } else if (refreshOnOpen) {
-        initialHistory = refreshWorkspace(true);
+        if (Date.now() - lastWorkspaceRead >= NAVIGATION_FRESH_MS) initialHistory = refreshWorkspace(true);
         refreshOnOpen = false;
       }
       await Promise.all([initialHistory, restoreAnalysis(url, resumed)]);
@@ -102,7 +126,10 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
     },
     refreshAfterReturn() {
       if (isOpen()) void refreshWorkspace(true);
-      else if (opened) refreshOnOpen = true;
+      else if (opened) {
+        refreshOnOpen = true;
+        lastWorkspaceRead = -Infinity;
+      }
     },
     refreshModels: () => models.load(),
     deleted(target) {
@@ -115,6 +142,7 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
     reset() {
       opened = false;
       refreshOnOpen = false;
+      initialRead = null;
       storage.reset();
       history.reset();
       models.reset();

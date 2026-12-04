@@ -1717,25 +1717,49 @@ def test_training_bookmark_restores_session_and_defers_analysis_requests(browser
     page.route(ORIGIN + "/**", api.dispatch)
     page.route(
         ORIGIN + "/api/v1/session",
-        lambda route: route.fulfill(status=503, json={"error": {"message": "Restarting"}}),
+        lambda route: route.fulfill(
+            status=503,
+            json={"error": {"code": "capacity_limit", "message": "Too many active requests."}},
+            headers={"Retry-After": "1"},
+        ),
         times=1,
     )
     try:
         page.goto(ORIGIN + "/training")
-        expect(page.get_by_text("Reconnecting to the service…")).to_be_visible()
+        expect(
+            page.get_by_text(
+                "The service is busy handling other requests. "
+                "Waiting at least 1 second before retrying."
+            )
+        ).to_be_visible()
         expect(page.get_by_role("heading", name="Sign in")).to_be_hidden()
         expect(page.get_by_text("No current runs.")).to_be_visible()
         analysis_requests = {"storage", "deletions", "experiments", "models"}
         assert analysis_requests.isdisjoint(api.pages)
-        page.get_by_role("link", name="Analyses").click()
+        with page.expect_response(lambda response: "/api/v1/deletions?" in response.url):
+            page.get_by_role("link", name="Analyses").click()
         expect(page.locator("#history-empty")).to_be_visible()
         expect(page.locator("#storage-usage")).to_be_visible()
         assert analysis_requests.issubset(api.pages)
+        assert [path for path in api.pages if path in analysis_requests] == [
+            "experiments",
+            "models",
+            "storage",
+            "deletions",
+        ]
+        page.clock.set_fixed_time(page.evaluate("new Date().toISOString()"))
         page.go_back()
         expect(page.get_by_text("No current runs.")).to_be_visible()
         page.go_forward()
         expect(page.locator("#history-empty")).to_be_visible()
         assert api.pages.count("experiments") == 1
+        page.go_back()
+        expect(page.get_by_text("No current runs.")).to_be_visible()
+        page.clock.set_fixed_time(page.evaluate("new Date(Date.now() + 6000).toISOString()"))
+        with page.expect_response(lambda response: "/api/v1/experiments?" in response.url):
+            page.go_forward()
+        expect(page.locator("#history-empty")).to_be_visible()
+        assert api.pages.count("experiments") == 2
     finally:
         page.close()
 

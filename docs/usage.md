@@ -86,6 +86,7 @@ quota. For an interrupted deletion, open **Pending deletions** and select
 | --- | --- |
 | No model is available | Ask an administrator to [train and publish a model](training.md#evaluate-and-publish) or [activate a verified bundle](deployment.md#start-the-service). |
 | Export rejected | Check the named field. A version 2.1 export supports one or two instruments, up to 4,096 steps and a 16 MiB file. [Export contract](integration.md#export-contract) |
-| Job stays queued | Check the worker status on the job. An operator can inspect the installation with [service doctor](deployment.md#health-shutdown-and-maintenance). |
+| Job stays queued | The service accepted the analysis. Keep the job open to see when it starts. If all workers are busy, it will wait for a free slot. An operator can inspect worker availability with [service doctor](deployment.md#health-shutdown-and-maintenance). |
+| The service is busy | A status read retries automatically. If submitting an analysis gives an error, use the retry action on the same submission. It reuses the original request key so a lost response cannot create a duplicate. |
 | Session expired | Sign in again with the token for the same account and reopen the result. |
 | Storage full | Review pending deletions or ask the operator to check the [storage quotas](storage.md#owner-and-connection-quotas). |

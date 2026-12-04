@@ -6,8 +6,22 @@ export function isTransientRequestError(error) {
   return (!error.status && !error.invalidSession) || error.status === 408 || error.status === 429 || error.status >= 500;
 }
 
+export function retryWait(milliseconds) {
+  const seconds = Math.ceil(milliseconds / 1000);
+  return `${seconds.toLocaleString()} ${seconds === 1 ? "second" : "seconds"}`;
+}
+
+export function automaticRetryMessage(error) {
+  return error.retryReason ? `${error.retryReason} Waiting at least ${retryWait(error.retryAfter)} before retrying.`
+    : error.message + " Retrying automatically…";
+}
+
 function requestError(data, status) {
   const error = data?.error;
+  if (status === 503 && error?.code === "capacity_limit")
+    return "The service is busy handling other requests.";
+  if (!error?.message && status === 503) return "The service is busy or temporarily unavailable.";
+  if (!error?.message && status === 429) return "Too many requests. Please wait a moment.";
   const message = typeof error?.message === "string" && error.message.trim()
     ? error.message : `The service returned HTTP ${status}. Try again.`;
   if (error?.code !== "invalid_data" || !Array.isArray(error.details)) return message;
@@ -106,11 +120,16 @@ export function createSession({onActivate, onReset}) {
       const expired = response.status === 401 && path !== "/api/v1/session";
       const error = new Error(expired ? "Your session has expired. Sign in to continue." : requestError(data, response.status));
       error.status = response.status;
+      error.busy = response.status === 503 && data?.error?.code === "capacity_limit";
       if (response.status === 503 || response.status === 429) {
         const after = response.headers?.get("retry-after")?.trim();
         if (after) {
           const wait = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
-          if (Number.isFinite(wait) && wait > 0) error.retryAfter = Math.min(wait, 2147483647);
+          if (Number.isFinite(wait) && wait > 0) {
+            error.retryAfter = Math.min(wait, 2147483647);
+            error.retryReason = error.message;
+            error.message += ` Retry in ${retryWait(error.retryAfter)}.`;
+          }
         }
       }
       if (expired) {
@@ -234,7 +253,8 @@ export function createSession({onActivate, onReset}) {
       if (workspace !== epoch) return;
       if (isTransientRequestError(error) || (error.invalidSession && !retriedSession)) {
         $("login-panel").hidden = true;
-        notice("Reconnecting to the service…");
+        notice(error.status === 503 || error.status === 429
+          ? automaticRetryMessage(error) : "Reconnecting to the service…");
         restoreTimer = setTimeout(() => void start(Math.min(30000, retryDelay * 2), Boolean(error.invalidSession)), Math.max(retryDelay, error.retryAfter || 0));
         return;
       }

@@ -1,5 +1,5 @@
 import {$, element, isPlainLinkClick, shortDate} from "./ui.js";
-import {isTransientRequestError} from "./session.js";
+import {automaticRetryMessage, isTransientRequestError} from "./session.js";
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
@@ -151,7 +151,7 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
       inventory = null;
       check.checked = false;
       if (isTransientRequestError(error)) {
-        show("Could not read preparation progress. Reconnecting…");
+        show(automaticRetryMessage(error));
         if (!document.hidden) timer = setTimeout(() => void refresh(stamp), Math.max(retryDelay, error.retryAfter || 0));
         retryDelay = Math.min(30000, retryDelay * 2);
       } else show(error.message, true);

@@ -31,5 +31,11 @@ export function createSubmissionStore(namespace, valid) {
   function confirm(owner, key) {
     save(owner, entries(owner).filter(item => item.key !== key));
   }
-  return {entries, add, confirm, inFlight, persistsOnReload: owner => !volatile.has(owner)};
+  function defer(owner, record, milliseconds) {
+    const records = entries(owner);
+    if (!records.includes(record)) return;
+    record.retryAt = Date.now() + milliseconds;
+    save(owner, records);
+  }
+  return {entries, add, confirm, defer, inFlight, persistsOnReload: owner => !volatile.has(owner)};
 }
