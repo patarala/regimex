@@ -169,6 +169,41 @@ def test_exact_coverage_qualifies_on_the_coarse_grid_and_during_refinement(
     )
 
 
+@pytest.mark.parametrize("dense", [False, True])
+def test_predecessor_limits_match_masked_costs_with_sparse_support_and_ties(dense: bool) -> None:
+    np = pytest.importorskip("numpy")
+    from regimex.backends.multiscale_segments import _best_predecessors
+    from regimex.backends.price_segments import line_residuals
+
+    size = 96
+    width = 4
+    step = np.arange(size)
+    observed = np.ones(size, dtype=bool) if dense else (step >= 24) & (step % 4 == 0)
+    x = step * observed
+    y = np.where(observed & (step >= 64), 1.0, 0.0)
+    moments = np.column_stack((observed, x, y, x * x, x * y, y * y))
+    prefix = np.vstack((np.zeros(6), moments.cumsum(axis=0)))
+    nodes = np.r_[0, np.arange(width, size - width + 1, 2), size]
+    required = np.maximum(6, np.arange(size + 1) // 2) if dense else np.full(size + 1, 6)
+    penalties = np.array([0.0, 0.1, 1.0])
+    parents = _best_predecessors(prefix, nodes, width, 2, required, penalties)
+    for row, penalty in zip(parents, penalties, strict=True):
+        costs = np.full(len(nodes), np.inf)
+        costs[0] = 0.0
+        for index, stop in enumerate(nodes[1:], 1):
+            starts = nodes[:index]
+            lengths = stop - starts
+            enough = prefix[stop, 0] - prefix[starts, 0] >= required[lengths]
+            options = np.where(
+                (lengths >= width) & enough,
+                costs[:index] + line_residuals(prefix, starts, stop),
+                np.inf,
+            )
+            parent = int(options.argmin())
+            assert row[index] == parent
+            costs[index] = options[parent] + penalty
+
+
 def test_refinement_preserves_sequential_choices_across_batches() -> None:
     np = pytest.importorskip("numpy")
     from regimex.backends.multiscale_segments import _refine_cuts, _required_prices

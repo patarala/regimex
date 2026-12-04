@@ -61,25 +61,35 @@ def _best_predecessors(
     """Choose the lowest-cost previous cut for each penalty and grid endpoint."""
     moments = np.ascontiguousarray(prefix[nodes].T)
     limits = nodes.searchsorted(nodes - min_duration, side="right")
+    # On a complete grid every span meets the fractional coverage threshold.
+    # A constant requirement also depends only on the number of observed prices.
+    # In either case eligible starts form a prefix of the ordered candidate nodes.
+    minimum_prices = required_prices[0]
+    count_only = moments[0, -1] == nodes[-1] or np.all(required_prices == minimum_prices)
+    if count_only:
+        counts = moments[0]
+        limits = np.minimum(limits, counts.searchsorted(counts - minimum_prices, side="right"))
     costs = np.full((len(penalties), len(nodes)), np.inf)
     costs[:, 0] = 0
     parents = np.zeros(costs.shape, dtype=np.int64)
     levels = np.arange(len(penalties))
+    columns = np.arange(len(nodes))
     # Prefer independently solvable endpoints. Even when nearby costs depend
     # on one another, calculating their residuals in small batches is cheaper.
     batch_size = 16 if len(penalties) == 1 else min(16, max(8, min_duration // stride))
-    for first in range(1, len(nodes), batch_size):
+    first_reachable = int(limits.searchsorted(0, side="right"))
+    for first in range(first_reachable, len(nodes), batch_size):
         stop = min(first + batch_size, len(nodes))
         limit = limits[stop - 1]
         spans = moments[:, first:stop, None] - moments[:, None, :limit]
-        lengths = nodes[first:stop, None] - nodes[:limit]
-        enough = spans[0] >= required_prices[np.maximum(lengths, 0)]
         residual = line_residuals_from_moments(spans)
-        residual[~enough] = np.inf
+        if not count_only:
+            lengths = nodes[first:stop, None] - nodes[:limit]
+            residual[spans[0] < required_prices[np.maximum(lengths, 0)]] = np.inf
         # When every eligible start is in an earlier batch, all endpoints can
         # use the same table of completed costs. Otherwise update them in order.
         if limit <= first:
-            residual[lengths < min_duration] = np.inf
+            residual[columns[:limit] >= limits[first:stop, None]] = np.inf
             options = costs[:, None, :limit] + residual
             best = options.argmin(axis=2)
             parents[:, first:stop] = best

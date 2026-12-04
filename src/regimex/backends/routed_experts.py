@@ -48,7 +48,12 @@ from regimex.model_registry import (
 )
 from regimex.prediction_inputs import PreparedPredictionInputs
 from regimex.resource_limits import ResourceBudgetExceeded
-from regimex.temporal import TCNClassifier, TemporalPreprocessor, predict_tcn
+from regimex.temporal import (
+    TCNClassifier,
+    TemporalPreprocessor,
+    predict_tcn,
+    temporal_price_features,
+)
 from regimex.torch_runtime import configure_torch_threads
 
 ARCHITECTURE_ID: Final = "routed-experts"
@@ -112,8 +117,24 @@ class InstrumentFeatures:
 
     @cached_property
     def temporal(self) -> PreparedPredictionInputs:
+        preprocessing = self.preprocessing.temporal
+        # A full block shares the TCN's price origin and adjacent-return grid.
+        # A gap starts a new block origin, while the TCN keeps the instrument origin.
+        if not preprocessing.legacy_prices and self.price_series and len(self.price_series) == 1:
+            (block,) = self.price_series
+            if block.start == 0 and len(block.prices) == len(self.rows):
+                channels = np.empty((len(self.rows), 2), dtype=np.float32)
+                channels[:, 0] = block.prices
+                channels[0, 1] = np.nan
+                channels[1:, 1] = block.changes
+                values = temporal_price_features(channels, side_slopes=False)
+                return PreparedPredictionInputs(
+                    preprocessing.transform(values),
+                    np.array([0, len(values)], dtype=np.int64),
+                    (self.inputs.info[self.index],),
+                )
         return prepare_observations(
-            self.inputs, self.preprocessing.temporal, selection=slice(self.index, self.index + 1)
+            self.inputs, preprocessing, selection=slice(self.index, self.index + 1)
         )
 
     def segment_probabilities(self, model: SegmentExperts, batch_size: int) -> DoubleArray:

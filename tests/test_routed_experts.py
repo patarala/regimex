@@ -52,6 +52,32 @@ def sample() -> TrainingInputs:
     return TrainingInputs(rows, labels, group_ids=tuple(f"group-{i // 2}" for i in range(8)))
 
 
+@pytest.mark.parametrize("legacy_prices", [False, True])
+def test_shared_temporal_prices_preserve_the_instrument_origin_across_gaps(
+    legacy_prices: bool,
+) -> None:
+    data = inputs("shared-prices", (64, 64, 64))
+    gapped = tuple(
+        row.model_copy(update={"last_price": None, "price_state": "unknown"})
+        if 20 <= row.step < 36
+        else row
+        for row in data.observations[-1]
+    )
+    data = replace(data, observations=(*data.observations[:-1], gapped))
+    temporal, _ = fit_preprocessing(data, legacy_prices=legacy_prices)
+    scale = BlockScale(mean=(0.0,) * BLOCK_FEATURE_COUNT, scale=(1.0,) * BLOCK_FEATURE_COUNT)
+    experts = ExpertPreprocessing(scale, temporal)
+    config = AnalysisConfig(min_duration=8)
+    separate = experts.instruments(data, config)
+    shared = experts.instruments(data, config, share_price_series=True)
+    for expected, actual in zip(separate, shared, strict=True):
+        assert actual.price_series is not None
+        assert len(actual.price_series) == (2 if actual.index == 2 else 1)
+        np.testing.assert_array_equal(actual.temporal.values, expected.temporal.values)
+        np.testing.assert_array_equal(actual.temporal.offsets, expected.temporal.offsets)
+        assert actual.temporal.info == expected.temporal.info
+
+
 def test_router_calibration_is_disjoint_by_whole_group() -> None:
     data = sample()
     experts, heldout = calibration_split(data)
