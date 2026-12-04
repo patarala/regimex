@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from enum import StrEnum
 from itertools import pairwise
 from statistics import pstdev
-from typing import Annotated, Literal, Protocol, Self, TypeIs
+from typing import Annotated, Literal, NamedTuple, Protocol, Self, TypeIs
 
 from pydantic import Field, JsonValue, model_validator
 
@@ -242,10 +242,22 @@ def summarize_interval(
     )
 
 
+class ObservationAvailability(NamedTuple):
+    blocks: tuple[tuple[int, int, IntervalStatus], ...]
+    no_executions: bytes | None
+
+
 def observation_blocks(
     observations: tuple[Observation, ...], config: AnalysisConfig
 ) -> tuple[tuple[int, int, IntervalStatus], ...]:
     """Share the same availability policy between annotations and model outputs."""
+    return observation_availability(observations, config).blocks
+
+
+def observation_availability(
+    observations: tuple[Observation, ...], config: AnalysisConfig
+) -> ObservationAvailability:
+    """Return availability blocks and the per-step no-execution evidence, when collected."""
     if not observations:
         raise ValueError("an instrument sequence must not be empty")
     instrument_id = observations[0].instrument_id
@@ -297,7 +309,9 @@ def observation_blocks(
             result[-1] = (result[-1][0], stop, status)
         else:
             result.append((start, stop, status))
-    return tuple(result)
+    # Version 2.0 blocks were based on trade counts alone. That mask cannot
+    # stand in for the broader execution evidence used by a fitted model.
+    return ObservationAvailability(tuple(result), None if config.version == "2.0" else no_trades)
 
 
 def _validate_interval_availability(

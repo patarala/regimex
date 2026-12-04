@@ -8,7 +8,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from regimex.contracts import Observation
-from regimex.directions import AnalysisConfig, observation_blocks
+from regimex.directions import AnalysisConfig, observation_availability
 from regimex.features import log_price_changes
 
 Floats = NDArray[np.float64]
@@ -19,13 +19,16 @@ class PriceBlock(NamedTuple):
     start: int
     prices: Floats
     changes: Floats
+    no_executions: bytes | None = None
 
 
 def observed_prices(
     rows: tuple[Observation, ...], config: AnalysisConfig, *, legacy_prices: bool = False
 ) -> Iterator[PriceBlock]:
     """Build price channels separately within each observed block."""
-    for start, stop, status in observation_blocks(rows, config):
+    availability = observation_availability(rows, config)
+    no_executions = availability.no_executions
+    for start, stop, status in availability.blocks:
         if status != "observed":
             continue
         raw = np.fromiter(
@@ -39,7 +42,8 @@ def observed_prices(
         else:
             log_price = log_price_changes(raw, float(raw[first]))
             diff = log_price_changes(raw[1:], raw[:-1])
-        yield PriceBlock(start, log_price, diff)
+        flags = no_executions[start:stop] if no_executions is not None else None
+        yield PriceBlock(start, log_price, diff, flags)
 
 
 def price_blocks(
@@ -52,7 +56,7 @@ def profile_blocks(
     blocks: Iterable[PriceBlock], config: AnalysisConfig
 ) -> Iterator[tuple[int, Floats, Floats, float]]:
     """Prepare line-fit moments and noise for segment partitioning."""
-    for start, log_price, diff in blocks:
+    for start, log_price, diff, _ in blocks:
         present = np.isfinite(log_price)
         size = len(log_price)
         x = np.arange(size, dtype=np.float64) * present

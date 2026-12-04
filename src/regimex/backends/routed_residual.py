@@ -136,12 +136,20 @@ def residual_features(
     log_odds -= log_odds.mean(axis=1, keepdims=True)
     features = np.zeros((len(rows), _FEATURE_COUNT), dtype=np.float32)
     features[:, :_CLASSES] = log_odds.clip(-10, 10)
-    executed = np.array([not known_no_executions(row) for row in rows])
     if price_series is None:
         price_series = observed_prices(rows, analysis)
-    for start, prices, _ in price_series:
-        block = slice(start, start + len(prices))
-        _block_features(features[block], prices, executed[block], start, analysis)
+    for block in price_series:
+        span = slice(block.start, block.start + len(block.prices))
+        no_executions = block.no_executions
+        if no_executions is None:
+            executed = np.fromiter(
+                (not known_no_executions(row) for row in rows[span]),
+                dtype=np.bool_,
+                count=len(block.prices),
+            )
+        else:
+            executed = ~np.frombuffer(no_executions, dtype=np.bool_)
+        _block_features(features[span], block.prices, executed, block.start, analysis)
     return features, log_odds.astype(np.float32)
 
 

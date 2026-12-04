@@ -65,3 +65,27 @@ def test_residual_numeric_weights_and_mixing() -> None:
     weights["residual.scale"][0] = 0.0
     with pytest.raises(ValueError, match="scales"):
         ResidualCorrection.from_arrays(weights, mix=1.0)
+
+
+def test_execution_evidence_after_gap_under_each_availability_policy() -> None:
+    from test_observation_availability import inactive_export
+
+    from regimex.backends.routed_residual import residual_features
+    from regimex.directions import AnalysisConfig
+
+    active = inactive_export(count=1, volume=1, state="observed", steps=32).observations
+    unknown = inactive_export(count=None, volume=None, state="unknown", steps=32).observations
+    carried = inactive_export(count=None, volume=None, state="carried", steps=32).observations
+    rows = active[:8] + unknown[8:16] + active[16:20] + carried[20:22] + active[22:]
+    probabilities = np.full((len(rows), 3), 1 / 3)
+    for profile in (
+        AnalysisConfig(version="2.0", min_duration=4),
+        AnalysisConfig(version="2.1", min_duration=4),
+        AnalysisConfig(version="2.2", min_duration=4),
+    ):
+        features, _ = residual_features(rows, probabilities, profile)
+        # Column 66 records the fraction of block steps with an eligible price.
+        # Two carried prints in the final block have unknown trade counts.
+        np.testing.assert_array_equal(features[:8, 66], 1)
+        np.testing.assert_array_equal(features[8:16, 66], 0)
+        np.testing.assert_array_equal(features[16:, 66], 14 / 16)
