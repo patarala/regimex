@@ -21,9 +21,9 @@ import psycopg
 from psycopg.types.json import Jsonb
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
-from regimex.analysis_result import ComputedResultDocument
 from regimex.contracts import MAX_INPUT_BYTES
 from regimex.infrastructure.attempt_history import retire_progress
+from regimex.infrastructure.computed_result import ComputedResultDocument
 from regimex.infrastructure.heartbeat_connection import HeartbeatConnection
 from regimex.infrastructure.history_repository import analysis_filters, analysis_scope, search_text
 from regimex.infrastructure.maintenance import guard_migration, service_application_name

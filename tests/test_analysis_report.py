@@ -12,7 +12,6 @@ from support.report_fixtures import prediction_for
 
 pytest.importorskip("plotly")
 
-from regimex.analysis_result import ComputedResultDocument
 from regimex.application.report import render_analysis_report
 from regimex.application.service import AnalysisResult, PredictionSequence
 from regimex.directions import (
@@ -23,6 +22,7 @@ from regimex.directions import (
     summarize_interval,
 )
 from regimex.exports import ExportPayloadV2, ExportV2, seal_export
+from regimex.infrastructure.computed_result import ComputedResultDocument
 from regimex.infrastructure.object_store import ObjectIntegrityError
 from regimex.model_registry import InferenceRuntime
 from regimex.operations import ResolvedModel

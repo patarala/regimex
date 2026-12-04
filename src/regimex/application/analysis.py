@@ -16,7 +16,6 @@ from uuid import UUID
 import psycopg
 from pydantic import Field, JsonValue, model_validator
 
-from regimex.analysis_result import ComputedResultDocument
 from regimex.application.attempt_supervision import AttemptSupervisor
 from regimex.application.model_cache import CachedBundleIntegrityError, pinned_bundle
 from regimex.application.service import AnalysisService
@@ -27,6 +26,7 @@ from regimex.computation_worker import (
     supervise_child,
 )
 from regimex.contracts import MAX_INPUT_BYTES, StrictModel
+from regimex.infrastructure.computed_result import ComputedResultDocument
 from regimex.infrastructure.object_store import ObjectIntegrityError
 from regimex.model_bundles import MAX_BUNDLE_MANIFEST_BYTES, ModelBundle
 from regimex.model_registry import RegistryError, canonical_architecture_id
