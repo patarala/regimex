@@ -44,7 +44,11 @@ class _Sums(NamedTuple):
 def _sums(
     prefix: Floats, start: Indexes | int, stop: Indexes | int, origin: Indexes | int
 ) -> _Sums:
-    n, x, y, xx, xy, yy = (prefix[stop] - prefix[start]).T
+    return _at_origin(prefix[stop] - prefix[start], origin)
+
+
+def _at_origin(moments: Floats, origin: Indexes | int) -> _Sums:
+    n, x, y, xx, xy, yy = moments.T
     local_x = x - n * origin
     return _Sums(n, local_x, y, xx - origin * (x + local_x), xy - origin * y, yy)
 
@@ -66,9 +70,9 @@ def _directional(
 
 def _execution_price(row: Observation) -> float | None:
     if (
-        getattr(row, "price_state", None) == "observed"
-        or (row.trade_count is not None and row.trade_count > 0)
-        or (row.trade_volume is not None and row.trade_volume > 0)
+        ((count := row.trade_count) is not None and count > 0)
+        or ((volume := row.trade_volume) is not None and volume > 0)
+        or getattr(row, "price_state", None) == "observed"
     ):
         return row.last_price
     return None
@@ -115,26 +119,30 @@ def _candidates(
     floor_sq = max(config.noise_floor * config.noise_floor, np.finfo(float).tiny)
     # A flank has the same width for every proposed plateau. Evaluate its
     # coverage and direction once per position before fitting the joined model.
-    positions = np.arange(size - flank + 1, dtype=np.int64)
-    ends = positions + flank
-    half = positions + flank // 2
-    count = prefix[ends, 0] - prefix[positions, 0]
-    first = prefix[half, 0] - prefix[positions, 0]
+    flank_moments = prefix[flank:] - prefix[:-flank]
+    half = flank // 2
+    count = flank_moments[:, 0]
+    first = prefix[half : half + len(count), 0] - prefix[: len(count), 0]
     covered = (
         (count >= config.minimum_observations)
         & (first > 0)
         & (first < count)
-        & ((available[ends] - available[positions]) / flank >= config.minimum_price_coverage)
+        & ((available[flank:] - available[:-flank]) / flank >= config.minimum_price_coverage)
     )
-    left_flank = _sums(prefix, positions, ends, ends)
-    right_flank = _sums(prefix, positions, ends, positions - 1)
-    left_ok = covered & _directional(left_flank, flank, flank_change, config)
-    right_ok = covered & _directional(right_flank, flank, flank_change, config)
+    # Even the narrowest plateau and its two flanks occupy three full widths.
+    # With a wider plateau only the offset between these two arrays changes.
+    left_count = size - 3 * flank + 1
+    right_offset = 2 * flank
+    positions = np.arange(left_count, dtype=np.int64)
+    left_flank = _at_origin(flank_moments[:left_count], positions + flank)
+    right_flank = _at_origin(flank_moments[right_offset:], positions + right_offset - 1)
+    left_ok = covered[:left_count] & _directional(left_flank, flank, flank_change, config)
+    right_ok = covered[right_offset:] & _directional(right_flank, flank, flank_change, config)
     # Fit the viable starts at every width in a single batch for this interval.
     starts_by_width, stops_by_width = [], []
     for width in range(flank, min(2 * flank, size - 2 * flank + 1), max(1, flank // 4)):
-        offset = flank + width
-        starts = np.flatnonzero(left_ok[:-offset] & right_ok[offset:]) + flank
+        offset = width - flank
+        starts = np.flatnonzero(left_ok[: left_count - offset] & right_ok[offset:]) + flank
         if starts.size:
             starts_by_width.append(starts)
             stops_by_width.append(starts + width)
@@ -158,7 +166,8 @@ def _candidates(
     s, e = s[eligible], e[eligible]
     a, b = a[eligible], b[eligible]
     left = _Sums(*(field[a] for field in left_flank))
-    right = _Sums(*(field[e] for field in right_flank))
+    right_index = e - right_offset
+    right = _Sums(*(field[right_index] for field in right_flank))
     mid = _sums(prefix, s, e, s)
     all_points = _sums(prefix, a, b, s)
 
@@ -195,22 +204,25 @@ def _candidates(
         config,
     )
 
-    tick = np.zeros_like(gain)
+    selected = candidates[sustained]
+    if not selected.size:
+        return []
+    starts, stops = s[selected], e[selected]
+    movement = center_slope[selected] * (stops - starts - 1)
+    tick = np.zeros(len(selected))
     if tick_size is not None:
-        center_price_log = origin + sign * _divide(mid.y, mid.n)
+        center_price_log = origin + sign * _divide(mid.y[selected], mid.n[selected])
         tick = np.logaddexp(0, math.log(tick_size) - center_price_log)
-    found = []
-    for i in candidates[sustained]:
-        found.append(
-            _Candidate(
-                int(s[i]),
-                int(e[i]),
-                float(gain[i]),
-                float(center_slope[i] * (e[i] - s[i] - 1)),
-                math.sqrt(noise_sq[i]),
-                float(tick[i]),
-            )
-        )
+    found = map(
+        _Candidate,
+        starts.tolist(),
+        stops.tolist(),
+        gain[selected].tolist(),
+        movement.tolist(),
+        map(math.sqrt, noise_sq[selected].tolist()),
+        tick.tolist(),
+        strict=True,
+    )
     return sorted(found, key=lambda c: (c.stop, c.start))
 
 

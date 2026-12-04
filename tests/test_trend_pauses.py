@@ -52,6 +52,16 @@ def test_three_separated_pauses_in_one_trend(sign: int, direction: Direction, sc
     assert len(single) == 1 and single[0] in found
 
 
+@pytest.mark.parametrize(("flank", "width"), [(16, 16), (16, 20), (31, 31), (31, 38)])
+def test_pause_can_use_both_ends_of_the_parent_trend(flank: int, width: int) -> None:
+    stop = flank + width
+    size = stop + flank
+    rows = experiment(path(size, [(flank, stop)])).observations
+    parent = _interval(rows, 0, size, Direction.GROWTH, "observed")
+    pauses = scan_trend_pauses(rows, (parent,), AnalysisConfig(min_duration=flank)).select()
+    assert [(pause.start, pause.stop) for pause in pauses] == [(flank, stop)]
+
+
 def test_absolute_drift_and_declared_tick_distinguish_slowdown_from_plateau() -> None:
     rows = experiment(path(192, [(72, 120)], slope_fraction=0.13)).observations
     fitted = scan(rows)
