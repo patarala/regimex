@@ -36,7 +36,7 @@ from regimex.service_contracts import (
     UnsupportedContract,
 )
 from regimex.service_settings import ServiceSettings
-from regimex.storage import json_bytes
+from regimex.storage import content_hash, json_bytes
 
 if TYPE_CHECKING:
     import psycopg
@@ -88,14 +88,15 @@ def _snapshot(repository: DatabaseRepository, owner: str = "alice") -> SnapshotR
 
 
 def _model(repository: DatabaseRepository, version: str = "baseline-1") -> ModelRecord:
+    runtime = InferenceRuntime()
     model = ModelRecord(
         model_version_id=version,
         architecture_id="baseline",
         bundle_sha256="a" * 64,
         manifest=_object(f"models/{version}/manifest.json"),
         members={"weights.npz": _object(f"models/{version}/weights.npz")},
-        inference_runtime=InferenceRuntime(),
-        inference_policy_sha256="c" * 64,
+        inference_runtime=runtime,
+        inference_policy_sha256=content_hash(runtime.model_dump(mode="json")),
         created_at=datetime.now(UTC),
     )
     return repository.register_model(_principal("admin", "admin"), model)

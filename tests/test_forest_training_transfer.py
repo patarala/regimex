@@ -26,6 +26,7 @@ def test_paired_replay_keeps_model_scores_and_observed_denominators_separate(
 ) -> None:
     np = pytest.importorskip("numpy")
     pytest.importorskip("torch")
+    from regimex.directions import DIRECTION_NAMES
     from regimex.model_contracts import ObservationInputs
 
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -46,7 +47,7 @@ def test_paired_replay_keeps_model_scores_and_observed_denominators_separate(
     counters = {method: transfer.replay.Totals() for method in keys}
     transfer.evaluate_group(4317, 0, probabilities, counters)
     baseline, matched = (c.summary() for c in counters.values())
-    name = transfer.DIRECTION_NAMES[trend]
+    name = DIRECTION_NAMES[trend]
     assert baseline["interval"]["pooled"]["per_class"][name]["recall"] == 0
     assert matched["interval"]["pooled"]["per_class"][name]["recall"] == 1
     assert matched["changed"]["pooled"] == baseline["changed"]["pooled"]
