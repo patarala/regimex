@@ -1773,16 +1773,23 @@ def test_training_bookmark_survives_an_interrupted_first_read(browser: Any, leav
     page.route(ORIGIN + "/**", api.dispatch)
     page.route(
         f"{ORIGIN}/api/v1/training-runs/{RUN_ID}",
-        lambda route: route.fulfill(status=503, json={"error": {"message": "Restarting"}}),
+        lambda route: route.fulfill(
+            status=503, headers={"Retry-After": "10"}, json={"error": {"message": "Restarting"}}
+        ),
         times=1,
     )
     try:
         page.goto(f"{ORIGIN}/training/{RUN_ID}")
         expect(page.locator("#training-sync")).to_be_visible()
+        with page.expect_response(lambda response: "/api/v1/training-runs?" in response.url):
+            page.locator("#training-refresh").click()
+        page.clock.fast_forward(3000)
+        expect(page.locator("#training-sync")).to_be_visible()
+        assert f"training-runs/{RUN_ID}" not in api.pages
         if leave:
             page.get_by_role("button", name="New run", exact=True).click()
             expect(page).to_have_url(f"{ORIGIN}/training/new")
-        page.clock.fast_forward(3000)
+        page.clock.fast_forward(10000)
         if leave:
             assert f"training-runs/{RUN_ID}" not in api.pages
         else:

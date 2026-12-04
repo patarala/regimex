@@ -16,6 +16,12 @@ export function automaticRetryMessage(error) {
     : error.message + " Retrying automatically…";
 }
 
+function retryError(error, wait) {
+  return Object.assign(new Error(`${error.message} Retry in ${retryWait(wait)}.`), {
+    status: error.status, busy: error.busy, retryReason: error.message, retryAfter: wait,
+  });
+}
+
 function requestError(data, status) {
   const error = data?.error;
   if (status === 503 && error?.code === "capacity_limit")
@@ -42,6 +48,8 @@ export function createSession({onActivate, onReset}) {
   let value = null;
   let epoch = 0;
   let restoreTimer;
+  // Focus, navigation and poll timers can all retry the same read independently.
+  const delayedReads = new Map();
   const changeKey = "regimex.session-change";
   function notifyOtherTabs() {
     try { window.localStorage.setItem(changeKey, crypto.randomUUID()); }
@@ -64,6 +72,7 @@ export function createSession({onActivate, onReset}) {
   }
   function reset() {
     clearTimeout(restoreTimer);
+    delayedReads.clear();
     const wasSignedIn = Boolean(value);
     epoch++;
     value = null;
@@ -83,6 +92,14 @@ export function createSession({onActivate, onReset}) {
 
   async function request(path, { method = "GET", body = undefined, headers = {}, signal } = {}) {
     const requestEpoch = epoch;
+    if (method === "GET" && delayedReads.size) {
+      const now = Date.now();
+      for (const [key, read] of delayedReads) {
+        if (read.until <= now) delayedReads.delete(key);
+      }
+      const pending = delayedReads.get(path);
+      if (pending) throw retryError(pending.error, pending.until - now);
+    }
     const options = {
       method,
       credentials: "same-origin",
@@ -126,9 +143,14 @@ export function createSession({onActivate, onReset}) {
         if (after) {
           const wait = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
           if (Number.isFinite(wait) && wait > 0) {
-            error.retryAfter = Math.min(wait, 2147483647);
-            error.retryReason = error.message;
-            error.message += ` Retry in ${retryWait(error.retryAfter)}.`;
+            const delay = Math.min(wait, 2147483647);
+            if (method === "GET") {
+              const now = Date.now();
+              const until = Math.max(now + delay, delayedReads.get(path)?.until || 0);
+              delayedReads.set(path, {error, until});
+              throw retryError(error, until - now);
+            }
+            throw retryError(error, delay);
           }
         }
       }
@@ -167,6 +189,7 @@ export function createSession({onActivate, onReset}) {
 
   async function activate(next, signedIn = false) {
     clearTimeout(restoreTimer);
+    delayedReads.clear();
     epoch++;
     value = next;
     $("token").value = "";

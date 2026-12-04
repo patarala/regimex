@@ -2850,6 +2850,32 @@ test("a quiet maintenance period delays polling for the interval supplied by the
   assert.ok(ui.pending(path));
 });
 
+test("overlapping Retry-After responses keep the longest wait within the current session", async () => {
+  const elements = new Map(), window = new Element(), document = new Element(), calls = [];
+  document.getElementById = id => {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id);
+  };
+  let now = 100000;
+  const {createSession} = await loadWorkspace({document, window, clearTimeout, setTimeout,
+    Date: class extends Date { static now() { return now; } },
+    fetch: () => new Promise(resolve => calls.push(resolve)),
+  }, "session.js");
+  const client = createSession({onActivate() {}, onReset() {}});
+  const first = client.json("/progress"), second = client.json("/progress");
+  calls[0](response({}, 503, {"retry-after": "120"}));
+  await assert.rejects(first, error => error.retryAfter === 120000);
+  calls[1](response({}, 429, {"retry-after": "2"}));
+  await assert.rejects(second, error => error.retryAfter === 120000);
+  now += 1000;
+  await assert.rejects(client.json("/progress"), error => error.retryAfter === 119000);
+  assert.equal(calls.length, 2);
+  await window.emit("pagehide", {persisted: true});
+  const next = client.json("/progress");
+  calls[2](response({ok: true}));
+  assert.equal((await next).ok, true);
+});
+
 test("a malformed validation detail preserves the rejection and other field messages", async () => {
   const ui = await workspace(1);
   await flush();
