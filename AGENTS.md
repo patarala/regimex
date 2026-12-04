@@ -66,6 +66,10 @@ For a reproduction command that checks a digest, verify it against the
 specified source revision, bundle and input files. A rebuild from the current
 checkout can have a different manifest even when the weights match.
 
+When changing an algorithm covered by [a Lean proof](docs/development.md#check-an-algorithm-proof),
+check that its assumptions still match the implementation. Run `sh proofs/check.sh`
+and the corresponding Python tests.
+
 For changes to the analysis API or export format, check the consumers listed
 in the [development guide](docs/development.md#checks-by-change). Update the
 contract examples, affected tests, k6 assertions and simulator adapter wherever

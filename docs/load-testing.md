@@ -49,24 +49,25 @@ network latency need separate measurements.
 
 ### Reference measurement
 
-At service revision `9ce05a6`, one API process, PostgreSQL 16 and two analysis
-workers shared four logical CPUs on distinct cores. k6 used four other cores
+One API process, PostgreSQL 16 and two analysis workers shared four logical
+CPUs on distinct cores. k6 used four other cores
 and connected over loopback HTTP. Each owner had one completed 256-step,
 two-instrument analysis. The workers used `routed-residual-20261204` with two
 inference threads. One owner in ten submitted an additional analysis during
 the measurement.
 
-| Concurrent users | Window | HTTP failures / requests | New results verified | Cold open p95 | API read p95 | Submit to verified result p95 |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 100 | 120 s | 0 / 12,124 | 10 / 10 | 4.38 s | 553 ms | 2.73 s |
-| 120 | 60 s | 0 / 8,461 | 12 / 12 | 5.75 s | 831 ms | 4.65 s |
+| Service revision | Concurrent users | Window | HTTP failures / requests | New results verified | Cold open p95 | API read p95 | Submit to verified result p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `cffa2d6` (0.3.0) | 100 | 120 s | 0 / 12,417 | 10 / 10 | 3.86 s | 472 ms | 1.69 s |
+| `9ce05a6` | 100 | 120 s | 0 / 12,124 | 10 / 10 | 4.38 s | 553 ms | 2.73 s |
+| `9ce05a6` | 120 | 60 s | 0 / 8,461 | 12 / 12 | 5.75 s | 831 ms | 4.65 s |
 
 Cold-open latency runs from a user's first HTML request through the final home
 panel. The read percentile includes session, panel, history, status and result
-requests. At 100 users the status endpoint had a p95 of 82 ms. The result
+requests. At 100 users the status endpoint had a p95 of 40 ms on 0.3.0. The result
 latency starts immediately before submission and ends after k6 checks the
-downloaded predictions. All 100 users finished their sessions and met every
-threshold. All 120 users in the shorter run also finished. That run exceeded
+downloaded predictions. Both 100-user runs met every threshold. All 120 users
+in the shorter run also finished. That run exceeded
 the five-second cold-open target.
 
 A repeat of the 100-user run at `3b1b0e6` measured CPU time from the start
