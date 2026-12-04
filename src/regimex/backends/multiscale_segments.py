@@ -150,22 +150,34 @@ def _partitions(
             i = int(previous[i])
             cuts.append(int(nodes[i]))
         cuts.reverse()
-        for j in range(1, len(cuts) - 1):
-            left_edge, cut, right_edge = cuts[j - 1 : j + 2]
-            choices = np.arange(
-                max(left_edge + width, cut - stride), min(right_edge - width, cut + stride) + 1
-            )
-            left_count = prefix[choices, 0] - prefix[left_edge, 0]
-            right_count = prefix[right_edge, 0] - prefix[choices, 0]
-            allowed = (left_count >= required_prices[choices - left_edge]) & (
-                right_count >= required_prices[right_edge - choices]
-            )
-            residual = line_residuals(prefix, left_edge, choices) + line_residuals(
-                prefix, choices, right_edge
-            )
-            cuts[j] = int(choices[np.where(allowed, residual, np.inf).argmin()])
+        if len(cuts) > 2:
+            _refine_cuts(prefix, cuts, width, stride, required_prices)
         results.append(cuts)
     return results
+
+
+def _refine_cuts(prefix: Floats, cuts: list[int], width: int, stride: int, required: Ints) -> None:
+    """Refine left to right, reusing span costs at neighboring candidate positions."""
+    coarse = np.asarray(cuts)
+    offsets = np.arange(-stride, stride + 1)
+    positions = np.clip(coarse[:, None] + offsets, 0, coarse[-1])
+    # Tabulate each adjacent pair once. The middle column is the coarse grid.
+    # A preceding cut already moved, while the following cut is still on that grid.
+    # Bound temporary moment arrays to a few thousand adjacent candidate pairs.
+    batch_size = max(1, 4096 // len(offsets) ** 2)
+    previous = stride
+    for first in range(1, len(cuts) - 1, batch_size):
+        stop = min(first + batch_size, len(cuts) - 1)
+        starts = positions[first - 1 : stop, :, None]
+        stops = positions[first : stop + 1, None, :]
+        lengths = stops - starts
+        spans = prefix[stops] - prefix[starts]
+        costs = line_residuals_from_moments(np.moveaxis(spans, -1, 0))
+        eligible = (lengths >= width) & (spans[:, :, :, 0] >= required[np.maximum(lengths, 0)])
+        costs[~eligible] = np.inf
+        for i in range(stop - first):
+            previous = int((costs[i, previous] + costs[i + 1, :, stride]).argmin())
+            cuts[first + i] = int(positions[first + i, previous])
 
 
 def profile_partition(

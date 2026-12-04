@@ -260,8 +260,9 @@ class _ResidualBlock(nn.Module):
         self.mix = nn.Conv1d(hidden, hidden, 1)
         self.dropout = nn.Dropout(dropout)
 
-    def forward(self, values: Tensor, mask: Tensor) -> Tensor:
-        return cast(Tensor, (values + self.dropout(self.mix(self.conv(values).relu()))) * mask)
+    def forward(self, values: Tensor, mask: Tensor | None) -> Tensor:
+        values = values + self.dropout(self.mix(self.conv(values).relu()))
+        return values if mask is None else values * mask
 
 
 class TCNClassifier(nn.Module):
@@ -280,14 +281,30 @@ class TCNClassifier(nn.Module):
         self.head = nn.Conv1d(hidden, len(DIRECTION_NAMES), 1)
 
     def forward(self, batch: Tensor, lengths: Tensor) -> Tensor:
-        mask = (
-            torch.arange(batch.shape[1], device=batch.device)[None, :] < lengths[:, None]
-        ).unsqueeze(1)
+        mask = None
+        values = batch.transpose(1, 2)
+        # Inspect CPU lengths without synchronizing an accelerator. The complete-grid
+        # path also preserves the input device and the mask's broadcasting contract.
+        if (
+            batch.device.type != "cpu"
+            or lengths.device.type != "cpu"
+            or lengths.shape != (batch.shape[0],)
+            or not bool(torch.all(lengths == batch.shape[1]))
+        ):
+            mask = (
+                torch.arange(batch.shape[1], device=batch.device)[None, :] < lengths[:, None]
+            ).unsqueeze(1)
+            values = values * mask
+        values = self.input(values)
+        if mask is not None:
+            values = values * mask
         # Re-mask every residual block so padded positions cannot feed back into valid ones.
-        values = self.input(batch.transpose(1, 2) * mask) * mask
         for block in self.blocks:
             values = block(values, mask)
-        return cast(Tensor, (self.head(values) * mask).transpose(1, 2))
+        scores = self.head(values)
+        if mask is not None:
+            scores = scores * mask
+        return cast(Tensor, scores.transpose(1, 2))
 
 
 def _prediction_batch(

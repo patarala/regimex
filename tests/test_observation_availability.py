@@ -112,6 +112,29 @@ def test_short_inactivity_stays_inside_observed_intervals() -> None:
     assert all(known_no_executions(row) for row in rows[20:24])
 
 
+def test_partially_overlapping_pause_and_price_gap_follow_profile_precedence() -> None:
+    export = inactive_export(count=1, volume=1.0, state="observed", steps=32)
+    rows = tuple(
+        row.model_copy(
+            update={
+                "trade_count": 0 if 4 <= row.step < 16 else None,
+                "trade_volume": 0.0 if 4 <= row.step < 16 else None,
+                "last_price": None if 10 <= row.step < 24 else 100.0,
+                "price_state": "unknown",
+            }
+        )
+        for row in export.observations
+    )
+    config = AnalysisConfig(min_duration=4)
+    for profile, boundary in ((config, 16), (config.model_copy(update={"version": "2.0"}), 10)):
+        assert observation_blocks(rows, profile) == (
+            (0, 4, "observed"),
+            (4, boundary, "no_trades"),
+            (boundary, 24, "insufficient_data"),
+            (24, 32, "observed"),
+        )
+
+
 def test_profile_versions_are_distinct_and_roundtrip_without_rewriting() -> None:
     previous = AnalysisConfig.model_validate_json('{"version":"2.0"}')
     current = AnalysisConfig()

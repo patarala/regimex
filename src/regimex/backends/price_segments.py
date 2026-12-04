@@ -90,6 +90,12 @@ def line_fit(x: Floats, y: Floats) -> tuple[float, float]:
     return movement, fit
 
 
+def _describe_fit(spread: float, covariance: float, variation: float) -> tuple[float, float]:
+    movement = 100 * covariance / spread
+    fit = covariance * covariance / spread / max(variation, 1e-20)
+    return min(max(movement, -300.0), 300.0), min(max(fit, 0.0), 1.0)
+
+
 def piece_evidence(values: Floats) -> tuple[float, float, float, float]:
     """Fit a common slope on either side of a possible price-level change."""
     finite = np.isfinite(values)
@@ -99,24 +105,30 @@ def piece_evidence(values: Floats) -> tuple[float, float, float, float]:
         return 0.0, 0.0, 0.0, 0.0
     x = (x - x.mean()) / (len(values) - 1)
     y = y - y.mean()
-    xx, xy, yy = x @ x, x @ y, y @ y
+    xx = max(float(x @ x), 1e-24)
+    xy, yy = float(x @ y), float(y @ y)
+    simple = _describe_fit(xx, xy, yy)
+    tolerance = 32 * np.finfo(float).eps * max(yy, 1e-18)
+    error = max(0.0, yy - xy * xy / xx)
+    # No split can reduce the error below zero. The unsplit fit wins ties.
+    if len(y) < 4 or error <= tolerance:
+        return (*simple, *simple)
 
     # Removing between-group sums of squares fits two intercepts with one slope.
-    # Candidate zero keeps a single intercept, so its correction is zero.
     cuts = np.arange(2, len(y) - 1)
-    sum_x = np.concatenate(([0.0], x.cumsum()[cuts - 1]))
-    sum_y = np.concatenate(([0.0], y.cumsum()[cuts - 1]))
-    sizes = np.concatenate(([0.0], 1 / cuts + 1 / (len(y) - cuts)))
+    sum_x = x.cumsum()[1:-2]
+    sum_y = y.cumsum()[1:-2]
+    sizes = 1 / cuts + 1 / (len(y) - cuts)
     within_xx = np.maximum(xx - sum_x * sum_x * sizes, 1e-24)
     within_xy = xy - sum_x * sum_y * sizes
     within_yy = np.maximum(yy - sum_y * sum_y * sizes, 0.0)
-    error = np.maximum(within_yy - within_xy * within_xy / within_xx, 0.0)
-    tolerance = 32 * np.finfo(float).eps * max(float(yy), 1e-18)
-    # The first qualifying candidate preserves the unsplit or earliest tied fit.
-    best = (error <= error.min() + tolerance).argmax()
-    movement = np.clip(100 * within_xy / within_xx, -300, 300)
-    fit = np.clip(within_xy * within_xy / within_xx / np.maximum(within_yy, 1e-20), 0, 1)
-    return float(movement[best]), float(fit[best]), float(movement[0]), float(fit[0])
+    errors = np.maximum(within_yy - within_xy * within_xy / within_xx, 0.0)
+    threshold = errors.min() + tolerance
+    if error <= threshold:
+        return (*simple, *simple)
+    best = (errors <= threshold).argmax()
+    adjusted = _describe_fit(float(within_xx[best]), float(within_xy[best]), float(within_yy[best]))
+    return (*adjusted, *simple)
 
 
 def scaled_movement(value: float, scale: float) -> float:

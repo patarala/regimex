@@ -254,52 +254,49 @@ def observation_blocks(
     ):
         raise ValueError("observations must be one complete ordered instrument sequence")
     size = len(observations)
-    statuses: list[IntervalStatus] = ["observed"] * size
-    inactive = [
-        row.trade_count == 0 if config.version == "2.0" else known_no_executions(row)
-        for row in observations
-    ]
-    rules = [
-        (inactive, "no_trades"),
-        ([row.last_price is None for row in observations], "insufficient_data"),
+    no_trades = (
+        bytes(row.trade_count == 0 for row in observations)
+        if config.version == "2.0"
+        else bytes(known_no_executions(row) for row in observations)
+    )
+    missing = bytes(row.last_price is None for row in observations)
+    rules: list[tuple[bytes, Literal["no_trades", "insufficient_data"]]] = [
+        (no_trades, "no_trades"),
+        (missing, "insufficient_data"),
     ]
     if config.version != "2.0":
-        # The last matching rule wins. Since 2.1 a known pause takes precedence
-        # when the same stretch of steps also lacks prices.
+        # Since 2.1 a known pause takes precedence when its prices are also missing.
         rules.reverse()
-    for predicate, unavailable_status in rules:
-        start = 0
-        while start < size:
-            if not predicate[start]:
-                start += 1
-                continue
-            stop = start + 1
-            while stop < size and predicate[stop]:
-                stop += 1
-            if stop - start >= config.min_duration or (start == 0 and stop == size):
-                for i in range(start, stop):
-                    statuses[i] = (
-                        "no_trades" if unavailable_status == "no_trades" else "insufficient_data"
-                    )
-            start = stop
+    statuses: list[IntervalStatus] = ["observed"] * size
+    required = b"\x01" * min(config.min_duration, size)
+    boundaries = {0, size}
+    for flags, unavailable_status in rules:
+        start = flags.find(required)
+        while start >= 0:
+            stop = flags.find(b"\x00", start + len(required))
+            if stop < 0:
+                stop = size
+            statuses[start:stop] = [unavailable_status] * (stop - start)
+            boundaries.update((start, stop))
+            start = flags.find(required, stop)
+
     result: list[tuple[int, int, IntervalStatus]] = []
-    start = 0
-    while start < size:
+    # Every boundary touches an unavailable run, so an uncovered span here is a
+    # whole observed run even when the two kinds of interruption overlap.
+    for start, stop in pairwise(sorted(boundaries)):
         status = statuses[start]
-        stop = start + 1
-        while stop < size and statuses[stop] == status:
-            stop += 1
-        known = sum(row.last_price is not None for row in observations[start:stop])
-        if status == "observed" and (
-            known < config.minimum_observations
-            or known / (stop - start) < config.minimum_price_coverage
-        ):
-            status = "insufficient_data"
+        if status == "observed":
+            length = stop - start
+            known = length - missing.count(b"\x01", start, stop)
+            if (
+                known < config.minimum_observations
+                or known / length < config.minimum_price_coverage
+            ):
+                status = "insufficient_data"
         if result and result[-1][2] == status:
             result[-1] = (result[-1][0], stop, status)
         else:
             result.append((start, stop, status))
-        start = stop
     return tuple(result)
 
 

@@ -169,6 +169,43 @@ def test_exact_coverage_qualifies_on_the_coarse_grid_and_during_refinement(
     )
 
 
+def test_refinement_preserves_sequential_choices_across_batches() -> None:
+    np = pytest.importorskip("numpy")
+    from regimex.backends.multiscale_segments import _refine_cuts, _required_prices
+    from regimex.directions import AnalysisConfig
+
+    size, width, stride = 512, 8, 8
+    rng = np.random.default_rng(353)
+    steps = np.arange(size)
+    observed = rng.random(size) > 0.1
+    prices = np.cumsum(rng.standard_normal(size))
+    x, y = steps * observed, np.where(observed, prices, 0)
+    moments = np.column_stack((observed, x, y, x * x, x * y, y * y))
+    prefix = np.vstack((np.zeros(6), moments.cumsum(axis=0)))
+    counts = _required_prices(size, AnalysisConfig(minimum_price_coverage=0.5), False)
+    coarse = list(range(0, size + 1, 16))
+    expected = coarse.copy()
+
+    def error(start: int, stop: int) -> float:
+        present = observed[start:stop]
+        if present.sum() < counts[stop - start]:
+            return float("inf")
+        coordinates = steps[start:stop][present]
+        measurements = prices[start:stop][present]
+        fit = np.polyval(np.polyfit(coordinates, measurements, 1), coordinates)
+        return float(np.square(measurements - fit).sum())
+
+    for index in range(1, len(expected) - 1):
+        left, center, right = expected[index - 1 : index + 2]
+        choices = range(max(left + width, center - stride), min(right - width, center + stride) + 1)
+        expected[index] = min(choices, key=lambda cut: error(left, cut) + error(cut, right))
+
+    actual = coarse.copy()
+    _refine_cuts(prefix, actual, width, stride, counts)
+    assert actual == expected
+    assert actual != coarse
+
+
 def test_training_weights_respect_unavailable_steps_and_each_instrument(
     adaptive: ModuleType,
 ) -> None:
