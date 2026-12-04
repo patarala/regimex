@@ -726,7 +726,7 @@ def _decode_block(
 def _score_values(
     probabilities: NDArray[np.float32] | NDArray[np.float64], size: int
 ) -> NDArray[np.float64]:
-    scores = np.asarray(probabilities)
+    scores: NDArray[np.float32 | np.float64] = np.asarray(probabilities)
     if scores.shape != (size, len(DIRECTION_NAMES)):
         raise ValueError("scores must have one row per observation and one column per direction")
     if scores.dtype.kind not in "fiu":
