@@ -263,7 +263,7 @@ def test_stale_worker_unwinds_after_cancelled_analysis_is_deleted(
         )
         raise stale_error()
 
-    monkeypatch.setattr(database, "get_analysis_internal", stale_read)
+    monkeypatch.setattr(database, "analysis_inputs", stale_read)
     result = value.run_analysis(identity)
     assert result is not None and result.state == "cancelled"
     assert value.run_analysis(identity) is None
