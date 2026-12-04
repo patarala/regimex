@@ -480,7 +480,10 @@ test("workspace arrivals require owner-scoped histories, successful writes and f
   }));
   const assets = {
     "index.html": '<script src="/assets/app.js"></script><link rel="stylesheet" href="/assets/app.css">',
-    "app.js": 'import { view } from "./ui.js";', "app.css": "body {}", "ui.js": "export const view = 1;",
+    "app.js": 'import {$, view} from "./ui.js";\nconst training = () => import("./training.js");',
+    "app.css": "body {}",
+    "ui.js": 'export {\n  $, view\n} from "./views.js";\nexport * from "./colors.js";',
+    "views.js": "export const $ = 1, view = 2;", "colors.js": "export const accent = 3;",
     "analysis-workspace.js": 'import { view } from "./ui.js";',
   };
   const digests = Object.fromEntries(Object.entries(assets).map(([name, text]) =>
@@ -553,7 +556,9 @@ test("workspace arrivals require owner-scoped histories, successful writes and f
       return { status, timings: { duration: 12 }, json: () => value };
     };
     client.default();
-    assert.deepEqual(fetched, ["index.html", "app.js", "app.css", "ui.js", "analysis-workspace.js"]);
+    assert.deepEqual(fetched, [
+      "index.html", "app.js", "app.css", "ui.js", "views.js", "colors.js", "analysis-workspace.js",
+    ]);
   }
   run();
   assert.deepEqual(metrics.get("workspace_users_completed"), [1]);

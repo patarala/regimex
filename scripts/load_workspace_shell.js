@@ -4,6 +4,7 @@ import crypto from "k6/crypto";
 import { SharedArray } from "k6/data";
 
 const [digests] = new SharedArray("installed shell digests", () => [JSON.parse(open(__ENV.REGIMEX_LOAD_ASSETS))]);
+const staticDependencies = /^\s*(?:import\s*|(?:import|export)\b[\w$\s{},*]+\bfrom\s*)["']\.\/([\w-]+\.js)["']/gm;
 
 function checked(response, name, mime) {
   if (response.status !== 200 || response.headers["Content-Type"]?.split(";")[0] !== mime ||
@@ -30,8 +31,7 @@ function fetchGraph(origin, user, roots, loaded) {
       checked(response, name, isScript ? "text/javascript" : "text/css");
       loaded.add(name);
       if (isScript) {
-        const imports = /^\s*import\s+(?:(?:[\w\s{},*]+)\s+from\s*)?["']\.\/([\w-]+\.js)["']/gm;
-        for (const match of response.body.matchAll(imports)) pending.push(match[1]);
+        for (const match of response.body.matchAll(staticDependencies)) pending.push(match[1]);
       }
     });
   }
