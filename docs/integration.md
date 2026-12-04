@@ -79,9 +79,12 @@ In Connections, the last-used timestamp of an integration key updates at most on
 2. Send the export to `POST /api/v1/integration/analysis-intake` with an
    `Idempotency-Key`. This takes one request from the connection and subject
    budgets, and requires both `upload` and `analyze` scopes. A successful
-   response contains the accepted `snapshot` and its `analysis`. Check their IDs,
-   source, run and content hashes against the submitted export. The active model
-   is resolved when the analysis is accepted.
+   response contains the accepted `snapshot` and its `analysis`.
+   Both must carry the same Regimex `snapshot_id`. Check each response's
+   `source_id`, `run_id` and `source_snapshot_id` against the export's
+   `source` object. Both `snapshot.content_sha256` and
+   `analysis.snapshot_sha256` must match the export's `content_sha256`.
+   Regimex resolves the active model when it accepts the analysis.
 3. Retry a lost response with the same key. To retry a failed or cancelled
    classification, send the same export with `?retry_of=<analysis-id>` and a
    new key for that attempt. A submission failure may leave its valid snapshot
@@ -111,8 +114,10 @@ selected run before serving the requested content. Match the result's model
 to `analysis.json` and verify its `inference_runtime` against the pinned
 `inference_policy_sha256`. For this digest, serialize the runtime object with
 sorted keys, compact separators and ASCII escaping, append a newline, then
-hash the UTF-8 bytes with SHA-256. A pending analysis returns
-`409 result_pending`, and requesting an absent report on a successful analysis
+hash the UTF-8 bytes with SHA-256. Delivery returns `409 result_pending`
+whenever there is no committed successful result, including after failure or
+cancellation. Read `job.state` before deciding whether to poll again.
+Requesting an absent report on a successful analysis
 returns `404 report_unavailable`. An unknown analysis returns `404 not_found`.
 The individual `/result` and `/report` routes are also available. The JSON
 download and the ZIP's `result.json` contain identical bytes. The service's

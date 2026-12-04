@@ -39,9 +39,11 @@ uv run --locked regimex analyze --analysis-id ANALYSIS_UUID --output var/analysi
 
 The CLI retries a status check, download or idempotent submission up to twice
 after a connection failure or a temporary HTTP response (408, 429, 502, 503 or 504). Snapshot retries reuse the exact export. Analysis and training retries
-reuse the original operation key. The CLI honors `Retry-After` within the overall time limit. Waiting stops after 300 seconds
-by default. Use `--timeout SECONDS` to change it. An accepted analysis
-continues on the server after you stop waiting.
+reuse the original operation key. Both commands honor `Retry-After` within
+their overall time limit. By default, `analyze` allows 300 seconds for
+submission, polling and download. `submit-training` allows 30 seconds for
+submission and returns the run link. Use `--timeout SECONDS` to set the
+limit for either command. Accepted jobs continue on the server.
 
 To use the predictions in another program or a multi-experiment report, choose
 `--format json`. You can request JSON on the initial submission or download it
@@ -51,9 +53,8 @@ the inference settings against the pinned policy digest and checks the instrumen
 and step count when the snapshot records them. On an initial submission it also
 compares the full source identity, instrument definitions and time grid with
 the original export. HTML downloads must identify the requested report attachment.
-The offline report shows the SHA-256 of the canonical
-result JSON. You can reformat the file while preserving that digest. Keep
-numeric values as written, including the distinction between `1` and `1.0`.
+The offline report shows the SHA-256 of the canonical result JSON.
+To compare that hash with `sha256sum`, use the JSON file as downloaded.
 
 ```sh
 uv run --locked regimex analyze --analysis-id ANALYSIS_UUID --format json --output var/result.json

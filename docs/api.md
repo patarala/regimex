@@ -99,7 +99,7 @@ acceptance.
 | `POST /validate` with export JSON | Validates without storing or running a model |
 | `POST /snapshots` with export JSON | Saves an owned immutable snapshot |
 | `GET /snapshots/{id}` | Snapshot metadata |
-| `GET /snapshots/{id}/export` | Original export |
+| `GET /snapshots/{id}/export` | Validated export as JSON, with its original `content_sha256`. Whitespace and property order can differ from the upload. |
 | `POST /analyses` | Queues an analysis and returns `202` with polling links |
 | `GET /analyses/{id}` | Analysis status and available result/report links |
 | `GET /jobs/{id}` | Job state and error information |
@@ -421,7 +421,7 @@ administrator:
 | `GET /training-runs/{id}/attempts` | Unsuccessful training attempts, newest first, with outcome, end time, failure reason, measurement count and sampled history. |
 | `GET /training-runs/{id}/metrics` | Selected seed, validation interval macro-F1 and the history saved by the backend. Returns `409` until the run succeeds. |
 | `GET /training-runs/{id}/validation-score` | Model version and verified validation interval macro-F1. Mixed fits also identify the checkpoint selection protocol. |
-| `GET /training-runs/{id}/validation-comparison?other_run_id=UUID` | Paired interval macro-F1 difference (other minus first) for the owner's saved validation evaluations. Returns a 95% percentile interval for matching populations with at least two experiments, or a reason it is unavailable. |
+| `GET /training-runs/{id}/validation-comparison?other_run_id=UUID` | Paired interval macro-F1 difference (other minus first) for the owner's saved validation evaluations. |
 | `GET /training-runs/{id}/actions` | Paginated validation evaluations on the run's references and publication jobs for its model. An imported run matches the validation population and reference digests recorded in its bundle. `include_final=true` also returns test evaluations of that model on the run's reserved benchmark, identified by `final_benchmark_id`. |
 
 Send `{"run_ids":["RUN_UUID"],"archived":true}` to archive a selection, or
@@ -430,6 +430,12 @@ identify a distinct run owned by the administrator. If any run is still
 queued, running or cancelling, the entire request returns `409`.
 The list and detail responses include `archived_at`, which is null for a
 current run. Archiving keeps the run URL, weights and publication status.
+
+An `available` validation comparison includes both scores and their difference.
+Its 95% paired `percentile_interval` can still be null. A pooled score needs
+at least two experiments for resampling. An equal-source score needs at least
+two experiments per source, with labeled intervals in each source in every
+bootstrap draw.
 
 Newly completed training jobs include `validation_segment_macro_f1` in their
 `output`. The validation-score endpoint also identifies the selection protocol
