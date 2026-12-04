@@ -1,5 +1,5 @@
-/- The strict scanner and typed validator can report different errors. Preserve
-   the scanner's error priority even when the typed validator runs first.
+/- In parse_snapshot_upload the strict scanner and typed validator can report
+   different errors. Preserve the scanner's priority when the typed validator runs first.
    The production condition checks byte equality with a typed writer. Its
    certificate is valid because ExportV2 has fixed keys and finite numbers. -/
 namespace Regimex.ExportValidation

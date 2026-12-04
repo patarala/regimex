@@ -29,7 +29,7 @@ from pathlib import Path, PurePosixPath
 from typing import BinaryIO, NamedTuple
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
 
-SOURCE_DIRECTORIES = {".github", "deploy", "docs", "schemas", "scripts", "src", "tests"}
+SOURCE_DIRECTORIES = {".github", "deploy", "docs", "proofs", "schemas", "scripts", "src", "tests"}
 SOURCE_FILES = {
     ".dockerignore",
     ".editorconfig",

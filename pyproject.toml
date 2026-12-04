@@ -79,7 +79,7 @@ packages = ["src/regimex"]
 
 [tool.hatch.build.targets.sdist]
 include = [
-  "/src", "/tests", "/schemas", "/docs", "/deploy", "/scripts",
+  "/src", "/tests", "/schemas", "/docs", "/deploy", "/scripts", "/proofs",
   "/README.md", "/AGENTS.md", "/LICENSE", "/pyproject.toml", "/uv.lock",
   "/.python-version", "/Dockerfile", "/.dockerignore", "/compose.yaml", "/compose.s3.yaml",
   "/compose.cluster.yaml",
