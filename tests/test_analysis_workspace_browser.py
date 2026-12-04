@@ -34,7 +34,8 @@ def test_retry_validation_from_the_file_status(browser: Any) -> None:
         )
         feedback = page.get_by_role("status").filter(has=page.locator("#file-summary"))
         expect(feedback).to_contain_text("Service restarting.")
-        page.get_by_role("button", name="Retry validation").press("Enter")
+        with page.expect_request(ORIGIN + "/api/v1/validate"):
+            page.get_by_role("button", name="Retry validation").press("Enter")
         expect(feedback).to_contain_text("Checking export…")
         expect(page.locator("#file-name")).to_be_focused()
         expect(page.locator("#classify")).to_be_disabled()
@@ -472,14 +473,12 @@ def test_compare_selected_keeps_both_runs_through_a_status_retry(browser: Any) -
         page.clock.install()
         page.goto(ORIGIN)
         page.get_by_role("button", name="Show 2 analyses").click()
-        for checkbox in page.get_by_role("checkbox").all():
-            checkbox.check()
+        page.get_by_role("checkbox", name="Select model-a,").check()
+        page.get_by_role("checkbox", name="Select model-b,").check()
         page.get_by_role("button", name="Compare selected").click()
         expect(page.locator("#job-guidance")).to_contain_text("Retrying automatically")
         page.clock.fast_forward(1500)
-        expect(page.frame_locator("#comparison-preview").get_by_text("Pair")).to_be_visible(
-            timeout=2000
-        )
+        expect(page.frame_locator("#comparison-preview").get_by_text("Pair")).to_be_visible()
         expect(page).to_have_url(f"{ORIGIN}/?analysis={first}&compare={other}")
     finally:
         page.close()

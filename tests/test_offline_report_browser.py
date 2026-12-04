@@ -1142,6 +1142,8 @@ def test_cli_report_without_plotly_retains_tables_and_provenance(
 def test_blind_report_pages_original_observations_without_plotly(
     browser: Any, tmp_path: Path
 ) -> None:
+    from playwright.sync_api import expect
+
     from regimex.market_export import sample_snapshot
     from regimex.visualization import review_reference
 
@@ -1153,14 +1155,12 @@ def test_blind_report_pages_original_observations_without_plotly(
         page.goto((tmp_path / "blind" / "index.html").as_uri())
         page.get_by_text("Observed prices by step").click()
         rows = page.locator("#price-rows tr")
-        assert rows.count() == 100
+        expect(rows).to_have_count(100)
         page.get_by_role("button", name="Next steps").click()
-        assert rows.count() == 28
-        assert rows.first.locator("td").first.inner_text() == "100"
-        assert rows.last.locator("td").first.inner_text() == "127"
-        assert page.get_by_role("button", name="Previous steps").evaluate(
-            "button => button === document.activeElement"
-        )
+        expect(rows).to_have_count(28)
+        expect(rows.first.locator("td").first).to_have_text("100")
+        expect(rows.last.locator("td").first).to_have_text("127")
+        expect(page.get_by_role("button", name="Previous steps")).to_be_focused()
         assert page.locator("#intervals tr").count() == 0
     finally:
         page.close()
@@ -1210,6 +1210,7 @@ def test_analysis_preview_keeps_units_intervals_and_download_without_runtime(
 def test_saved_analysis_values_are_paged_and_follow_interval_selection(
     browser: Any, tmp_path: Path
 ) -> None:
+    from playwright.sync_api import expect
     from test_analysis_report import digest, report_inputs
 
     from regimex.application.report import render_analysis_report
@@ -1224,21 +1225,19 @@ def test_saved_analysis_values_are_paged_and_follow_interval_selection(
         page.goto(target.as_uri())
         details = page.locator("#observation-values")
         rows = details.locator("tbody tr")
-        assert rows.count() == 0
+        expect(rows).to_have_count(0)
         details.locator("summary").click()
-        assert rows.count() == 50
+        expect(rows).to_have_count(50)
         details.get_by_role("button", name="Next steps").click()
-        assert rows.first.locator("th").inner_text() == "50"
+        expect(rows.first.locator("th")).to_have_text("50")
         details.get_by_role("button", name="Next steps").click()
-        assert rows.count() == 8
-        assert rows.last.locator("th").inner_text() == "107"
-        assert details.get_by_role("button", name="Previous steps").evaluate(
-            "node => node === document.activeElement"
-        )
+        expect(rows).to_have_count(8)
+        expect(rows.last.locator("th")).to_have_text("107")
+        expect(details.get_by_role("button", name="Previous steps")).to_be_focused()
         page.get_by_role("button", name="Inspect B/Q steps [2, 4)", exact=True).click()
-        assert rows.first.locator("th").inner_text() == "0"
+        expect(rows.first.locator("th")).to_have_text("0")
         assert page.locator("#values-caption").inner_text().startswith("B/Q")
         details.locator("summary").click()
-        page.wait_for_function("document.querySelector('#values-body').childElementCount === 0")
+        expect(rows).to_have_count(0)
     finally:
         page.close()

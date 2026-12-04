@@ -149,7 +149,7 @@ jobs:
           REGIMEX_REQUIRE_BROWSER_TESTS: "1"
         run: uv run --locked --all-extras --group queue-test --group service-test --group browser-test python tests/support/run_storage_tests.py --binary "$REGIMEX_TEST_SEAWEEDFS_BIN" --tls -- python -m pytest
       - name: Check types with scientific dependencies
-        run: uv run --locked --extra ml --extra viz --extra service --extra s3 --group service-test mypy src tests
+        run: uv run --locked --all-extras --all-groups mypy src tests
 
   service-container:
     name: Persistent HTTPS service deployment
