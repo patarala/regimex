@@ -626,7 +626,7 @@ model restoration. See the [usage guide](usage.md).
 A `409` can mean changed content under an existing key, an outdated revision or
 a conflict with the current job state. Read the error code and message before
 resubmitting. A `503 capacity_limit` with `Retry-After` means this API process
-is handling its maximum number of active requests. Wait for the indicated
+could not admit the request within its queue or wait limit. Wait for the indicated
 delay. For an integration rate limit (`429`, `rate_limit`), wait for
 `Retry-After`. A storage quota refusal (`429`, `storage_quota_exceeded`) requires
 freeing storage or raising the quota. For other capacity limits, read the

@@ -212,8 +212,10 @@ have different working directories.
 | `REGIMEX_SESSION_TTL_SECONDS` | 1,800 seconds, absolute expiry |
 | `REGIMEX_HTTP_HEADER_TIMEOUT_SECONDS` | 10 seconds; range 1–60 |
 | `REGIMEX_HTTP_BODY_TIMEOUT_SECONDS` | 30 seconds; range 1–300 |
-| `REGIMEX_HTTP_CONCURRENCY_LIMIT` | 8 active requests per API process, minimum 2. Static assets and liveness bypass the limit. One additional slot is reserved for readiness when the ordinary slots are busy. |
-| `REGIMEX_HTTP_CONNECTION_LIMIT` | Active request limit + 24 (32 by default), minimum 2. Uvicorn returns 503 when the number of open connections or tasks reaches this threshold. |
+| `REGIMEX_HTTP_CONCURRENCY_LIMIT` | 8 active requests per API process, minimum 2. Workspace HTML, static assets and liveness bypass the limit. One additional slot is reserved for readiness when the ordinary slots are busy. |
+| `REGIMEX_HTTP_QUEUE_LIMIT` | 128 additional requests per API process may wait up to 2 s for an active slot. Set to 0 for immediate refusal. At most one active batch of large or streaming uploads may wait. |
+| `REGIMEX_HTTP_CONNECTION_LIMIT` | Defaults to the larger of 800 or active limit + queue limit + 24. Minimum explicit value 2. Uvicorn also counts idle keep-alive connections. The default allows 120 cold browser sessions with six sockets each. An explicit lower value can cause an HTTP 503 before the application sees the request. |
+| `REGIMEX_DATABASE_READ_POOL_SIZE` | Up to 8 PostgreSQL sessions per API process for frequent workspace reads. Allow additional database connections for writes, workers and health checks when sizing replicas. |
 | `REGIMEX_MAX_SESSIONS_PER_TOKEN` | 8 |
 | `REGIMEX_MAX_PENDING_PER_OWNER` / `REGIMEX_MAX_ADMIN_PENDING_PER_OWNER` | 8 / 4 |
 | `REGIMEX_MAX_GENERATION_EXPERIMENTS` | 128 |

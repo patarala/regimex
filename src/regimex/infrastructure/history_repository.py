@@ -114,7 +114,7 @@ class HistoryRepository:
             LEFT JOIN regimex_operations o ON o.operation_id=a.operation_id
             ORDER BY p.created_at DESC, p.analysis_id DESC NULLS LAST, p.snapshot_id DESC
         """
-        with self.database.connection() as connection:
+        with self.database.read_connection(single_statement=True) as connection:
             rows = connection.execute(
                 query, [*filter_parameters, *scope_parameters, limit, offset]
             ).fetchall()

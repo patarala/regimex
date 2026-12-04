@@ -289,12 +289,19 @@ def test_https_server_rejects_a_readable_private_key_before_startup(tmp_path: Pa
 
 
 @pytest.mark.parametrize(
-    ("active_limit", "connection_limit", "expected"),
-    [(None, None, 32), ("16", None, 40), ("6", "18", 18)],
+    ("active_limit", "queue_limit", "connection_limit", "expected"),
+    [
+        (None, None, None, 800),
+        ("16", "10", None, 800),
+        ("16", "800", None, 840),
+        ("8", "0", None, 800),
+        ("6", None, "18", 18),
+    ],
 )
 def test_server_installs_intake_deadlines_without_automatic_protocol_selection(
     monkeypatch: pytest.MonkeyPatch,
     active_limit: str | None,
+    queue_limit: str | None,
     connection_limit: str | None,
     expected: int,
 ) -> None:
@@ -313,6 +320,7 @@ def test_server_installs_intake_deadlines_without_automatic_protocol_selection(
     monkeypatch.setattr(uvicorn, "run", run)
     for variable, value in (
         ("REGIMEX_HTTP_CONCURRENCY_LIMIT", active_limit),
+        ("REGIMEX_HTTP_QUEUE_LIMIT", queue_limit),
         ("REGIMEX_HTTP_CONNECTION_LIMIT", connection_limit),
     ):
         if value is None:

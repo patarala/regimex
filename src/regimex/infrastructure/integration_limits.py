@@ -136,5 +136,6 @@ def check_pending(
     assert row is not None
     if cast(int, row[0]) >= maximum:
         raise CapacityExceeded(
-            "This integration connection has reached its pending analysis limit."
+            "The analysis queue for this integration connection is full. "
+            "Wait for an analysis to finish and retry."
         )

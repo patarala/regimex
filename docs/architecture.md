@@ -164,10 +164,23 @@ same CPUs.
 If upload or polling latency rises while workers have spare capacity, measure
 the API and database separately. Each API process admits up to
 `REGIMEX_HTTP_CONCURRENCY_LIMIT` active requests. A request holds its slot
-until the response finishes. Static assets and the liveness probe bypass
-this limit. When ordinary slots fill, one extra readiness probe can still reach
-the database. Additional requests receive `503 capacity_limit` with `Retry-After`.
-Before raising the limit, check memory use and database connections under load.
+until the response finishes. The workspace HTML, static assets and liveness
+probe bypass this limit. Concurrent requests for the same installed browser
+module share a file lookup. Later visits revalidate the file. When ordinary
+slots fill, one extra readiness probe can still reach
+the database. Ordinary requests arriving together can wait up to two seconds
+for an active slot. Readers and submitters acquire slots in arrival order.
+The queue holds up to `REGIMEX_HTTP_QUEUE_LIMIT` requests. Requests with more
+than 4 KiB of declared body data or a streaming upload share a smaller allowance
+within that queue, equal to one batch of active requests. The application reads
+their bodies only after admission. When the queue is full or the wait expires,
+the API returns `503 capacity_limit` with `Retry-After`.
+
+Each API process reuses read-only PostgreSQL connections for frequent session,
+history and analysis reads. Each checkout still checks the restore state.
+Session revocation and ownership checks consult the database on each request.
+The pool has a separate connection budget. Before raising either limit, check
+memory, database connections and latency under a representative load.
 If Uvicorn logs `Exceeded concurrency limit`, it has reached the separate
 `REGIMEX_HTTP_CONNECTION_LIMIT`, which also counts idle keep-alive sockets.
 When a submission returns `429 capacity_limit` because the queue

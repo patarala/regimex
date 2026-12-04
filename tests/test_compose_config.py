@@ -48,6 +48,7 @@ def test_effective_compose_storage(compose: list[str], s3: bool) -> None:
         REGIMEX_ADMIN_STOP_SECONDS="37",
         REGIMEX_MAINTENANCE_STOP_SECONDS="38",
         REGIMEX_HTTP_CONCURRENCY_LIMIT="6",
+        REGIMEX_HTTP_QUEUE_LIMIT="12",
         REGIMEX_HTTP_CONNECTION_LIMIT="20",
         REGIMEX_S3_ENDPOINT_URL="https://store.example.org",
         REGIMEX_S3_BUCKET="experiments",
@@ -72,6 +73,7 @@ def test_effective_compose_storage(compose: list[str], s3: bool) -> None:
     api = services["api"]
     assert api["environment"]["REGIMEX_PUBLIC_ORIGIN"] == "https://localhost:12443"
     assert api["environment"]["REGIMEX_HTTP_CONCURRENCY_LIMIT"] == "6"
+    assert api["environment"]["REGIMEX_HTTP_QUEUE_LIMIT"] == "12"
     assert api["environment"]["REGIMEX_HTTP_CONNECTION_LIMIT"] == "20"
     assert str(api["ports"][0]["published"]) == "12443"
     standby = services["api-standby"]

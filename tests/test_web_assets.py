@@ -1,6 +1,8 @@
 """The browser can fetch every packaged module through the real asset routes."""
 
+import asyncio
 import hashlib
+import threading
 from importlib.resources import files
 from pathlib import Path
 from typing import BinaryIO
@@ -60,6 +62,50 @@ def test_mixed_market_example_is_a_valid_snapshot() -> None:
         snapshot = parse_export_v2(response.content)
         assert snapshot.time_grid.step_count == 256
         assert [item.instrument_id for item in snapshot.instruments] == ["ADA/USD"]
+
+
+def test_concurrent_asset_requests_share_io_and_keep_their_own_response_headers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx2
+
+    import regimex.web as web
+
+    entered, finish = threading.Event(), threading.Event()
+    reads: list[str] = []
+
+    def read(name: str) -> tuple[bytes, str]:
+        reads.append(name)
+        entered.set()
+        assert finish.wait(3)
+        return b"content", '"current"'
+
+    monkeypatch.setattr(web, "_read_browser_resource", read)
+    app = FastAPI()
+    install_web_routes(app)
+
+    async def exercise() -> None:
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            path = "/assets/theme.js"
+            cancelled = asyncio.create_task(client.get(path))
+            fresh = asyncio.create_task(client.get(path))
+            cached = asyncio.create_task(client.get(path, headers={"If-None-Match": '"current"'}))
+            try:
+                assert await asyncio.to_thread(entered.wait, 2)
+                cancelled.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await cancelled
+            finally:
+                finish.set()
+            assert (await fresh).content == b"content"
+            assert (await cached).status_code == 304
+            assert reads == ["theme.js"]
+            assert (await client.head(path)).headers["content-length"] == "7"
+            assert reads == ["theme.js", "theme.js"]
+
+    asyncio.run(exercise())
 
 
 def test_running_app_can_serve_a_new_browser_module(

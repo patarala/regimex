@@ -108,7 +108,7 @@ class AuthRepository:
 
     def authenticate_session(self, raw_session: str) -> SessionRecord:
         checksum = session_hash(raw_session)
-        with self.database.connection() as connection:
+        with self.database.read_connection(single_statement=True) as connection:
             row = connection.execute(
                 "SELECT s.session_id,s.created_at,LEAST(s.expires_at,t.expires_at),"
                 "t.token_id,t.owner_id,t.role,t.source_namespace "

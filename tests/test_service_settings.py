@@ -11,12 +11,14 @@ from regimex.service_settings import ServiceSettings
 def test_environment_settings_keep_credentials_private(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("REGIMEX_DATABASE_DSN", "postgresql://user:private-password@localhost/db")
     monkeypatch.setenv("REGIMEX_DATABASE_SCHEMA", "test_service")
+    monkeypatch.setenv("REGIMEX_DATABASE_READ_POOL_SIZE", "3")
     monkeypatch.setenv("REGIMEX_OBJECT_ROOT", "/tmp/regimex-test-objects")
     monkeypatch.setenv("REGIMEX_HEARTBEAT_SECONDS", "2")
     monkeypatch.setenv("REGIMEX_HTTP_HEADER_TIMEOUT_SECONDS", "5")
     monkeypatch.setenv("REGIMEX_HTTP_BODY_TIMEOUT_SECONDS", "20")
     settings = ServiceSettings.from_env()
     assert settings.database_schema == "test_service"
+    assert settings.database_read_pool_size == 3
     assert settings.object_root == Path("/tmp/regimex-test-objects")
     assert settings.heartbeat_seconds == 2
     assert settings.http_header_timeout_seconds == 5
@@ -79,6 +81,8 @@ def test_database_file_and_value_cannot_silently_override_each_other(
         {"public_origin": "https://example.invalid/private/path"},
         {"session_ttl_seconds": 59},
         {"http_concurrency_limit": 1},
+        {"database_read_pool_size": 0},
+        {"http_queue_limit": -1},
         {"http_connection_limit": 1},
         {"http_header_timeout_seconds": 0},
         {"http_header_timeout_seconds": 61},

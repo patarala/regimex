@@ -19,6 +19,7 @@ from uuid import UUID, uuid4
 import procrastinate
 import psycopg
 from psycopg.types.json import Jsonb
+from psycopg_pool import ConnectionPool
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from regimex.contracts import MAX_INPUT_BYTES
@@ -155,6 +156,21 @@ _MODEL_SELECT = (
 )
 
 
+def _visible_models(*, published_only: bool, active_only: bool = False) -> str:
+    query = _MODEL_SELECT
+    if active_only:
+        query += (
+            "JOIN regimex_deployment d ON d.singleton AND d.model_version_id=m.model_version_id "
+        )
+    query += "WHERE m.weights_deletion_id IS NULL"
+    if published_only:
+        query += (
+            " AND EXISTS (SELECT 1 FROM regimex_publication_audit p "
+            "WHERE p.model_version_id=m.model_version_id)"
+        )
+    return query
+
+
 def _schema_name(schema: str) -> str:
     if re.fullmatch(r"[a-z][a-z0-9_]{0,62}", schema) is None:
         raise ValueError("database schema must be a lowercase PostgreSQL identifier")
@@ -188,6 +204,85 @@ class DatabaseRepository:
         self._dsn = dsn
         self.schema = _schema_name(schema)
         self.queue_app = queue_app or create_queue_app(dsn, schema=schema)
+        self._read_pool: ConnectionPool[psycopg.Connection[tuple[object, ...]]] | None = None
+
+    @contextmanager
+    def serve_reads(self, *, max_size: int) -> Iterator[None]:
+        """Keep read sessions within the lifetime of one serving API process."""
+        pool: ConnectionPool[psycopg.Connection[tuple[object, ...]]] = ConnectionPool(
+            self._dsn,
+            kwargs={
+                "options": _connection_options(self.schema) + " -cdefault_transaction_read_only=on",
+                "application_name": service_application_name(self.schema),
+                "connect_timeout": 5,
+                # Resetting a session also drops server-side prepared statements.
+                "prepare_threshold": None,
+            },
+            min_size=1,
+            max_size=max_size,
+            timeout=5,
+            open=False,
+        )
+        with pool:
+            self._read_pool = pool
+            try:
+                yield
+            finally:
+                self._read_pool = None
+
+    @staticmethod
+    def _require_ready(
+        connection: psycopg.Connection[tuple[object, ...]], *, autocommit: bool = False
+    ) -> None:
+        # Check before opening the caller's transaction so maintenance can
+        # select its own isolation level. Restores never overwrite a live DB.
+        connection.autocommit = True
+        try:
+            state = connection.execute(
+                "SELECT ready FROM regimex_restore_state WHERE singleton"
+            ).fetchone()
+        except psycopg.errors.UndefinedTable as exc:
+            raise ServiceError(
+                "schema_unavailable", "Apply service migrations before serving requests.", 503
+            ) from exc
+        if state != (True,):
+            raise ServiceError("restore_incomplete", "Offline restoration has not completed.", 503)
+        connection.autocommit = autocommit
+
+    @contextmanager
+    def read_connection(
+        self, *, single_statement: bool = False
+    ) -> Iterator[psycopg.Connection[tuple[object, ...]]]:
+        """Borrow a session for a short read. Writers and lock owners use connection()."""
+        if self._read_pool is None:
+            with self.connection() as connection:
+                yield connection
+            return
+        for attempt in range(2):
+            with self._read_pool.connection() as connection:
+                try:
+                    self._require_ready(connection, autocommit=single_statement)
+                except psycopg.OperationalError:
+                    # The restore check also probes idle sockets. Only reconnect
+                    # before handing a session to a caller.
+                    if attempt == 0 and connection.closed:
+                        continue
+                    raise
+                try:
+                    if single_statement:
+                        yield connection
+                    else:
+                        with connection.transaction():
+                            yield connection
+                finally:
+                    # Finish the reset before another owner receives the session.
+                    if not connection.closed:
+                        try:
+                            connection.autocommit = True
+                            connection.execute("DISCARD ALL")
+                        except psycopg.Error:
+                            connection.close()
+                return
 
     @contextmanager
     def connection(
@@ -200,22 +295,7 @@ class DatabaseRepository:
             application_name=service_application_name(self.schema),
             connect_timeout=5,
         ) as connection:
-            # Check before opening the caller's transaction so maintenance can
-            # select its own isolation level. Restores never overwrite a live DB.
-            connection.autocommit = True
-            try:
-                state = connection.execute(
-                    "SELECT ready FROM regimex_restore_state WHERE singleton"
-                ).fetchone()
-            except psycopg.errors.UndefinedTable as exc:
-                raise ServiceError(
-                    "schema_unavailable", "Apply service migrations before serving requests.", 503
-                ) from exc
-            if state != (True,):
-                raise ServiceError(
-                    "restore_incomplete", "Offline restoration has not completed.", 503
-                )
-            connection.autocommit = False
+            self._require_ready(connection)
             yield connection
 
     def migrate(self) -> None:
@@ -518,7 +598,7 @@ class DatabaseRepository:
         return record
 
     def get_snapshot_internal(self, snapshot_id: UUID) -> SnapshotRecord:
-        with self.connection() as connection:
+        with self.read_connection(single_statement=True) as connection:
             return self._snapshot(connection, snapshot_id)
 
     @staticmethod
@@ -544,7 +624,7 @@ class DatabaseRepository:
     ) -> tuple[SnapshotRecord, ...]:
         if not snapshot_ids:
             return ()
-        with self.connection() as connection:
+        with self.read_connection(single_statement=True) as connection:
             rows = connection.execute(
                 f"SELECT {_SNAPSHOT_COLUMNS} FROM unnest(%s::uuid[]) "
                 "WITH ORDINALITY AS requested(id, pos) "
@@ -574,7 +654,7 @@ class DatabaseRepository:
         self, principal: Principal, *, limit: int = 100, offset: int = 0
     ) -> tuple[SnapshotRecord, ...]:
         self._page(limit, offset)
-        with self.connection() as connection:
+        with self.read_connection(single_statement=True) as connection:
             query = f"SELECT {_SNAPSHOT_COLUMNS} FROM regimex_snapshots s WHERE owner_id=%s"
             parameters: list[object] = [principal.owner_id]
             if principal.role == "integration":
@@ -680,7 +760,7 @@ class DatabaseRepository:
         return _model_record(row)
 
     def get_model(self, model_version_id: str) -> ModelRecord:
-        with self.connection() as connection:
+        with self.read_connection(single_statement=True) as connection:
             return self._model(connection, model_version_id)
 
     def get_active_model(self) -> ModelRecord | None:
@@ -698,17 +778,36 @@ class DatabaseRepository:
         published_only: bool = False,
     ) -> tuple[ModelRecord, ...]:
         self._page(limit, offset)
-        with self.connection() as connection:
-            query = _MODEL_SELECT + "WHERE weights_deletion_id IS NULL"
-            if published_only or principal.role != "admin":
-                query += (
-                    " AND EXISTS (SELECT 1 FROM regimex_publication_audit p "
-                    "WHERE p.model_version_id=m.model_version_id)"
-                )
+        query = _visible_models(published_only=published_only or principal.role != "admin")
+        with self.read_connection(single_statement=True) as connection:
             rows = connection.execute(
                 query + " ORDER BY model_version_id LIMIT %s OFFSET %s", (limit, offset)
             ).fetchall()
         return tuple(_model_record(row) for row in rows)
+
+    def model_catalog(
+        self, principal: Principal, *, limit: int, offset: int, published_only: bool
+    ) -> tuple[tuple[ModelRecord, ...], str | None]:
+        self._page(limit, offset)
+        page = _visible_models(published_only=published_only or principal.role != "admin")
+        active = _visible_models(published_only=principal.role != "admin", active_only=True)
+        with self.read_connection(single_statement=True) as connection:
+            rows = connection.execute(
+                f"SELECT false AS active, page.* FROM ({page} ORDER BY model_version_id "
+                f"LIMIT %s OFFSET %s) page UNION ALL "
+                f"SELECT true, current.* FROM ({active}) current "
+                "ORDER BY active, model_version_id",
+                (limit, offset),
+            ).fetchall()
+        items = []
+        active_version = None
+        for row in rows:
+            model = _model_record(row[1:])
+            if row[0]:
+                active_version = model.model_version_id
+            else:
+                items.append(model)
+        return tuple(items), active_version
 
     @staticmethod
     def _published(
@@ -723,7 +822,7 @@ class DatabaseRepository:
         )
 
     def get_model_for_principal(self, principal: Principal, model_version_id: str) -> ModelRecord:
-        with self.connection() as connection:
+        with self.read_connection() as connection:
             model = self._model(connection, model_version_id)
             if principal.role != "admin" and not self._published(
                 connection, model.model_version_id
@@ -1077,7 +1176,7 @@ class DatabaseRepository:
         self, principal: Principal, analysis_id: UUID
     ) -> tuple[AnalysisSummary, bytes]:
         scope, parameters = analysis_scope(principal)
-        with self.connection() as connection:
+        with self.read_connection(single_statement=True) as connection:
             row = connection.execute(
                 f"SELECT {self.summary_columns()},"
                 f"convert_to(a.result::text,'UTF8') {scope} AND a.analysis_id=%s",
@@ -1191,7 +1290,7 @@ class DatabaseRepository:
         return cls._summary_row(row)
 
     def get_analysis_summary(self, principal: Principal, analysis_id: UUID) -> AnalysisSummary:
-        with self.connection() as connection:
+        with self.read_connection(single_statement=True) as connection:
             return self._summary(connection, principal, analysis_id)
 
     def list_analysis_summaries(
@@ -1206,7 +1305,7 @@ class DatabaseRepository:
     ) -> tuple[AnalysisSummary, ...]:
         self._page(limit, offset)
         predicate, filter_parameters = analysis_filters(AnalysisHistoryFilter(q=q, state=state))
-        with self.connection() as connection:
+        with self.read_connection(single_statement=True) as connection:
             query, parameters = self._summary_query(principal)
             if snapshot_id is not None:
                 query += " AND a.snapshot_id=%s"
@@ -1330,7 +1429,7 @@ class DatabaseRepository:
             return self._now(connection)
 
     def get_operation(self, principal: Principal, operation_id: UUID) -> Operation:
-        with self.connection() as connection:
+        with self.read_connection() as connection:
             return self._operation(connection, operation_id, principal=principal)
 
     def get_operation_internal(self, operation_id: UUID) -> Operation:
@@ -1377,7 +1476,7 @@ class DatabaseRepository:
         self, principal: Principal, analysis_id: UUID
     ) -> tuple[AnalysisSummary, AnalysisReportRecord | None]:
         query, parameters = self._summary_query(principal, include_report=True)
-        with self.connection() as connection:
+        with self.read_connection(single_statement=True) as connection:
             row = connection.execute(
                 query + " AND a.analysis_id=%s", [*parameters, analysis_id]
             ).fetchone()

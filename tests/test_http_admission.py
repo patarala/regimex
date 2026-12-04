@@ -25,7 +25,9 @@ def test_overload_precedes_body_reads_and_keeps_static_assets_available() -> Non
     probe_entered, finish_probe = threading.Event(), threading.Event()
 
     async def exercise() -> None:
-        app = create_app(cast("AnalysisAPIService", Readiness()), http_concurrency_limit=2)
+        app = create_app(
+            cast("AnalysisAPIService", Readiness()), http_concurrency_limit=2, http_queue_limit=0
+        )
         finish = asyncio.Event()
 
         async def upload(started: asyncio.Event) -> AsyncIterator[bytes]:
@@ -57,14 +59,17 @@ def test_overload_precedes_body_reads_and_keeps_static_assets_available() -> Non
                 assert refused.headers["retry-after"] == "1"
                 assert refused.headers["connection"] == "close"
                 assert refused.headers["cache-control"] == "no-store"
-                for path in ("/", "/training", "/api/v1/jobs", "/health/models"):
+                for path in ("/api/v1/jobs", "/health/models"):
                     assert (await client.get(path)).status_code == 503
+                page = await client.get("/docs", headers={"Accept": "text/html"})
+                assert page.status_code == 503 and "Reload page" in page.text
+                assert page.headers["retry-after"] == "1"
                 probe = asyncio.create_task(client.get("/health/ready"))
                 assert await asyncio.to_thread(probe_entered.wait, 2)
                 assert (await client.get("/health/ready")).status_code == 503
                 finish_probe.set()
                 assert (await probe).status_code == 200
-                for path in ("/health/live", "/assets/ui.js"):
+                for path in ("/", "/training", "/health/live", "/assets/ui.js"):
                     assert (await client.get(path)).status_code == 200
                 assert (await client.post("/assets/ui.js")).status_code == 503
             finally:
@@ -97,7 +102,7 @@ def test_stream_holds_slot_until_completion_or_cancellation_and_errors_release_i
                 await finish.wait()
             await send({"type": "http.response.body", "body": b"end"})
 
-        admitted = RequestAdmission(application, limit=1)
+        admitted = RequestAdmission(application, limit=1, queue_limit=0)
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=admitted), base_url="http://test"
         ) as client:
@@ -151,5 +156,119 @@ def test_liveness_remains_available_when_the_sync_request_pool_is_busy() -> None
                 assert live.status_code == 200
         finally:
             limiter.total_tokens = original
+
+    asyncio.run(exercise())
+
+
+def test_read_queue_bounds_waiters_and_recovers_after_timeout_and_cancellation() -> None:
+    httpx = pytest.importorskip("httpx2")
+    pytest.importorskip("fastapi")
+    pytest.importorskip("psycopg")
+    from starlette.types import Receive, Scope, Send
+
+    from regimex.api import RequestAdmission
+
+    async def exercise() -> None:
+        started, finish = asyncio.Event(), asyncio.Event()
+        visited: list[str] = []
+
+        async def handler(scope: Scope, receive: Receive, send: Send) -> None:
+            path = scope["path"]
+            visited.append(path)
+            if path == "/stream":
+                started.set()
+                await finish.wait()
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
+
+        admitted = RequestAdmission(handler, limit=1, queue_limit=1, queue_wait_seconds=0.1)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=admitted), base_url="http://test"
+        ) as client:
+
+            async def wait_for_queue() -> None:
+                async with asyncio.timeout(1):
+                    while admitted.waiting != 1:
+                        await asyncio.sleep(0)
+
+            active = asyncio.create_task(client.get("/stream"))
+            await asyncio.wait_for(started.wait(), 1)
+            try:
+                waiting = asyncio.create_task(client.get("/api/v1/first"))
+                await wait_for_queue()
+                assert (await client.get("/api/v1/overflow")).status_code == 503
+                assert (await client.get("/health/ready")).status_code == 200
+                waiting.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await waiting
+                assert (await client.get("/api/v1/timeout")).status_code == 503
+                last = asyncio.create_task(client.get("/api/v1/last"))
+                await wait_for_queue()
+                finish.set()
+                assert (await last).status_code == 200
+            finally:
+                finish.set()
+                await active
+            assert visited == ["/stream", "/health/ready", "/api/v1/last"]
+            assert (await client.get("/api/v1/next")).status_code == 200
+
+    asyncio.run(exercise())
+
+
+def test_upload_backlog_leaves_room_for_submissions_and_reads_in_arrival_order() -> None:
+    httpx = pytest.importorskip("httpx2")
+    pytest.importorskip("fastapi")
+    pytest.importorskip("psycopg")
+    from starlette.types import Receive, Scope, Send
+
+    from regimex.api import RequestAdmission
+
+    async def exercise() -> None:
+        started, finish = asyncio.Event(), asyncio.Event()
+        visited: list[str] = []
+        body_reads: list[str] = []
+
+        async def handler(scope: Scope, receive: Receive, send: Send) -> None:
+            path = scope["path"]
+            visited.append(path)
+            if path == "/stream":
+                started.set()
+                await finish.wait()
+            elif scope["method"] == "POST":
+                await receive()
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
+
+        async def upload(name: str) -> AsyncIterator[bytes]:
+            body_reads.append(name)
+            yield b"payload"
+
+        admitted = RequestAdmission(handler, limit=1, queue_limit=3)
+
+        async def wait_for_count(count: int) -> None:
+            async with asyncio.timeout(1):
+                while admitted.waiting != count:
+                    await asyncio.sleep(0)
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=admitted), base_url="http://test"
+        ) as client:
+            active = asyncio.create_task(client.get("/stream"))
+            await asyncio.wait_for(started.wait(), 1)
+            waiting = [asyncio.create_task(client.post("/upload", content=upload("first")))]
+            try:
+                await wait_for_count(1)
+                assert (await client.post("/excess", content=upload("second"))).status_code == 503
+                waiting.append(asyncio.create_task(client.post("/submit", json={})))
+                await wait_for_count(2)
+                waiting.append(asyncio.create_task(client.get("/status")))
+                await wait_for_count(3)
+                assert body_reads == []
+            finally:
+                finish.set()
+                responses = await asyncio.gather(active, *waiting)
+            assert all(response.status_code == 200 for response in responses)
+            assert visited == ["/stream", "/upload", "/submit", "/status"]
+            assert body_reads == ["first"]
 
     asyncio.run(exercise())

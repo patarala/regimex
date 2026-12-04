@@ -210,7 +210,7 @@ def queue_status(
         raise ValueError("heartbeat freshness must be a positive number of seconds")
     checked_at = datetime.now(UTC)
     try:
-        with repository.connection() as connection:
+        with repository.read_connection() as connection:
             row = connection.execute(
                 "SELECT count(*), count(*) FILTER (WHERE q.slots > "
                 "(SELECT count(*) FROM procrastinate_jobs j "
@@ -233,7 +233,7 @@ def queue_status(
             return QueueStatus(
                 state="busy",
                 checked_at=checked_at,
-                message="Workers are processing other tasks. Waiting for a free slot.",
+                message="All workers are busy. Queued tasks start when a worker is free.",
             )
         return QueueStatus(
             state="available",

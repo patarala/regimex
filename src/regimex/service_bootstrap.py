@@ -1,5 +1,7 @@
 """Construct explicitly configured service components without changing the schema."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 from regimex.service_settings import ServiceSettings
@@ -115,10 +117,18 @@ def create_app() -> FastAPI:
     settings = ServiceSettings.from_env()
     analysis = create_service(settings)
     administration = create_admin_service(settings, analysis)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        with analysis.repository.serve_reads(max_size=settings.database_read_pool_size):
+            yield
+
     app = api_factory(
         analysis,
+        lifespan=lifespan,
         admin_service=administration,
         http_concurrency_limit=settings.http_concurrency_limit,
+        http_queue_limit=settings.http_queue_limit,
         body_timeout_seconds=settings.http_body_timeout_seconds,
         benchmark_service=create_benchmark_service(analysis, administration.repository),
         auth_service=AuthService(AuthRepository(analysis.repository), settings.auth_policy),

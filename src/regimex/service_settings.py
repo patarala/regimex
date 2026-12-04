@@ -13,12 +13,14 @@ from regimex.infrastructure.s3_config import S3Config
 from regimex.storage import open_binary_input
 
 _DEFAULT_WORK_ROOT = Path("var/work")
+DEFAULT_HTTP_QUEUE_LIMIT = 128
 
 
 class ServiceSettings(StrictModel):
     model_config = ConfigDict(hide_input_in_errors=True)
     database_dsn: SecretStr
     database_schema: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,62}$")] = "public"
+    database_read_pool_size: Annotated[int, Field(ge=1)] = 8
     object_root: Path = Path("var/objects")
     object_backend: Literal["local", "s3"] = "local"
     s3: S3Config | None = None
@@ -26,6 +28,7 @@ class ServiceSettings(StrictModel):
     public_origin: Annotated[str, Field(min_length=1, max_length=2048)] = "https://localhost"
     allow_loopback_http: bool = False
     http_concurrency_limit: Annotated[int, Field(ge=2)] = 8
+    http_queue_limit: Annotated[int, Field(ge=0)] = DEFAULT_HTTP_QUEUE_LIMIT
     http_connection_limit: Annotated[int, Field(ge=2)] | None = None
     http_header_timeout_seconds: Annotated[int, Field(ge=1, le=60)] = 10
     http_body_timeout_seconds: Annotated[int, Field(ge=1, le=300)] = 30
@@ -88,8 +91,11 @@ class ServiceSettings(StrictModel):
 
     @property
     def transport_limit(self) -> int:
-        # Uvicorn also counts idle keep-alive sockets from browsers loading the workspace.
-        return self.http_connection_limit or self.http_concurrency_limit + 24
+        # A cold workspace opens several sockets per browser. Idle connections
+        # must not consume the admission budget needed for authenticated requests.
+        return self.http_connection_limit or max(
+            800, self.http_concurrency_limit + self.http_queue_limit + 24
+        )
 
     @property
     def auth_policy(self) -> AuthPolicy:
@@ -164,7 +170,9 @@ class ServiceSettings(StrictModel):
             raise ValueError("REGIMEX_S3 settings require REGIMEX_OBJECT_BACKEND=s3")
         for name in (
             "max_object_bytes",
+            "database_read_pool_size",
             "http_concurrency_limit",
+            "http_queue_limit",
             "http_connection_limit",
             "http_header_timeout_seconds",
             "http_body_timeout_seconds",

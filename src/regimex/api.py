@@ -19,7 +19,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from psycopg import Error as DatabaseError
 from pydantic import AwareDatetime, BaseModel, JsonValue, TypeAdapter
 from starlette.exceptions import HTTPException
-from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from starlette.types import ASGIApp, Lifespan, Message, Receive, Scope, Send
 
 from regimex import __version__
 from regimex.access_contracts import IntegrationConnectionView
@@ -59,8 +59,10 @@ from regimex.service_contracts import (
     SnapshotRecord,
     Unauthorized,
 )
+from regimex.service_settings import DEFAULT_HTTP_QUEUE_LIMIT
 from regimex.storage import json_bytes
 from regimex.storage_contracts import StorageUsage
+from regimex.web import busy_page, is_workspace_page
 from regimex.web.report_runtime import preview_html
 
 if TYPE_CHECKING:
@@ -143,14 +145,14 @@ class AnalysisAPIService(Protocol):
 
     def cancel_operation(self, principal: Principal, operation_id: UUID) -> Operation: ...
 
-    def list_models(
+    def model_catalog(
         self,
         principal: Principal,
         *,
-        limit: int = 100,
-        offset: int = 0,
-        published_only: bool = False,
-    ) -> tuple[ModelRecord, ...]: ...
+        limit: int,
+        offset: int,
+        published_only: bool,
+    ) -> tuple[tuple[ModelRecord, ...], str | None]: ...
 
     def get_model(self, principal: Principal, model_version_id: str) -> ModelRecord: ...
 
@@ -281,50 +283,111 @@ def _html_report(payload: bytes, *, filename: str | None = None) -> Response:
 
 
 class RequestAdmission:
-    """Reserve capacity before reading a body or starting application work."""
+    """Share a bounded request queue between readers and submitters."""
 
-    def __init__(self, app: ASGIApp, *, limit: int) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        limit: int,
+        queue_limit: int = DEFAULT_HTTP_QUEUE_LIMIT,
+        queue_wait_seconds: float = 2,
+    ) -> None:
         if limit < 1:
             raise ValueError("HTTP request concurrency must be positive")
+        if queue_limit < 0 or not 0 < queue_wait_seconds < float("inf"):
+            raise ValueError("HTTP queue size must be nonnegative and wait must be positive")
         self.app = app
-        self.limit = limit
-        self.active = 0
+        self.slots = asyncio.Semaphore(limit)
+        self.queue_limit = queue_limit
+        self.queue_wait_seconds = queue_wait_seconds
+        self.waiting = 0
+        self.upload_queue_limit = limit
+        self.waiting_uploads = 0
         self.extra_readiness_probe = False
+
+    @staticmethod
+    def _is_upload(scope: Scope) -> bool:
+        # A session exchange or job submission fits within 4 KiB. Bound the number
+        # of larger bodies the HTTP transport may buffer while waiting for ASGI.
+        headers = Request(scope).headers
+        if "transfer-encoding" in headers:
+            return True
+        lengths = headers.getlist("content-length")
+        if not lengths:
+            return scope["method"] not in {"GET", "HEAD", "DELETE", "OPTIONS"}
+        length = lengths[0]
+        return not (
+            len(lengths) == 1
+            and len(length) <= 4
+            and length.isascii()
+            and length.isdecimal()
+            and int(length) <= 4096
+        )
+
+    async def _acquire(self, scope: Scope) -> bool:
+        if not self.slots.locked():
+            await self.slots.acquire()
+            return True
+        if self.waiting >= self.queue_limit or scope["path"].startswith("/health/"):
+            return False
+        upload = self._is_upload(scope)
+        if upload:
+            if self.waiting_uploads >= self.upload_queue_limit:
+                return False
+            self.waiting_uploads += 1
+        self.waiting += 1
+        try:
+            async with asyncio.timeout(self.queue_wait_seconds):
+                await self.slots.acquire()
+            return True
+        except TimeoutError:
+            return False
+        finally:
+            self.waiting -= 1
+            if upload:
+                self.waiting_uploads -= 1
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or (
             scope["method"] in {"GET", "HEAD"}
-            and (scope["path"].startswith("/assets/") or scope["path"] == "/health/live")
+            and (
+                scope["path"].startswith("/assets/")
+                or scope["path"] == "/health/live"
+                or is_workspace_page(scope["path"])
+            )
         ):
             await self.app(scope, receive, send)
             return
-        # Each server worker has one event loop. Checking and reserving a slot
-        # without an await keeps admissions atomic without queueing request bodies.
         # A busy, healthy replica must still be able to answer its load balancer.
         use_probe_slot = (
-            self.active >= self.limit
-            and scope["method"] in {"GET", "HEAD"}
+            scope["method"] in {"GET", "HEAD"}
             and scope["path"] == "/health/ready"
+            and self.slots.locked()
             and not self.extra_readiness_probe
         )
-        if self.active >= self.limit and not use_probe_slot:
-            await JSONResponse(
-                _error("capacity_limit", "The server is handling its maximum number of requests."),
-                status_code=503,
-                headers={"Retry-After": "1", "Connection": "close", "Cache-Control": "no-store"},
-            )(scope, receive, send)
-            return
         if use_probe_slot:
             self.extra_readiness_probe = True
-        else:
-            self.active += 1
+        elif not await self._acquire(scope):
+            headers = {"Retry-After": "1", "Connection": "close", "Cache-Control": "no-store"}
+            message = "The service is busy. Try again in a moment."
+            if (
+                scope["method"] in {"GET", "HEAD"}
+                and not scope["path"].startswith(("/api/", "/health/"))
+                and "text/html" in Request(scope).headers.get("accept", "")
+            ):
+                response: Response = busy_page(headers)
+            else:
+                response = JSONResponse(_error("capacity_limit", message), 503, headers=headers)
+            await response(scope, receive, send)
+            return
         try:
             await self.app(scope, receive, send)
         finally:
             if use_probe_slot:
                 self.extra_readiness_probe = False
             else:
-                self.active -= 1
+                self.slots.release()
 
 
 class BoundedJSONBody:
@@ -533,17 +596,20 @@ class _API(FastAPI):
 def create_app(
     service: AnalysisAPIService,
     *,
+    lifespan: Lifespan[FastAPI] | None = None,
     admin_service: AdminAPIService | None = None,
     benchmark_service: BenchmarkAPIService | None = None,
     auth_service: AuthService | None = None,
     deletion_service: DeletionAPIService | None = None,
     http_concurrency_limit: int = 8,
+    http_queue_limit: int = DEFAULT_HTTP_QUEUE_LIMIT,
     body_timeout_seconds: float = 30,
 ) -> FastAPI:
     """Create an app over configured persistence; startup never auto-migrates."""
     app = _API(
         title="Regimex analysis API",
         version="1.0",
+        lifespan=lifespan,
         description=(
             "Upload a completed schema-2.1 snapshot, submit a saved-model analysis with an "
             "Idempotency-Key, and poll its job and committed JSON result. Opaque bearer "
@@ -553,7 +619,7 @@ def create_app(
         ),
     )
     app.add_middleware(BoundedJSONBody, timeout_seconds=body_timeout_seconds)
-    app.add_middleware(RequestAdmission, limit=http_concurrency_limit)
+    app.add_middleware(RequestAdmission, limit=http_concurrency_limit, queue_limit=http_queue_limit)
     app.state.request_models = (
         ExportV2,
         AnalysisRequest,
@@ -896,17 +962,11 @@ def create_app(
         offset: Offset = 0,
         published_only: bool = False,
     ) -> ModelPage:
-        try:
-            active = service.get_model(identity, "active").model_version_id
-        except NotFound:
-            active = None
+        items, active = service.model_catalog(
+            identity, limit=limit, offset=offset, published_only=published_only
+        )
         return ModelPage(
-            items=tuple(
-                _model(item)
-                for item in service.list_models(
-                    identity, limit=limit, offset=offset, published_only=published_only
-                )
-            ),
+            items=tuple(_model(item) for item in items),
             limit=limit,
             offset=offset,
             active_model_version_id=active,

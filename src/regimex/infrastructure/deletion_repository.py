@@ -1,5 +1,7 @@
 """Transactional review, reference checks and durable deletion receipts."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Annotated, cast
@@ -630,19 +632,28 @@ class DeletionRepository:
             failure=next((row[2] for row in pending if row[2]), None),
         )
 
-    def receipt(self, principal: Principal, plan_id: UUID) -> DeletionReceipt:
-        with self.database.connection() as connection:
+    @contextmanager
+    def _receipt_transaction(self, principal: Principal) -> Iterator[Connection]:
+        # Delegated reads also lock the integration against concurrent revocation.
+        source = (
+            self.database.connection
+            if principal.role == "integration"
+            else self.database.read_connection
+        )
+        with source() as connection:
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             self.authorize(connection, principal)
+            yield connection
+
+    def receipt(self, principal: Principal, plan_id: UUID) -> DeletionReceipt:
+        with self._receipt_transaction(principal) as connection:
             return self._receipt(connection, principal, plan_id)
 
     def list_pending(
         self, principal: Principal, *, limit: int = 50, offset: int = 0
     ) -> tuple[DeletionReceipt, ...]:
         self.database._page(limit, offset)
-        with self.database.connection() as connection:
-            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            self.authorize(connection, principal)
+        with self._receipt_transaction(principal) as connection:
             clause, parameters = self._scope(principal)
             rows = connection.execute(
                 "SELECT plan_id FROM regimex_deletion_plans WHERE applied_at IS NOT NULL "

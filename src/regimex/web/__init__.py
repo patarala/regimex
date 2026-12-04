@@ -1,5 +1,6 @@
 """Bundled standalone upload page; authentication stays at the API boundary."""
 
+import asyncio
 import errno
 import hashlib
 import os
@@ -9,7 +10,10 @@ from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
 
+from anyio import CapacityLimiter, to_thread
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse
+from starlette.routing import compile_path
 
 from regimex.storage import open_binary_input
 from regimex.web.report_runtime import plot_runtime
@@ -29,6 +33,33 @@ _HEADERS = {
 }
 _ASSET_NAME = re.compile(r"[a-z][a-z0-9_-]*\.(js|css)")
 _MEDIA_TYPES = {"js": "text/javascript", "css": "text/css"}
+_WORKSPACE_ROUTES = (
+    "/",
+    "/training",
+    "/training/new",
+    "/training/compare",
+    "/training/{run_id:uuid}",
+    "/connections",
+    "/connections/{integration_id:uuid}",
+)
+_WORKSPACE_PATHS = tuple(compile_path(path)[0] for path in _WORKSPACE_ROUTES)
+
+
+def is_workspace_page(path: str) -> bool:
+    return not path.startswith("/api/") and any(route.fullmatch(path) for route in _WORKSPACE_PATHS)
+
+
+def busy_page(headers: dict[str, str]) -> HTMLResponse:
+    """Stay usable during overload, even before the workspace JavaScript loads."""
+    return HTMLResponse(
+        "<!doctype html><html lang=en><meta charset=utf-8>"
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<meta name="color-scheme" content="light dark">'
+        "<title>Service busy · Regimex</title><main><h1>Regimex is busy</h1>"
+        '<p>Try again in a moment.</p><a href="">Reload page</a></main></html>',
+        status_code=503,
+        headers={**_HEADERS, **headers},
+    )
 
 
 def _identity(info: os.stat_result) -> tuple[int, ...]:
@@ -63,7 +94,7 @@ def _asset_response(
     return Response(body, media_type=media_type, headers=headers)
 
 
-def _browser_resource(request: Request, name: str, media_type: str, cache_control: str) -> Response:
+def _read_browser_resource(name: str) -> tuple[bytes, str]:
     resource = files("regimex.web").joinpath(name)
     try:
         if isinstance(resource, Path):
@@ -88,14 +119,39 @@ def _browser_resource(request: Request, name: str, media_type: str, cache_contro
         if error.errno not in (None, errno.ENOENT, errno.EISDIR, errno.ELOOP):
             raise
         raise HTTPException(404, "Asset was not found.") from None
-    headers = {**_HEADERS, "Cache-Control": cache_control, "ETag": etag}
-    return _asset_response(request, body, media_type, headers)
+    return body, etag
 
 
 def install_web_routes(app: FastAPI) -> None:
+    # Concurrent cold starts request the same modules. Share only the in-flight
+    # lookup. A later request still sees a file replaced during deployment.
+    pending: dict[str, asyncio.Task[tuple[bytes, str]]] = {}
+    file_workers = CapacityLimiter(4)
+
+    async def resource(
+        request: Request, name: str, media_type: str, cache_control: str
+    ) -> Response:
+        task = pending.get(name)
+        if task is None:
+            task = asyncio.create_task(
+                to_thread.run_sync(_read_browser_resource, name, limiter=file_workers)
+            )
+            pending[name] = task
+
+            def finished(done: asyncio.Task[tuple[bytes, str]]) -> None:
+                pending.pop(name, None)
+                # The last client may already have disconnected when a lookup fails.
+                if not done.cancelled():
+                    done.exception()
+
+            task.add_done_callback(finished)
+        body, etag = await asyncio.shield(task)
+        headers = {**_HEADERS, "Cache-Control": cache_control, "ETag": etag}
+        return _asset_response(request, body, media_type, headers)
+
     @app.api_route("/examples/mixed-market.json", methods=["GET", "HEAD"], include_in_schema=False)
-    def mixed_market_example(request: Request) -> Response:
-        return _browser_resource(request, "mixed-market.json", "application/json", "no-cache")
+    async def mixed_market_example(request: Request) -> Response:
+        return await resource(request, "mixed-market.json", "application/json", "no-cache")
 
     @app.api_route("/assets/plotly/{digest}.js", methods=["GET", "HEAD"], include_in_schema=False)
     def report_plotting_script(digest: str, request: Request) -> Response:
@@ -118,23 +174,15 @@ def install_web_routes(app: FastAPI) -> None:
             },
         )
 
-    def standalone(request: Request) -> Response:
-        return _browser_resource(request, "index.html", "text/html", "no-store")
+    async def standalone(request: Request) -> Response:
+        return await resource(request, "index.html", "text/html", "no-store")
 
-    for path in (
-        "/",
-        "/training",
-        "/training/new",
-        "/training/compare",
-        "/training/{run_id:uuid}",
-        "/connections",
-        "/connections/{integration_id:uuid}",
-    ):
+    for path in _WORKSPACE_ROUTES:
         app.add_api_route(path, standalone, methods=["GET", "HEAD"], include_in_schema=False)
 
     @app.api_route("/assets/{name}", methods=["GET", "HEAD"], include_in_schema=False)
-    def asset(name: str, request: Request) -> Response:
+    async def asset(name: str, request: Request) -> Response:
         match = _ASSET_NAME.fullmatch(name)
         if match is None:
             raise HTTPException(404, "Asset was not found.")
-        return _browser_resource(request, name, _MEDIA_TYPES[match[1]], "no-cache")
+        return await resource(request, name, _MEDIA_TYPES[match[1]], "no-cache")

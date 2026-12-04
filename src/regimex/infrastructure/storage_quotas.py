@@ -118,12 +118,12 @@ class StorageQuotaRepository:
         )
 
     def owner_usage(self, principal: Principal) -> StorageUsage:
-        with self.database.connection() as connection:
+        with self.database.read_connection(single_statement=True) as connection:
             return self._usage(connection, principal.owner_id, self.max_owner_storage_bytes)
 
     def integration_usage(self, principal: Principal, integration_id: UUID) -> StorageUsage:
         self.database._admin(principal)
-        with self.database.connection() as connection:
+        with self.database.read_connection() as connection:
             if (
                 connection.execute(
                     "SELECT 1 FROM regimex_integrations WHERE integration_id=%s", (integration_id,)

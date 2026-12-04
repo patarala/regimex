@@ -739,12 +739,13 @@ def test_analysis_model_choices_exclude_unpublished_candidates_even_for_admin(
                 params={"published_only": True, "limit": 1, "offset": offset},
                 headers=api.headers(owner),
             ).json()
-            for offset in (0, 1)
+            for offset in (0, 1, 2)
         ]
-        assert [page["items"][0]["model_version_id"] for page in pages] == [
+        assert [page["items"][0]["model_version_id"] for page in pages[:2]] == [
             first.model_version_id,
             second.model_version_id,
         ]
+        assert pages[2]["items"] == []
         assert all(page["active_model_version_id"] == second.model_version_id for page in pages)
 
 

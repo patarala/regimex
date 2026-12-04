@@ -146,7 +146,7 @@ class Unauthorized(ServiceError):
 class CapacityExceeded(ServiceError):
     def __init__(
         self,
-        message: str = "The owner's pending operation quota is exhausted.",
+        message: str = "Your task queue is full. Wait for a task to finish, then try again.",
         *,
         code: str = "capacity_limit",
     ) -> None:

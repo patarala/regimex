@@ -744,6 +744,13 @@ class AnalysisService:
     def get_model(self, principal: Principal, model_version_id: str) -> ModelRecord:
         return self.repository.get_model_for_principal(principal, model_version_id)
 
+    def model_catalog(
+        self, principal: Principal, *, limit: int, offset: int, published_only: bool
+    ) -> tuple[tuple[ModelRecord, ...], str | None]:
+        return self.repository.model_catalog(
+            principal, limit=limit, offset=offset, published_only=published_only
+        )
+
     def activate_model(
         self, principal: Principal, model_version_id: str, *, expected_previous: str | None
     ) -> ModelRecord:
