@@ -1,5 +1,6 @@
 """Inference boundaries preserve observations and exclude supervision metadata."""
 
+import hashlib
 from collections.abc import Callable
 from dataclasses import fields, replace
 from pathlib import Path
@@ -89,6 +90,18 @@ def test_inference_contracts_have_no_targets_references_seeds_or_generator_confi
         assert not hasattr(container, "references")
         assert not hasattr(container, "seed")
         assert not hasattr(container, "generator")
+
+
+def test_reopened_worker_rows_match_and_copies_still_validate_every_field() -> None:
+    raw = (Path(__file__).parent / "fixtures" / "experiment-v2.json").read_bytes()
+    export, inputs = ObservationInputs._from_worker_snapshot(
+        raw, size_bytes=len(raw), object_sha256=hashlib.sha256(raw).hexdigest()
+    )
+    assert inputs == ObservationInputs.from_exports(((export.content_sha256, export),))
+    rows = inputs.observations[0]
+    invalid = rows[0].model_copy(update={"trade_count": -1})
+    with pytest.raises(ValueError, match="trade_count"):
+        replace(inputs, observations=((invalid, *rows[1:]),))
 
 
 def test_numeric_inputs_copy_mutable_arrays_before_freezing_them() -> None:

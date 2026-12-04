@@ -153,6 +153,12 @@ def result_for_verified_export(
     if isinstance(result, bytes):
         decode_json(result_bytes)
     result = AnalysisResult.model_validate_json(result_bytes)
+    verify_result_observations(export, result)
+    return result
+
+
+def verify_result_observations(export: ExportV2, result: AnalysisResult) -> None:
+    """Verify provenance and interval evidence against the supervisor's input."""
     if (
         export.content_sha256 != result.snapshot_sha256
         or result.source != export.source
@@ -170,7 +176,6 @@ def result_for_verified_export(
             interval for sequence in result.sequences for interval in sequence.intervals
         ),
     ).validate_for(SnapshotGrid.from_export(export, experiment_id=export.content_sha256))
-    return result
 
 
 def render_analysis_report(

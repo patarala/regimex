@@ -1,7 +1,7 @@
 """Worker contracts shared by installed scientific backends and application code."""
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -16,6 +16,7 @@ from regimex.exports import (
     ExportV2,
     InstrumentUnits,
     ModelTimeGrid,
+    _reopen_verified_snapshot,
 )
 from regimex.features import DoubleArray, IntArray
 from regimex.model_bundles import CheckpointScores, RepeatOutcome, TrainingEvidence
@@ -45,6 +46,9 @@ def score_checkpoint(evaluator: SelectionEvaluator, probabilities: DoubleArray) 
     return CheckpointScores(validation_segment_macro_f1=score)
 
 
+_WORKER_SNAPSHOT_ROWS = object()
+
+
 @dataclass(frozen=True, slots=True)
 class ObservationInputs:
     """Complete raw observation series; feature preparation belongs to each backend.
@@ -57,10 +61,26 @@ class ObservationInputs:
     observations: tuple[tuple[ExportObservation, ...], ...]
     time_grids: tuple[ModelTimeGrid, ...]
     instruments: tuple[ExportInstrument, ...]
+    _row_origin: InitVar[object | None] = field(default=None, kw_only=True)
+
+    @classmethod
+    def _from_worker_snapshot(
+        cls, data: bytes, *, size_bytes: int, object_sha256: str
+    ) -> tuple[ExportV2, ObservationInputs]:
+        """Group the exact bytes that the analysis supervisor already verified."""
+        export = _reopen_verified_snapshot(data, size_bytes=size_bytes, object_sha256=object_sha256)
+        inputs = cls._group_exports(((export.content_sha256, export),), _WORKER_SNAPSHOT_ROWS)
+        return export, inputs
 
     @classmethod
     def from_exports(cls, exports: Iterable[tuple[str, ExportV2]]) -> ObservationInputs:
         """Build the same instrument-major input grid for training and serving."""
+        return cls._group_exports(exports, None)
+
+    @classmethod
+    def _group_exports(
+        cls, exports: Iterable[tuple[str, ExportV2]], row_origin: object | None
+    ) -> ObservationInputs:
         info = []
         observations = []
         grids = []
@@ -82,9 +102,15 @@ class ObservationInputs:
                 observations.append(tuple(by_instrument[instrument.instrument_id]))
                 grids.append(export.time_grid)
                 instruments.append(instrument)
-        return cls(tuple(info), tuple(observations), tuple(grids), tuple(instruments))
+        return cls(
+            tuple(info),
+            tuple(observations),
+            tuple(grids),
+            tuple(instruments),
+            _row_origin=row_origin,
+        )
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, _row_origin: object | None) -> None:
         if (
             type(self.info) is not tuple
             or not self.info
@@ -146,7 +172,10 @@ class ObservationInputs:
                     raise ValueError(
                         "observations must preserve every original contiguous timestamp"
                     )
-                ExportObservation.model_validate(row.__dict__)
+                # JSON decoding checked the fields on the worker's rows. In-process
+                # callers can also pass models with unchecked model_copy() updates.
+                if _row_origin is not _WORKER_SNAPSHOT_ROWS:
+                    ExportObservation.model_validate(row.__dict__)
 
     @property
     def row_count(self) -> int:

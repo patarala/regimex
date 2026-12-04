@@ -12,6 +12,7 @@ from support.report_fixtures import prediction_for
 
 pytest.importorskip("plotly")
 
+from regimex.analysis_result import ComputedResultDocument
 from regimex.application.report import render_analysis_report
 from regimex.application.service import AnalysisResult, PredictionSequence
 from regimex.directions import (
@@ -145,6 +146,23 @@ def report_inputs(
 
 def digest(result: AnalysisResult) -> str:
     return hashlib.sha256(json_bytes(result.model_dump(mode="json"))).hexdigest()
+
+
+def test_only_canonical_worker_bytes_are_admitted_for_publication() -> None:
+    _, result = report_inputs()
+    raw = json_bytes(result.model_dump(mode="json"))
+    document = ComputedResultDocument(raw)
+    assert document.payload == raw and document.result == result
+    document.result.__dict__["analysis_id"] = uuid4()
+    assert json.loads(document.resource_identity)["analysis_id"] == str(result.analysis_id)
+    for invalid in (
+        b'{"result_version":"2.0",' + raw[1:],
+        raw.rstrip(),
+        raw.replace(b'"result_version":"2.0",', b""),
+    ):
+        assert invalid != raw
+        with pytest.raises(ValueError, match="canonical representation"):
+            ComputedResultDocument(invalid)
 
 
 def pause_report_inputs() -> tuple[ExportV2, AnalysisResult]:

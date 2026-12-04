@@ -16,6 +16,7 @@ from uuid import UUID
 import psycopg
 from pydantic import Field, JsonValue, model_validator
 
+from regimex.analysis_result import ComputedResultDocument
 from regimex.application.attempt_supervision import AttemptSupervisor
 from regimex.application.model_cache import CachedBundleIntegrityError, pinned_bundle
 from regimex.application.service import AnalysisService
@@ -227,11 +228,11 @@ def run_analysis(
                 )
                 heartbeat.check("verifying")
                 result_bytes = _read_output(result_path, MAX_INPUT_BYTES, files.result_sha256)
-                from regimex.application.report import result_for_verified_export
+                from regimex.application.report import verify_result_observations
 
-                result = result_for_verified_export(
-                    export, result_bytes, result_sha256=files.result_sha256
-                )
+                document = ComputedResultDocument(result_bytes)
+                result = document.result
+                verify_result_observations(export, result)
                 if (
                     result.analysis_id != analysis.analysis_id
                     or result.snapshot_id != snapshot.snapshot_id
@@ -267,7 +268,7 @@ def run_analysis(
                 )
                 heartbeat.check("committing")
                 return service.repository.complete_analysis(
-                    operation_id, token, result.model_dump(mode="json"), report=report
+                    operation_id, token, document, report=report
                 )
 
     except StaleAttempt:

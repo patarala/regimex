@@ -21,6 +21,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
+from regimex.analysis_result import ComputedResultDocument
 from regimex.contracts import MAX_INPUT_BYTES
 from regimex.infrastructure.attempt_history import retire_progress
 from regimex.infrastructure.heartbeat_connection import HeartbeatConnection
@@ -1405,14 +1406,18 @@ class DatabaseRepository:
         self,
         operation_id: UUID,
         token: UUID,
-        result: dict[str, JsonValue],
+        result: dict[str, JsonValue] | ComputedResultDocument,
         *,
         report: AnalysisReportRecord,
     ) -> Operation:
         if type(report) is not AnalysisReportRecord:
             raise ValueError("Analysis completion requires current report metadata.")
-        checked = _RESULT.validate_python(result, strict=True)
-        payload = json_bytes(checked)
+        if type(result) is ComputedResultDocument:
+            checked = _RESULT.validate_json(result.resource_identity, strict=True)
+            payload = result.payload
+        else:
+            checked = _RESULT.validate_python(result, strict=True)
+            payload = json_bytes(checked)
         if len(payload) > MAX_INPUT_BYTES:
             raise ValueError("analysis result exceeds the 16 MiB result limit")
         digest = hashlib.sha256(payload).hexdigest()

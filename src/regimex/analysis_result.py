@@ -1,15 +1,17 @@
 """Saved direction predictions on the complete instrument and time grid."""
 
+from dataclasses import dataclass, field
 from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import Field, model_validator
 
-from regimex.contracts import MAX_STEPS, Identifier, StrictModel
+from regimex.contracts import MAX_INPUT_BYTES, MAX_STEPS, Identifier, StrictModel
 from regimex.directions import AnalysisConfig, DirectionInterval
 from regimex.exports import ExportInstrument, ModelTimeGrid, SourceIdentity
 from regimex.model_registry import InferenceRuntime
 from regimex.operations import ResolvedModel
+from regimex.storage import json_bytes
 
 
 class PredictionSequence(StrictModel):
@@ -66,3 +68,31 @@ class AnalysisResult(StrictModel):
         ):
             raise ValueError("results must preserve the complete input instrument/time grid")
         return self
+
+
+@dataclass(frozen=True, slots=True)
+class ComputedResultDocument:
+    """Canonical output of the current analysis worker, ready for publication."""
+
+    payload: bytes = field(repr=False)
+    result: AnalysisResult = field(init=False, repr=False)
+    resource_identity: bytes = field(init=False)
+
+    def __post_init__(self) -> None:
+        if type(self.payload) is not bytes:
+            raise TypeError("computed analysis result must be immutable bytes")
+        if len(self.payload) > MAX_INPUT_BYTES:
+            raise ValueError("analysis result exceeds the 16 MiB result limit")
+        result = AnalysisResult.model_validate_json(self.payload)
+        # Exact byte equality also rules out duplicate fields, alternate numeric
+        # spellings and values filled from defaults in a malformed child response.
+        document = result.model_dump(mode="json")
+        if json_bytes(document) != self.payload:
+            raise ValueError("computed analysis result differs from its canonical representation")
+        # Publication compares this immutable projection with the fenced operation.
+        # It stays bound to the same bytes if the in-memory model is subsequently modified.
+        keys = ("analysis_id", "snapshot_id", "snapshot_sha256", "source", "model")
+        object.__setattr__(
+            self, "resource_identity", json_bytes({key: document[key] for key in keys})
+        )
+        object.__setattr__(self, "result", result)

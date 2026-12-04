@@ -113,88 +113,104 @@ def _candidates(
     minimum_change = math.log1p(config.minimum_relative_change)
     flank_change = min(minimum_change, config.noise_floor)
     floor_sq = max(config.noise_floor * config.noise_floor, np.finfo(float).tiny)
-    found = []
+    # A flank has the same width for every proposed plateau. Evaluate its
+    # coverage and direction once per position before fitting the joined model.
+    positions = np.arange(size - flank + 1, dtype=np.int64)
+    ends = positions + flank
+    half = positions + flank // 2
+    count = prefix[ends, 0] - prefix[positions, 0]
+    first = prefix[half, 0] - prefix[positions, 0]
+    covered = (
+        (count >= config.minimum_observations)
+        & (first > 0)
+        & (first < count)
+        & ((available[ends] - available[positions]) / flank >= config.minimum_price_coverage)
+    )
+    left_flank = _sums(prefix, positions, ends, ends)
+    right_flank = _sums(prefix, positions, ends, positions - 1)
+    left_ok = covered & _directional(left_flank, flank, flank_change, config)
+    right_ok = covered & _directional(right_flank, flank, flank_change, config)
+    # Fit the viable starts at every width in a single batch for this interval.
+    starts_by_width, stops_by_width = [], []
     for width in range(flank, min(2 * flank, size - 2 * flank + 1), max(1, flank // 4)):
-        s = np.arange(flank, size - flank - width + 1, dtype=np.int64)
-        e = s + width
-        a, b = s - flank, e + flank
-        left = _sums(prefix, a, s, s)
-        mid = _sums(prefix, s, e, s)
-        right = _sums(prefix, e, b, e - 1)
-        all_points = _sums(prefix, a, b, s)
+        offset = flank + width
+        starts = np.flatnonzero(left_ok[:-offset] & right_ok[offset:]) + flank
+        if starts.size:
+            starts_by_width.append(starts)
+            stops_by_width.append(starts + width)
+    if not starts_by_width:
+        return []
+    s, e = np.concatenate(starts_by_width), np.concatenate(stops_by_width)
+    lengths = e - s
+    a, b = s - flank, e + flank
+    next_gap = np.searchsorted(gap_ends, a, side="right")
+    count = prefix[e, 0] - prefix[s, 0]
+    first = prefix[s + lengths // 2, 0] - prefix[s, 0]
+    eligible = (
+        (gap_starts[next_gap] >= b)
+        & (count >= config.minimum_observations)
+        & (first > 0)
+        & (first < count)
+        & ((available[e] - available[s]) / lengths >= config.minimum_price_coverage)
+    )
+    if not eligible.any():
+        return []
+    s, e = s[eligible], e[eligible]
+    a, b = a[eligible], b[eligible]
+    left = _Sums(*(field[a] for field in left_flank))
+    right = _Sums(*(field[e] for field in right_flank))
+    mid = _sums(prefix, s, e, s)
+    all_points = _sums(prefix, a, b, s)
 
-        # The plateau and both flanks need executions spread through the window.
-        # Carried closes may give price coverage without observing its shape.
-        next_gap = np.searchsorted(gap_ends, a, side="right")
-        eligible = gap_starts[next_gap] >= b
-        for start, stop, region in ((a, s, left), (s, e, mid), (e, b, right)):
-            half = (start + stop) // 2
-            first = prefix[half, 0] - prefix[start, 0]
-            eligible &= (
-                (region.n >= config.minimum_observations)
-                & (first > 0)
-                & (first < region.n)
-                & (
-                    (available[stop] - available[start]) / (stop - start)
-                    >= config.minimum_price_coverage
-                )
+    # The joined alternative has a shared intercept and two disjoint hinge columns.
+    # Slopes are fitted to actual execution timestamps, including on sparse price grids.
+    n = np.maximum(all_points.n, 1)
+    ll = left.xx - left.x**2 / n
+    rr = right.xx - right.x**2 / n
+    lr = -left.x * right.x / n
+    ly = left.xy - left.x * all_points.y / n
+    ry = right.xy - right.x * all_points.y / n
+    det = ll * rr - lr**2
+    slope_left = _divide(rr * ly - lr * ry, det)
+    slope_right = _divide(ll * ry - lr * ly, det)
+    explained = slope_left * ly + slope_right * ry
+    xx, xy, yy = all_points.centered()
+    noise_sq = np.maximum(0, yy - explained) / n
+    gain = (explained - _divide(xy**2, xx)) / (noise_sq + floor_sq) / math.log(size)
+    mxx, mxy, _ = mid.centered()
+    center_slope = np.abs(_divide(mxy, mxx))
+    candidates = np.flatnonzero(
+        (det > 0) & (gain > 0) & (4 * center_slope < np.minimum(slope_left, slope_right))
+    )
+    if not candidates.size:
+        return []
+    candidate_starts, candidate_ends = s[candidates], e[candidates]
+    sustained = _directional(
+        _sums(prefix, 0, candidate_starts, 0), candidate_starts, minimum_change, config
+    )
+    sustained &= _directional(
+        _sums(prefix, candidate_ends, size, candidate_ends),
+        size - candidate_ends,
+        minimum_change,
+        config,
+    )
+
+    tick = np.zeros_like(gain)
+    if tick_size is not None:
+        center_price_log = origin + sign * _divide(mid.y, mid.n)
+        tick = np.logaddexp(0, math.log(tick_size) - center_price_log)
+    found = []
+    for i in candidates[sustained]:
+        found.append(
+            _Candidate(
+                int(s[i]),
+                int(e[i]),
+                float(gain[i]),
+                float(center_slope[i] * (e[i] - s[i] - 1)),
+                math.sqrt(noise_sq[i]),
+                float(tick[i]),
             )
-
-        # The joined alternative has a shared intercept and two disjoint hinge columns.
-        # Slopes are fitted to actual execution timestamps, including on sparse price grids.
-        n = np.maximum(all_points.n, 1)
-        ll = left.xx - left.x**2 / n
-        rr = right.xx - right.x**2 / n
-        lr = -left.x * right.x / n
-        ly = left.xy - left.x * all_points.y / n
-        ry = right.xy - right.x * all_points.y / n
-        det = ll * rr - lr**2
-        slope_left = _divide(rr * ly - lr * ry, det)
-        slope_right = _divide(ll * ry - lr * ly, det)
-        explained = slope_left * ly + slope_right * ry
-        xx, xy, yy = all_points.centered()
-        noise_sq = np.maximum(0, yy - explained) / n
-        gain = (explained - _divide(xy**2, xx)) / (noise_sq + floor_sq) / math.log(size)
-        mxx, mxy, _ = mid.centered()
-        center_slope = np.abs(_divide(mxy, mxx))
-        eligible &= (
-            (det > 0) & (gain > 0) & (4 * center_slope < np.minimum(slope_left, slope_right))
         )
-        if not eligible.any():
-            continue
-        # The shared fit can assign a positive slope to a locally flat flank.
-        # Require both immediate sides to move, and both longer sides to sustain it.
-        eligible &= _directional(left, flank, flank_change, config)
-        eligible &= _directional(right, flank, flank_change, config)
-        candidates = np.flatnonzero(eligible)
-        if not candidates.size:
-            continue
-        candidate_starts, candidate_ends = s[candidates], e[candidates]
-        sustained = _directional(
-            _sums(prefix, 0, candidate_starts, 0), candidate_starts, minimum_change, config
-        )
-        sustained &= _directional(
-            _sums(prefix, candidate_ends, size, candidate_ends),
-            size - candidate_ends,
-            minimum_change,
-            config,
-        )
-
-        tick = np.zeros_like(gain)
-        if tick_size is not None:
-            center_price_log = origin + sign * _divide(mid.y, mid.n)
-            tick = np.logaddexp(0, math.log(tick_size) - center_price_log)
-        for i in candidates[sustained]:
-            found.append(
-                _Candidate(
-                    int(s[i]),
-                    int(e[i]),
-                    float(gain[i]),
-                    float(center_slope[i] * (width - 1)),
-                    math.sqrt(noise_sq[i]),
-                    float(tick[i]),
-                )
-            )
     return sorted(found, key=lambda c: (c.stop, c.start))
 
 

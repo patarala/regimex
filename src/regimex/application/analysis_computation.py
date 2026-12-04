@@ -11,7 +11,7 @@ from regimex.analysis_result import AnalysisResult, PredictionSequence
 from regimex.contracts import MAX_INPUT_BYTES
 from regimex.directions import DIRECTION_NAMES
 from regimex.evaluation import probabilities_valid
-from regimex.exports import ExportV2, _reopen_verified_snapshot, export_content_sha256
+from regimex.exports import ExportV2, export_content_sha256
 from regimex.model_bundles import ModelBundle, verify_model_bundle
 from regimex.model_contracts import LoadedPredictor, ModelBackend, ObservationInputs
 from regimex.model_registry import ArchitectureRegistry, InferenceRuntime, RegistryError
@@ -87,13 +87,13 @@ def snapshot_inputs(export: ExportV2) -> ObservationInputs:
 
 def _predict_analysis(
     export: ExportV2,
+    inputs: ObservationInputs,
     snapshot: SnapshotRecord,
     analysis: AnalysisRecord,
     model: ModelRecord,
     predictor: LoadedPredictor,
     manifest: ModelBundle,
 ) -> tuple[AnalysisResult, float]:
-    inputs = snapshot_inputs(export)
     backend_started = time.perf_counter_ns()
     values = predictor.predict(inputs, runtime=model.inference_runtime)
     backend_predict_ms = (time.perf_counter_ns() - backend_started) / 1_000_000
@@ -170,7 +170,7 @@ def compute(
     from regimex.infrastructure.object_store import ObjectCapacityError
 
     snapshot = SnapshotRecord.model_validate_json(json_bytes(payload["snapshot"]))
-    export = _reopen_verified_snapshot(
+    export, inputs = ObservationInputs._from_worker_snapshot(
         read_file(root / "export.json", MAX_INPUT_BYTES),
         size_bytes=snapshot.object.size_bytes,
         object_sha256=snapshot.object.sha256,
@@ -203,7 +203,7 @@ def compute(
     predictor, manifest = (resident or ResidentPredictor()).get(Path(bundle_path), model, registry)
     prediction_started = time.perf_counter_ns()
     result, backend_predict_ms = _predict_analysis(
-        export, snapshot, analysis, model, predictor, manifest
+        export, inputs, snapshot, analysis, model, predictor, manifest
     )
     result_bytes = json_bytes(result.model_dump(mode="json"))
     if len(result_bytes) > MAX_INPUT_BYTES:
