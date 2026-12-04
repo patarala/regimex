@@ -1048,6 +1048,18 @@ class DatabaseRepository:
         with self.connection() as connection:
             return self._analysis(connection, operation_id)
 
+    def analysis_inputs(
+        self, operation_id: UUID
+    ) -> tuple[AnalysisRecord, SnapshotRecord, ModelRecord]:
+        """Read a worker's input records before it starts accessing object storage."""
+        with self.connection() as connection:
+            analysis = self._analysis(connection, operation_id)
+            snapshot = self._snapshot(connection, analysis.snapshot_id)
+            # _analysis checks the resolved model against the intake row.
+            assert analysis.operation.model is not None
+            model = self._model(connection, analysis.operation.model.model_version_id)
+        return analysis, snapshot, model
+
     def get_analysis(self, principal: Principal, analysis_id: UUID) -> AnalysisRecord:
         return self.analysis_with_summary(principal, analysis_id)[0]
 

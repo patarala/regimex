@@ -1508,6 +1508,10 @@ def test_wrong_queue_delivery_cannot_block_repair(repository: DatabaseRepository
 
 def test_internal_analysis_checks_pinned_model(repository: DatabaseRepository) -> None:
     operation_id = _submit(repository)
+    analysis, snapshot, model = repository.analysis_inputs(operation_id)
+    assert analysis.snapshot_id == snapshot.snapshot_id
+    assert analysis.operation.model is not None
+    assert model.model_version_id == analysis.operation.model.model_version_id
     with repository.connection() as connection:
         connection.execute(
             "UPDATE regimex_operations SET document="
@@ -1517,6 +1521,8 @@ def test_internal_analysis_checks_pinned_model(repository: DatabaseRepository) -
         )
     with pytest.raises(Conflict, match="model"):
         repository.get_analysis_internal(operation_id)
+    with pytest.raises(Conflict, match="model"):
+        repository.analysis_inputs(operation_id)
 
 
 def test_readiness_checks_queue_writer_privileges(repository: DatabaseRepository) -> None:

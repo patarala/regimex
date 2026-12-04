@@ -130,9 +130,14 @@ def run_analysis(
             heartbeat_seconds=service.heartbeat_seconds,
             time_budget_seconds=service.time_budget_seconds,
         ) as heartbeat:
-            analysis = service.repository.get_analysis_internal(operation_id)
-            snapshot = service.repository.get_snapshot_internal(analysis.snapshot_id)
-            if operation.owner_id != snapshot.owner_id or operation.model is None:
+            analysis, snapshot, model = service.repository.analysis_inputs(operation_id)
+            if analysis.operation.attempt_token != token:
+                raise StaleAttempt()
+            if (
+                operation.owner_id != snapshot.owner_id
+                or operation.model is None
+                or operation.model != analysis.operation.model
+            ):
                 raise ValueError("operation snapshot ownership or model resolution differs")
             if snapshot.object.size_bytes > service.scratch_budget_bytes:
                 raise ComputationFailure(
@@ -141,7 +146,6 @@ def run_analysis(
                         message="The snapshot exceeds the worker's scratch budget.",
                     )
                 )
-            model = service.repository.get_model(operation.model.model_version_id)
             if (
                 operation.model.bundle_sha256,
                 operation.model.inference_policy_sha256,

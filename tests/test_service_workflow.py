@@ -304,6 +304,35 @@ def test_signed_zero_and_exponent_result_report_and_preview_survive_real_worker(
                 )
 
 
+def test_reclaimed_worker_stops_before_downloading_inputs(
+    service: AnalysisService, tmp_path: Path
+) -> None:
+    from unittest.mock import patch
+    from uuid import UUID
+
+    from regimex.service_contracts import AnalysisRecord, ModelRecord, SnapshotRecord
+
+    published_model(service, tmp_path)
+    owner = principal(service.repository)
+    snapshot = service.create_snapshot(owner, source(2000).export)
+    queued = service.submit_analysis(owner, snapshot.snapshot_id, idempotency_key="reclaim")
+    read_inputs = service.repository.analysis_inputs
+
+    def reclaim(operation_id: UUID) -> tuple[AnalysisRecord, SnapshotRecord, ModelRecord]:
+        (requeued,) = service.repository.recover_operations(datetime.now(UTC))
+        assert requeued.operation_id == operation_id
+        assert service.repository.claim_operation(operation_id) is not None
+        return read_inputs(operation_id)
+
+    with (
+        patch.object(service.repository, "analysis_inputs", side_effect=reclaim),
+        patch.object(service.store, "materialize") as download,
+    ):
+        current = service.run_analysis(queued.operation.operation_id)
+        assert current is not None and current.state == "running" and current.attempt == 2
+        download.assert_not_called()
+
+
 def test_real_baseline_result_survives_restart_and_redelivery(
     service: AnalysisService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
