@@ -42,6 +42,10 @@ and its pinned model. The API reads job metadata even when the predictions are
 already available. A result download reads the saved JSON, checks its digest
 and validates its snapshot and model identities.
 
+When comparing two saved analyses, the API checks access to both and requires
+the same snapshot ID. It reads the shared snapshot once, verifies both results
+against its observations and renders the comparison.
+
 The worker renews its claim while downloading inputs, computing and saving the
 report. Both renewal and recovery use the PostgreSQL clock, so workers on
 different hosts share the same timeout. A retry gets a new attempt token. The
@@ -195,16 +199,15 @@ mode, database, schema and limits. [Storage and recovery](storage.md#s3-storage)
 
 ### Accelerators and resident models
 
-The packaged backends use the CPU. The forest uses NumPy, the logistic
-baseline uses CPU numerical libraries, and both neural backends use the
-CPU build of PyTorch. Device, thread count and batch limit are pinned at
-[model registration](models.md#saved-models). The worker rejects a CUDA request.
+The packaged backends support CPU inference. Neural backends use the CPU build
+of PyTorch. Model registration pins the device, thread count and batch limit.
+[Saved models](models.md#saved-models)
 
-For a GPU deployment, measure prediction time separately from feature
-extraction, model restoration and report generation. Device-specific
-worker queues would need capability checks and a compatible image. Reusing a
-model across jobs would need to preserve cancellation, per-job resource limits
-and isolation between users. [Analysis timing measurements](analysis-timings.md)
+For timing comparisons, group jobs by `predictor_reused` to distinguish a
+resident predictor from a fresh load. Use `backend_predict_ms` to isolate the
+predictor call from interval decoding and result serialization. A GPU deployment
+would also need a compatible worker image and device-aware queue routing.
+[Analysis timing measurements](analysis-timings.md)
 
 ### Export encoding
 

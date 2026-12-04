@@ -51,10 +51,10 @@ REGIMEX_REQUIRE_BROWSER_TESTS=1 uv run --locked --all-extras --group browser-tes
 ### Check an algorithm proof
 
 The [Lean proofs](../proofs/) cover discrete steps in snapshot validation,
-observation masking, interval scoring and pause detection. Each file names the
-Python operation it models. For instance, the interval scoring proof compares
-the count obtained by intersecting spans with the count obtained by expanding
-both grids one step at a time.
+observation masking, segment partitioning, interval scoring and pause detection.
+Each file names the Python operation it models. For instance, the interval
+scoring proof compares the count obtained by intersecting spans with the count
+obtained by expanding both grids one step at a time.
 
 Run the proofs with Lean 4.8.0 from the checkout root.
 
