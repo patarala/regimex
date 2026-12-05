@@ -1,6 +1,7 @@
 """Interval F1 for the two reference sources in a mixed preparation."""
 
 from collections.abc import Iterable, Sequence
+from math import isclose
 from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
@@ -81,3 +82,9 @@ class MixedIntervalScores(StrictModel):
                 or source_macro_f1(totals[source]) != score.interval_macro_f1
             ):
                 raise ValueError("Source F1 disagrees with its per-experiment interval counts.")
+        pooled = [
+            [sum(counts[direction][i] for counts in totals.values()) for i in range(3)]
+            for direction in range(3)
+        ]
+        if not isclose(self.pooled_macro_f1, interval_macro_f1(pooled), rel_tol=0, abs_tol=1e-12):
+            raise ValueError("Pooled F1 disagrees with its per-experiment interval counts.")
