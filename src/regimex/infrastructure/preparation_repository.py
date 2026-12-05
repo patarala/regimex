@@ -12,6 +12,7 @@ from regimex.admin_contracts import (
     ReferenceGenerationSpec,
     admin_request_hash,
 )
+from regimex.directions import is_mixed_direction_policy
 from regimex.infrastructure.admin_repository import AdminRepository, Connection
 from regimex.infrastructure.database import _checked_operation
 from regimex.infrastructure.intake_repository import IntakeRequest
@@ -142,7 +143,8 @@ class PreparationRepository:
         preparation_id: UUID,
         stage: Stage,
         expected: GenerationSpec | ReferenceGenerationSpec,
-    ) -> AdminRunRecord | None:
+        plan: PreparationPlan,
+    ) -> tuple[AdminRunRecord | None, PreparationPlan]:
         # Previous browser versions submitted stages independently with these receipt keys.
         row = connection.execute(
             "SELECT operation_id FROM regimex_operations WHERE owner_id=%s AND kind=%s "
@@ -151,20 +153,35 @@ class PreparationRepository:
             (owner, expected.kind, f"^{preparation_id}:{stage}:[0-9]{{1,10}}$"),
         ).fetchone()
         if row is None:
-            return None
+            return None, plan
         run = self.admin._run(connection, cast(UUID, row[0]))
         actual: GenerationSpec | ReferenceGenerationSpec
-        if isinstance(run.spec, GenerationSpec):
-            actual = run.spec.model_copy(update={"dataset_id": expected.dataset_id})
+        if isinstance(run.spec, GenerationSpec) and isinstance(expected, GenerationSpec):
+            version = run.spec.saved_generator_version
+            actual = run.spec.model_copy(
+                update={"dataset_id": expected.dataset_id, "generator_version": version}
+            )
+            if stage == "development":
+                plan = plan.model_copy(update={"generator_version": version})
+                expected = expected.model_copy(update={"generator_version": version})
         elif isinstance(run.spec, ReferenceGenerationSpec) and isinstance(
             expected, ReferenceGenerationSpec
         ):
-            actual = run.spec.model_copy(update={"reference_set_id": expected.reference_set_id})
+            policy = run.spec.saved_policy
+            actual = run.spec.model_copy(
+                update={"reference_set_id": expected.reference_set_id, "policy": policy}
+            )
+            # Later reference stages must use the policy under which training labels were made.
+            if stage == "train" and is_mixed_direction_policy(policy) == is_mixed_direction_policy(
+                expected.saved_policy
+            ):
+                plan = plan.model_copy(update={"policy": policy})
+                expected = expected.model_copy(update={"policy": policy})
         else:
             raise Conflict("The saved preparation refers to a different type of job.")
         if actual != expected:
             raise Conflict("The saved job settings differ from this preparation.")
-        return run
+        return run, plan
 
     def _begin(
         self,
@@ -181,7 +198,9 @@ class PreparationRepository:
             previous = None
             key = None
             if plan.request.browser_seeds is not None:
-                previous = self._browser_job(connection, owner, preparation_id, stage, spec)
+                previous, plan = self._browser_job(
+                    connection, owner, preparation_id, stage, spec, plan
+                )
                 key = f"{preparation_id}:{stage}:0"
             if previous is None:
                 self.admin._check_capacity(connection, owner, max_pending)

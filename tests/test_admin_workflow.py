@@ -42,6 +42,7 @@ from regimex.admin_contracts import (
     ReferenceImportSpec,
     ReferenceSetRecord,
     TrainingSpec,
+    admin_request_hash,
 )
 from regimex.application.admin_service import AdminService
 from regimex.application.benchmark_service import BenchmarkService
@@ -556,22 +557,36 @@ def test_unversioned_jobs_replay_with_their_original_generator_and_reference_pol
     for dataset, version in ((old, "4.0"), (new, "4.1")):
         export = service.analysis_service.read_snapshot(principal, dataset.snapshot_ids[0])
         assert export.source.source_version == export.producer.version == version
-    refs = ReferenceGenerationSpec(
-        dataset_id=old.dataset_id, reference_set_id="old-labels", partition="train"
+    for label_id, saved_policy in (
+        ("old-labels", None),
+        ("pinned-labels", "retrospective-directions/4.1"),
+    ):
+        refs = ReferenceGenerationSpec(
+            dataset_id=old.dataset_id, reference_set_id=label_id, partition="train"
+        )
+        queued = service.repository.submit(
+            principal,
+            refs.model_copy(update={"policy": saved_policy}),
+            idempotency_key=label_id,
+            request_sha256=admin_request_hash(refs, None),
+        )
+        assert service.generate_references(principal, refs, idempotency_key=label_id) == queued
+        completed(service, queued.run_id)
+        expected = saved_policy or "retrospective-directions/3.0"
+        assert service.get_reference_set(principal, label_id).references.policy == expected
+        assert {item.policy for item in service.get_reference_annotations(principal, label_id)} == {
+            expected
+        }
+    replacement = ReferenceGenerationSpec(
+        dataset_id=old.dataset_id, reference_set_id="new-labels", partition="train"
     )
-    queued = service.repository.submit(principal, refs, idempotency_key="old-labels")
-    assert service.generate_references(principal, refs, idempotency_key="old-labels") == queued
-    completed(service, queued.run_id)
-    replacement = refs.model_copy(update={"reference_set_id": "new-labels"})
     submitted = service.generate_references(principal, replacement, idempotency_key="new-labels")
+    assert isinstance(submitted.spec, ReferenceGenerationSpec)
+    assert submitted.spec.policy == "retrospective-directions/4.2"
     completed(service, submitted.run_id)
     assert (
-        service.get_reference_set(principal, "old-labels").references.policy
-        == "retrospective-directions/3.0"
-    )
-    assert (
         service.get_reference_set(principal, "new-labels").references.policy
-        == "retrospective-directions/4.1"
+        == "retrospective-directions/4.2"
     )
 
 

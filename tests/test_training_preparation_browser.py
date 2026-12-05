@@ -1,7 +1,7 @@
 """Prepare the first training dataset through the live browser, API and worker."""
 
 import re
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 
@@ -12,6 +12,7 @@ from test_offline_report_browser import browser as browser
 from test_simulator_gateway_integration import tcp_server
 from test_training_workspace_browser import ORIGIN, TrainingAPI
 
+from regimex.admin_contracts import GenerationSpec, ReferenceGenerationSpec
 from regimex.api import create_app
 from regimex.application.auth import AuthService
 from regimex.auth_contracts import AuthPolicy
@@ -463,13 +464,18 @@ def test_preparation_retry_is_scoped_and_keeps_completed_stages(
     assert ctx.client.post(path + "/retry", json=retry, headers=ctx.headers).json() == restored
 
 
-def test_adopt_started_browser_preparation_reuses_its_jobs(
+@pytest.fixture
+def previous_browser_datasets(
     administrative_api: AdministrativeAPI,
-) -> None:
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[UUID, dict[str, Any], list[str]]:
     ctx = administrative_api
     preparation = uuid4()
-    path = f"/api/v1/training-preparations/{preparation}"
-    request = {
+    if getattr(request, "param", False):
+        # Releases before explicit version pinning persisted the generator field as absent.
+        monkeypatch.setattr("regimex.application.admin_service.GENERATOR_VERSION", None)
+    body = {
         "development": 3,
         "final": 4,
         "steps": 64,
@@ -498,6 +504,16 @@ def test_adopt_started_browser_preparation_reuses_its_jobs(
         if stage == "development":
             completed = ctx.service.run_admin(UUID(started[0]))
             assert completed is not None and completed.operation.state == "succeeded"
+    return preparation, body, started
+
+
+def test_adopt_started_browser_preparation_reuses_its_jobs(
+    administrative_api: AdministrativeAPI,
+    previous_browser_datasets: tuple[UUID, dict[str, Any], list[str]],
+) -> None:
+    ctx = administrative_api
+    preparation, request, started = previous_browser_datasets
+    path = f"/api/v1/training-preparations/{preparation}"
     mismatch = ctx.client.put(path, json={**request, "development": 4}, headers=ctx.headers)
     assert mismatch.status_code == 409
     assert ctx.client.get(path, headers=ctx.headers).status_code == 404
@@ -509,6 +525,76 @@ def test_adopt_started_browser_preparation_reuses_its_jobs(
     current = ctx.client.get(path, headers=ctx.headers).json()
     assert current["stage"] == "train" and set(current["outputs"]) == {"development", "final"}
     assert ctx.client.put(path, json=request, headers=ctx.headers).json() == current
+
+
+@pytest.mark.parametrize(
+    ("previous_browser_datasets", "policy", "conflict"),
+    [
+        (False, "retrospective-directions/4.1", None),
+        (True, None, None),
+        (False, "retrospective-directions/4.1", "policy"),
+        (False, "retrospective-directions/4.1", "dataset"),
+    ],
+    indirect=["previous_browser_datasets"],
+    ids=["pinned", "unversioned", "different-policy", "different-dataset"],
+)
+def test_adopt_previous_browser_reference_policy(
+    administrative_api: AdministrativeAPI,
+    previous_browser_datasets: tuple[UUID, dict[str, Any], list[str]],
+    policy: Literal["retrospective-directions/4.1"] | None,
+    conflict: str | None,
+) -> None:
+    ctx = administrative_api
+    preparation, request, started = previous_browser_datasets
+    path = f"/api/v1/training-preparations/{preparation}"
+    development = ctx.service.repository.get_run_internal(UUID(started[0]))
+    assert development is not None and isinstance(development.spec, GenerationSpec)
+    final = ctx.service.run_admin(UUID(started[1]))
+    assert final is not None and final.operation.state == "succeeded"
+    assert isinstance(final.spec, GenerationSpec)
+    if policy is None:
+        assert development.spec.generator_version is final.spec.generator_version is None
+    owner = ctx.analysis.authenticate(ctx.token)
+    training = ReferenceGenerationSpec(
+        dataset_id=development.spec.dataset_id,
+        reference_set_id="previous-train",
+        partition="train",
+        policy=policy,
+    )
+    train_run = ctx.service.repository.submit(
+        owner, training, idempotency_key=f"{preparation}:train:0"
+    )
+    if conflict:
+        done = ctx.service.run_admin(train_run.run_id)
+        assert done is not None and done.operation.state == "succeeded"
+        ctx.service.generate_references(
+            owner,
+            training.model_copy(
+                update={
+                    "partition": "validation",
+                    "reference_set_id": "different-policy",
+                    "policy": "retrospective-directions/4.2" if conflict == "policy" else policy,
+                    "dataset_id": final.spec.dataset_id
+                    if conflict == "dataset"
+                    else training.dataset_id,
+                }
+            ),
+            idempotency_key=f"{preparation}:validation:0",
+        )
+        assert ctx.client.put(path, json=request, headers=ctx.headers).status_code == 409
+        assert ctx.client.get(path, headers=ctx.headers).status_code == 404
+        return
+
+    adopted = ctx.client.put(path, json=request, headers=ctx.headers)
+    assert adopted.status_code == 202, adopted.text
+    assert adopted.json()["operation_id"] == str(train_run.run_id)
+    for stage in ("train", "validation", "test"):
+        progress = ctx.client.get(path, headers=ctx.headers).json()
+        assert progress["stage"] == stage
+        done = ctx.service.run_admin(UUID(progress["operation_id"]))
+        assert done is not None and done.operation.state == "succeeded"
+        assert isinstance(done.spec, ReferenceGenerationSpec)
+        assert done.spec.saved_policy == (policy or "retrospective-directions/3.0")
 
 
 @pytest.mark.parametrize("storage", [True, False], ids=["reload", "navigation-without-storage"])
