@@ -37,6 +37,7 @@ def source(tmp_path: Path) -> Path:
         'readme = "README.md"\nrequires-python = ">=3.14"\n'
         '[tool.hatch.build.targets.wheel]\npackages = ["src/regimex"]\n'
     )
+    run("uv", "lock", "--offline", "--no-cache", "--python", sys.executable, cwd=root)
     run("git", "init", "-q", cwd=root)
     run("git", "add", ".", cwd=root)
     run(
@@ -151,6 +152,16 @@ def test_dirty_source_requires_explicit_preview(source: Path, tmp_path: Path) ->
         manifest = json.loads(archive.read("regimex-1.2.3/BUILD.json"))
         assert manifest["source"]["working_tree_preview"] is True
         assert archive.read("regimex-1.2.3/README.md") == b"# Changed source\n"
+
+
+def test_release_rejects_a_version_missing_from_the_lockfile(source: Path, tmp_path: Path) -> None:
+    project = source / "pyproject.toml"
+    project.write_text(project.read_text().replace('version = "1.2.3"', 'version = "1.2.4"'))
+    output = tmp_path / "output"
+    result = build(source, output, "--allow-dirty")
+    assert result.returncode != 0
+    assert "uv.lock" in result.stderr
+    assert not (output / "regimex-1.2.4.zip").exists()
 
 
 @pytest.mark.parametrize("collision", ["zip", "sha256"])

@@ -1,5 +1,6 @@
 # Building a release
 
+Choose the [package version](#which-version-to-use) before building a release.
 Use a clean Git checkout with the Python and uv versions pinned in the project.
 
 ```sh
@@ -9,10 +10,11 @@ uv run --locked python scripts/build_release.py
 The builder puts the tracked source, documentation, wheel and source distribution
 in `release/build/regimex-<version>.zip`, next to a `.zip.sha256` file. Inside
 the archive, `BUILD.json` records the source commit and the checks that verified
-the package files in both distributions against that source. The build also checks
-Python and dependency constraints, CLI and model entry points, the wheel
-installation manifest (`RECORD`), and the description and license advertised
-to package installers.
+the package files in both distributions against that source. Before packaging,
+the builder runs an offline check that the captured `uv.lock` is up to date,
+including the package version. It also checks Python and dependency constraints,
+CLI and model entry points, the wheel installation manifest (`RECORD`), and
+the description and license advertised to package installers.
 `SHA256SUMS` lists the payload files and their hashes.
 
 Concurrent builds can share a local output directory. The builder stages both
@@ -95,17 +97,51 @@ channel so they can verify their copy before use.
 
 ## Which version to use
 
-The installed CLI prints its package version with `regimex --version`.
-A running API exposes the same value at `/openapi.json` under
-`info.x-regimex-version`. The adjacent `info.version` identifies the HTTP
-API contract. To prepare a feature release, run `uv version --bump minor`.
-For compatible fixes use `uv version --bump patch`. Both commands update
-`pyproject.toml` and `uv.lock`. Record user-visible changes and any required
-upgrade order in the [release notes](changes.md) before building the archive.
+Choose `MAJOR.MINOR.PATCH` once when preparing a distribution. Compare the
+changes since the last distributed version and use the largest applicable bump.
+The Git commit identifies individual changes between releases.
 
-A model version ID identifies one fitted bundle. Its backend implementation
-version is checked when loading the saved weights. New runs record the
-training worker's build in the bundle. Keep existing model IDs, codec
-versions and benchmark references when changing the package release. A
-change to automatic targets gets its own annotation policy so a queued job
-or a saved evaluation can still identify how its references were made.
+| What users receive | While on 0.x | From 1.0 onward |
+| --- | --- | --- |
+| An incompatible change, such as removing a CLI option or dropping support for a previously accepted export | Minor, e.g. 0.3.2 → 0.4.0 | Major, e.g. 1.3.2 → 2.0.0 |
+| A compatible feature, such as adding a CLI command or an optional analysis endpoint | Minor, e.g. 0.3.2 → 0.4.0 | Minor, e.g. 1.3.2 → 1.4.0 |
+| A compatible fix, such as restoring a browser view or correcting a reported count | Patch, e.g. 0.3.2 → 0.3.3 | Patch, e.g. 1.3.2 → 1.3.3 |
+
+Use 1.0.0 when the project commits to stable public interfaces. Call out each
+incompatible change and its migration in the release notes, including during
+0.x development. Documentation, tests, CI and internal refactoring can
+accumulate under the current version until the next release. If shipping a
+corrected distribution of an existing release, give it a new patch version.
+
+For example, prepare a compatible feature release with the following commands.
+Substitute `patch` or `major` for `minor` when the table calls for it.
+
+```sh
+uv version --bump minor --no-sync
+uv lock --check --offline
+git diff -- pyproject.toml uv.lock
+```
+
+`uv version` updates both the project version in `pyproject.toml` and its
+entry in `uv.lock`. Commit both with the [release notes](changes.md), including
+any upgrade order for the API, workers and database. Build and verify the
+archive from that commit. If tagging the release, use `vMAJOR.MINOR.PATCH`
+on the commit recorded in `BUILD.json`.
+
+### Package, contract and model versions
+
+- **Installed software.** `regimex --version` prints the package version. The
+  running API exposes it in `/openapi.json` under `info.x-regimex-version`.
+- **HTTP and stored data.** The adjacent `info.version` identifies the HTTP
+  contract. Payloads carry their own schema versions, such as experiment
+  export `2.1`. Change the affected contract when its format or semantics
+  change and check its consumers. [Checks by change](development.md#checks-by-change)
+- **Automatic labels.** Give a change in how targets are assigned a new
+  annotation policy ID. Queued work and saved reference sets retain the
+  policy that defines their labels. [Automatic reference labels](models.md#automatic-reference-labels)
+- **Fitted models.** A new fit receives a new model version ID. Its manifest
+  binds the saved weights, preprocessing, backend implementation version and
+  training build. Assign a new codec version to an incompatible weights format
+  and retain readers for supported older bundles. Keep historical bundle
+  identities and their benchmark evidence when releasing the package.
+  [Find the score for a model](quality.md#find-the-score-for-a-model)

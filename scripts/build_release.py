@@ -362,6 +362,11 @@ def verify_wheel(wheel: ZipFile, distribution: str, project: dict, root: Path) -
 def build_distributions(root: Path, timestamp: int) -> dict[str, bytes]:
     output = root / "dist"
     subprocess.run(
+        ["uv", "lock", "--check", "--offline", "--no-cache", "--python", sys.executable],
+        cwd=root,
+        check=True,
+    )
+    subprocess.run(
         [
             "uv",
             "build",
