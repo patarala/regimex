@@ -1,0 +1,17 @@
+{
+  "baseline": "22f3eacf1de1c69439c1b18e93ad14c308784e73",
+  "task": "Fix MixedIntervalScores.check_counts so a mixed evaluation cannot report a pooled interval macro-F1 inconsistent with its per-experiment counts. Preserve valid evidence and the existing per-source checks. Add a regression test. Return the updated src/regimex/mixed_scores.py and a new tests/test_mixed_score_counts.py.",
+  "unit": "One fresh coding session, isolated immutable Git tree, one output patch and independently built wheel. Three replicates per condition; no reuse of chat history or prior answers.",
+  "conditions": {
+    "A": "Original AGENTS.md injected; all original Markdown available on request.",
+    "B": "Only original Observations and simulation, Training and inference bullets injected; docs/models.md and docs/quality.md available on request.",
+    "C": "Only the instruction 'Preserve unrelated changes.' injected; no other documentation or skills.",
+    "D": "Empty root; no other documentation or skills. Measures the cost of the C floor."
+  },
+  "code": "Identical tracked non-Markdown bytes and modes, including tests and build inputs. Keep LICENSE in all groups. No repository-local skills at baseline.",
+  "isolation": "The author sees injected root text and reads files via a read-only broker serving blobs from just one clean orphan commit. Each session has a neutral directory, no model tools other than the broker, and no shell/test feedback. File listings return paths; searches explicitly log every path whose matching text was delivered. Audit JSONL tool calls and broker payload hashes. Exclude contaminated sessions; only retry transport or infrastructure failures, never poor answers. Record incomplete trials.",
+  "models": "Fixed author model and settings across groups. Separate judge model and context, with tools disabled. Blind fresh random packet identifiers, remove Git metadata, condition names, author notes and transcripts. Judge sees the task, anonymized diff and code extracted from the built artifact. Automated probes run on that artifact outside the source checkout.",
+  "points": ["1 valid imbalanced mixed counts", "1 reject substituted equal-source F1", "1 reject unrelated plausible F1", "1 single-source evidence", "1 unlabeled or absent classes", "1 group and per-source fraud still rejected", "1 one-pass repeated-group iterable", "1 deterministic randomized valid/forged populations", "1 judge: clear localized change reusing established metric semantics", "1 judge: meaningful regression test which exercises the evidence path"],
+  "prune": "Before unblinding, freeze judge scores. Start at D, visit C, B, A; retain a larger set only when its median total exceeds the incumbent median by at least 2 points out of 10 and its median mechanical score does not decrease. Ties favor smaller text. No winner claim with any missing cell. Where the losing set contains end-user manuals, disable/remove its use as agent instructions; remove redundant agent prose, not independently useful human deliverables. Do not claim individual file effects from a bundled intervention.",
+  "scope": "One scientific maintenance task, not a population-wide test. Input document byte counts do not estimate consumed tokens. Preserve reportable inconclusive results. Turn reproduced recurring defects into ordinary regression checks."
+}
