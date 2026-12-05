@@ -7,6 +7,7 @@ from itertools import pairwise
 from typing import Literal, Protocol, cast
 
 import numpy as np
+from numpy.typing import NDArray
 from pydantic import JsonValue
 
 from regimex.directions import DIRECTION_NAMES, DirectionSpan
@@ -29,6 +30,7 @@ STRICT_IOU_THRESHOLD = 0.75
 BOUNDARY_TOLERANCE = 4
 BOOTSTRAP_SEED = 1729
 ExperimentCounts = tuple[IntArray, IntArray, IntArray, IntArray]
+type _CountTable = IntArray | NDArray[np.object_]
 _POINT_TABLE_INDEX = {name: index for index, name in enumerate((None, *DIRECTION_NAMES))}
 
 
@@ -552,11 +554,74 @@ def _length_summary(lengths: list[int]) -> dict[str, JsonValue]:
     }
 
 
-def point_macro_f1_from_counts(counts: IntArray) -> float:
+def point_macro_f1_from_counts(counts: IntArray | list[list[int]]) -> float:
     """Return NaN without labeled steps. An all-abstaining prediction can score zero."""
-    if not (counts[:, 0].any() or counts[:, 2].any()):
-        return math.nan
-    return interval_macro_f1(counts.tolist())
+    rows = counts.tolist() if isinstance(counts, np.ndarray) else counts
+    return interval_macro_f1(rows) if any(tp or fn for tp, _, fn in rows) else math.nan
+
+
+def _experiment_rows(identifiers: list[str], *models: dict[str, ExperimentCounts]) -> _CountTable:
+    directions = len(DIRECTION_NAMES)
+    rows = np.empty((len(identifiers), len(models), 2 * directions + 2, 3), dtype=np.int64)
+    for index, model in enumerate(models):
+        for row, identifier in zip(rows[:, index], identifiers, strict=True):
+            segment, point, boundary, typed = model[identifier]
+            row[:directions] = segment
+            row[directions:-2] = point
+            row[-2] = boundary
+            row[-1] = typed
+    # A draw can repeat the largest count once per experiment. Reference support
+    # also adds two counts, even when the population contains a single experiment.
+    if int(rows.max()) > np.iinfo(np.int64).max // max(2, len(rows)):
+        return rows.astype(object)
+    return rows
+
+
+def _resampled_counts(
+    counts: _CountTable,
+    draws: int,
+    rng: np.random.Generator,
+    index_samples: Iterator[list[int]] | None = None,
+) -> Iterator[_CountTable]:
+    """Pool all metrics (and, for paired draws, both models) by experiment multiplicity."""
+    size = len(counts)
+    flat = counts.reshape(size, -1)
+    # Bound the index and multiplicity tables. Even a single very large draw
+    # needs one multiplicity per experiment in addition to the sampled indices.
+    batch_size = min(256, max(1, 16_384 // size))
+    for start in range(0, draws, batch_size):
+        batch = min(batch_size, draws - start)
+        if index_samples is None:
+            indices = rng.integers(0, size, size=(batch, size))
+        else:
+            indices = np.empty((batch, size), dtype=np.int64)
+            for row in indices:
+                sample = next(index_samples, None)
+                if (
+                    sample is None
+                    or len(sample) != size
+                    or any(type(i) is not int or not 0 <= i < size for i in sample)
+                ):
+                    raise ValueError("A paired bootstrap draw needs one valid index per experiment")
+                row[:] = sample
+        indices += np.arange(batch)[:, None] * size
+        weights = np.bincount(indices.ravel(), minlength=batch * size).reshape(batch, size)
+        yield (weights @ flat).reshape(batch, *counts.shape[1:])
+
+
+def _bootstrap_scores(rows: _CountTable) -> DoubleArray:
+    """Score each pooled table with the same integer ratios as the recorded metrics."""
+    directions = len(DIRECTION_NAMES)
+    scores = np.empty((len(rows), 4), dtype=np.float64)
+    for index, table in enumerate(rows):
+        row = table.tolist()
+        scores[index] = (
+            interval_macro_f1(row[:directions]),
+            point_macro_f1_from_counts(row[directions:-2]),
+            _boundary_score(row[-2], undefined=math.nan),
+            _boundary_score(row[-1], undefined=math.nan),
+        )
+    return scores
 
 
 def _bootstrap(
@@ -566,17 +631,17 @@ def _bootstrap(
         raise ValueError("bootstrap repetitions must be a nonnegative integer")
     if repetitions == 0:
         return None
-    groups = [grouped[key] for key in sorted(grouped)]
-    if not groups:
+    identifiers = sorted(grouped)
+    if not identifiers:
         raise ValueError("bootstrap requires at least one experiment")
     metadata: dict[str, JsonValue] = {
         "method": "Whole experiments sampled with replacement, including all their instruments.",
         "seed": BOOTSTRAP_SEED,
         "repetitions": repetitions,
         "confidence_level": 0.95,
-        "experiment_count": len(groups),
+        "experiment_count": len(identifiers),
     }
-    if len(groups) == 1:
+    if len(identifiers) == 1:
         return {
             **metadata,
             "segment_macro_f1_percentile_interval": None,
@@ -588,52 +653,32 @@ def _bootstrap(
             "typed_boundary_f1_undefined_draws": 0,
             "limitation": "A sampling interval requires at least two independent experiments.",
         }
-    directions = len(DIRECTION_NAMES)
-    # A sampled row contains all four metrics from the same experiment.
-    counts = np.empty((len(groups), 2 * directions + 2, 3), dtype=np.int64)
-    for row, (segment, point, boundary, typed) in zip(counts, groups, strict=True):
-        row[:directions] = segment
-        row[directions:-2] = point
-        row[-2] = boundary
-        row[-1] = typed
-
+    counts = _experiment_rows(identifiers, grouped)[:, 0]
     rng = np.random.Generator(np.random.PCG64(BOOTSTRAP_SEED))
-    segment_values = []
-    point_values = []
-    boundary_values = []
-    typed_values = []
-    # Cap the temporary gather at 4096 experiment rows (768 KiB). A population
-    # larger than this still draws all its groups, in successive slices of one draw.
-    max_sampled_rows = 4096
-    batch_size = max(1, max_sampled_rows // len(groups))
-    for start in range(0, repetitions, batch_size):
-        draws = min(batch_size, repetitions - start)
-        pooled = np.zeros((draws, *counts.shape[1:]), dtype=np.int64)
-        for offset in range(0, len(groups), max_sampled_rows):
-            width = min(max_sampled_rows, len(groups) - offset)
-            chosen = rng.integers(0, len(groups), size=(draws, width))
-            pooled += counts[chosen].sum(axis=1)
-        for sample in pooled:
-            segment_values.append(interval_macro_f1(sample[:directions].tolist()))
-            point_values.append(point_macro_f1_from_counts(sample[directions:-2]))
-            boundary_values.append(_boundary_score(sample[-2], undefined=math.nan))
-            typed_values.append(_boundary_score(sample[-1], undefined=math.nan))
-    undefined_point = sum(map(math.isnan, point_values))
-    undefined_boundary = sum(map(math.isnan, boundary_values))
-    undefined_typed = sum(map(math.isnan, typed_values))
+    draws = np.concatenate(
+        [_bootstrap_scores(pool) for pool in _resampled_counts(counts, repetitions, rng)]
+    )
+    segment_values, point_values, boundary_values, typed_values = draws.T
+    undefined_point, undefined_boundary, undefined_typed = map(
+        int, np.isnan(draws[:, 1:]).sum(axis=0)
+    )
     return {
         **metadata,
-        **({"segment_draws_pcg64": cast(JsonValue, segment_values)} if keep_segment_draws else {}),
+        **(
+            {"segment_draws_pcg64": cast(JsonValue, segment_values.tolist())}
+            if keep_segment_draws
+            else {}
+        ),
         "segment_macro_f1_percentile_interval": cast(
             JsonValue,
-            np.quantile(np.asarray(segment_values, dtype=np.float64), [0.025, 0.975]).tolist(),
+            np.quantile(segment_values, [0.025, 0.975]).tolist(),
         ),
         "point_macro_f1_undefined_draws": undefined_point,
         "point_macro_f1_percentile_interval": None
         if undefined_point
         else cast(
             JsonValue,
-            np.quantile(np.asarray(point_values, dtype=np.float64), [0.025, 0.975]).tolist(),
+            np.quantile(point_values, [0.025, 0.975]).tolist(),
         ),
         "boundary_f1_percentile_interval": None
         if undefined_boundary
@@ -650,7 +695,7 @@ def _bootstrap(
     }
 
 
-def _boundary_score(counts: IntArray, *, undefined: float = 0.0) -> float:
+def _boundary_score(counts: IntArray | list[int], *, undefined: float = 0.0) -> float:
     matched, false_positive, false_negative = (int(value) for value in counts)
     denominator = 2 * matched + false_positive + false_negative
     return 2 * matched / denominator if denominator else undefined
@@ -680,54 +725,36 @@ def paired_bootstrap(
             zip(reference[identifier], candidate[identifier], strict=True)
         ):
             shape = (3, 3) if index < 2 else (3,)
-            if any(
-                values.dtype != np.int64 or values.shape != shape or (values < 0).any()
-                for values in (left, right)
-            ):
+            if any(values.dtype != np.int64 or values.shape != shape for values in (left, right)):
                 raise ValueError("paired comparison requires nonnegative integer counts")
-            if not np.array_equal(left[..., 0] + left[..., 2], right[..., 0] + right[..., 2]):
-                raise ValueError("paired comparison reference populations differ")
-    left_arrays = [np.stack([reference[key][i] for key in identifiers]) for i in range(4)]
-    right_arrays = [np.stack([candidate[key][i] for key in identifiers]) for i in range(4)]
+    counts = _experiment_rows(identifiers, reference, candidate)
+    if (counts < 0).any():
+        raise ValueError("paired comparison requires nonnegative integer counts")
+    first, second = counts[:, 0], counts[:, 1]
+    if not np.array_equal(first[..., 0] + first[..., 2], second[..., 0] + second[..., 2]):
+        raise ValueError("paired comparison reference populations differ")
 
-    def score(counts: IntArray, index: int) -> float:
-        if index == 0:
-            return interval_macro_f1(counts.tolist())
-        if index == 1:
-            return point_macro_f1_from_counts(counts)
-        return _boundary_score(counts, undefined=math.nan)
+    def differences(pooled: _CountTable) -> DoubleArray:
+        # Keep each model's rows adjacent when scoring a pooled experiment sample.
+        scores = _bootstrap_scores(pooled.reshape(-1, *counts.shape[2:])).reshape(-1, 2, 4)
+        return scores[:, 1] - scores[:, 0]
 
     rng = np.random.Generator(np.random.PCG64(seed))
     draws = repetitions if len(identifiers) > 1 else 0
-    samples = np.empty((draws, 4), dtype=np.float64)
-    for repeat in range(draws):
-        if index_samples is None:
-            chosen = rng.integers(0, len(identifiers), size=len(identifiers))
-        else:
-            indices = next(index_samples, None)
-            if (
-                indices is None
-                or len(indices) != len(identifiers)
-                or any(
-                    type(item) is not int or not 0 <= item < len(identifiers) for item in indices
-                )
-            ):
-                raise ValueError("A paired bootstrap draw needs one valid index per experiment")
-            chosen = np.asarray(indices, dtype=np.int64)
-        for index, (left, right) in enumerate(zip(left_arrays, right_arrays, strict=True)):
-            samples[repeat, index] = score(right[chosen].sum(axis=0), index) - score(
-                left[chosen].sum(axis=0), index
-            )
-    metrics: dict[str, JsonValue] = {}
-    for index, (name, left, right) in enumerate(
-        zip(
-            ("segment_macro_f1", "point_macro_f1", "boundary_f1", "typed_boundary_f1"),
-            left_arrays,
-            right_arrays,
-            strict=True,
+    samples = (
+        np.concatenate(
+            [differences(pool) for pool in _resampled_counts(counts, draws, rng, index_samples)]
         )
+        if draws
+        else np.empty((0, 4))
+    )
+    by_experiment = differences(counts)
+    pooled = differences(counts.sum(axis=0, keepdims=True))[0]
+    metrics: dict[str, JsonValue] = {}
+    for index, name in enumerate(
+        ("segment_macro_f1", "point_macro_f1", "boundary_f1", "typed_boundary_f1")
     ):
-        changes = [score(b, index) - score(a, index) for a, b in zip(left, right, strict=True)]
+        changes = by_experiment[:, index]
         values = samples[:, index]
         # A reflected lower quantile makes swapping models exactly negate the interval.
         interval = (
@@ -735,15 +762,15 @@ def paired_bootstrap(
             if draws and np.isfinite(values).all()
             else None
         )
-        delta = score(right.sum(axis=0), index) - score(left.sum(axis=0), index)
+        delta = float(pooled[index])
         metrics[name] = {
             "delta": delta if math.isfinite(delta) else None,
             "undefined_draws": int(np.isnan(values).sum()),
-            "undefined_experiments": sum(map(math.isnan, changes)),
+            "undefined_experiments": int(np.isnan(changes).sum()),
             "percentile_interval": cast(JsonValue, interval),
-            "improved_experiments": sum(value > 0 for value in changes),
-            "tied_experiments": sum(value == 0 for value in changes),
-            "worse_experiments": sum(value < 0 for value in changes),
+            "improved_experiments": int(np.count_nonzero(changes > 0)),
+            "tied_experiments": int(np.count_nonzero(changes == 0)),
+            "worse_experiments": int(np.count_nonzero(changes < 0)),
         }
     return {
         "method": (

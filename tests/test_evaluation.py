@@ -719,6 +719,49 @@ def test_paired_resampling_rejects_malformed_draws(sample: list[list[int]]) -> N
         evaluation.paired_bootstrap(groups, groups, repetitions=1, index_samples=iter(sample))
 
 
+def test_pooled_bootstrap_counts_can_exceed_int64_without_changing_f1() -> None:
+    def groups(tp: int, fp: int, fn: int) -> dict[str, ExperimentCounts]:
+        boundary = np.array([tp, fp, fn], dtype=np.int64)
+        direction = np.tile(boundary, (3, 1))
+        return dict.fromkeys(("a", "b"), (direction, direction, boundary, boundary))
+
+    huge = 2**62
+    reference, candidate = groups(huge, huge // 2, 0), groups(0, 0, huge)
+    result = evaluation.paired_bootstrap(
+        reference, candidate, repetitions=2, index_samples=iter([[0, 1], [1, 1]])
+    )
+    for metric in result["metrics"].values():
+        assert metric["delta"] == pytest.approx(-0.8)
+        assert metric["percentile_interval"] == pytest.approx([-0.8, -0.8])
+        assert metric["worse_experiments"] == 2
+
+    single = evaluation._bootstrap(reference, 2, keep_segment_draws=True)
+    assert single["segment_draws_pcg64"] == pytest.approx([0.8, 0.8])
+    assert single["boundary_f1_percentile_interval"] == pytest.approx([0.8, 0.8])
+
+    # The per-experiment reference support can itself exceed signed int64.
+    with pytest.raises(ValueError, match="populations differ"):
+        evaluation.paired_bootstrap(groups(huge, 0, huge), groups(huge, 0, huge - 1), repetitions=1)
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_paired_draws_pool_both_models_with_exact_integer_multiplicities(explicit: bool) -> None:
+    size, draws = 7, 601
+    counts = np.arange(size * 2 * 8 * 3, dtype=np.int64).reshape(size, 2, 8, 3) + 2**53
+    rng = np.random.default_rng(42)
+    # Generate one draw at a time, independently of the production batch boundaries.
+    indices = [rng.integers(size, size=size).tolist() for _ in range(draws)]
+    pooled = np.concatenate(
+        list(
+            evaluation._resampled_counts(
+                counts, draws, np.random.default_rng(42), iter(indices) if explicit else None
+            )
+        )
+    )
+    expected = np.stack([counts[sample].sum(axis=0) for sample in indices])
+    np.testing.assert_array_equal(pooled, expected)
+
+
 @pytest.mark.parametrize(("size", "draws"), [(7, 601), (4097, 3)])
 def test_bootstrap_retains_the_original_experiment_draw_sequence(size: int, draws: int) -> None:
     correct = np.array([[1, 0, 0], [0, 0, 0], [0, 0, 0]], dtype=np.int64)
