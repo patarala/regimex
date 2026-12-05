@@ -760,3 +760,36 @@ def test_one_model_manifest_cannot_identify_two_versions_in_a_comparison(tmp_pat
     right["bundle_sha256"] = left["bundle_sha256"]
     with pytest.raises(ValueError, match="multiple model versions"):
         render_model_comparison((left, right), tmp_path / "comparison")
+
+
+@pytest.mark.parametrize("stratified", [False, True])
+def test_equal_population_scores_can_have_an_uncertain_paired_difference(stratified: bool) -> None:
+    pytest.importorskip("numpy")
+    from test_evaluation import intervals, rows, sequences
+
+    from regimex.evaluation import MixedIntervalEvaluator, report
+    from regimex.paired_scores import compare_interval_scores
+
+    observations = rows(12)
+    correct = intervals(observations, [(0, 12, Direction.GROWTH)])
+    wrong = intervals(observations, [(0, 12, Direction.DECLINE)])
+    data = sequences((correct,) * 4)
+    mixed = (
+        MixedIntervalEvaluator(
+            ("simulator", "simulator", "known_direction", "known_direction"),
+            tuple(info.experiment_id for info in data.info),
+        )
+        if stratified
+        else None
+    )
+    predictions = (correct, wrong, correct, wrong)
+    left = evaluation("baseline")
+    left.update(report(data, predictions, bootstrap_repetitions=41, mixed=mixed))
+    right = evaluation("tcn")
+    right.update(report(data, predictions[::-1], bootstrap_repetitions=41, mixed=mixed))
+
+    assert compare_interval_scores(left, left).percentile_interval == (0.0, 0.0)
+    comparison = compare_interval_scores(left, right)
+    assert comparison.delta == 0.0
+    assert comparison.percentile_interval is not None
+    assert comparison.percentile_interval[0] < 0 < comparison.percentile_interval[1]

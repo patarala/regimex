@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from regimex.contracts import Identifier, StrictModel
 from regimex.mixed_scores import (
     MIXED_SELECTION_PROTOCOL,
+    REFERENCE_SOURCES,
     MixedIntervalScores,
     MixedSelectionProtocol,
     interval_macro_f1,
@@ -40,6 +41,10 @@ class _Experiment(_Recorded):
     reference_source: Literal["simulator", "known_direction"] | None = None
     reference_grid_sha256: Sha256
     segment_counts: tuple[Counts, Counts, Counts]
+
+    @property
+    def reference_support(self) -> tuple[int, ...]:
+        return tuple(tp + fn for tp, _, fn in self.segment_counts)
 
 
 class _Metric(_Recorded):
@@ -156,14 +161,14 @@ def _percentile_interval(ordered: Sequence[float]) -> tuple[float, float]:
 
 
 def _score_counts(columns: list[tuple[list[int], list[int]]], sample: Sequence[int]) -> float:
-    score = 0.0
+    class_scores = []
     select = itemgetter(*sample)
     for matched, total in columns:
         denominator = sum(select(total)) if len(sample) > 1 else total[sample[0]]
         if denominator:
             hits = sum(select(matched)) if len(sample) > 1 else matched[sample[0]]
-            score += 2 * hits / denominator
-    return score / 3
+            class_scores.append(2 * hits / denominator)
+    return sum(class_scores) / 3
 
 
 def _columns(rows: list[_Experiment]) -> list[tuple[list[int], list[int]]]:
@@ -204,67 +209,67 @@ def compare_interval_scores(
         return PairedValidationScore(status="different_population")
     left = sorted(a.experiment_statistics, key=lambda row: row.experiment_id)
     right = sorted(b.experiment_statistics, key=lambda row: row.experiment_id)
-    for x, y in zip(left, right, strict=True):
-        if x.reference_source and y.reference_source and x.reference_source != y.reference_source:
-            return PairedValidationScore(status="different_population")
-        if (x.experiment_id, x.reference_grid_sha256) != (
-            y.experiment_id,
-            y.reference_grid_sha256,
-        ) or any(
-            m + fn != n + gn
-            for (m, _, fn), (n, _, gn) in zip(x.segment_counts, y.segment_counts, strict=True)
-        ):
-            return PairedValidationScore(status="different_population")
-    left_columns, right_columns = _columns(left), _columns(right)
-    size = len(left)
-
-    def scores_for(sample: Sequence[int]) -> tuple[float, float]:
-        return _score_counts(left_columns, sample), _score_counts(right_columns, sample)
-
     equal_source = a.primary_metric == b.primary_metric == "equal_source_macro_f1"
-    values: list[float] = []
-    population = range(size)
-    if equal_source:
-        if any(x.reference_source != y.reference_source for x, y in zip(left, right, strict=True)):
+    for baseline, candidate in zip(left, right, strict=True):
+        source_recorded = (
+            baseline.reference_source is not None and candidate.reference_source is not None
+        )
+        if (
+            equal_source or source_recorded
+        ) and baseline.reference_source != candidate.reference_source:
             return PairedValidationScore(status="different_population")
-        strata = [
-            [i for i, row in enumerate(left) if row.reference_source == source]
-            for source in ("simulator", "known_direction")
-        ]
-        has_labels = [any(tp + fn for tp, _, fn in row.segment_counts) for row in left]
-        if sum(map(len, strata)) != size or any(
-            not any(has_labels[i] for i in group) for group in strata
+        if (
+            baseline.experiment_id != candidate.experiment_id
+            or baseline.reference_grid_sha256 != candidate.reference_grid_sha256
+            or baseline.reference_support != candidate.reference_support
         ):
+            return PairedValidationScore(status="different_population")
+    return _paired_estimate(left, right, sampling, equal_source=equal_source)
+
+
+def _paired_estimate(
+    left: list[_Experiment], right: list[_Experiment], sampling: _Sampling, *, equal_source: bool
+) -> PairedValidationScore:
+    size = len(left)
+    groups: list[Sequence[int]] = [range(size)]
+    has_labels = [any(row.reference_support) for row in left] if equal_source else []
+    if equal_source:
+        groups = [
+            [i for i, row in enumerate(left) if row.reference_source == source]
+            for source in REFERENCE_SOURCES
+        ]
+        if sum(map(len, groups)) != size or any(not any(has_labels[i] for i in g) for g in groups):
             return PairedValidationScore(status="insufficient_evidence")
 
-        def equal_scores(
-            first_source: Sequence[int], second_source: Sequence[int]
-        ) -> tuple[float, float]:
-            x, y = scores_for(first_source), scores_for(second_source)
-            return (x[0] + y[0]) / 2, (x[1] + y[1]) / 2
+    left_columns, right_columns = _columns(left), _columns(right)
 
-        scores = equal_scores(*strata)
-        # Keep each source's experiment count and give its resulting F1 half the weight.
-        if all(len(source) > 1 for source in strata):
+    def scores_for(samples: Sequence[Sequence[int]]) -> tuple[float, float]:
+        first = second = 0.0
+        for indices in samples:
+            first += _score_counts(left_columns, indices)
+            second += _score_counts(right_columns, indices)
+        return first / len(samples), second / len(samples)
+
+    scores = scores_for(groups)
+    interval = None
+    if all(len(group) > 1 for group in groups):
+        if left_columns == right_columns and (not equal_source or all(has_labels)):
+            # Every possible paired draw has a defined score and the same counts on both sides.
+            interval = (0.0, 0.0)
+        else:
             rng = Random(sampling.seed)
+            deltas = []
             for _ in range(sampling.repetitions):
-                samples = [rng.choices(group, k=len(group)) for group in strata]
-                if any(not any(has_labels[i] for i in sample) for sample in samples):
-                    values.clear()
+                samples = [rng.choices(group, k=len(group)) for group in groups]
+                if equal_source and any(
+                    not any(has_labels[i] for i in sample) for sample in samples
+                ):
                     break
-                first_score, second_score = equal_scores(*samples)
-                values.append(second_score - first_score)
-            values.sort()
-    else:
-        scores = scores_for(population)
-        if size > 1:
-            # Marginal draw vectors do not record which experiments formed each draw.
-            for sample in paired_draws(size, sampling.repetitions, sampling.seed):
-                first_score, second_score = scores_for(sample)
-                values.append(second_score - first_score)
-            values.sort()
+                first_score, second_score = scores_for(samples)
+                deltas.append(second_score - first_score)
+            else:
+                interval = _percentile_interval(sorted(deltas))
 
-    interval = _percentile_interval(values) if values else None
     return PairedValidationScore(
         status="available",
         selection_protocol=MIXED_SELECTION_PROTOCOL if equal_source else None,
