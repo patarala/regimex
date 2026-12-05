@@ -18,6 +18,7 @@ from regimex.directions import (
     DIRECTION_NAMES,
     DIRECTION_POLICY,
     DIRECTION_POLICY_4_0,
+    DIRECTION_POLICY_4_1,
     PREVIOUS_DIRECTION_POLICY,
     AnalysisConfig,
     AnnotationGrid,
@@ -90,6 +91,12 @@ def _fit(
     tolerance = 64 * np.finfo(np.float64).eps * variance_scale
     # Prefer the simpler line when improvement is only numerical roundoff.
     best = int(np.flatnonzero(errors <= errors.min() + tolerance)[0])
+    if best and policy == DIRECTION_POLICY:
+        # A second intercept can fit ordinary noise, especially when its location
+        # is chosen using the same prices. Require a gain above residual noise.
+        threshold = 3 * math.log(len(y)) * errors[best] / len(y)
+        if errors[0] - errors[best] <= threshold:
+            best = 0
     slope = float(xy[best] / xx[best])
     variance_floor = 1e-18 if legacy else tolerance
     r_squared = (
@@ -398,7 +405,7 @@ def retrospective_intervals(
     if not is_exchange_direction_policy(policy):
         raise ValueError("Choose a supported retrospective direction policy")
     intervals = []
-    execution_aware = policy in (DIRECTION_POLICY_4_0, DIRECTION_POLICY)
+    execution_aware = policy in (DIRECTION_POLICY_4_0, DIRECTION_POLICY_4_1, DIRECTION_POLICY)
     for start, stop, status in observation_blocks(rows, config):
         if status != "observed":
             intervals.append(_interval(rows, start, stop, None, status, policy=policy))
@@ -415,7 +422,7 @@ def retrospective_intervals(
                     _interval(rows, start, stop, Direction.SIDEWAYS, status, policy=policy)
                 )
                 continue
-            if policy == DIRECTION_POLICY:
+            if policy in (DIRECTION_POLICY_4_1, DIRECTION_POLICY):
                 values = _fit_prices_without_isolated_prints(values, config)
         for left, right, direction in _directions(values, config, policy, price_coverage=coverage):
             intervals.append(

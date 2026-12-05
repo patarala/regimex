@@ -105,6 +105,20 @@ def test_fit_quality_of_a_small_trend_scales_with_its_variance(
     assert [item.direction for item in flat.intervals] == [Direction.SIDEWAYS]
 
 
+@pytest.mark.parametrize(("sign", "direction"), [(1, Direction.GROWTH), (-1, Direction.DECLINE)])
+def test_small_oscillations_do_not_imply_a_change_of_price_level(
+    sign: int, direction: Direction
+) -> None:
+    steps = np.arange(32)
+    prices = np.exp(sign * (0.00018 * steps + 0.0004 * np.sin(0.75 * steps)))
+    data = experiment(prices.tolist())
+    (previous,) = segmentation.annotate(data, policy="retrospective-directions/4.1").intervals
+    (current,) = segmentation.annotate(data).intervals
+    assert previous.direction == Direction.SIDEWAYS
+    assert (current.start, current.stop, current.direction) == (0, 32, direction)
+    assert current.statistics == previous.statistics
+
+
 def test_isolated_execution_affects_observed_statistics_but_not_the_fitted_trend() -> None:
     prices = [100 * math.exp(0.00016 * step) for step in range(64)]
     clean = experiment(prices)
@@ -482,7 +496,7 @@ def test_previous_annotation_shape_is_rejected(change: str) -> None:
 @pytest.mark.parametrize("previous", ["1.0", "2.0"])
 def test_previous_automatic_policy_is_not_silently_reinterpreted(previous: str) -> None:
     payload = segmentation.annotate(experiment([100.0] * 32)).model_dump(mode="json")
-    assert payload["policy"] == "retrospective-directions/4.1"
+    assert payload["policy"] == "retrospective-directions/4.2"
     payload["policy"] = f"retrospective-directions/{previous}"
     with pytest.raises(ValidationError, match="automatic policy"):
         DirectionAnnotations.model_validate_json(json.dumps(payload))

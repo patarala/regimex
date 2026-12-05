@@ -29,6 +29,7 @@ from regimex.directions import (
     DIRECTION_POLICY,
     MIXED_DIRECTION_POLICY,
     MIXED_DIRECTION_POLICY_1_1,
+    MIXED_DIRECTION_POLICY_2_1,
     PREVIOUS_MIXED_DIRECTION_POLICY,
     AnalysisConfig,
     DirectionAnnotations,
@@ -85,6 +86,11 @@ def test_prediction_switch_penalty_preserves_observable_oracle_boundaries() -> N
     references.validate_for(SnapshotGrid.from_export(export))
     assert references.policy_config == config.model_dump(mode="json")
     assert references.intervals == drift_annotations(export, AnalysisConfig()).intervals
+    previous = drift_annotations(export, config, policy=MIXED_DIRECTION_POLICY_2_1)
+    assert previous.intervals == references.intervals
+    assert content_hash(previous.model_dump(mode="json")) == (
+        "2badd85c6ad0be22c333375db494ace332993b385cab529e955e52ef1005df18"
+    )
     assert drift_annotations(export, config, policy=MIXED_DIRECTION_POLICY_1_1).intervals == (
         references.intervals
     )
@@ -271,6 +277,7 @@ def test_oracle_checks_the_actual_observations_when_export_digest_is_stale() -> 
         ("exchange-and-drift/1.1", "retrospective-directions/3.1"),
         ("exchange-and-drift/2.0", "retrospective-directions/4.0"),
         ("exchange-and-drift/2.1", "retrospective-directions/4.1"),
+        ("exchange-and-drift/2.2", "retrospective-directions/4.2"),
     ],
 )
 def test_saved_mixed_reference_replays_its_exchange_rule(policy: str, exchange: str) -> None:

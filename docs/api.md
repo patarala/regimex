@@ -289,8 +289,8 @@ Create separate training and validation references with `POST /reference-sets`:
 
 Repeat with `partition: "validation"`. New reference sets use the current
 `direction-32/2.2` profile. The automatic policy for exchange-only data is
-`retrospective-directions/4.1`. When the dataset includes controlled-drift
-experiments, `exchange-and-drift/2.1` uses known directions for verified
+`retrospective-directions/4.2`. When the dataset includes controlled-drift
+experiments, `exchange-and-drift/2.2` uses known directions for verified
 drift paths and retrospective labels for the other experiments. Queued jobs
 retain their saved reference policy on retry. Older datasets and reference sets
 can be used with their original labels.

@@ -100,7 +100,7 @@ These paths expose prices and execution counts. They have no order book.
 
 ## Automatic reference labels
 
-The exchange policy `retrospective-directions/4.1` fits straight lines to log
+The exchange policy `retrospective-directions/4.2` fits straight lines to log
 prices on each available block. The price and activity columns serve different
 purposes. A carried close counts toward price coverage, but contributes no
 additional price measurement to the fit. When activity is unknown, the
@@ -118,9 +118,14 @@ reversal supported by multiple observations remain visible. A genuine
 excursion seen in just one price may also satisfy this rule.
 
 The policy penalizes each additional split according to local noise. Within a
-piece it compares a line with a line that can make one abrupt change in level.
-A single move followed by a flat price can therefore receive sideways. A slope
-must explain at least half the price variation under the default profile.
+piece it compares a straight line with a trend that allows one abrupt change in
+price level. The second fit has an extra parameter and can choose where the
+level changes. Policy 4.2 uses it only if the reduction in squared error
+exceeds `3 × log(n) × SSE / n`, where `n` is the number of fitted prices and
+`SSE` is the residual sum of squares of the second fit. This helps keep a
+noisy trend intact while allowing a one-off move followed by flat prices to
+receive sideways. Under the default profile a slope must explain at least half
+the price variation.
 Neighboring slopes of the same sign contribute their movement over the distance
 between their first and last supporting observations. A cumulative absolute
 log movement of at least `log1p(0.005)` establishes growth or decline.
@@ -134,20 +139,22 @@ estimated noise and a middle slope smaller than one quarter of the weaker
 flank. Boundaries remain on the original time grid. Interval statistics use the
 original rows, including carried prices.
 
-New mixed preparations use `exchange-and-drift/2.1`. Exchange snapshots use
-policy 4.1. For a controlled-drift snapshot the service reproduces its latent
+New mixed preparations use `exchange-and-drift/2.2`. Exchange snapshots use
+policy 4.2. For a controlled-drift snapshot the service reproduces its latent
 path from the seed, checks the export digest and projects the known directions
 onto the available grid. The projection preserves duration and price-coverage
 constraints and has zero switch penalty. Exchange scores measure agreement
 with retrospective labels. Controlled-drift scores measure recovery of a
 known synthetic direction.
 
-Saved references retain their policy. Mixed policy 2.0 keeps exchange policy
+Saved references retain their policy. Mixed policy 2.1 uses exchange policy
+4.1, which accepts a level change on any fit improvement above numerical
+roundoff. Mixed policy 2.0 keeps exchange policy
 4.0, which fits the original independent prices. Exchange policies 3.0 and 3.1 count
 carried closes in the fits. Version 3.0 also uses its original absolute
 variance cutoff. Mixed policies 1.0 and 1.1 both use exchange policy 3.1.
 Only 1.0 applies the prediction switch penalty to its controlled references.
-[Reference policy comparison](evaluations/label-stability.md#execution-aware-reference-policy)
+[Reference policy comparisons](evaluations/label-stability.md)
 
 To prepare an independent review with predictions hidden, run the following
 from the checkout with a new output directory.

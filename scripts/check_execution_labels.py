@@ -13,6 +13,7 @@ from regimex.directions import (
     DIRECTION_POLICY,
     DIRECTION_POLICY_3_1,
     DIRECTION_POLICY_4_0,
+    DIRECTION_POLICY_4_1,
     AnalysisConfig,
     AutomaticPolicy,
     DirectionInterval,
@@ -27,11 +28,15 @@ from regimex.storage import json_bytes, write_new_file
 PROFILE = AnalysisConfig(version="2.2")
 CANDIDATES = ("execution-median", "persistence", "combined")
 ACTIVITY_CAPS = {"activity-20": 0.20, "activity-50": 0.50, "activity-80": 0.80}
-METHODS = (
-    "current",
+_VERSIONED_METHODS = (
     DIRECTION_POLICY_3_1,
     DIRECTION_POLICY_4_0,
+    DIRECTION_POLICY_4_1,
     DIRECTION_POLICY,
+)
+METHODS = (
+    "current",
+    *_VERSIONED_METHODS,
     "median9",
     *CANDIDATES,
     *ACTIVITY_CAPS,
@@ -84,7 +89,7 @@ def label_sequence(
         raise ValueError(f"Unknown label method {method!r}")
     if method == "current":
         return retrospective_intervals(rows, config)
-    if method in (DIRECTION_POLICY_3_1, DIRECTION_POLICY_4_0, DIRECTION_POLICY):
+    if method in _VERSIONED_METHODS:
         return retrospective_intervals(rows, config, cast(AutomaticPolicy, method))
     result = []
     for start, stop, status in observation_blocks(rows, config):
@@ -118,7 +123,8 @@ def label_sequence(
             for index, price in zip(observed, medians, strict=True):
                 staged[index] = block[index].model_copy(update={"last_price": float(price)})
             values = _log_prices(tuple(staged), config)
-        for left, right, direction in _directions(values, penalty):
+        # These named experiments used the unpenalized within-piece level fit.
+        for left, right, direction in _directions(values, penalty, DIRECTION_POLICY_4_1):
             result.append(_interval(rows, start + left, start + right, direction, status))
     return tuple(result)
 

@@ -493,7 +493,7 @@ queue payload. The upgraded worker can finish jobs already queued under the
 previous policy.
 
 New preparations use automatic reference policies
-`retrospective-directions/4.1` and `exchange-and-drift/2.1`. Drain and
+`retrospective-directions/4.2` and `exchange-and-drift/2.2`. Drain and
 upgrade the administrative workers before allowing the new API to submit
 reference generation or dataset preparation. Older workers cannot read
 these policy IDs. Existing references and fitted models retain their

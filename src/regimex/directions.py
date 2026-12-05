@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from enum import StrEnum
 from itertools import pairwise
 from statistics import pstdev
-from typing import Annotated, Literal, NamedTuple, Protocol, Self, TypeIs
+from typing import Annotated, Literal, NamedTuple, Protocol, Self, TypeIs, assert_never
 
 from pydantic import Field, JsonValue, model_validator
 
@@ -17,32 +17,38 @@ type AutomaticPolicy = Literal[
     "retrospective-directions/3.1",
     "retrospective-directions/4.0",
     "retrospective-directions/4.1",
+    "retrospective-directions/4.2",
 ]
 PREVIOUS_DIRECTION_POLICY: Literal["retrospective-directions/3.0"] = "retrospective-directions/3.0"
 DIRECTION_POLICY_3_1: Literal["retrospective-directions/3.1"] = "retrospective-directions/3.1"
 DIRECTION_POLICY_4_0: Literal["retrospective-directions/4.0"] = "retrospective-directions/4.0"
-DIRECTION_POLICY: Literal["retrospective-directions/4.1"] = "retrospective-directions/4.1"
+DIRECTION_POLICY_4_1: Literal["retrospective-directions/4.1"] = "retrospective-directions/4.1"
+DIRECTION_POLICY: Literal["retrospective-directions/4.2"] = "retrospective-directions/4.2"
 type MixedDirectionPolicy = Literal[
     "exchange-and-drift/1.0",
     "exchange-and-drift/1.1",
     "exchange-and-drift/2.0",
     "exchange-and-drift/2.1",
+    "exchange-and-drift/2.2",
 ]
 PREVIOUS_MIXED_DIRECTION_POLICY: Literal["exchange-and-drift/1.0"] = "exchange-and-drift/1.0"
 MIXED_DIRECTION_POLICY_1_1: Literal["exchange-and-drift/1.1"] = "exchange-and-drift/1.1"
 MIXED_DIRECTION_POLICY_2_0: Literal["exchange-and-drift/2.0"] = "exchange-and-drift/2.0"
-MIXED_DIRECTION_POLICY: Literal["exchange-and-drift/2.1"] = "exchange-and-drift/2.1"
+MIXED_DIRECTION_POLICY_2_1: Literal["exchange-and-drift/2.1"] = "exchange-and-drift/2.1"
+MIXED_DIRECTION_POLICY: Literal["exchange-and-drift/2.2"] = "exchange-and-drift/2.2"
 type ReferencePolicy = AutomaticPolicy | MixedDirectionPolicy
 _EXCHANGE_POLICIES = (
     PREVIOUS_DIRECTION_POLICY,
     DIRECTION_POLICY_3_1,
     DIRECTION_POLICY_4_0,
+    DIRECTION_POLICY_4_1,
     DIRECTION_POLICY,
 )
 _MIXED_POLICIES = (
     PREVIOUS_MIXED_DIRECTION_POLICY,
     MIXED_DIRECTION_POLICY_1_1,
     MIXED_DIRECTION_POLICY_2_0,
+    MIXED_DIRECTION_POLICY_2_1,
     MIXED_DIRECTION_POLICY,
 )
 SAVED_DIRECTION_POLICIES = (*_EXCHANGE_POLICIES, *_MIXED_POLICIES)
@@ -60,11 +66,17 @@ def is_mixed_direction_policy(value: str) -> TypeIs[MixedDirectionPolicy]:
 
 def exchange_policy(policy: MixedDirectionPolicy) -> AutomaticPolicy:
     """The exchange component is part of the saved mixed policy, including on retries."""
-    if policy == MIXED_DIRECTION_POLICY:
-        return DIRECTION_POLICY
-    if policy == MIXED_DIRECTION_POLICY_2_0:
-        return DIRECTION_POLICY_4_0
-    return DIRECTION_POLICY_3_1
+    match policy:
+        case "exchange-and-drift/1.0" | "exchange-and-drift/1.1":
+            return DIRECTION_POLICY_3_1
+        case "exchange-and-drift/2.0":
+            return DIRECTION_POLICY_4_0
+        case "exchange-and-drift/2.1":
+            return DIRECTION_POLICY_4_1
+        case "exchange-and-drift/2.2":
+            return "retrospective-directions/4.2"
+        case _:
+            assert_never(policy)
 
 
 class AnnotationGrid(Protocol):

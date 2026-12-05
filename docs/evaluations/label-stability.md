@@ -1,5 +1,30 @@
 # Stability of automatic direction labels
 
+## Fitting a change in price level
+
+We compared exchange policies 4.1 and 4.2 on two held-out populations with
+known directions. The fit threshold was fixed on separate validation seeds.
+Each population contributed half of the mean interval macro-F1 at IoU 0.5.
+
+| Confirmation population | Independent seeds | Policy 4.1 | Policy 4.2 |
+| --- | ---: | ---: | ---: |
+| Controlled drift | 192 | 0.95082 | 0.95833 |
+| Stress paths with different execution densities | 72 | 0.91431 | 0.91664 |
+| Equal-weight mean | | 0.93256 | 0.93749 |
+
+The gain was 0.00492, with a paired 95% bootstrap interval of
+0.00051–0.01147. The 4,000 draws resample whole seeds within each population.
+On 72 additional exchange simulations, the policies disagreed on 297 of
+36,665 classifiable steps (0.81%). These simulations have no independent
+direction labels.
+
+To reproduce the confirmation from the two versioned policies, supply a new
+output file. The JSON includes each seed's interval counts.
+
+```sh
+uv run --locked --extra ml python scripts/replay_level_fit_comparison.py var/level-fit-confirmation.json
+```
+
 ## Execution-aware reference policy
 
 We compared retrospective exchange policies 3.1 and 4.0 on fresh paths whose
