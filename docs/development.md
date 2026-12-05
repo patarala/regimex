@@ -156,3 +156,6 @@ uv run --locked --all-extras regimex service worker --queue maintenance
 Open `http://127.0.0.1:8000/` to sign in. The API reference is at `/docs`.
 Ctrl+C stops each process. Keep the PostgreSQL database and `var/objects` to
 retain saved work.
+
+The [repository instruction audit](evaluations/agent-context/README.md) records the
+blind comparison, document inventory and executable checks behind the current setup.

@@ -1,0 +1,149 @@
+{
+  "method": "Run the actual tests on modified temporary copies. The real checkout and Git index were not mutated. Baseline focused pytest is recorded separately.",
+  "cases": [
+    {
+      "test": "test_pytorch_resolves_from_an_explicit_cpu_index",
+      "mutation": "unset explicit on CPU index",
+      "outcome": "rejected",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_pytorch_resolves_from_an_explicit_cpu_index",
+      "mutation": "change a locked torch wheel registry",
+      "outcome": "rejected",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_pytorch_resolves_from_an_explicit_cpu_index",
+      "mutation": "bind torch to an unconfigured index",
+      "outcome": "rejected",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_ci_external_actions_and_reusable_workflows_use_commit_shas",
+      "mutation": "reference a mutable action tag",
+      "outcome": "rejected",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_ci_external_actions_and_reusable_workflows_use_commit_shas",
+      "mutation": "reference an abbreviated SHA",
+      "outcome": "rejected",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_ci_external_actions_and_reusable_workflows_use_commit_shas",
+      "mutation": "call an unpinned reusable workflow",
+      "outcome": "rejected",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_ci_external_actions_and_reusable_workflows_use_commit_shas",
+      "mutation": "use an action from the current checkout",
+      "outcome": "accepted",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_ci_token_permissions_are_read_only",
+      "mutation": "grant write at workflow level",
+      "outcome": "rejected",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_ci_token_permissions_are_read_only",
+      "mutation": "override default with write permission in a job",
+      "outcome": "rejected",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_ci_token_permissions_are_read_only",
+      "mutation": "omit all permissions",
+      "outcome": "rejected",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_ci_token_permissions_are_read_only",
+      "mutation": "omit workflow defaults but explicitly restrict each job",
+      "outcome": "accepted",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_ci_token_permissions_are_read_only",
+      "mutation": "use read-all or an empty permission map",
+      "outcome": "accepted",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_local_documentation_links_resolve",
+      "mutation": "rename the link target only",
+      "outcome": "rejected",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_local_documentation_links_resolve",
+      "mutation": "fragment with missing target heading",
+      "outcome": "rejected",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_local_documentation_links_resolve",
+      "mutation": "literal links in fenced commands",
+      "outcome": "accepted",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_locked_extras_keep_training_plotting_and_test_dependencies_optional",
+      "mutation": "declare NumPy as a direct core dependency",
+      "outcome": "rejected",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_locked_extras_keep_training_plotting_and_test_dependencies_optional",
+      "mutation": "declare plotly in service",
+      "outcome": "rejected",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_locked_extras_keep_training_plotting_and_test_dependencies_optional",
+      "mutation": "declare pytest in ml",
+      "outcome": "rejected",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_locked_extras_keep_training_plotting_and_test_dependencies_optional",
+      "mutation": "supply NumPy through a transitive core dependency",
+      "outcome": "rejected",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_locked_extras_keep_training_plotting_and_test_dependencies_optional",
+      "mutation": "omit plotting library from the plotting extra",
+      "outcome": "rejected",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_checkout_keeps_runtime_and_release_data_out_of_git",
+      "mutation": "force-add a dummy runtime token to an isolated Git index",
+      "outcome": "rejected",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_checkout_keeps_runtime_and_release_data_out_of_git",
+      "mutation": "remove the release directory ignore rule",
+      "outcome": "rejected",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_ci_token_permissions_are_read_only",
+      "mutation": "proofs.yml: override a job to write-all",
+      "outcome": "rejected",
+      "matched_expectation": true
+    },
+    {
+      "test": "test_ci_external_actions_and_reusable_workflows_use_commit_shas",
+      "mutation": "proofs.yml: replace the checkout SHA with a tag",
+      "outcome": "rejected",
+      "matched_expectation": true
+    }
+  ]
+}

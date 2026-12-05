@@ -1,0 +1,35 @@
+path_or_selector	files	blob_bytes	consumer	scope
+.dockerignore	1	238	container builder	Build context exclusions
+.editorconfig	1	205	editor	Indentation, line endings and character encoding
+.github/workflows/ci.yml	1	7695	GitHub Actions	Executable project workflow
+.github/workflows/proofs.yml	1	779	GitHub Actions	Executable project workflow
+.gitignore	1	420	Git	Tracking exclusions
+.pre-commit-config.yaml	1	883	pre-commit	Configured pre-commit hooks and versions
+.python-version	1	7	Python environment	Interpreter version
+Dockerfile	1	3578	container builder	Build and runtime image
+LICENSE	1	1077	legal	Repository license terms
+compose.cluster.yaml	1	1504	Compose	Service and storage topology
+compose.s3.yaml	1	1661	Compose	Service and storage topology
+compose.yaml	1	8283	Compose	Service and storage topology
+proofs/DecoderSplit.lean	1	1045	Lean	Executable algorithm proof
+proofs/ExportValidation.lean	1	1266	Lean	Executable algorithm proof
+proofs/IntervalCounts.lean	1	7269	Lean	Executable algorithm proof
+proofs/ObservationBlocks.lean	1	1747	Lean	Executable algorithm proof
+proofs/PauseWindows.lean	1	2515	Lean	Executable algorithm proof
+proofs/SegmentPredecessors.lean	1	1540	Lean	Executable algorithm proof
+proofs/check.sh	1	372	proof checker	Runs the Lean proof sources
+proofs/lean-toolchain	1	24	Lean	Proof checker version
+pyproject.toml	1	3350	Python tooling	Package, dependency groups, CPU index, test, lint and type settings
+schemas/analysis-result.schema.json	1	17835	schema consumers	JSON data contract
+schemas/annotations.schema.json	1	6386	schema consumers	JSON data contract
+schemas/architecture.schema.json	1	7956	schema consumers	JSON data contract
+schemas/experiment-v2.schema.json	1	15151	schema consumers	JSON data contract
+schemas/model-bundle.schema.json	1	14576	schema consumers	JSON data contract
+schemas/operation.schema.json	1	6363	schema consumers	JSON data contract
+schemas/raw-dataset.schema.json	1	3971	schema consumers	JSON data contract
+schemas/raw-snapshot.schema.json	1	17092	schema consumers	JSON data contract
+schemas/reference-set.schema.json	1	7462	schema consumers	JSON data contract
+uv.lock	1	147420	uv	Resolved distributions, sources and package digests
+tests/**	175	2915859	test runners	Aggregate bytes for all tracked tests, supporting programs and fixtures
+**/SKILL.md	0	0	agent	Repository-local skill definitions
+**/.cursor/rules/** or **/.cursorrules	0	0	Cursor	Repository-local rule files

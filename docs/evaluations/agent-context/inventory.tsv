@@ -1,0 +1,41 @@
+file	git_blob	blob_bytes	lines	claims	restates	mechanical	judgment	audience
+AGENTS.md	593d35da0a25523ad5b63625fa4b37dc1cdcc145	5110	80	91	23	51	17	automatic repository instructions
+README.md	4fd3017b188c1481a83f6a91d109e435f67d1bbf	1446	36	20	11	9	0	human reader or operator, on demand
+docs/README.md	ab6024d255a8f9e9f7fcc92663c8fe4dbdbe5793	1632	21	15	15	0	0	human reader or operator, on demand
+docs/access.md	bb6fe5435149160f607ec6f9371d9af5915ec8fa	8708	161	102	1	91	10	human reader or operator, on demand
+docs/analysis-timings.md	25326a552ae417c4623e59d414b8672c6f7b28a7	5444	91	77	5	72	0	human reader or operator, on demand
+docs/api.md	1c519e4a9db6015dbda8ed36d24cd01d89339f9e	37639	641	445	16	425	4	human reader or operator, on demand
+docs/architecture.md	23f43c384f41b78b33780a5a863d1c0a81efb2dd	13943	235	178	61	104	13	human reader or operator, on demand
+docs/baseline-context.md	41a030342ca26ffa55362c30578af6bd7ab886bc	2775	55	52	11	41	0	human technical reader or operator, on demand
+docs/changes.md	d0a39ca822ef87f87676be2945eff8e1bec97f7d	2454	23	27	11	12	4	human reader or operator, on demand
+docs/cli.md	747eeb94428fabecb81f8ec1a59e0b12de7984f2	10377	204	114	5	104	5	human reader or operator, on demand
+docs/deployment.md	914f8c38f46ec1ff57f719b58c72d999d20de5f3	33498	616	406	105	168	133	human reader or operator, on demand
+docs/development.md	59729ccdd98d02705a08370491e3d0e496e08529	9299	166	96	32	30	34	human contributor, on demand
+docs/direction-context.md	dc372078a8dcc3c383519202cbaaeb79a52790f8	9209	174	172	67	101	4	human technical reader or operator, on demand
+docs/evaluations/README.md	a5fa9825d10301815ad1645b510cb64c60b4b66e	1590	17	20	20	0	0	human technical reader or operator, on demand
+docs/evaluations/adaptive-intervals.md	f9e3aa5c19330a8a9cf84b0536b4afbb23e67863	9424	165	167	53	110	4	human technical reader or operator, on demand
+docs/evaluations/baseline-windows.md	48e5e835ebda8807b4702fb44405af39692f2e81	5442	96	94	23	69	2	human technical reader or operator, on demand
+docs/evaluations/incomplete-exports.md	a431bc095f41898e9ed1c2072e50ddcf49ee6d51	5648	103	116	22	92	2	human technical reader or operator, on demand
+docs/evaluations/interval-errors.md	4264566b27a9fbba5f1ce771e7abe876fca1e5d4	7323	130	162	41	117	4	human technical reader or operator, on demand
+docs/evaluations/label-stability.md	56475a4398feb681e1714d81fbb58eb320eccc11	18107	323	364	90	268	6	human technical reader or operator, on demand
+docs/evaluations/neural-direction.md	2adbbb112eb9f8605c598c666c84b3cca6bf92b7	9197	162	143	31	107	5	human technical reader or operator, on demand
+docs/evaluations/pause-precision.md	94afc56375f31f385f47a4d3f2a8c4db13e63512	7666	140	130	40	87	3	human technical reader or operator, on demand
+docs/evaluations/pause-recovery.md	222fda7c356a4cf4e185f63cceae6fddf5973148	4744	87	82	26	54	2	human technical reader or operator, on demand
+docs/evaluations/pause-supervision.md	884a8245b5b2878cd7b952a785972d0d27a36e30	12801	212	185	56	127	2	human technical reader or operator, on demand
+docs/evaluations/reference-releases.md	2d98e31011259ec2c37f2681d3ce96e58c6ec9ce	9163	184	187	57	125	5	human technical reader or operator, on demand
+docs/evaluations/segment-moe.md	a975fa09d562ce70ab52a7fdd3225b61a86ab77e	2875	55	67	15	50	2	human technical reader or operator, on demand
+docs/evaluations/tcn-widths.md	9e0dd9cfae588b9ab4766dfd626a8e2f26d13852	3968	81	98	29	68	1	human technical reader or operator, on demand
+docs/evaluations/temporal-comparison.md	4f3a66eef8a079ce57826a47dac1d58863d34fe9	7603	120	172	32	136	4	human technical reader or operator, on demand
+docs/evaluations/training-populations.md	1220e2f982483c452baa863c5d9795895031610a	11074	186	230	51	174	5	human technical reader or operator, on demand
+docs/evaluations/trend-pause-detection.md	78ae67c69d620bf6584f18e46b98a7cc3c7a3084	7857	137	127	25	101	1	human technical reader or operator, on demand
+docs/integration.md	dbaa3b1b204a94b24e82b008b46c1f288587ba26	8290	148	92	4	83	5	human reader or operator, on demand
+docs/large-direction-forest.md	d4be3752488ce3bfb8a30bc2b3f82be4a8681207	12930	257	216	82	131	3	human technical reader or operator, on demand
+docs/load-testing.md	0d50c06be94aa49f0b842b1658a9daa2078265fd	19435	318	242	54	185	3	human reader or operator, on demand
+docs/models.md	901cb80ac27cdaa521197ef2da2b7718d2648d34	27633	456	342	47	290	5	human technical reader or operator, on demand
+docs/multi-host.md	027f24ff7b8bcfd3a5e617c9d1cb8c9753a05781	9231	172	113	13	47	53	human reader or operator, on demand
+docs/quality.md	345fe67d6f4d7705981be9be25407d318195cb84	9051	142	101	13	82	6	human technical reader or operator, on demand
+docs/releasing.md	54f86c574573e33d145dfe337c5bee9f267ec52b	5065	111	57	4	42	11	human reader or operator, on demand
+docs/storage.md	e41be3c10ed77e2aeb809ddafe7a5e96ab63c57b	21957	411	262	12	235	15	human reader or operator, on demand
+docs/tcn.md	d84c3dd31ad2dc45b87b365202ca2caa84b7e7cc	6982	122	90	17	72	1	human technical reader or operator, on demand
+docs/training.md	c300b64792bd4699fceae4b14fe89673b8ca3bd8	10232	157	126	12	113	1	human technical reader or operator, on demand
+docs/usage.md	5ff61dc43f9e78708c9d63cf7718d451c15e08de	5818	92	73	3	68	2	human reader or operator, on demand

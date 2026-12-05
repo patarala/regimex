@@ -1,0 +1,101 @@
+{
+  "baseline": "22f3eacf1de1c69439c1b18e93ad14c308784e73",
+  "blinding_check": "Compared the complete judge prompt with the task, diff and extracted wheel source. Checked thread independence, tool calls, explicit condition names, experiment IDs, local directory and long root instructions in diffs, wheel text and judge reasons. A judge could still infer context from coding style.",
+  "comparisons": [
+    {
+      "candidate": "C",
+      "incumbent": "D",
+      "mechanical_delta": 0,
+      "replace": false,
+      "total_gain": 0
+    },
+    {
+      "candidate": "B",
+      "incumbent": "D",
+      "mechanical_delta": 0,
+      "replace": false,
+      "total_gain": 0
+    },
+    {
+      "candidate": "A",
+      "incumbent": "D",
+      "mechanical_delta": 0,
+      "replace": false,
+      "total_gain": 0
+    }
+  ],
+  "exposure_semantics": "Counts are distinct author sessions out of three. Availability includes the empty D root. Injection counts nonempty supplied root text. A direct or snippet read delivered content. A listing delivered a name. Listed-only excludes injection, direct reads and snippets in the same session.",
+  "independent_author_threads": 12,
+  "independent_judge_threads": 12,
+  "judge_freeze_sha256": "71831475ac08fa66b98ff18b59104fd68a78bc413c82b2a1fbd8c0f691ff6fc2",
+  "markdown_paths": 40,
+  "medians": {
+    "A": {
+      "author_input_tokens": 96744,
+      "mechanical": 8,
+      "total": 10
+    },
+    "B": {
+      "author_input_tokens": 103847,
+      "mechanical": 8,
+      "total": 10
+    },
+    "C": {
+      "author_input_tokens": 96032,
+      "mechanical": 8,
+      "total": 10
+    },
+    "D": {
+      "author_input_tokens": 74179,
+      "mechanical": 8,
+      "total": 10
+    }
+  },
+  "observed": {
+    "A": {
+      "direct": 1,
+      "injected": 1,
+      "listed": 1,
+      "listed_only": 0,
+      "snippet": 0
+    },
+    "B": {
+      "direct": 1,
+      "injected": 1,
+      "listed": 0,
+      "listed_only": 0,
+      "snippet": 0
+    },
+    "C": {
+      "direct": 0,
+      "injected": 1,
+      "listed": 1,
+      "listed_only": 0,
+      "snippet": 0
+    },
+    "D": {
+      "direct": 0,
+      "injected": 0,
+      "listed": 1,
+      "listed_only": 1,
+      "snippet": 0
+    }
+  },
+  "points": [
+    "1 valid imbalanced mixed counts",
+    "1 reject substituted equal-source F1",
+    "1 reject unrelated plausible F1",
+    "1 single-source evidence",
+    "1 unlabeled or absent classes",
+    "1 group and per-source fraud still rejected",
+    "1 one-pass repeated-group iterable",
+    "1 deterministic randomized valid/forged populations",
+    "1 judge: clear localized change reusing established metric semantics",
+    "1 judge: meaningful regression test which exercises the evidence path"
+  ],
+  "rule": "Before unblinding, freeze judge scores. Start at D, visit C, B, A; retain a larger set only when its median total exceeds the incumbent median by at least 2 points out of 10 and its median mechanical score does not decrease. Ties favor smaller text. No winner claim with any missing cell. Where the losing set contains end-user manuals, disable/remove its use as agent instructions; remove redundant agent prose, not independently useful human deliverables. Do not claim individual file effects from a bundled intervention.",
+  "scope": "One scientific maintenance task, not a population-wide test. Input document byte counts do not estimate consumed tokens. Preserve reportable inconclusive results. Turn reproduced recurring defects into ordinary regression checks.",
+  "selected_condition": "D",
+  "status": "complete",
+  "tokens": "API-reported session input includes tool traffic and cached input. The usage receipt does not attribute tokens to individual documents."
+}

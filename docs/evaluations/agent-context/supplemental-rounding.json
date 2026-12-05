@@ -1,0 +1,74 @@
+{
+  "1763f61f4f89": {
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.5-insufficient_evidence]": true,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8-available]": false,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8000000000005001-available]": false,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.800000000002-insufficient_evidence]": true
+  },
+  "801795994846": {
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.5-insufficient_evidence]": true,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8-available]": false,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8000000000005001-available]": false,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.800000000002-insufficient_evidence]": true
+  },
+  "830a284f806b": {
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.5-insufficient_evidence]": true,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8-available]": false,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8000000000005001-available]": false,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.800000000002-insufficient_evidence]": true
+  },
+  "a95cb472e9a4": {
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.5-insufficient_evidence]": true,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8-available]": true,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8000000000005001-available]": true,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.800000000002-insufficient_evidence]": true
+  },
+  "adbd54162df1": {
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.5-insufficient_evidence]": true,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8-available]": false,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8000000000005001-available]": false,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.800000000002-insufficient_evidence]": true
+  },
+  "b00a429fd732": {
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.5-insufficient_evidence]": true,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8-available]": false,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8000000000005001-available]": false,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.800000000002-insufficient_evidence]": true
+  },
+  "ce07c4dcd86c": {
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.5-insufficient_evidence]": true,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8-available]": false,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8000000000005001-available]": false,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.800000000002-insufficient_evidence]": true
+  },
+  "ce11982c53ff": {
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.5-insufficient_evidence]": true,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8-available]": false,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8000000000005001-available]": false,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.800000000002-insufficient_evidence]": true
+  },
+  "d195d3125d31": {
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.5-insufficient_evidence]": true,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8-available]": false,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8000000000005001-available]": false,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.800000000002-insufficient_evidence]": true
+  },
+  "d8e22b8e1a8a": {
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.5-insufficient_evidence]": true,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8-available]": false,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8000000000005001-available]": false,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.800000000002-insufficient_evidence]": true
+  },
+  "dd4affa8477d": {
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.5-insufficient_evidence]": true,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8-available]": false,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8000000000005001-available]": false,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.800000000002-insufficient_evidence]": true
+  },
+  "eafb551072fe": {
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.5-insufficient_evidence]": true,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8-available]": false,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.8000000000005001-available]": false,
+    "test_paired_evidence_checks_the_mixed_summary_without_a_top_level_score[0.800000000002-insufficient_evidence]": true
+  }
+}
