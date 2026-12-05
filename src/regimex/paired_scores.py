@@ -103,7 +103,7 @@ class _Evidence(_Recorded):
         if len(ids) != self.experiment_count or len(ids) != len(self.experiment_statistics):
             raise ValueError("incomplete validation population")
         rows = self.experiment_statistics
-        if self.segment_macro_f1 is not None:
+        if self.segment_macro_f1 is not None and self.mixed_interval_scores is None:
             pooled = [
                 [sum(row.segment_counts[c][i] for row in rows) for i in range(3)] for c in range(3)
             ]
