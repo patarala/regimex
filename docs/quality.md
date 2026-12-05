@@ -56,25 +56,17 @@ an IoU of 98/102, about 0.96. For timing in steps, read the boundary F1 with
 its four-step tolerance and the reported early or late transition times.
 Training uses the 0.50 score for selection.
 
-**Interval agreement** gives partial credit for a boundary that lands near the
-reference. For each direction, the evaluator pairs intervals within the same
-instrument series to maximize their total IoU. Each interval can have one
-partner. The score is twice the sum of paired IoUs divided by the number of
-reference and predicted intervals combined. A missed or extra interval earns
-zero. The report averages the three direction scores equally, with zero for an
-absent direction. A score of 0.8 describes average overlap credit. The
-fraction of intervals recovered at a particular tolerance is available as
-recall in the per-direction F1 results.
+**Interval agreement** gives partial credit for how closely paired intervals
+overlap. The evaluator pairs intervals of the same direction within each
+instrument to maximize total IoU, with zero credit for an extra or missed
+interval. It averages the three direction scores equally. An overlap of 0.90
+earns more credit than 0.55 even though both clear the 0.50 threshold for F1.
+Recall gives the fraction of reference intervals recovered at a chosen threshold.
+[Interval pairing](../src/regimex/interval_agreement.py) · [Score calculation](../src/regimex/evaluation.py)
 
-The Training view plots interval agreement alongside interval macro-F1 when
-the fit records both at validation checkpoints. A rise in agreement between
-two checkpoints with equal F1 can show closer interval boundaries. When F1
-selects the checkpoint, the first checkpoint with the highest F1 wins.
-
-For example, two predictions can both clear the 0.50 threshold. An overlap
-of 0.90 earns more agreement credit than 0.55. Raising the threshold to 0.75
-can reverse the ranking of a model that finds most intervals approximately
-and one that finds fewer intervals precisely.
+The Training view plots agreement when the fit records it. Between checkpoints
+with equal F1, rising agreement can show that the boundaries moved closer.
+When F1 selects the checkpoint, a tie keeps the earlier checkpoint.
 
 **Point macro-F1** scores each step with a known reference direction. Leaving such
 a step unclassified counts as a miss. A model can score well by step and still miss
@@ -83,44 +75,29 @@ with neither reference cases nor predictions contributes zero. A pooled score us
 counts across the whole population. Some offline reports also give equal weight to
 each experiment length or observation condition and label this average separately.
 
-New service fits with exchange and controlled-drift validation references use
-`equal-source-interval-f1/1.0`. At each validation check, the evaluator pools
-matched, extra and missed intervals within each source, calculates each source’s
-three-class macro-F1 at 50% overlap, and averages the two scores. This is the
-same weighting used for the imported `routed-experts-20261129` selection score.
-An exchange score measures agreement with retrospective price analysis. A drift
-score measures agreement with the simulated direction schedule.
+In new mixed workspace fits, the selection metric
+`equal-source-interval-f1/1.0` is the mean of two interval macro-F1 scores.
+Exchange scores measure agreement with retrospective price labels. Controlled
+drift scores measure recovery of the simulated direction schedule. The imported
+`routed-experts-20261129` selection used this same weighting.
 
-The run records the selected checkpoint’s two source scores, experiment counts
-and pooled macro-F1. **Model evaluation** shows them again for the evaluated
-weights and partition. The pooled score weights intervals by their frequency
-and can rank models differently. Its confidence interval applies only to that
-pooled score. In the evaluation JSON, `primary_metric` identifies the result
-used by the protocol. If a source has no reference intervals, its score and
-the equal-source mean are unavailable. Single-source and earlier fits retain their original
-selection rule.
+Read `primary_metric` in the evaluation JSON to identify the rule used for
+that fit. **Model evaluation** gives the source scores and experiment counts.
+The equal-source score is unavailable if a source has no reference intervals.
+Pooling both populations weights intervals by frequency and can change the
+ranking. The pooled confidence interval describes that pooled score.
+[Mixed scoring contract](../src/regimex/mixed_scores.py)
 
-An imported fit with a verified equal-source selection report also uses that
-weighting in new mixed evaluations submitted by the owner of its training run.
-The evaluation records the rule at intake so that retries use the same weighting.
+Confidence intervals resample whole experiments with their instruments.
+Since evaluation version 2.5, a draw with no labeled steps leaves the per-step
+interval unavailable. The report counts those draws. Missing every labeled
+step gives a score of zero. [Evaluation and resampling](../src/regimex/evaluation.py)
 
-Confidence intervals resample whole experiments, keeping their instruments
-together. The service requires each experiment in a validation or test
-partition to have a distinct run and seed group when creating a dataset.
-If a draw contains no labeled steps, per-step F1 is undefined.
-Evaluation reports from version 2.5 omit the per-step confidence interval
-in that case and record how many draws lacked labels. Predictions that miss
-every labeled step still score zero.
-
-When both validation evaluations use equal-source scoring, the browser pairs
-experiments within each source and averages the two scores in every bootstrap
-draw. Estimating a paired interval requires at least two experiments per source.
-Offline comparison reports present the same equal-source difference by default
-when both evaluations use it. Choose **Pooled interval macro-F1** to compare
-the scores obtained from all interval counts together. Other pairs use the
-pooled score. Both interfaces draw the same experiment indices for both models
-from their per-experiment counts. Saving marginal bootstrap draws in an
-evaluation does not affect the paired interval.
+A paired comparison samples the same experiments for both models. When both
+evaluations use equal-source scoring, their difference uses the same weighting
+and requires at least two experiments per source to estimate an interval.
+Choose **Pooled interval macro-F1** to compare pooled counts instead.
+[Paired comparisons](../src/regimex/paired_scores.py)
 
 ## Compare models
 

@@ -201,22 +201,12 @@ also computes the price, trading and coverage statistics displayed for each inte
 | Logistic baseline | Applies fitted linear weights to summaries of price, trades, orders, spread and missingness. [Window settings and gap behavior](baseline-context.md) |
 | Temporal convolutional network (TCN) | Learns price patterns from centered windows and whole-instrument statistics using dilated convolutions. [Inputs, network and training](tcn.md) |
 
-Training and validation contain separate experiments. All instruments from one
-experiment and all members of a split group stay together. Validation and test
-reject snapshots that repeat a complete instrument series from another snapshot,
-even when the run and instrument IDs differ. Their references require one
-snapshot per source run, split group and generator-scoped seed. When a run has
-several revisions, choose the one to evaluate before registering its reference set.
-For exports from `regimex generate`, both local catalogs and the API verify the
-declared seed against the run ID and generator configuration.
-
-The packaged backends need every direction in their training targets. Learned
-weights and preprocessing use training data only. Model selection requires at
-least one validation interval with a known direction. When a backend compares
-settings or checkpoints, it selects the highest decoded validation interval
-macro-F1 and breaks ties with the first result. The administrative workflow
-covers benchmark reservation, freezing the model and final evaluation.
-[API guide](api.md#administration)
+Keep whole experiments and related seeds together when preparing training
+data. For a run with several revisions, choose the revision to evaluate
+before registering its references. The dataset checks and registration steps
+are in the [API guide](api.md#1-create-observations-and-references).
+[Model quality](quality.md#compare-models) explains how validation guides
+selection and when to open a reserved benchmark.
 
 ### Segment MoE
 
@@ -228,32 +218,19 @@ slopes and their goodness of fit,
 evaluating both the original and sign-reversed movements. A third network,
 the gate, reads price-change statistics for the whole observed block and sets
 the relative weights of the two predictions. Both experts run on every
-available segment. Availability gaps reset the context. For new fits, the gate
-compares prices 1, 4, 16 and 32 steps apart on the original time grid.
-A pair contributes when both endpoints have a price. With fewer than two
-pairs at a given lag, its statistics are zero. Segment MoE bundles with
-feature layout version 1.0 measure those lags in observed prices, skipping
-missing steps. The gate follows the
+available segment. Availability gaps reset the context. New fits measure
+price changes at lags on the original grid. Feature layout 1.0 counts
+observed prices at those lags, which changes the gate inputs across gaps.
+The gate follows the
 mixture-of-experts principle described by [Jacobs et al. (1991)](https://www.cs.toronto.edu/~hinton/absps/jjnh91.html).
 The segment features and the two expert designs are specific to Regimex.
 
-The worker starts both experts and the gate from scratch. It fits the block
-feature scaling on training experiments, then updates all three networks
-together using the cross-entropy of their mixed prediction. A segment’s target
-is the share of its labeled steps in each direction. Its loss is weighted by
-the square root of its labeled step count. Each minibatch uses the same mean
-segment weight from the training set, so even a batch of one retains that weight.
-The default run uses a
-context width of 32, AdamW and up to 24 epochs, with validation after each
-epoch. Six consecutive checks without improvement stop training. The saved
-checkpoint has the highest decoded validation interval macro-F1.
-
-The service worker runs on CPU. The
-[feature extractor](../src/regimex/backends/segment_moe_features.py) fits
-variable-length price segments with NumPy. The
-[experts and gate](../src/regimex/backends/segment_moe_network.py) operate
-on PyTorch tensors. The [backend](../src/regimex/backends/segment_moe.py)
-batches segments and returns the probabilities to the shared interval decoder.
+A workspace fit trains both experts and the gate together from scratch.
+Each segment contributes according to its labeled steps. The
+[feature extractor](../src/regimex/backends/segment_moe_features.py),
+[expert and gate definitions](../src/regimex/backends/segment_moe_network.py)
+and [training backend](../src/regimex/backends/segment_moe.py) give the
+feature calculations, loss weights and checkpoint procedure.
 
 The [offline Segment MoE comparison](evaluations/neural-direction.md#segment-moe-on-exchange-prices-and-known-drift)
 used a separately fitted exchange expert and a pretrained drift expert.
@@ -268,44 +245,25 @@ three estimates based on sustained movement, neighboring segments and the
 current segment. Both branches return probabilities for sideways, growth
 and decline on the same step grid.
 
-The worker sets aside roughly one fifth of the training groups for
-calibration, keeping every direction in the groups used to fit the neural
-weights and preprocessing. Both neural branches train with AdamW. At each
-validation check, the worker tries temporal weights of 0%, 25%, 50%, 75%
-and 100% on each calibration instrument. The segment branch supplies the
-remaining weight. It decodes each blend and measures the overlap of matched
-intervals with the same direction. A randomized regression forest learns to
-predict those scores from price changes and the two branches' confidence and
-disagreement. Each calibration group contributes equal total weight.
+The model reserves whole training groups for calibration. On these groups
+it scores five blends from all-segment to all-temporal. A forest learns to
+choose a blend for each instrument using price changes, expert confidence
+and disagreement. [Router calibration](../src/regimex/backends/routed_training.py)
 
 New fits use feature version `routed-temporal-segment/1.1`. Its router computes
 relative log-price changes directly so changing price units preserves small
 movements near the router's threshold. Bundles with version `1.0`, including
 historical portable imports, retain their original differences of log prices.
 
-A routed bundle with feature version `routed-price-shape-residual/1.0` includes
-an additional neural correction fitted to a frozen parent model. For each step,
-it combines the parent's centered log probabilities with features of execution
-prices around that step. The features describe the fitted piece, two neighboring
-pieces on either side, four centered windows and activity in the available
-block. A two-layer network with 48 and 24 hidden units adjusts the three class
-logits. The bundle stores its mixing strength, feature scales and weights. The
-worker applies the correction before decoding. Fitting the standard routed
-architecture in Training produces the temporal and segment branches described
-above. [Price-shape correction](../src/regimex/backends/routed_residual.py)
+Portable bundles with feature version `routed-price-shape-residual/1.0`
+also adjust the frozen parent's predictions using nearby execution prices
+before decoding. Standard Training runs fit the two branches and router.
+[Price-shape correction](../src/regimex/backends/routed_residual.py)
 
-At inference, the forest chooses the highest-scoring blend from observations
-and branch predictions alone. The shared decoder then produces the intervals.
-The default router uses 96 trees, maximum depth 8 and a minimum leaf size
-of 8 calibration instruments for splits. When every tree has a single leaf,
-the model uses one fixed mixture for all instruments. At a temporal weight of
-0% only the segment branch runs, and at 100% only the temporal branch runs.
-The worker selects
-the combined checkpoint on separate validation experiments using decoded
-interval macro-F1. For a new workspace fit with both exchange and controlled-drift
-validation references, the evaluator scores each source separately and selects
-the checkpoint with the highest mean of the two scores. With a single source,
-it pools the interval counts across validation experiments. [How to compare the scores](quality.md#read-the-metrics)
+If every router tree has one leaf, every instrument uses the same blend.
+The [training guide](training.md#start-training) explains the calibration
+sample needed for a split. See [Model quality](quality.md#read-the-metrics)
+for the difference between pooled and equal-source validation scores.
 
 ### Adaptive direction forest
 
@@ -315,11 +273,8 @@ controls the randomized splits. The defaults are 40 trees, maximum depth 12
 and seed 173. These are the settings used in the [direction model comparison](direction-context.md).
 The number of split decisions in the fitted forest depends on the training data.
 
-After fitting, the worker measures how the interval score changes as more
-trees contribute their votes, in the order they were fitted. It computes
-validation features once, averages the class probabilities at each sampled
-tree count and applies the usual interval decoder. A smaller memory budget
-can reduce the number of measurements. The reported model score uses every tree.
+The validation curve shows how the score changes as more trees contribute.
+The saved model uses all its trees. [Forest fitting and scoring](../src/regimex/backends/adaptive.py)
 
 **Price features** controls how the forest reads the observed price path.
 The default, **Greedy**, splits a span at the step that most improves its fit,
@@ -349,15 +304,11 @@ the forest and its single fit:
 To use the alternative settings, add `"feature_set": "multiscale"` or
 `"sample_weighting": "interval"` to `parameters`.
 
-For a saved forest with one history point, the operator can attach a curve
-measured on the original validation set. The JSON for
-`--forest-validation-curve` contains `bundle_sha256`, `dataset_sha256`
-(the validation dataset), `validation_reference_sha256`,
-`metric` (`decoded_segment_macro_f1/iou-0.50`) and `points`.
-Each point has `trees` and `validation_segment_macro_f1`. Supply at least
-two points in increasing tree count. The last count and score must match
-the full forest. Regimex stores the measurements with the run's metrics
-and preserves the original bundle and fit history.
+For a saved forest with one history point, `--forest-validation-curve`
+attaches measurements from its original validation set. The last point must
+reproduce the saved full-forest score. See [the import procedure](cli.md#choose-where-training-runs)
+and the [ForestValidationCurve contract](../src/regimex/admin_contracts.py)
+for the required identities and point fields.
 
 The imported model `direction-blend-500-v3` runs both the released greedy
 forest and the larger multiscale forest, then averages their class
@@ -373,39 +324,22 @@ schedule as an independent reference even when the model trained entirely on
 automatic labels. A low score against that schedule can reveal errors that
 agreement with the training labeler hides.
 
-| JSON field | Value |
-| --- | --- |
-| `bundle_sha256` | SHA-256 of the model's verified `manifest.json`. |
-| `protocol_sha256` | SHA-256 of the plan defining groups, references, inference and matching. |
-| `metric`, `class_names` | `decoded_segment_macro_f1/iou-0.50` and `["sideways","growth","decline"]`. |
-| `rows[].reference`, `split` | `simulator` or `known_direction`, and `train`, `validation` or `independent`. |
-| `rows[].reference_sha256` | Identity of the reference set used for that measurement. Training and selection references must appear in the bundle's provenance. For independent data use a digest binding the actual reference labels or their reproducible schedule. |
-| `rows[].groups[]` | Each group has a stable `group_sha256` and a `counts` array of three `[true_positive,false_positive,false_negative]` triples in class order. |
+Use the [scoring and import commands](cli.md#compare-training-and-independent-scores)
+to generate a report for saved weights. For a custom evaluator,
+`DirectionQualityEvidence` defines the JSON fields, class order, interval
+counts and digest checks. The scoring script constructs the group identities.
+[Report contract](../src/regimex/direction_quality.py) · [Scoring script](../scripts/measure_direction_quality.py)
 
-Match intervals within each instrument and view before pooling counts by
-dependence group. For simulator seeds the scoring script hashes the canonical
-JSON array `["seed", namespace, decimal_seed_string]`. For an external
-group without a seed it hashes `["group", namespace, group_id]`. Use the same
-identity across lengths, instruments and views of the same group. The service
-rejects group overlap between reported splits. The evaluator must also check
-exposure against datasets outside the report before calling a cohort independent.
-For an ensemble, this check includes every parent's training and validation
-labels. Older ensemble manifests that name additional datasets without their
-label hashes can still run inference. To record an independent score, repack
-the ensemble from its original parent bundles so those hashes can be verified.
+Score each instrument and view separately, then pool counts for views that
+share a seed. Before calling a split independent, check exposure outside the
+report, including every ensemble parent's training and validation data.
+An older ensemble missing its parents' label digests needs to be repackaged
+from the original bundles before registering independent scores.
 
-The row for the model's original validation reference set must reproduce the
-selection score recorded in the bundle. For a selection that weights simulator
-agreement and known direction equally, supply both validation rows and set
-`validation_aggregation` to `equal_reference_weight`. Their reference digests
-must hash to the bundle's composite reference in the order `simulator`, then
-`known_direction`, and their mean must reproduce the selected score.
-Within each row the service sums each class's counts
-across all groups, computes its F1 and
-averages the three classes. An absent class contributes zero. A row with
-no reference intervals cannot be scored. When extending a report, include
-all previously submitted rows and the same protocol. Re-importing the
-same measurements preserves the original history. [Score a saved model](cli.md#compare-training-and-independent-scores)
+Original validation evidence must reproduce the selected score. An
+equal-weight selection needs both reference rows and
+`validation_aggregation` set to `equal_reference_weight`. To add new
+measurements, include the previous rows under the same protocol.
 
 ## Saved models
 
@@ -437,20 +371,11 @@ decoded tree arrays before inference. The service setting
 `REGIMEX_CACHE_BUDGET_BYTES` limits the combined size of bundles in the
 local cache and defaults to 512 MiB.
 
-Regimex discovers trusted backends through the `regimex.models` entry point.
-The API reads their descriptors. Workers load the scientific libraries and
-check device support. The packaged backends run on CPU.
-
-Each bundle contains weights, preprocessing, configuration, class order,
-validation evidence and training history. At the end of training Regimex
-reloads the bundle and checks that it reproduces the validation probabilities.
-Analyses use the published weights and preprocessing. The baseline stores
-its coefficients as numeric arrays. The forest stores tree splits, thresholds
-and class probabilities in a numeric NPZ file with a versioned preprocessing
-record. Segment MoE stores a fixed layout of little-endian float32 weights
-and the training mean and scale for its block features. The TCN stores a restricted Torch state dictionary. Its
-`temporal-tcn/2.0` and `temporal-tcn/3.0` codecs share the same inference
-procedure and record training by epoch and optimizer update respectively.
+Workers load the backend named by the bundle and restore its weights and
+preprocessing for analysis. Training checks the saved bundle against its
+validation predictions. The manifest identifies the codec and records
+training and validation evidence. [Bundle schema](../schemas/model-bundle.schema.json) ·
+[Backend discovery](../src/regimex/model_registry.py) · [Installed backends](../src/regimex/backends)
 
 The [reference TCN benchmark](evaluations/reference-releases.md#boundary-sensitivity)
 reports agreement with automatic labels at several boundary tolerances.

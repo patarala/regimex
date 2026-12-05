@@ -55,19 +55,9 @@ as the import source. Earlier jobs can omit the field or return null.
 
 ## Manage platform connections
 
-Administrator routes under `/admin/integrations` manage platform connections:
-
-| Request | Result |
-| --- | --- |
-| `POST /admin/integrations` | Register an integration account/source |
-| `GET /admin/integrations` | Paginated connection list |
-| `GET /admin/integrations/{id}` | Connection state and revision |
-| `PATCH /admin/integrations/{id}` | Rename, pause or resume with `expected_revision` |
-| `POST /admin/integrations/{id}/keys` | Issue a named, scoped key with an expiry; secret returned once |
-| `GET /admin/integrations/{id}/keys` | Paginated key metadata, never secrets |
-| `POST /admin/integrations/{id}/keys/{token_id}/revoke` | Permanently revoke a key |
-| `GET /admin/integrations/{id}/events` | Paginated access-change history |
-| `GET /admin/integrations/{id}/storage` | Connection-wide storage usage and limit |
+In the running service's `/docs`, find the routes under `/admin/integrations`
+for connections, keys, storage and event history. On key issuance, save the
+secret from the response. Subsequent reads return only its metadata.
 
 A simulator backend can check its own key with `GET /connection`. Send the
 integration bearer token alone. The response contains `source_namespace` and
@@ -94,24 +84,11 @@ again, submit the same snapshot ID with a new idempotency key. Choose a publishe
 model version to pin it explicitly or use `"active"` for the version active at
 acceptance.
 
-| Request | Result |
-| --- | --- |
-| `POST /validate` with export JSON | Validates without storing or running a model |
-| `POST /snapshots` with export JSON | Saves an owned immutable snapshot |
-| `GET /snapshots/{id}` | Snapshot metadata |
-| `GET /snapshots/{id}/export` | Validated export as JSON, with its original `content_sha256`. Whitespace and property order can differ from the upload. |
-| `POST /analyses` | Queues an analysis and returns `202` with polling links |
-| `GET /analyses/{id}` | Analysis status and available result/report links |
-| `GET /jobs/{id}` | Job state and error information |
-| `POST /jobs/{id}/cancel` | Cancels queued work or prevents a running commit |
-| `GET /analyses/{id}/result` | Saved JSON after success |
-| `GET /analyses/{id}/report` | Self-contained HTML attachment |
-| `GET /analyses/{id}/comparison?other=ANALYSIS_UUID` | Offline HTML comparison of two successful analyses |
-| `GET /analyses` | Owned history, newest first, with `limit`/`offset` |
-| `GET /experiments` | Owned history grouped by saved snapshot, with `limit`/`offset` |
-| `PATCH /experiments/{snapshot_id}/name` | Rename an experiment with a revision check |
-| `GET /service-status` | Current analysis-queue availability for signed-in users |
-| `GET /storage` | The authenticated owner's storage usage and limit |
+The running service lists its routes and request models in `/openapi.json`.
+Follow the result and report links returned by the successful analysis.
+The [result schema](../schemas/analysis-result.schema.json) describes the
+downloaded predictions. The snapshot export keeps its original `content_sha256`
+even when serialization changes whitespace or property order.
 
 ### Storage and history
 
@@ -364,27 +341,11 @@ profile, `direction-32/2.2`. The service fills in this profile when you omit
 `analysis_profile_id`. Validation needs at least one interval with a known
 direction. The built-in architectures run on CPU. Set `training_runtime` and
 `inference_runtime` to override their default thread counts or budgets.
-Read `GET /architectures` for parameter schemas, default policies and
-supported budgets. Each entry reports how many seeds the architecture accepts
-in one run on this deployment (`max_training_seeds`). Neural architectures
-accept up to 32 seeds each, and the administrator can set a lower limit.
-The per-seed limits for epochs and optimizer updates are reported in
-`max_training_epochs` and `max_training_updates`. A null epoch or
-update limit means the architecture does not use that budget. The baseline
-uses one seed (11 when omitted) and fits each regularization candidate once.
-The adaptive forest takes one seed (173 by default). It fits once, then
-scores progressively larger subsets of the fitted trees on validation data.
-For its policy, send `{"optimizer":"extra_trees"}`. Set `trees` and `max_depth`
-under `parameters` to change the [forest settings](models.md#adaptive-direction-forest).
-
-The TCN (`tcn`), Segment MoE (`segment-moe`) and their routed combination
-(`routed-experts`) accept epoch-based training. Send a policy with
-`"optimizer":"adamw"` and an optional `epochs` count. Omit the `budget` field
-for this policy. For `routed-experts`, the default `parameters` are
-`{"trees":96,"max_depth":8,"min_samples_leaf":8}`. These configure the
-forest that combines the neural predictions. Training must contain a labeled
-calibration group separate from the groups covering all three directions
-used to fit the neural branches. [Routed architecture](models.md#routed-tcn--segment-moe)
+Use `GET /architectures` to choose a backend and read its parameter schema,
+default policy and deployment-specific seed, epoch and update limits. A null
+epoch or update limit means that architecture does not use that budget.
+For a routed fit, reserve a labeled calibration group separate from the
+training groups that cover all three directions. [Routed architecture](models.md#routed-tcn--segment-moe)
 
 For a fixed number of optimizer updates, set `architecture_id` to `tcn` and use
 the following policy. The last validation checkpoint must equal `updates`,
@@ -405,42 +366,31 @@ and all seeds together can use at most 32,000 updates.
 
 Training returns `202` with the run URL in `Location`. Each training run uses
 its job's `operation_id` as its `run_id`. This also applies to imported runs.
-These routes report run status and the choices available to the signed-in
-administrator:
+Read the run at that URL and use `GET /training-runs/{id}/progress` while it
+is running. After it succeeds, `GET /training-runs/{id}/metrics` returns the
+selected seed, validation score and saved history. For its validation and
+publication jobs, read `GET /training-runs/{id}/actions`. Add
+`include_final=true` to include evaluations on its reserved benchmark.
+The [training workspace](training.md#read-a-run) displays these results.
 
-| Request | Result |
-| --- | --- |
-| `GET /datasets?development_only=true&limit=100&offset=0` | Registered development datasets owned by this account and `max_generation_experiments`, the server limit for each generated dataset |
-| `GET /training-options/benchmarks?dataset_id=ID` | Eligible open reservations in `benchmark_ids` and the `analysis_profile_id` accepted for new training |
-| `GET /training-runs?archive=active&limit=20&offset=0` | Newest training runs first. Choose `active` for unarchived runs, `archived` for the archive, or `all` (the API default). |
-| `PATCH /training-runs/archive` | Archive or restore up to 100 completed runs in one request. |
-| `GET /training-runs/{id}` | Run name and revision, submitted settings, model version ID, job stage, attempts, timing, input row counts and failure reason |
-| `PATCH /training-runs/{id}/name` | Change the run name using the current revision |
-| `POST /jobs/{id}/cancel` | Request cancellation of a queued or running training job |
-| `GET /training-runs/{id}/progress` | New chart samples from the current training attempt |
-| `GET /training-runs/{id}/attempts` | Unsuccessful training attempts, newest first, with outcome, end time, failure reason, measurement count and sampled history. |
-| `GET /training-runs/{id}/metrics` | Selected seed, validation interval macro-F1 and the history saved by the backend. Returns `409` until the run succeeds. |
-| `GET /training-runs/{id}/validation-score` | Model version and verified validation interval macro-F1. Mixed fits also identify the checkpoint selection protocol. |
-| `GET /training-runs/{id}/validation-comparison?other_run_id=UUID` | Paired interval macro-F1 difference (other minus first) for the owner's saved validation evaluations. |
-| `GET /training-runs/{id}/actions` | Paginated validation evaluations on the run's references and publication jobs for its model. An imported run matches the validation population and reference digests recorded in its bundle. `include_final=true` also returns test evaluations of that model on the run's reserved benchmark, identified by `final_benchmark_id`. |
-
-Send `{"run_ids":["RUN_UUID"],"archived":true}` to archive a selection, or
-set `archived` to `false` to restore it. Success returns `204`. Every ID must
+Send `{"run_ids":["RUN_UUID"],"archived":true}` to `PATCH /training-runs/archive`
+to archive up to 100 runs. Use `false` to restore them. Success returns `204`. Every ID must
 identify a distinct run owned by the administrator. If any run is still
 queued, running or cancelling, the entire request returns `409`.
 The list and detail responses include `archived_at`, which is null for a
 current run. Archiving keeps the run URL, weights and publication status.
 
-An `available` validation comparison includes both scores and their difference.
+For a paired comparison, request
+`GET /training-runs/{id}/validation-comparison?other_run_id=UUID`. An
+`available` response includes both scores and the difference (other minus first).
 Its 95% paired `percentile_interval` can still be null. A pooled score needs
 at least two experiments for resampling. An equal-source score needs at least
 two experiments per source, with labeled intervals in each source in every
 bootstrap draw.
 
 Newly completed training jobs include `validation_segment_macro_f1` in their
-`output`. The validation-score endpoint also identifies the selection protocol
-for an imported fit when its bundle or verified direction report records the
-equal-source weighting.
+`output`. Use `GET /training-runs/{id}/validation-score` for the verified
+score and the selection protocol recorded for the fit.
 
 A verified bundle registered from the terminal appears in the same training
 list. Its `training.origin` is `external`, its stage is `imported`, and
@@ -451,70 +401,31 @@ Registering the exact bundle from a worker run attaches any offline
 measurements to that original run. On worker runs these optional fields are
 `external_evaluations` and `external_latency` on the run object.
 
-Training list and detail responses include a `statistics` object. All
-durations are wall-clock seconds. For active jobs, the values are current as
-of `statistics.as_of`. For terminal jobs, that timestamp is the completion,
-failure or cancellation time. `job.attempt` counts attempts consumed so far.
+Training list and detail responses report wall-clock seconds in `statistics`.
+Queue and running times include retries. Fit time and row counts describe the
+successful fit. Each instrument contributes one row per grid step, including
+steps with missing observations. A null timing or count means the measurement
+was unavailable. [Statistics calculation](../src/regimex/training_statistics.py)
 
-| Statistics field | Meaning |
-| --- | --- |
-| `elapsed_seconds` | Time since intake, including queue waits and all attempts. |
-| `queued_seconds` | Total time waiting for the first claim and for claims after retries. |
-| `running_seconds` | Total time spent in running or cancellation-requested states, including worker I/O. For a lost worker, this interval ends when the service recovers the attempt. |
-| `fit_seconds` | Time inside the backend's fit call on the successful attempt, including its validation passes. |
-| `train_rows`, `validation_rows` | Input rows for each partition on the successful fit. Each instrument contributes one row per grid step, including steps with missing observations. |
+To follow a fit, pass the returned `attempt` and `cursor` to
+`GET /training-runs/{id}/progress?attempt=ATTEMPT&after=CURSOR`. Read the next
+page while `has_more` is true. Replace local samples when the attempt changes.
+The backend determines which checkpoints appear in the saved history. Legacy
+histories may omit optional measures such as interval agreement and the best step.
 
-Runs that had already started before timing was recorded return `null` for
-the queue and running breakdown. Fit time and row counts are `null` until
-a successful fit records them. Archived runs retain the same measurements.
+Checkpoint selection uses decoded `validation_segment_macro_f1` at IoU 0.50.
+Under `equal-source-interval-f1/1.0`, this field averages the exchange and
+controlled-drift scores. [Score definitions](quality.md#read-the-metrics)
 
-To follow a running fit, request `/progress`, then pass the returned `attempt`
-and `cursor` as `?attempt=ATTEMPT&after=CURSOR` on the next request. Each page
-contains up to 512 new measurements in `history`. A forest reports decoded
-validation scores in `history.fits` for increasing numbers of trees from the
-same fit. The final row scores the complete forest. A single row is valid.
-The baseline records regularization candidates. Segment MoE and the routed
-model record epochs. The TCN records epochs or optimizer updates according to
-its budget.
-Scored checkpoints can include `validation_interval_agreement` in live progress
-and saved history. It gives partial credit for the overlap of one-to-one
-matched intervals of the same direction. Older histories and evaluators that
-only return the selection score omit this field. Checkpoint selection uses
-`validation_segment_macro_f1` at IoU 0.50. When `training.selection_protocol`
-is `equal-source-interval-f1/1.0`, this field averages the exchange and
-controlled-drift scores.
-An empty `history` means there are no new samples. Read the next page immediately
-when `has_more` is true. If the attempt changes, replace your local history
-with the new attempt's points. A successful run serves its saved history from
-`/metrics`. Backends can record `repeat_outcomes` in the model bundle. Each
-entry identifies the seed, its final `step`, its `best_step` by validation
-score and the stopping `reason` (`early_stopping`, `epoch_limit` or
-`update_limit`). The same information is available for registered offline
-fits. Older TCN and Segment MoE histories can supply the final step and reason
-without a recorded best step. A forest trained before tree-count scores
-were recorded can also return `forest_validation_curve.points` when an administrator supplies scores
-measured from its saved weights on the original validation data. Each point
-contains `trees` and `validation_segment_macro_f1`. The original `history`
-and final score are preserved.
+Routed fits can include router diagnostics. A registered direction quality
+report identifies the model, references, splits and population behind each
+score. [Routed architecture](models.md#routed-tcn--segment-moe) ·
+[Direction quality reports](models.md#direction-quality-reports)
 
-A workspace `routed-experts` run can include `history.selected_router` for
-the saved checkpoint. It records `calibration_instruments`, `trees`,
-`trees_with_splits` and `min_samples_leaf`. When every tree has a single leaf,
-`constant_temporal_weight` gives the fixed share of TCN predictions in the blend.
-
-When an administrator attaches a direction quality report, the same endpoint
-returns `direction_quality` with the metric, bundle, protocol and report
-digests. Each row identifies its reference and split, group count, interval
-macro-F1, and digests of the cohort, reference and per-group measurements.
-For a model selected on the mean of two separately scored references, the
-report sets `validation_aggregation` to `equal_reference_weight` and includes
-both validation rows. [Direction quality reports](models.md#direction-quality-reports)
-
-The optional `display_name` accepts up to 120 Unicode characters after trimming
-and NFC normalization. To rename a run later, send
-`{"display_name":"EUR/USD quiet sessions","expected_revision":0}` to its name
-endpoint, using the `name_revision` from the run. Use `null` to clear the name.
-Saving the current name keeps its revision. On a revision conflict (`409`),
+To rename a run, send `{"display_name":"EUR/USD quiet sessions","expected_revision":0}`
+to `PATCH /training-runs/{id}/name` with its current `name_revision`. Names
+accept up to 120 Unicode characters after trimming and NFC normalization. Use
+`null` to clear the name. An unchanged name keeps its revision. On `409`,
 read the run again before retrying.
 
 After the worker saves the candidate, reloads it and verifies its predictions:

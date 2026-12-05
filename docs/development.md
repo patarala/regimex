@@ -11,34 +11,31 @@ uv run --locked ruff check .
 uv run --locked pytest
 ```
 
-To work on one behavior, pass a test file or a pytest node ID. For example,
-`uv run --locked pytest tests/test_exports.py` exercises the export contract.
-Optional integrations report skips when their dependencies or services are
-unavailable. The [architecture guide](architecture.md#where-to-find-the-code)
-maps each part of the service to its source files.
+For a focused run, pass a test file or pytest node ID. Optional integrations
+report skips when their services or dependencies are unavailable.
+[Code map](architecture.md#where-to-find-the-code)
 
-When [running from source](development.md#start-locally), edit the workspace HTML,
-JavaScript or CSS under `src/regimex/web/` and reload the browser. The API
-reads these files on request, including newly added top-level modules. The
-browser loads each workspace section on its first visit. On reload it rechecks
-cached JavaScript and CSS with the server and downloads changed files. Changes
-to Python handlers take effect when you restart the API process. In a packaged
-Compose deployment, use the [component update procedure](deployment.md#update-individual-components)
-to deploy the corresponding image.
+When running from source, reload the browser after editing workspace files in
+`src/regimex/web/`. Restart the API for Python handler changes. For a packaged
+deployment, use the [component update procedure](deployment.md#update-individual-components).
 
 ## Checks by change
 
-| Change | What to run |
+For changes to one backend, start with its tests and the matching extra, for
+example `uv run --locked --extra ml pytest tests/test_tcn_backend.py`.
+For browser or report controls, run `node --experimental-vm-modules --test tests/*.test.cjs`
+and the affected Chromium test. The [CI workflow](../.github/workflows/ci.yml)
+contains the commands for type checking, scientific imports and testing the installed wheel.
+
+| When the change crosses a service boundary | Check |
 | --- | --- |
-| Model features, training or inference | Run the affected backend tests, e.g. `uv run --locked --extra ml pytest tests/test_adaptive_backend.py`. The baseline and TCN suites are `tests/test_baseline_backend.py` and `tests/test_tcn_backend.py`. For update-based TCN training or interval decoding, include `tests/test_fixed_update_tcn.py` or `tests/test_segmentation.py`. |
-| Python types, including optional dependencies | `uv run --locked --all-extras --all-groups mypy src tests` |
-| Workspace or report controls | `node --experimental-vm-modules --test tests/*.test.cjs`. Run the affected `tests/*_browser.py` suite with Chromium to check layout, navigation or offline reports. |
-| Analysis API or simulator export | Check the [integration contract](integration.md), `tests/test_simulator_gateway_integration.py` and the adapter in the simulator fork. For intake, polling or result changes, run `node --experimental-vm-modules --test tests/load_analysis.test.cjs` and a [k6 workload](load-testing.md#workloads) on a dedicated test instance. |
-| Workspace startup, request admission or database read pooling | Run the [concurrent workspace workload](load-testing.md#can-100-people-use-the-workspace-at-once) to check cold opens, read latency, submissions and completed results across distinct accounts. |
-| PostgreSQL, queue, backup or object storage | Use the [integration test setup](storage.md#integration-test-setup) for a disposable database, recovery tools and the HTTPS S3 fixture. |
-| Dependencies or packaging | After changing scientific dependencies, run the scientific imports and CPU tensor check in CI. After changing package contents, run `uv build --no-build-isolation` and test the installed wheel outside the checkout. [CI commands](../.github/workflows/ci.yml) |
-| Container startup or deployment | Follow the [container smoke test](deployment.md#verify-a-container-installation) to run an analysis and restore it into a fresh deployment. |
-| Documentation | Follow the changed links from the README and run the examples with their stated prerequisites. Check model parameters against the backend and scores against the named evaluation. |
+| Analysis API or simulator export | Run the [gateway contract tests](integration.md#contract-tests) and check the adapter in the simulator fork. For intake, polling or result changes, run `node --experimental-vm-modules --test tests/load_analysis.test.cjs` and a [k6 workload](load-testing.md#workloads) on a dedicated test instance. |
+| Workspace startup, request admission or database read pooling | Run the [concurrent workspace workload](load-testing.md#can-100-people-use-the-workspace-at-once) to measure cold opens, read latency and completed results across distinct accounts. |
+| PostgreSQL, queue, backup or object storage | Use the [storage integration setup](storage.md#integration-test-setup) for a disposable database, recovery tools and the HTTPS S3 fixture. |
+| Container startup or deployment | Run the [container smoke test](deployment.md#verify-a-container-installation) to analyze an export and restore the result into a fresh deployment. |
+
+For a changed documentation example, use the stated prerequisites and check any
+model parameters and scores against the named backend, fitted model and population.
 
 For a browser test, install Chromium once in the Playwright environment.
 On Linux with the browser's system libraries installed, run e.g.
@@ -88,16 +85,11 @@ include a large report and a separate read of its stored object reference.
 
 ## What CI runs
 
-Every push checks Python formatting and lint, runs the core Python tests and
-JavaScript checks, builds the distributions and installs the wheel outside the
-checkout. Pull requests into `main` also exercise scientific dependencies,
-PostgreSQL, HTTPS S3, Chromium and the Compose deployment.
-
-To run the full checks before releasing a direct push to `main`, open
-**Actions → CI → Run workflow**, choose the branch and enable **Run scientific,
-storage and container checks**. The manual run checks the branch tip at dispatch.
-The workflow lists the dependency groups, service versions and commands for each job.
-[CI workflow](../.github/workflows/ci.yml)
+The [CI workflow](../.github/workflows/ci.yml) defines the checks for each
+event. Pull requests into `main` run the scientific and deployment integrations.
+For a release from a direct push, open **Actions → CI → Run workflow**, select
+the branch and enable **Run scientific, storage and container checks**. The
+manual run tests the branch tip at dispatch.
 
 ## Start locally
 

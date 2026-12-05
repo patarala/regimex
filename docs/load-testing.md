@@ -56,10 +56,13 @@ two-instrument analysis. The workers used `routed-residual-20261204` with two
 inference threads. One owner in ten submitted an additional analysis during
 the measurement.
 
-| Service revision | Concurrent users | Window | HTTP failures / requests | New results verified | Cold open p95 | API read p95 | Submit to verified result p95 |
+The table gives the checkout commit recorded in each run manifest. All three
+manifests record uncommitted changes.
+
+| Checkout commit | Concurrent users | Window | HTTP failures / requests | New results verified | Cold open p95 | API read p95 | Submit to verified result p95 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `cffa2d6` (0.3.0) | 100 | 120 s | 0 / 12,417 | 10 / 10 | 3.86 s | 472 ms | 1.69 s |
-| `9ce05a6` | 100 | 120 s | 0 / 12,124 | 10 / 10 | 4.38 s | 553 ms | 2.73 s |
+| `aac6c45` | 100 | 120 s | 0 / 12,124 | 10 / 10 | 4.38 s | 553 ms | 2.73 s |
 | `9ce05a6` | 120 | 60 s | 0 / 8,461 | 12 / 12 | 5.75 s | 831 ms | 4.65 s |
 
 Cold-open latency runs from a user's first HTML request through the final home
