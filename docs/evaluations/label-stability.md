@@ -18,8 +18,18 @@ On 72 additional exchange simulations, the policies disagreed on 297 of
 36,665 classifiable steps (0.81%). These simulations have no independent
 direction labels.
 
+We also tested whether the label change improved a fitted model. Both adaptive
+forests had 40 trees and a depth limit of 12. They shared an estimator seed and
+training exports (96 exchange and 96 controlled-drift experiments). Only the exchange
+training targets differed. Against a shared exchange 4.1 reference and the
+drift oracle on 96 new experiments per source, equal-source interval macro-F1
+was 0.92311 with 4.1 training labels and 0.91269 with 4.2 labels. The paired
+95% interval for the difference was −0.03116 to +0.00637. This fit did not
+establish a downstream gain.
+
 To reproduce the confirmation from the two versioned policies, supply a new
-output file. The JSON includes each seed's interval counts.
+output file. The script compares the labels and writes each seed's interval
+counts.
 
 ```sh
 uv run --locked --extra ml python scripts/replay_level_fit_comparison.py var/level-fit-confirmation.json

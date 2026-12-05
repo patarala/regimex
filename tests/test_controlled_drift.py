@@ -270,25 +270,33 @@ def test_oracle_checks_the_actual_observations_when_export_digest_is_stale() -> 
         drift_annotations(stale, AnalysisConfig())
 
 
-@pytest.mark.parametrize(
-    "policy,exchange",
-    [
-        ("exchange-and-drift/1.0", "retrospective-directions/3.1"),
-        ("exchange-and-drift/1.1", "retrospective-directions/3.1"),
-        ("exchange-and-drift/2.0", "retrospective-directions/4.0"),
-        ("exchange-and-drift/2.1", "retrospective-directions/4.1"),
-        ("exchange-and-drift/2.2", "retrospective-directions/4.2"),
-    ],
-)
-def test_saved_mixed_reference_replays_its_exchange_rule(policy: str, exchange: str) -> None:
-    from regimex.directions import exchange_policy, is_mixed_direction_policy
-
-    saved = ReferenceGenerationSpec.model_validate(
-        {"dataset_id": "d", "reference_set_id": "r", "partition": "validation", "policy": policy}
+def test_each_saved_mixed_reference_replays_its_exchange_rule() -> None:
+    from regimex.directions import (
+        SAVED_DIRECTION_POLICIES,
+        exchange_policy,
+        is_mixed_direction_policy,
     )
-    assert saved.saved_policy == policy
-    assert is_mixed_direction_policy(saved.saved_policy)
-    assert exchange_policy(saved.saved_policy) == exchange
+
+    expected = {
+        "exchange-and-drift/1.0": "retrospective-directions/3.1",
+        "exchange-and-drift/1.1": "retrospective-directions/3.1",
+        "exchange-and-drift/2.0": "retrospective-directions/4.0",
+        "exchange-and-drift/2.1": "retrospective-directions/4.1",
+        "exchange-and-drift/2.2": "retrospective-directions/4.2",
+    }
+    assert {p for p in SAVED_DIRECTION_POLICIES if is_mixed_direction_policy(p)} == expected.keys()
+    for policy, exchange in expected.items():
+        saved = ReferenceGenerationSpec.model_validate(
+            {
+                "dataset_id": "d",
+                "reference_set_id": "r",
+                "partition": "validation",
+                "policy": policy,
+            }
+        )
+        assert saved.saved_policy == policy
+        assert is_mixed_direction_policy(saved.saved_policy)
+        assert exchange_policy(saved.saved_policy) == exchange
 
 
 def test_oracle_cannot_issue_references_with_an_exchange_policy() -> None:
