@@ -907,9 +907,11 @@ build = [
     { name = "hatchling" },
 ]
 dev = [
+    { name = "markdown-it-py" },
     { name = "mypy" },
     { name = "pre-commit" },
     { name = "pytest" },
+    { name = "pyyaml" },
     { name = "ruff" },
 ]
 queue-test = [
@@ -944,9 +946,11 @@ provides-extras = ["service", "s3", "ml", "viz"]
 browser-test = [{ name = "playwright", specifier = "==1.63.0" }]
 build = [{ name = "hatchling", specifier = "==1.32.4" }]
 dev = [
+    { name = "markdown-it-py", specifier = ">=4,<5" },
     { name = "mypy", specifier = ">=1.18,<2" },
     { name = "pre-commit", specifier = ">=4.3,<5" },
     { name = "pytest", specifier = ">=8.4,<10" },
+    { name = "pyyaml", specifier = ">=6,<7" },
     { name = "ruff", specifier = ">=0.14,<1" },
 ]
 queue-test = [

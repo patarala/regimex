@@ -48,9 +48,11 @@ tcn = "regimex.model_registry:tcn_descriptor"
 
 [dependency-groups]
 dev = [
+  "markdown-it-py>=4,<5",
   "mypy>=1.18,<2",
   "pre-commit>=4.3,<5",
   "pytest>=8.4,<10",
+  "pyyaml>=6,<7",
   "ruff>=0.14,<1",
 ]
 build = ["hatchling==1.32.4"]
