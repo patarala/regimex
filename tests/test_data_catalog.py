@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from regimex.benchmarks import DirectionSemantics
 from regimex.data_catalog import (
     DatasetManifest,
+    LabeledSnapshot,
     Partition,
     RawTrainingData,
     ReferenceMember,
@@ -853,3 +854,55 @@ def test_duplicate_training_observations_cannot_cross_expert_calibration_groups(
         RawTrainingData.model_validate(
             same.model_copy(update={"training_groups": ("a" * 64, "b" * 64)})
         )
+
+
+@pytest.mark.parametrize("generator", ["exchange", "drift"])
+def test_raw_native_seed_isolation_across_grids_and_uploads(generator: str) -> None:
+    pytest.importorskip("numpy")
+    from regimex.controlled_drift import drift_export
+    from regimex.directions import PREVIOUS_DIRECTION_POLICY
+    from regimex.exports import SnapshotGrid
+    from regimex.market_export import sample_snapshot
+    from regimex.segmentation import annotate
+
+    original = raw_training_data()
+
+    def labeled(source: str, steps: int) -> LabeledSnapshot:
+        export = (
+            sample_snapshot(seed=7, steps=steps, instruments=1)
+            if source == "exchange"
+            else drift_export(7, steps)
+        )
+        document = annotate(
+            SnapshotGrid.from_export(export), PROFILE, policy=PREVIOUS_DIRECTION_POLICY
+        )
+        return LabeledSnapshot(
+            source_namespace=f"upload-{steps}",
+            snapshot_id=export.source.snapshot_id,
+            export=export,
+            annotations=original.train[0].annotations.model_copy(
+                update={"experiment_id": document.experiment_id, "intervals": document.intervals}
+            ),
+        )
+
+    short, long = labeled(generator, 64), labeled(generator, 96)
+    validation = {"validation": (long,), "validation_references": original.labels}
+    with pytest.raises(ValueError, match="overlap"):
+        RawTrainingData.model_validate(
+            original.model_copy(update={"train": (short,), **validation})
+        )
+    with pytest.raises(ValueError, match="independent"):
+        RawTrainingData.model_validate(
+            original.model_copy(update={**validation, "validation": (short, long)})
+        )
+    together = original.model_copy(
+        update={"train": (short, long), "training_groups": ("a" * 64, "a" * 64)}
+    )
+    assert RawTrainingData.model_validate(together).train == (short, long)
+    with pytest.raises(ValueError, match="calibration group"):
+        RawTrainingData.model_validate(
+            together.model_copy(update={"training_groups": ("a" * 64, "b" * 64)})
+        )
+    other_source = labeled("drift" if generator == "exchange" else "exchange", 64)
+    independent = original.model_copy(update={**validation, "train": (other_source,)})
+    assert RawTrainingData.model_validate(independent).validation == (long,)

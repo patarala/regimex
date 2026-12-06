@@ -86,6 +86,17 @@ def observation_fingerprint(rows: Iterable[Observation]) -> str:
     return content_hash({"version": "observations/1.0", "rows": values})
 
 
+def _run_and_group_keys(
+    source_namespace: str, source_id: str, run_id: str, group: SplitGroup | None
+) -> set[tuple[str, ...]]:
+    keys: set[tuple[str, ...]] = {("run", source_namespace, source_id, run_id)}
+    if group is not None:
+        keys.add(("group", group.namespace, group.group_id))
+        if group.seed is not None:
+            keys.add(("seed", group.namespace, str(group.seed)))
+    return keys
+
+
 class SnapshotMember(CatalogRecord):
     source_namespace: Identifier
     snapshot_id: Identifier
@@ -110,14 +121,9 @@ class SnapshotMember(CatalogRecord):
         return snapshot
 
     def run_and_group_keys(self) -> set[tuple[str, ...]]:
-        group = self.split_group
-        keys: set[tuple[str, ...]] = {
-            ("run", self.source_namespace, self.source_id, self.run_id),
-            ("group", group.namespace, group.group_id),
-        }
-        if group.seed is not None:
-            keys.add(("seed", group.namespace, str(group.seed)))
-        return keys
+        return _run_and_group_keys(
+            self.source_namespace, self.source_id, self.run_id, self.split_group
+        )
 
     @model_validator(mode="after")
     def complete_instruments(self) -> Self:
@@ -378,10 +384,9 @@ class NoValidationDirections(ValueError):
 class RawTrainingData(CatalogRecord):
     """Checked train/validation values, without proof of their original allocation.
 
-    Group/seed isolation, complete dataset membership, test exclusion and unseen
-    history require the checked DatasetManifest and official loader. These checks
-    additionally reject a mixed-up raw value at any backend's intake boundary;
-    opaque manifest/reference digests alone cannot reconstruct that allocation.
+    Raw intake checks observable overlap and native seeds recoverable from the
+    exports. The checked DatasetManifest and official loader also bind external
+    group declarations, complete partition membership and test exclusion.
     """
 
     dataset_sha256: SHA256
@@ -404,7 +409,7 @@ class RawTrainingData(CatalogRecord):
             raise ValueError("training direction semantics differ from the analysis profile")
         semantics_sha256 = content_hash(semantics.model_dump(mode="json"))
         identities: set[tuple[str, str]] = set()
-        partition_by_run: dict[tuple[str, str, str], str] = {}
+        partition_by_key: dict[tuple[str, ...], str] = {}
         partition_by_digest: dict[str, str] = {}
         calibration_by_key: dict[tuple[str, ...], str] = {}
         for partition, samples, identity in (
@@ -437,22 +442,28 @@ class RawTrainingData(CatalogRecord):
                 if snapshot_identity in identities:
                     raise ValueError("training values contain duplicate snapshot identities")
                 identities.add(snapshot_identity)
-                run = (
+                keys = _run_and_group_keys(
                     sample.source_namespace,
                     export.source.source_id,
                     export.source.run_id,
+                    imported_seed_group(export, None, require_seed=False),
                 )
-                previous = partition_by_run.get(run)
-                if previous is not None and previous != partition:
-                    raise ValueError("training and validation overlap by source run")
-                if partition == "validation" and previous == "validation":
-                    raise ValueError("Validation requires one snapshot per independent run.")
-                partition_by_run[run] = partition
+                for key in keys:
+                    previous = partition_by_key.get(key)
+                    if previous is not None and previous != partition:
+                        raise ValueError(
+                            "training and validation overlap by source run or seed group"
+                        )
+                    if previous == "validation":
+                        raise ValueError(
+                            "Validation requires one snapshot per independent run and seed group."
+                        )
+                    partition_by_key[key] = partition
                 observations = observation_hashes(export)
                 _record_observations(partition_by_digest, partition, observations)
                 if partition == "train" and self.training_groups is not None:
                     group = self.training_groups[index]
-                    keys = [("run", *run), *(("observations", h) for h in observations)]
+                    keys.update(("observation", h) for h in observations)
                     if any(calibration_by_key.setdefault(key, group) != group for key in keys):
                         raise ValueError(
                             "Related training snapshots require one calibration group."
