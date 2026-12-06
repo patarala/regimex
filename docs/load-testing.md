@@ -248,6 +248,27 @@ The stand records the installed package version as `versions.regimex` and the
 source checkout's declared version as `versions.source_version`. If they
 differ, sync the environment before comparing runs from that checkout.
 
+## Time generation, annotation and offline reports
+
+Run the offline benchmark on an idle machine to separate local computation from
+queueing and network time. The `sample` command times exchange generation through
+sealing the snapshot, then times automatic annotation of the same original grid.
+The `report` command takes a saved export and its matching analysis result and
+writes the full report to a fresh directory on each run.
+
+```sh
+uv run --locked --extra ml python scripts/benchmark_snapshot_workflows.py \
+  --repeats 7 sample --seed 314159 --steps 1024 --instruments 1
+uv run --locked --extra ml --extra viz python scripts/benchmark_snapshot_workflows.py \
+  --repeats 7 report var/run.json var/result.json
+```
+
+Each operation has one warm-up. The JSON contains all timed samples in milliseconds,
+their median and a digest of the output. The report digest covers its file manifest.
+Compare the same inputs, dependencies and CPU allocation across revisions and check
+that the output digests match. For worker and HTTP measurements use the service
+workloads above, which also include persistence and retrieval.
+
 ## Measure the cost of a fresh inference process
 
 Run the offline comparison on a CPU with the release bundle installed.
