@@ -2,6 +2,7 @@
 
 import json
 import math
+from collections.abc import Callable
 from typing import Any
 
 
@@ -19,13 +20,26 @@ def _finite_number(token: str) -> float:
     return number
 
 
-def decode_json(data: bytes) -> Any:
+def _read_json(data: bytes, object_pairs_hook: Callable[[list[tuple[str, Any]]], Any]) -> Any:
     try:
         return json.loads(
             data,
-            object_pairs_hook=_unique_fields,
+            object_pairs_hook=object_pairs_hook,
             parse_float=_finite_number,
             parse_constant=_finite_number,
         )
     except RecursionError:
         raise ValueError("JSON exceeds the supported nesting depth") from None
+
+
+def decode_json(data: bytes) -> Any:
+    return _read_json(data, _unique_fields)
+
+
+def check_json(data: bytes) -> None:
+    """Scan original numbers and keys without retaining a second tree of objects."""
+
+    def discard_object(pairs: list[tuple[str, Any]]) -> None:
+        _unique_fields(pairs)
+
+    _read_json(data, discard_object)

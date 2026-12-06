@@ -15,7 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, TypeAdapter, ValidationInfo, model_validator
+from pydantic import Field, ValidationInfo, model_validator
 
 from regimex.contracts import (
     MAX_INPUT_BYTES,
@@ -27,7 +27,7 @@ from regimex.contracts import (
     Producer,
     StrictModel,
 )
-from regimex.json_input import decode_json
+from regimex.json_input import check_json
 from regimex.observation_availability import known_no_executions
 
 SHA256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -411,7 +411,36 @@ def load_export_v2(path: Path) -> ExportV2:
     return parse_export_v2(read_file(path, MAX_INPUT_BYTES))
 
 
-_EXPORT_JSON = TypeAdapter(ExportV2)
+def _required_object_members(model: type[StrictModel]) -> int:
+    """Lower bound on distinct names supplied for a record and its nested records."""
+    count = 0
+    for member in model.model_fields.values():
+        if not member.is_required() or member.validation_alias is not None:
+            continue
+        count += 1
+        nested = member.annotation
+        if isinstance(nested, type) and issubclass(nested, StrictModel):
+            count += _required_object_members(nested)
+    return count
+
+
+_EXPORT_MEMBERS = _required_object_members(ExportV2)
+_INSTRUMENT_MEMBERS = _required_object_members(ExportInstrument)
+_OBSERVATION_MEMBERS = _required_object_members(ExportObservation)
+
+
+def _has_unique_export_keys(data: bytes, export: ExportV2) -> bool:
+    required = _EXPORT_MEMBERS
+    if "instruments" in export.model_fields_set:
+        required += len(export.instruments) * _INSTRUMENT_MEMBERS
+    if "observations" in export.model_fields_set:
+        required += len(export.observations) * _OBSERVATION_MEMBERS
+    if data.count(b":") == required:
+        return True
+    # Every JSON member's colon follows its closing quote or JSON whitespace.
+    # Matches inside strings only increase this upper bound. Equality rules out
+    # duplicates even when names are escaped or member order differs.
+    return sum(data.count(end) for end in (b'":', b" :", b"\t:", b"\r:", b"\n:")) == required
 
 
 def parse_export_v2(data: bytes) -> ExportV2:
@@ -429,21 +458,16 @@ def parse_snapshot_upload(data: bytes) -> tuple[ExportV2, bytes]:
     """Validate original JSON and produce the canonical bytes to persist."""
     if len(data) > MAX_INPUT_BYTES:
         raise ValueError("export exceeds the 16 MiB input size limit")
-    # Both single-line writers start with an object key. Scan formatted input
-    # first so its decoded JSON tree can be freed before building typed rows.
-    if not data.startswith(b'{"') or data.find(b"\n", 0, -1) >= 0:
-        decode_json(data)
-        return _validate_and_encode_snapshot(data)
     try:
         export, canonical = _validate_and_encode_snapshot(data)
     except ValueError:
         # Report invalid JSON numbers and duplicate fields before schema errors.
-        decode_json(data)
+        check_json(data)
         raise
-    # Both writers emit unique field names and finite numbers for a validated export.
-    # Only an exact byte match establishes that the original input has those properties.
-    if data != canonical and data != _EXPORT_JSON.dump_json(export):
-        decode_json(data)
+    # Successful typed validation checked the syntax and all finite numeric fields.
+    # A duplicate could have hidden another value from that validator.
+    if data != canonical and not _has_unique_export_keys(data, export):
+        check_json(data)
     return export, canonical
 
 

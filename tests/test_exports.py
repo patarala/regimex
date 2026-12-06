@@ -545,23 +545,95 @@ def test_snapshot_preserves_json_errors_when_a_later_field_wins(
         parse_snapshot_upload(ambiguous)
 
 
-def test_only_exact_snapshot_encodings_can_skip_the_strict_json_scan(
+def test_compact_and_formatted_snapshot_keys_can_be_certified(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from regimex import exports
-    from regimex.json_input import decode_json
 
     snapshot = seal_export(validated(payload()))
     compact = snapshot.model_dump_json().encode()
-    canonical = json.dumps(snapshot.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
-    stored = (canonical + "\n").encode()
-    scanned: list[bytes] = []
+    stored = (
+        json.dumps(snapshot.model_dump(mode="json"), sort_keys=True, separators=(",", ":")) + "\n"
+    ).encode()
 
-    def scan(data: bytes) -> Any:
-        scanned.append(data)
-        return decode_json(data)
+    def unexpected_scan(data: bytes) -> None:
+        pytest.fail("unambiguous object members should need only the typed parser")
 
-    monkeypatch.setattr(exports, "decode_json", scan)
-    for data in (compact, stored, compact + b"\n", stored.rstrip()):
+    monkeypatch.setattr(exports, "check_json", unexpected_scan)
+    for data in (
+        compact,
+        stored,
+        compact + b"\n",
+        stored.rstrip(),
+        snapshot.model_dump_json(indent=2).encode(),
+        compact.replace(b'":', b'" \t\n:'),
+        compact.replace(b'"trade_count"', rb'"tr\u0061de_count"'),
+    ):
         assert parse_snapshot_upload(data) == (snapshot, stored)
-    assert scanned == [compact + b"\n", stored.rstrip()]
+
+
+def test_delimiter_in_a_string_falls_back_to_the_strict_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from regimex import exports
+    from regimex.json_input import check_json
+
+    data = payload()
+    data["capabilities"]["historical_quotes"]["provenance"] = 'colon after space : and quote ":'
+    snapshot = seal_export(validated(data))
+    compact = snapshot.model_dump_json().encode()
+    scans: list[bytes] = []
+
+    def scan(data: bytes) -> None:
+        scans.append(data)
+        check_json(data)
+
+    monkeypatch.setattr(exports, "check_json", scan)
+    assert parse_export_v2(compact) == snapshot
+    assert scans == [compact]
+
+
+@pytest.mark.parametrize("delimiter", [b'":', b'" :', b'"\t:', b'"\r:', b'"\n:'])
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        (b'"trade_count"', b"0"),
+        (rb'"tr\u0061de_count"', b"0"),
+        (b'"price_decimal_places"', b"2"),
+        (b'"source_id"', b'"test-simulator"'),
+        (b'"schema_version"', b'"2.1"'),
+    ],
+)
+def test_duplicate_snapshot_keys_cannot_be_certified(
+    delimiter: bytes, key: bytes, value: bytes
+) -> None:
+    from regimex.exports import _has_unique_export_keys
+
+    snapshot = seal_export(validated(payload()))
+    compact = snapshot.model_dump_json().encode()
+    plain = key.replace(rb"\u0061", b"a")
+    original = plain + b":" + value
+    duplicate = compact.replace(original, key[:-1] + delimiter + value + b"," + original, 1)
+    assert duplicate != compact
+    assert not _has_unique_export_keys(duplicate, snapshot)
+    with pytest.raises(ValueError, match="Duplicate JSON field"):
+        parse_export_v2(duplicate)
+
+
+def test_member_lower_bound_ignores_optional_and_aliased_fields() -> None:
+    from pydantic import Field
+
+    from regimex.contracts import StrictModel
+    from regimex.exports import _required_object_members
+
+    class Header(StrictModel):
+        name: str
+        version: int = 0
+
+    class Container(StrictModel):
+        header: Header
+        name: str
+        alias: str = Field(validation_alias="name")
+        optional_header: Header | None = None
+
+    assert _required_object_members(Container) == 3
