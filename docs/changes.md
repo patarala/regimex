@@ -1,5 +1,25 @@
 # Release notes
 
+## 0.4.1
+
+- **Analysis.** The logistic baseline reuses summaries across overlapping
+  windows and scales aggregate features in smaller batches. This reduces both
+  prediction time and peak memory during scoring. A resident analysis worker
+  discovers its installed model backends once per process.
+- **Evaluation.** Model comparisons compute bootstrap scores in batches. When
+  each reference transition has a distinct nearest partner, the evaluator can
+  compute boundary lags directly with the same minimum cost and tie ordering.
+- **Data preparation and reports.** Exchange simulations skip work for idle
+  participants. The automatic annotator reuses interval statistics and can
+  finish its search as soon as the optimal partition is known. Offline reports
+  validate each source snapshot once and check saved results against that grid.
+- **Snapshot uploads.** Compact and indented JSON exports can be validated
+  without a second parse when their required fields account for every object
+  member. Duplicate fields still fail validation.
+
+Existing model bundles, reference sets and simulator integrations can be used
+as they are. Both 0.4 releases use database revision `0020_benchmark_checkpoint`.
+
 ## 0.4.0
 
 - **Reference labels.** The exchange annotator now requires stronger evidence
