@@ -88,12 +88,12 @@ include a large report and a separate read of its stored object reference.
 
 ## What CI runs
 
-Every push checks Python formatting and lint, runs the core Python tests and
+Every branch push checks Python formatting and lint, runs the core Python tests and
 JavaScript checks, builds the distributions and installs the wheel outside the
-checkout. Pull requests into `main` also exercise scientific dependencies,
-PostgreSQL, HTTPS S3, Chromium and the Compose deployment.
+checkout. Pushes to `release/*` and pull requests into `main` also exercise
+scientific dependencies, PostgreSQL, HTTPS S3, Chromium and the Compose deployment.
 
-To run the full checks before releasing a direct push to `main`, open
+To run the same checks on another branch, open
 **Actions → CI → Run workflow**, choose the branch and enable **Run scientific,
 storage and container checks**. The manual run checks the branch tip at dispatch.
 The workflow lists the dependency groups, service versions and commands for each job.

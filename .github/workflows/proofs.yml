@@ -2,6 +2,7 @@ name: Lean proofs
 
 on:
   push:
+    branches: ['**']
     paths:
       - 'proofs/**'
       - '.github/workflows/proofs.yml'

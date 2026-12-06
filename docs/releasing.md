@@ -124,9 +124,10 @@ git diff -- pyproject.toml uv.lock
 
 `uv version` updates both the project version in `pyproject.toml` and its
 entry in `uv.lock`. Commit both with the [release notes](changes.md), including
-any upgrade order for the API, workers and database. Build and verify the
-archive from that commit. If tagging the release, use `vMAJOR.MINOR.PATCH`
-on the commit recorded in `BUILD.json`.
+any upgrade order for the API, workers and database. Push the release candidate
+to `release/MAJOR.MINOR.PATCH` to run the full CI. Build and verify the archive
+from the successful commit. Fast-forward `main` to that commit and sign the
+release tag `vMAJOR.MINOR.PATCH` on the revision recorded in `BUILD.json`.
 
 ### Package, contract and model versions
 
