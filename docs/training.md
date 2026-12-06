@@ -105,9 +105,11 @@ partition, labels and analysis profile match.
 Choose either run's name at the top of the comparison table to inspect its
 checkpoints or freeze the model you selected.
 
-Once both models have saved validation evaluations, the comparison also shows
-the change in interval macro-F1 with a paired 95% interval. Each draw samples
-the same whole experiments for both models. An interval spanning zero means
+**Checkpoint selection** shows the score recorded during training.
+When both models have comparable saved evaluations, **fixed weights** shows
+the score of the saved models and the paired difference. To calculate the 95%
+interval, each bootstrap draw uses the same whole experiments for both models.
+An interval spanning zero means
 the observed advantage could change sign with a different sample of experiments.
 At least two experiments with matching reference grids are required for a range.
 
