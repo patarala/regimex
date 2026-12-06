@@ -106,6 +106,15 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
     }
   }
 
+  function scoreLabel(view, runs) {
+    const protocols = view.protocols ?? runs.map(run => run.training.selection_protocol);
+    const paired = view.pair?.status === "available";
+    const equalSource = paired ? view.pair.selection_protocol : protocols.every(Boolean);
+    const metric = equalSource ? "Equal-source validation interval macro-F1" : protocols.some(Boolean)
+      ? "Pooled validation interval macro-F1" : "Validation interval macro-F1";
+    return metric + (paired ? " (fixed weights)" : " (checkpoint selection)");
+  }
+
   function render(view, runs) {
     const row = (name, select) => [name, ...runs.map(select)];
     const rows = [
@@ -120,17 +129,12 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
           ? null : duration(r.statistics[key]))),
     ];
     if (view.scores) {
-      const protocols = view.protocols ?? runs.map(run => run.training.selection_protocol);
-      const equalSource = view.pair?.status === "available" ? view.pair.selection_protocol : protocols.every(Boolean);
-      const label = equalSource
-        ? "Equal-source validation interval macro-F1" : protocols.some(Boolean)
-          ? "Pooled validation interval macro-F1" : "Validation interval macro-F1";
       const [left, right] = view.scores;
       const rounded = view.scores.map(value => {
         const label = value.toFixed(4);
         return (value > 0 && label === "0.0000") || (value < 1 && label === "1.0000") ? String(value) : label;
       });
-      rows.unshift([label, ...(left !== right && rounded[0] === rounded[1] ? view.scores.map(String) : rounded)]);
+      rows.unshift([scoreLabel(view, runs), ...(left !== right && rounded[0] === rounded[1] ? view.scores.map(String) : rounded)]);
     }
     if (!view.overview) {
       const headings = runHeadings(runs);
@@ -151,15 +155,18 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
       .map(([label, left, right]) => [label, left ?? "—", right ?? "—"]));
   }
 
-  function pairedSummary(pair, runs) {
-    if (pair.status !== "available") return "";
-    const title = pair.selection_protocol ? "Equal-source interval macro-F1" : "Evaluated interval macro-F1";
-    const difference = scoreDifference(title, pair.delta, runs);
+  function pairedSummary(view, runs) {
+    const pair = view.pair;
+    const difference = scoreDifference(scoreLabel(view, runs), pair.delta, runs);
     if (!pair.percentile_interval) return difference + (pair.selection_protocol
       ? " · Insufficient experiments with labeled intervals for a sampling interval."
       : " · One validation experiment; no sampling interval.");
     const [low, high] = pair.percentile_interval;
-    return difference + ` · 95% paired interval [${signed(low)}, ${signed(high)}] across ${pair.experiment_count} experiments.`;
+    const rounded = pair.percentile_interval.map(signed);
+    const bounds = low !== high && rounded[0] === rounded[1]
+      ? pair.percentile_interval.map(value => (value > 0 ? "+" : "") + value)
+      : rounded;
+    return difference + ` · 95% paired interval [${bounds.join(", ")}] across ${pair.experiment_count} experiments.`;
   }
 
   function scoreDifference(metric, delta, runs) {
@@ -203,7 +210,7 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
         if (view.pair.status === "available") {
           view.scores = view.pair.scores;
           render(view, runs);
-          setText(status, pairedSummary(view.pair, runs));
+          setText(status, pairedSummary(view, runs));
           return;
         }
         if (!sameValidation(runs[0].training, runs[1].training)) {
@@ -241,8 +248,7 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
           render(view, runs);
         }
         const change = view.scores[1] - view.scores[0];
-        const label = view.protocols?.every(Boolean) ? "Equal-source validation interval macro-F1" : "Validation interval macro-F1";
-        const point = scoreDifference(label, change, runs);
+        const point = scoreDifference(scoreLabel(view, runs), change, runs);
         const reasons = {missing_evaluation: "A paired interval needs a saved validation evaluation for each model.",
           different_population: "The saved evaluations use different validation data or scoring rules.",
           insufficient_evidence: "The saved evaluations lack comparable per-experiment counts."};

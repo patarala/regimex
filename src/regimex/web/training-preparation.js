@@ -272,7 +272,7 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
       show(error.message, true);
     }
   }
-  async function list(offset) {
+  async function list(offset, trigger) {
     const stamp = ++historyRevision;
     historyRead?.abort();
     const request = new AbortController();
@@ -287,13 +287,20 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
           (page.offset != null && page.offset !== offset) ||
           new Set(page.items.map(row => row.workspace_url)).size !== page.items.length)
         throw new Error("The preparation history page is inconsistent. Reopen it to try again.");
-      if (offset > 0 && !page.items.length) return list(0);
+      if (offset > 0 && !page.items.length) return list(0, trigger);
       rows.replaceChildren(...page.items.slice(0, pageSize).map(row => {
         const item = element("li");
         const target = row.workspace_url?.match(/^\/training\/new\?preparation=([0-9a-f-]+)$/i)?.[1];
         if (!uuid.test(target) || (row.preparation_id != null && row.preparation_id !== target))
           throw new Error("The service returned a mismatched preparation link. Reopen the history to try again.");
-        const link = element("a", `${shortDate(row.created_at)} · ${stageLabel(row)}`);
+        const link = element("a");
+        if (row.request) {
+          const source = row.request.population ?? "exchange";
+          const name = Array.from(population.options).find(option => option.value === source)?.label ?? source;
+          const {development, final, steps} = row.request;
+          link.append(`${name} · ${development} development · ${final} final · ${steps} steps`, element("br"));
+        }
+        link.append(element("small", `${stageLabel(row)} · ${shortDate(row.created_at)} · #${target.slice(-8)}`));
         link.href = preparationPath(row.workspace_url);
         link.dataset.workspaceLink = "";
         item.append(link);
@@ -308,13 +315,18 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
         const item = element("li", error.message + " ");
         const retry = element("button", "Retry", "quiet");
         retry.type = "button";
-        retry.addEventListener("click", () => void list(offset));
+        retry.addEventListener("click", () => void list(offset, retry));
         item.append(retry);
         rows.replaceChildren(item);
         previous.hidden = next.hidden = true;
       }
     } finally {
-      if (stamp === historyRevision) previous.disabled = next.disabled = false;
+      if (stamp === historyRevision) {
+        previous.disabled = next.disabled = false;
+        if (recent.open && !request.signal.aborted && trigger &&
+            (document.activeElement === document.body || document.activeElement === trigger))
+          (rows.querySelector("a, button") ?? recent.querySelector("summary")).focus();
+      }
     }
   }
   document.addEventListener("visibilitychange", () => {
@@ -325,8 +337,8 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     if (recent.open) void list(0);
     else historyRead?.abort();
   });
-  $("preparation-previous").addEventListener("click", () => void list(Math.max(0, historyOffset - pageSize)));
-  $("preparation-next").addEventListener("click", () => void list(historyOffset + pageSize));
+  $("preparation-previous").addEventListener("click", event => void list(Math.max(0, historyOffset - pageSize), event.currentTarget));
+  $("preparation-next").addEventListener("click", event => void list(historyOffset + pageSize, event.currentTarget));
   form.addEventListener("submit", submit);
   population.addEventListener("input", updateDevelopmentDefault);
   $("preparation-size").addEventListener("input", counts);

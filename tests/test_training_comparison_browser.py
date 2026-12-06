@@ -162,7 +162,7 @@ def test_compare_two_finished_runs_from_history_and_bookmark(browser: Any, match
                 "95% paired interval [-0.0120, +0.2180] across 24 experiments"
             )
             expect(results.get_by_role("rowheader").first).to_have_text(
-                "Validation interval macro-F1"
+                "Validation interval macro-F1 (fixed weights)"
             )
             expect(results.get_by_role("row", name="Validation interval macro-F1")).to_contain_text(
                 "0.7450"
@@ -220,6 +220,53 @@ def test_comparison_explains_ties_and_small_differences(
             cells = page.get_by_role("row", name="Validation interval macro-F1").get_by_role("cell")
             left, right = map(float, cells.all_text_contents())
             assert right < left
+    finally:
+        page.close()
+
+
+def test_comparison_identifies_checkpoint_scores_until_paired_evidence_arrives(
+    browser: Any,
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.run["training"]["analysis_profile_id"] = DEFAULT_ANALYSIS_PROFILE
+    api.run.update(display_name="First", output={"validation_segment_macro_f1": 0.6})
+    other = deepcopy(api.run)
+    other.update(
+        run_id=OTHER_ID, display_name="Second", output={"validation_segment_macro_f1": 0.65}
+    )
+    api.runs = [api.run, other]
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    try:
+        page.goto(f"{ORIGIN}/training/compare?left={RUN_ID}&right={OTHER_ID}")
+        table = page.get_by_role("table", name="Run results")
+        heading = table.get_by_role("rowheader").first
+        expect(heading).to_have_text("Validation interval macro-F1 (checkpoint selection)")
+        first = table.get_by_role("link", name="A · First")
+        first.focus()
+        page.route(
+            "**/validation-comparison?*",
+            lambda r: r.fulfill(
+                json={
+                    "status": "available",
+                    "delta": 0.05,
+                    "scores": [0.62, 0.67],
+                    "experiment_count": 8,
+                    "percentile_interval": [0.049991, 0.050009],
+                }
+            ),
+        )
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(heading).to_have_text("Validation interval macro-F1 (fixed weights)")
+        expect(table.get_by_role("row").nth(1).get_by_role("cell")).to_have_text(
+            ["0.6200", "0.6700"]
+        )
+        expect(page.locator("#training-comparison-status")).to_contain_text(
+            "95% paired interval [+0.049991, +0.050009] across 8 experiments"
+        )
+        expect(first).to_be_focused()
+        assert not api.posts
     finally:
         page.close()
 

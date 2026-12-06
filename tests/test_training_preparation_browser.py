@@ -254,6 +254,55 @@ def test_using_prepared_data_waits_for_the_catalog_and_respects_newer_navigation
         page.close()
 
 
+def test_choose_saved_preparation_by_population_and_size_with_keyboard(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page(viewport={"width": 320, "height": 720})
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    rows: list[dict[str, Any]] = [
+        {
+            "workspace_url": f"/training/new?preparation={UUID(int=i)}",
+            "created_at": "2026-01-01T12:00:00Z",
+            "outputs": {},
+            "stage": "development",
+            "state": "running",
+            "request": {"development": 9, "final": 5, "steps": 128},
+        }
+        for i in range(1, 12)
+    ]
+    rows[-1]["request"] = {
+        "development": 32,
+        "final": 12,
+        "steps": 512,
+        "population": "exchange_and_drift",
+    }
+
+    def history(route: Any) -> None:
+        offset = int(parse_qs(urlsplit(route.request.url).query)["offset"][0])
+        route.fulfill(json={"items": rows[offset:], "offset": offset})
+
+    page.route("**/training-preparations?*", history)
+    page.route("**/training-preparations/*", lambda route: route.fulfill(json=rows[-1]))
+    try:
+        page.goto(ORIGIN + "/training/new")
+        expect(page.get_by_role("button", name="Start training")).to_be_enabled()
+        page.get_by_text("Prepare training data", exact=True).press("Enter")
+        page.get_by_text("Saved preparations", exact=True).press("Enter")
+        first = page.locator("#preparation-list a").first
+        expect(first).to_contain_text("Exchange simulations")
+        expect(first).to_contain_text("9 development · 5 final · 128 steps")
+        page.get_by_role("button", name="Next", exact=True).press("Enter")
+        mixed = page.get_by_role("link", name=re.compile("Exchange and controlled drift"))
+        expect(mixed).to_be_focused()
+        expect(mixed).to_contain_text("32 development · 12 final · 512 steps")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        mixed.press("Enter")
+        expect(page).to_have_url(ORIGIN + str(rows[-1]["workspace_url"]))
+        expect(page.get_by_label("Simulation data", exact=True)).to_have_value("exchange_and_drift")
+        expect(page.get_by_label("Steps per experiment")).to_have_value("512")
+    finally:
+        page.close()
+
+
 def test_saved_preparations_clear_between_admin_sessions(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     page = browser.new_page()
