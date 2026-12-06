@@ -807,7 +807,7 @@ def test_incompatible_backend_keeps_a_healthy_cached_copy(
 
 
 def test_resident_analysis_reuses_only_verified_weights_and_isolates_each_result(
-    service: AnalysisService, tmp_path: Path
+    service: AnalysisService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     published_model(service, tmp_path)
     owner = principal(service.repository)
@@ -854,6 +854,17 @@ def test_resident_analysis_reuses_only_verified_weights_and_isolates_each_result
         assert (
             json_bytes(service.get_result(owner, queued.analysis_id)["sequences"]) == predictions[0]
         )
+
+        # A warm child must still reject a supervisor configured with a different descriptor.
+        descriptor = baseline_descriptor().model_copy(
+            update={"required_observation_fields": ("last_price", "trade_count")}
+        )
+        monkeypatch.setattr(service, "registry", ArchitectureRegistry((descriptor,)))
+        queued = service.submit_analysis(owner, snapshot.snapshot_id, idempotency_key="new-catalog")
+        failed = service.run_analysis(queued.analysis_id, process=process)
+        assert failed is not None and failed.state == "failed" and failed.failure is not None
+        assert failed.failure.code == "unsupported_configuration"
+        assert process.session is None
 
 
 def test_bundle_eviction_respects_reader_pins_and_can_fetch_a_removed_version(

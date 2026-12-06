@@ -137,17 +137,16 @@ def _predict_analysis(
 
 
 class ResidentPredictor:
-    """One validated predictor owned exclusively by a single analysis process."""
+    """The installed catalog and validated predictor of one analysis process."""
 
     def __init__(self) -> None:
+        self.registry = ArchitectureRegistry.discover()
         self.model: ModelRecord | None = None
         self.loaded: tuple[LoadedPredictor, ModelBundle] | None = None
 
-    def get(
-        self, path: Path, model: ModelRecord, registry: ArchitectureRegistry
-    ) -> tuple[LoadedPredictor, ModelBundle]:
+    def get(self, path: Path, model: ModelRecord) -> tuple[LoadedPredictor, ModelBundle]:
         if self.loaded is None:
-            self.loaded = restore_predictor(path, model, registry, worker_id="analysis-child")
+            self.loaded = restore_predictor(path, model, self.registry, worker_id="analysis-child")
             self.model = model
         else:
             if model != self.model:
@@ -190,8 +189,9 @@ def compute(
         or analysis.operation.model.inference_policy_sha256 != model.inference_policy_sha256
     ):
         raise ValueError("analysis input identities differ")
-    registry = ArchitectureRegistry.discover()
-    descriptor = registry.get(model.architecture_id)
+    if resident is None:
+        resident = ResidentPredictor()
+    descriptor = resident.registry.get(model.architecture_id)
     if (
         descriptor.model_dump(mode="json") != payload["descriptor"]
         or descriptor.parameters_model.model_json_schema() != payload["parameter_schema"]
@@ -199,8 +199,8 @@ def compute(
         raise RegistryError("installed child metadata differs from the configured worker")
     descriptor.validate_observation_fields(export.capabilities.observation_fields())
     load_started = time.perf_counter_ns()
-    reused = resident is not None and resident.loaded is not None
-    predictor, manifest = (resident or ResidentPredictor()).get(Path(bundle_path), model, registry)
+    reused = resident.loaded is not None
+    predictor, manifest = resident.get(Path(bundle_path), model)
     prediction_started = time.perf_counter_ns()
     result, backend_predict_ms = _predict_analysis(
         export, inputs, snapshot, analysis, model, predictor, manifest
