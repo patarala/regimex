@@ -176,4 +176,10 @@ theorem separatingGap (g : Gap) (a b : Nat) (ha : ¬ touches g a) (hb : ¬ touch
   unfold touches at ha hb
   omega
 
+-- _bootstrap_scores uses a binary64 division for nonnegative confusion counts
+-- only when both integer operands fit in its contiguous exact-integer range.
+theorem f1OperandsFit (tp fp fn bound : Nat)
+    (htp : tp ≤ bound / 4) (hfp : fp ≤ bound / 4) (hfn : fn ≤ bound / 4) :
+    2 * tp ≤ bound ∧ 2 * tp + fp + fn ≤ bound := by omega
+
 end IntervalCounts

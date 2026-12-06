@@ -2,6 +2,7 @@
 
 import hashlib
 import math
+from bisect import bisect_left
 from collections.abc import Iterator, Sequence
 from itertools import pairwise
 from typing import Literal, Protocol, cast
@@ -452,6 +453,22 @@ def _aligned_lags(reference: list[int], predicted: list[int]) -> list[int]:
         shorter, longer, sign = reference, predicted, 1
     else:
         shorter, longer, sign = predicted, reference, -1
+
+    # Distinct nearest neighbors attain every pair's minimum cost simultaneously.
+    # Prefer the later neighbor on a tie, as in the ordered assignment below.
+    nearest_lags = []
+    previous = -1
+    for step in shorter:
+        index = bisect_left(longer, step)
+        if index == len(longer) or (index and step - longer[index - 1] < longer[index] - step):
+            index -= 1
+        if index <= previous:
+            break
+        nearest_lags.append(sign * (longer[index] - step))
+        previous = index
+    else:
+        return nearest_lags
+
     surplus = len(longer) - len(shorter)
     steps = np.asarray(longer, dtype=np.int64)
     best = np.zeros(surplus + 1, dtype=np.int64)
@@ -667,15 +684,23 @@ def _resampled_counts(
 def _bootstrap_scores(rows: _CountTable) -> DoubleArray:
     """Score each pooled table with the same integer ratios as the recorded metrics."""
     directions = len(DIRECTION_NAMES)
+    # Up through 2**53 the integer operands of each division are exact in
+    # binary64. Above that bound, Python integer division rounds the ratio once.
+    if rows.dtype != object and int(rows.max(initial=0)) > 2**53 // 4:
+        rows = rows.astype(object)
+    tp, fp, fn = rows.transpose(2, 0, 1)
+    numerator = 2 * tp
+    denominator = numerator + fp + fn
+    ratios = (numerator / np.maximum(denominator, 1)).astype(np.float64, copy=False)
+
     scores = np.empty((len(rows), 4), dtype=np.float64)
-    for index, table in enumerate(rows):
-        row = table.tolist()
-        scores[index] = (
-            interval_macro_f1(row[:directions]),
-            point_macro_f1_from_counts(row[directions:-2]),
-            _boundary_score(row[-2], undefined=math.nan),
-            _boundary_score(row[-1], undefined=math.nan),
-        )
+    # Match the compensated Python sum in interval_macro_f1, even on ties
+    # between models that differ only by a last-bit rounding error.
+    scores[:, 0] = [sum(row) / directions for row in ratios[:, :directions].tolist()]
+    scores[:, 1] = [sum(row) / directions for row in ratios[:, directions:-2].tolist()]
+    has_reference = np.any((tp[:, directions:-2] != 0) | (fn[:, directions:-2] != 0), axis=1)
+    scores[~has_reference, 1] = np.nan
+    scores[:, 2:] = np.where(denominator[:, -2:] != 0, ratios[:, -2:], np.nan)
     return scores
 
 

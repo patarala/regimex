@@ -1,6 +1,7 @@
 """Interval matching cannot be replaced by high per-step agreement."""
 
 from dataclasses import dataclass
+from itertools import combinations
 from typing import Literal
 
 import pytest
@@ -571,6 +572,25 @@ def test_alignment_preserves_global_cost_and_tie_order_when_skipping_transitions
     assert evaluation._aligned_lags(longer, shorter) == [-2, -2, -2]
 
 
+def test_typed_lags_match_all_ordered_assignments_on_a_small_grid() -> None:
+    def exhaustive(shorter: list[int], longer: list[int]) -> list[int]:
+        # Backtracking prefers the later partner at the last differing pair.
+        def rank(pairs: tuple[int, ...]) -> tuple[int, tuple[int, ...]]:
+            cost = sum(abs(a - b) for a, b in zip(shorter, pairs, strict=True))
+            return cost, tuple(-b for b in reversed(pairs))
+
+        best = min(combinations(longer, len(shorter)), key=rank)
+        return [b - a for a, b in zip(shorter, best, strict=True)]
+
+    grids = [list(steps) for size in range(1, 7) for steps in combinations(range(6), size)]
+    for longer in grids:
+        for shorter in grids:
+            if len(shorter) < len(longer):
+                expected = exhaustive(shorter, longer)
+                assert evaluation._aligned_lags(shorter, longer) == expected
+                assert evaluation._aligned_lags(longer, shorter) == [-lag for lag in expected]
+
+
 def test_redundant_same_direction_intervals_are_not_typed_transitions() -> None:
     observations = rows(40)
     reference = intervals(observations, [(0, 40, Direction.GROWTH)])
@@ -766,6 +786,33 @@ def test_pooled_bootstrap_counts_can_exceed_int64_without_changing_f1() -> None:
     # The per-experiment reference support can itself exceed signed int64.
     with pytest.raises(ValueError, match="populations differ"):
         evaluation.paired_bootstrap(groups(huge, 0, huge), groups(huge, 0, huge - 1), repetitions=1)
+
+
+@pytest.mark.parametrize("limit", [17, 2**51, 2**51 + 1, 2**62, 2**67])
+def test_bootstrap_ratios_preserve_python_integer_division_and_macro_rounding(limit: int) -> None:
+    import math
+
+    from regimex.mixed_scores import interval_macro_f1
+
+    counts = np.random.default_rng(42).integers(0, 17, size=(128, 8, 3))
+    if limit > np.iinfo(np.int64).max:
+        counts = counts.astype(object)
+    counts = counts * (limit // 17)
+    counts[0] = 0
+    counts[1, 3:6] = [0, 5, 0]  # No point labels, even with false positives.
+    counts[2, -2:] = [limit, 1, 0]  # Can exceed exact float or int64 range.
+    expected = []
+    for row in counts.tolist():
+        expected.append(
+            [
+                interval_macro_f1(row[:3]),
+                evaluation.point_macro_f1_from_counts(row[3:6]),
+                *(evaluation._boundary_score(values, undefined=math.nan) for values in row[-2:]),
+            ]
+        )
+    np.testing.assert_array_equal(
+        evaluation._bootstrap_scores(counts).view(np.uint64), np.asarray(expected).view(np.uint64)
+    )
 
 
 @pytest.mark.parametrize("explicit", [False, True])

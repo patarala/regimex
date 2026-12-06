@@ -53,8 +53,8 @@ REGIMEX_REQUIRE_BROWSER_TESTS=1 uv run --locked --all-extras --group browser-tes
 
 The [Lean proofs](../proofs/) cover snapshot validation order, observation masks,
 segment partitioning, decoder split eligibility, interval scoring and pause detection.
-Each file names the Python operation it models. For example, the scoring proof
-shows that intersecting spans counts the same steps as expanding both grids.
+For example, the [boundary alignment proof](../proofs/BoundaryLags.lean) shows
+when distinct nearest transitions minimize total lag and preserve the tie order.
 When changing an operation, check its theorem assumptions and run its Python tests
 to exercise the serializers, arrays or floating-point arithmetic used at runtime.
 
