@@ -319,35 +319,38 @@ def _canonical_json(value: object) -> bytes:
 
 
 @dataclass(slots=True)
-class _SnapshotEncoding:
-    values: dict[str, bytes] = field(default_factory=dict)
+class SnapshotEncoding:
+    """Retain the canonical export members while Pydantic verifies the content digest."""
+
+    _values: dict[str, bytes] = field(default_factory=dict, init=False)
 
     def _chunks(self) -> Iterator[bytes]:
         yield b"{"
-        for index, key in enumerate(sorted(self.values)):
+        for index, key in enumerate(sorted(self._values)):
             if index:
                 yield b","
             yield _canonical_json(key)
             yield b":"
-            yield self.values[key]
+            yield self._values[key]
         yield b"}"
 
     def digest(self, content: dict[str, object]) -> str:
         # The stored document inserts one sorted member into the hashed payload.
         # Retain the encoded values so the observations array is serialized once.
-        self.values = {key: _canonical_json(value) for key, value in content.items()}
+        self._values = {key: _canonical_json(value) for key, value in content.items()}
         digest = hashlib.sha256()
         for chunk in self._chunks():
             digest.update(chunk)
         return digest.hexdigest()
 
-    def sealed_bytes(self, verified_digest: str) -> bytes:
-        self.values["content_sha256"] = _canonical_json(verified_digest)
-        return b"".join((*self._chunks(), b"\n"))
+    def sealed_chunks(self, verified_digest: str) -> Iterator[bytes]:
+        self._values["content_sha256"] = _canonical_json(verified_digest)
+        yield from self._chunks()
+        yield b"\n"
 
 
 def export_content_sha256(
-    payload: ExportPayloadV2, *, encoding: _SnapshotEncoding | None = None
+    payload: ExportPayloadV2, *, encoding: SnapshotEncoding | None = None
 ) -> str:
     """Hash validated JSON-mode content and optionally retain its stored representation."""
     content = payload.model_dump(mode="json", exclude={"content_sha256"})
@@ -369,7 +372,7 @@ class ExportV2(ExportPayloadV2):
     def immutable_content(self, info: ValidationInfo) -> Self:
         if info.context is _SUPERVISOR_VERIFIED:
             return self
-        encoding = info.context if isinstance(info.context, _SnapshotEncoding) else None
+        encoding = info.context if isinstance(info.context, SnapshotEncoding) else None
         if self.content_sha256 != export_content_sha256(self, encoding=encoding):
             raise ValueError("export content SHA-256 mismatch")
         return self
@@ -417,9 +420,9 @@ def parse_export_v2(data: bytes) -> ExportV2:
 
 
 def _validate_and_encode_snapshot(data: bytes) -> tuple[ExportV2, bytes]:
-    encoding = _SnapshotEncoding()
+    encoding = SnapshotEncoding()
     export = ExportV2.model_validate_json(data, context=encoding)
-    return export, encoding.sealed_bytes(export.content_sha256)
+    return export, b"".join(encoding.sealed_chunks(export.content_sha256))
 
 
 def parse_snapshot_upload(data: bytes) -> tuple[ExportV2, bytes]:

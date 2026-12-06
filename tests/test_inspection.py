@@ -129,6 +129,34 @@ def test_original_result_documents_require_unambiguous_json() -> None:
         )
 
 
+def test_report_export_limit_counts_canonical_bytes_including_the_final_newline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from regimex import inspection
+
+    original = source(0)
+    payload = original.export.model_dump(mode="json", exclude={"content_sha256"})
+    payload["source"]["run_id"] = "\U0001f30d" * 100
+    export = seal_export(ExportPayloadV2.model_validate_json(json.dumps(payload)))
+    snapshot = original.model_copy(update={"export": export})
+    canonical_size = len(json_bytes(export.model_dump(mode="json")))
+    assert len(export.model_dump_json().encode()) < canonical_size
+    results = (prediction_for(export),)
+    monkeypatch.setattr(inspection, "MAX_INPUT_BYTES", canonical_size)
+    inspect_snapshots((snapshot,), results=results)
+    monkeypatch.setattr(inspection, "MAX_INPUT_BYTES", canonical_size - 1)
+    with pytest.raises(ValueError, match="size limits"):
+        inspect_snapshots((snapshot,), results=results)
+
+
+def test_report_routing_key_cannot_hide_duplicate_fields_in_saved_results() -> None:
+    snapshot = source(0)
+    result = prediction_for(snapshot.export).model_dump_json().encode()
+    ambiguous = b'{"snapshot_sha256":"' + b"0" * 64 + b'",' + result[1:]
+    with pytest.raises(ValueError, match="Duplicate JSON field"):
+        inspect_snapshots((snapshot,), results=(ambiguous,))
+
+
 def test_unique_experiment_can_be_selected_by_its_export_digest() -> None:
     _, sources = dataset()
     selected = inspect_snapshots(

@@ -7,19 +7,20 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from statistics import fmean, pstdev
 
-from pydantic import JsonValue
+from pydantic import BaseModel, JsonValue
 
 from regimex.analysis_result import AnalysisResult
-from regimex.application.report import validate_analysis_result
+from regimex.application.report import validate_analysis_result, verify_result_observations
 from regimex.contracts import MAX_INPUT_BYTES, Observation
 from regimex.data_catalog import (
     DatasetManifest,
     SourceSnapshot,
     content_hash,
-    create_snapshot_member,
+    member_from_validated_snapshot,
 )
 from regimex.directions import DIRECTION_NAMES, AnalysisConfig, DirectionInterval, log_price_return
-from regimex.exports import ExportObservation, ExportV2
+from regimex.exports import ExportObservation, ExportV2, SnapshotEncoding
+from regimex.infrastructure.object_store import ObjectCapacityError
 from regimex.json_input import decode_json
 from regimex.market_identity import SplitGroup, imported_seed_group
 from regimex.model_registry import canonical_architecture_id
@@ -141,12 +142,32 @@ def result_document(result: AnalysisResult | bytes) -> object:
     return result.model_dump(mode="json")
 
 
+def _checked_snapshot(snapshot: SourceSnapshot) -> SourceSnapshot:
+    # The catalog wrapper and its nested export are untrusted, including model_copy inputs.
+    encoding = SnapshotEncoding()
+    checked = SourceSnapshot.model_validate_json(snapshot.model_dump_json(), context=encoding)
+    if sum(map(len, encoding.sealed_chunks(checked.export.content_sha256))) > MAX_INPUT_BYTES:
+        raise ObjectCapacityError("analysis report inputs exceed their accepted size limits")
+    return checked
+
+
+class _ResultSnapshot(BaseModel):
+    # Read only the routing key. Full validation follows against the matching snapshot.
+    snapshot_sha256: str
+
+
 def observed_series(
     export: ExportV2, prediction: AnalysisResult | bytes, experiment_id: str
 ) -> tuple[Series, ...]:
     payload = json_bytes(result_document(prediction))
-    result_sha256 = hashlib.sha256(payload).hexdigest()
-    export, prediction = validate_analysis_result(export, payload, result_sha256=result_sha256)
+    digest = hashlib.sha256(payload).hexdigest()
+    checked, result = validate_analysis_result(export, payload, result_sha256=digest)
+    return _observed_series(checked, result, experiment_id, digest)
+
+
+def _observed_series(
+    export: ExportV2, prediction: AnalysisResult, experiment_id: str, result_sha256: str
+) -> tuple[Series, ...]:
     series = []
     for instrument, sequence in zip(export.instruments, prediction.sequences, strict=True):
         rows = tuple(
@@ -242,9 +263,7 @@ def inspect_snapshots(
         raise ValueError("a report requires at least one source snapshot")
     if type(sample_count) is not int or not 1 <= sample_count <= 100:
         raise ValueError("sample count must be between 1 and 100")
-    checked = tuple(
-        SourceSnapshot.model_validate_json(item.model_dump_json()) for item in snapshots
-    )
+    checked = tuple(_checked_snapshot(item) for item in snapshots)
     names = [item.export.source.snapshot_id for item in checked]
     digests = [item.export.content_sha256 for item in checked]
     if len(set(digests)) != len(digests):
@@ -269,7 +288,7 @@ def inspect_snapshots(
     if dataset is not None:
         dataset = DatasetManifest.model_validate_json(dataset.model_dump_json())
         if len(dataset.members) != len(checked) or any(
-            create_snapshot_member(snapshot, member.partition) != member
+            member_from_validated_snapshot(snapshot, member.partition) != member
             for snapshot, member in zip(checked, dataset.members, strict=True)
         ):
             raise ValueError("report snapshots differ from ordered dataset membership")
@@ -283,27 +302,14 @@ def inspect_snapshots(
         # The full result is validated against its observations before using its intervals.
         if isinstance(original, bytes) and len(original) > MAX_INPUT_BYTES:
             raise ValueError("Saved prediction exceeds the 16 MiB input size limit")
-        result = (
-            AnalysisResult.model_validate_json(original)
+        digest = (
+            _ResultSnapshot.model_validate_json(original).snapshot_sha256
             if isinstance(original, bytes)
-            else original
+            else original.snapshot_sha256
         )
-        if result.snapshot_sha256 in by_hash:
+        if digest in by_hash:
             raise ValueError("a report requires exactly one saved result per source snapshot")
-        by_hash[result.snapshot_sha256] = index
-        if result.analysis_id in analysis_ids or result.snapshot_id in snapshot_ids:
-            raise ValueError(
-                "different report snapshots require distinct saved resource identities"
-            )
-        analysis_ids.add(result.analysis_id)
-        snapshot_ids.add(result.snapshot_id)
-        settings = _model_identity(result)
-        if model is None:
-            model, model_sha256 = settings, content_hash(settings)
-        elif content_hash(settings) != model_sha256:
-            raise ValueError(
-                "report results must use the same immutable model, profile and runtime"
-            )
+        by_hash[digest] = index
     if set(by_hash) != set(digests):
         raise ValueError("a report requires exactly one saved result per source snapshot")
     selected = _select_samples(sorted(names), min(sample_count, len(names)), experiment_id)
@@ -326,7 +332,27 @@ def inspect_snapshots(
     status_counts: Counter[str] = Counter()
     result_order = tuple(by_hash[digest] for digest in digests)
     for name, source, index in zip(names, checked, result_order, strict=True):
-        series_group = observed_series(source.export, results[index], name)
+        payload = json_bytes(result_document(results[index]))
+        if len(payload) > MAX_INPUT_BYTES:
+            raise ObjectCapacityError("analysis report inputs exceed their accepted size limits")
+        result = AnalysisResult.model_validate_json(payload)
+        verify_result_observations(source.export, result)
+        if result.analysis_id in analysis_ids or result.snapshot_id in snapshot_ids:
+            raise ValueError(
+                "different report snapshots require distinct saved resource identities"
+            )
+        analysis_ids.add(result.analysis_id)
+        snapshot_ids.add(result.snapshot_id)
+        settings = _model_identity(result)
+        if model is None:
+            model, model_sha256 = settings, content_hash(settings)
+        elif content_hash(settings) != model_sha256:
+            raise ValueError(
+                "report results must use the same immutable model, profile and runtime"
+            )
+        series_group = _observed_series(
+            source.export, result, name, hashlib.sha256(payload).hexdigest()
+        )
         if name in selected:
             samples[name] = series_group
         prediction_identities.append(

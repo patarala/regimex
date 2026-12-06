@@ -114,7 +114,7 @@ class SnapshotMember(CatalogRecord):
         snapshot = SourceSnapshot(
             source_namespace=self.source_namespace, split_group=self.split_group, export=export
         )
-        if _member_from_validated_snapshot(snapshot, self.partition, require_seed=True) != self:
+        if member_from_validated_snapshot(snapshot, self.partition, require_seed=True) != self:
             raise ValueError(
                 f"Export for {self.snapshot_id} differs from its registered dataset member."
             )
@@ -137,12 +137,13 @@ class SnapshotMember(CatalogRecord):
 def create_snapshot_member(snapshot: SourceSnapshot, partition: Partition) -> SnapshotMember:
     # Reparse nested instances too: model_copy/model_construct are not boundary validation.
     checked = SourceSnapshot.model_validate_json(snapshot.model_dump_json())
-    return _member_from_validated_snapshot(checked, partition)
+    return member_from_validated_snapshot(checked, partition)
 
 
-def _member_from_validated_snapshot(
+def member_from_validated_snapshot(
     snapshot: SourceSnapshot, partition: Partition, *, require_seed: bool = False
 ) -> SnapshotMember:
+    """Derive membership after the caller has validated the full snapshot and export digest."""
     export = snapshot.export
     imported_seed_group(export, snapshot.split_group, require_seed=require_seed)
     return SnapshotMember(
@@ -514,7 +515,7 @@ def _load_partition(
     members = tuple(m for m in dataset.members if m.partition == references.partition)
     for member, reference_member in zip(members, references.members, strict=True):
         snapshot = SourceSnapshot.model_validate_json(snapshot_reader(member).model_dump_json())
-        if _member_from_validated_snapshot(snapshot, references.partition) != member:
+        if member_from_validated_snapshot(snapshot, references.partition) != member:
             raise ValueError("loaded snapshot differs from its dataset identity")
         # Keep no group/seed metadata in the value passed on to model backends.
         export = snapshot.export
