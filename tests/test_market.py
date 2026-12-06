@@ -292,6 +292,35 @@ def test_journal_distinguishes_rejections_holds_and_empty_books() -> None:
         simulate(config, 0, 50001, record_events=True)
 
 
+@pytest.mark.parametrize("seed", [0, 13, 21])
+def test_nonjournaled_fixed_one_sided_and_idle_markets_match_every_event(seed: int) -> None:
+    config = sample_market(seed, 2)
+    ordinary = simulate(config, seed, 32)
+    recorded = simulate(config, seed, 32, record_events=True)
+    assert recorded.journal
+    assert ordinary.audit.holds == sum(event.status == "held" for event in recorded.journal)
+    assert ordinary.observations == recorded.observations
+    assert ordinary.audit == recorded.audit
+
+
+def test_singleton_draws_and_inactive_owners_preserve_published_random_streams() -> None:
+    from regimex.market_export import simulate_export
+
+    idle = ParticipantProfile(count=2, buy_probability=0, sell_probability=0, hold_probability=1)
+    fixed_lots = ParticipantProfile(count=3, volume_lots=(3, 3))
+    export, _ = simulate_export(
+        MarketConfig(profiles=(idle, fixed_lots)),
+        seed=1234,
+        steps=32,
+        configuration_id="singleton",
+        run_id="deterministic",
+        generator_version="4.1",
+    )
+    assert (
+        export.content_sha256 == "51ad9d278b9ac5a0dfcc5a380b1c06254296db273166648eeec77fe1d69c728c"
+    )
+
+
 def test_virtual_asset_names_are_distinct_stable_and_used_in_observations() -> None:
     single = MarketConfig(initial_prices=(100.0,))
     paired = MarketConfig(initial_prices=(100.0, 200.0))
@@ -411,7 +440,8 @@ def test_market_simulation_discards_trades_older_than_every_strategy_lookback(
         sell_probability=1,
         hold_probability=0,
         volume_lots=(1, 1),
-        price_offset_bps=(0, 0),
+        # A nonzero offset keeps the trend trader eligible; it rounds to the same tick.
+        price_offset_bps=(0.001, 0.001),
     )
     buyer = seller.model_copy(update={"buy_probability": 1.0, "sell_probability": 0.0})
     trend = ParticipantProfile(count=1, strategy="trend", trend_window_trades=2)

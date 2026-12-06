@@ -152,9 +152,17 @@ class Exchange:
         order.remaining = 0
 
     def submit(self, owner: int, instrument: int, side: Side, price: int, lots: int) -> Submission:
-        owner, instrument, price, lots = (
-            _integer_unit(value) for value in (owner, instrument, price, lots)
+        return self._submit_in_units(
+            _integer_unit(owner),
+            _integer_unit(instrument),
+            side,
+            _integer_unit(price),
+            _integer_unit(lots),
         )
+
+    def _submit_in_units(
+        self, owner: int, instrument: int, side: Side, price: int, lots: int
+    ) -> Submission:
         if (
             not 0 <= owner < len(self.wallets)
             or not 0 <= instrument < len(self.last)
@@ -163,19 +171,21 @@ class Exchange:
             or lots <= 0
         ):
             raise ValueError("invalid order")
-        order = Order(self.next_order, owner, instrument, side, price, lots)
+        order_id = self.next_order
         self.next_order += 1
         wallet = self.wallets[owner]
         if side == "buy":
-            if wallet.cash < price * lots:
+            cost = price * lots
+            if wallet.cash < cost:
                 return Submission(False)
-            wallet.cash -= price * lots
-            wallet.reserved_cash += price * lots
+            wallet.cash -= cost
+            wallet.reserved_cash += cost
         else:
             if wallet.assets[instrument] < lots:
                 return Submission(False)
             wallet.assets[instrument] -= lots
             wallet.reserved_assets[instrument] += lots
+        order = Order(order_id, owner, instrument, side, price, lots)
         opposite = self.asks[instrument] if side == "buy" else self.bids[instrument]
         trades: list[Trade] = []
         while opposite and order.remaining:
@@ -400,6 +410,21 @@ def _order_price_v4_0(last_ticks: int, offset_bps: float) -> int:
     return max(1, round(last_ticks * (1 + offset_bps / 10_000)))
 
 
+def _trading_profiles(profiles: tuple[ParticipantProfile, ...]) -> set[ParticipantProfile]:
+    active = {
+        p for p in profiles if p.strategy == "random" and (p.buy_probability or p.sell_probability)
+    }
+    # A trend trader needs a change in execution price. Until then only random
+    # traders can establish both sides of the book and move the initial price.
+    if (
+        any(p.buy_probability for p in active)
+        and any(p.sell_probability for p in active)
+        and any(p.price_offset_bps != (0.0, 0.0) for p in active)
+    ):
+        active.update(p for p in profiles if p.strategy == "trend")
+    return active
+
+
 def simulate(
     config: MarketConfig,
     seed: int,
@@ -433,21 +458,27 @@ def simulate(
     history_depth = max(
         (p.trend_window_trades + 1 for p in profiles if p.strategy == "trend"), default=0
     )
-    rngs = [
-        np.random.Generator(np.random.PCG64(np.random.SeedSequence([seed, i])))
-        for i in range(len(profiles))
+    participants = [
+        (i, profile, np.random.Generator(np.random.PCG64(np.random.SeedSequence([seed, i]))))
+        for i, profile in enumerate(profiles)
     ]
+    if not record_events:
+        active = _trading_profiles(groups)
+        participants = [p for p in participants if p[1] in active]
     observations: list[Observation] = []
     journal: list[MarketEvent] | None = [] if record_events else None
     price_unit = Fraction(str(config.tick_size))
     volume_unit = Fraction(str(config.lot_size))
-    holds = accepted = rejected = cancellations = trades = 0
+    holds = (len(profiles) - len(participants)) * steps
+    accepted = rejected = cancellations = trades = 0
+    instrument_count = len(instruments)
     for step in range(steps):
         counts = [[0, 0, 0] for _ in instruments]
         volumes = [[0, 0, 0] for _ in instruments]
         # All events have interval one; ties use participant ordinal (event insertion order).
-        for owner, (profile, rng) in enumerate(zip(profiles, rngs, strict=True)):
-            instrument = int(rng.integers(len(instruments)))
+        for owner, profile, rng in participants:
+            # A bounded draw with one possible outcome consumes no random bits.
+            instrument = 0 if instrument_count == 1 else int(rng.integers(instrument_count))
             side = _action(profile, exchange.history[instrument], rng)
             if side is None:
                 holds += 1
@@ -457,9 +488,14 @@ def simulate(
             price = order_price(exchange.last[instrument], rng.uniform(*profile.price_offset_bps))
             if price > 10**12:
                 raise ValueError("simulated price exceeds supported tick range")
-            lots = int(rng.integers(profile.volume_lots[0], profile.volume_lots[1] + 1))
+            minimum_lots, maximum_lots = profile.volume_lots
+            lots = (
+                minimum_lots
+                if minimum_lots == maximum_lots
+                else int(rng.integers(minimum_lots, maximum_lots + 1))
+            )
             order_id = exchange.next_order
-            result = exchange.submit(owner, instrument, side, price, lots)
+            result = exchange._submit_in_units(owner, instrument, side, price, lots)
             if journal is not None:
                 journal.append(
                     _record_event(
@@ -474,9 +510,10 @@ def simulate(
             counts[instrument][column] += 1
             volumes[instrument][column] += lots
             cancellations += result.cancelled_lots > 0
-            trades += len(result.trades)
-            counts[instrument][0] += len(result.trades)
-            volumes[instrument][0] += sum(trade.lots for trade in result.trades)
+            if result.trades:
+                trades += len(result.trades)
+                counts[instrument][0] += len(result.trades)
+                volumes[instrument][0] += sum(trade.lots for trade in result.trades)
         for i, instrument_info in enumerate(instruments):
             # Strategies only read the latest trade and their own lag. Trim in batches
             # to keep long simulations bounded without moving the buffer after each fill.
