@@ -285,6 +285,30 @@ def test_release_rejects_checkout_changed_since_commit_capture(source: Path, cha
         snapshot(source, commit, allow_dirty=False)
 
 
+def test_clean_crlf_checkout_builds_the_same_release(source: Path, tmp_path: Path) -> None:
+    checkout = tmp_path / "crlf"
+    run(
+        "git",
+        "clone",
+        "--quiet",
+        "--config",
+        "core.autocrlf=true",
+        str(source),
+        str(checkout),
+        cwd=tmp_path,
+    )
+    assert b"\r\n" in (checkout / "README.md").read_bytes()
+    assert not run("git", "status", "--porcelain", cwd=checkout).stdout
+
+    archives = []
+    for root in (source, checkout):
+        output = tmp_path / (root.name + "-build")
+        result = build(root, output)
+        assert result.returncode == 0, result.stderr
+        archives.append((output / "regimex-1.2.3.zip").read_bytes())
+    assert archives[0] == archives[1]
+
+
 def test_assets_are_verified_and_old_evidence_is_identified(source: Path, tmp_path: Path) -> None:
     assets = asset_pack(
         tmp_path / "assets",

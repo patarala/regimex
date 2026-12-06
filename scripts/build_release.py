@@ -60,6 +60,12 @@ def git(root: Path, *arguments: str) -> str:
     return subprocess.check_output(["git", "-C", str(root), *arguments], text=True)
 
 
+def git_blob_id(data: bytes, algorithm: str) -> str:
+    checksum = hashlib.new(algorithm, f"blob {len(data)}\0".encode("ascii"))
+    checksum.update(data)
+    return checksum.hexdigest()
+
+
 @contextmanager
 def open_release_file(path: Path) -> Iterator[BinaryIO]:
     """Bind the type check to the file descriptor used for hashing and copying."""
@@ -170,10 +176,12 @@ def source_snapshot(
             if kind != "blob" or name not in files or mode != f"100{modes[name]:03o}":
                 raise ValueError(changed)
             data = files[name]
-            checksum = hashlib.new(algorithm, f"blob {len(data)}\0".encode("ascii"))
-            checksum.update(data)
-            if checksum.hexdigest() != object_id:
-                raise ValueError(changed)
+            if git_blob_id(data, algorithm) != object_id:
+                # Git can check out committed LF text as CRLF. Ship the committed bytes.
+                lf = data.replace(b"\r\n", b"\n")
+                if lf == data or git_blob_id(lf, algorithm) != object_id:
+                    raise ValueError(changed)
+                files[name] = lf
             seen.add(name)
         if seen != files.keys():
             raise ValueError(changed)
