@@ -173,6 +173,11 @@ def scores(labels: IntArray, predicted: IntArray) -> dict[str, JsonValue]:
     return _point_metrics(_point_table(labels, predicted))
 
 
+def _validate_iou_threshold(iou_threshold: float) -> None:
+    if isinstance(iou_threshold, (bool, np.bool_)) or not 0 < iou_threshold <= 1:
+        raise ValueError("interval IoU threshold must be greater than zero and at most one")
+
+
 def matched_interval_indices(
     reference: Sequence[DirectionSpan],
     predicted: Sequence[DirectionSpan],
@@ -180,8 +185,7 @@ def matched_interval_indices(
     iou_threshold: float = IOU_THRESHOLD,
 ) -> dict[int, int]:
     """Match two ordered, disjoint interval lists for one instrument and direction."""
-    if isinstance(iou_threshold, (bool, np.bool_)) or not 0 < iou_threshold <= 1:
-        raise ValueError("interval IoU threshold must be greater than zero and at most one")
+    _validate_iou_threshold(iou_threshold)
     matches: dict[int, int] = {}
     left = right = 0
     while left < len(reference) and right < len(predicted):
@@ -200,40 +204,93 @@ def matched_interval_indices(
     return matches
 
 
+def _empty_segment_counts() -> list[list[int]]:
+    return [[0, 0, 0] for _ in DIRECTION_NAMES]
+
+
+def _add_direction_counts(
+    row: list[int],
+    expected: list[DirectionSpan],
+    actual: list[DirectionSpan],
+    threshold: float,
+    single_iou: float | None,
+) -> None:
+    matched = (
+        int(single_iou >= threshold)
+        if single_iou is not None
+        else len(matched_interval_indices(expected, actual, iou_threshold=threshold))
+    )
+    row[0] += matched
+    row[1] += len(actual) - matched
+    row[2] += len(expected) - matched
+
+
+def _add_segment_counts(
+    counts: list[list[int]],
+    reference: tuple[DirectionSpan, ...],
+    predicted: tuple[DirectionSpan, ...],
+    *,
+    iou_threshold: float = IOU_THRESHOLD,
+    overlap: DoubleArray | None = None,
+    strict_counts: list[list[int]] | None = None,
+) -> None:
+    """Add one sequence's matches and the requested diagnostics to their respective totals."""
+    _validate_iou_threshold(iou_threshold)
+    for direction, (expected, actual) in enumerate(_intervals_by_direction(reference, predicted)):
+        if not expected and not actual:
+            continue
+        # With at most one possible pair, the best IoU determines every threshold count.
+        single_iou = (
+            matched_iou_sum(expected, actual) if len(expected) <= 1 or len(actual) <= 1 else None
+        )
+        _add_direction_counts(counts[direction], expected, actual, iou_threshold, single_iou)
+        if strict_counts is not None:
+            _add_direction_counts(
+                strict_counts[direction], expected, actual, STRICT_IOU_THRESHOLD, single_iou
+            )
+        if overlap is not None:
+            overlap[direction] += (
+                single_iou if single_iou is not None else matched_iou_sum(expected, actual)
+            )
+
+
 def _segment_counts(
     reference: tuple[DirectionSpan, ...],
     predicted: tuple[DirectionSpan, ...],
     *,
     iou_threshold: float = IOU_THRESHOLD,
     overlap: DoubleArray | None = None,
-    strict_counts: IntArray | None = None,
+    strict_counts: IntArray | list[list[int]] | None = None,
 ) -> IntArray:
-    """Count this sequence's matches and add requested diagnostics to the pooled totals."""
-    counts = np.empty((len(DIRECTION_NAMES), 3), dtype=np.int64)
-    for direction, (expected, actual) in enumerate(_intervals_by_direction(reference, predicted)):
-        counts[direction] = _direction_counts(expected, actual, iou_threshold)
-        if overlap is not None:
-            overlap[direction] += matched_iou_sum(expected, actual)
-        if strict_counts is not None:
-            strict_counts[direction] += _direction_counts(expected, actual, STRICT_IOU_THRESHOLD)
-    return counts
+    """Return one sequence's count table for reports and offline evaluation scripts."""
+    counts = _empty_segment_counts()
+    strict = _empty_segment_counts() if isinstance(strict_counts, np.ndarray) else strict_counts
+    _add_segment_counts(
+        counts,
+        reference,
+        predicted,
+        iou_threshold=iou_threshold,
+        overlap=overlap,
+        strict_counts=strict,
+    )
+    if isinstance(strict_counts, np.ndarray):
+        strict_counts += np.asarray(strict, dtype=np.int64)
+    return np.asarray(counts, dtype=np.int64)
 
 
 def _intervals_by_direction(
     reference: Sequence[DirectionSpan], predicted: Sequence[DirectionSpan]
 ) -> Iterator[tuple[list[DirectionSpan], list[DirectionSpan]]]:
-    for name in DIRECTION_NAMES:
-        yield (
-            [item for item in reference if item.direction == name],
-            [item for item in predicted if item.direction == name],
-        )
-
-
-def _direction_counts(
-    expected: Sequence[DirectionSpan], actual: Sequence[DirectionSpan], threshold: float
-) -> tuple[int, int, int]:
-    matched = len(matched_interval_indices(expected, actual, iou_threshold=threshold))
-    return matched, len(actual) - matched, len(expected) - matched
+    groups: dict[str, tuple[list[DirectionSpan], list[DirectionSpan]]] = {
+        name: ([], []) for name in DIRECTION_NAMES
+    }
+    for span in reference:
+        if span.direction is not None:
+            groups[span.direction][0].append(span)
+    for span in predicted:
+        if span.direction is not None:
+            groups[span.direction][1].append(span)
+    return iter(groups.values())
 
 
 def _interval_agreement(overlap: DoubleArray, counts: IntArray) -> dict[str, JsonValue]:
@@ -269,10 +326,10 @@ def segment_macro_f1(
     iou_threshold: float = IOU_THRESHOLD,
 ) -> float:
     """Score complete decoded sequences using the pooled counts from the full report."""
-    counts = np.zeros((len(DIRECTION_NAMES), 3), dtype=np.int64)
+    counts = _empty_segment_counts()
     for reference, predicted in _aligned_sequences(references, predictions):
-        counts += _segment_counts(reference, predicted, iou_threshold=iou_threshold)
-    return interval_macro_f1(counts.tolist())
+        _add_segment_counts(counts, reference, predicted, iou_threshold=iou_threshold)
+    return interval_macro_f1(counts)
 
 
 def segment_checkpoint_scores(
@@ -280,13 +337,13 @@ def segment_checkpoint_scores(
     predictions: tuple[tuple[DirectionSpan, ...], ...],
 ) -> CheckpointScores:
     """Pool decoded intervals across the validation set for both checkpoint measurements."""
-    counts = np.zeros((len(DIRECTION_NAMES), 3), dtype=np.int64)
+    counts = _empty_segment_counts()
     overlap = np.zeros(len(DIRECTION_NAMES), dtype=np.float64)
     for reference, predicted in _aligned_sequences(references, predictions):
-        counts += _segment_counts(reference, predicted, overlap=overlap)
-    agreement = _interval_agreement(overlap, counts)
+        _add_segment_counts(counts, reference, predicted, overlap=overlap)
+    agreement = _interval_agreement(overlap, np.asarray(counts, dtype=np.int64))
     return CheckpointScores(
-        validation_segment_macro_f1=interval_macro_f1(counts.tolist()),
+        validation_segment_macro_f1=interval_macro_f1(counts),
         validation_interval_agreement=cast(float, agreement["macro"])
         if agreement["defined"]
         else None,
@@ -315,15 +372,13 @@ class MixedIntervalEvaluator:
         *,
         with_agreement: bool = False,
     ) -> tuple[MixedIntervalScores, float | None]:
-        counts = {
-            source: np.zeros((len(DIRECTION_NAMES), 3), dtype=np.int64)
-            for source in REFERENCE_SOURCES
-        }
+        totals = {source: _empty_segment_counts() for source in REFERENCE_SOURCES}
         overlap = np.zeros(len(DIRECTION_NAMES), dtype=np.float64) if with_agreement else None
         for source, (reference, predicted) in zip(
             self.sources, _aligned_sequences(references, predictions), strict=True
         ):
-            counts[source] += _segment_counts(reference, predicted, overlap=overlap)
+            _add_segment_counts(totals[source], reference, predicted, overlap=overlap)
+        counts = {source: np.asarray(table, dtype=np.int64) for source, table in totals.items()}
         agreement = (
             _interval_agreement(overlap, counts["simulator"] + counts["known_direction"])
             if overlap is not None
@@ -853,7 +908,7 @@ def report(
     grouped_lags: dict[str, list[int]] = {}
     sequence_indices: dict[str, list[int]] = {}
     segment_total = np.zeros((len(DIRECTION_NAMES), 3), dtype=np.int64)
-    strict_segment_total = np.zeros_like(segment_total)
+    strict_segment_total = _empty_segment_counts()
     overlap = np.zeros(len(DIRECTION_NAMES), dtype=np.float64)
     point_total = np.zeros((len(DIRECTION_NAMES) + 1, len(DIRECTION_NAMES) + 1), dtype=np.int64)
     reference_lengths: list[int] = []
@@ -937,7 +992,7 @@ def report(
         "segment_metrics": segment_metrics,
         "interval_agreement": _interval_agreement(overlap, segment_total),
         "strict_segment_metrics": {
-            **_metrics(strict_segment_total),
+            **_metrics(np.asarray(strict_segment_total, dtype=np.int64)),
             "iou_threshold": STRICT_IOU_THRESHOLD,
         },
         "point_metrics": point_metrics,

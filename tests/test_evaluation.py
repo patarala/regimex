@@ -170,6 +170,30 @@ def test_one_reference_cannot_match_two_predicted_halves() -> None:
     assert agreement["macro"] == pytest.approx(1 / 9)
 
 
+def test_single_interval_uses_its_best_overlap_in_either_matching_direction() -> None:
+    observations = rows(12)
+    whole = intervals(observations, [(0, 12, Direction.GROWTH)])
+    pieces = intervals(
+        observations,
+        [(0, 1, Direction.GROWTH), (1, 4, Direction.GROWTH), (4, 12, Direction.GROWTH)],
+    )
+    refs, preds = (whole, pieces), (pieces, whole)
+    result = evaluation.report(sequences(refs), preds, bootstrap_repetitions=0)
+    assert result["segment_metrics"]["per_class"]["growth"]["matched"] == 2
+    assert result["strict_segment_metrics"]["per_class"]["growth"]["matched"] == 0
+    assert result["interval_agreement"]["per_class"]["growth"] == pytest.approx(1 / 3)
+    assert evaluation.segment_macro_f1(refs, preds, iou_threshold=2 / 3) == 1 / 6
+    assert evaluation.segment_macro_f1(refs, preds, iou_threshold=0.67) == 0
+    with pytest.raises(ValueError, match="IoU threshold"):
+        evaluation.segment_macro_f1(refs, preds, iou_threshold=float("nan"))
+    strict = np.ones((3, 3), dtype=np.int64)
+    overlap = np.ones(3)
+    counts = evaluation._segment_counts(whole, pieces, overlap=overlap, strict_counts=strict)
+    assert counts[1].tolist() == [1, 2, 0]
+    assert strict[1].tolist() == [1, 4, 2]
+    assert overlap[1] == 1 + 2 / 3
+
+
 def test_strict_interval_score_uses_the_same_predictions_and_includes_exact_threshold() -> None:
     observations = rows(32)
     ref = intervals(observations, [(0, 16, Direction.GROWTH), (16, 32, Direction.DECLINE)])

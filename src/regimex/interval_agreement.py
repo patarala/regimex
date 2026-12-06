@@ -20,6 +20,8 @@ def matched_iou_sum(
     so a pair can extend only a matching from before *both* current intervals.
     The two saved prefix optima let us find that score in constant space.
     """
+    if len(reference) == len(predicted) == 1:
+        return interval_iou(reference[0], predicted[0])
     left = right = 0
     best = before_reference = before_prediction = 0.0
     while left < len(reference) and right < len(predicted):
