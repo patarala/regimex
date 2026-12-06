@@ -248,7 +248,7 @@ def test_batched_baseline_matches_full_fit_without_changing_inputs(
         rtol=1e-10,
     )
     for batch_size in (1, 7, 8192):
-        monkeypatch.setattr(baseline, "_BASELINE_BATCH_ROWS", batch_size)
+        monkeypatch.setattr(baseline, "_PREDICTION_BATCH_ROWS", batch_size)
         np.testing.assert_allclose(
             fitted.predict_aggregates(valid), probabilities, atol=1e-10, rtol=1e-10
         )

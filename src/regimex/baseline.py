@@ -21,6 +21,8 @@ logger = logging.getLogger(__name__)
 Scorer = SelectionEvaluator
 AccumulationDtype = type[np.float32] | type[np.float64]
 _BASELINE_BATCH_ROWS = 8192
+# Standardizing wide aggregate rows in small batches keeps the float64 scratch in cache.
+_PREDICTION_BATCH_ROWS = 128
 # Limit temporary storage for reducing windows. Observation masks cover one instrument at a time.
 _WINDOW_BATCH_ELEMENTS = 65_536
 _BUDGET_CHECK_INTERVAL = 128
@@ -315,13 +317,18 @@ class LinearModel:
 
     def predict_aggregates(self, values: FloatArray | DoubleArray) -> DoubleArray:
         result = np.empty((len(values), len(DIRECTION_NAMES)), dtype=np.float64)
-        for start in range(0, len(values), _BASELINE_BATCH_ROWS):
-            stop = start + _BASELINE_BATCH_ROWS
-            normalized = (values[start:stop] - self.mean) / self.scale
-            logits = normalized @ self.coefficients.T + self.intercept
-            logits -= logits.max(axis=1, keepdims=True)
-            exp = np.exp(logits)
-            result[start:stop] = exp / exp.sum(axis=1, keepdims=True)
+        scratch = np.empty((min(len(values), _PREDICTION_BATCH_ROWS), len(self.mean)))
+        for start in range(0, len(values), _PREDICTION_BATCH_ROWS):
+            batch = values[start : start + _PREDICTION_BATCH_ROWS]
+            normalized = scratch[: len(batch)]
+            np.subtract(batch, self.mean, out=normalized)
+            normalized /= self.scale
+            scores = result[start : start + len(batch)]
+            np.matmul(normalized, self.coefficients.T, out=scores)
+            scores += self.intercept
+            scores -= scores.max(axis=1, keepdims=True)
+            np.exp(scores, out=scores)
+            scores /= scores.sum(axis=1, keepdims=True)
         return result
 
 
