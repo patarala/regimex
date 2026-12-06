@@ -364,16 +364,14 @@ def _validate_interval_statistics(
             raise ValueError(f"interval statistic {name} does not match observations")
 
 
-def _validate_instrument_intervals(
+def validate_interval_partition(
     intervals: Sequence[DirectionInterval],
     observations: tuple[Observation, ...],
-    step_count: int,
+    availability: tuple[tuple[int, int, IntervalStatus], ...],
     config: AnalysisConfig,
-    statistics_policy: AutomaticPolicy,
 ) -> None:
-    if len(observations) != step_count:
-        raise ValueError("observations must cover the complete grid")
-    availability = observation_blocks(observations, config)
+    """Check that the intervals partition the instrument's observed availability blocks."""
+    step_count = len(observations)
     block_index = 0
     expected_start = 0
     previous_interval: DirectionInterval | None = None
@@ -387,7 +385,6 @@ def _validate_instrument_intervals(
         ):
             raise ValueError("adjacent intervals with the same interpretation must be merged")
         _validate_interval_availability(interval, observations, availability[block_index], config)
-        _validate_interval_statistics(interval, observations, statistics_policy)
         if interval.stop == availability[block_index][1]:
             block_index += 1
         expected_start = interval.stop
@@ -440,13 +437,18 @@ class DirectionAnnotations(StrictModel):
             by_instrument.setdefault(interval.instrument_id, []).append(interval)
         if grouped.keys() != by_instrument.keys():
             raise ValueError("intervals must cover every instrument and no unknown instruments")
+        statistics_policy = (
+            PREVIOUS_DIRECTION_POLICY
+            if self.policy == PREVIOUS_DIRECTION_POLICY
+            else DIRECTION_POLICY
+        )
         for instrument_id, rows in grouped.items():
-            _validate_instrument_intervals(
-                by_instrument[instrument_id],
-                tuple(rows),
-                experiment.step_count,
-                config,
-                PREVIOUS_DIRECTION_POLICY
-                if self.policy == PREVIOUS_DIRECTION_POLICY
-                else DIRECTION_POLICY,
+            if len(rows) != experiment.step_count:
+                raise ValueError("observations must cover the complete grid")
+            observations = tuple(rows)
+            intervals = by_instrument[instrument_id]
+            validate_interval_partition(
+                intervals, observations, observation_blocks(observations, config), config
             )
+            for interval in intervals:
+                _validate_interval_statistics(interval, observations, statistics_policy)

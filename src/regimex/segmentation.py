@@ -1,7 +1,7 @@
 """Retrospective log-linear segmentation and duration-constrained decoding."""
 
 import math
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from itertools import pairwise, permutations
 from sys import float_info
@@ -28,10 +28,13 @@ from regimex.directions import (
     DirectionInterval,
     DirectionSpan,
     IntervalStatus,
+    ObservationAvailability,
     instrument_observations,
     is_exchange_direction_policy,
+    observation_availability,
     observation_blocks,
     summarize_interval,
+    validate_interval_partition,
 )
 from regimex.observation_availability import known_no_executions
 
@@ -123,6 +126,38 @@ def _split_penalty(weight: float, size: int, noise: float) -> float:
         return math.inf
 
 
+def _partition_with_at_most_one_split(
+    steps: NDArray[np.int64],
+    width: int,
+    limits: NDArray[np.int64],
+    penalty: float,
+    fit_errors: Callable[[NDArray[np.int64], NDArray[np.int64]], NDArray[np.float64]],
+) -> list[tuple[int, int]] | None:
+    # All piece errors are nonnegative. One split costs at least one penalty,
+    # two splits at least two. Keep the original addition order and earliest
+    # predecessor on a tie, including ties rounded into equality.
+    if limits[-1] <= 0:
+        return None
+    size = len(steps) - 1
+    zero, last = steps[:1], steps[-1:]
+    whole = float((-penalty + fit_errors(zero, last)[0]) + penalty)
+    if whole <= penalty:
+        return [(0, size)]
+    splits = steps[width : limits[-1]]
+    splits = splits[limits[splits] > 0]
+    if not len(splits):
+        return None
+    left_cost = (-penalty + fit_errors(zero, splits)) + penalty
+    options = (left_cost + fit_errors(splits, last)) + penalty
+    best = int(options.argmin())
+    if min(whole, options[best]) >= penalty + penalty:
+        return None
+    if whole <= options[best]:
+        return [(0, size)]
+    cut = int(splits[best])
+    return [(0, cut), (cut, size)]
+
+
 def _pieces(
     values: NDArray[np.float64],
     config: AnalysisConfig,
@@ -158,37 +193,71 @@ def _pieces(
                 "eligible observations cannot be partitioned with the configured constraints"
             )
         return [(0, size)]
+    steps = np.arange(size + 1)
+    width = config.min_duration
+    # The latest eligible start must meet both the duration and evidence counts.
+    # Complete price coverage then needs no per-interval fractional comparison.
+    limits = np.minimum(
+        steps - width + 1,
+        prefix[0].searchsorted(prefix[0] - config.minimum_observations, side="right"),
+    )
+    complete_prices = coverage[-1] == size
+
+    def fit_errors(
+        starts: slice | NDArray[np.int64], stops: NDArray[np.int64]
+    ) -> NDArray[np.float64]:
+        count, sx, sxx, sy, syy, sxy = (a[stops] - a[starts] for a in prefix)
+        count = np.maximum(count, 1)
+        xx = sxx - sx**2 / count
+        xy = sxy - sx * sy / count
+        yy = syy - sy**2 / count
+        error: NDArray[np.float64] = np.maximum(0.0, yy - xy**2 / np.maximum(xx, 1e-12))
+        if not complete_prices:
+            enough_prices = (coverage[stops] - coverage[starts]) / (
+                stops - steps[starts]
+            ) >= config.minimum_price_coverage
+            np.copyto(error, np.inf, where=~enough_prices)
+        return error
+
+    simple = _partition_with_at_most_one_split(steps, width, limits, penalty, fit_errors)
+    if simple is not None:
+        return simple
+
     cost = np.full(size + 1, np.inf)
     cost[0] = -penalty
     previous = np.full(size + 1, -1, dtype=np.int64)
-    steps = np.arange(size + 1)
     # Endpoints within one minimum duration cannot depend on one another.
     # Keep each matrix of fit moments within 64 KiB, even for long exports.
-    batch_size = min(config.min_duration, max(1, 8192 // size))
-    for first in range(config.min_duration, size + 1, batch_size):
+    first = int(limits.searchsorted(1))
+    # With a known carried price, neighboring starts can have identical fit
+    # moments. Keep the earliest such start when their prefix costs also match:
+    # it qualifies for every duration and wins ties in the original recurrence.
+    sparse_starts = complete_prices and 2 * prefix[0][-1] <= size
+    retained = np.empty(size + 1, dtype=np.int64) if sparse_starts else None
+    retained_count = 1
+    if retained is not None:
+        retained[0] = 0
+    while first <= size:
+        max_starts = limits[min(size, first + width - 1)] if retained is None else retained_count
+        batch_size = min(width, max(1, 8192 // max_starts))
         stops = steps[first : first + batch_size]
-        limit = stops[-1] - config.min_duration + 1
-        lengths = stops[:, None] - steps[:limit]
-        count, sx, sxx, sy, syy, sxy = (
-            array[stops, None] - array[None, :limit] for array in prefix
-        )
-        count_safe = np.maximum(count, 1)
-        xx = sxx - sx**2 / count_safe
-        xy = sxy - sx * sy / count_safe
-        yy = syy - sy**2 / count_safe
-        error = np.maximum(0.0, yy - xy**2 / np.maximum(xx, 1e-12))
-        sufficient = (
-            (lengths >= config.min_duration)
-            & (count >= config.minimum_observations)
-            & (
-                (coverage[stops, None] - coverage[None, :limit]) / lengths
-                >= config.minimum_price_coverage
-            )
-        )
-        options = np.where(sufficient, cost[:limit] + error + penalty, np.inf)
+        limit = limits[stops[-1]]
+        candidates: slice | NDArray[np.int64] = slice(0, limit)
+        starts = steps[candidates]
+        if retained is not None:
+            earlier = retained[:retained_count]
+            candidates = starts = earlier[: earlier.searchsorted(limit)]
+        error = fit_errors(candidates, stops[:, None])
+        options = (cost[candidates] + error) + penalty
+        np.copyto(options, np.inf, where=starts >= limits[stops, None])
         best = np.argmin(options, axis=1)
         cost[stops] = options[np.arange(len(stops)), best]
-        previous[stops] = best
+        previous[stops] = starts[best]
+        if retained is not None:
+            distinct = stops[known[stops - 1] | (cost[stops] != cost[stops - 1])]
+            retained[retained_count : retained_count + len(distinct)] = distinct
+            retained_count += len(distinct)
+        first += len(stops)
     if not np.isfinite(cost[-1]):
         raise ValueError(
             "eligible observations cannot be partitioned with the configured constraints"
@@ -402,11 +471,25 @@ def retrospective_intervals(
     policy: AutomaticPolicy = DIRECTION_POLICY,
 ) -> tuple[DirectionInterval, ...]:
     """Label one complete instrument grid using the specified reference policy."""
+    return _label_blocks(rows, config, policy, observation_availability(rows, config))
+
+
+def _label_blocks(
+    rows: tuple[Observation, ...],
+    config: AnalysisConfig,
+    policy: AutomaticPolicy,
+    availability: ObservationAvailability,
+) -> tuple[DirectionInterval, ...]:
     if not is_exchange_direction_policy(policy):
         raise ValueError("Choose a supported retrospective direction policy")
     intervals = []
     execution_aware = policy in (DIRECTION_POLICY_4_0, DIRECTION_POLICY_4_1, DIRECTION_POLICY)
-    for start, stop, status in observation_blocks(rows, config):
+    no_executions = (
+        np.frombuffer(availability.no_executions, dtype=np.bool_)
+        if availability.no_executions is not None
+        else None
+    )
+    for start, stop, status in availability.blocks:
         if status != "observed":
             intervals.append(_interval(rows, start, stop, None, status, policy=policy))
             continue
@@ -416,7 +499,10 @@ def retrospective_intervals(
         if execution_aware:
             # A carried close is a known price but gives no new evidence about a slope.
             coverage = np.isfinite(values)
-            values[[known_no_executions(row) for row in block]] = np.nan
+            if no_executions is None:
+                values[[known_no_executions(row) for row in block]] = np.nan
+            else:
+                values[no_executions[start:stop]] = np.nan
             if np.isfinite(values).sum() < config.minimum_observations:
                 intervals.append(
                     _interval(rows, start, stop, Direction.SIDEWAYS, status, policy=policy)
@@ -428,7 +514,11 @@ def retrospective_intervals(
             intervals.append(
                 _interval(rows, start + left, start + right, direction, status, policy=policy)
             )
-    return tuple(_plateaus(rows, intervals, config) if execution_aware else intervals)
+    if execution_aware and any(
+        i.direction in (Direction.GROWTH, Direction.DECLINE) for i in intervals
+    ):
+        intervals = _plateaus(rows, intervals, config)
+    return tuple(intervals)
 
 
 def annotate(
@@ -440,16 +530,22 @@ def annotate(
     """Label sustained price movements in each instrument's available blocks."""
     config = config or AnalysisConfig()
     intervals: list[DirectionInterval] = []
-    for rows in instrument_observations(experiment).values():
-        intervals.extend(retrospective_intervals(tuple(rows), config, policy))
-    result = DirectionAnnotations(
+    for instrument_rows in instrument_observations(experiment).values():
+        if len(instrument_rows) != experiment.step_count:
+            raise ValueError("observations must cover the complete grid")
+        rows = tuple(instrument_rows)
+        availability = observation_availability(rows, config)
+        labeled = _label_blocks(rows, config, policy, availability)
+        # _label_blocks derives statistics from these rows. Imported annotations
+        # recompute them in validate_for; the partition checks apply to both.
+        validate_interval_partition(labeled, rows, availability.blocks, config)
+        intervals.extend(labeled)
+    return DirectionAnnotations(
         experiment_id=experiment.experiment_id,
         policy=policy,
         policy_config=config.model_dump(mode="json"),
         intervals=tuple(intervals),
     )
-    result.validate_for(experiment)
-    return result
 
 
 def _always_eligible_after(

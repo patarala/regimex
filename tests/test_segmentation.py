@@ -89,6 +89,34 @@ def test_prohibitive_split_penalty_keeps_one_eligible_piece(noise: float) -> Non
             segmentation._pieces(sparse, config)
 
 
+def test_piece_search_preserves_earliest_tied_cuts_and_fractional_price_coverage() -> None:
+    steps = np.arange(48)
+    executed = steps % 3 == 0
+    config = AnalysisConfig(min_duration=4, minimum_observations=2, noise_floor=0.01)
+    coverage = np.ones(48, dtype=bool)
+    reversal = np.abs(steps - 24) / 8
+    observed = np.where(executed, reversal, np.nan)
+    # Cuts 22, 23 and 24 fit the same execution prices on either side.
+    assert segmentation._pieces(observed, config, price_coverage=coverage) == [(0, 22), (22, 48)]
+    wave = np.where(executed, np.abs(steps % 24 - 12) / 8, np.nan)
+    assert segmentation._pieces(wave, config, price_coverage=coverage) == [
+        (0, 10),
+        (10, 22),
+        (22, 34),
+        (34, 48),
+    ]
+    coverage[13:18] = False
+    observed[~coverage] = np.nan
+    assert segmentation._pieces(observed, config, price_coverage=coverage) == [(0, 25), (25, 48)]
+
+
+def test_generated_annotations_check_the_declared_grid_length() -> None:
+    data = experiment([100.0] * 64)
+    truncated = replace(data, step_count=data.step_count + 1)
+    with pytest.raises(ValueError, match="observations must cover the complete grid"):
+        segmentation.annotate(truncated)
+
+
 @pytest.mark.parametrize(("sign", "direction"), [(1, Direction.GROWTH), (-1, Direction.DECLINE)])
 def test_fit_quality_of_a_small_trend_scales_with_its_variance(
     sign: int, direction: Direction
