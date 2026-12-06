@@ -105,7 +105,7 @@ The Git commit identifies individual changes between releases.
 | --- | --- | --- |
 | An incompatible change, such as removing a CLI option or dropping support for a previously accepted export | Minor, e.g. 0.3.2 → 0.4.0 | Major, e.g. 1.3.2 → 2.0.0 |
 | A compatible feature, such as adding a CLI command or an optional analysis endpoint | Minor, e.g. 0.3.2 → 0.4.0 | Minor, e.g. 1.3.2 → 1.4.0 |
-| A compatible fix, such as restoring a browser view or correcting a reported count | Patch, e.g. 0.3.2 → 0.3.3 | Patch, e.g. 1.3.2 → 1.3.3 |
+| A compatible fix or a measured speedup with the same public behavior | Patch, e.g. 0.3.2 → 0.3.3 | Patch, e.g. 1.3.2 → 1.3.3 |
 
 Use 1.0.0 when the project commits to stable public interfaces. Call out each
 incompatible change and its migration in the release notes, including during
@@ -124,10 +124,22 @@ git diff -- pyproject.toml uv.lock
 
 `uv version` updates both the project version in `pyproject.toml` and its
 entry in `uv.lock`. Commit both with the [release notes](changes.md), including
-any upgrade order for the API, workers and database. Push the release candidate
-to `release/MAJOR.MINOR.PATCH` to run the full CI. Build and verify the archive
-from the successful commit. Fast-forward `main` to that commit and sign the
-release tag `vMAJOR.MINOR.PATCH` on the revision recorded in `BUILD.json`.
+any upgrade order for the API, workers and database.
+
+### Review a candidate before publishing
+
+The person or agent preparing the release chooses when to propose it and selects
+the version. Push the candidate to `release/MAJOR.MINOR.PATCH` to run the full
+CI. Build and verify its archive. Give the maintainer the proposed version,
+commit, user-visible changes and check results.
+
+Wait for the maintainer to approve that revision before updating `main` or
+publishing a tag. The maintainer can defer the release or request fixes. Keep
+the same unpublished version for compatible fixes, rerun the checks on the
+revised candidate and present the new commit for approval.
+
+After approval, fast-forward `main` and sign the tag `vMAJOR.MINOR.PATCH` on
+the approved commit recorded in `BUILD.json`. Deployment is a separate decision.
 
 ### Package, contract and model versions
 

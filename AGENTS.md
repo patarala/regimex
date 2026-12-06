@@ -78,3 +78,6 @@ their behavior changes.
 Use the [development guide](docs/development.md) for local checks and the full CI
 setup. Report any skipped integrations. When editing the [CI workflow](.github/workflows/ci.yml),
 pin actions to reviewed commit SHAs and keep permissions read-only.
+
+For a release, choose the timing and version and follow the
+[candidate review](docs/releasing.md#review-a-candidate-before-publishing).
