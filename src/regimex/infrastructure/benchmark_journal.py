@@ -1,5 +1,6 @@
 """Append-only benchmark changes and a digest-bound checkpoint for ordinary reads."""
 
+import hashlib
 from collections.abc import Callable
 from typing import Annotated, Literal
 
@@ -105,16 +106,19 @@ class RegistryChange(Record):
 
 def _revision(row: tuple[object, ...]) -> RegistryRevision | RegistryChange:
     number, checksum, previous, document = row
-    if not isinstance(document, dict) or content_hash(document) != checksum:
+    if not isinstance(document, dict):
+        raise Conflict("The immutable benchmark revision chain failed integrity checks.")
+    encoded = json_bytes(document)
+    if hashlib.sha256(encoded).hexdigest() != checksum:
         raise Conflict("The immutable benchmark revision chain failed integrity checks.")
     try:
         version = document.get("version")
         if version == "benchmark-registry-revision/1.0":
             revision: RegistryRevision | RegistryChange = RegistryRevision.model_validate_json(
-                json_bytes(document)
+                encoded
             )
         elif version == "benchmark-registry-change/1.0":
-            revision = RegistryChange.model_validate_json(json_bytes(document))
+            revision = RegistryChange.model_validate_json(encoded)
         else:
             raise ValueError("unknown benchmark journal version")
     except ValueError as exc:
@@ -133,16 +137,21 @@ def _checkpoint(connection: Connection) -> RegistryState:
     if row is None:
         return RegistryState(revision=-1, sha256=None, registry=BenchmarkRegistry())
     revision = _revision(row[:4])
+    saved = json_bytes(row[4])
     if isinstance(revision, RegistryRevision):
-        expected = content_hash(revision.registry.model_dump(mode="json"))
+        # A full revision already validated this registry. Compare canonical bytes
+        # so digest-bound number types cannot change in the checkpoint copy.
+        if saved != json_bytes(revision.registry.model_dump(mode="json")):
+            raise Conflict("The benchmark checkpoint failed integrity checks.")
+        registry = revision.registry
     else:
-        expected = revision.registry_sha256
-    if content_hash(row[4]) != expected:
-        raise Conflict("The benchmark checkpoint failed integrity checks.")
+        if hashlib.sha256(saved).hexdigest() != revision.registry_sha256:
+            raise Conflict("The benchmark checkpoint failed integrity checks.")
+        registry = BenchmarkRegistry.model_validate_json(saved)
     return RegistryState(
         revision=revision.revision,
         sha256=str(row[1]),
-        registry=BenchmarkRegistry.model_validate_json(json_bytes(row[4])),
+        registry=registry,
     )
 
 

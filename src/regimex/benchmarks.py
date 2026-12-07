@@ -142,6 +142,21 @@ class DirectionSemantics(Record):
     )
 
 
+def check_reference_review(
+    kind: Literal["automatic", "human"],
+    reviewer: str | None,
+    *,
+    blind_review: bool,
+    independent: bool,
+) -> None:
+    if kind == "automatic" and (reviewer is not None or blind_review or independent):
+        raise ValueError("automatic references cannot claim independent human review")
+    if kind == "human" and (reviewer is None or not reviewer.strip()):
+        raise ValueError("human references require a reviewer")
+    if independent and not blind_review:
+        raise ValueError("independent human references require blind-review attestation")
+
+
 class ReferenceProvenance(Record):
     reference_set_sha256: SHA256
     kind: Literal["automatic", "human"]
@@ -153,14 +168,9 @@ class ReferenceProvenance(Record):
 
     @model_validator(mode="after")
     def honest_independence(self) -> Self:
-        if self.kind == "automatic" and (
-            self.reviewer is not None or self.blind_review or self.independent
-        ):
-            raise ValueError("automatic references cannot claim independent human review")
-        if self.kind == "human" and (self.reviewer is None or not self.reviewer.strip()):
-            raise ValueError("human references require a reviewer")
-        if self.independent and not self.blind_review:
-            raise ValueError("independent human references require blind-review attestation")
+        check_reference_review(
+            self.kind, self.reviewer, blind_review=self.blind_review, independent=self.independent
+        )
         return self
 
 
@@ -336,7 +346,9 @@ class BenchmarkRegistry(Record):
 
 
 def _replace(registry: BenchmarkRegistry, **updates: object) -> BenchmarkRegistry:
-    return BenchmarkRegistry.model_validate({**registry.model_dump(), **updates})
+    return BenchmarkRegistry.model_validate(
+        {**registry.model_dump(exclude=set(updates)), **updates}
+    )
 
 
 def register_history(registry: BenchmarkRegistry, history: DatasetHistory) -> BenchmarkRegistry:
@@ -398,7 +410,7 @@ def reserve_benchmark(
         members=members,
         reference=reference,
         history_count=len(registry.history),
-        history_sha256=history_hash(registry.history),
+        history_sha256=attestation.history_sha256,
         inventory_attestation=attestation,
     )
     return _replace(registry, benchmarks=(*registry.benchmarks, reservation))
@@ -459,7 +471,7 @@ def freeze_choices(
         training_dataset_hashes=training_dataset_hashes,
         training_reference=training_reference,
         history_count=len(registry.history),
-        history_sha256=history_hash(registry.history),
+        history_sha256=attestation.history_sha256,
         inventory_attestation=attestation,
     )
     return _update_reservation(registry, benchmark_id, freeze=freeze)
@@ -495,6 +507,8 @@ def _preserves_history(previous: BenchmarkRegistry, current: BenchmarkRegistry) 
     ) < len(previous.benchmarks):
         raise ValueError("registry revisions cannot remove or rewrite recorded history")
     for old, new in zip(previous.benchmarks, current.benchmarks, strict=False):
+        if old == new:
+            continue
         immutable = old.model_dump(exclude={"selection_started_at", "freeze", "opened_at"})
         if immutable != new.model_dump(exclude={"selection_started_at", "freeze", "opened_at"}):
             raise ValueError("registry revisions cannot rewrite benchmark reservations")

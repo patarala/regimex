@@ -906,3 +906,24 @@ def test_raw_native_seed_isolation_across_grids_and_uploads(generator: str) -> N
     other_source = labeled("drift" if generator == "exchange" else "exchange", 64)
     independent = original.model_copy(update={**validation, "train": (other_source,)})
     assert RawTrainingData.model_validate(independent).validation == (long,)
+
+
+def test_observation_fingerprint_retains_original_canonical_encoding() -> None:
+    from regimex.contracts import Observation
+    from regimex.data_catalog import observation_fingerprint
+
+    first = snapshot(1).export.observations[0]
+    rows = (first.model_copy(update={"trade_volume": -0.0}), *snapshot(2).export.observations)
+    fields = Observation.model_fields.keys() - {"instrument_id"}
+    expected = []
+    for row in rows:
+        values = {key: getattr(row, key) for key in fields}
+        expected.append(
+            {
+                key: 0.0 if isinstance(value, float) and value == 0 else value
+                for key, value in values.items()
+            }
+        )
+    assert observation_fingerprint(iter(rows)) == content_hash(
+        {"version": "observations/1.0", "rows": expected}
+    )

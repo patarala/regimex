@@ -317,6 +317,12 @@ class BenchmarkRepository:
         if dataset.owner_id != owner_id:
             raise NotFound()
         state = cls.load(connection)
+        exposed_message = "Final references require a dataset independent of all exposure history."
+        if any(
+            history.dataset_sha256 == dataset.manifest.content_sha256
+            for history in state.registry.history
+        ):
+            raise Forbidden(exposed_message)
         keys = dataset_identity_keys(dataset.manifest.members)
         historical = {
             key
@@ -324,12 +330,8 @@ class BenchmarkRepository:
             for membership in history.memberships
             for key in _member_keys(membership.member)
         }
-        if dataset.manifest.content_sha256 in {
-            history.dataset_sha256 for history in state.registry.history
-        } or exposure_keys_overlap(keys, historical):
-            raise Forbidden(
-                "Final references require a dataset independent of all exposure history."
-            )
+        if exposure_keys_overlap(keys, historical):
+            raise Forbidden(exposed_message)
         if cls.overlaps_registered_datasets(
             connection, keys, "reserved"
         ) or cls.overlaps_registered_datasets(connection, keys, "history"):

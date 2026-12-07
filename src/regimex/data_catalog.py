@@ -6,13 +6,16 @@ requests only training labels and validation references; a final evaluator needs
 a separate, authorized path. Content hashes establish identity, not authenticity.
 """
 
+import hashlib
+import json
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from operator import attrgetter
 from typing import Annotated, Literal, Self
 
 from pydantic import ConfigDict, Field, model_validator
 
-from regimex.benchmarks import DirectionSemantics, ReferenceProvenance
+from regimex.benchmarks import DirectionSemantics, check_reference_review
 from regimex.contracts import MAX_STEPS, Identifier, Observation, StrictModel
 from regimex.directions import (
     DECODER_VERSION,
@@ -74,16 +77,24 @@ def observation_hashes(export: ExportV2) -> tuple[str, ...]:
     return tuple(sorted(observation_fingerprint(rows) for rows in rows_by_instrument.values()))
 
 
+_FINGERPRINT_FIELDS = tuple(sorted(Observation.model_fields.keys() - {"instrument_id"}))
+_FINGERPRINT_VALUES = attrgetter(*_FINGERPRINT_FIELDS)
+
+
 def observation_fingerprint(rows: Iterable[Observation]) -> str:
-    fields = Observation.model_fields.keys() - {"instrument_id"}
-    values = []
-    for row in rows:
-        observed = {name: getattr(row, name) for name in fields}
-        for name, value in observed.items():
-            if isinstance(value, float) and value == 0:
-                observed[name] = 0.0
-        values.append(observed)
-    return content_hash({"version": "observations/1.0", "rows": values})
+    # Both the envelope and each scalar-only row are emitted in canonical key order.
+    # Normalizing floating zeros preserves old fingerprints, including -0.0 volumes.
+    values = [
+        {
+            name: 0.0 if isinstance(value, float) and value == 0 else value
+            for name, value in zip(_FINGERPRINT_FIELDS, _FINGERPRINT_VALUES(row), strict=True)
+        }
+        for row in rows
+    ]
+    payload = json.dumps(
+        {"rows": values, "version": "observations/1.0"}, separators=(",", ":"), allow_nan=False
+    )
+    return hashlib.sha256((payload + "\n").encode("ascii")).hexdigest()
 
 
 def _run_and_group_keys(
@@ -260,7 +271,7 @@ class DatasetManifest(DatasetPayload):
         return content_hash(
             {
                 "version": "raw-splits/1.0",
-                "members": [m.model_dump(mode="json") for m in self.members],
+                **self.model_dump(mode="json", include={"members"}),
             }
         )
 
@@ -310,16 +321,8 @@ class ReferencePayload(CatalogRecord):
     def compatible_profile_and_provenance(self) -> Self:
         if self.semantics.profile_sha256 != analysis_profile_hash(self.analysis_profile):
             raise ValueError("reference direction semantics differ from the annotation profile")
-        ReferenceProvenance(
-            reference_set_sha256=content_hash(
-                self.model_dump(mode="json", exclude={"content_sha256"})
-            ),
-            kind=self.kind,
-            policy=self.policy,
-            semantics=self.semantics,
-            reviewer=self.reviewer,
-            blind_review=self.blind_review,
-            independent=self.independent,
+        check_reference_review(
+            self.kind, self.reviewer, blind_review=self.blind_review, independent=self.independent
         )
         policies = ("human-directions/1.0",) if self.kind == "human" else SAVED_DIRECTION_POLICIES
         if self.policy not in policies:
@@ -487,6 +490,10 @@ def validate_reference_membership(dataset: DatasetManifest, references: Referenc
     """Validate reference metadata without reading labels, including final references."""
     dataset = DatasetManifest.model_validate_json(dataset.model_dump_json())
     references = ReferenceSet.model_validate_json(references.model_dump_json())
+    _check_reference_partition(dataset, references)
+
+
+def _check_reference_partition(dataset: DatasetManifest, references: ReferenceSet) -> None:
     if references.dataset_sha256 != dataset.content_sha256:
         raise ValueError("reference set belongs to a different dataset identity")
     members = tuple(
@@ -589,7 +596,10 @@ def _training_groups(dataset: DatasetManifest) -> tuple[str, ...]:
     for index, member in enumerate(members):
         keys = member.run_and_group_keys() | {("observation", h) for h in member.observation_hashes}
         for key in keys:
-            current, previous = root(index), root(first.setdefault(key, index))
+            first_member = first.setdefault(key, index)
+            if first_member == index:
+                continue
+            current, previous = root(index), root(first_member)
             if identities[current] < identities[previous]:
                 parents[previous] = current
             else:
@@ -619,7 +629,7 @@ def load_training_data(
     if labels.partition != "train" or validation_references.partition != "validation":
         raise ValueError("training may read only train labels and validation references")
     for references in (labels, validation_references):
-        validate_reference_membership(dataset, references)
+        _check_reference_partition(dataset, references)
     if labels.semantics != validation_references.semantics:
         raise ValueError("training labels and validation references have incompatible semantics")
     return RawTrainingData(
