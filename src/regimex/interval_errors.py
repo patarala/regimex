@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from operator import attrgetter
 
+import numpy as np
+
 from regimex.directions import DIRECTION_NAMES, Direction, DirectionInterval
 from regimex.evaluation import (
     interval_iou,
@@ -50,14 +52,22 @@ def sideways_evidence(probabilities: DoubleArray, decoded: IntArray) -> Sideways
     ):
         raise ValueError("Expected one direction index or unavailable status per step")
     probabilities_valid(probabilities, len(decoded))
-    maxima = probabilities == probabilities.max(axis=1, keepdims=True)
-    unique = maxima.sum(axis=1) == 1
-    leaders = maxima & unique[:, None]
-    counts = dict(zip(DIRECTION_NAMES, map(int, leaders.sum(axis=0)), strict=True))
-    counts["tied"] = int((~unique).sum())
-    sideways = DIRECTION_NAMES.index(Direction.SIDEWAYS)
-    chosen = decoded == sideways
-    return SidewaysEvidence(counts, int(chosen.sum()), int((chosen & leaders[:, sideways]).sum()))
+    sideways, growth, decline = probabilities.T
+    leads = (sideways > growth) & (sideways > decline)
+    counts = dict(
+        zip(
+            DIRECTION_NAMES,
+            (
+                int(np.count_nonzero(leads)),
+                int(np.count_nonzero((growth > sideways) & (growth > decline))),
+                int(np.count_nonzero((decline > sideways) & (decline > growth))),
+            ),
+            strict=True,
+        )
+    )
+    counts["tied"] = len(decoded) - sum(counts.values())
+    chosen = decoded == DIRECTION_NAMES.index(Direction.SIDEWAYS)
+    return SidewaysEvidence(counts, int(chosen.sum()), int(np.count_nonzero(chosen & leads)))
 
 
 def _overlap_range(grid: Sequence[DirectionInterval], span: DirectionInterval) -> range:
@@ -76,6 +86,8 @@ def sideways_intervals(
     for intervals in (references, predictions):
         validate_interval_grid(intervals, references[0].instrument_id, references[-1].stop)
     sideways = [item for item in references if item.direction == Direction.SIDEWAYS]
+    if not sideways:
+        return []
     predicted = [item for item in predictions if item.direction == Direction.SIDEWAYS]
     matched_starts = {sideways[i].start for i in matched_interval_indices(sideways, predicted)}
     merged_starts = {item.start for item in predicted if len(_overlap_range(sideways, item)) > 1}

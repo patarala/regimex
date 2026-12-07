@@ -70,10 +70,10 @@ def dense_labels(
     validate_interval_grid(
         intervals, intervals[0].instrument_id if instrument_id is None else instrument_id, length
     )
-    result = np.full(length, -1, dtype=np.int64)
+    # A validated partition writes every element exactly once, including gaps.
+    result = np.empty(length, dtype=np.int64)
     for interval in intervals:
-        if interval.direction is not None:
-            result[interval.start : interval.stop] = DIRECTION_NAMES.index(interval.direction.value)
+        result[interval.start : interval.stop] = _POINT_TABLE_INDEX[interval.direction] - 1
     return result
 
 
@@ -81,11 +81,13 @@ def probabilities_valid(probabilities: DoubleArray, rows: int) -> None:
     if (
         probabilities.dtype.kind not in "fiu"
         or probabilities.shape != (rows, len(DIRECTION_NAMES))
-        or not np.isfinite(probabilities).all()
-        or (probabilities < 0).any()
-        or (probabilities > 1).any()
-        or not np.allclose(probabilities.sum(axis=1, dtype=np.float64), 1, atol=1e-6, rtol=0)
+        or not probabilities.min(initial=1) >= 0
+        or not probabilities.max(initial=0) <= 1
     ):
+        raise ValueError("invalid class scores")
+    # NumPy's three-element row reduction adds from left to right in binary64.
+    sideways, growth, decline = probabilities.astype(np.float64, copy=False).T
+    if not (np.abs(sideways + growth + decline - 1) <= 1e-6).all():
         raise ValueError("invalid class scores")
 
 
@@ -129,22 +131,28 @@ def _point_table(labels: IntArray, predicted: IntArray) -> IntArray:
         or predicted.dtype.kind not in "iu"
     ):
         raise ValueError("metrics require matching one-dimensional target arrays")
-    if ((labels < -1) | (labels >= len(DIRECTION_NAMES))).any() or (
-        (predicted < -1) | (predicted >= len(DIRECTION_NAMES))
-    ).any():
+    if any(
+        values.min(initial=0) < -1 or values.max(initial=0) >= len(DIRECTION_NAMES)
+        for values in (labels, predicted)
+    ):
         raise ValueError("metric targets must be direction indices or -1 for unavailable")
     width = len(DIRECTION_NAMES) + 1
-    bins = (labels.astype(np.intp, copy=False) + 1) * width + (
-        predicted.astype(np.intp, copy=False) + 1
-    )
+    bins = labels.astype(np.intp, copy=False) * width
+    bins += predicted.astype(np.intp, copy=False)
+    bins += width + 1  # Shift each of the two axes by one for the unavailable code.
     return np.bincount(bins, minlength=width * width).reshape(width, width)
 
 
 def _point_direction_counts(table: IntArray) -> IntArray:
-    confusion = table[1:, 1:]
-    correct = np.diag(confusion)
-    return np.column_stack(
-        (correct, confusion.sum(axis=0) - correct, table[1:].sum(axis=1) - correct)
+    # Row zero contains unlabeled reference steps and contributes to no class.
+    # Column zero still counts as a miss for every observed reference.
+    rows = table.tolist()[1:]
+    return np.asarray(
+        [
+            (row[i], sum(col[i] for col in rows) - row[i], sum(row) - row[i])
+            for i, row in enumerate(rows, 1)
+        ],
+        dtype=np.int64,
     )
 
 
@@ -187,6 +195,15 @@ def matched_interval_indices(
 ) -> dict[int, int]:
     """Match two ordered, disjoint interval lists for one instrument and direction."""
     _validate_iou_threshold(iou_threshold)
+    if iou_threshold == 1:
+        # Positive integer endpoints on the supported grid give IoU one
+        # exactly when both endpoints agree. Disjoint spans have unique starts.
+        spans = {(span.start, span.stop): i for i, span in enumerate(predicted)}
+        return {
+            i: partner
+            for i, span in enumerate(reference)
+            if (partner := spans.get((span.start, span.stop))) is not None
+        }
     matches: dict[int, int] = {}
     left = right = 0
     while left < len(reference) and right < len(predicted):
@@ -237,6 +254,28 @@ def _add_segment_counts(
 ) -> None:
     """Add one sequence's matches and the requested diagnostics to their respective totals."""
     _validate_iou_threshold(iou_threshold)
+    if len(reference) == len(predicted) and all(
+        a.start == b.start and a.stop == b.stop for a, b in zip(reference, predicted, strict=True)
+    ):
+        # Aligned disjoint spans overlap only their opposite number, with IoU one.
+        aligned = _empty_segment_counts()
+        for a, b in zip(reference, predicted, strict=True):
+            if a.direction == b.direction:
+                if a.direction is not None:
+                    aligned[_POINT_TABLE_INDEX[a.direction] - 1][0] += 1
+            else:
+                if a.direction is not None:
+                    aligned[_POINT_TABLE_INDEX[a.direction] - 1][2] += 1
+                if b.direction is not None:
+                    aligned[_POINT_TABLE_INDEX[b.direction] - 1][1] += 1
+        for direction, row in enumerate(aligned):
+            for column, value in enumerate(row):
+                counts[direction][column] += value
+                if strict_counts is not None:
+                    strict_counts[direction][column] += value
+            if overlap is not None:
+                overlap[direction] += row[0]
+        return
     for direction, (expected, actual) in enumerate(_intervals_by_direction(reference, predicted)):
         if not expected and not actual:
             continue
@@ -423,6 +462,15 @@ def _boundaries(intervals: tuple[DirectionSpan, ...]) -> list[int]:
 
 
 def _boundary_matches(reference: list[int], predicted: list[int]) -> int:
+    if not reference or not predicted:
+        return 0
+    if reference == predicted:
+        return len(reference)
+    if (
+        reference[-1] + BOUNDARY_TOLERANCE < predicted[0]
+        or predicted[-1] + BOUNDARY_TOLERANCE < reference[0]
+    ):
+        return 0
     left = right = matched = 0
     while left < len(reference) and right < len(predicted):
         difference = reference[left] - predicted[right]
@@ -458,9 +506,12 @@ def _aligned_lags(reference: list[int], predicted: list[int]) -> list[int]:
     # Prefer the later neighbor on a tie, as in the ordered assignment below.
     nearest_lags = []
     previous = -1
-    for step in shorter:
-        index = bisect_left(longer, step)
-        if index == len(longer) or (index and step - longer[index - 1] < longer[index] - step):
+    surplus = len(longer) - len(shorter)
+    for row, step in enumerate(shorter):
+        # Earlier/later steps need room for distinct partners on either side.
+        end = row + surplus + 1
+        index = bisect_left(longer, step, row, end)
+        if index == end or (index > row and step - longer[index - 1] < longer[index] - step):
             index -= 1
         if index <= previous:
             break
@@ -469,7 +520,16 @@ def _aligned_lags(reference: list[int], predicted: list[int]) -> list[int]:
     else:
         return nearest_lags
 
-    surplus = len(longer) - len(shorter)
+    if surplus == 1:
+        # Moving the only skipped position changes one pair. On a tie the
+        # earliest skip uses later partners, as in the general traceback.
+        skip = cost = minimum = 0
+        for row, step in enumerate(shorter):
+            cost += abs(longer[row] - step) - abs(longer[row + 1] - step)
+            if cost < minimum:
+                minimum, skip = cost, row + 1
+        return [sign * (longer[i + (i >= skip)] - step) for i, step in enumerate(shorter)]
+
     steps = np.asarray(longer, dtype=np.int64)
     best = np.zeros(surplus + 1, dtype=np.int64)
     paired = np.empty((len(shorter), surplus + 1), dtype=np.bool_)
@@ -494,6 +554,22 @@ def _interval_diagnostics(
     """Count steps and typed transitions on two complete partitions of the same grid."""
     width = len(_POINT_TABLE_INDEX)
     table = [[0] * width for _ in range(width)]
+    if len(reference) == 1 or len(predicted) == 1:
+        fixed_reference = len(reference) == 1
+        fixed, changing = (
+            (reference[0], predicted) if fixed_reference else (predicted[0], reference)
+        )
+        fixed_class = _POINT_TABLE_INDEX[fixed.direction]
+        previous_class = changes = 0
+        for span in changing:
+            index = _POINT_TABLE_INDEX[span.direction]
+            row, col = (fixed_class, index) if fixed_reference else (index, fixed_class)
+            table[row][col] += span.stop - span.start
+            if previous_class and index and previous_class != index:
+                changes += 1
+            previous_class = index
+        unmatched = [0, changes, 0] if fixed_reference else [0, 0, changes]
+        return np.asarray(table, dtype=np.int64), np.asarray(unmatched, dtype=np.int64), []
     reference_transitions: dict[tuple[int, int, int], list[int]] = {}
     predicted_transitions: dict[tuple[int, int, int], list[int]] = {}
     reference_total = predicted_total = 0
@@ -545,18 +621,29 @@ def _interval_diagnostics(
 
 def lag_summary(lags: list[int]) -> dict[str, JsonValue]:
     """Positive lag means that the predicted transition occurs later."""
-    absolute = np.abs(lags)
+    low, high = (min(lags), max(lags)) if lags else (None, None)
+    if low == high and (low is None or abs(low) * len(lags) <= 2**53):
+        mean = median = float(low) if low is not None else None
+        absolute_mean = p90 = abs(mean) if mean is not None else None
+        early = len(lags) if low is not None and low < 0 else 0
+        late = len(lags) if low is not None and low > 0 else 0
+    else:
+        values = np.asarray(lags)
+        absolute = np.abs(values)
+        mean, median = float(np.mean(values)), float(np.median(values))
+        absolute_mean, p90 = float(np.mean(absolute)), float(np.quantile(absolute, 0.9))
+        early, late = int(np.count_nonzero(values < 0)), int(np.count_nonzero(values > 0))
     return {
         "count": len(lags),
-        "mean_steps": float(np.mean(lags)) if lags else None,
-        "median_steps": float(np.median(lags)) if lags else None,
-        "mean_absolute_steps": float(np.mean(absolute)) if lags else None,
-        "p90_absolute_steps": float(np.quantile(absolute, 0.9)) if lags else None,
-        "minimum_steps": min(lags) if lags else None,
-        "maximum_steps": max(lags) if lags else None,
-        "early_count": sum(value < 0 for value in lags),
-        "on_time_count": sum(value == 0 for value in lags),
-        "late_count": sum(value > 0 for value in lags),
+        "mean_steps": mean,
+        "median_steps": median,
+        "mean_absolute_steps": absolute_mean,
+        "p90_absolute_steps": p90,
+        "minimum_steps": low,
+        "maximum_steps": high,
+        "early_count": early,
+        "on_time_count": len(lags) - early - late,
+        "late_count": late,
     }
 
 
@@ -615,14 +702,19 @@ def validate_interval_grid(
 
 
 def _length_summary(lengths: list[int]) -> dict[str, JsonValue]:
+    low, high = (min(lengths), max(lengths)) if lengths else (None, None)
+    if low == high:
+        middle = float(low) if low is not None else None
+        short = float(low <= 2) if low is not None else None
+    else:
+        middle = float(np.median(lengths))
+        short = sum(length <= 2 for length in lengths) / len(lengths)
     return {
         "interval_count": len(lengths),
-        "minimum_steps": min(lengths) if lengths else None,
-        "median_steps": float(np.median(lengths)) if lengths else None,
-        "maximum_steps": max(lengths) if lengths else None,
-        "one_or_two_step_fraction": sum(length <= 2 for length in lengths) / len(lengths)
-        if lengths
-        else None,
+        "minimum_steps": low,
+        "median_steps": middle,
+        "maximum_steps": high,
+        "one_or_two_step_fraction": short,
     }
 
 
@@ -773,7 +865,12 @@ def _bootstrap(
             [_bootstrap_scores(pool) for pool in _resampled_counts(counts, repetitions, rng)]
         )
         multiplicity = 1
-    segment_values, point_values, boundary_values, typed_values = draws.T
+    segment_values = draws[:, 0]
+    limits = (
+        np.stack((draws[0], draws[0]))
+        if len(draws) == 1
+        else np.quantile(draws, (0.025, 0.975), axis=0)
+    ).T.tolist()
     undefined_point, undefined_boundary, undefined_typed = (
         int(count) * multiplicity for count in np.isnan(draws[:, 1:]).sum(axis=0)
     )
@@ -791,23 +888,11 @@ def _bootstrap(
             if keep_segment_draws
             else {}
         ),
-        "segment_macro_f1_percentile_interval": cast(
-            JsonValue,
-            np.quantile(segment_values, [0.025, 0.975]).tolist(),
-        ),
+        "segment_macro_f1_percentile_interval": limits[0],
         "point_macro_f1_undefined_draws": undefined_point,
-        "point_macro_f1_percentile_interval": None
-        if undefined_point
-        else cast(
-            JsonValue,
-            np.quantile(point_values, [0.025, 0.975]).tolist(),
-        ),
-        "boundary_f1_percentile_interval": None
-        if undefined_boundary
-        else cast(JsonValue, np.quantile(boundary_values, [0.025, 0.975]).tolist()),
-        "typed_boundary_f1_percentile_interval": None
-        if undefined_typed
-        else cast(JsonValue, np.quantile(typed_values, [0.025, 0.975]).tolist()),
+        "point_macro_f1_percentile_interval": None if undefined_point else limits[1],
+        "boundary_f1_percentile_interval": None if undefined_boundary else limits[2],
+        "typed_boundary_f1_percentile_interval": None if undefined_typed else limits[3],
         "boundary_f1_undefined_draws": undefined_boundary,
         "typed_boundary_f1_undefined_draws": undefined_typed,
         "limitation": (
@@ -863,14 +948,23 @@ def paired_bootstrap(
 
     rng = np.random.Generator(np.random.PCG64(seed))
     draws = repetitions if len(identifiers) > 1 else 0
-    samples = (
-        np.concatenate(
+    by_experiment = differences(counts)
+    # Identical models have zero delta on every defined draw. A metric whose
+    # support status is the same in every experiment keeps it under resampling.
+    # An explicit iterator still needs all its indices checked.
+    if (
+        draws
+        and index_samples is None
+        and np.array_equal(first, second)
+        and np.all(np.isnan(by_experiment) == np.isnan(by_experiment[0]))
+    ):
+        samples = np.broadcast_to(by_experiment[0], (draws, 4))
+    elif draws:
+        samples = np.concatenate(
             [differences(pool) for pool in _resampled_counts(counts, draws, rng, index_samples)]
         )
-        if draws
-        else np.empty((0, 4))
-    )
-    by_experiment = differences(counts)
+    else:
+        samples = np.empty((0, 4))
     pooled = differences(counts.sum(axis=0, keepdims=True))[0]
     metrics: dict[str, JsonValue] = {}
     for index, name in enumerate(

@@ -160,23 +160,37 @@ def _percentile_interval(ordered: Sequence[float]) -> tuple[float, float]:
     )
 
 
-def _score_counts(columns: list[tuple[list[int], list[int]]], sample: Sequence[int]) -> float:
-    class_scores = []
-    select = itemgetter(*sample)
-    for matched, total in columns:
-        denominator = sum(select(total)) if len(sample) > 1 else total[sample[0]]
-        if denominator:
-            hits = sum(select(matched)) if len(sample) > 1 else matched[sample[0]]
-            class_scores.append(2 * hits / denominator)
-    return sum(class_scores) / 3
+def _packed_pairs(left: list[_Experiment], right: list[_Experiment]) -> tuple[list[int], int]:
+    """Pack both models' (hits, denominator) pairs so one integer sum pools a draw."""
+    rows = [
+        tuple(
+            value
+            for model in pair
+            for tp, fp, fn in model.segment_counts
+            for value in (tp, 2 * tp + fp + fn)
+        )
+        for pair in zip(left, right, strict=True)
+    ]
+    # A draw can repeat the largest lane once per experiment. No carry
+    # crosses its boundary, even when counts exceed a native integer.
+    bits = max(1, (len(rows) * max(map(max, rows))).bit_length())
+    return [sum(x << (i * bits) for i, x in enumerate(row)) for row in rows], bits
 
 
-def _columns(rows: list[_Experiment]) -> list[tuple[list[int], list[int]]]:
-    columns = []
-    for index in range(3):
-        counts = [row.segment_counts[index] for row in rows]
-        columns.append(([tp for tp, _, _ in counts], [2 * tp + fp + fn for tp, fp, fn in counts]))
-    return columns
+def _unpack_scores(pooled: int, bits: int) -> tuple[float, float]:
+    mask = (1 << bits) - 1
+    scores = []
+    for _model in range(2):
+        directions = []
+        for _name in range(3):
+            hits = pooled & mask
+            pooled >>= bits
+            total = pooled & mask
+            pooled >>= bits
+            if total:
+                directions.append(2 * hits / total)
+        scores.append(sum(directions) / 3)
+    return scores[0], scores[1]
 
 
 def compare_interval_scores(
@@ -241,19 +255,23 @@ def _paired_estimate(
         if sum(map(len, groups)) != size or any(not any(has_labels[i] for i in g) for g in groups):
             return PairedValidationScore(status="insufficient_evidence")
 
-    left_columns, right_columns = _columns(left), _columns(right)
+    packed, bits = _packed_pairs(left, right)
 
     def scores_for(samples: Sequence[Sequence[int]]) -> tuple[float, float]:
         first = second = 0.0
         for indices in samples:
-            first += _score_counts(left_columns, indices)
-            second += _score_counts(right_columns, indices)
+            pooled = sum(itemgetter(*indices)(packed)) if len(indices) > 1 else packed[indices[0]]
+            left_score, right_score = _unpack_scores(pooled, bits)
+            first += left_score
+            second += right_score
         return first / len(samples), second / len(samples)
 
     scores = scores_for(groups)
     interval = None
     if all(len(group) > 1 for group in groups):
-        if left_columns == right_columns and (not equal_source or all(has_labels)):
+        if (not equal_source or all(has_labels)) and all(
+            a.segment_counts == b.segment_counts for a, b in zip(left, right, strict=True)
+        ):
             # Every possible paired draw has a defined score and the same counts on both sides.
             interval = (0.0, 0.0)
         else:

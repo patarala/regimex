@@ -44,9 +44,10 @@ def _differences(
     left = right = 0
     while left < len(first) and right < len(second):
         a, b = first[left], second[right]
-        start, stop = max(a.start, b.start), min(a.stop, b.stop)
-        state_a, state_b = _state(a), _state(b)
-        if state_a != state_b:
+        stop = min(a.stop, b.stop)
+        if a.direction != b.direction or a.status != b.status:
+            start = max(a.start, b.start)
+            state_a, state_b = _state(a), _state(b)
             kind = (
                 "direction"
                 if a.direction is not None and b.direction is not None
