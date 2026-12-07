@@ -309,6 +309,41 @@ def test_split_isolation_and_repeated_historical_membership() -> None:
     assert current.history_attestation is None
 
 
+def test_unreserved_single_partition_requires_no_exposure_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from regimex import benchmarks
+
+    def unexpected(member: BenchmarkMember) -> set[tuple[str, ...]]:
+        pytest.fail(
+            f"indexed an exposure with no other partition or reservation: {member.experiment_id}"
+        )
+
+    monkeypatch.setattr(benchmarks, "_member_keys", unexpected)
+    first = member("first", 11)
+    sibling = first.model_copy(update={"experiment_id": "sibling"})
+    dataset = history("single", "1", (("train", first), ("train", sibling)))
+    current = register_history(BenchmarkRegistry(), dataset)
+    with pytest.raises(ValueError, match="history is already registered"):
+        register_history(current, dataset)
+    with pytest.raises(ValueError, match="before its completeness attestation"):
+        attest_history(
+            current,
+            source_namespaces=("recorded",),
+            attested_by="owner",
+            statement="Complete inventory",
+            at=at(-1),
+        )
+    attested = attest_history(
+        current,
+        source_namespaces=("recorded",),
+        attested_by="owner",
+        statement="Complete inventory",
+        at=at(1),
+    )
+    assert BenchmarkRegistry.model_validate_json(attested.model_dump_json()) == attested
+
+
 def test_reservation_requires_explicit_complete_inventory_and_scope() -> None:
     with pytest.raises(ValueError, match="must be explicitly attested"):
         reserve_benchmark(

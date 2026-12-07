@@ -82,13 +82,16 @@ class DatasetHistory(Record):
 
     @model_validator(mode="after")
     def isolated_partitions(self) -> Self:
-        seen: set[tuple[str, str]] = set()
+        experiments = {
+            (row.member.source_namespace, row.member.experiment_id) for row in self.memberships
+        }
+        if len(experiments) != len(self.memberships):
+            raise ValueError("dataset contains duplicate experiment membership")
+        first = self.memberships[0].partition
+        if all(row.partition == first for row in self.memberships):
+            return self
         partitions: dict[Partition, set[tuple[str, ...]]] = {}
         for item in self.memberships:
-            key = (item.member.source_namespace, item.member.experiment_id)
-            if key in seen:
-                raise ValueError("dataset contains duplicate experiment membership")
-            seen.add(key)
             partitions.setdefault(item.partition, set()).update(_member_keys(item.member))
         previous: set[tuple[str, ...]] = set()
         for keys in partitions.values():
@@ -283,8 +286,10 @@ class BenchmarkRegistry(Record):
                     self.history_attestation,
                 )
             )
+        if not bindings:
+            return self
         counts = {count for count, _, _ in bindings}
-        if counts and max(counts) > len(self.history):
+        if max(counts) > len(self.history):
             raise ValueError("reservation or freeze history identity disagrees with the registry")
         hashes = _history_hashes(self.history, counts)
         first_namespace: dict[str, int] = {}
@@ -305,6 +310,8 @@ class BenchmarkRegistry(Record):
                 raise ValueError("history attestation does not cover the complete recorded history")
             if count and latest[count - 1] > attestation.at:
                 raise ValueError("history must be recorded before its completeness attestation")
+        if not self.benchmarks:
+            return self
         prior_keys = {
             identity
             for item in self.history
