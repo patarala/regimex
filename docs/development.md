@@ -60,6 +60,9 @@ against 10,000 indexed experiments, run
 `PYTHONHASHSEED=11 uv run --locked python scripts/benchmark_exposure_lookup.py`.
 The timer starts after the history has been indexed.
 
+The [workflow measurements](../proofs/measurements/workflow-speedups.md) pair
+individual optimizations with their Lean assumptions, timings and complete-workflow controls.
+
 With `elan` installed, run the following command from the checkout root.
 The [toolchain file](../proofs/lean-toolchain) selects the compiler. An existing
 installation of that Lean version on `PATH` also works offline.
