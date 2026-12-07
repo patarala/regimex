@@ -71,6 +71,11 @@ class ModelTimeGrid(StrictModel):
     @property
     def last_bin_fraction(self) -> Fraction:
         """Width of the terminal bin in bins, using the export's decimal coordinates."""
+        origin, end, width = self.origin, self.completed_horizon, self.bin_width
+        # Within the consecutive-integer range the shortest decimal represents
+        # exactly the same integer. Form the residual before dividing.
+        if all(v.is_integer() and abs(v) <= 2**53 for v in (origin, end, width)):
+            return Fraction(int(end) - int(origin) - (self.step_count - 1) * int(width), int(width))
         duration = Fraction(str(self.completed_horizon)) - Fraction(str(self.origin))
         return duration / Fraction(str(self.bin_width)) - (self.step_count - 1)
 

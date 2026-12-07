@@ -5,6 +5,7 @@ import math
 from collections import Counter
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
+from itertools import chain, repeat
 from statistics import fmean, pstdev
 
 from pydantic import BaseModel, JsonValue
@@ -175,9 +176,13 @@ def _observed_series(
         )
         intervals = sequence.intervals
         labels = tuple(
-            interval.direction.value if interval.direction is not None else "unclassified"
-            for interval in intervals
-            for _ in range(interval.start, interval.stop)
+            chain.from_iterable(
+                repeat(
+                    interval.direction.value if interval.direction is not None else "unclassified",
+                    interval.stop - interval.start,
+                )
+                for interval in intervals
+            )
         )
         returns, imbalance = _observed_values(rows)
         series.append(
@@ -237,7 +242,7 @@ def _distribution(values: list[float]) -> dict[str, object]:
     return {
         "observed": len(values),
         "mean": fmean(values),
-        "std": pstdev(values),
+        "std": 0.0 if values[0] == values[-1] else pstdev(values),
         "quantiles": quantiles,
     }
 
@@ -312,7 +317,11 @@ def inspect_snapshots(
         by_hash[digest] = index
     if set(by_hash) != set(digests):
         raise ValueError("a report requires exactly one saved result per source snapshot")
-    selected = _select_samples(sorted(names), min(sample_count, len(names)), experiment_id)
+    selected = _select_samples(
+        names if experiment_id is not None else sorted(names),
+        min(sample_count, len(names)),
+        experiment_id,
+    )
     samples: dict[str, tuple[Series, ...]] = {}
     prediction_identities: list[dict[str, JsonValue]] = []
     totals: Counter[str] = Counter()
@@ -378,7 +387,10 @@ def inspect_snapshots(
                 "observed_trade_total": sum(trade_counts) if trade_counts else None,
                 "steps_with_trade_count": len(trade_counts),
                 "classified_steps": sum(
-                    label != "unclassified" for series in series_group for label in series.regimes
+                    interval.stop - interval.start
+                    for series in series_group
+                    for interval in series.direction_intervals
+                    if interval.direction is not None
                 ),
                 "interval_count": sum(len(series.direction_intervals) for series in series_group),
             }
@@ -391,9 +403,9 @@ def inspect_snapshots(
             )
             validate_series(series)
             for i, (row, regime) in enumerate(zip(series.rows, series.regimes, strict=True)):
-                regime_counts[regime] += 1
                 for observation_field in OBSERVABLE_FIELDS:
-                    missing[observation_field] += getattr(row, observation_field) is None
+                    if getattr(row, observation_field) is None:
+                        missing[observation_field] += 1
                 change = series.returns[i]
                 if change is not None:
                     returns[regime].append(100 * change)
@@ -405,7 +417,11 @@ def inspect_snapshots(
                         activity[regime][field].append(float(value))
             for interval in series.direction_intervals:
                 length = interval.stop - interval.start
-                lengths[interval.direction or "unclassified"].append(length)
+                regime = (
+                    interval.direction.value if interval.direction is not None else "unclassified"
+                )
+                regime_counts[regime] += length
+                lengths[regime].append(length)
                 status_counts[interval.status] += length
     identity = [
         {

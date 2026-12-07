@@ -3,6 +3,7 @@
 import json
 from copy import deepcopy
 from decimal import localcontext
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -254,6 +255,28 @@ def test_grid_validation_is_independent_of_the_callers_decimal_context() -> None
     with localcontext() as context:
         context.prec = 2
         assert ModelTimeGrid.model_validate_json(json.dumps(grid)).step_count == 3
+
+
+@pytest.mark.parametrize(
+    ("origin", "horizon", "width", "last_width"),
+    [
+        (2**53 - 3, 2**53, 2, Fraction(1, 2)),
+        (-(2**53), -(2**53) + 4, 2, Fraction(1)),
+        # At this magnitude the next binary64 number is 128 greater, but
+        # its shortest decimal spelling is only 100 units from the origin.
+        (1e18, 1e18 + 128, 64, Fraction(9, 16)),
+    ],
+)
+def test_terminal_width_uses_the_exported_decimal_coordinates(
+    origin: float, horizon: float, width: float, last_width: Fraction
+) -> None:
+    grid = payload()["time_grid"] | {
+        "origin": origin,
+        "completed_horizon": horizon,
+        "bin_width": width,
+        "terminal_bin": "include_partial_bin",
+    }
+    assert ModelTimeGrid.model_validate_json(json.dumps(grid)).last_bin_fraction == last_width
 
 
 @pytest.mark.parametrize(

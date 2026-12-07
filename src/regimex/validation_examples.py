@@ -1,5 +1,8 @@
 """Small, reproducible price windows for missed validation intervals."""
 
+from bisect import bisect_left, bisect_right
+from operator import attrgetter
+
 from pydantic import JsonValue
 
 from regimex.directions import DIRECTION_NAMES, DirectionSpan
@@ -9,10 +12,11 @@ from regimex.model_contracts import ObservationInputs
 
 def _visible_spans(intervals: tuple[DirectionSpan, ...], start: int, stop: int) -> list[JsonValue]:
     # Keep the original bounds even when the window cuts through a neighboring interval.
+    first = bisect_right(intervals, start, key=attrgetter("stop"))
+    end = bisect_left(intervals, stop, lo=first, key=attrgetter("start"))
     return [
         {"start": span.start, "stop": span.stop, "label": span.direction or span.status}
-        for span in intervals
-        if span.stop > start and span.start < stop
+        for span in intervals[first:end]
     ]
 
 

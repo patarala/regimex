@@ -1,6 +1,16 @@
 "use strict";
 
 function reportTimeAxis(grid, lastBinFraction) {
+  const count = grid.step_count;
+  // On the native unit grid every edge and half-step is exactly representable.
+  if (grid.origin === 0 && grid.bin_width === 1 && grid.completed_horizon === count
+      && Number.isSafeInteger(count) && count > 0 && count <= 2 ** 52) {
+    return {
+      unit: grid.unit, relative: false, lastBinFraction,
+      boundary: step => Number.isInteger(step) && step >= 0 && step <= count ? step + 0 : undefined,
+      center: step => Number.isInteger(step) && step >= 0 && step < count ? step + 0.5 : NaN,
+    };
+  }
   function midpoint(left, right) {
     const sum = left + right;
     return Number.isFinite(sum) ? sum / 2 : left / 2 + right / 2;
