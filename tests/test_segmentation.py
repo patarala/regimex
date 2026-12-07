@@ -740,6 +740,27 @@ def test_sparse_switches_preserve_duration_coverage_and_original_steps(with_gaps
     assert tuple((i.start, i.stop, i.direction) for i in intervals) == expected
 
 
+@pytest.mark.parametrize("gap_at_boundary", [False, True])
+def test_distant_switch_costs_preserve_tied_boundary_choices(gap_at_boundary: bool) -> None:
+    labels = np.repeat([0, 1, 2, 1, 0, 2], 20)
+    labels[7] = 1  # A single contrary observation cannot become a separate interval.
+    scores = np.full((len(labels), 3), 0.1)
+    scores[np.arange(len(labels)), labels] = 0.8
+    scores[39] = [0.1, 0.45, 0.45]  # Either neighboring label has the same loss.
+    config = AnalysisConfig(min_duration=5, minimum_observations=5, decoder_switch_penalty=3)
+    prices = [None if gap_at_boundary and i in (38, 40) else 100.0 for i in range(len(scores))]
+    losses = -np.log(scores)
+    changes = np.flatnonzero(np.diff(scores.argmax(axis=1))) + 1
+    known = np.r_[0, np.cumsum([p is not None for p in prices])]
+    possible = segmentation._possible_switches(losses, known, changes, config, 5, 1e-8)
+    assert {20, 39, 40, 60, 80, 100}.issubset(possible)
+    assert 10 not in possible  # Local flanks alone cannot rule out this switch.
+    cumulative = np.vstack((np.zeros(3), np.cumsum(losses, axis=0)))
+    expected = reference_duration_path(cumulative.tolist(), prices, config)
+    spans = segmentation.decode_spans(scores, experiment(prices).observations, config)
+    assert tuple((s.start, s.stop, s.direction) for s in spans) == expected
+
+
 @pytest.mark.parametrize("middle_gain,kept", [(5.0, False), (7.0, True)])
 def test_omitting_a_middle_run_can_save_two_switch_penalties(
     middle_gain: float, kept: bool

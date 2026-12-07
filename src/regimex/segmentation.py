@@ -663,7 +663,22 @@ def _possible_switches(
     best = np.full(len(positions), np.inf)
     for previous_label, next_label in permutations(range(losses.shape[1]), 2):
         np.minimum(best, left[:, previous_label] + right[:, next_label], out=best)
-    keep: NDArray[np.bool_] = best <= (bound - config.decoder_switch_penalty) + tolerance
+    cutoff = (bound - config.decoder_switch_penalty) + tolerance
+    keep: NDArray[np.bool_] = best <= cutoff
+    if len(cuts) > 3 and config.decoder_switch_penalty > 0:
+        # A window straddling a change pays either its cheapest constant-class
+        # regret or at least one switch. Charge only whole, disjoint windows
+        # outside both mandatory flanks; switches on their edges cost nothing here.
+        changes_in_path = np.asarray(cuts[1:-1])
+        edges = np.r_[0, (changes_in_path[:-1] + changes_in_path[1:]) // 2, size]
+        cheapest = np.diff(regret[edges], axis=0).min(axis=1)
+        fees = np.r_[0.0, np.minimum(cheapest, config.decoder_switch_penalty).cumsum()]
+        before = edges.searchsorted(positions - width, side="right") - 1
+        after = edges.searchsorted(positions + width)
+        best += fees[before] + (fees[-1] - fees[after])
+        # The window sums use differences of rounded prefixes and at most size
+        # further additions. Keep a second error allowance for this lower bound.
+        keep &= best <= cutoff + tolerance
     return positions[keep]
 
 
