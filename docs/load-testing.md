@@ -47,37 +47,6 @@ processes and k6 respectively. Other programs on the host can use those CPUs,
 so keep their load comparable across runs. Browser rendering and external
 network latency need separate measurements.
 
-### Reference measurement
-
-One API process, PostgreSQL 16 and two analysis workers shared four logical
-CPUs on distinct cores. k6 used four other cores
-and connected over loopback HTTP. Each owner had one completed 256-step,
-two-instrument analysis. The workers used `routed-residual-20261204` with two
-inference threads. One owner in ten submitted an additional analysis during
-the measurement.
-
-| Service revision | Concurrent users | Window | HTTP failures / requests | New results verified | Cold open p95 | API read p95 | Submit to verified result p95 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `cffa2d6` (0.3.0) | 100 | 120 s | 0 / 12,417 | 10 / 10 | 3.86 s | 472 ms | 1.69 s |
-| `9ce05a6` | 100 | 120 s | 0 / 12,124 | 10 / 10 | 4.38 s | 553 ms | 2.73 s |
-| `9ce05a6` | 120 | 60 s | 0 / 8,461 | 12 / 12 | 5.75 s | 831 ms | 4.65 s |
-
-Cold-open latency runs from a user's first HTML request through the final home
-panel. The read percentile includes session, panel, history, status and result
-requests. At 100 users the status endpoint had a p95 of 40 ms on 0.3.0. The result
-latency starts immediately before submission and ends after k6 checks the
-downloaded predictions. Both 100-user runs met every threshold. All 120 users
-in the shorter run also finished. That run exceeded
-the five-second cold-open target.
-
-A repeat of the 100-user run at `3b1b0e6` measured CPU time from the start
-of k6 until it exited, after the 100 initial analyses had finished. The API
-averaged 0.62 logical CPUs, PostgreSQL 0.23 and both workers together 0.04.
-That is 22% of the four CPUs available to the service on average and 43% in
-the busiest one-second interval. The counts include child processes. k6 ran
-on its separate CPUs. For a workload dominated by new analyses, use the
-[worker and queue workloads](#workloads) to measure that mix directly.
-
 ## Prepare a resource-limited stand
 
 Use a Linux account with a delegated cgroup v2 subtree. Set
@@ -118,8 +87,8 @@ digests, source revision, instruments, units and time grid. For every step it
 checks normalized class probabilities. Decoded intervals must cover the input and represent each
 unavailable interval with a null direction.
 
-The whole stand, including PostgreSQL and k6, shares two CPU cores, 3 GiB of
-memory and zero swap by default. Use `--cpus`, `--memory-mib` and
+The whole stand, including PostgreSQL and k6, uses up to two available logical CPUs,
+3 GiB of memory and zero swap by default. Use `--cpus`, `--memory-mib` and
 `--http-concurrency-limit` to change the budget. By default an API process
 handles eight active requests and can queue 128 more for up to two seconds.
 The default transport capacity allows at least 800 open connections, including
@@ -206,23 +175,6 @@ queue wait by scenario, owner and input kind to `timings.json`, including
 verified results from a scenario that later failed. It checks the inference
 settings in the returned JSON against the runtime used to configure the stand. The client-only
 runner works without database access.
-
-### Observed results
-
-An isolated two-worker installation running `tcn-0.1.0` accepted 26
-analyses across contention, burst, replay, browse and cancel. k6 verified
-25 downloads, one cancellation and 12 history visits, with zero unexpected
-HTTP responses. The short analysis waited 12.84 s and 14.28 s in the queue
-in the two contention rounds. These five scenarios shared one test installation
-without a CPU or memory cap. A separate capped contention run during other
-CPU-intensive work timed out on a status request.
-
-The uploads scenario ran on a fresh stand limited to two CPU cores and 3 GiB
-of memory. All four simultaneous uploads and their retries retained the
-correct snapshot identities. Verified downloads took 5.35 s from submission
-for the short export and 7.78 s for the long one. Peak memory for the whole
-stand was 900 MiB. Use the sustained profile and repeated measurements to
-estimate capacity for a deployment.
 
 ## Results and cleanup
 

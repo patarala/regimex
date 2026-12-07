@@ -106,24 +106,31 @@ uv run --locked regimex submit-training --input var/training.json \
   --origin http://127.0.0.1:8000 --token-file var/credentials/admin.token
 ```
 
-To fit on your machine, run the [offline forest workflow](large-direction-forest.md#reproduce)
-or a local baseline or TCN comparison. In the current checkout, the scripts
-that produce supported bundles can also record the result in your service.
-Load its operator environment and set `REGIMEX_TRAINING_TOKEN_FILE` to the
-administrator token file in that shell. Use both `--extra ml` and
-`--extra service` with `uv run` so the same environment can fit the model
-and register its bundle. Add `--extra s3` for
-an S3-backed deployment. Unset the variable to return to offline-only fitting.
-Training uses local resources in both cases.
+For a local fit, the same [training entry point](../src/regimex/application/training.py)
+used by the worker accepts a training request and separate training and
+validation examples. It writes the verified bundle to the chosen directory.
+Scripts that register completed bundles can also add those fits to **Training**. Load the
+operator environment and set `REGIMEX_TRAINING_TOKEN_FILE` to an administrator
+token file for the target installation. Run the fit with both `--extra ml` and
+`--extra service`, adding `--extra s3` for an S3-backed installation.
+Leave the variable unset for an offline-only fit.
 
-An existing bundle can be added later with `regimex service register-model`.
-Supply its recorded manifest SHA-256 and the administrator token for the
-intended workspace. The command prints the link to its **Imported** run.
-The page shows the saved settings, validation score, history and weight
-identity. For the forest comparisons you can also attach the
-[final scores and inference timings](large-direction-forest.md#import-a-completed-comparison).
-Repeating registration recovers the same run. Use `--activate` only when
-you intend to change the default model.
+You can also import an existing verified bundle later. Use the manifest digest
+recorded by the fit, and the token for the workspace where the run should
+appear. The command prints a link to the **Imported** run.
+
+```sh
+uv run --locked --extra ml --extra service regimex service register-model \
+  --bundle "$BUNDLE" --manifest-sha256 "$BUNDLE_SHA256" \
+  --token-file "$REGIMEX_TRAINING_TOKEN_FILE"
+```
+
+Registering the same bundle again recovers the run. To attach final scores,
+pass `--selection-file` with the frozen selection and `--native-final` or
+`--controlled-final` with the corresponding evaluation JSON. Use
+`--inference-latency` for saved timings. To activate an imported model, add
+`--activate` and, if a default already exists, `--expected-previous` with its
+current version ID.
 
 To add a chart to a forest with only a final score in its history, measure
 the original validation examples with increasing numbers of trees from the

@@ -1,21 +1,31 @@
 # Regimex documentation
 
-| I want to… | Start here |
-| --- | --- |
-| Get access or understand what my role can do | [Sign-in and roles](access.md) |
-| Analyze an export, compare two results or understand the chart | [Analysis workspace](usage.md) |
-| Train a model, watch its progress or publish it | [Training workspace](training.md) |
-| Generate an experiment or submit a job from a shell | [Command-line workflows](cli.md) |
-| Call the service from a simulator | [Integration guide](integration.md) and [JSON export schema](../schemas/experiment-v2.schema.json) |
-| Install or update the service | [Single-host deployment](deployment.md) or [multiple application nodes](multi-host.md) |
-| Upgrade from 0.2.0 | [Release changes and upgrade order](changes.md) |
-| Operate an installation | [Access and keys](access.md), [storage and recovery](storage.md), [load testing](load-testing.md) |
-| Modify or package Regimex | [Development setup and checks](development.md) and [release packaging](releasing.md) |
+## Use the workspace
 
-## Reference
+- [Sign in and manage access](access.md)
+- [Analyze an experiment and compare results](usage.md)
+- [Prepare training data, fit a model and publish it](training.md)
+- [Find a model’s scores and interpret its evaluation](quality.md)
+- [Generate exports or submit work from a terminal](cli.md)
 
-- [Architecture](architecture.md) traces a request from upload to report and maps its components to the code.
-- [API workflows](api.md) covers authentication, endpoints, idempotency and job states. The running service exposes its interactive schema at `/docs`.
-- [Data and model semantics](models.md) defines observations, availability, direction labels and the model bundle contract.
-- [Model quality](quality.md) shows where to find scores for a saved model and how to interpret them.
-- [Evaluation reports](evaluations/README.md) contains experiments, their data and the commands used to reproduce them.
+## Integrate a simulator
+
+Start with the [simulator integration guide](integration.md) for the upload
+contract and delegated access. The [JSON schema](../schemas/experiment-v2.schema.json)
+defines the export fields. The [API guide](api.md) covers request examples,
+status polling and downloads. A running service also exposes its schema at
+`/docs`.
+
+## Deploy and operate
+
+- [Start a single-host installation](deployment.md) or [distribute workers across hosts](multi-host.md)
+- [Upgrade an installation across versions](changes.md)
+- [Back up, restore and clean up storage](storage.md)
+- [Run load tests](load-testing.md) and [interpret worker timings](analysis-timings.md)
+
+## Develop Regimex
+
+- [Architecture and code map](architecture.md)
+- [Models, features and interval semantics](models.md)
+- [Local development and checks](development.md)
+- [Build and verify a release](releasing.md)

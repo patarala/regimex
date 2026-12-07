@@ -31,9 +31,6 @@ windows. For observed-only summaries, a completely missing numeric channel
 contributes zeros in standardized feature units. Its missingness indicator
 records the full absence. Local windows end at the instrument boundaries.
 
-The [baseline window comparison](evaluations/baseline-windows.md) measures how
-these four choices affect predictions inside and outside a price gap.
-
 ## Train a candidate for incomplete exports
 
 Use the following `parameters` with a baseline

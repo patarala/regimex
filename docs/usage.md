@@ -60,7 +60,6 @@ unavailable. [Interval definitions](models.md#observations-and-intervals)
 Select **Pauses within trends** to highlight stretches where execution prices
 changed little within a predicted rise or decline. A slow trend can also
 trigger the overlay.
-[Pause overlay accuracy](evaluations/pause-precision.md)
 
 ## Run again and compare
 

@@ -154,7 +154,6 @@ roundoff. Mixed policy 2.0 keeps exchange policy
 carried closes in the fits. Version 3.0 also uses its original absolute
 variance cutoff. Mixed policies 1.0 and 1.1 both use exchange policy 3.1.
 Only 1.0 applies the prediction switch penalty to its controlled references.
-[Reference policy comparisons](evaluations/label-stability.md)
 
 To prepare an independent review with predictions hidden, run the following
 from the checkout with a new output directory.
@@ -262,11 +261,6 @@ variable-length price segments with NumPy. The
 on PyTorch tensors. The [backend](../src/regimex/backends/segment_moe.py)
 batches segments and returns the probabilities to the shared interval decoder.
 
-The [offline Segment MoE comparison](evaluations/neural-direction.md#segment-moe-on-exchange-prices-and-known-drift)
-used a separately fitted exchange expert and a pretrained drift expert.
-Its benchmark scores apply to the named offline bundle. A workspace fit
-records its own scores.
-
 ### Routed TCN + Segment MoE
 
 The `routed-experts` backend combines a 32-channel temporal convolutional
@@ -319,7 +313,7 @@ it pools the interval counts across validation experiments. [How to compare the 
 Choose **Adaptive direction forest** in the training workspace. Each run fits
 one forest and reports its decoded validation interval macro-F1. The seed
 controls the randomized splits. The defaults are 40 trees, maximum depth 12
-and seed 173. These are the settings used in the [direction model comparison](direction-context.md).
+and seed 173.
 The number of split decisions in the fitted forest depends on the training data.
 
 After fitting, the worker measures how the interval score changes as more
@@ -332,7 +326,9 @@ can reduce the number of measurements. The reported model score uses every tree.
 The default, **Greedy**, splits a span at the step that most improves its fit,
 then considers its two sides separately. **Multiscale** fits a sequence of
 spans at three boundary penalties. It measures the slope both with and without
-an adjustment for a shift in the price level.
+an adjustment for a shift in the price level. On long spans, the search starts
+from a grid anchored to the original step numbers, then refines each cut.
+Prepending missing steps can therefore shift a boundary in the observed series.
 
 Both the multiscale forest and Segment MoE accept a candidate segment when
 its observed price fraction meets the profile's minimum coverage. For example,
@@ -366,10 +362,9 @@ two points in increasing tree count. The last count and score must match
 the full forest. Regimex stores the measurements with the run's metrics
 and preserves the original bundle and fit history.
 
-The imported model `direction-blend-500-v3` runs both the released greedy
-forest and the larger multiscale forest, then averages their class
-probabilities before decoding. Its bundle includes both parents' weights and
-training records. [Evaluation and import command](large-direction-forest.md#combining-two-trained-forests)
+An imported blended forest bundles both parents. It averages their class
+probabilities before decoding. When comparing an ensemble on independent
+data, check the training and selection groups of both parents.
 
 ## Direction quality reports
 
@@ -458,6 +453,3 @@ record. Segment MoE stores a fixed layout of little-endian float32 weights
 and the training mean and scale for its block features. The TCN stores a restricted Torch state dictionary. Its
 `temporal-tcn/2.0` and `temporal-tcn/3.0` codecs share the same inference
 procedure and record training by epoch and optimizer update respectively.
-
-The [reference TCN benchmark](evaluations/reference-releases.md#boundary-sensitivity)
-reports agreement with automatic labels at several boundary tolerances.

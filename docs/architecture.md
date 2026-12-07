@@ -34,8 +34,9 @@ sequenceDiagram
 The browser and CLI upload the snapshot and request an analysis in two calls.
 A simulator backend can do both in one request to
 `POST /api/v1/integration/analysis-intake`. The service saves the snapshot
-first, so it can be reused if analysis submission fails. Both paths enqueue
-the same worker task. [Simulator request sequence](integration.md#request-sequence)
+first, so it can be reused if analysis submission fails. Both paths accept the
+same versioned JSON export, identify it by the digest of its canonical JSON
+and enqueue the same worker task. [Simulator request sequence](integration.md#request-sequence)
 
 Repeating a submission with the same idempotency key returns the original job
 and its pinned model. The API reads job metadata even when the predictions are
@@ -131,76 +132,24 @@ A separate message broker would require another mechanism for that guarantee.
 
 ### Add capacity on one host
 
-For an existing installation, set the desired worker count and resources in the
-project's `.env`. Run Compose from the deployment directory with the same project
-name and files used at startup. For [S3 storage](deployment.md#s3-profile),
-keep `COMPOSE_FILE=compose.yaml:compose.s3.yaml` in the environment.
+Analysis replicas share the job queue and object store. Each replica has a
+private work directory and model cache. The packaged backends run inference on
+CPU. Registration fixes the model’s thread count and batch limit. When adding
+workers, allow for the memory and CPU used by each predictor alongside the API
+and database. [Compose capacity settings](deployment.md#configuration-and-capacity)
 
-```sh
-docker compose --profile service up -d --wait --no-deps analysis-worker
-```
+Queue wait and worker occupancy locate different bottlenecks. If queue wait
+rises while the workers are occupied, compare throughput with another replica.
+If requests slow down while workers are idle, inspect the API and PostgreSQL.
+Group timings by `predictor_reused` to distinguish a fresh model load from
+a warm prediction. [Analysis timings](analysis-timings.md) · [Load testing](load-testing.md)
 
-Each replica has a separate work directory, model cache and health identity.
-All replicas share the job queue and the configured object store.
-
-| Setting | Default | Effect |
-| --- | --- | --- |
-| `REGIMEX_ANALYSIS_REPLICAS` | 1 | Number of analysis worker containers |
-| `REGIMEX_ANALYSIS_WORKER_CPUS` | 2 | CPU quota per replica, fractional values allowed |
-| `REGIMEX_ANALYSIS_CPUSET` | All CPUs available to the container | Optional CPU IDs, for example `2-3`, for the workers and their computation children |
-| `REGIMEX_ANALYSIS_WORKER_MEMORY` | 8g | Container memory limit per replica, including its cache, scratch and child |
-
-When running from source, additional worker processes need distinct
-`REGIMEX_WORK_ROOT` values. Use the same database, object store and storage
-limits. Stop all replicas before [offline maintenance](storage.md#stop-writers-before-maintenance).
-
-Compare completed analyses per minute, queue delay, worker occupancy and peak
-memory while varying replica count. For a comparison at constant resources,
-keep the combined worker CPU and memory budgets fixed. For an expansion, leave
-headroom for PostgreSQL, the API and administrative work. The model's thread
-count is set on registration. More threads and more workers can compete for the
-same CPUs.
-
-If upload or polling latency rises while workers have spare capacity, measure
-the API and database separately. Each API process admits up to
-`REGIMEX_HTTP_CONCURRENCY_LIMIT` active requests. A request holds its slot
-until the response finishes. The workspace HTML, static assets and liveness
-probe bypass this limit. Concurrent requests for the same browser module
-share a file lookup. Up to 64 distinct resource lookups can wait or run at
-once, with an extra lookup available for the workspace HTML. Later visits
-revalidate the file. Readiness uses
-a separate database-check thread and can take one extra HTTP slot when
-ordinary slots fill. Ordinary requests arriving together can wait up to two seconds
-for an active slot. Readers and submitters acquire slots in arrival order.
-The queue holds up to `REGIMEX_HTTP_QUEUE_LIMIT` requests. Requests with more
-than 4 KiB of declared body data or a streaming upload share a smaller allowance
-within that queue, equal to one batch of active requests. The application reads
-their bodies only after admission. When the queue is full or the wait expires,
-the API returns `503 capacity_limit` with `Retry-After`.
-
-Each API process reuses read-only PostgreSQL connections for frequent session,
-history and analysis reads. Each checkout still checks the restore state.
-Session revocation and ownership checks consult the database on each request.
-The pool has a separate connection budget. Before raising either limit, check
-memory, database connections and latency under a representative load.
-If Uvicorn logs `Exceeded concurrency limit`, it has reached the separate
-`REGIMEX_HTTP_CONNECTION_LIMIT`, which also counts idle keep-alive sockets.
-When a submission returns `429 capacity_limit` because the queue
-quota is full, wait for an outstanding job to finish. Both analysis and admin
-intake count the owner's queued, running and cancellation-requested operations.
-By default, analysis intake refuses new work at eight outstanding operations
-and admin intake at four. An integration also has a limit of 32 outstanding
-analyses across its users. See [request and queue limits](access.md#request-and-queue-limits).
-
-Analysis jobs share a priority. A free worker claims the ready, unlocked
-delivery with the lowest job ID. An owner with room in their quota can still
-wait behind another owner's backlog.
-Two workers can serve the same owner when that owner is the only one waiting.
-
-The fixed-arrival and burst measurements use a dedicated installation. The
-[multi-owner workload](load-testing.md) adds contention between long and short
-jobs, repeated submissions, uploads and result reads. Compare waiting time
-for each owner alongside overall completions.
+The API bounds its active requests, waiting requests and open connections. It
+keeps separate capacity for readiness checks and reuses PostgreSQL connections
+for reads. Each request still checks ownership and session revocation.
+At HTTP capacity it can return `503` with `Retry-After`. A `429` on job
+submission can mean the owner or integration has filled its queue quota. An
+owner with a free slot may still wait behind other owners’ jobs. [Request and queue limits](access.md#request-and-queue-limits)
 
 ### Multiple application nodes
 
@@ -211,25 +160,3 @@ S3 write reservations. Worker attempts check ownership again before publishing.
 The S3 provider retains immutable versions, while caches and staging stay
 local to the nodes. All writers for a prefix must use the same coordination
 mode, database, schema and limits. [Storage and recovery](storage.md#s3-storage)
-
-### Accelerators and resident models
-
-The packaged backends support CPU inference. Neural backends use the CPU build
-of PyTorch. Model registration pins the device, thread count and batch limit.
-[Saved models](models.md#saved-models)
-
-For timing comparisons, group jobs by `predictor_reused` to distinguish a
-resident predictor from a fresh load. Use `backend_predict_ms` to isolate the
-predictor call from interval decoding and result serialization. A GPU deployment
-would also need a compatible worker image and device-aware queue routing.
-[Analysis timing measurements](analysis-timings.md)
-
-### Export encoding
-
-The simulator and browser use JSON. The content digest binds the validated
-[export representation](integration.md#export-contract). An offline comparison
-on four two-instrument 4,096-step exports produced 9,555,637 bytes as JSON,
-570,734 bytes as gzip-compressed JSON and 456,804 bytes with typed Protobuf
-rows, JSON metadata and gzip. Median CPU time to read and validate a compressed
-export was 318 ms for JSON and 342 ms for that prototype. The current HTTP
-contract accepts uncompressed JSON.

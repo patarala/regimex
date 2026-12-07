@@ -28,7 +28,7 @@ A successful check prints `Valid snapshot: snapshot-1`.
 - [Train, evaluate and publish a model](docs/training.md)
 - [Connect a simulator](docs/integration.md)
 - [Deploy across application nodes](docs/multi-host.md)
-- [Release notes and upgrade instructions](docs/changes.md)
+- [Version-specific upgrade steps](docs/changes.md)
 - [Browse all guides and references](docs/README.md)
 
 ## License

@@ -57,35 +57,3 @@ means it verified the bundle and reused a predictor in memory. `unknown`
 covers older worker logs without the reuse flag. The stand's `comparison.md`
 shows the count and median worker, model-load and backend prediction times
 for each observed group.
-
-## Reference workload
-
-A fixed-resource worker comparison at revision `cb913ff` used the same four
-exports per length, `tcn-0.2.0`, two CPUs and 3 GiB for the whole installation.
-All four results were verified in every cell.
-
-| Steps per instrument | Workers | Completed per minute | Median queue wait | Peak memory |
-| ---: | ---: | ---: | ---: | ---: |
-| 512 | 1 | 10.96 | 7.07 s | 528 MiB |
-| 512 | 2 | 13.45 | 4.90 s | 756 MiB |
-| 4,096 | 1 | 6.32 | 17.27 s | 769 MiB |
-| 4,096 | 2 | 8.95 | 6.13 s | 1,038 MiB |
-
-The second worker reduced queue wait at both lengths and used more memory.
-The rates cover a four-job burst from first submission through last download.
-
-The fixed-arrival runs below used one owner, two analysis workers and previously
-uploaded 512-step exports. The API, database and workers shared two CPUs and
-3 GiB of memory. Each request used `tcn-0.2.0`. The client timed submission
-through result download and verified the returned result. The measurements
-used different revisions, so repeat the workload before sizing a deployment.
-
-| Scheduled per minute | Arrival window | Verified / scheduled | Refused at owner quota | Median queue wait | p95 submission to download |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 12 | 90 s | 18 / 18 | 0 | 0.03 s | 6.56 s |
-| 24 | 90 s | 36 / 36 | 0 | 2.16 s | 12.33 s |
-| 24 | 240 s | 75 / 96 | 21 | 16.15 s | 34.58 s |
-
-In the four-minute run, the median child spent 2.63 s restoring the model
-and 0.20 s predicting. The [process benchmark](load-testing.md) measures the
-effect of restoring the same model once for a sequence of inputs.

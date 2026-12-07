@@ -35,12 +35,7 @@ features. At each step the backend fits log-price slopes independently across
 the preceding 16 and 32 steps and the following 16 and 32 steps. Each window
 includes the current step. The four fits and their missing-value indicators
 bring the input width to 58. The package records the layout so inference
-rebuilds the features used in training. In a comparison on new simulations,
-this option recovered fewer short sideways intervals. [Measured results](evaluations/interval-errors.md#past-and-future-price-slopes)
-
-A separate offline comparison tested a flat center window between two sloping
-flanks, both as a learned input and as a check on a decoded trend.
-[Short-pause comparison](evaluations/pause-supervision.md#using-slope-contrasts-to-find-a-pause)
+rebuilds the features used in training.
 
 ## From features to intervals
 
@@ -82,7 +77,7 @@ probability can fall inside a longer sideways interval. Trading activity can
 affect whether the decoder assigns a direction even when the price inputs to
 the network stay the same. [Interval and availability rules](models.md#observations-and-intervals)
 
-## Training and saved versions
+## Training and checkpoint selection
 
 Training uses AdamW and class-balanced cross-entropy on steps with known
 training directions. The four steps on either side of a training direction
@@ -100,23 +95,3 @@ Fixed-update runs check the requested
 updates and count only batches with known targets. Both training modes retain
 the checkpoint with the highest decoded validation interval macro-F1.
 [Training request and checkpoint example](api.md#3-train-and-publish)
-
-The reference bundles `tcn-0.1.0` and `tcn-0.2.0` use 48 hidden channels,
-the eight dilations above and the `direction-32/2.0` profile. Each has its own fitted weights and
-preprocessing. The `model_version_id` in the bundle's `manifest.json` tells
-you which one you have.
-
-| Model version | Selected training checkpoint |
-| --- | --- |
-| `tcn-0.1.0` | Epoch 1, seed 11 |
-| `tcn-0.2.0` | Optimizer update 900, seed 29 |
-
-The [direction classifier comparison](direction-context.md#results) evaluates
-both versions on the same 144 experiments. The [reference model evaluation](evaluations/reference-releases.md#reference-model-on-direction-3220)
-gives the original 384-experiment benchmark and boundary scores for `tcn-0.2.0`.
-
-## Comparing model widths
-
-The [width comparison](evaluations/tcn-widths.md) evaluates 16, 32, 48 and 64
-hidden channels on the same training and validation experiments, then checks
-the frozen models on an independent population.

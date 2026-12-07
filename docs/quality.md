@@ -21,11 +21,10 @@
   and recorded publication evaluation. If `evaluation_available` is `false`,
   the installation has no evaluation attached to that publication.
   [Model and metrics API](api.md#choose-a-model-or-compare-results)
-- **A reference release or offline experiment.** Use the report for the named
-  weights and population. The [reference benchmarks](evaluations/reference-releases.md)
-  cover specific baseline and TCN fits. The [offline neural comparison](evaluations/neural-direction.md#segment-moe-on-exchange-prices-and-known-drift)
-  includes a Segment MoE with a pretrained drift expert. A new
-  [workspace fit](models.md#segment-moe) trains both experts and the gate from scratch.
+- **A local fit.** A verified bundle records its training settings, validation
+  score and dataset and reference digests. To evaluate the
+  same weights on other groups, save a new evaluation report alongside the
+  bundle. [Score a saved model](cli.md#compare-training-and-independent-scores)
 
 If a historical PyTorch evaluation ran in a worker limited to one OpenMP
 thread while the model requested two or more, its saved score can reflect
@@ -86,10 +85,9 @@ each experiment length or observation condition and label this average separatel
 New service fits with exchange and controlled-drift validation references use
 `equal-source-interval-f1/1.0`. At each validation check, the evaluator pools
 matched, extra and missed intervals within each source, calculates each source’s
-three-class macro-F1 at 50% overlap, and averages the two scores. This is the
-same weighting used for the imported `routed-experts-20261129` selection score.
-An exchange score measures agreement with retrospective price analysis. A drift
-score measures agreement with the simulated direction schedule.
+three-class macro-F1 at 50% overlap, and averages the two scores. An exchange
+score measures agreement with retrospective price analysis. A drift score
+measures agreement with the simulated direction schedule.
 
 The run records the selected checkpoint’s two source scores, experiment counts
 and pooled macro-F1. **Model evaluation** shows them again for the evaluated
@@ -139,4 +137,4 @@ Validation scores guide checkpoint and settings selection. Re-evaluating the sav
 weights on those observations checks the selected fit on the same data. A held-out
 score measures performance on a separately reserved population after selection
 has finished. Freeze the candidate before opening that benchmark.
-[Final evaluation procedure](api.md#4-freeze-and-evaluate-final-data) · [Evaluation reports](evaluations/README.md)
+[Final evaluation procedure](api.md#4-freeze-and-evaluate-final-data)
