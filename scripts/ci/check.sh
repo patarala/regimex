@@ -16,7 +16,7 @@ case "${1:-}" in
 
         work=$(mktemp -d)
         trap 'rm -rf -- "$work"' EXIT
-        uv build --no-build-isolation --out-dir "$work/dist"
+        uv build --python "$UV_PROJECT_ENVIRONMENT/bin/python" --no-build-isolation --out-dir "$work/dist"
         UV_PROJECT_ENVIRONMENT="$work/venv" uv sync --locked --no-default-groups --no-install-project
         uv pip install --python "$work/venv/bin/python" --no-deps "$work"/dist/*.whl
         source_root=$PWD
