@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from haproxy_rollout import Balancer
@@ -26,6 +26,7 @@ BUILDERS = {
     "admin-worker": "analysis-worker",
 }
 COMPOSE = ["docker", "compose", "--profile", "service"]
+ImageSource = Literal["build", "local", "registry"]
 
 
 def run(*args: str, project: bytes | None = None) -> None:
@@ -35,7 +36,7 @@ def run(*args: str, project: bytes | None = None) -> None:
     subprocess.run(command, input=project, check=True)
 
 
-def probe_project(roles: list[str], *, built: bool) -> tuple[bytes, dict[str, str]]:
+def probe_project(roles: list[str], *, image_source: ImageSource) -> tuple[bytes, dict[str, str]]:
     resolved = subprocess.check_output([*COMPOSE, "config", "--format", "json", *roles])
     # Compose's renderer escapes dollars everywhere. Its reader only expands
     # values, so restore literal keys (including label and environment names).
@@ -48,13 +49,19 @@ def probe_project(roles: list[str], *, built: bool) -> tuple[bytes, dict[str, st
     for role in roles:
         service = project["services"][role]
         image = service.get("image")
-        if not image and built:
+        if not image and image_source == "build":
             image = f"{project['name']}-{role}"
         if not image:
-            raise ValueError(f"{role} requires an explicit Compose image for --no-build.")
+            raise ValueError(f"{role} requires an explicit Compose image to use a prebuilt image.")
         platform = service.get("platform") or os.environ.get("DOCKER_DEFAULT_PLATFORM")
         if (image, platform) not in images:
             args = ["--platform", platform] if platform else []
+            if image_source == "registry":
+                # Pull the resolved reference directly. A service build recipe must
+                # never turn a failed registry fetch into a local build or fallback.
+                pull_command = ["docker", "image", "pull", *args, image]
+                print(shlex.join(pull_command), flush=True)
+                subprocess.run(pull_command, check=True)
             identity = subprocess.check_output(
                 ["docker", "image", "inspect", *args, "--format", "{{.Id}}", image],
                 text=True,
@@ -98,7 +105,9 @@ def replicas(roles: list[str], *, updated: dict[str, str] | None = None) -> dict
     return containers
 
 
-def update(roles: list[str], balancer: Balancer | None = None, *, no_build: bool = False) -> None:
+def update(
+    roles: list[str], balancer: Balancer | None = None, *, image_source: ImageSource = "build"
+) -> None:
     selected = [role for role in BUILDERS if role in roles]
 
     def check_listeners(draining: str | None = None) -> None:
@@ -140,10 +149,10 @@ def update(roles: list[str], balancer: Balancer | None = None, *, no_build: bool
             )
         previous.update(current)
 
-    if not no_build:
+    if image_source == "build":
         builders = dict.fromkeys(BUILDERS.get(role, "api") for role in selected)
         run("build", *builders)
-    project, probed_images = probe_project(selected, built=not no_build)
+    project, probed_images = probe_project(selected, image_source=image_source)
     for role in selected:
         run(
             "run",
@@ -191,9 +200,22 @@ def update(roles: list[str], balancer: Balancer | None = None, *, no_build: bool
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("roles", nargs="+", choices=BUILDERS, help="Service roles to update")
-    parser.add_argument(
-        "--no-build", action="store_true", help="Use the selected services' local images"
+    images = parser.add_mutually_exclusive_group()
+    images.add_argument(
+        "--no-build",
+        action="store_const",
+        const="local",
+        dest="image_source",
+        help="Use the selected services' existing local images",
     )
+    images.add_argument(
+        "--pull",
+        action="store_const",
+        const="registry",
+        dest="image_source",
+        help="Pull the selected services' images from the registry before probing them",
+    )
+    parser.set_defaults(image_source="build")
     parser.add_argument(
         "--haproxy-socket", type=Path, help="Roll both API listeners behind HAProxy"
     )
@@ -209,6 +231,6 @@ if __name__ == "__main__":
             socket_path = Path(os.environ["REGIMEX_HAPROXY_SOCKET"])
         balancer = Balancer(socket_path, args.drain_timeout) if socket_path is not None else None
         with balancer.lock() if balancer is not None else nullcontext():
-            update(args.roles, balancer, no_build=args.no_build)
+            update(args.roles, balancer, image_source=args.image_source)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         sys.exit(f"Component update stopped: {exc}")

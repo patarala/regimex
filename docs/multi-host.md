@@ -24,8 +24,9 @@ flowchart LR
    their advisory locks. Use the same schema on every node. The versioned store must support the
    [S3 guarantees](storage.md#s3-storage). SeaweedFS 4.48 over HTTPS is tested.
 2. On every node, install the same Regimex release and configure Compose
-   2.24.4 or later. Use one image tag across the installation. Build only
-   the images needed on each node, or load the corresponding prebuilt images.
+   2.24.4 or later. Distribute the same release
+   `images.env` to every node and [select it with your installation settings](deployment.md#choose-the-application-images).
+   Source builds use the same revision across machines.
 3. Put the application DSN in a private `database-dsn` file owned by container
    UID 10001. Use the database's certificate hostname and `sslmode=verify-full`.
    Install its trusted root as `database-ca.crt`. Supply the S3 credential
@@ -34,12 +35,11 @@ flowchart LR
    and an `api-ca.crt` for the readiness probe.
 4. On each node, put the following nonsecret settings in the deployment's
    `.env` or export them in the shell. Replace the example hostnames, prefix,
-   release tag and paths. Set `REGIMEX_BIND_ADDRESS` to the API node's private
+   addresses and paths. Set `REGIMEX_BIND_ADDRESS` to the API node's private
    interface address. Permit its HTTPS port from the load balancer.
 
 ```dotenv
 COMPOSE_FILE=compose.yaml:compose.s3.yaml:compose.cluster.yaml
-REGIMEX_IMAGE_TAG=release-1
 REGIMEX_SECRETS_DIR=/etc/regimex/secrets
 REGIMEX_PUBLIC_ORIGIN=https://regimex.example.org
 REGIMEX_BIND_ADDRESS=10.0.1.10
@@ -62,11 +62,13 @@ for backups and migrations. Moving from local objects requires a
 ## Start the assigned roles
 
 Run the migration once against the shared database. The overlay uses an
-external database and starts each role independently.
+external database and starts each role independently. The examples below use
+published images. For a source installation, replace each `pull --policy always`
+with `build` for the same services.
 
 ```sh
 docker compose --profile ops config --quiet
-docker compose build migrate ops
+docker compose --profile ops pull --policy always migrate ops
 docker compose run --rm migrate
 docker compose run --rm ops service storage-check
 ```
@@ -77,16 +79,17 @@ that the credentials, certificate and prefix on its node reach the versioned
 store. Substitute the local service name for `api` on worker hosts.
 
 ```sh
-docker compose --profile '*' run --build --rm --no-deps api service storage-check
+docker compose --profile api pull --policy always api
+docker compose --profile api run --rm --no-deps api service storage-check
 ```
 
-Run the following commands on the nodes assigned those roles.
+On each assigned node, prepare its role's image as above and start that profile.
 
 ```sh
-docker compose --profile api up --build -d --wait
-REGIMEX_ANALYSIS_REPLICAS=2 docker compose --profile analysis up --build -d --wait
-docker compose --profile training up --build -d --wait
-docker compose --profile maintenance up --build -d --wait
+docker compose --profile api up --no-build -d --wait
+REGIMEX_ANALYSIS_REPLICAS=2 docker compose --profile analysis up --no-build -d --wait
+docker compose --profile training up --no-build -d --wait
+docker compose --profile maintenance up --no-build -d --wait
 ```
 
 Keep at least one maintenance worker running for abandoned jobs and cleanup.
@@ -152,21 +155,3 @@ all acknowledged commits, including outstanding upload reservations. A standby
 that can lose committed transactions requires offline reconciliation with the
 S3 version inventory before writers resume. Test the specific database and
 object-store failover arrangements your installation uses.
-
-### What was exercised
-
-Two isolated Compose projects on one Docker Engine shared a private versioned
-SeaweedFS bucket and PostgreSQL 16. HAProxy routed HTTPS to both API nodes.
-The replica probe signed in on one node, used the same session on the other,
-replayed a submission, compared the JSON and HTML from both nodes, cancelled
-a second analysis and verified that signing out revoked the session on both.
-
-| Induced failure | Observed result |
-| --- | --- |
-| Stopped the first API and killed its worker during a 4,096-step analysis | The second node accepted the same idempotency key. Its worker completed attempt two. There was one operation, one analysis and one published report, 54 s after the interruption. |
-| Connected an API to a synchronous, read-only PostgreSQL standby | Liveness returned HTTP 200 and readiness returned 503. |
-| Fenced the primary while a new submission was waiting to commit, then promoted the standby | Retrying the key produced one completed analysis and one report in 25 s from interruption. Replaying an earlier acknowledged key returned its original ID. Its JSON result and stored HTML matched their original SHA-256 digests. |
-
-The timings include job processing. The worker drill used a 15-second stale
-attempt threshold, and the database drill used a manual promotion. Use your
-own hosts, network, provider and configured timeouts to measure recovery time.

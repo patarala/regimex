@@ -1,0 +1,48 @@
+name: Build a release platform
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        required: true
+      architecture:
+        type: string
+        required: true
+    outputs:
+      images:
+        description: Registry digests of the three tested native images
+        value: ${{ jobs.images.outputs.images }}
+
+jobs:
+  images:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      images: ${{ steps.stage.outputs.images }}
+    env:
+      REGIMEX_IMAGE_TAG: candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.architecture }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version-file: .python-version
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build native images and test backup and restore
+        run: |
+          docker compose --profile service --profile ops build api analysis-worker ops
+          python tests/support/compose_service_smoke.py --no-build
+      - name: Upload the tested images by platform
+        id: stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHITECTURE: ${{ inputs.architecture }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          refs=$(python scripts/release_images.py stage "ghcr.io/${GITHUB_REPOSITORY,,}" "$REGIMEX_IMAGE_TAG" "$ARCHITECTURE")
+          echo "images=$refs" >> "$GITHUB_OUTPUT"

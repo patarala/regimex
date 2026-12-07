@@ -15,13 +15,10 @@ import pytest
 from support import compose_service_smoke
 
 
-def test_smoke_download_checks_the_http_contract(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_smoke_download_checks_the_http_contract(tmp_path: Path) -> None:
     if shutil.which("openssl") is None:
         pytest.skip("openssl is required for the local HTTPS fixture")
     secrets = tmp_path / "secrets"
-    monkeypatch.setattr(compose_service_smoke, "owner", lambda path, uid: None)
     ca = compose_service_smoke.prepare_secrets(secrets, s3_credentials=None, s3_ca=None)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(secrets / "api.crt", secrets / "api.key")
@@ -95,18 +92,28 @@ def test_smoke_polling_keeps_the_receipt_bound_to_published_outputs(
             api.completed(receipt)
 
 
-@pytest.mark.parametrize("build", [False, True])
+@pytest.mark.parametrize("source", ["local", "build", "release"])
 def test_clean_engine_fetches_runtime_database_before_starting_services(
-    monkeypatch: pytest.MonkeyPatch, build: bool
+    monkeypatch: pytest.MonkeyPatch, source: str, tmp_path: Path
 ) -> None:
-    available = {"application"} if not build else set()
+    available = {"application"} if source == "local" else set()
     started: list[str] = []
 
     def engine(
         arguments: list[str], environment: dict[str, str], *, required: bool = True
     ) -> subprocess.CompletedProcess[bytes]:
+        if arguments[1:3] == ["run", "--rm"]:
+            assert "postgres" in available
+            available.add("private secrets")
+            return subprocess.CompletedProcess(arguments, 0, b"", b"")
+        if arguments[-3:] == ["config", "--images", "postgres"]:
+            return subprocess.CompletedProcess(arguments, 0, b"postgres:fixture", b"")
         action = arguments[2]
         if action == "build":
+            assert source == "build"
+            available.add("application")
+        elif action == "pull" and arguments[3:5] == ["--policy", "missing"]:
+            assert source == "release" and arguments[5:] == ["api", "analysis-worker", "ops"]
             available.add("application")
         elif action == "pull":
             assert arguments[3:] == ["postgres"]
@@ -123,7 +130,7 @@ def test_clean_engine_fetches_runtime_database_before_starting_services(
             return subprocess.CompletedProcess(arguments, 0, b"ready\n", b"")
         elif action == "up":
             # A build-stage cache cannot supply an absent runtime image.
-            assert available == {"application", "postgres"}
+            assert available == {"application", "postgres", "private secrets"}
             assert arguments[arguments.index("--pull") + 1] == "never"
             assert "--no-build" in arguments
             assert "--wait" in arguments and "--wait-timeout" in arguments
@@ -131,7 +138,12 @@ def test_clean_engine_fetches_runtime_database_before_starting_services(
         return subprocess.CompletedProcess(arguments, 0, b"", b"")
 
     monkeypatch.setattr(compose_service_smoke, "command", engine)
-    compose_service_smoke.start_services(["docker", "compose"], {}, build=build)
+    compose_service_smoke.start_services(
+        ["docker", "compose"],
+        {"REGIMEX_SECRETS_DIR": str(tmp_path)},
+        build=source == "build",
+        pull_release=source == "release",
+    )
     assert started == ["postgres", "maintenance-worker"]
 
 
@@ -146,6 +158,7 @@ def test_nonempty_image_mountpoints_stop_the_smoke_before_concurrent_start(
         output = b"invalid\n" if arguments[2] == "run" else b""
         return subprocess.CompletedProcess(arguments, 0, output, b"")
 
+    monkeypatch.setattr(compose_service_smoke, "assign_secret_owners", lambda *_: None)
     monkeypatch.setattr(compose_service_smoke, "command", engine)
     with pytest.raises(RuntimeError, match="mountpoints must be empty"):
         compose_service_smoke.start_services(["docker", "compose"], {}, build=False)
@@ -180,6 +193,7 @@ def test_bootstrap_with_existing_schema_is_rejected_before_migrations(
         inventory = b"5; 2615 2200 SCHEMA - public regimex\n" if "exec" in arguments else b""
         return subprocess.CompletedProcess(arguments, 0, inventory, b"")
 
+    monkeypatch.setattr(compose_service_smoke, "assign_secret_owners", lambda *_: None)
     monkeypatch.setattr(compose_service_smoke, "command", engine)
     with pytest.raises(RuntimeError, match="before migration"):
         compose_service_smoke.start_services(["docker", "compose"], {}, build=False)
@@ -187,6 +201,8 @@ def test_bootstrap_with_existing_schema_is_rejected_before_migrations(
 
 def test_smoke_environment_isolates_images_and_storage(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("REGIMEX_IMAGE_TAG", "production")
+    pinned = "registry.example.org/regimex-api@sha256:" + "a" * 64
+    monkeypatch.setenv("REGIMEX_API_IMAGE", pinned)
     monkeypatch.setenv("REGIMEX_S3_PREFIX", "test-bucket/base")
     monkeypatch.setenv("REGIMEX_S3_BUCKET", "test-bucket")
     monkeypatch.setenv("REGIMEX_ANALYSIS_REPLICAS", "32")
@@ -195,6 +211,7 @@ def test_smoke_environment_isolates_images_and_storage(monkeypatch: pytest.Monke
 
     environment = compose_service_smoke.smoke_environment("mine", build=True, s3=True)
     assert environment["REGIMEX_IMAGE_TAG"] == "mine"
+    assert "REGIMEX_API_IMAGE" not in environment
     assert environment["REGIMEX_S3_PREFIX"] == "test-bucket/base/mine"
     assert environment["REGIMEX_S3_BUCKET"] == "test-bucket"
     assert environment["DOCKER_CONTEXT"] == "ci"
@@ -203,7 +220,47 @@ def test_smoke_environment_isolates_images_and_storage(monkeypatch: pytest.Monke
 
     local = compose_service_smoke.smoke_environment("mine", build=False, s3=False)
     assert local["REGIMEX_IMAGE_TAG"] == "production"
+    assert local["REGIMEX_API_IMAGE"] == pinned
     assert "REGIMEX_S3_BUCKET" not in local
+
+
+def test_smoke_uses_the_release_file_over_host_image_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pins = {
+        "REGIMEX_API_IMAGE": "ghcr.io/owner/service-api@sha256:" + "a" * 64,
+        "REGIMEX_WORKER_IMAGE": "ghcr.io/owner/service-cpu@sha256:" + "b" * 64,
+        "REGIMEX_OPS_IMAGE": "ghcr.io/owner/service-ops@sha256:" + "c" * 64,
+    }
+    release = tmp_path / "images.env"
+    release.write_text("\n".join(f"{key}={value}" for key, value in pins.items()))
+    for key in pins:
+        monkeypatch.setenv(key, "old:local")
+
+    env = compose_service_smoke.smoke_environment("test", build=False, s3=False, images_env=release)
+    assert {key: env[key] for key in pins} == pins
+
+
+@pytest.mark.parametrize("mistake", ["missing", "duplicate", "foreign", "floating", "expansion"])
+def test_release_image_settings_reject_an_inexact_installation(
+    tmp_path: Path, mistake: str
+) -> None:
+    pin = "ghcr.io/owner/service@sha256:" + "a" * 64
+    lines = [f"{name}={pin}" for name in compose_service_smoke.IMAGE_VARIABLES]
+    if mistake == "missing":
+        lines.pop()
+    elif mistake == "duplicate":
+        lines.append(lines[0])
+    elif mistake == "foreign":
+        lines.append("COMPOSE_PROJECT_NAME=production")
+    elif mistake == "floating":
+        lines[0] = "REGIMEX_API_IMAGE=ghcr.io/owner/service:latest"
+    else:
+        lines[0] = f"REGIMEX_API_IMAGE=${{HOST_IMAGE}}@sha256:{'a' * 64}"
+    release = tmp_path / "images.env"
+    release.write_text("\n".join(lines))
+    with pytest.raises(ValueError, match="release image"):
+        compose_service_smoke.release_image_pins(release)
 
 
 def test_failed_worker_probe_history_distinguishes_timeout_without_exposing_output(
@@ -272,12 +329,6 @@ def test_mounted_secrets_work_with_private_host_umask(
     credentials.write_text("private fixture")
     provider_ca = tmp_path / "provider.crt"
     provider_ca.write_text("public fixture")
-    ownership: dict[str, int] = {}
-
-    def record_owner(path: Path, uid: int) -> None:
-        ownership[path.name] = uid
-
-    monkeypatch.setattr(compose_service_smoke, "owner", record_owner)
     previous = os.umask(0o077)
     try:
         ca = compose_service_smoke.prepare_secrets(
@@ -290,15 +341,42 @@ def test_mounted_secrets_work_with_private_host_umask(
     assert (mounts / "s3-ca.crt").read_text() == provider_ca.read_text()
     for name in ("api.crt", "api-ca.crt", "s3-ca.crt"):
         assert stat.S_IMODE((mounts / name).stat().st_mode) == 0o444
-    assert ownership == {
-        "s3-credentials": 10001,
-        "database-password": 999,
-        "application-password": 999,
-        "database-dsn": 10001,
-        "api.key": 10001,
+    private_files = {
+        "s3-credentials",
+        "database-password",
+        "application-password",
+        "database-dsn",
+        "api.key",
     }
-    for name in ownership:
+    for name in private_files:
         assert stat.S_IMODE((mounts / name).stat().st_mode) == 0o600
+
+    commands: list[list[str]] = []
+
+    def engine(args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[bytes]:
+        commands.append(args)
+        return subprocess.CompletedProcess(args, 0, b"postgres:fixture\n", b"")
+
+    monkeypatch.setattr(compose_service_smoke, "command", engine)
+    compose_service_smoke.assign_secret_owners(
+        ["docker", "compose"], {"REGIMEX_SECRETS_DIR": str(mounts)}
+    )
+    get_image, assign = commands
+    assert get_image[-3:] == ["config", "--images", "postgres"]
+    assert {arg for arg in assign if arg.endswith(":rw")} == {
+        f"{mounts / name}:/tmp/{name}:rw" for name in private_files
+    }
+    assert assign[assign.index("--cap-add") + 1] == "CHOWN"
+    assert assign[assign.index("--network") + 1] == "none"
+    assert assign[assign.index("-ec") + 1].splitlines() == [
+        "chown 999:999 database-password application-password",
+        'chown 10001:10001 "$@"',
+    ]
+    assert set(assign[assign.index("chown-smoke-secrets") + 1 :]) == {
+        "s3-credentials",
+        "database-dsn",
+        "api.key",
+    }
 
 
 def test_release_tcn_requires_the_pinned_manifest_and_architecture(tmp_path: Path) -> None:

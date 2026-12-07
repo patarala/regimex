@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+/images.env
 /.aws/
 /inputs/
 /var/

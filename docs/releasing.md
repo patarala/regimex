@@ -49,25 +49,8 @@ Git checkout.
 Saved models, reports and measurements describe the versions that produced
 them. Rebuild the relevant assets separately if their inputs or behavior change.
 
-### Register the routed model from a release archive
-
-If the archive includes `models/routed-experts-20261129` under `release/`,
-verify the archive and its contents, then run this command from the unpacked
-project with the service database and object store configured. Supply an
-administrator token for the workspace that should own the run.
-
-```sh
-uv run --locked --extra service --extra ml regimex service register-model \
-  --bundle release/models/routed-experts-20261129 \
-  --manifest-sha256 4ff9332da08f8218ba5ba95cd82fd690399ca7e94110b08439dad941b62913f3 \
-  --direction-quality release/evaluation/routed-experts-20261129/direction-quality.json \
-  --threads 1 --name "Routed TCN + Segment MoE · November calibration" \
-  --token-file var/credentials/admin.token
-```
-
-Open the training run printed by the command to inspect its independent scores.
-To use it for new analyses, choose **Use as default** in that run.
-To fit the architecture on another population, [start a training run](training.md).
+To use weights from a verified pack, [register the bundle](cli.md#choose-where-training-runs)
+and open its run in Training.
 
 ## Preview and verify
 
@@ -123,8 +106,8 @@ git diff -- pyproject.toml uv.lock
 ```
 
 `uv version` updates both the project version in `pyproject.toml` and its
-entry in `uv.lock`. Commit both with the [release notes](changes.md), including
-any upgrade order for the API, workers and database.
+entry in `uv.lock`. Commit both. Record any required migrations or deployment
+order in the [upgrade notes](changes.md).
 
 ### Review a candidate before publishing
 
@@ -138,8 +121,23 @@ publishing a tag. The maintainer can defer the release or request fixes. Keep
 the same unpublished version for compatible fixes, rerun the checks on the
 revised candidate and present the new commit for approval.
 
-After approval, fast-forward `main` and sign the tag `vMAJOR.MINOR.PATCH` on
-the approved commit recorded in `BUILD.json`. Deployment is a separate decision.
+After approval, fast-forward `main` and push a signed `vMAJOR.MINOR.PATCH` tag
+on the approved commit. The [release workflow](../.github/workflows/release.yml)
+verifies the tag signature, package version and membership in the history of
+`main`. It reuses a successful full CI run on the same commit from the
+matching release branch, or runs the checks itself. It then tests analysis,
+backup and restore on native Linux amd64 and arm64 runners.
+The images tested on each runner are the ones promoted to GHCR.
+
+A successful GitHub Release contains the source and distribution ZIP, its
+checksum and `images.env` with the three multi-platform image digests. The
+workflow can resume an unfinished draft. It requires package write access for
+the native image jobs, and package and release write access for the publication
+job. Packages must be readable by the target hosts. Protect the release tags
+with the same maintainer policy as `main`.
+
+Operators choose when each host [pulls the release](deployment.md#choose-the-application-images)
+and updates its roles.
 
 ### Package, contract and model versions
 

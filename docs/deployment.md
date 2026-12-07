@@ -5,12 +5,35 @@ BuildKit and Docker Compose. The S3 configuration requires Compose 2.24.4 or
 later. The service profile starts PostgreSQL 16, the HTTPS API and three
 workers. The ops profile provides administrative commands.
 
-The Dockerfile builds one wheel for all three application images. The API
-image serves requests and runs maintenance, the worker image adds the CPU model
-and report dependencies, and the ops image adds PostgreSQL backup and restore
-tools. Python, uv and PostgreSQL are pinned by digest. BuildKit caches locked
-dependencies across builds. To deploy independent API and worker hosts with
-external PostgreSQL and S3, follow the [multi-node guide](multi-host.md).
+The API image also runs migrations and maintenance. Analysis and training share
+the CPU worker image. The operator image includes the matching PostgreSQL backup
+and restore tools. For independent API and worker hosts with external PostgreSQL
+and S3, follow the [multi-node guide](multi-host.md).
+
+## Choose the application images
+
+Use the Compose files from the same revision as the images. For a release that
+includes `images.env`, download that file alongside the release archive. It pins
+all three images to registry digests. Docker selects the native Linux image on
+each host. With the installation settings in a separate `.env` file, run the
+following from the directory containing both files. If you configure the host
+entirely through exported variables, set `COMPOSE_ENV_FILES=$PWD/images.env`.
+
+```sh
+export COMPOSE_ENV_FILES="$PWD/.env,$PWD/images.env"
+docker compose --profile service --profile ops pull --policy always api analysis-worker ops
+```
+
+For a source checkout or an older release without image references, build locally
+with BuildKit. Use a distinct tag if several installations share the same engine.
+
+```sh
+export REGIMEX_IMAGE_TAG=$(git rev-parse --short=12 HEAD)
+docker compose --profile service --profile ops build api analysis-worker ops
+```
+
+For an unpacked source archive, set `REGIMEX_IMAGE_TAG` to the release version.
+Keep the chosen settings for startup, operator commands and upgrades.
 
 ## Secrets and TLS
 
@@ -73,7 +96,8 @@ its own header deadline because the application only sees completed headers.
 
 ## Start the service
 
-For a new installation, provision the files above. For object storage on S3,
+For a new installation, provision the [secrets](#secrets-and-tls) and
+[prepare the images](#choose-the-application-images). For object storage on S3,
 configure the [S3 profile](#s3-profile) before starting PostgreSQL and the service.
 To keep an existing registry, models and analyses, start with
 [moving the installation](#move-an-existing-installation-to-compose).
@@ -81,9 +105,8 @@ To keep an existing registry, models and analyses, start with
 ```sh
 export REGIMEX_SECRETS_DIR="$PWD/var/secrets"
 docker compose --profile service --profile ops config --quiet
-docker compose --profile service --profile ops build api analysis-worker ops
 docker compose --profile service pull postgres
-docker compose --profile service up --detach --wait
+docker compose --profile service up --no-build --detach --wait
 docker compose --profile service ps
 ```
 
@@ -118,36 +141,11 @@ into the workspace sign-in form.
 )
 ```
 
-To import a saved model, set `RELEASE_ROOT` to the absolute path of the
-verified, extracted archive. Run Compose from the directory and project that
-started the service so the operator can access its registry and token volume.
-For the routed model, mount the release assets read-only and attach its
-independent scores to the run.
-
-```sh
-model=routed-experts-20261129
-manifest_sha256=$(awk -v path="release/models/$model/manifest.json" '$2 == path {print $1}' "$RELEASE_ROOT/SHA256SUMS")
-docker compose --profile ops run --rm --no-deps -v "$RELEASE_ROOT/release:/assets:ro" ops \
-  service register-model --bundle "/assets/models/$model" --manifest-sha256 "$manifest_sha256" \
-  --direction-quality "/assets/evaluation/$model/direction-quality.json" \
-  --token-file /operator-output/admin.token
-```
-
-Open the printed training run to review the scores and choose **Use as default**.
-For an archive containing `release/models/tcn`, you can activate that bundle
-as the first model directly.
-
-```sh
-manifest_sha256=$(awk '$2 == "release/models/tcn/manifest.json" {print $1}' "$RELEASE_ROOT/SHA256SUMS")
-docker compose --profile ops run --rm --no-deps -v "$RELEASE_ROOT/release/models/tcn:/bundle:ro" ops \
-  service register-model --bundle /bundle --manifest-sha256 "$manifest_sha256" \
-  --token-file /operator-output/admin.token --activate
-```
-
-When replacing an active model, pass its current version ID as
-`--expected-previous` with `--activate`. To train and publish a candidate in
-this installation, use the [Training screen](training.md) or the
-[administrative API](api.md#administration).
+The installation starts with an empty model registry. An administrator can
+[train and publish a model](training.md) in the workspace or
+[register a verified local bundle](cli.md#choose-where-training-runs). For an
+operator container, bind-mount the bundle read-only and use
+`/operator-output/admin.token` as the token file.
 
 ## Move an existing installation to Compose
 
@@ -164,7 +162,7 @@ this installation, use the [Training screen](training.md) or the
    volumes. For S3, use a fresh prefix in a versioned bucket and the [S3 override](#s3-profile)
    on every command. Use the source schema name for all target processes.
    If it differs from the default `public`, set `REGIMEX_DATABASE_SCHEMA` in
-   the destination's Compose `.env` before restoring.
+   the destination's Compose `.env` before restoring. Prepare its images as above.
 4. Set `RECOVERY_DIR` to an absolute path containing a private copy of the
    backup directory named `backup` and a [target attestation](storage.md#stop-writers-before-maintenance)
    named `target-stopped.json`. Make both readable by the container's UID 10001.
@@ -173,7 +171,6 @@ this installation, use the [Training screen](training.md) or the
 
 ```sh
 export COMPOSE_PROJECT_NAME=regimex-target
-docker compose --profile service --profile ops build api analysis-worker ops
 docker compose --profile ops up --detach --wait postgres
 docker compose --profile ops run --rm --no-deps \
   --volume "$RECOVERY_DIR:/recovery:ro" ops service restore \
@@ -185,7 +182,7 @@ After restore succeeds, keep the same project name and run the following command
 The service profile applies migrations before starting the API and workers.
 
 ```sh
-docker compose --profile service up --detach --wait
+docker compose --profile service up --no-build --detach --wait
 docker compose --profile ops run --rm --no-deps ops service doctor
 ```
 
@@ -203,47 +200,29 @@ UTF-8 file owned by the service user. Choose separate object and work
 directories outside each other's trees. Use absolute paths when processes
 have different working directories.
 
-| Environment variable | Default |
-| --- | --- |
-| `REGIMEX_OBJECT_BACKEND` | `local` |
-| `REGIMEX_OBJECT_ROOT` / `REGIMEX_WORK_ROOT` | `var/objects` / `var/work` when started from source |
-| `REGIMEX_DATABASE_SCHEMA` | `public` |
-| `REGIMEX_PUBLIC_ORIGIN` | `https://localhost` when started from source |
-| `REGIMEX_SESSION_TTL_SECONDS` | 1,800 seconds, absolute expiry |
-| `REGIMEX_HTTP_HEADER_TIMEOUT_SECONDS` | 10 seconds; range 1–60 |
-| `REGIMEX_HTTP_BODY_TIMEOUT_SECONDS` | 30 seconds; range 1–300 |
-| `REGIMEX_HTTP_CONCURRENCY_LIMIT` | 8 active requests per API process, minimum 2. Workspace HTML, static assets and liveness bypass the limit. One additional slot is reserved for readiness when the ordinary slots are busy. |
-| `REGIMEX_HTTP_QUEUE_LIMIT` | 128 additional requests per API process may wait up to 2 s for an active slot. Set to 0 for immediate refusal. At most one active batch of large or streaming uploads may wait. |
-| `REGIMEX_HTTP_CONNECTION_LIMIT` | Defaults to the larger of 800 or active limit + queue limit + 24. Minimum explicit value 2. Uvicorn also counts idle keep-alive connections. The default allows 120 cold browser sessions with six sockets each. An explicit lower value can cause an HTTP 503 before the application sees the request. |
-| `REGIMEX_DATABASE_READ_POOL_SIZE` | Up to 8 PostgreSQL sessions per API process for frequent workspace reads. Allow additional database connections for writes, workers and health checks when sizing replicas. |
-| `REGIMEX_MAX_SESSIONS_PER_TOKEN` | 8 |
-| `REGIMEX_MAX_PENDING_PER_OWNER` / `REGIMEX_MAX_ADMIN_PENDING_PER_OWNER` | 8 / 4 |
-| `REGIMEX_MAX_GENERATION_EXPERIMENTS` | 128 |
-| `REGIMEX_MAX_TRAINING_SEEDS` / `REGIMEX_MAX_TRAINING_EPOCHS` | 8 / 1,000 |
-| `REGIMEX_MAX_TRAINING_UPDATES` | 32,000 successful updates per seed |
-| `REGIMEX_ANALYSIS_TIME_BUDGET_SECONDS` | 120 per attempt |
-| `REGIMEX_ANALYSIS_MEMORY_BUDGET_BYTES` / `REGIMEX_ANALYSIS_SCRATCH_BUDGET_BYTES` | 4 GiB / 128 MiB |
-| `REGIMEX_ADMIN_TIME_BUDGET_SECONDS` | 3,600 |
-| `REGIMEX_ADMIN_MEMORY_BUDGET_BYTES` / `REGIMEX_ADMIN_SCRATCH_BUDGET_BYTES` | 4 GiB / 4 GiB |
-| `REGIMEX_HEARTBEAT_SECONDS` / `REGIMEX_STALE_SECONDS` | 10 / 120; stale must allow at least three heartbeats |
-| `REGIMEX_MAX_OBJECT_BYTES` / `REGIMEX_MAX_STORE_BYTES` | 512 MiB / 4 GiB |
-| `REGIMEX_MAX_OWNER_STORAGE_BYTES` / `REGIMEX_MAX_INTEGRATION_STORAGE_BYTES` | 1 GiB per owner / 2 GiB per connection, including reservations |
-| `REGIMEX_CACHE_BUDGET_BYTES` | 512 MiB |
+The base Compose file inherits the host's available CPUs and memory. Each worker
+handles one task at a time. Scale analysis workers with `REGIMEX_ANALYSIS_REPLICAS`.
+Set `REGIMEX_ANALYSIS_WORKER_CPUS`, `REGIMEX_ANALYSIS_CPUSET` or
+`REGIMEX_ANALYSIS_WORKER_MEMORY` when you want a smaller per-worker allocation.
+To limit another role, set native Compose resource fields in an installation
+override. For example, on a dedicated API node:
 
-Compose forwards the variables referenced in [compose.yaml](../compose.yaml),
-including analysis budgets, integration limits and owner storage quotas.
-Other settings, such as `REGIMEX_MAX_GENERATION_EXPERIMENTS`, need an
-`environment` entry for the relevant services in a Compose override. Check
-the effective values with `docker compose --profile service --profile ops config`.
-Child memory limits apply to virtual address space. Requests must fit both
-application and container limits.
+```yaml
+services:
+  api:
+    cpus: '2'
+    mem_limit: 2g
+```
 
-Application containers run as UID 10001 and PostgreSQL runs as UID 999. Both
-use a read-only root, dropped capabilities, PID limits and bounded tmpfs.
-Each CPU worker handles one task at a time, with default 8 GiB RAM,
-2 CPUs and 5 GiB scratch. Size the host for both workers running together,
-PostgreSQL, the API and the maintenance worker. Operator jobs need additional headroom. Reserve disk space for the
-database, retained objects, container images and backups.
+The API still enforces admission, request deadlines and per-owner quotas.
+Analysis and training each have budgets for time, memory and scratch space.
+Configure the `REGIMEX_ANALYSIS_*_BUDGET_*` and `REGIMEX_ADMIN_*_BUDGET_*`
+settings in the deployment environment. The memory budget limits the child
+process's virtual address space. Allow additional container memory for its
+parent and libraries. `REGIMEX_WORK_TMPFS_SIZE` controls the worker and operator
+scratch mount. Leave space for concurrent jobs, PostgreSQL, images and backups.
+The [Compose configuration](../compose.yaml) lists forwarded settings.
+Inspect the deployed combination with `docker compose --profile service config`.
 
 For replica counts, worker CPU placement and multi-host constraints, see
 [scaling Regimex](architecture.md#scaling-regimex).
@@ -337,58 +316,28 @@ publication and does not test remote worker environments or prediction quality.
 For a change compatible with the running schema, queue payloads and saved data,
 open the new checkout with the deployment's Compose configuration. Keep the same
 project name (`COMPOSE_PROJECT_NAME` when set), secrets and storage configuration.
-Give each installation on a shared engine its own `REGIMEX_IMAGE_TAG`.
-For S3, keep `COMPOSE_FILE=compose.yaml:compose.s3.yaml` and the provider settings.
-Run one update at a time.
+For S3, keep the deployment's Compose overlays and provider settings. For a
+published release, point `COMPOSE_ENV_FILES` at the installation settings and
+the new release's `images.env`, then select the roles to update.
 
 ```sh
-# Web UI or HTTP handlers
-python3 deploy/update_components.py api
-
-# Training changes compatible with running analysis workers
-python3 deploy/update_components.py admin-worker
-
-# Training that writes a new model format (the new reader must also load existing models)
-python3 deploy/update_components.py analysis-worker admin-worker
-
-# Report format that requires a new reader
-# Backup and restore validate saved report metadata with the operator image.
-docker compose --profile ops build ops && python3 deploy/update_components.py api analysis-worker
+python3 deploy/update_components.py --pull api
 ```
 
-On a host that also trains models, prepare images on a separate machine of
-the same target platform. For an API-only release, build and export its image
-on the build machine using the release's Git commit as the tag.
-
-```sh
-export REGIMEX_IMAGE_TAG=$(git rev-parse --short=12 HEAD)
-docker compose --profile service build api
-docker image save --output /tmp/regimex-api.tar "regimex-api:$REGIMEX_IMAGE_TAG"
-```
-
-Transfer the archive to `/tmp/regimex-api.tar` on the service host. From the same release checkout,
-load it and run the update. The helper checks the local images and the database
-before replacing a process. It leaves the running version in service if an
-image is missing. When Compose or `DOCKER_DEFAULT_PLATFORM` selects a specific
-platform, inspecting that variant requires Docker Engine API 1.49 or later.
-For worker updates, also stage the corresponding `regimex-cpu` image. Set the
-HAProxy socket as described below when using two API listeners.
-[Docker image inspection options](https://docs.docker.com/reference/cli/docker/image/inspect/#options)
-
-```sh
-export REGIMEX_IMAGE_TAG=$(git rev-parse --short=12 HEAD)
-docker image load --input /tmp/regimex-api.tar
-python3 deploy/update_components.py --no-build api
-```
+`--pull` fetches each selected image for its configured platform before the
+schema probes. Use `--no-build` for images already on the host. Without either
+flag, the helper builds from the checkout.
+When Compose or `DOCKER_DEFAULT_PLATFORM` selects a specific platform, inspecting
+its image requires [Docker Engine API 1.49 or later](https://docs.docker.com/reference/cli/docker/image/inspect/#options).
 
 Select any combination of `api`, `analysis-worker`, `admin-worker` and
 `maintenance-worker` on a single-host deployment. For multiple nodes, use
 the [per-node rollout procedure](multi-host.md#route-and-verify-traffic).
-By default the helper builds each required image once. It checks the
-installed schema, queue schema and restore state using the resolved image ID before
-replacing a container. After replacement it checks the running container against
-that same ID. If someone retagged the image, the rollout stops. It preserves the current replica count of each selected
-role, including workers scaled with `--scale`. PostgreSQL keeps serving traffic.
+The helper checks the installed schema, queue schema and restore state using
+the resolved image ID before replacing a container. After replacement it checks
+the running container against that same ID. If someone retagged the image, the
+rollout stops. It preserves the current replica count of each selected role,
+including workers scaled with `--scale`. PostgreSQL keeps serving traffic.
 Compose recreates roles whose image or configuration changed, and waits up to
 three minutes for health. Before and after each replacement, the helper checks
 replica counts and detects concurrent replacement of other selected containers. It also verifies that every role updated
@@ -397,8 +346,9 @@ the command with the same image and configuration keeps healthy containers
 running. The singleton API can briefly drop requests, and queued work can wait
 while its workers restart.
 
-The analysis worker publishes saved HTML reports. For a new report format, update
-the API and the backup/restore image before the writer. Training and maintenance
+The analysis worker publishes saved HTML reports. For a new report format, stage
+the operator image and update the API before the analysis workers. For a new
+training format, update analysis workers before the training worker. Training and maintenance
 workers can keep running through a renderer change. For changes shared by multiple
 queues, include each affected worker. A rebuilt image tag can be shared by several
 roles. Their existing containers keep their original image. A later unscoped
@@ -407,8 +357,8 @@ For secret rotation that needs a new file mount, explicitly recreate each
 affected role as described in the [S3 profile](#s3-profile).
 
 On failure, inspect `docker compose --profile service ps --all` and
-`docker compose logs --tail 100 SERVICE` for the affected role. A failed build or
-schema probe leaves the current containers running. If a health check fails after
+`docker compose logs --tail 100 SERVICE` for the affected role. A failed pull,
+build or schema probe leaves the current containers running. If a health check fails after
 replacement, earlier roles can already be on the new image. Correct the failure
 and repeat the command. Docker may be restarting a failed container while the
 helper builds its replacement. For a role you explicitly stopped or paused,
@@ -440,14 +390,16 @@ hostname and port stay on the load balancer throughout future updates.
    Validate the configuration with `haproxy -c -f /etc/haproxy/haproxy.cfg` before
    reloading. Moving an existing direct public listener behind the balancer
    requires a one-time ingress cutover.
-3. Set the socket path in the deployment shell, then use the usual update command from the Compose project.
+3. Set the socket path in the deployment shell. With the new release's image
+   references configured, update both listeners from the Compose project.
 
 ```sh
 export REGIMEX_HAPROXY_SOCKET=/run/haproxy/admin.sock
-python3 deploy/update_components.py api
+python3 deploy/update_components.py --pull api
 ```
 
-A one-off command can pass `--haproxy-socket PATH` instead. Worker-only updates do not need the socket.
+A one-off command can pass `--haproxy-socket PATH` instead. For a source build,
+omit `--pull`. Worker-only updates do not need the socket.
 Keep HTTP routes and queue payloads compatible while both releases serve traffic.
 An open tab can load Training for the first time hours after the update. Keep browser
 module URLs, named exports, shared DOM IDs and session methods compatible with the
@@ -475,30 +427,9 @@ use the [multi-host rollout](multi-host.md#route-and-verify-traffic).
 Use this coordinated procedure for schema migrations or incompatible changes to
 operation payloads and stored data.
 
-Upgrading from `0018_imported_publication` to `0020_benchmark_checkpoint` adds
-training attempt history and indexes the existing benchmark journal. Allow time to verify the journal during
-migration. With local object storage, upgrade all processes that can write to
-the same storage directory before reopening intake. The first subsequent write
-counts the existing payloads. [Local storage accounting](storage.md#local-storage)
-
-The adaptive forest's validation curve is one such change. Earlier releases
-expect a single fit record when loading a forest bundle. Upgrade the API,
-workers and operator image before resuming forest training or importing
-tree-count measurements.
-
-For an installation moving from generator 4.0 to 4.1, pause submissions of
-dataset and automatic reference jobs until the API and administrative workers
-have been upgraded. New jobs pin their generator or annotation policy in the
-queue payload. The upgraded worker can finish jobs already queued under the
-previous policy.
-
-New preparations use automatic reference policies
-`retrospective-directions/4.2` and `exchange-and-drift/2.2`. Drain and
-upgrade the administrative workers before allowing the new API to submit
-reference generation or dataset preparation. Older workers cannot read
-these policy IDs. Existing references and fitted models retain their
-identities. Prepare new references to train or evaluate against the updated
-targets.
+Check the [version-specific upgrade notes](changes.md) for the required ordering
+of API, workers and data migrations. Before upgrading older database revisions,
+allow time to verify the existing journal and rebuild any storage indexes.
 
 Block intake, drain pending jobs, stop all writers and take a
 [coordinated backup](storage.md#backup-and-restore) with the current release
@@ -507,8 +438,9 @@ with the same Compose project name, secrets directory and storage configuration.
 If multiple installations share an engine, assign each its own `REGIMEX_IMAGE_TAG`
 to keep their locally built images separate.
 
-For an application upgrade on the existing PostgreSQL deployment, build the
-new images, run their migrations, then recreate the API and workers. Record the
+For an application upgrade on the existing PostgreSQL deployment,
+[prepare the new images](#choose-the-application-images), run their migrations,
+then recreate the API and workers. Record the
 intended replica counts before stopping the deployment. Set
 `REGIMEX_ANALYSIS_REPLICAS` to the desired analysis worker count and repeat
 any other manual `--scale SERVICE=COUNT` settings on the `up` command.
@@ -516,7 +448,6 @@ any other manual `--scale SERVICE=COUNT` settings on the `up` command.
 ```sh
 (
   set -e
-  docker compose --profile service --profile ops build api analysis-worker ops
   docker compose --profile service run --rm --no-deps migrate
   docker compose --profile service up --detach --wait --force-recreate --no-deps \
     api analysis-worker admin-worker maintenance-worker
@@ -589,17 +520,25 @@ processes outside Compose. Follow the [storage procedure](storage.md).
 
 ## Verify a container installation
 
+To exercise the images distributed with a release, run this from its matching
+checkout or unpacked source archive. The test reads all three digests from
+`images.env` and pulls any missing images on the local Docker Engine.
+
 ```sh
-python3.14 tests/support/compose_service_smoke.py
+python3.14 tests/support/compose_service_smoke.py --images-env images.env
 ```
+
+For a source build, omit `--images-env`. To test application images already
+tagged locally, pass `--no-build` and set `REGIMEX_IMAGE_TAG` to their tag
+(the default is `local`). The test requires OpenSSL and a local Docker Engine
+with access to the checkout and its temporary directory.
 
 The test runs an analysis with a small baseline, recreates the API and worker,
 then backs up the database and objects. It restores the backup into a second
 Compose project with fresh volumes. The original user token must open the
 saved report, and a new analysis using the restored active model must reproduce
-the predictions. The test removes both projects and its image tags. Use
-`--no-build` to reuse existing images. Docker and permission to assign
-secret-file ownership are required.
+the predictions. The test removes both projects and their volumes. When it
+builds images, it also removes the tags it created.
 
 To check the TCN you plan to deploy, place the verified
 [release asset pack](releasing.md#include-saved-models-examples-and-editable-documents)

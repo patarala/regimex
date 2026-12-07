@@ -1,0 +1,134 @@
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    if: ${{ !github.event.deleted }}
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      verified: ${{ steps.candidate.outputs.verified }}
+      tag_object: ${{ steps.tag.outputs.object }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the signed tag, package version and main history
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "v$version" ]]
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")"
+          git merge-base --is-ancestor HEAD origin/main
+          object=$(git rev-parse "refs/tags/$GITHUB_REF_NAME")
+          test "$(git cat-file -t "$object")" = tag
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)" = "$object"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object" --jq .verification.verified)" = true
+          echo "object=$object" >> "$GITHUB_OUTPUT"
+      - name: Look for a full CI run on the identical release candidate
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          verified=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f event=push -f status=success -f branch="release/${GITHUB_REF_NAME#v}" \
+            -f head_sha="$(git rev-parse HEAD)" -f per_page=1 --jq '.workflow_runs | length > 0') || verified=false
+          echo "verified=$verified" >> "$GITHUB_OUTPUT"
+
+  checks:
+    needs: version
+    if: needs.version.outputs.verified != 'true'
+    uses: ./.github/workflows/ci.yml
+    with:
+      full_checks: true
+      skip_container_check: true
+
+  qualify:
+    needs: [version, checks]
+    if: ${{ !cancelled() && needs.version.result == 'success' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require a successful full CI run for this revision
+        env:
+          PREVIOUS: ${{ needs.version.outputs.verified }}
+          CURRENT: ${{ needs.checks.result }}
+        run: '[[ "$CURRENT" == success || ( "$PREVIOUS" == true && "$CURRENT" == skipped ) ]]'
+
+  amd64:
+    needs: qualify
+    if: ${{ !cancelled() && needs.qualify.result == 'success' }}
+    uses: ./.github/workflows/release-platform.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      runner: ubuntu-24.04
+      architecture: amd64
+
+  arm64:
+    needs: qualify
+    if: ${{ !cancelled() && needs.qualify.result == 'success' }}
+    uses: ./.github/workflows/release-platform.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      runner: ubuntu-24.04-arm
+      architecture: arm64
+
+  publish:
+    needs: [version, amd64, arm64]
+    if: ${{ !cancelled() && needs.amd64.result == 'success' && needs.arm64.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version-file: .python-version
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the verified source and distribution archive
+        run: uv run --locked python scripts/build_release.py
+      - name: Prepare the release draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_TAG: ${{ needs.version.outputs.tag_object }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)" = "$VERIFIED_TAG"
+          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft); then
+            test "$draft" = true || { echo "This release is already published."; exit 1; }
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "$GITHUB_REF_NAME" --generate-notes
+          fi
+      - name: Publish image indexes and attach their digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AMD64_IMAGES: ${{ needs.amd64.outputs.images }}
+          ARM64_IMAGES: ${{ needs.arm64.outputs.images }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          python scripts/release_images.py publish "ghcr.io/${GITHUB_REPOSITORY,,}" "$GITHUB_REF_NAME" \
+            "$AMD64_IMAGES" "$ARM64_IMAGES" > "$RUNNER_TEMP/images.env"
+          gh release upload "$GITHUB_REF_NAME" release/build/*.zip release/build/*.zip.sha256 "$RUNNER_TEMP/images.env" --clobber
+          gh release edit "$GITHUB_REF_NAME" --draft=false

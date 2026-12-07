@@ -59,19 +59,24 @@ class Balancer:
         deadline = time.monotonic() + min(self.timeout, 5)
         while True:
             reply = self.command("show stat")
-            rows = csv.DictReader(io.StringIO(reply.removeprefix("# ")))
-            result = {}
+            rows = csv.reader(io.StringIO(reply.removeprefix("# ")))
+            result: dict[str, dict[str, str]] = {}
             required = ("status", "scur", "qcur", "weight", "check_status", "check_code", "addr")
-            columns = rows.fieldnames or []
+            columns = next(rows, [])
             if any(columns.count(field) != 1 for field in ("pxname", "svname", *required)):
                 raise ValueError("HAProxy statistics must identify each required column once.")
-            for row in rows:
-                name = row.get("svname")
-                if row.get("pxname") != "regimex_api" or name not in SERVERS.values():
+            for values in rows:
+                fields = dict(zip(columns, values, strict=False))
+                name = fields.get("svname")
+                if (
+                    fields.get("pxname") != "regimex_api"
+                    or name is None
+                    or name not in SERVERS.values()
+                ):
                     continue
-                if name in result or any(row.get(field) is None for field in required):
+                if name in result or any(field not in fields for field in required):
                     raise ValueError(f"Incomplete or duplicate HAProxy statistics for {name}.")
-                result[name] = row
+                result[name] = fields
             if set(result) != set(SERVERS.values()):
                 raise ValueError("HAProxy must expose both regimex_api servers, api-a and api-b.")
             # During a probe HAProxy prefixes its last status with '*' and clears the HTTP code.

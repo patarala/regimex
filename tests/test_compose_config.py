@@ -6,6 +6,7 @@ import runpy
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -42,6 +43,9 @@ def test_effective_compose_storage(compose: list[str], s3: bool) -> None:
         if not key.startswith(("REGIMEX_", "COMPOSE_"))
     }
     env.update(
+        REGIMEX_API_IMAGE="registry.example.org/regimex-api@sha256:" + "a" * 64,
+        REGIMEX_WORKER_IMAGE="registry.example.org/regimex-cpu@sha256:" + "b" * 64,
+        REGIMEX_OPS_IMAGE="registry.example.org/regimex-ops@sha256:" + "c" * 64,
         REGIMEX_DATABASE_SCHEMA="lab",
         REGIMEX_HTTPS_PORT="12443",
         REGIMEX_ANALYSIS_STOP_SECONDS="36",
@@ -70,6 +74,11 @@ def test_effective_compose_storage(compose: list[str], s3: bool) -> None:
         env=env,
     )
     services = json.loads(output)["services"]
+    for role in ("api", "api-standby", "migrate", "maintenance-worker"):
+        assert services[role]["image"] == env["REGIMEX_API_IMAGE"]
+    for role in ("analysis-worker", "admin-worker"):
+        assert services[role]["image"] == env["REGIMEX_WORKER_IMAGE"]
+    assert services["ops"]["image"] == env["REGIMEX_OPS_IMAGE"]
     api = services["api"]
     assert api["environment"]["REGIMEX_PUBLIC_ORIGIN"] == "https://localhost:12443"
     assert api["environment"]["REGIMEX_HTTP_CONCURRENCY_LIMIT"] == "6"
@@ -154,6 +163,42 @@ def test_update_builders_match_compose_image_tags(compose: list[str]) -> None:
     for role, builder in builders.items():
         assert services[builder]["build"]["target"] == ("api" if builder == "api" else "worker")
         assert services[role]["image"] == services[builder]["image"]
+
+
+def test_host_limits_and_application_budgets_are_independent(
+    compose: list[str], tmp_path: Path
+) -> None:
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("REGIMEX_", "COMPOSE_"))}
+    base = [*compose, "--profile", "*", "-f", "compose.yaml"]
+
+    def services(*args: str) -> dict[str, dict[str, Any]]:
+        project: dict[str, dict[str, dict[str, Any]]] = json.loads(
+            subprocess.check_output([*base, *args, "config", "--format", "json"], cwd=ROOT, env=env)
+        )
+        return project["services"]
+
+    for service in services("--env-file", os.devnull).values():
+        assert not service.get("cpus") and not service.get("mem_limit")
+        assert not service.get("cpuset")
+
+    settings = tmp_path / "host.env"
+    settings.write_text(
+        "REGIMEX_ANALYSIS_WORKER_CPUS=0.75\nREGIMEX_ANALYSIS_WORKER_MEMORY=3g\n"
+        "REGIMEX_ANALYSIS_CPUSET=0\nREGIMEX_WORK_TMPFS_SIZE=2g\n"
+        "REGIMEX_MAX_STORE_BYTES=8589934592\nREGIMEX_ADMIN_MEMORY_BUDGET_BYTES=536870912\n"
+    )
+    override = tmp_path / "host.yaml"
+    override.write_text("services:\n  api:\n    cpus: 1.5\n    mem_limit: 768m\n")
+    configured = services("--env-file", str(settings), "-f", str(override))
+    assert float(configured["api"]["cpus"]) == 1.5
+    assert int(configured["api"]["mem_limit"]) == 768 * 1024**2
+    worker = configured["analysis-worker"]
+    assert float(worker["cpus"]) == 0.75 and int(worker["mem_limit"]) == 3 * 1024**3
+    assert worker["cpuset"] == "0"
+    for role in STORE_CLIENTS:
+        assert configured[role]["environment"]["REGIMEX_MAX_STORE_BYTES"] == "8589934592"
+        assert configured[role]["environment"]["REGIMEX_ADMIN_MEMORY_BUDGET_BYTES"] == "536870912"
+    assert any("size=2g," in mount for mount in worker["tmpfs"])
 
 
 def test_cluster_roles_use_external_state_and_share_one_origin(compose: list[str]) -> None:

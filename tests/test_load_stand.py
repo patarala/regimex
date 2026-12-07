@@ -4,6 +4,7 @@ import json
 import os
 import runpy
 import subprocess
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -683,6 +684,29 @@ def test_parallel_phase_collectors_keep_one_acceptance_per_id(tmp_path: Path) ->
         list(executor.map(lambda _: collect(tmp_path, "parallel"), range(8)))
     records = (tmp_path / "jobs.jsonl").read_text().splitlines()
     assert len(records) == len(set(records)) == 149
+
+
+@pytest.mark.parametrize(
+    ("arguments", "next_check"),
+    [([], "supply --bundle"), (["--cpus", "2"], "exceeds the available CPU count (1)")],
+)
+def test_stand_default_fits_single_cpu_affinity(
+    arguments: list[str],
+    next_check: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    pytest.importorskip("psycopg")
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    stand = runpy.run_path(str(scripts / "load_stand.py"))["main"]
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {7})
+    monkeypatch.setitem(stand.__globals__, "delegated_parent", lambda _: tmp_path)
+    monkeypatch.setattr(sys, "argv", ["load_stand.py", "--bundle", str(tmp_path), *arguments])
+    with pytest.raises(SystemExit) as exit:
+        stand()
+    assert exit.value.code == 2 and next_check in capsys.readouterr().err
 
 
 def test_workspace_uses_the_effective_client_affinity_and_restores_the_server_affinity(

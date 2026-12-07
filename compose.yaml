@@ -5,26 +5,33 @@ x-database-environment: &database-environment
 x-service-environment: &service-environment
   <<: *database-environment
   REGIMEX_PUBLIC_ORIGIN: ${REGIMEX_PUBLIC_ORIGIN:-https://localhost:${REGIMEX_HTTPS_PORT:-8443}}
-  REGIMEX_HTTP_HEADER_TIMEOUT_SECONDS: ${REGIMEX_HTTP_HEADER_TIMEOUT_SECONDS:-10}
-  REGIMEX_HTTP_BODY_TIMEOUT_SECONDS: ${REGIMEX_HTTP_BODY_TIMEOUT_SECONDS:-30}
   REGIMEX_OBJECT_BACKEND: local
   REGIMEX_OBJECT_ROOT: /data/objects
   REGIMEX_WORK_ROOT: /work
-  REGIMEX_MAX_OBJECT_BYTES: "536870912"
-  REGIMEX_MAX_STORE_BYTES: "4294967296"
-  REGIMEX_MAX_OWNER_STORAGE_BYTES: ${REGIMEX_MAX_OWNER_STORAGE_BYTES:-1073741824}
-  REGIMEX_MAX_INTEGRATION_STORAGE_BYTES: ${REGIMEX_MAX_INTEGRATION_STORAGE_BYTES:-2147483648}
-  REGIMEX_CACHE_BUDGET_BYTES: "536870912"
-  REGIMEX_HEARTBEAT_SECONDS: "10"
-  REGIMEX_STALE_SECONDS: "120"
-  REGIMEX_ADMIN_MEMORY_BUDGET_BYTES: "4294967296"
-  REGIMEX_ADMIN_SCRATCH_BUDGET_BYTES: "4294967296"
-  REGIMEX_ANALYSIS_TIME_BUDGET_SECONDS: ${REGIMEX_ANALYSIS_TIME_BUDGET_SECONDS:-120}
-  REGIMEX_ANALYSIS_MEMORY_BUDGET_BYTES: ${REGIMEX_ANALYSIS_MEMORY_BUDGET_BYTES:-4294967296}
-  REGIMEX_ANALYSIS_SCRATCH_BUDGET_BYTES: ${REGIMEX_ANALYSIS_SCRATCH_BUDGET_BYTES:-134217728}
-  REGIMEX_INTEGRATION_REQUESTS_PER_MINUTE: ${REGIMEX_INTEGRATION_REQUESTS_PER_MINUTE:-600}
-  REGIMEX_INTEGRATION_SUBJECT_REQUESTS_PER_MINUTE: ${REGIMEX_INTEGRATION_SUBJECT_REQUESTS_PER_MINUTE:-120}
-  REGIMEX_INTEGRATION_MAX_PENDING: ${REGIMEX_INTEGRATION_MAX_PENDING:-32}
+  # Unset values use the same validated application defaults as the CLI.
+  REGIMEX_MAX_OBJECT_BYTES:
+  REGIMEX_MAX_STORE_BYTES:
+  REGIMEX_MAX_OWNER_STORAGE_BYTES:
+  REGIMEX_MAX_INTEGRATION_STORAGE_BYTES:
+  REGIMEX_CACHE_BUDGET_BYTES:
+  REGIMEX_HEARTBEAT_SECONDS:
+  REGIMEX_STALE_SECONDS:
+  REGIMEX_ANALYSIS_TIME_BUDGET_SECONDS:
+  REGIMEX_ANALYSIS_MEMORY_BUDGET_BYTES:
+  REGIMEX_ANALYSIS_SCRATCH_BUDGET_BYTES:
+  REGIMEX_ADMIN_TIME_BUDGET_SECONDS:
+  REGIMEX_ADMIN_MEMORY_BUDGET_BYTES:
+  REGIMEX_ADMIN_SCRATCH_BUDGET_BYTES:
+  REGIMEX_INTEGRATION_REQUESTS_PER_MINUTE:
+  REGIMEX_INTEGRATION_SUBJECT_REQUESTS_PER_MINUTE:
+  REGIMEX_INTEGRATION_MAX_PENDING:
+  REGIMEX_MAX_SUBJECTS_PER_INTEGRATION:
+  REGIMEX_MAX_PENDING_PER_OWNER:
+  REGIMEX_MAX_ADMIN_PENDING_PER_OWNER:
+  REGIMEX_MAX_GENERATION_EXPERIMENTS:
+  REGIMEX_MAX_TRAINING_SEEDS:
+  REGIMEX_MAX_TRAINING_EPOCHS:
+  REGIMEX_MAX_TRAINING_UPDATES:
 
 x-service-healthcheck: &service-healthcheck
   interval: 10s
@@ -46,7 +53,7 @@ x-service-common: &service-common
   volumes: [objects:/data]
   tmpfs:
     - /tmp:rw,noexec,nosuid,nodev,size=67108864,mode=1777
-    - /work:rw,nosuid,nodev,size=5368709120,uid=10001,gid=10001,mode=0700
+    - /work:rw,nosuid,nodev,size=${REGIMEX_WORK_TMPFS_SIZE:-5g},uid=10001,gid=10001,mode=0700
   pids_limit: 256
   stop_grace_period: 45s
   restart: unless-stopped
@@ -93,8 +100,6 @@ services:
       timeout: 5s
       retries: 20
       start_period: 20s
-    cpus: 1.0
-    mem_limit: 1g
     pids_limit: 128
     stop_grace_period: 45s
     restart: unless-stopped
@@ -102,7 +107,7 @@ services:
 
   migrate:
     <<: *service-common
-    image: regimex-api:${REGIMEX_IMAGE_TAG:-local}
+    image: ${REGIMEX_API_IMAGE:-regimex-api:${REGIMEX_IMAGE_TAG:-local}}
     build: {context: ., target: api}
     command: [service, migrate]
     restart: "no"
@@ -113,16 +118,18 @@ services:
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=67108864,mode=1777
       - /work:rw,nosuid,nodev,size=67108864,uid=10001,gid=10001,mode=0700
-    cpus: 0.5
-    mem_limit: 256m
 
   api: &api-service
     <<: *service-common
-    image: regimex-api:${REGIMEX_IMAGE_TAG:-local}
+    image: ${REGIMEX_API_IMAGE:-regimex-api:${REGIMEX_IMAGE_TAG:-local}}
     build: {context: ., target: api}
     environment:
       <<: *service-environment
-      REGIMEX_HTTP_CONCURRENCY_LIMIT: ${REGIMEX_HTTP_CONCURRENCY_LIMIT:-8}
+      REGIMEX_HTTP_HEADER_TIMEOUT_SECONDS:
+      REGIMEX_HTTP_BODY_TIMEOUT_SECONDS:
+      REGIMEX_HTTP_CONCURRENCY_LIMIT:
+      REGIMEX_SESSION_TTL_SECONDS:
+      REGIMEX_MAX_SESSIONS_PER_TOKEN:
       REGIMEX_DATABASE_READ_POOL_SIZE:
       REGIMEX_HTTP_QUEUE_LIMIT:
       REGIMEX_HTTP_CONNECTION_LIMIT:
@@ -136,8 +143,6 @@ services:
     healthcheck:
       <<: *service-healthcheck
       test: [CMD, regimex, service, health, --component, ready, --port, "8000", --ca-file, /run/secrets/api_ca]
-    cpus: 1.0
-    mem_limit: 2g
 
   api-standby:
     <<: *api-service
@@ -148,7 +153,7 @@ services:
 
   analysis-worker:
     <<: *service-common
-    image: regimex-cpu:${REGIMEX_IMAGE_TAG:-local}
+    image: ${REGIMEX_WORKER_IMAGE:-regimex-cpu:${REGIMEX_IMAGE_TAG:-local}}
     build: {context: ., target: worker}
     stop_grace_period: "${REGIMEX_ANALYSIS_STOP_SECONDS:-180}s"
     command: [service, worker, --queue, analysis, --stop-timeout-seconds, "${REGIMEX_ANALYSIS_STOP_SECONDS:-180}"]
@@ -156,25 +161,23 @@ services:
       <<: *service-healthcheck
       test: [CMD, regimex, service, health, --component, worker, --queue, analysis]
     scale: ${REGIMEX_ANALYSIS_REPLICAS:-1}
-    cpus: ${REGIMEX_ANALYSIS_WORKER_CPUS:-2.0}
+    cpus: ${REGIMEX_ANALYSIS_WORKER_CPUS:-0}
     cpuset: "${REGIMEX_ANALYSIS_CPUSET:-}"
-    mem_limit: ${REGIMEX_ANALYSIS_WORKER_MEMORY:-8g}
+    mem_limit: ${REGIMEX_ANALYSIS_WORKER_MEMORY:-0}
 
   admin-worker:
     <<: *service-common
-    image: regimex-cpu:${REGIMEX_IMAGE_TAG:-local}
+    image: ${REGIMEX_WORKER_IMAGE:-regimex-cpu:${REGIMEX_IMAGE_TAG:-local}}
     build: {context: ., target: worker}
     stop_grace_period: "${REGIMEX_ADMIN_STOP_SECONDS:-3660}s"
     command: [service, worker, --queue, admin, --stop-timeout-seconds, "${REGIMEX_ADMIN_STOP_SECONDS:-3660}"]
     healthcheck:
       <<: *service-healthcheck
       test: [CMD, regimex, service, health, --component, worker, --queue, admin]
-    cpus: 2.0
-    mem_limit: 8g
 
   maintenance-worker:
     <<: *service-common
-    image: regimex-api:${REGIMEX_IMAGE_TAG:-local}
+    image: ${REGIMEX_API_IMAGE:-regimex-api:${REGIMEX_IMAGE_TAG:-local}}
     build: {context: ., target: api}
     stop_grace_period: "${REGIMEX_MAINTENANCE_STOP_SECONDS:-45}s"
     command: [service, worker, --queue, maintenance, --stop-timeout-seconds, "${REGIMEX_MAINTENANCE_STOP_SECONDS:-45}"]
@@ -184,23 +187,18 @@ services:
     healthcheck:
       <<: *service-healthcheck
       test: [CMD, regimex, service, health, --component, worker, --queue, maintenance]
-      # The probe shares half a CPU with the maintenance scheduler during startup.
       timeout: 20s
-    cpus: 0.5
-    mem_limit: 256m
 
   ops:
     <<: *service-common
     profiles: [ops]
-    image: regimex-ops:${REGIMEX_IMAGE_TAG:-local}
+    image: ${REGIMEX_OPS_IMAGE:-regimex-ops:${REGIMEX_IMAGE_TAG:-local}}
     build: {context: ., target: ops}
     command: [service, --help]
     restart: "no"
     depends_on:
       postgres: {condition: service_healthy}
     volumes: [objects:/data, operator-output:/operator-output]
-    cpus: 2.0
-    mem_limit: 8g
 
 secrets:
   database_password:

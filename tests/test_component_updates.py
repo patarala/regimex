@@ -34,6 +34,8 @@ def rollout(
         "assert os.environ['COMPOSE_PROJECT_NAME'] == 'lab'\n"
         "if args[:2] == ['image', 'inspect']:\n"
         "    print('sha256:' + '1' * 64)\n"
+        "elif args[:2] == ['image', 'pull']:\n"
+        "    pass\n"
         "elif args[0] == 'inspect':\n"
         "    prior = open('calls.jsonl').read()\n"
         "    changed = os.environ['NEXT_STATES'] if '\"inspect\"' in prior else ''\n"
@@ -143,13 +145,18 @@ def test_failed_build_or_schema_probe_keeps_running_services(tmp_path: Path, fai
     assert all(args[0] != "up" for args in calls)
 
 
-def test_prebuilt_rollout_checks_only_selected_images_before_schema_probes(tmp_path: Path) -> None:
+@pytest.mark.parametrize("source", ["--no-build", "--pull"])
+def test_prebuilt_rollout_checks_only_selected_images_before_schema_probes(
+    tmp_path: Path, source: str
+) -> None:
+    cpu_ref = "example/cpu:release-2"
+    api_ref = "example/web:release-2"
     cpu = {
-        "image": "example/cpu:release-2",
+        "image": cpu_ref,
         "build": {"target": "worker"},
         "platform": "linux/amd64",
     }
-    api = {"image": "example/web:release-2", "build": {"target": "api"}}
+    api = {"image": api_ref, "build": {"target": "api"}}
     project = {
         "name": "lab",
         "services": {
@@ -164,19 +171,21 @@ def test_prebuilt_rollout_checks_only_selected_images_before_schema_probes(tmp_p
     roles = ["api", "analysis-worker", "admin-worker"]
     result, calls = rollout(
         tmp_path,
-        ["--no-build", *roles],
+        [source, *roles],
         states="\n".join(f"{r} False running" for r in roles),
         project=project,
     )
     assert result.returncode == 0, result.stderr
     actions = [c for c in calls if c[0] not in {"ps", "inspect"}]
-    assert actions[:3] == [
-        ["config", "--format", "json", *roles],
-        ["image", "inspect", "--format", "{{.Id}}", api["image"]],
-        ["image", "inspect", "--platform", "linux/amd64", "--format", "{{.Id}}", cpu["image"]],
-    ]
-    assert [a[0] for a in actions[3:]] == ["run"] * 3 + ["up"] * 3
-    for action in actions[3:]:
+    preflight = [["config", "--format", "json", *roles]]
+    for image, platform in ((api_ref, []), (cpu_ref, ["--platform", "linux/amd64"])):
+        if source == "--pull":
+            preflight.append(["image", "pull", *platform, image])
+        preflight.append(["image", "inspect", *platform, "--format", "{{.Id}}", image])
+    assert actions[: len(preflight)] == preflight
+    rollout_actions = actions[len(preflight) :]
+    assert [a[0] for a in rollout_actions] == ["run"] * 3 + ["up"] * 3
+    for action in rollout_actions:
         assert action[action.index("--pull") + 1] == "never"
     probes = json.loads((tmp_path / "probe-project.json").read_text())
     assert probes["name"] == project["name"] and probes["secrets"] == project["secrets"]
@@ -185,6 +194,27 @@ def test_prebuilt_rollout_checks_only_selected_images_before_schema_probes(tmp_p
         "image": "sha256:" + "1" * 64,
         "platform": "linux/amd64",
     }
+
+
+def test_failed_registry_fetch_keeps_all_running_containers(tmp_path: Path) -> None:
+    result, calls = rollout(
+        tmp_path,
+        ["--pull", "api", "analysis-worker"],
+        states="api False running\nanalysis-worker False running",
+        fail="image pull example/analysis-worker:local",
+    )
+    assert result.returncode and "compose failed" in result.stderr
+    assert [call[-1] for call in calls if call[:2] == ["image", "pull"]] == [
+        "example/api:local",
+        "example/analysis-worker:local",
+    ]
+    assert all(call[0] not in {"build", "run", "up"} for call in calls)
+
+
+def test_registry_and_local_only_modes_are_exclusive(tmp_path: Path) -> None:
+    result, calls = rollout(tmp_path, ["--pull", "--no-build", "api"], states="")
+    assert result.returncode and "not allowed" in result.stderr
+    assert not calls
 
 
 @pytest.mark.parametrize("reason", ["missing", "no_tag", "probe_failed"])
@@ -333,6 +363,22 @@ def test_haproxy_waits_for_a_completed_readiness_check(monkeypatch: pytest.Monke
     )
     monkeypatch.setattr(balancer, "command", lambda _: next(responses))
     balancer.verify_listeners({"api": "[::]:8443\n0.0.0.0:8443", "api-standby": "127.0.0.1:8444"})
+
+
+def test_haproxy_rejects_a_truncated_server_row_before_draining(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import runpy
+
+    balancer = runpy.run_path(str(SCRIPT.with_name("haproxy_rollout.py")))["Balancer"](Path("s"), 1)
+    stats = (
+        "# pxname,svname,status,weight,scur,qcur,check_status,check_code,addr\n"
+        "regimex_api,api-a,UP,1,1,0,L7OK,200\n"
+        "regimex_api,api-b,UP,1,1,0,L7OK,200,127.0.0.1:8444\n"
+    )
+    monkeypatch.setattr(balancer, "command", lambda _: stats)
+    with pytest.raises(ValueError, match=r"Incomplete.*api-a"):
+        balancer.servers()
 
 
 @pytest.mark.parametrize("failure", ["peer", "drain", "replace"])
@@ -484,7 +530,7 @@ def test_prebuilt_probe_preserves_resolved_compose_literals(
     monkeypatch.delenv("DOCKER_DEFAULT_PLATFORM", raising=False)
     with monkeypatch.context() as scoped:
         scoped.setattr(subprocess, "run", run_without_daemon)
-        probe, _ = runpy.run_path(str(SCRIPT))["probe_project"](["api"], built=False)
+        probe, _ = runpy.run_path(str(SCRIPT))["probe_project"](["api"], image_source="local")
     actual = json.loads(
         subprocess.check_output([*compose, "-f", "-", *config], input=probe, timeout=30)
     )

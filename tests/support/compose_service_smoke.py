@@ -1,6 +1,6 @@
 """Run an analysis, back it up and restore it into a fresh Compose project.
 
-Requires Docker and permission to assign secret files to the container users.
+Requires a local Docker Engine and OpenSSL.
 """
 
 import argparse
@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 type JSONValue = str | int | float | bool | list[JSONValue] | dict[str, JSONValue] | None
+IMAGE_VARIABLES = ("REGIMEX_API_IMAGE", "REGIMEX_WORKER_IMAGE", "REGIMEX_OPS_IMAGE")
 
 
 def text(value: dict[str, JSONValue], key: str) -> str:
@@ -107,18 +108,29 @@ def command(
     return result
 
 
-def owner(path: Path, uid: int) -> None:
-    if os.geteuid() == 0:
-        os.chown(path, uid, uid)
-    else:
-        subprocess.run(
-            ["sudo", "-n", "chown", f"{uid}:{uid}", str(path)],
-            check=True,
-            stdout=subprocess.DEVNULL,
-        )
+def release_image_pins(path: Path) -> dict[str, str]:
+    pins: dict[str, str] = {}
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, _, reference = line.partition("=")
+        if (
+            key not in IMAGE_VARIABLES
+            or key in pins
+            or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9./:_-]*@sha256:[0-9a-f]{64}", reference)
+        ):
+            raise ValueError(f"{path}:{number}: expected one digest-pinned release image")
+        pins[key] = reference
+    missing = sorted(set(IMAGE_VARIABLES) - pins.keys())
+    if missing:
+        raise ValueError(f"{path}: missing release image settings: {', '.join(missing)}")
+    return pins
 
 
-def smoke_environment(project: str, *, build: bool, s3: bool) -> dict[str, str]:
+def smoke_environment(
+    project: str, *, build: bool, s3: bool, images_env: Path | None = None
+) -> dict[str, str]:
     environment = {
         key: value
         for key, value in os.environ.items()
@@ -127,6 +139,12 @@ def smoke_environment(project: str, *, build: bool, s3: bool) -> dict[str, str]:
     environment["REGIMEX_IMAGE_TAG"] = (
         project if build else os.environ.get("REGIMEX_IMAGE_TAG", "local")
     )
+    if images_env is not None:
+        environment.update(release_image_pins(images_env))
+    elif not build:
+        for key in IMAGE_VARIABLES:
+            if key in os.environ:
+                environment[key] = os.environ[key]
     if s3:
         for key in ("REGIMEX_S3_ENDPOINT_URL", "REGIMEX_S3_REGION", "REGIMEX_S3_BUCKET"):
             if key in os.environ:
@@ -157,11 +175,17 @@ def remove_smoke_images(docker: str, project: str, environment: dict[str, str]) 
         command([docker, "image", "rm", *tags], environment)
 
 
-def start_services(compose: list[str], environment: dict[str, str], *, build: bool) -> None:
+def start_services(
+    compose: list[str], environment: dict[str, str], *, build: bool, pull_release: bool = False
+) -> None:
     """Prepare the application images and the pinned runtime database image."""
     command([*compose, "config", "--quiet"], environment)
     if build:
         command([*compose, "build", "api", "analysis-worker", "ops"], environment)
+    elif pull_release:
+        command(
+            [*compose, "pull", "--policy", "missing", "api", "analysis-worker", "ops"], environment
+        )
     # BuildKit's FROM postgres layer cache is not the daemon's runtime image store.
     # A clean engine still needs this image before the no-pull service startup.
     command([*compose, "pull", "postgres"], environment)
@@ -188,7 +212,59 @@ def compose_up(compose: list[str], environment: dict[str, str], *services: str) 
     )
 
 
+def assign_secret_owners(compose: list[str], environment: dict[str, str]) -> None:
+    # Let the engine map container UIDs into its user namespace. Mount only the
+    # disposable secret files, which keep mode 0600 throughout provisioning.
+    directory = Path(environment["REGIMEX_SECRETS_DIR"])
+    application_files = ["database-dsn", "api.key"]
+    if (directory / "s3-credentials").is_file():
+        application_files.append("s3-credentials")
+    database_files = ["database-password", "application-password"]
+    image = (
+        command([*compose, "config", "--images", "postgres"], environment).stdout.decode().strip()
+    )
+    if not image or len(image.splitlines()) != 1:
+        raise RuntimeError("The smoke project must resolve a single PostgreSQL image.")
+    mounts = [
+        argument
+        for name in (*application_files, *database_files)
+        for argument in ("--volume", f"{directory / name}:/tmp/{name}:rw")
+    ]
+    command(
+        [
+            compose[0],
+            "run",
+            "--rm",
+            "--pull",
+            "never",
+            "--network",
+            "none",
+            "--read-only",
+            "--cap-drop",
+            "ALL",
+            "--cap-add",
+            "CHOWN",
+            "--security-opt",
+            "no-new-privileges",
+            "--user",
+            "0:0",
+            "--workdir",
+            "/tmp",
+            *mounts,
+            "--entrypoint",
+            "/bin/sh",
+            image,
+            "-ec",
+            'chown 999:999 database-password application-password\nchown 10001:10001 "$@"',
+            "chown-smoke-secrets",
+            *application_files,
+        ],
+        environment,
+    )
+
+
 def start_empty_database(compose: list[str], environment: dict[str, str]) -> None:
+    assign_secret_owners(compose, environment)
     compose_up(compose, environment, "postgres")
     # Offline restore inspects this inventory before writing to a fresh deployment.
     inventory = command(
@@ -381,24 +457,21 @@ def prepare_secrets(secret_root: Path, *, s3_credentials: Path | None, s3_ca: Pa
     if s3_credentials is not None and s3_ca is not None:
         shutil.copyfile(s3_credentials, secret_root / "s3-credentials")
         (secret_root / "s3-credentials").chmod(0o600)
-        owner(secret_root / "s3-credentials", 10001)
         provider_ca = secret_root / "s3-ca.crt"
         shutil.copyfile(s3_ca, provider_ca)
         provider_ca.chmod(0o444)
     password, application_password = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-    for name, value, uid in (
-        ("database-password", password, 999),
-        ("application-password", application_password, 999),
+    for name, value in (
+        ("database-password", password),
+        ("application-password", application_password),
         (
             "database-dsn",
             f"postgresql://regimex:{application_password}@postgres:5432/regimex",
-            10001,
         ),
     ):
         path = secret_root / name
         path.write_text(value + "\n")
         path.chmod(0o600)
-        owner(path, uid)
     cert, tls_key = secret_root / "api.crt", secret_root / "api.key"
     subprocess.run(
         [
@@ -426,7 +499,6 @@ def prepare_secrets(secret_root: Path, *, s3_credentials: Path | None, s3_ca: Pa
         stderr=subprocess.DEVNULL,
     )
     tls_key.chmod(0o600)
-    owner(tls_key, 10001)
     cert.chmod(0o444)
     ca = secret_root / "api-ca.crt"
     shutil.copyfile(cert, ca)
@@ -623,10 +695,12 @@ def run(
     files: list[Path] | None,
     *,
     build: bool,
+    images_env: Path | None = None,
     s3_credentials: Path | None = None,
     s3_ca: Path | None = None,
     release_tcn: Path | None = None,
 ) -> None:
+    build = build and images_env is None
     expected_model = release_tcn_model(release_tcn) if release_tcn else None
     docker = shutil.which("docker")
     if docker is None:
@@ -642,7 +716,9 @@ def run(
         root = Path(temporary)
         if (s3_credentials is None) != (s3_ca is None):
             raise ValueError("S3 smoke requires both a credentials file and trusted CA")
-        environment = smoke_environment(project, build=build, s3=s3_credentials is not None)
+        environment = smoke_environment(
+            project, build=build, s3=s3_credentials is not None, images_env=images_env
+        )
         if files is None:
             files = [workspace / "compose.yaml"]
             if s3_credentials is not None:
@@ -663,7 +739,7 @@ def run(
         if build:
             resources.callback(remove_smoke_images, docker, project, environment)
         with disposable_project(project, compose, environment):
-            start_services(compose, environment, build=build)
+            start_services(compose, environment, build=build, pull_release=images_env is not None)
             ops = partial(run_operator, compose, environment)
             backend = "s3" if s3_credentials is not None else "local"
             storage = json.loads(ops("service", "storage-check"))
@@ -933,7 +1009,12 @@ def run(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compose-file", type=Path, action="append", dest="files")
-    parser.add_argument("--no-build", action="store_true")
+    parser.add_argument("--no-build", action="store_true", help="Reuse local application images.")
+    parser.add_argument(
+        "--images-env",
+        type=Path,
+        help="Test the three digests from a release images.env and pull missing images.",
+    )
     parser.add_argument("--s3-credentials-file", type=Path)
     parser.add_argument("--s3-ca-file", type=Path)
     parser.add_argument(
@@ -948,6 +1029,7 @@ if __name__ == "__main__":
     run(
         args.files,
         build=not args.no_build,
+        images_env=args.images_env,
         s3_credentials=args.s3_credentials_file,
         s3_ca=args.s3_ca_file,
         release_tcn=args.release_tcn,

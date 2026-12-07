@@ -1152,7 +1152,13 @@ def main():
         default=os.environ.get("REGIMEX_LOAD_CGROUP_PARENT"),
         help="delegated cgroup v2 directory with cpu and memory enabled for children",
     )
-    parser.add_argument("--cpus", type=int, default=2)
+    cpus = sorted(os.sched_getaffinity(0))
+    parser.add_argument(
+        "--cpus",
+        type=int,
+        default=min(2, len(cpus)),
+        help="logical CPUs (default: up to two available)",
+    )
     parser.add_argument("--memory-mib", type=int, default=3072)
     parser.add_argument("--rate-per-minute", type=int, default=6)
     parser.add_argument("--duration-seconds", type=int, default=120)
@@ -1179,9 +1185,8 @@ def main():
         parent_group = delegated_parent(options.cgroup_parent)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
-    cpus = sorted(os.sched_getaffinity(0))
     if options.cpus > len(cpus):
-        parser.error(f"only {len(cpus)} CPUs are available")
+        parser.error(f"--cpus {options.cpus} exceeds the available CPU count ({len(cpus)})")
     if not (ROOT / "scripts/load_timings.py").is_file():
         parser.error("the disposable stand requires the scripts/load_timings.py stage collector")
     try:
