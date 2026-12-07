@@ -2,8 +2,10 @@
 
 import math
 import zipfile
+from bisect import bisect_left
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from functools import cache
 from itertools import pairwise
 from pathlib import Path
 
@@ -49,31 +51,6 @@ def max_nodes_per_tree(max_depth: int) -> int:
     return min((1 << (max_depth + 1)) - 1, 2 * int(1 / _MIN_LEAF_FRACTION) - 1)
 
 
-def _partition(prefix: Floats, size: int, width: int, penalty: float) -> list[int]:
-    # Greedy binary splits give each observation a data-dependent context. A
-    # refinement pass lets a split move after its neighboring piece is found.
-    cuts = [0, size]
-    pending = [(0, size)]
-    while pending:
-        left, right = pending.pop()
-        options = np.arange(left + width, right - width + 1)
-        if not len(options):
-            continue
-        residual = line_residuals(prefix, left, options) + line_residuals(prefix, options, right)
-        choice = int(residual.argmin())
-        if float(line_residuals(prefix, left, right)) - residual[choice] > penalty:
-            cut = int(options[choice])
-            cuts.append(cut)
-            pending.extend(((left, cut), (cut, right)))
-    cuts.sort()
-    for index in range(1, len(cuts) - 1):
-        left, right = cuts[index - 1], cuts[index + 1]
-        options = np.arange(left + width, right - width + 1)
-        residual = line_residuals(prefix, left, options) + line_residuals(prefix, options, right)
-        cuts[index] = int(options[residual.argmin()])
-    return cuts
-
-
 def _describe(values: Floats, scale: float) -> tuple[float, ...]:
     present = np.isfinite(values)
     x = np.flatnonzero(present).astype(np.float64)
@@ -110,12 +87,43 @@ def _greedy_partitions(
     prefix: Floats, start: int, config: AnalysisConfig, noise_variance: float
 ) -> tuple[list[int], ...]:
     size = len(prefix) - 1
-    return tuple(
-        _partition(
-            prefix, size, config.min_duration, float(multiplier * np.log1p(size)) * noise_variance
-        )
-        for multiplier in _PENALTIES
+    width = config.min_duration
+    penalties = tuple(
+        float(multiplier * np.log1p(size)) * noise_variance for multiplier in _PENALTIES
     )
+    partitions = tuple([0, size] for _ in penalties)
+
+    @cache
+    def best_cut(left: int, right: int) -> tuple[int, float]:
+        options = np.arange(left + width, right - width + 1)
+        errors = line_residuals(prefix, left, options) + line_residuals(prefix, options, right)
+        choice = int(errors.argmin())
+        return int(options[choice]), float(errors[choice])
+
+    # The best cut of a span is independent of the penalty. A scale reaches
+    # a child only if its penalty was strictly below the gain at every ancestor.
+    pending = [(0, size, len(penalties))]
+    while pending:
+        left, right, levels = pending.pop()
+        if right - left < 2 * width:
+            continue
+        whole = float(line_residuals(prefix, left, right))
+        if whole <= penalties[0]:  # Even a split with zero residual cannot qualify.
+            continue
+        cut, error = best_cut(left, right)
+        accepted = bisect_left(penalties, whole - error, 0, levels)
+        if accepted:
+            for cuts in partitions[:accepted]:
+                cuts.append(cut)
+            pending.extend(((left, cut, accepted), (cut, right, accepted)))
+
+    # Refinement is sequential within each scale: moving the previous cut
+    # changes the span used for the next search.
+    for cuts in partitions:
+        cuts.sort()
+        for index in range(1, len(cuts) - 1):
+            cuts[index], _ = best_cut(cuts[index - 1], cuts[index + 1])
+    return partitions
 
 
 def features(
@@ -133,8 +141,13 @@ def features(
             variance = noise**2
         except OverflowError:
             variance = math.inf  # No finite reduction in residual error can justify a split.
+        descriptions: dict[tuple[int, int], tuple[float, ...]] = {}
         for level, cuts in enumerate(partition(prefix, start, config, variance)):
-            pieces = [_describe(log_price[a:b], scale) for a, b in pairwise(cuts)]
+            pieces = []
+            for a, b in pairwise(cuts):
+                if (a, b) not in descriptions:
+                    descriptions[a, b] = _describe(log_price[a:b], scale)
+                pieces.append(descriptions[a, b])
             first = level * _PIECE_WIDTH
             for i, (a, b) in enumerate(pairwise(cuts)):
                 # A shallow piece between two sustained moves in the same direction

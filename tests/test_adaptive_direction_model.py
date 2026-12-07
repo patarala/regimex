@@ -66,6 +66,49 @@ def test_local_fit_rejects_settings_outside_the_weight_codec(
         adaptive.fit(values, labels, trees=trees, max_depth=depth)
 
 
+def test_greedy_scales_refine_each_nested_partition_separately() -> None:
+    np = pytest.importorskip("numpy")
+    from regimex.backends.adaptive_forest import _greedy_partitions
+    from regimex.backends.price_segments import PriceBlock, profile_blocks
+    from regimex.directions import AnalysisConfig
+
+    steps = np.arange(128)
+    prices = np.interp(
+        steps, [0, 20, 40, 58, 79, 100, 127], [0, 0.07, -0.04, 0.01, 0.004, -0.11, -0.06]
+    )
+    prices += 0.005 * np.sin(steps)
+    prices[::11] = np.nan
+    config = AnalysisConfig(min_duration=8)
+    ((_, _, prefix, _),) = profile_blocks([PriceBlock(0, prices, np.diff(prices))], config)
+    assert _greedy_partitions(prefix, 0, config, 0.009**2) == (
+        [0, 20, 36, 57, 77, 85, 99, 128],
+        [0, 22, 44, 77, 99, 128],
+        [0, 28, 91, 128],
+    )
+
+
+def test_greedy_scale_rejects_an_exactly_tied_split() -> None:
+    np = pytest.importorskip("numpy")
+    from regimex.backends.adaptive_forest import _greedy_partitions
+    from regimex.backends.price_segments import PriceBlock, line_residuals, profile_blocks
+    from regimex.directions import AnalysisConfig
+
+    prices = np.array([0.0, 0.0, 1.0, 1.0])
+    config = AnalysisConfig(min_duration=2)
+    ((_, _, prefix, _),) = profile_blocks([PriceBlock(0, prices, np.diff(prices))], config)
+    # The only split has zero residual; set the middle penalty exactly to its gain.
+    gain = float(line_residuals(prefix, 0, 4))
+    factor = float(12 * np.log1p(4))
+    variance = gain / factor
+    assert variance * factor == gain
+    assert _greedy_partitions(prefix, 0, config, variance) == ([0, 2, 4], [0, 4], [0, 4])
+    assert _greedy_partitions(prefix, 0, config, float(np.nextafter(variance, 0))) == (
+        [0, 2, 4],
+        [0, 2, 4],
+        [0, 4],
+    )
+
+
 def test_multiscale_forest_separates_price_level_from_sustained_movement() -> None:
     np = pytest.importorskip("numpy")
     from regimex.backends.multiscale_segments import _measure
