@@ -95,6 +95,7 @@ def fit_temporal_updates[Network: nn.Module](
     class_weights = torch.tensor(len(labels) / (3 * counts), dtype=torch.float32)
     weights = _interval_weights(targets, training.offsets, interval_weight_power)
     weights *= _boundary_weights(targets, training.offsets)
+    validation_updates = set(policy.validation_updates)
     best_state: dict[str, Tensor] | None = None
     best_score, best_seed = -1.0, policy.seeds[0]
     history: list[dict[str, JsonValue]] = []
@@ -135,7 +136,7 @@ def fit_temporal_updates[Network: nn.Module](
                     "padding_rows": batch.targets.numel() - real_rows,
                     "eligible_rows": eligible,
                 }
-                if update in policy.validation_updates:
+                if update in validation_updates:
                     measurements = score_temporal_checkpoint(
                         model, validation, scorer, check_budget
                     )

@@ -126,7 +126,7 @@ def _partitions(
     """Fit the requested scales jointly on a bounded grid, then refine cuts at single steps."""
     size = len(prefix) - 1
     width = config.min_duration
-    if size < 2 * width:
+    if size < 2 * width or prefix[-1, 0] < 2 * config.minimum_observations:
         return [[0, size] for _ in scales]
     with np.errstate(over="ignore"):
         scaled_noise = math.sqrt(config.boundary_penalty) * noise * math.sqrt(math.log(size))
@@ -140,20 +140,27 @@ def _partitions(
     covered = (
         known >= size * required_fraction if legacy_coverage else known / size >= required_fraction
     )
-    if (
-        known >= config.minimum_observations
-        and covered
-        and (prefix[-1, 5] == 0 or line_residuals(prefix, 0, size) <= min(penalties))
-    ):
-        return [[0, size] for _ in scales]
+    active = np.ones(len(scales), dtype=np.bool_)
+    if known >= config.minimum_observations and covered:
+        unsplit = 0.0 if prefix[-1, 5] == 0 else float(line_residuals(prefix, 0, size))
+        active = ~(unsplit <= penalties)
+        if not active.any():
+            return [[0, size] for _ in scales]
     # At most 512 interior candidates keep the dynamic program bounded on long exports.
     stride = max(2, math.ceil(size / 512))
     inside = np.arange((-start) % stride, size, stride)
     nodes = np.r_[0, inside[(inside >= width) & (inside <= size - width)], size]
     required_prices = _required_prices(size, config, legacy_coverage)
-    parents = _best_predecessors(prefix, nodes, width, stride, required_prices, penalties)
+    parents = iter(
+        _best_predecessors(prefix, nodes, width, stride, required_prices, penalties[active])
+    )
     results = []
-    for previous in parents:
+    refined: dict[tuple[int, ...], list[int]] = {}
+    for needs_search in active:
+        if not needs_search:
+            results.append([0, size])
+            continue
+        previous = next(parents)
         i = len(nodes) - 1
         cuts = [size]
         while i:
@@ -161,7 +168,12 @@ def _partitions(
             cuts.append(int(nodes[i]))
         cuts.reverse()
         if len(cuts) > 2:
-            _refine_cuts(prefix, cuts, width, stride, required_prices)
+            coarse = tuple(cuts)
+            if coarse in refined:
+                cuts = refined[coarse].copy()
+            else:
+                _refine_cuts(prefix, cuts, width, stride, required_prices)
+                refined[coarse] = cuts
         results.append(cuts)
     return results
 
@@ -171,6 +183,28 @@ def _refine_cuts(prefix: Floats, cuts: list[int], width: int, stride: int, requi
     coarse = np.asarray(cuts)
     offsets = np.arange(-stride, stride + 1)
     positions = np.clip(coarse[:, None] + offsets, 0, coarse[-1])
+    if len(cuts) == 3:
+        # Only one row of the previous-cut grid and one column of the next
+        # grid are ever read. With one cut all the other pairs would be discarded.
+        for i in range(1, len(cuts) - 1):
+            left, right = cuts[i - 1], cuts[i + 1]
+            options = positions[i]
+            lengths = options - left
+            remaining = right - options
+            left_moments = prefix[options] - prefix[left]
+            right_moments = prefix[right] - prefix[options]
+            costs = line_residuals_from_moments(left_moments.T) + line_residuals_from_moments(
+                right_moments.T
+            )
+            eligible = (
+                (lengths >= width)
+                & (remaining >= width)
+                & (left_moments[:, 0] >= required[np.maximum(lengths, 0)])
+                & (right_moments[:, 0] >= required[np.maximum(remaining, 0)])
+            )
+            costs[~eligible] = np.inf
+            cuts[i] = int(options[costs.argmin()])
+        return
     # Tabulate each adjacent pair once. The middle column is the coarse grid.
     # A preceding cut already moved, while the following cut is still on that grid.
     # Bound temporary moment arrays to a few thousand adjacent candidate pairs.
@@ -211,7 +245,9 @@ def _measure(values: Floats) -> tuple[float, float, float, float]:
     x = (x - x.mean()) / (len(values) - 1)
     y = y - y.mean()
     slope, fit = line_fit(x, y)
-    if len(y) < 4:
+    variation = float(y @ y)
+    threshold = (1 - fit) * variation - 1e-14 * max(variation, 1e-18)
+    if len(y) < 4 or threshold <= 0:
         return slope, fit, slope, fit
     # Quantiles cover gradual transitions. Large innovations supply exact candidates
     # for discrete price changes whose position falls between two quantiles.
@@ -223,12 +259,12 @@ def _measure(values: Floats) -> tuple[float, float, float, float]:
     sy = np.cumsum(y)[cuts - 1]
     inv = 1 / cuts + 1 / (len(y) - cuts)
     xx = np.maximum(x @ x - sx * sx * inv, 1e-24)
-    yy = np.maximum(y @ y - sy * sy * inv, 0.0)
+    yy = np.maximum(variation - sy * sy * inv, 0.0)
     xy = x @ y - sx * sy * inv
     explained = xy**2 / xx
     residual = np.maximum(0.0, yy - explained)
     best = int(residual.argmin())
-    if residual[best] >= (1 - fit) * (y @ y) - 1e-14 * max(float(y @ y), 1e-18):
+    if residual[best] >= threshold:
         return slope, fit, slope, fit
     return (
         slope,
@@ -240,6 +276,8 @@ def _measure(values: Floats) -> tuple[float, float, float, float]:
 
 def _support(moves: Floats, fits: Floats) -> Floats:
     """Pool adjacent slopes while their sign agrees and their fits remain credible."""
+    if not np.any(moves[1:] * moves[:-1] > 0):
+        return moves + moves - moves
 
     def cumulative(movement: Floats, fit: Floats) -> Floats:
         sums = movement.copy()

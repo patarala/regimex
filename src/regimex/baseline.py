@@ -11,6 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 from pydantic import JsonValue
 
+from regimex.contracts import MAX_STEPS
 from regimex.directions import DIRECTION_NAMES
 from regimex.features import DoubleArray, FloatArray, IntArray
 from regimex.model_contracts import HistoryCallback, SelectionEvaluator, score_checkpoint
@@ -98,6 +99,7 @@ def _dense_window_statistics(
     summands = minima = maxima = values
     if observed_only:
         dtype = np.float64
+    if observed_only and np.any(values[:, channels // 2 :]):
         known = _observed_channels(values)
         summands = np.where(known, values, np.float32(0))
         minima = np.where(known, values, np.float32(np.inf))
@@ -164,6 +166,19 @@ def _fill_sequence_aggregates(
     check_budget: Callable[[], None] | None,
 ) -> None:
     width = values.shape[1] * 4
+    if (
+        check_budget is None
+        and 1 < len(values) <= MAX_STEPS
+        and values.dtype == np.float32
+        and accumulation_dtype == np.float64
+        and np.all(values.view(np.uint32) == values[0].view(np.uint32))
+    ):
+        # A binary32 significand has 24 bits. Even MAX_STEPS identical terms
+        # sum exactly in binary64, so every nonempty window has the same summary.
+        summary = _statistics(values[:1], summaries.observed_only, accumulation_dtype)
+        for column in range(0, output.shape[1], width):
+            output[:, column : column + width] = summary
+        return
     centers = np.asarray(steps, dtype=np.int64)
     consecutive = steps.step == 1 if isinstance(steps, range) else np.all(np.diff(centers) == 1)
     # NumPy reduces a contiguous time axis differently (e.g. a one-column feature matrix).

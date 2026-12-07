@@ -1,7 +1,7 @@
 """Checkpoint records shared by epoch-trained models."""
 
 from itertools import groupby
-from typing import Literal, cast
+from typing import Literal
 
 from pydantic import Field
 
@@ -36,6 +36,7 @@ def validate_epoch_selection(
     repeat_outcomes: tuple[RepeatOutcome, ...],
 ) -> None:
     outcomes = []
+    selected: tuple[int, int, float] | None = None
     for seed, entries in groupby(history.epochs, key=lambda entry: entry.seed):
         checkpoints = ValidationCheckpoints()
         reason = None
@@ -61,17 +62,11 @@ def validate_epoch_selection(
                 seed=seed, step=last_epoch, best_step=checkpoints.best_step, reason=reason
             )
         )
+        if selected is None or checkpoints.best_score > selected[2]:
+            selected = (seed, checkpoints.best_step, checkpoints.best_score)
     if tuple(row.seed for row in outcomes) != policy.seeds:
         raise ValueError(f"{architecture} history seeds differ from the configured search")
     if repeat_outcomes and repeat_outcomes != tuple(outcomes):
         raise ValueError(f"{architecture} repeat outcomes disagree with the validation history")
-    best = max(
-        (entry for entry in history.epochs if entry.validation_segment_macro_f1 is not None),
-        key=lambda entry: cast(float, entry.validation_segment_macro_f1),
-    )
-    if (validation.selected_seed, validation.selected_epoch, validation.score) != (
-        best.seed,
-        best.epoch,
-        best.validation_segment_macro_f1,
-    ):
+    if (validation.selected_seed, validation.selected_epoch, validation.score) != selected:
         raise ValueError(f"{architecture} selection disagrees with the validation history")

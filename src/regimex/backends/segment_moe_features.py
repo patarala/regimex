@@ -47,6 +47,8 @@ def _block_evidence(values: Floats, version: SegmentFeatureVersion) -> Float32Ar
     prices = (
         values[np.isfinite(values)] if version == SegmentFeatureVersion.OBSERVED_PRICES else values
     )
+    if len(prices) < 3 or np.all(prices == prices[0]):
+        return np.zeros(BLOCK_FEATURE_COUNT, dtype=np.float32)
     features: list[float] = []
     for lag in RETURN_LAGS:
         changes = prices[lag:] - prices[:-lag]

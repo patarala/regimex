@@ -204,6 +204,15 @@ def temporal_price_features(
     """Price context for one completed instrument, including centered windows."""
     price, returns = channels.astype(np.float64).T
     observed = np.isfinite(price)
+    if not observed.any() and np.isnan(channels).all():
+        names = feature_names(side_slopes)
+        width = len(names) // 2
+        result = np.empty((len(price), len(names)), dtype=np.float32)
+        for i, name in enumerate(names[:width]):
+            coverage = name.endswith("_coverage")
+            result[:, i] = 0.0 if coverage else np.nan
+            result[:, width + i] = not coverage
+        return result
     standardized = np.full(len(price), np.nan)
     scale = np.full(len(price), np.nan)
     if observed.any():
@@ -312,9 +321,13 @@ def _prediction_batch(
 ) -> tuple[Tensor, Tensor]:
     require_prepared_inputs(sequences)
     lengths = sequences.offsets[selected + 1] - sequences.offsets[selected]
-    values = np.zeros(
-        (len(selected), int(lengths.max()), sequences.values.shape[1]), dtype=np.float32
-    )
+    width = int(lengths.max())
+    if np.all(lengths == width) and (len(selected) == 1 or np.all(np.diff(selected) == 1)):
+        start = sequences.offsets[selected[0]]
+        stop = sequences.offsets[selected[-1] + 1]
+        values = sequences.values[start:stop].reshape(len(selected), width, -1).copy()
+        return torch.from_numpy(values), torch.from_numpy(lengths)
+    values = np.zeros((len(selected), width, sequences.values.shape[1]), dtype=np.float32)
     for row, index in enumerate(selected):
         start, stop = sequences.offsets[index : index + 2]
         values[row, : stop - start] = sequences.values[start:stop]
@@ -341,7 +354,8 @@ def predict_tcn(
             for row, index in enumerate(selected):
                 start, stop = sequences.offsets[index : index + 2]
                 result[start:stop] = probabilities[row, : stop - start]
-    result /= result.sum(axis=1, keepdims=True)
+    sideways, growth, decline = result.T
+    result /= (sideways + growth + decline)[:, None]
     return result
 
 
@@ -368,6 +382,16 @@ def _interval_weights(targets: IntArray, offsets: IntArray, power: float) -> Flo
         for start, stop in pairwise(offsets):
             labels = targets[start:stop]
             boundaries = np.concatenate(([0], np.flatnonzero(np.diff(labels)) + 1, [len(labels)]))
+            if len(boundaries) >= 16:
+                # The scalar power and the float32 cast are part of the training codec.
+                # Runs of equal length receive exactly the same weight.
+                lengths = np.diff(boundaries)
+                distinct, indices = np.unique(lengths, return_inverse=True)
+                factors = np.array(
+                    [(len(labels) / length) ** power for length in distinct], np.float32
+                )
+                weights[start:stop] = np.repeat(factors[indices], lengths)
+                continue
             for left, right in pairwise(boundaries):
                 weights[start + left : start + right] = (len(labels) / (right - left)) ** power
         weights /= weights[targets >= 0].mean()
@@ -412,13 +436,21 @@ def _boundary_weights(targets: IntArray, offsets: IntArray) -> FloatArray:
     for start, stop in pairwise(offsets):
         labels = targets[start:stop]
         eligible = labels >= 0
-        edges = np.diff(np.r_[False, eligible, False].astype(np.int8))
-        for left, right in zip(
-            np.flatnonzero(edges == 1), np.flatnonzero(edges == -1), strict=True
-        ):
-            changes = np.flatnonzero(np.diff(labels[left:right])) + left + 1
-            for boundary in changes:
-                weights[start + max(left, boundary - 4) : start + min(right, boundary + 4)] = 2.0
+        changes = np.flatnonzero(eligible[1:] & eligible[:-1] & (labels[1:] != labels[:-1])) + 1
+        if not len(changes):
+            continue
+        gaps = np.r_[-1, np.flatnonzero(~eligible), len(labels)]
+        next_gap = gaps.searchsorted(changes)
+        lefts = np.maximum(gaps[next_gap - 1] + 1, changes - 4)
+        rights = np.minimum(gaps[next_gap], changes + 4)
+        if len(changes) < 16:
+            for left, right in zip(lefts, rights, strict=True):
+                weights[start + left : start + right] = 2.0
+        else:
+            # A position is covered if more neighborhoods have started than ended.
+            events = np.bincount(lefts, minlength=len(labels) + 1)
+            events -= np.bincount(rights, minlength=len(labels) + 1)
+            weights[start:stop][events[:-1].cumsum() > 0] = 2.0
     return weights
 
 
@@ -432,14 +464,17 @@ def _supervised_loss(
     """Fit directions while smoothing only within a known training direction."""
     eligible = targets >= 0
     effective = class_weights[targets.clamp_min(0)] * eligible * sample_weights
-    if not bool(effective.sum() > 0):
+    weight_sum = effective.sum()
+    if not bool(weight_sum > 0):
         raise ValueError("supervised batch requires positive eligible target weight")
     losses = functional.cross_entropy(
         logits.transpose(1, 2), targets, weight=class_weights, ignore_index=-1, reduction="none"
     )
-    loss = (losses * sample_weights).sum() / effective.sum()
+    loss = (losses * sample_weights).sum() / weight_sum
+    if not smoothing:
+        return loss
     within_direction = eligible[:, 1:] & eligible[:, :-1] & (targets[:, 1:] == targets[:, :-1])
-    if smoothing and bool(within_direction.any()):
+    if bool(within_direction.any()):
         log_probabilities = logits.log_softmax(dim=2)
         changes = (
             (log_probabilities[:, 1:] - log_probabilities[:, :-1].detach())

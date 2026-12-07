@@ -11,7 +11,7 @@ from numpy.typing import NDArray
 from torch import Tensor, nn
 
 from regimex.backends.multiscale_segments import profile_partition
-from regimex.backends.price_segments import PriceBlock, observed_prices, piece_evidence
+from regimex.backends.price_segments import PriceBlock, block_noise, observed_prices, piece_evidence
 from regimex.contracts import Observation
 from regimex.directions import DIRECTION_NAMES, AnalysisConfig
 from regimex.evaluation import probabilities_valid
@@ -76,18 +76,15 @@ def _block_features(
     known = executed & np.isfinite(prices)
     signal = np.where(known, prices, np.nan)
     y = np.where(known, prices, 0.0)
-    moments = np.column_stack((known, step * known, y, step**2 * known, step * y, y**2))
-    prefix = np.vstack((np.zeros(6), moments.cumsum(axis=0)))
+    moments = np.stack((known, step * known, y, step**2 * known, step * y, y**2))
+    prefix = np.zeros((size + 1, 6), order="F")
+    np.cumsum(moments, axis=1, out=prefix[1:].T)
     cuts = [0, size]
     if known.sum() >= 2 * analysis.minimum_observations:
         # Carried prices establish block availability. Only execution prices may
         # supply support for a split in this second, observation-only partition.
         profile = analysis.model_copy(update={"minimum_price_coverage": 1 / size})
-        moves = np.diff(signal)
-        moves = moves[np.isfinite(moves)]
-        noise = analysis.noise_floor
-        if len(moves):
-            noise = max(noise, float(1.4826 * np.median(np.abs(moves - np.median(moves)))))
+        noise = block_noise(np.diff(signal), analysis.noise_floor)
         cuts = profile_partition(prefix, start, profile, noise)
     pieces = np.array([_piece_features(signal[a:b], known[a:b]) for a, b in pairwise(cuts)])
     neighbors = np.pad(pieces, ((2, 2), (0, 0)))
@@ -97,10 +94,16 @@ def _block_features(
         block[left:right, _WINDOWS_END] = np.minimum(local_steps - left, 64) / 64
         block[left:right, _WINDOWS_END + 1] = np.minimum(right - local_steps - 1, 64) / 64
 
+    # Clipping the endpoints repeats the first and last prefix rows. All four
+    # centered windows can read views of one padded prefix.
+    padding = _RADII[-1]
+    padded = np.pad(prefix, ((padding, padding), (0, 0)), mode="edge")
     for i, radius in enumerate(_RADII):
         starts = np.maximum(0, step - radius)
         stops = np.minimum(size, step + radius + 1)
-        count, x, y, xx, xy, yy = (prefix[stops] - prefix[starts]).T
+        before = padding - radius
+        after = padding + radius + 1
+        count, x, y, xx, xy, yy = (padded[after : after + size] - padded[before : before + size]).T
         denominator = np.maximum(count, 1)
         x_spread = xx - x * x / denominator
         y_spread = yy - y * y / denominator

@@ -61,13 +61,23 @@ def profile_blocks(
         size = len(log_price)
         x = np.arange(size, dtype=np.float64) * present
         y = np.where(present, log_price, 0.0)
-        moments = np.column_stack((present, x, y, x * x, x * y, y * y))
-        prefix = np.vstack((np.zeros(6), moments.cumsum(axis=0)))
-        diff = diff[np.isfinite(diff)]
-        noise = config.noise_floor
-        if len(diff):
-            noise = max(noise, 1.4826 * float(np.median(np.abs(diff - np.median(diff)))))
-        yield start, log_price, prefix, noise
+        # Each column accumulates independently in chronological order.
+        prefix = np.empty((size + 1, 6), order="F")
+        prefix[0] = 0
+        prefix[1:, 0], prefix[1:, 1], prefix[1:, 2] = present, x, y
+        np.multiply(x, x, out=prefix[1:, 3])
+        np.multiply(x, y, out=prefix[1:, 4])
+        np.multiply(y, y, out=prefix[1:, 5])
+        np.cumsum(prefix[1:], axis=0, out=prefix[1:])
+        yield start, log_price, prefix, block_noise(diff, config.noise_floor)
+
+
+def block_noise(changes: Floats, floor: float) -> float:
+    finite = changes[np.isfinite(changes)]
+    # A strict majority of zeros fixes both the median and its absolute deviation.
+    if not len(finite) or 2 * np.count_nonzero(finite) < len(finite):
+        return floor
+    return max(floor, 1.4826 * float(np.median(np.abs(finite - np.median(finite)))))
 
 
 def line_residuals(prefix: Floats, start: int | Ints, stop: int | Ints) -> Floats:

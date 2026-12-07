@@ -29,7 +29,7 @@ from regimex.backends.segment_moe_layout import (
     SEGMENT_FEATURE_COUNT,
 )
 from regimex.backends.segment_moe_network import SegmentMoE
-from regimex.contracts import StrictModel
+from regimex.contracts import MAX_STEPS, StrictModel
 from regimex.directions import DIRECTION_NAMES, AnalysisConfig
 from regimex.evaluation import probabilities_valid
 from regimex.features import DoubleArray, IntArray
@@ -173,8 +173,22 @@ class SegmentTable:
             contexts = self.contexts[start:stop].to(device)
             blocks = self.blocks[start:stop].to(device)
             probabilities = network(contexts, blocks).to(device="cpu", dtype=torch.float64).numpy()
-            for (left, right), prob in zip(self.spans[start:stop], probabilities, strict=True):
-                result[left:right] = prob
+            spans = self.spans[start:stop]
+            lefts, rights = spans.T
+            # Bound the temporary repeat to one instrument grid. Long spans
+            # can fill the destination directly without an expanded copy.
+            if (
+                len(spans) >= 16
+                and len(probabilities) == len(spans)
+                and 0 <= lefts[0] <= rights[-1] <= self.row_count
+                and rights[-1] - lefts[0] <= MAX_STEPS
+                and np.array_equal(lefts[1:], rights[:-1])
+                and np.all(rights >= lefts)
+            ):
+                result[lefts[0] : rights[-1]] = np.repeat(probabilities, rights - lefts, axis=0)
+            else:
+                for (left, right), prob in zip(spans, probabilities, strict=True):
+                    result[left:right] = prob
         probabilities_valid(result, self.row_count)
         return result
 
@@ -246,21 +260,35 @@ class TrainingSegments:
     def from_table(cls, table: SegmentTable, labels: IntArray) -> TrainingSegments:
         # Prefix differences count known labels in each variable-length segment.
         observed = labels[:, None] == np.arange(len(DIRECTION_NAMES))
-        prefix = np.zeros((len(labels) + 1, len(DIRECTION_NAMES)), dtype=np.int64)
-        np.cumsum(observed, axis=0, out=prefix[1:])
         starts, stops = table.spans.T
-        counts = prefix[stops] - prefix[starts]
+        if (
+            len(starts)
+            and starts[0] == 0
+            and stops[-1] == len(labels)
+            and np.array_equal(starts[1:], stops[:-1])
+            and np.all(stops > starts)
+        ):
+            counts = np.add.reduceat(observed, starts, axis=0, dtype=np.int64)
+        else:
+            prefix = np.zeros((len(labels) + 1, len(DIRECTION_NAMES)), dtype=np.int64)
+            np.cumsum(observed, axis=0, out=prefix[1:])
+            counts = prefix[stops] - prefix[starts]
         if not counts.sum(axis=0).all():
             raise ValueError("Segment MoE requires training segments for all three directions")
         labeled_steps = counts.sum(axis=1)
         keep = labeled_steps > 0
-        distribution = counts[keep] / labeled_steps[keep, None]
+        if keep.all():
+            contexts, blocks = table.contexts.clone(), table.blocks.clone()
+        else:
+            contexts, blocks = table.contexts[keep], table.blocks[keep]
+            counts, labeled_steps = counts[keep], labeled_steps[keep]
+        distribution = counts / labeled_steps[:, None]
         # Square-root weighting keeps long segments informative without drowning out short regimes.
         return cls(
-            table.contexts[keep],
-            table.blocks[keep],
+            contexts,
+            blocks,
             torch.tensor(distribution, dtype=torch.float32),
-            torch.tensor(np.sqrt(labeled_steps[keep]), dtype=torch.float32),
+            torch.tensor(np.sqrt(labeled_steps), dtype=torch.float32),
         )
 
 

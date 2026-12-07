@@ -59,6 +59,7 @@ def validate_update_selection(
     if len(history.updates) != len(policy.seeds) * policy.updates:
         raise ValueError("TCN update history does not complete every seed's budget")
     batches = (sequence_count + policy.batch_size - 1) // policy.batch_size
+    validation_updates = set(policy.validation_updates)
     selected: UpdateRecord | None = None
     best_score = -1.0
     for seed_index, seed in enumerate(policy.seeds):
@@ -80,7 +81,7 @@ def validate_update_selection(
                 raise ValueError("TCN update history has invalid seed, pass or batch accounting")
             previous_pass, previous_batch = entry.pass_index, entry.batch_in_pass
             scored = entry.validation_segment_macro_f1 is not None
-            if scored != (update in policy.validation_updates):
+            if scored != (update in validation_updates):
                 raise ValueError("TCN update validation differs from its configured schedule")
             score = entry.validation_segment_macro_f1
             if score is not None:

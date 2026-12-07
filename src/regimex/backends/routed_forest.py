@@ -209,7 +209,7 @@ class UtilityForest:
             self.offsets.shape != (parameters.trees + 1,)
             or self.offsets[0] != 0
             or self.offsets[-1] != count
-            or np.any(np.diff(self.offsets) <= 0)
+            or np.any(self.offsets[1:] <= self.offsets[:-1])
             or any(
                 a.shape != (count,) for a in (self.left, self.right, self.feature, self.threshold)
             )
@@ -221,6 +221,11 @@ class UtilityForest:
             )
         ):
             raise ValueError("Invalid utility forest arrays")
+        if count == parameters.trees:
+            # With one node per tree every root must be a leaf.
+            if np.any(self.feature != -2) or np.any(self.left != -1) or np.any(self.right != -1):
+                raise ValueError("Invalid utility forest tree topology")
+            return
         for first, stop in pairwise(self.offsets):
             if stop - first > (1 << (parameters.max_depth + 1)) - 1:
                 raise ValueError("Utility forest exceeds its configured depth")
@@ -293,8 +298,6 @@ class UtilityForest:
         parameters: RoutedExpertsParameters,
         seed: int,
     ) -> Self:
-        from sklearn.ensemble import ExtraTreesRegressor  # type: ignore[import-untyped]
-
         if (
             not len(x)
             or x.shape != (len(x), FEATURE_COUNT)
@@ -311,6 +314,24 @@ class UtilityForest:
             raise ValueError(
                 "Router training requires finite observations and positive group weights"
             )
+        if (
+            not np.any(y)
+            and weights.max() <= 1
+            and x.min() >= -np.finfo(np.float32).max
+            and x.max() <= np.finfo(np.float32).max
+        ):
+            # With zero utility for every action each root has zero impurity.
+            trees = parameters.trees
+            return cls(
+                np.arange(trees + 1, dtype=np.int64),
+                np.full(trees, -1, dtype=np.int64),
+                np.full(trees, -1, dtype=np.int64),
+                np.full(trees, -2, dtype=np.int64),
+                np.full(trees, -2.0),
+                np.zeros((trees, len(MIXTURE_WEIGHTS))),
+            )
+        from sklearn.ensemble import ExtraTreesRegressor  # type: ignore[import-untyped]
+
         model = ExtraTreesRegressor(
             n_estimators=parameters.trees,
             max_depth=parameters.max_depth,

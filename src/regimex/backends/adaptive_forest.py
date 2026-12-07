@@ -217,6 +217,16 @@ class DirectionContextModel:
             values = x.astype(np.float32, copy=False)
         if not np.isfinite(values).all():
             raise ValueError("Forest features must be representable as float32")
+        if len(self.columns) == len(self.offsets) and np.all(self.columns[self.offsets] < 0):
+            # Every tree votes from its root for every row, in the same tree order.
+            totals = np.zeros(3)
+            visited = 0
+            for count in tree_counts:
+                for root in self.offsets[visited:count]:
+                    totals += self.votes[root]
+                yield np.broadcast_to(totals / count, (len(values), 3)).copy()
+                visited = count
+            return
         changes = np.flatnonzero(np.any(values[1:] != values[:-1], axis=1)) + 1
         lengths = None
         if len(changes) < len(values) - 1:
@@ -343,7 +353,7 @@ class DirectionContextModel:
             or not 1 <= len(self.offsets) <= _MAX_TREES
             or (trees is not None and len(self.offsets) != trees)
             or self.offsets[0] != 0
-            or np.any(np.diff(self.offsets) <= 0)
+            or np.any(self.offsets[1:] <= self.offsets[:-1])
             or self.offsets[-1] >= n
             or self.children.shape != (n, 2)
             or self.thresholds.shape != (n,)
@@ -399,23 +409,33 @@ def training_rows(x: Floats, targets: Ints) -> ForestTrainingRows:
         or not np.isfinite(x).all()
     ):
         raise ValueError("Expected aligned finite training rows and direction targets")
-    if targets.dtype != np.int64 or np.any((targets < -1) | (targets > 2)):
+    if targets.dtype != np.int64 or targets.min(initial=-1) < -1:
         raise ValueError("Expected original-grid direction targets or -1 for unavailable steps")
-    if not len(targets):
-        return ForestTrainingRows(np.empty((0, _WIDTH + 1)), targets, np.empty(0))
+    largest = targets.max(initial=-1)
+    if largest > 2:
+        raise ValueError("Expected original-grid direction targets or -1 for unavailable steps")
+    if largest < 0:
+        return ForestTrainingRows(np.empty((0, _WIDTH + 1)), targets[:0], np.empty(0))
     boundaries = targets[1:] != targets[:-1]
     label_starts = np.r_[0, np.flatnonzero(boundaries) + 1]
     lengths = np.diff(label_starts, append=len(targets))
-    point_weights = np.repeat(np.clip(np.sqrt(128 / lengths), 0.5, 2.0), lengths)
     changes = boundaries | np.any(x[1:] != x[:-1], axis=1)
     starts = np.r_[0, np.flatnonzero(changes) + 1]
     counts = np.diff(starts, append=len(targets))
     keep = targets[starts] >= 0
     selected = starts[keep]
+    weights = np.clip(np.sqrt(128 / lengths), 0.5, 2.0)
+    if len(label_starts) == len(starts):
+        # All label boundaries are feature/target boundaries by construction.
+        selected_weights = weights[keep]
+    elif len(starts) * 4 < len(targets):
+        selected_weights = weights[label_starts.searchsorted(selected, side="right") - 1]
+    else:
+        selected_weights = np.repeat(weights, lengths)[selected]
     return ForestTrainingRows(
         np.column_stack((x[selected], targets[selected])),
         counts[keep],
-        point_weights[selected] * counts[keep],
+        selected_weights * counts[keep],
     )
 
 

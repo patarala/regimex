@@ -1,7 +1,7 @@
 """Observation features for retrospective analysis and training-only numeric preprocessing."""
 
 from dataclasses import dataclass
-from math import isfinite
+from operator import attrgetter
 from sys import float_info
 from typing import Self
 
@@ -18,29 +18,32 @@ DoubleArray = NDArray[np.float64]
 IntArray = NDArray[np.int64]
 
 
-def _imbalance(buy: float | None, sell: float | None) -> float:
-    if buy is None or sell is None:
-        return float("nan")
-    total = buy + sell
-    if total == 0:
-        return 0.0
-    if isfinite(total):
-        return (buy - sell) / total
-    maximum = max(buy, sell)
-    buy_scaled, sell_scaled = buy / maximum, sell / maximum
-    return (buy_scaled - sell_scaled) / (buy_scaled + sell_scaled)
+def _imbalance(buy: DoubleArray, sell: DoubleArray) -> DoubleArray:
+    with np.errstate(over="ignore", invalid="ignore"):
+        total = buy + sell
+        result = np.divide(buy - sell, total, out=np.zeros_like(total), where=total != 0)
+    overflow = np.isinf(total)
+    if np.any(overflow):
+        maximum = np.maximum(buy[overflow], sell[overflow])
+        buy_scaled, sell_scaled = buy[overflow] / maximum, sell[overflow] / maximum
+        result[overflow] = (buy_scaled - sell_scaled) / (buy_scaled + sell_scaled)
+    return result
 
 
 def log_price_changes(prices: DoubleArray, reference: float | DoubleArray) -> DoubleArray:
     """Compute log price ratios, retaining small changes and extreme finite endpoints."""
     # Separate logs cover ratios outside the normal float range. For other prices
     # take the log after division, preserving relative precision across price levels.
+    with np.errstate(over="ignore", under="ignore"):
+        change = (prices - reference) / reference
+    small = np.abs(change) <= 0.5
+    if small.all():
+        return np.log1p(change)
     result = np.log(prices) - np.log(reference)
     with np.errstate(over="ignore", under="ignore"):
         ratio = prices / reference
-        change = (prices - reference) / reference
     np.log(ratio, out=result, where=np.isfinite(ratio) & (ratio >= np.finfo(np.float64).tiny))
-    np.log1p(change, out=result, where=np.abs(change) <= 0.5)
+    np.log1p(change, out=result, where=small)
     return result
 
 
@@ -68,25 +71,29 @@ def compute_features(rows: tuple[Observation, ...], *, legacy_prices: bool = Fal
     values = np.full((len(rows), len(NUMERIC_NAMES)), np.nan, dtype=np.float64)
     values[:, :2] = prices
     values[:, 11] = np.abs(prices[:, 1])
-    for step, row in enumerate(rows):
-        values[step, 2:8] = (
-            row.trade_count,
-            row.trade_volume,
-            row.buy_order_count,
-            row.buy_order_volume,
-            row.sell_order_count,
-            row.sell_order_volume,
-        )
-        values[step, 8] = _imbalance(row.buy_order_count, row.sell_order_count)
-        values[step, 9] = _imbalance(row.buy_order_volume, row.sell_order_volume)
-        if row.best_bid is not None and row.best_ask is not None:
-            total = row.best_ask + row.best_bid
-            if isfinite(total) and total >= 2 * float_info.min:
-                values[step, 10] = (row.best_ask - row.best_bid) / (total / 2)
-            else:
-                maximum = max(row.best_ask, row.best_bid)
-                ask, bid = row.best_ask / maximum, row.best_bid / maximum
-                values[step, 10] = (ask - bid) / ((ask + bid) / 2)
+    fields = attrgetter(
+        "trade_count",
+        "trade_volume",
+        "buy_order_count",
+        "buy_order_volume",
+        "sell_order_count",
+        "sell_order_volume",
+        "best_bid",
+        "best_ask",
+    )
+    market = np.asarray(list(map(fields, rows)), dtype=np.float64)
+    values[:, 2:8] = market[:, :6]
+    values[:, 8] = _imbalance(market[:, 2], market[:, 4])
+    values[:, 9] = _imbalance(market[:, 3], market[:, 5])
+    bid, ask = market[:, 6], market[:, 7]
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        total = ask + bid
+        values[:, 10] = (ask - bid) / (total / 2)
+    rescale = np.isinf(total) | (total < 2 * float_info.min)
+    if rescale.any():
+        maximum = np.maximum(ask[rescale], bid[rescale])
+        a, b = ask[rescale] / maximum, bid[rescale] / maximum
+        values[rescale, 10] = (a - b) / ((a + b) / 2)
     np.log1p(values[:, 2:8], out=values[:, 2:8])
     result = np.empty((len(rows), len(FEATURE_NAMES)), dtype=np.float32)
     result[:, : len(NUMERIC_NAMES)] = values
@@ -114,9 +121,15 @@ class Preprocessor:
         for column in range(numeric_width):
             known = training[np.isfinite(training[:, column]), column]
             if len(known):
-                # Keep the input precision without overflowing the sum of the middle pair.
-                median = np.median(known.astype(np.float64), overwrite_input=True)
-                fill[column] = median.astype(known.dtype)
+                # Partition the compact column in its input precision. Only the
+                # middle pair needs widening before the average.
+                left, right = (len(known) - 1) // 2, len(known) // 2
+                known.partition((left, right))
+                # NumPy's mean starts its sum at positive zero, including singleton medians.
+                middle = 0.0 + float(known[left])
+                if left != right:
+                    middle = (middle + float(known[right])) / 2
+                fill[column] = known.dtype.type(middle)
         numeric = training[:, :numeric_width]
         complete = np.where(np.isnan(numeric), fill[:numeric_width], numeric)
         mean = np.zeros_like(fill)
