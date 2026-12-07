@@ -209,3 +209,13 @@ def test_sparse_window_moments_match_direct_least_squares() -> None:
     assert window.noise == pytest.approx(math.sqrt(noise_sq), rel=1e-7)
     assert window.gain == pytest.approx(gain, rel=1e-7)
     assert window.movement == pytest.approx(abs(slope) * (stop - start - 1), rel=1e-7)
+
+
+def test_overlapping_pause_alternatives_keep_first_maximum_and_allow_exact_gap() -> None:
+    from regimex.trend_pauses import _Candidate, _separated
+
+    first = _Candidate(5, 10, 3.0, 0, 0, 0)
+    tied = _Candidate(6, 12, 3.0, 0, 0, 0)
+    last = _Candidate(14, 18, 5.0, 0, 0, 0)
+    assert _separated([first, tied], 4) == [first]
+    assert _separated([first, tied, last], 4) == [first, last]

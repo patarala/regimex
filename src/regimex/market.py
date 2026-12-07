@@ -268,6 +268,8 @@ def trend_action(history: list[int], window: int, threshold: float) -> Side | No
     if len(history) <= window:
         return None
     reference = history[-1 - window]
+    if history[-1] == reference and 0 < threshold <= 1 and reference > 0:
+        return None
     threshold_ratio = _trend_threshold(threshold)
     change = (history[-1] - reference) * threshold_ratio.denominator
     boundary = threshold_ratio.numerator * reference
@@ -392,6 +394,11 @@ def _record_event(
     )
 
 
+@lru_cache
+def _decimal_price_factor(offset_bps: float) -> Fraction:
+    return 1 + Fraction(str(offset_bps)) / 10_000
+
+
 def _order_price(last_ticks: int, offset_bps: float) -> int:
     approximate = last_ticks * (1 + offset_bps / 10_000)
     nearest = round(approximate)
@@ -400,10 +407,11 @@ def _order_price(last_ticks: int, offset_bps: float) -> int:
     if abs(approximate - nearest) < 0.5 - 4 * math.ulp(last_ticks):
         return max(1, nearest)
     # Resolve the side of the midpoint and exact ties from the decimal offset.
-    offset = Fraction(str(offset_bps))
-    basis = 10_000 * offset.denominator
-    price = Fraction(last_ticks * (basis + offset.numerator), basis)
-    return max(1, round(price))
+    factor = _decimal_price_factor(offset_bps)
+    whole, remainder = divmod(last_ticks * factor.numerator, factor.denominator)
+    doubled = 2 * remainder
+    round_up = doubled > factor.denominator or (doubled == factor.denominator and whole % 2 == 1)
+    return max(1, whole + round_up)
 
 
 def _order_price_v4_0(last_ticks: int, offset_bps: float) -> int:
@@ -417,8 +425,8 @@ def _trading_profiles(profiles: tuple[ParticipantProfile, ...]) -> set[Participa
     # A trend trader needs a change in execution price. Until then only random
     # traders can establish both sides of the book and move the initial price.
     if (
-        any(p.buy_probability for p in active)
-        and any(p.sell_probability for p in active)
+        any(p.buy_probability and p.cash for p in active)
+        and any(p.sell_probability and p.asset_lots for p in active)
         and any(p.price_offset_bps != (0.0, 0.0) for p in active)
     ):
         active.update(p for p in profiles if p.strategy == "trend")
@@ -458,13 +466,15 @@ def simulate(
     history_depth = max(
         (p.trend_window_trades + 1 for p in profiles if p.strategy == "trend"), default=0
     )
+    active = None if record_events else _trading_profiles(groups)
     participants = [
         (i, profile, np.random.Generator(np.random.PCG64(np.random.SeedSequence([seed, i]))))
         for i, profile in enumerate(profiles)
+        if active is None or profile in active
     ]
-    if not record_events:
-        active = _trading_profiles(groups)
-        participants = [p for p in participants if p[1] in active]
+    if not participants:
+        # Even a market with no active streams must validate its seed.
+        np.random.SeedSequence([seed, 0])
     observations: list[Observation] = []
     journal: list[MarketEvent] | None = [] if record_events else None
     price_unit = Fraction(str(config.tick_size))
@@ -472,7 +482,7 @@ def simulate(
     holds = (len(profiles) - len(participants)) * steps
     accepted = rejected = cancellations = trades = 0
     instrument_count = len(instruments)
-    for step in range(steps):
+    for step in range(steps if participants else 1):
         counts = [[0, 0, 0] for _ in instruments]
         volumes = [[0, 0, 0] for _ in instruments]
         # All events have interval one; ties use participant ordinal (event insertion order).
@@ -539,6 +549,12 @@ def simulate(
                     else None,
                 )
             )
+    if not participants and steps > 1:
+        # With no events the validated opening rows repeat on every step.
+        opening = tuple(observations)
+        observations.extend(
+            row.model_copy(update={"step": t}) for t in range(1, steps) for row in opening
+        )
     exchange.check_invariants()
     audit = MarketAudit(
         events=steps * len(profiles),

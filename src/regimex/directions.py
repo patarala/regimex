@@ -212,44 +212,62 @@ def summarize_interval(
     """Summarize an interval in a complete, step-ordered instrument sequence."""
     if not 0 <= start < stop <= len(observations):
         raise ValueError("invalid interval bounds")
-    rows = observations[start:stop]
-    prices = [(row.step, row.last_price) for row in rows if row.last_price is not None]
-    counts = [row.trade_count for row in rows if row.trade_count is not None]
-    volumes = [row.trade_volume for row in rows if row.trade_volume is not None]
     log_return = _log_return_v3_0 if policy == PREVIOUS_DIRECTION_POLICY else log_price_return
-    returns = [
-        log_return(left.last_price, right.last_price)
-        for left, right in pairwise(rows)
-        if left.last_price is not None and right.last_price is not None
-    ]
-    run = longest = 0
-    for row in rows:
-        run = run + 1 if row.trade_count == 0 else 0
-        longest = max(longest, run)
+    first_price = last_price = previous_price = None
+    first_step = last_step = None
+    known_prices = known_counts = trades = active = run = longest = 0
+    returns: list[float] = []
+    volumes: list[float] = []
+    for i in range(start, stop):
+        row = observations[i]
+        price = row.last_price
+        if price is not None:
+            if first_price is None:
+                first_price, first_step = price, row.step
+            if previous_price is not None:
+                returns.append(log_return(previous_price, price))
+            known_prices += 1
+            last_price, last_step = price, row.step
+        previous_price = price
+        count = row.trade_count
+        if count is not None:
+            known_counts += 1
+            trades += count
+            active += count > 0
+        if count == 0:
+            run += 1
+            longest = max(longest, run)
+        else:
+            run = 0
+        if row.trade_volume is not None:
+            volumes.append(row.trade_volume)
     change = None
-    if len(prices) >= 2:
-        first, last = prices[0][1], prices[-1][1]
+    if known_prices >= 2 and first_price is not None and last_price is not None:
         change = (
-            100 * (last / first - 1)
+            100 * (last_price / first_price - 1)
             if policy == PREVIOUS_DIRECTION_POLICY
-            else 100 * ((last - first) / first)
+            else 100 * ((last_price - first_price) / first_price)
         )
     try:
         volume = math.fsum(volumes) if volumes else None
     except OverflowError:
         volume = None
+    std = None
+    if len(returns) >= 2:
+        std = 0.0 if returns.count(returns[0]) == len(returns) else pstdev(returns)
+    length = stop - start
     return IntervalStatistics(
         price_change_percent=change if change is not None and math.isfinite(change) else None,
-        first_price_step=prices[0][0] if prices else None,
-        last_price_step=prices[-1][0] if prices else None,
-        return_std=pstdev(returns) if len(returns) >= 2 else None,
+        first_price_step=first_step,
+        last_price_step=last_step,
+        return_std=std,
         return_count=len(returns),
-        trade_count=sum(counts) if counts else None,
+        trade_count=trades if known_counts else None,
         trade_volume=volume,
-        trade_active_fraction=sum(value > 0 for value in counts) / len(counts) if counts else None,
-        price_coverage=len(prices) / len(rows),
-        trade_count_coverage=len(counts) / len(rows),
-        trade_volume_coverage=len(volumes) / len(rows),
+        trade_active_fraction=active / known_counts if known_counts else None,
+        price_coverage=known_prices / length,
+        trade_count_coverage=known_counts / length,
+        trade_volume_coverage=len(volumes) / length,
         longest_no_trade_run=longest,
     )
 
@@ -283,6 +301,9 @@ def observation_availability(
         if config.version == "2.0"
         else bytes(known_no_executions(row) for row in observations)
     )
+    if config.version != "2.0" and b"\x00" not in no_trades:
+        # A full trading pause overrides missing prices on every step since 2.1.
+        return ObservationAvailability(((0, size, "no_trades"),), no_trades)
     missing = bytes(row.last_price is None for row in observations)
     rules: list[tuple[bytes, Literal["no_trades", "insufficient_data"]]] = [
         (no_trades, "no_trades"),
@@ -351,9 +372,10 @@ def _validate_interval_availability(
 def _validate_interval_statistics(
     interval: DirectionInterval, observations: tuple[Observation, ...], policy: AutomaticPolicy
 ) -> None:
-    expected = summarize_interval(
-        observations, interval.start, interval.stop, policy=policy
-    ).model_dump()
+    computed = summarize_interval(observations, interval.start, interval.stop, policy=policy)
+    if interval.statistics == computed:
+        return
+    expected = computed.model_dump()
     for name, actual in interval.statistics.model_dump().items():
         value = expected[name]
         if isinstance(actual, float) and isinstance(value, float):

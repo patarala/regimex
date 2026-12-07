@@ -31,8 +31,12 @@ def _best_fit(
     """Maximum explained variation across boundary pairs for one middle slope rule."""
     # If the middle slope is f * (left slope + right slope) / 2, the joined
     # line has just two free slopes. Centering has already fitted its intercept.
-    first = left + (fraction / 2) * middle
-    last = right + (fraction / 2) * middle
+    if fraction:
+        middle_contribution = (fraction / 2) * middle
+        first = left + middle_contribution
+        last = right + middle_contribution
+    else:
+        first, last = left, right
     aa = np.einsum("ij,ij->i", first, first)
     ab = np.einsum("ij,ij->i", first, last)
     bb = np.einsum("ij,ij->i", last, last)
@@ -107,9 +111,12 @@ def prepare(scan: PauseScan, settings: Sequence[str] = SETTINGS) -> ConfirmedPau
     if not settings or any(setting not in _SLOPE_FRACTIONS for setting in settings):
         raise ValueError("Unknown or empty pause shape setting")
     accepted: dict[str, list[TrendPause]] = {setting: [] for setting in settings}
+    candidates = scan.select(gain_multiplier=4, absolute_multiplier=1)
+    if not candidates:
+        return ConfirmedPauses(dict.fromkeys(settings, ()))
     parents = [parent for parent, _ in scan.trends]
     starts = [parent.start for parent in parents]
-    for pause in scan.select(gain_multiplier=4, absolute_multiplier=1):
+    for pause in candidates:
         parent = parents[bisect_right(starts, pause.start) - 1]
         for setting in _fits(scan.rows, parent, pause, scan.config.min_duration, settings):
             accepted[setting].append(pause)

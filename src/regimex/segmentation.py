@@ -68,7 +68,12 @@ def _fit(
     x -= np.mean(x)
     y = y - np.mean(y)
     moments = np.array([[x @ x, y @ y, x @ y]])
-    if len(y) >= 4:
+    legacy = policy == PREVIOUS_DIRECTION_POLICY
+    xx0, yy0, xy0 = moments[0]
+    tolerance = 64 * np.finfo(np.float64).eps * (max(yy0, 1e-18) if legacy else yy0)
+    # All candidate residuals are nonnegative. A single line already within
+    # the tie tolerance of zero wins even against a perfect two-intercept fit.
+    if len(y) >= 4 and yy0 - xy0 * xy0 / xx0 > tolerance:
         prefix = np.vstack(
             (np.zeros((1, 5)), np.column_stack((x, y, x * x, y * y, x * y)).cumsum(axis=0))
         )
@@ -89,9 +94,6 @@ def _fit(
     yy = np.maximum(moments[:, 1], 0.0)
     xy = moments[:, 2]
     errors = np.maximum(0.0, yy - xy * xy / xx)
-    legacy = policy == PREVIOUS_DIRECTION_POLICY
-    variance_scale = max(yy[0], 1e-18) if legacy else yy[0]
-    tolerance = 64 * np.finfo(np.float64).eps * variance_scale
     # Prefer the simpler line when improvement is only numerical roundoff.
     best = int(np.flatnonzero(errors <= errors.min() + tolerance)[0])
     if best and policy == DIRECTION_POLICY:
@@ -169,13 +171,27 @@ def _pieces(
     if size < 2 * config.min_duration:
         return [(0, size)]
     known = np.isfinite(values)
+    observed = values[known]
+    covered = known if price_coverage is None else price_coverage
+    covered_count = int(np.count_nonzero(covered))
+    if (
+        len(observed) < config.minimum_observations
+        or covered_count / size < config.minimum_price_coverage
+    ):
+        raise ValueError(
+            "eligible observations cannot be partitioned with the configured constraints"
+        )
+    # Two pieces need disjoint execution evidence. A flat path already attains
+    # zero error with one piece, which wins any tie with a split path.
+    if len(observed) < 2 * config.minimum_observations or np.all(observed == observed[0]):
+        return [(0, size)]
     x = np.arange(size, dtype=np.float64)
-    y = np.where(known, values - values[known][0], 0.0)
+    y = np.where(known, values - observed[0], 0.0)
     prefix = [
         np.concatenate((np.zeros(1), np.cumsum(array)))
         for array in (known, x * known, x * x * known, y, y * y, x * y)
     ]
-    coverage = prefix[0] if price_coverage is None else np.r_[0, np.cumsum(price_coverage)]
+    coverage = prefix[0] if price_coverage is None else np.r_[0, np.cumsum(covered)]
     returns = np.diff(values)
     returns = returns[np.isfinite(returns)]
     scale = config.noise_floor
@@ -183,25 +199,18 @@ def _pieces(
         scale = max(scale, 1.4826 * float(np.median(np.abs(returns - np.median(returns)))))
     penalty = _split_penalty(config.boundary_penalty, size, scale)
     if math.isinf(penalty):
-        # A single eligible piece has no split cost, even when every split is prohibitive.
-        count = int(known.sum())
-        if (
-            count < config.minimum_observations
-            or coverage[-1] / size < config.minimum_price_coverage
-        ):
-            raise ValueError(
-                "eligible observations cannot be partitioned with the configured constraints"
-            )
         return [(0, size)]
     steps = np.arange(size + 1)
     width = config.min_duration
-    # The latest eligible start must meet both the duration and evidence counts.
-    # Complete price coverage then needs no per-interval fractional comparison.
-    limits = np.minimum(
-        steps - width + 1,
-        prefix[0].searchsorted(prefix[0] - config.minimum_observations, side="right"),
-    )
-    complete_prices = coverage[-1] == size
+    # For dense execution evidence the count difference is exactly the length.
+    if len(observed) == size:
+        limits = steps - max(width, config.minimum_observations) + 1
+    else:
+        limits = np.minimum(
+            steps - width + 1,
+            prefix[0].searchsorted(prefix[0] - config.minimum_observations, side="right"),
+        )
+    complete_prices = covered_count == size
 
     def fit_errors(
         starts: slice | NDArray[np.int64], stops: NDArray[np.int64]
@@ -289,14 +298,17 @@ def _fit_prices_without_isolated_prints(
         return values
     prices = values[steps]
     returns = np.diff(prices)
-    noise = max(config.noise_floor, 1.4826 * float(np.median(np.abs(returns - np.median(returns)))))
     incoming, outgoing = returns[:-1], returns[1:]
     excursion = np.minimum(np.abs(incoming), np.abs(outgoing))
     reverses = (
         (np.signbit(incoming) != np.signbit(outgoing))
-        & (excursion > 6 * noise)
+        & (excursion > 6 * config.noise_floor)
         & (np.abs(incoming + outgoing) <= excursion / 3)
     )
+    if not reverses.any():
+        return values
+    noise = max(config.noise_floor, 1.4826 * float(np.median(np.abs(returns - np.median(returns)))))
+    reverses &= excursion > 6 * noise
     # An alternating sequence provides no independent evidence for which level to keep.
     flagged = np.r_[False, reverses, False]
     isolated = np.flatnonzero(flagged[1:-1] & ~flagged[:-2] & ~flagged[2:]) + 1
@@ -397,9 +409,10 @@ def _plateaus(
     config: AnalysisConfig,
 ) -> list[DirectionInterval]:
     from regimex.pause_shape_confirmation import confirm_pauses
-    from regimex.trend_pauses import scan_trend_pauses
+    from regimex.trend_pauses import scan_validated_trends
 
-    scan = scan_trend_pauses(rows, intervals, config)
+    # These intervals were just fitted on the ordered availability blocks.
+    scan = scan_validated_trends(rows, intervals, config)
     pauses = iter(confirm_pauses(scan, "shape-6"))
     pause = next(pauses, None)
     split = []
@@ -493,6 +506,18 @@ def _label_blocks(
         if status != "observed":
             intervals.append(_interval(rows, start, stop, None, status, policy=policy))
             continue
+        if (
+            execution_aware
+            and no_executions is not None
+            and stop - start - np.count_nonzero(no_executions[start:stop])
+            < config.minimum_observations
+        ):
+            # Even if all possible executions have prices, there is too little
+            # evidence to fit a directional slope.
+            intervals.append(
+                _interval(rows, start, stop, Direction.SIDEWAYS, status, policy=policy)
+            )
+            continue
         block = rows[start:stop]
         values = _log_prices(block, config)
         coverage = None
@@ -555,6 +580,13 @@ def _always_eligible_after(
     steps = np.arange(len(known), dtype=np.int64)
     if known[-1] == steps[-1]:
         return steps + max(minimum, config.minimum_observations)
+    if config.minimum_price_coverage == 1:
+        # A start before the last missing quote can never qualify at every
+        # later end. After that gap the prefix count grows once per step.
+        after_gap = int(np.flatnonzero(known[1:] == known[:-1])[-1]) + 1
+        enough = np.minimum(steps + config.minimum_observations, len(known))
+        enough[:after_gap] = len(known)
+        return np.maximum(steps + minimum, enough)
     enough_prices = np.searchsorted(known, known + config.minimum_observations)
     # Find the smallest attainable fraction accepted by the decoder's float comparison.
     # E.g. four prices in five steps qualify at 0.8, including its binary rounding.
@@ -703,13 +735,20 @@ def _decode_block(
     winners = probabilities.argmax(axis=1)
     changes = np.flatnonzero(winners[:-1] != winners[1:]) + 1
     unsplit = not len(changes) and config.decoder_switch_penalty > tolerance
-    if unsplit:
+    if not len(changes):
         winner = int(winners[0])
         first = probabilities[0]
-        # A probability margin lower-bounds the log-loss margin. If an earlier
-        # class could tie in the cumulative sums, use their original arithmetic.
-        if winner == 0 or first[winner] - first[:winner].max() > tolerance:
-            return [(0, size, Direction(DIRECTION_NAMES[winner]))]
+        if unsplit:
+            # A probability margin lower-bounds the log-loss margin. If an earlier
+            # class could tie in the cumulative sums, use their original arithmetic.
+            if winner == 0 or first[winner] - first[:winner].max() > tolerance:
+                return [(0, size, Direction(DIRECTION_NAMES[winner]))]
+        else:
+            # With a tiny or zero switch penalty, require a strict margin at
+            # every step. Clipping a tiny alternative still costs at least this gap.
+            rival = max(probabilities[:, i].max() for i in range(label_count) if i != winner)
+            if probabilities[:, winner].min() - max(rival, _MIN_DECODER_PROBABILITY) > tolerance:
+                return [(0, size, Direction(DIRECTION_NAMES[winner]))]
     losses = -np.log(np.maximum(probabilities, _MIN_DECODER_PROBABILITY))
     can_split = size >= 2 * minimum and price_count >= 2 * config.minimum_observations
     if can_split and len(changes):
@@ -849,10 +888,11 @@ def _score_values(
         raise ValueError("scores must have one row per observation and one column per direction")
     if scores.dtype.kind not in "fiu":
         raise ValueError("scores must be real numbers")
-    if not np.isfinite(scores).all() or (scores < 0).any() or (scores > 1).any():
+    if scores.size and not (scores.min() >= 0 and scores.max() <= 1):
         raise ValueError("scores must be finite values between zero and one")
     values = scores.astype(np.float64, copy=False)
-    if not np.allclose(values.sum(axis=1), 1.0, atol=1e-6, rtol=0):
+    totals = values.sum(axis=1)
+    if totals.size and max(abs(totals.min() - 1), abs(totals.max() - 1)) > 1e-6:
         raise ValueError("each score row must sum to one")
     return values
 

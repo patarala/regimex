@@ -228,6 +228,15 @@ def _candidates(
 
 def _separated(candidates: list[_Candidate], gap: int) -> list[_Candidate]:
     """Maximize total support while retaining at least one trend flank between pauses."""
+    if (
+        candidates
+        and candidates[-1].start - gap < candidates[0].stop
+        and all(item.start - gap < candidates[0].stop for item in candidates)
+    ):
+        # Even the latest start conflicts with the earliest end. The recurrence
+        # can retain just the first candidate with the greatest positive gain.
+        winner = max(candidates, key=lambda item: item.gain)
+        return [winner] if winner.gain > 0 else []
     ends = [item.stop for item in candidates]
     best = [0.0] * (len(ends) + 1)
     predecessor = [-1] * len(ends)
@@ -275,10 +284,14 @@ class PauseScan:
         for interval, candidates in self.trends:
             eligible = []
             for item in candidates:
-                noise_limit = absolute_multiplier * max(self.config.noise_floor, item.noise)
-                limit = max(item.tick, min(maximum_drift, noise_limit))
-                if item.gain > gain_multiplier and (not absolute_limit or item.movement <= limit):
-                    eligible.append(item)
+                if not item.gain > gain_multiplier:
+                    continue
+                if absolute_limit:
+                    noise_limit = absolute_multiplier * max(self.config.noise_floor, item.noise)
+                    limit = max(item.tick, min(maximum_drift, noise_limit))
+                    if not item.movement <= limit:
+                        continue
+                eligible.append(item)
             if not eligible:
                 continue
             selected = (
@@ -290,10 +303,18 @@ class PauseScan:
             assert direction is not None
             for item in selected:
                 start, stop = interval.start + item.start, interval.start + item.stop
-                prices = [
-                    p for row in self.rows[start:stop] if (p := _execution_price(row)) is not None
-                ]
-                change = 100 * ((prices[-1] - prices[0]) / prices[0])
+                # Every selected window contains execution evidence in both halves.
+                first = next(
+                    p
+                    for i in range(start, stop)
+                    if (p := _execution_price(self.rows[i])) is not None
+                )
+                last = next(
+                    p
+                    for i in range(stop - 1, start - 1, -1)
+                    if (p := _execution_price(self.rows[i])) is not None
+                )
+                change = 100 * ((last - first) / first)
                 pauses.append(
                     TrendPause(start, stop, direction, change if math.isfinite(change) else None)
                 )
@@ -315,6 +336,17 @@ def scan_trend_pauses(
     validate_interval_grid(tuple(intervals), rows[0].instrument_id, len(rows))
     if tick_size is not None and (not math.isfinite(tick_size) or tick_size <= 0):
         raise ValueError("The declared tick must be positive and finite")
+    return scan_validated_trends(rows, intervals, config, tick_size=tick_size)
+
+
+def scan_validated_trends(
+    rows: Sequence[Observation],
+    intervals: Sequence[DirectionInterval],
+    config: AnalysisConfig,
+    *,
+    tick_size: float | None = None,
+) -> PauseScan:
+    """Scan an ordered grid and its already validated interval partition."""
     trends = []
     for interval in intervals:
         if (

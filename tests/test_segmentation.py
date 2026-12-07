@@ -990,3 +990,29 @@ def test_tiny_observed_volume_cannot_be_reported_as_zero() -> None:
     )
     with pytest.raises(ValueError, match="trade_volume"):
         altered.validate_for(data)
+
+
+def test_sparse_split_certificate_distinguishes_covered_prices_from_executions() -> None:
+    profile = AnalysisConfig(min_duration=5, minimum_observations=5, minimum_price_coverage=0.8)
+    values = np.full(32, np.nan)
+    values[[0, 3, 10, 15, 20, 23, 28, 30]] = [0, 1, 0, 1, 0, 1, 0, 1]
+    carried = np.ones(32, dtype=bool)
+    assert segmentation._pieces(values, profile, price_coverage=carried) == [(0, 32)]
+    with pytest.raises(ValueError, match="cannot be partitioned"):
+        segmentation._pieces(values, profile)
+
+
+@pytest.mark.parametrize("gap", [0, 1, 31, 62, 63])
+def test_permanent_full_coverage_begins_after_last_missing_price(gap: int) -> None:
+    mask = np.ones(64, dtype=bool)
+    mask[gap] = False
+    known = np.r_[0, np.cumsum(mask)]
+    profile = AnalysisConfig(min_duration=3, minimum_observations=7, minimum_price_coverage=1.0)
+    guaranteed = segmentation._always_eligible_after(known, 3, profile)
+    for start in range(len(known)):
+        for end in range(start + 1, len(known)):
+            future_ok = all(
+                stop - start >= 7 and known[stop] - known[start] == stop - start
+                for stop in range(end, len(known))
+            )
+            assert bool(guaranteed[start] <= end) == future_ok

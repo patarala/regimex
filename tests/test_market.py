@@ -525,3 +525,35 @@ def test_display_units_match_exact_rational_conversion() -> None:
     for unit in (Fraction(3, 10**12), Fraction(1, 100), Fraction(10**300)):
         for lots in (0, 1, 17, 1000001):
             assert _observed_units(lots, unit) == float(lots * unit)
+
+
+@pytest.mark.parametrize("cash,lots", [(0, 7), (15.0, 0), (0, 0), (15.0, 7)])
+def test_funded_trend_profiles_require_a_first_random_execution(cash: float, lots: int) -> None:
+    random = ParticipantProfile(count=2, cash=cash, asset_lots=lots, volume_lots=(1, 1))
+    trend = ParticipantProfile(count=3, strategy="trend", trend_window_trades=1)
+    config = MarketConfig(
+        initial_prices=(1.0, 2.0),
+        profiles=(random, trend),
+        test_participant=random.model_copy(update={"count": 1}),
+    )
+    recorded = simulate(config, seed=2311, steps=48, record_events=True)
+    projected = simulate(config, seed=2311, steps=48)
+    assert projected.audit == recorded.audit
+    assert projected.observations == recorded.observations
+    if not cash or not lots:
+        assert projected.audit.trades == 0
+
+
+def test_repeated_idle_rows_match_the_journal_grid_and_still_validate_seed() -> None:
+    idle = ParticipantProfile(count=2, buy_probability=0, sell_probability=0, hold_probability=1)
+    config = MarketConfig(
+        initial_prices=(1.5, 2.0),
+        profiles=(idle,),
+        test_participant=idle.model_copy(update={"count": 1}),
+    )
+    recorded = simulate(config, seed=15, steps=19, record_events=True)
+    idle_run = simulate(config, seed=15, steps=19)
+    assert idle_run.audit == recorded.audit
+    assert idle_run.observations == recorded.observations
+    with pytest.raises(ValueError):
+        simulate(config, seed=-1, steps=1)

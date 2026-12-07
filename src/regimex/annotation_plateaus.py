@@ -64,13 +64,19 @@ def turning_plateau(
         a = left[offset : offset + batch_size]
         b = right[offset : offset + batch_size]
         flat = a < b
-        rising = np.minimum(x - a[:, None], 0).astype(np.float64)
-        falling = np.maximum(x - (b - flat)[:, None], 0).astype(np.float64)
+        # Pairs sharing an endpoint also share its centered hinge and two
+        # inner products. Only the product between the two hinges is pair-specific.
+        left_edges, left_index = np.unique(a, return_inverse=True)
+        right_edges, right_index = np.unique(b - flat, return_inverse=True)
+        rising = np.minimum(x - left_edges[:, None], 0).astype(np.float64)
+        falling = np.maximum(x - right_edges[:, None], 0).astype(np.float64)
         rising -= rising.mean(axis=1, keepdims=True)
         falling -= falling.mean(axis=1, keepdims=True)
-        ll, rr = (np.einsum("ij,ij->i", h, h) for h in (rising, falling))
-        lr = np.einsum("ij,ij->i", rising, falling)
-        ly, ry = (np.einsum("ij,j->i", h, y) for h in (rising, falling))
+        ll = np.einsum("ij,ij->i", rising, rising)[left_index]
+        rr = np.einsum("ij,ij->i", falling, falling)[right_index]
+        lr = np.einsum("ij,ij->i", rising[left_index], falling[right_index])
+        ly = np.einsum("ij,j->i", rising, y)[left_index]
+        ry = np.einsum("ij,j->i", falling, y)[right_index]
         determinant = ll * rr - lr**2
         # Both flanks have at least two distinct execution timestamps.
         rise = (rr * ly - lr * ry) / determinant
