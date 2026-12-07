@@ -6,6 +6,21 @@ and the API contract version in `info.version`.
 Follow the [deployment procedure](deployment.md#upgrade-an-existing-deployment)
 for backups, migrations and worker restarts.
 
+## From 0.4.1 to 0.5.0
+
+Before recreating containers on a shared host, review the installation's
+[CPU and memory limits](deployment.md#configuration-and-capacity). The base
+Compose file now lets each role use the resources available to Docker. Set
+explicit limits in your installation if other services need reserved headroom.
+
+Existing installations can keep building from source. To switch to published
+images, use the Compose files and `images.env` from the same release on every
+node. [Select the release images](deployment.md#choose-the-application-images)
+before updating individual roles.
+
+The database stays at revision `0020_benchmark_checkpoint`. Existing model
+bundles and reference sets can be used as they are.
+
 ## From 0.3 to 0.4
 
 Pause new dataset and reference preparations and drain the administrative
