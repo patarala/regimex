@@ -430,6 +430,7 @@ def test_cell_supervisor_observes_timeout_and_driver_loss(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pytest.importorskip("psycopg")
+    monkeypatch.delattr(os, "pidfd_open", raising=False)
     stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_stand.py"))
     reader, writer = os.pipe()
     with (
@@ -446,6 +447,29 @@ def test_cell_supervisor_observes_timeout_and_driver_loss(
                 stand["wait_for_cell"](cell, 1)
         finally:
             cell.kill()
+
+
+@pytest.mark.parametrize("exit_code", [0, 7])
+def test_cell_supervisor_reports_exit_without_pidfd(
+    monkeypatch: pytest.MonkeyPatch, exit_code: int
+) -> None:
+    pytest.importorskip("psycopg")
+    monkeypatch.delattr(os, "pidfd_open", raising=False)
+    stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_stand.py"))
+    reader, writer = os.pipe()
+    with (
+        os.fdopen(reader, "rb") as lifetime,
+        os.fdopen(writer, "wb"),
+        subprocess.Popen([sys.executable, "-c", f"raise SystemExit({exit_code})"]) as cell,
+    ):
+        monkeypatch.setattr("sys.stdin", lifetime)
+        if exit_code:
+            with pytest.raises(subprocess.CalledProcessError) as failure:
+                stand["wait_for_cell"](cell, 5)
+            assert failure.value.returncode == exit_code
+        else:
+            stand["wait_for_cell"](cell, 5)
+        assert cell.returncode == exit_code
 
 
 def test_driver_cleans_owned_resources_after_supervisor_is_killed(

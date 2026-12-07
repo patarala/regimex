@@ -1076,19 +1076,22 @@ def supervise_cell(config_file, scratch, scratch_id, group_name, fd, steps, work
 
 
 def wait_for_cell(cell, timeout):
-    # The driver owns the write end of stdin. Its death also wakes the supervisor.
+    deadline = time.monotonic() + timeout
     with selectors.DefaultSelector() as selector:
-        selector.register(sys.stdin, selectors.EVENT_READ, "driver")
-        with os.fdopen(os.pidfd_open(cell.pid), "rb") as pidfd:
-            selector.register(pidfd, selectors.EVENT_READ, "cell")
-            ready = selector.select(timeout)
-            if not ready:
-                raise subprocess.TimeoutExpired(cell.args, timeout)
-            if any(key.data == "driver" for key, _ in ready):
+        selector.register(sys.stdin, selectors.EVENT_READ)
+        while True:
+            # Driver exit wakes the pipe immediately. Check the child periodically
+            # because some Linux Python builds lack process file descriptors.
+            remaining = max(0, deadline - time.monotonic())
+            if selector.select(min(0.25, remaining)):
                 raise RuntimeError("Load driver disappeared during the cell")
-            code = cell.wait()
-            if code:
-                raise subprocess.CalledProcessError(code, cell.args)
+            code = cell.poll()
+            if code is not None:
+                if code:
+                    raise subprocess.CalledProcessError(code, cell.args)
+                return
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(cell.args, timeout)
 
 
 def start_supervisor(config_file, config, steps, workers, name):
