@@ -38,7 +38,7 @@ uv run --locked --extra service python scripts/benchmark_registered_import.py --
 
 The sparse segmentation fixture has 23 visible prices, with at least 16 required per segment. The search for cuts across three scales took 5.028 ms before and 0.666 µs after. Its fully observed control took 6.296 ms before and 4.555 ms after. All cuts matched across revisions in both cases.
 
-Record P75 covers the decision after the registry is loaded. On the independent 10,000-member fixture built by the public script, the same rejection took 183.45 ms before and 1.82 µs after. On the 192-member fixture that decision took 3.69 ms before and 1.64 µs after. The PostgreSQL row above includes the substantial work that still occurs before the decision. Fresh imports still undergo their full exposure checks.
+Record P75 covers the decision after the registry is loaded. For a first digest match following *k* other records, Lean proves exactly *k* + 1 header comparisons and zero membership-key reads. A miss runs the previous overlap check after reading all headers. On the independent 10,000-member fixture built by the public script, the same rejection took 183.45 ms before and 1.82 µs after. On the 192-member fixture that decision took 3.69 ms before and 1.64 µs after. The PostgreSQL row above includes the substantial work that still occurs before the decision. Fresh imports still undergo their full exposure checks.
 
 ## Models and features
 
@@ -129,11 +129,11 @@ Record P75 covers the decision after the registry is loaded. On the independent 
 
 | ID | Change | Workload | Lean lemma | Before (ms) | After (ms) | Speedup | Faster pairs |
 |---|---|---|---|---:|---:|---:|---:|
-| P71 | Project observation scalars directly in canonical field order | 4,096 native rows, two instruments | [normalizedProjection](../CatalogWorkflows.lean) | 26.84 | 23.45 | 1.145× | 12/13 |
+| P71 | Project observation scalars directly in canonical field order | 4,096 native rows from one instrument | [normalizedProjection](../CatalogWorkflows.lean) | 20.88 | 18.8 | 1.111× | 12/13 |
 | P72 | Validate immutable metadata once before partition reads | 515 members including 512 additional held-out snapshots | [reuseValidation](../CatalogWorkflows.lean) | 57.93 | 28.12 | 2.06× | 13/13 |
 | P73 | Validate review provenance without hashing a temporary payload | Saved reference set with 64 members | [reviewProjection](../CatalogWorkflows.lean) | 0.263 | 0.02442 | 10.77× | 13/13 |
 | P74 | Skip a deep history projection when reservations already agree | Two independently validated revisions with a 512-member reservation | [equalReservations](../CatalogWorkflows.lean) | 1.995 | 0.6419 | 3.107× | 13/13 |
-| P75 | Reject an already registered dataset before indexing every exposure key | 10,000 catalog members, registry in memory, rejection path | [rejectKnownDataset](../CatalogWorkflows.lean) | 237.9 | 0.003205 | 74,235× | 13/13 |
+| P75 | Reject an already registered dataset before indexing every exposure key | 10,000 catalog members, registry in memory, rejection path | [registeredImportReadBound and unregisteredImportFallback](../CatalogWorkflows.lean) | 237.9 | 0.003205 | 74,235× | 13/13 |
 | P76 | Reuse the validated registry embedded in a full checkpoint | 192 members, in-memory checkpoint, shared revision encoder on both sides | [reuseCheckpoint](../CatalogWorkflows.lean) | 8.178 | 5.928 | 1.38× | 12/13 |
 | P77 | Weight direction counts by interval length | 256 intervals of 16 steps, alternating available and inactive | [weightedLabels](../ReportWorkflows.lean) | 0.8191 | 0.1617 | 5.064× | 13/13 |
 | P78 | Find visible intervals by two ordered boundary searches | 37-step window on 1,024 three-step intervals | [visibleWindow](../ReportWorkflows.lean) | 0.07862 | 0.004362 | 18.03× | 13/13 |

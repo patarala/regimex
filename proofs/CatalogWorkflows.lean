@@ -83,6 +83,61 @@ theorem rejectKnownDataset [DecidableEq α] (d : α) (history : List α) (overla
     (d ∈ history ∨ overlap) ↔ (if d ∈ history then True else overlap) := by
   by_cases h : d ∈ history <;> simp [h]
 
+structure ImportCheck where
+  rejected : Bool
+  headersRead : Nat
+  membershipKeysRead : Nat
+  deriving DecidableEq
+
+def chargeHeaders (n : Nat) (check : ImportCheck) : ImportCheck :=
+  { check with headersRead := check.headersRead + n }
+
+-- Each entry has a digest and its membership payload. The fallback can close
+-- over the whole registry; the thunk is called only at the end of the list.
+def scanRegistered [DecidableEq α] (wanted : α) (onMiss : Unit → ImportCheck) :
+    List (α × List κ) → ImportCheck
+  | [] => onMiss ()
+  | (digest, _) :: rest =>
+    chargeHeaders 1 (if digest = wanted then ⟨true, 0, 0⟩ else scanRegistered wanted onMiss rest)
+
+theorem registeredImportReadBound [DecidableEq α] (wanted : α) (onMiss : Unit → ImportCheck)
+    (history : List (α × List κ)) (hit : wanted ∈ history.map Prod.fst) :
+    let result := scanRegistered wanted onMiss history
+    result.rejected = true ∧ result.headersRead ≤ history.length ∧ result.membershipKeysRead = 0 := by
+  dsimp only
+  induction history with
+  | nil => simp at hit
+  | cons row rest ih =>
+    rcases row with ⟨digest, members⟩
+    by_cases same : digest = wanted
+    · simp [scanRegistered, same, chargeHeaders]
+    · have tail : wanted ∈ rest.map Prod.fst := by simpa [Ne.symm same] using hit
+      obtain ⟨rejected, bound, keys⟩ := ih tail
+      simpa [scanRegistered, same, chargeHeaders, rejected, keys] using bound
+
+theorem firstRegisteredImportCost [DecidableEq α] (wanted : α) (onMiss : Unit → ImportCheck)
+    (before after : List (α × List κ)) (members : List κ) (first : wanted ∉ before.map Prod.fst) :
+    scanRegistered wanted onMiss (before ++ (wanted, members) :: after) =
+      ⟨true, before.length + 1, 0⟩ := by
+  induction before with
+  | nil => simp [scanRegistered, chargeHeaders]
+  | cons row rest ih =>
+    rcases row with ⟨digest, payload⟩
+    have different : digest ≠ wanted := fun eq => first (by simp [eq])
+    have tail : wanted ∉ rest.map Prod.fst := fun mem => first (by simp [mem])
+    simp [scanRegistered, different, ih tail, chargeHeaders]
+
+theorem unregisteredImportFallback [DecidableEq α] (wanted : α) (onMiss : Unit → ImportCheck)
+    (history : List (α × List κ)) (absent : wanted ∉ history.map Prod.fst) :
+    scanRegistered wanted onMiss history = chargeHeaders history.length (onMiss ()) := by
+  induction history with
+  | nil => simp [scanRegistered, chargeHeaders]
+  | cons row rest ih =>
+    rcases row with ⟨digest, members⟩
+    have different : digest ≠ wanted := fun eq => absent (by simp [eq])
+    have tail : wanted ∉ rest.map Prod.fst := fun mem => absent (by simp [mem])
+    simp [scanRegistered, different, ih tail, chargeHeaders, Nat.add_assoc]
+
 -- Binding a single encoded revision to both the checksum and the typed reader
 -- avoids generating a second byte string. Invalid checksums bypass the reader.
 theorem sharedRevisionBytes [DecidableEq β] (encode : α → γ) (digest : γ → β)
