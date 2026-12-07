@@ -53,9 +53,9 @@ REGIMEX_REQUIRE_BROWSER_TESTS=1 uv run --locked --all-extras --group browser-tes
 
 For each [Lean proof](../proofs/), check the theorem's assumptions against the
 Python implementation. For example, the [benchmark overlap proof](../proofs/ExposureOverlap.lean)
-allows validation to skip the history scan when a candidate's seeds identify
-their generator. The [registry tests](../tests/test_benchmarks.py) also cover
-older records whose seeds omit the generator. To time a single candidate
+shows that when a candidate's seeds identify their generator, at most two
+history lookups per candidate key suffice. The [registry tests](../tests/test_benchmarks.py)
+also cover older records whose seeds omit the generator. To time a single candidate
 against 10,000 indexed experiments, run
 `PYTHONHASHSEED=11 uv run --locked python scripts/benchmark_exposure_lookup.py`.
 The timer starts after the history has been indexed.

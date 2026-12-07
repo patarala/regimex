@@ -57,4 +57,41 @@ theorem smallerSide (xs ys : List Key) :
       cases x <;> cases y <;> exact Eq.symm h
     exact ⟨symm ys xs, symm xs ys⟩
 
+-- With no unscoped candidate seed, these are all the keys the history
+-- needs to answer. Count membership queries independently of hash collisions.
+def probeKeys : Key → List Key
+  | .scoped s g => [.scoped s g, .unscoped s]
+  | k => [k]
+
+def probePlan : List Key → List Key
+  | [] => []
+  | k :: ks => probeKeys k ++ probePlan ks
+
+theorem probeBound (xs : List Key) : (probePlan xs).length ≤ 2 * xs.length := by
+  induction xs with
+  | nil => decide
+  | cons k ks ih =>
+    cases k <;> simp [probePlan, probeKeys] <;> omega
+
+private theorem memPlan (q : Key) (xs : List Key) :
+    q ∈ probePlan xs ↔ ∃ k ∈ xs, q ∈ probeKeys k := by
+  induction xs with
+  | nil => simp [probePlan]
+  | cons k ks ih =>
+    cases k <;> simp [probePlan, probeKeys, ih, or_assoc]
+
+theorem probesSuffice (xs ys : List Key) (noBare : ∀ s, Key.unscoped s ∉ xs) :
+    (∃ q ∈ probePlan xs, q ∈ ys) ↔ overlaps xs ys := by
+  have hit (x y : Key) (hx : x ∈ xs) : y ∈ probeKeys x ↔ keyMatch x y := by
+    cases x with
+    | unscoped s => exact False.elim (noBare s hx)
+    | exact p => cases y <;> simp [probeKeys, keyMatch, eq_comm]
+    | «scoped» s g => cases y <;> simp [probeKeys, keyMatch, eq_comm]
+  constructor
+  · rintro ⟨q, hq, hy⟩
+    obtain ⟨x, hx, h⟩ := (memPlan q xs).mp hq
+    exact ⟨x, hx, q, hy, (hit x q hx).mp h⟩
+  · rintro ⟨x, hx, q, hy, h⟩
+    exact ⟨q, (memPlan q xs).mpr ⟨x, hx, (hit x q hx).mpr h⟩, hy⟩
+
 end Regimex.ExposureOverlap
