@@ -935,3 +935,46 @@ def test_missed_interval_example_cannot_attach_another_series() -> None:
         missed_interval_examples(data, reference, other, min_duration=3)
     with pytest.raises(ValueError):
         missed_interval_examples(data, reference * 2, reference, min_duration=3)
+
+
+@pytest.mark.parametrize("scale", [1, 2**59])
+def test_bootstrap_certifies_constant_scores_for_different_counts(
+    scale: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each class can scale independently. FP and FN may also trade places.
+    def counts(k: int) -> ExperimentCounts:
+        segment = np.asarray([[k, 0, k], [0, k, 0], [1, k, 4 - k]], dtype=np.int64) * scale
+        point = np.zeros((3, 3), dtype=np.int64)
+        return segment, point, segment[0], point[0]
+
+    groups = {str(k): counts(k) for k in (1, 2, 3)}
+    with monkeypatch.context() as patch:
+        patch.setattr(evaluation, "_draw_invariant", lambda _: False)
+        expected = evaluation._bootstrap(groups, 257, keep_segment_draws=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(evaluation, "_resampled_counts", lambda *_: pytest.fail("unnecessary draw"))
+        assert evaluation._bootstrap(groups, 257, keep_segment_draws=True) == expected
+
+
+@pytest.mark.parametrize(
+    ("row", "counts"),
+    [(0, [0, 0, 0]), (0, [4, 1, 1]), (3, [0, 0, 1]), (-1, [0, 1, 0])],
+)
+def test_bootstrap_rejects_varying_scores_or_support(row: int, counts: list[int]) -> None:
+    table = np.zeros((2, 8, 3), dtype=np.int64)
+    table[:, 0] = [1, 1, 1]
+    table[1, row] = counts
+    assert not evaluation._draw_invariant(table)
+
+
+@pytest.mark.parametrize("largest", [2**53 // 3, 2**53 // 3 + 1])
+def test_resampling_is_exact_at_the_floating_pooling_bound(largest: int) -> None:
+    counts = np.asarray([[largest], [largest - 1], [1]], dtype=np.int64)
+    picks = [[0, 0, 0], [1, 0, 1], [2, 2, 1]]
+    actual = np.concatenate(
+        list(
+            evaluation._resampled_counts(counts, len(picks), np.random.default_rng(42), iter(picks))
+        )
+    )
+    assert actual.dtype == np.int64
+    np.testing.assert_array_equal(actual, [counts[pick].sum(axis=0) for pick in picks])

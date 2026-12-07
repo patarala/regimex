@@ -658,6 +658,13 @@ def _resampled_counts(
     """Pool all metrics (and, for paired draws, both models) by experiment multiplicity."""
     size = len(counts)
     flat = counts.reshape(size, -1)
+    # Each draw pools one count per sampled experiment. When its upper bound
+    # fits in binary64, every nonnegative product and partial sum is exact.
+    # Larger counts retain integer arithmetic, including Python integers.
+    exact_float = (
+        flat.dtype == np.int64 and int(flat.min()) >= 0 and max(1, int(flat.max())) <= 2**53 // size
+    )
+    float_counts = flat.astype(np.float64) if exact_float else None
     # Bound the index and multiplicity tables. Even a single very large draw
     # needs one multiplicity per experiment in addition to the sampled indices.
     batch_size = min(256, max(1, 16_384 // size))
@@ -678,7 +685,11 @@ def _resampled_counts(
                 row[:] = sample
         indices += np.arange(batch)[:, None] * size
         weights = np.bincount(indices.ravel(), minlength=batch * size).reshape(batch, size)
-        yield (weights @ flat).reshape(batch, *counts.shape[1:])
+        if float_counts is None:
+            pooled = weights @ flat
+        else:
+            pooled = (weights @ float_counts).astype(np.int64)
+        yield pooled.reshape(batch, *counts.shape[1:])
 
 
 def _bootstrap_scores(rows: _CountTable) -> DoubleArray:
@@ -702,6 +713,25 @@ def _bootstrap_scores(rows: _CountTable) -> DoubleArray:
     scores[~has_reference, 1] = np.nan
     scores[:, 2:] = np.where(denominator[:, -2:] != 0, ratios[:, -2:], np.nan)
     return scores
+
+
+def _draw_invariant(counts: _CountTable) -> bool:
+    """Whether every nonempty sample has the first experiment's four scores."""
+    tp, fp, fn = counts.transpose(2, 0, 1)
+    if np.any((tp != 0) != (tp[0] != 0)) or int(counts.min()) < 0:
+        return False
+    # F1 depends only on the ratio between hits and total errors. Equal
+    # ratios are preserved by summing any multiset of experiment counts.
+    # Cross products are bounded by twice the largest count squared.
+    if counts.dtype != object and int(counts.max()) >= 2**31:
+        tp, fp, fn = counts.astype(object).transpose(2, 0, 1)
+    errors = fp + fn
+    if np.any(tp * errors[0] != tp[0] * errors):
+        return False
+    point = slice(len(DIRECTION_NAMES), -2)
+    has_labels = np.any((tp[:, point] != 0) | (fn[:, point] != 0), axis=1)
+    has_boundaries = (tp[:, -2:] != 0) | (errors[:, -2:] != 0)
+    return bool(np.all(has_labels == has_labels[0]) and np.all(has_boundaries == has_boundaries[0]))
 
 
 def _bootstrap(
@@ -734,18 +764,30 @@ def _bootstrap(
             "limitation": "A sampling interval requires at least two independent experiments.",
         }
     counts = _experiment_rows(identifiers, grouped)[:, 0]
-    rng = np.random.Generator(np.random.PCG64(BOOTSTRAP_SEED))
-    draws = np.concatenate(
-        [_bootstrap_scores(pool) for pool in _resampled_counts(counts, repetitions, rng)]
-    )
+    if repetitions > 1 and _draw_invariant(counts):
+        draws = _bootstrap_scores(counts[:1])
+        multiplicity = repetitions
+    else:
+        rng = np.random.Generator(np.random.PCG64(BOOTSTRAP_SEED))
+        draws = np.concatenate(
+            [_bootstrap_scores(pool) for pool in _resampled_counts(counts, repetitions, rng)]
+        )
+        multiplicity = 1
     segment_values, point_values, boundary_values, typed_values = draws.T
-    undefined_point, undefined_boundary, undefined_typed = map(
-        int, np.isnan(draws[:, 1:]).sum(axis=0)
+    undefined_point, undefined_boundary, undefined_typed = (
+        int(count) * multiplicity for count in np.isnan(draws[:, 1:]).sum(axis=0)
     )
     return {
         **metadata,
         **(
-            {"segment_draws_pcg64": cast(JsonValue, segment_values.tolist())}
+            {
+                "segment_draws_pcg64": cast(
+                    JsonValue,
+                    segment_values.tolist()
+                    if multiplicity == 1
+                    else [float(segment_values[0])] * multiplicity,
+                )
+            }
             if keep_segment_draws
             else {}
         ),
