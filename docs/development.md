@@ -106,7 +106,10 @@ uv run --locked --only-group docs-test python scripts/ci/check_docs.py
 sh proofs/check.sh
 ```
 
-The fast suite needs Node and uv. For the integration suite, prepare a
+The fast suite needs Node.js 24 and uv. The two suites keep separate environments in
+`var/ci/`, so installing ML dependencies for development leaves the fast test
+selection reproducible. Set `UV_PROJECT_ENVIRONMENT` to choose another check
+environment. For the integration suite, prepare a
 [disposable PostgreSQL database and test clients](storage.md#integration-test-setup)
 and install the Chromium runtime. With `REGIMEX_TEST_DATABASE_DSN` pointing
 at that database, run:

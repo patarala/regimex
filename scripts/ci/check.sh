@@ -4,9 +4,12 @@ cd "$(dirname "$0")/../.."
 
 case "${1:-}" in
     fast)
-        uv run --locked ruff format --check .
-        uv run --locked ruff check .
-        uv run --locked python -m pytest
+        command -v node >/dev/null || { echo "Install Node.js 24 and put node on PATH." >&2; exit 1; }
+        export UV_PROJECT_ENVIRONMENT=${UV_PROJECT_ENVIRONMENT:-"$PWD/var/ci/core-venv"}
+        uv sync --locked
+        uv run --no-sync ruff format --check .
+        uv run --no-sync ruff check .
+        uv run --no-sync python -m pytest
         for asset in src/regimex/templates/*.js; do node --check "$asset"; done
         for asset in src/regimex/web/*.js; do node --input-type=module --check < "$asset"; done
         node --experimental-vm-modules --test tests/*.test.cjs
@@ -26,6 +29,7 @@ case "${1:-}" in
     integration)
         : "${REGIMEX_TEST_DATABASE_DSN:?Set REGIMEX_TEST_DATABASE_DSN to a disposable PostgreSQL database}"
         shift
+        export UV_PROJECT_ENVIRONMENT=${UV_PROJECT_ENVIRONMENT:-"$PWD/var/ci/integration-venv"}
         for client in "${PGDUMP_BIN:-pg_dump}" "${PGRESTORE_BIN:-pg_restore}"; do
             command -v "$client" >/dev/null || { echo "Missing PostgreSQL client: $client" >&2; exit 1; }
         done
