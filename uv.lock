@@ -912,6 +912,9 @@ dev = [
     { name = "pytest" },
     { name = "ruff" },
 ]
+docs-test = [
+    { name = "markdown-it-py" },
+]
 queue-test = [
     { name = "procrastinate" },
     { name = "psycopg", extra = ["binary", "pool"] },
@@ -949,6 +952,7 @@ dev = [
     { name = "pytest", specifier = ">=8.4,<10" },
     { name = "ruff", specifier = ">=0.14,<1" },
 ]
+docs-test = [{ name = "markdown-it-py", specifier = "==4.2.0" }]
 queue-test = [
     { name = "procrastinate", specifier = "==3.8.1" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = "==3.3.6" },

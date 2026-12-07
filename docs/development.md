@@ -60,9 +60,6 @@ against 10,000 indexed experiments, run
 `PYTHONHASHSEED=11 uv run --locked python scripts/benchmark_exposure_lookup.py`.
 The timer starts after the history has been indexed.
 
-The [workflow measurements](../proofs/measurements/workflow-speedups.md) pair
-individual optimizations with their Lean assumptions, timings and complete-workflow controls.
-
 With `elan` installed, run the following command from the checkout root.
 The [toolchain file](../proofs/lean-toolchain) selects the compiler. An existing
 installation of that Lean version on `PATH` also works offline.
@@ -93,16 +90,36 @@ include a large report and a separate read of its stored object reference.
 
 ## What CI runs
 
-Every branch push checks Python formatting and lint, runs the core Python tests and
-JavaScript checks, builds the distributions and installs the wheel outside the
-checkout. Pushes to `release/*` and pull requests into `main` also exercise
-scientific dependencies, PostgreSQL, HTTPS S3, Chromium and the Compose deployment.
+CI runs on pull requests into `main` and direct pushes to `main`. On these
+events it checks local documentation links and selects Python, integration,
+container and Lean jobs from the changed files. Release branches run the full
+suite. A plain push to a topic branch can be checked locally or with
+**Actions → CI → Run workflow**. Leave **full checks** selected for a release
+candidate. Use the aggregate **CI result** job as the required branch check.
 
-To run the same checks on another branch, open
-**Actions → CI → Run workflow**, choose the branch and enable **Run scientific,
-storage and container checks**. The manual run checks the branch tip at dispatch.
-The workflow lists the dependency groups, service versions and commands for each job.
-[CI workflow](../.github/workflows/ci.yml)
+The optional pre-commit hooks run Ruff on the Python files in the commit.
+Run the CI entry points from the checkout root:
+
+```sh
+sh scripts/ci/check.sh fast
+uv run --locked --only-group docs-test python scripts/ci/check_docs.py
+sh proofs/check.sh
+```
+
+The fast suite needs Node and uv. For the integration suite, prepare a
+[disposable PostgreSQL database and test clients](storage.md#integration-test-setup)
+and install the Chromium runtime. With `REGIMEX_TEST_DATABASE_DSN` pointing
+at that database, run:
+
+```sh
+uv run --locked --group browser-test playwright install --with-deps --only-shell chromium
+sh scripts/ci/check.sh integration
+```
+
+To run a single integration test, append its pytest node ID. The script starts
+its own HTTPS S3 fixture and checks the scientific imports and Python types.
+Use the [Compose smoke test](deployment.md#verify-a-container-installation) for
+an end-to-end backup, restore and saved-model analysis.
 
 ## Start locally
 
@@ -144,17 +161,8 @@ includes saved models, verify the assets before importing one.
 (cd release && sha256sum -c SHA256SUMS)
 ```
 
-For a pack containing `models/routed-experts-20261129`, follow the
-[routed model registration instructions](releasing.md#register-the-routed-model-from-a-release-archive)
-to include its evaluation in Training. For a pack containing `models/tcn`,
-the following command registers it as the first active model.
-
-```sh
-MODEL_MANIFEST_SHA256=$(awk '$2 == "models/tcn/manifest.json" {print $1}' release/SHA256SUMS)
-uv run --locked --all-extras regimex service register-model \
-  --bundle release/models/tcn --manifest-sha256 "$MODEL_MANIFEST_SHA256" \
-  --token-file var/credentials/admin.token --activate
-```
+To import weights, [register the verified bundle](cli.md#choose-where-training-runs)
+with an administrator token and select it in Training.
 
 Open four terminals in the checkout root and run `. var/environment.sh` in
 each. Start one process per terminal.

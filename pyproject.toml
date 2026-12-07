@@ -54,6 +54,7 @@ dev = [
   "ruff>=0.14,<1",
 ]
 build = ["hatchling==1.32.4"]
+docs-test = ["markdown-it-py==4.2.0"]
 browser-test = ["playwright==1.63.0"]
 queue-test = [
   "procrastinate==3.8.1",

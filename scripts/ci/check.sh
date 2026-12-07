@@ -1,0 +1,57 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/../.."
+
+case "${1:-}" in
+    fast)
+        uv run --locked ruff format --check .
+        uv run --locked ruff check .
+        uv run --locked python -m pytest
+        for asset in src/regimex/templates/*.js; do node --check "$asset"; done
+        for asset in src/regimex/web/*.js; do node --input-type=module --check < "$asset"; done
+        node --experimental-vm-modules --test tests/*.test.cjs
+
+        work=$(mktemp -d)
+        trap 'rm -rf -- "$work"' EXIT
+        uv build --no-build-isolation --out-dir "$work/dist"
+        UV_PROJECT_ENVIRONMENT="$work/venv" uv sync --locked --no-default-groups --no-install-project
+        uv pip install --python "$work/venv/bin/python" --no-deps "$work"/dist/*.whl
+        source_root=$PWD
+        cd "$work"
+        venv/bin/regimex --help
+        venv/bin/regimex --version
+        venv/bin/python -I -m regimex --version
+        venv/bin/python -I "$source_root/scripts/ci/check_wheel.py"
+        ;;
+    integration)
+        : "${REGIMEX_TEST_DATABASE_DSN:?Set REGIMEX_TEST_DATABASE_DSN to a disposable PostgreSQL database}"
+        shift
+        for client in "${PGDUMP_BIN:-pg_dump}" "${PGRESTORE_BIN:-pg_restore}"; do
+            command -v "$client" >/dev/null || { echo "Missing PostgreSQL client: $client" >&2; exit 1; }
+        done
+        uv sync --locked --all-extras --all-groups
+        uv run --no-sync python - <<'PYTHON'
+import numpy as np
+import sklearn
+import torch
+
+assert torch.version.cuda is None
+assert torch.ones(2, device="cpu").sum().item() == 2
+assert np.arange(3).sum() == 3
+print(f"NumPy {np.__version__}, scikit-learn {sklearn.__version__}, PyTorch {torch.__version__}")
+PYTHON
+        uv run --no-sync mypy src tests
+        # The provider validates a supplied binary. Otherwise it downloads the pinned fixture.
+        if [ -n "${REGIMEX_TEST_SEAWEEDFS_BIN:-}" ]; then
+            set -- --binary "$REGIMEX_TEST_SEAWEEDFS_BIN" --tls -- python -m pytest "$@"
+        else
+            set -- --download-dir "${XDG_CACHE_HOME:-$HOME/.cache}/regimex/seaweedfs" --tls -- python -m pytest "$@"
+        fi
+        REGIMEX_REQUIRE_BROWSER_TESTS=1 uv run --no-sync python tests/support/run_storage_tests.py \
+            "$@"
+        ;;
+    *)
+        echo "Usage: sh scripts/ci/check.sh fast | integration [pytest arguments ...]" >&2
+        exit 2
+        ;;
+esac

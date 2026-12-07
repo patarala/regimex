@@ -1,95 +1,92 @@
 name: CI
 
 on:
-  push:
-    branches: ['**']
   pull_request:
     branches: [main]
+  push:
+    branches: [main, 'release/**']
   workflow_dispatch:
     inputs:
       full_checks:
-        description: Run scientific, storage and container checks
+        description: Run scientific, storage, container and proof checks
         type: boolean
         default: true
+  workflow_call:
+    inputs:
+      full_checks:
+        type: boolean
+        default: true
+      skip_container_check:
+        description: The caller runs the Compose acceptance test on the images it publishes
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.full_checks || false }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: Select checks and verify documentation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      python: ${{ steps.select.outputs.python }}
+      integration: ${{ steps.select.outputs.integration }}
+      container: ${{ steps.select.outputs.container }}
+      proofs: ${{ steps.select.outputs.proofs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: select
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          MODE: >-
+            ${{ (inputs.full_checks || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/'))) && 'full'
+            || github.event_name == 'workflow_dispatch' && 'quick' || 'changed' }}
+        run: python3 scripts/ci/select_checks.py "$MODE" --base "$BASE" >> "$GITHUB_OUTPUT"
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          enable-cache: false
+      - run: uv run --locked --only-group docs-test python scripts/ci/check_docs.py
+      - name: Lint GitHub Actions workflows
+        if: steps.select.outputs.workflows == 'true'
+        # Pin the multi-platform actionlint image; pull it only when workflows are checked.
+        run: |
+          docker run --rm --network=none --volume "$PWD:/repo:ro" --workdir /repo \
+            rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
+
   python:
     name: Python checks and packaging
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version-file: .python-version
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
-          version: "0.13.0"
           enable-cache: true
-      - name: Install locked development environment
-        run: uv sync --locked
-      - name: Check formatting
-        run: uv run --locked ruff format --check .
-      - name: Lint
-        run: uv run --locked ruff check .
-      - name: Test
-        run: uv run --locked pytest
-      - name: Check report and workspace JavaScript
-        run: |
-          node --check src/regimex/templates/direction-report.js
-          node --check src/regimex/templates/analysis-report.js
-          node --check src/regimex/templates/analysis-comparison.js
-          node --check src/regimex/templates/model-comparison.js
-          for script in src/regimex/web/*.js; do
-            node --input-type=module --check < "$script"
-          done
-          node --experimental-vm-modules --test tests/*.test.cjs
-      - name: Build wheel and source distribution
-        run: uv build --no-build-isolation
-      - name: Verify installation outside the source tree
-        shell: bash
-        run: |
-          package_wheels=("$GITHUB_WORKSPACE"/dist/*.whl)
-          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/regimex-wheel" uv sync --locked --no-default-groups --no-install-project
-          uv pip install --python "$RUNNER_TEMP/regimex-wheel/bin/python" --no-deps "${package_wheels[0]}"
-          cd "$RUNNER_TEMP"
-          "$RUNNER_TEMP/regimex-wheel/bin/regimex" --help
-          "$RUNNER_TEMP/regimex-wheel/bin/regimex" --version
-          "$RUNNER_TEMP/regimex-wheel/bin/python" -m regimex --version
-          "$RUNNER_TEMP/regimex-wheel/bin/python" - <<'PY'
-          import os
-          from importlib.resources import files
-          from pathlib import Path
-
-          templates = files("regimex").joinpath("templates")
-          for suffix in ("html", "css", "js"):
-              for stem in ("direction-report", "analysis-report", "analysis-comparison", "model-comparison"):
-                  asset = templates.joinpath(f"{stem}.{suffix}")
-                  assert asset.is_file() and asset.read_text(encoding="utf-8").strip(), asset
-          source = Path(os.environ["GITHUB_WORKSPACE"]) / "src/regimex/web"
-          shipped = files("regimex").joinpath("web")
-          for asset in source.iterdir():
-              if asset.suffix in {".html", ".css", ".js"}:
-                  assert shipped.joinpath(asset.name).read_bytes() == asset.read_bytes(), asset
-          PY
+          cache-suffix: core
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: sh scripts/ci/check.sh fast
 
   scientific:
     name: Scientific and PostgreSQL service checks
-    if: >-
-      github.event_name == 'pull_request' ||
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) ||
-      (github.event_name == 'workflow_dispatch' && inputs.full_checks)
+    needs: changes
+    if: needs.changes.outputs.integration == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     services:
       postgres:
         image: postgres:16.15-bookworm@sha256:d81f7b51697014367236d07ec58b54153fc28f828b72bf247fe5c7487520bcb0
@@ -97,68 +94,36 @@ jobs:
           POSTGRES_USER: regimex
           POSTGRES_PASSWORD: regimex-ci
           POSTGRES_DB: regimex_test
-        ports:
-          - 5432:5432
+        ports: ['5432']
         options: >-
           --health-cmd "pg_isready -U regimex -d regimex_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      REGIMEX_TEST_DATABASE_DSN: postgresql://regimex:regimex-ci@127.0.0.1:5432/regimex_test
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version-file: .python-version
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
-          version: "0.13.0"
           enable-cache: true
-      - name: Install CPU, service and integration-test dependencies
-        run: uv sync --locked --extra ml --extra viz --extra service --extra s3 --group queue-test --group service-test
-      - name: Verify NumPy, scikit-learn, and CPU PyTorch
+          cache-suffix: scientific
+      - name: Install the matching PostgreSQL clients
         run: |
-          uv run --locked --extra ml --extra viz --extra service --extra s3 --group service-test python - <<'PY'
-          import numpy as np
-          import sklearn
-          import torch
-
-          assert torch.version.cuda is None
-          assert torch.ones(2, device="cpu").sum().item() == 2
-          assert np.arange(3).sum() == 3
-          print(f"numpy={np.__version__} sklearn={sklearn.__version__} torch={torch.__version__}")
-          PY
-      - name: Prepare the pinned native S3 provider and PostgreSQL clients
-        shell: bash
-        run: |
-          provider_dir="$RUNNER_TEMP/regimex-seaweedfs"
-          mkdir -p "$provider_dir"
-          curl --fail --location --retry 3 --output "$provider_dir/provider.tar.gz" https://github.com/seaweedfs/seaweedfs/releases/download/4.48/linux_amd64.tar.gz
-          printf '%s  %s\n' '4a7d108384d044d95212d1342cdda9533fa55842c1c9b41f606ca3c8a9561124' "$provider_dir/provider.tar.gz" | sha256sum --check
-          tar -xzf "$provider_dir/provider.tar.gz" -C "$provider_dir" weed
-          if ! test -x /usr/lib/postgresql/16/bin/pg_dump; then
-            sudo apt-get update
+          if ! dpkg-query -L postgresql-client-16 > /dev/null; then
+            sudo apt-get update -qq
             sudo apt-get install --no-install-recommends --yes postgresql-client-16
           fi
-          printf '%s\n' "REGIMEX_TEST_SEAWEEDFS_BIN=$provider_dir/weed" 'PGDUMP_BIN=/usr/lib/postgresql/16/bin/pg_dump' 'PGRESTORE_BIN=/usr/lib/postgresql/16/bin/pg_restore' >> "$GITHUB_ENV"
-      - name: Install Chromium for offline report tests
-        run: uv run --locked --all-extras --group queue-test --group service-test --group browser-test playwright install --with-deps --only-shell chromium
-      - name: Test with PostgreSQL, HTTPS S3 and Chromium
+          dpkg-query -L postgresql-client-16 | sed -n 's|^\(.*\)/pg_dump$|\1|p' >> "$GITHUB_PATH"
+      - name: Install Chromium and its system libraries
+        run: uv run --locked --group browser-test playwright install --with-deps --only-shell chromium
+      - name: Run type, PostgreSQL, HTTPS S3 and browser checks
         env:
-          REGIMEX_REQUIRE_BROWSER_TESTS: "1"
-        run: uv run --locked --all-extras --group queue-test --group service-test --group browser-test python tests/support/run_storage_tests.py --binary "$REGIMEX_TEST_SEAWEEDFS_BIN" --tls -- python -m pytest
-      - name: Check types with scientific dependencies
-        run: uv run --locked --all-extras --all-groups mypy src tests
+          REGIMEX_TEST_DATABASE_DSN: postgresql://regimex:regimex-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/regimex_test
+        run: sh scripts/ci/check.sh integration
 
   service-container:
-    name: Persistent HTTPS service deployment
-    if: >-
-      github.event_name == 'pull_request' ||
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) ||
-      (github.event_name == 'workflow_dispatch' && inputs.full_checks)
+    name: Compose backup and restore
+    needs: changes
+    if: needs.changes.outputs.container == 'true' && !inputs.skip_container_check
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -169,5 +134,21 @@ jobs:
         with:
           python-version-file: .python-version
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Verify saved-model analysis and recovery in a fresh Compose project
-        run: python tests/support/compose_service_smoke.py
+      - run: python tests/support/compose_service_smoke.py
+
+  proofs:
+    needs: changes
+    if: needs.changes.outputs.proofs == 'true'
+    uses: ./.github/workflows/proofs.yml
+
+  required:
+    name: CI result
+    if: always()
+    needs: [changes, python, scientific, service-container, proofs]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every selected check to pass
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: test "$FAILED" = false

@@ -395,16 +395,17 @@ test account. Queue tests need schema-creation permission; recovery tests need
 `PGDUMP_BIN` and `PGRESTORE_BIN` to compatible PostgreSQL 16 clients, or provide
 them on `PATH`.
 
-The fixture requires OpenSSL and the pinned SeaweedFS 4.48 Linux amd64 binary.
-It verifies the binary before starting the provider.
+The fixture requires OpenSSL and Linux on amd64 or arm64. It downloads the pinned
+native SeaweedFS binary and checks its SHA-256 before starting the provider.
 
 ```sh
 uv run --locked --all-extras --group service-test --group queue-test \
-  python tests/support/run_storage_tests.py --binary /path/to/weed --tls -- \
+  python tests/support/run_storage_tests.py --download-dir var/verification/seaweedfs --tls -- \
   python -m pytest
 ```
 
-`REGIMEX_TEST_SEAWEEDFS_BIN` can replace `--binary`. The helper starts a temporary
+For an offline run, use `--binary /path/to/weed` or set
+`REGIMEX_TEST_SEAWEEDFS_BIN` in place of `--download-dir`. The helper starts a temporary
 authenticated loopback provider, supplies credentials and its private test CA only
 to the test subprocess, and stops its own processes afterward. Without the command
 after `--`, it runs the object-store/S3 tests only. Missing database permissions or

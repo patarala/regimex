@@ -1,10 +1,8 @@
 """Run tests against a private, disposable native SeaweedFS 4.48 instance.
 
-Download and verify the official archive explicitly before invoking this helper.
-REGIMEX_TEST_SEAWEEDFS_BIN or --binary names its extracted Linux amd64 binary.
-Use --tls for a temporary private CA, and -- followed by a command to run another
-test selection. Without a command, the shared local/S3 contract suite runs.
-No cloud credentials or existing provider data are used.
+Pass --download-dir to cache the pinned native release, or --binary to use an
+already extracted binary. Use --tls for a temporary private CA and -- followed
+by a command to run a different test selection.
 """
 
 import argparse
@@ -15,11 +13,13 @@ import json
 import os
 import platform
 import secrets
+import shutil
 import signal
 import socket
 import ssl
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from collections.abc import Iterator
@@ -27,14 +27,74 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from types import FrameType
-from typing import NoReturn
+from typing import NamedTuple, NoReturn
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
+from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener, urlopen
 from xml.etree import ElementTree
 
-ARCHIVE_URL = "https://github.com/seaweedfs/seaweedfs/releases/download/4.48/linux_amd64.tar.gz"
-ARCHIVE_SHA256 = "4a7d108384d044d95212d1342cdda9533fa55842c1c9b41f606ca3c8a9561124"
-BINARY_SHA256 = "8c07a1ccc4ec058cd90989ac0533c30436832e41c63de2b26f37253d9f744c4d"
+
+class NativeRelease(NamedTuple):
+    archive: str
+    archive_sha256: str
+    binary_sha256: str
+
+
+RELEASES = {
+    "x86_64": NativeRelease(
+        "linux_amd64",
+        "4a7d108384d044d95212d1342cdda9533fa55842c1c9b41f606ca3c8a9561124",
+        "8c07a1ccc4ec058cd90989ac0533c30436832e41c63de2b26f37253d9f744c4d",
+    ),
+    "aarch64": NativeRelease(
+        "linux_arm64",
+        "557e92c38c5c7d180748eb8e2b2b45e426f8e5282a4caca8e098a90d09f03a07",
+        "d74fca27004ae3d29e5d77ef53b915043652ebd5b4605ac3c08510c1fb7696b5",
+    ),
+}
+
+
+def native_release() -> NativeRelease:
+    release = RELEASES.get(platform.machine())
+    if platform.system() != "Linux" or release is None:
+        raise ValueError("the pinned native provider fixture requires Linux x86_64 or aarch64")
+    return release
+
+
+def verify_binary(binary: Path, release: NativeRelease) -> None:
+    with binary.open("rb") as source:
+        if hashlib.file_digest(source, "sha256").hexdigest() != release.binary_sha256:
+            raise ValueError("provider binary differs from the verified SeaweedFS 4.48 release")
+
+
+def download_provider(directory: Path) -> Path:
+    release = native_release()
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    binary = directory / f"weed-4.48-{release.archive}"
+    if binary.exists():
+        verify_binary(binary, release)
+        return binary
+    # Stage beside the final path so concurrent callers only see complete binaries.
+    with tempfile.TemporaryDirectory(dir=directory) as staging:
+        archive = Path(staging) / "provider.tar.gz"
+        base_url = "https://github.com/seaweedfs/seaweedfs/releases/download/4.48"
+        url = f"{base_url}/{release.archive}.tar.gz"
+        with urlopen(url, timeout=60) as response, archive.open("wb") as target:
+            shutil.copyfileobj(response, target)
+        with archive.open("rb") as source:
+            if hashlib.file_digest(source, "sha256").hexdigest() != release.archive_sha256:
+                raise ValueError("provider download differs from the pinned release archive")
+        extracted = Path(staging) / "weed"
+        with tarfile.open(archive, "r:gz") as bundle:
+            member = bundle.getmember("weed")
+            stream = bundle.extractfile(member) if member.isfile() else None
+            if stream is None:
+                raise ValueError("verified provider archive has no regular weed executable")
+            with stream, extracted.open("wb") as target:
+                shutil.copyfileobj(stream, target)
+        verify_binary(extracted, release)
+        extracted.chmod(0o700)
+        extracted.replace(binary)
+    return binary
 
 
 def _private_file(path: Path, value: str) -> None:
@@ -206,12 +266,8 @@ def _ready(
 
 @contextmanager
 def provider(binary: Path, *, tls: bool) -> Iterator[dict[str, str]]:
-    if platform.system() != "Linux" or platform.machine() != "x86_64":
-        raise ValueError("the pinned native provider fixture requires Linux amd64")
     binary = binary.resolve(strict=True)
-    with binary.open("rb") as source:
-        if hashlib.file_digest(source, "sha256").hexdigest() != BINARY_SHA256:
-            raise ValueError("provider binary differs from the verified SeaweedFS 4.48 release")
+    verify_binary(binary, native_release())
     with tempfile.TemporaryDirectory(prefix="regimex-storage-tests-") as temporary:
         root = Path(temporary).resolve()
         root.chmod(0o700)
@@ -354,12 +410,15 @@ def _interrupt(signum: int, frame: FrameType | None) -> NoReturn:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, default=os.environ.get("REGIMEX_TEST_SEAWEEDFS_BIN"))
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--binary", type=Path, help="already extracted, pinned provider")
+    source.add_argument(
+        "--download-dir", type=Path, help="download and cache the verified provider"
+    )
     parser.add_argument("--tls", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     options = parser.parse_args()
-    if options.binary is None:
-        parser.error("set REGIMEX_TEST_SEAWEEDFS_BIN or --binary to the verified native binary")
+    binary = options.binary or os.environ.get("REGIMEX_TEST_SEAWEEDFS_BIN")
     command = options.command
     if command and command[0] == "--":
         command = command[1:]
@@ -375,7 +434,13 @@ def main() -> int:
         ]
     previous = signal.signal(signal.SIGTERM, _interrupt)
     try:
-        with provider(options.binary, tls=options.tls) as environment:
+        if options.download_dir:
+            path = download_provider(options.download_dir)
+        elif binary:
+            path = Path(binary)
+        else:
+            parser.error("provide --download-dir, --binary, or REGIMEX_TEST_SEAWEEDFS_BIN")
+        with provider(path, tls=options.tls) as environment:
             process = subprocess.Popen(command, env=environment)
             try:
                 return process.wait()

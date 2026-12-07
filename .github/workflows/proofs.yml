@@ -1,16 +1,7 @@
 name: Lean proofs
 
 on:
-  push:
-    branches: ['**']
-    paths:
-      - 'proofs/**'
-      - '.github/workflows/proofs.yml'
-  pull_request:
-    branches: [main]
-    paths:
-      - 'proofs/**'
-      - '.github/workflows/proofs.yml'
+  workflow_call:
   workflow_dispatch:
 
 permissions:
