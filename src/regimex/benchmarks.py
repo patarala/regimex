@@ -52,12 +52,20 @@ def _member_keys(member: BenchmarkMember) -> set[tuple[str, ...]]:
 
 
 def exposure_keys_overlap(left: set[tuple[str, ...]], right: set[tuple[str, ...]]) -> bool:
-    # Historical attestations can omit the generator namespace. Treat those seeds
-    # conservatively when checking a newly scoped exposure against past data.
-    return not left.isdisjoint(right) or any(
-        len(key) == 3 and key[0] == "seed" and key[:2] in other
-        for keys, other in ((left, right), (right, left))
-        for key in keys
+    if not left.isdisjoint(right):
+        return True
+    if len(left) > len(right):
+        left, right = right, left
+    # An unscoped seed in an older attestation matches every generator with
+    # that seed. Only such a key on the small side can require a scan of the large side.
+    has_unscoped_seed = False
+    for key in left:
+        if len(key) == 2 and key[0] == "seed":
+            has_unscoped_seed = True
+        elif len(key) == 3 and key[0] == "seed" and key[:2] in right:
+            return True
+    return has_unscoped_seed and any(
+        len(key) == 3 and key[0] == "seed" and key[:2] in left for key in right
     )
 
 

@@ -2,6 +2,7 @@
 
 import json
 from datetime import UTC, datetime, timedelta
+from itertools import combinations
 from pathlib import Path
 from typing import Any
 
@@ -177,6 +178,35 @@ def test_scoped_seeds_allow_independent_generators_and_preserve_unscoped_history
     assert "seed_namespace" not in unscoped.model_dump(mode="json")
     with pytest.raises(ValueError, match="overlapping partitions"):
         history("older-exposure", "9", (("train", unscoped), ("validation", second)))
+
+
+def test_exposure_lookup_matches_pairwise_seed_scopes_in_either_order() -> None:
+    from regimex.benchmarks import exposure_keys_overlap
+
+    keys = (
+        ("seed", "1"),
+        ("seed", "1", "a"),
+        ("seed", "1", "b"),
+        ("seed", "2", "a"),
+        ("group", "1"),
+        ("run", "source", "market", "1"),
+    )
+    inventories = [
+        set(items) for size in range(len(keys) + 1) for items in combinations(keys, size)
+    ]
+
+    def conflict(a: tuple[str, ...], b: tuple[str, ...]) -> bool:
+        if a == b:
+            return True
+        if a[0] == b[0] == "seed" and a[1] == b[1]:
+            return len(a) == 2 or len(b) == 2
+        return False
+
+    for left in inventories:
+        for right in inventories:
+            assert exposure_keys_overlap(left, right) == any(
+                conflict(a, b) for a in left for b in right
+            )
 
 
 def test_each_instrument_is_hashed_to_detect_partially_copied_experiments() -> None:

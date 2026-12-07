@@ -51,12 +51,14 @@ REGIMEX_REQUIRE_BROWSER_TESTS=1 uv run --locked --all-extras --group browser-tes
 
 ### Check an algorithm proof
 
-The [Lean proofs](../proofs/) cover snapshot validation order, observation masks,
-segment partitioning, decoder split eligibility, interval scoring and pause detection.
-For example, the [boundary alignment proof](../proofs/BoundaryLags.lean) shows
-when distinct nearest transitions minimize total lag and preserve the tie order.
-When changing an operation, check its theorem assumptions and run its Python tests
-to exercise the serializers, arrays or floating-point arithmetic used at runtime.
+For each [Lean proof](../proofs/), check the theorem's assumptions against the
+Python implementation. For example, the [benchmark overlap proof](../proofs/ExposureOverlap.lean)
+allows validation to skip the history scan when a candidate's seeds identify
+their generator. The [registry tests](../tests/test_benchmarks.py) also cover
+older records whose seeds omit the generator. To time a single candidate
+against 10,000 indexed experiments, run
+`PYTHONHASHSEED=11 uv run --locked python scripts/benchmark_exposure_lookup.py`.
+The timer starts after the history has been indexed.
 
 With `elan` installed, run the following command from the checkout root.
 The [toolchain file](../proofs/lean-toolchain) selects the compiler. An existing
