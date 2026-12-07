@@ -67,6 +67,14 @@ def child_records(
     for path in paths:
         with path.open("rb") as stream:
             for line in stream:
+                # The action must occur literally in ordinary UTF-8 logs. Escaped
+                # strings and wide JSON encodings still go through the full decoder.
+                if (
+                    b"analysis_child_finished" not in line
+                    and b"\\" not in line
+                    and b"\x00" not in line
+                ):
+                    continue
                 try:
                     record = decode_json(line)
                 except ValueError, RecursionError:
@@ -196,10 +204,16 @@ def phase_summaries(records: list[AnalysisTiming]) -> dict[str, PhaseSummary]:
         modes = {False: "cold", True: "warm", None: "unknown"}
         for record in complete:
             by_predictor[modes[record.predictor_reused]].append(record)
+        groups = {mode: _summary(group) for mode, group in by_predictor.items()}
+        if len(groups) == 1:
+            sole = next(iter(groups.values()))
+            overall = TimingSummary(complete=sole["complete"], median_ms=sole["median_ms"].copy())
+        else:
+            overall = _summary(complete)
         summaries[phase] = {
-            **_summary(complete),
+            **overall,
             "submitted": len(submitted),
-            "by_predictor": {mode: _summary(group) for mode, group in by_predictor.items()},
+            "by_predictor": groups,
         }
     return summaries
 

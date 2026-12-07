@@ -392,6 +392,7 @@ def test_upload_digest_mismatch_never_commits(tmp_path: Path) -> None:
         "a\x00b",
         "a\nb",
         "a\x01b",
+        "a\x1fb",
         "a\x7fb",
         ".regimex-lock",
         "a/.regimex-temporary-x",
@@ -403,6 +404,13 @@ def test_unsafe_keys_fail_before_touching_objects(tmp_path: Path, key: str) -> N
         objects.put(key, source(tmp_path), expected_sha256=checksum(b"payload"))
     with pytest.raises(ValueError):
         objects.stat(key)
+
+
+def test_key_scanner_preserves_non_ascii_and_space(tmp_path: Path) -> None:
+    objects = store(tmp_path / "objects")
+    key = "data/price \u0080 \u03bb"
+    saved = objects.put(key, source(tmp_path), expected_sha256=checksum(b"payload"))
+    assert objects.stat(key) == saved
 
 
 def test_nested_store_symlink_cannot_write_or_read_outside_root(tmp_path: Path) -> None:

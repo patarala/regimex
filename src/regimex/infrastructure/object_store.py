@@ -30,6 +30,7 @@ _INTERNAL_PREFIX = ".regimex-"
 _LOCK_NAME = _INTERNAL_PREFIX + "lock"
 _CHUNK_BYTES = 1024 * 1024
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+_ASCII_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _USAGE_ATTRIBUTE = "user.regimex.committed-usage-v1"
 _VERSION_ATTRIBUTE = "user.regimex.object-version"
 _TEMPORARY_NAME = re.compile(r"\.regimex-temporary-[0-9a-f]{32}\Z")
@@ -57,7 +58,7 @@ def _key_parts(key: str) -> tuple[str, ...]:
         or len(key.encode("utf-8")) > 1024
         or "\\" in key
         or ":" in key
-        or any(ord(character) < 32 or ord(character) == 127 for character in key)
+        or _ASCII_CONTROL.search(key)
     ):
         raise ValueError("object key must be a bounded relative POSIX path")
     parts = tuple(key.split("/"))

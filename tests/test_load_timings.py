@@ -170,3 +170,24 @@ def test_interrupted_timing_report_preserves_the_previous_result(
     with pytest.raises(OSError, match="interrupted"):
         load_timings.collect_timings(Mock(spec=DatabaseRepository), jobs, [], output)
     assert output.read_text() == "previous report"
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16-le", "utf-32-be"])
+@pytest.mark.parametrize("escaped", [False, True])
+def test_child_event_prefilter_preserves_supported_json_spellings(
+    tmp_path: Path, encoding: str, escaped: bool
+) -> None:
+    from regimex.application.load_timings import child_records
+
+    identifier = uuid4()
+    record = {
+        "logger": "regimex.analysis",
+        "action": "analysis_child_finished",
+        "operation_id": str(identifier),
+    }
+    text = json.dumps(record)
+    if escaped:
+        text = text.replace("analysis_child_finished", r"analysis_child_finishe\u0064")
+    log = tmp_path / "worker.log"
+    log.write_bytes(text.encode(encoding))
+    assert child_records([log], {identifier}) == {str(identifier): [record]}

@@ -26,6 +26,7 @@ from types import TracebackType
 from typing import TYPE_CHECKING, BinaryIO, Protocol, cast
 
 from regimex.infrastructure.object_store import (
+    _ASCII_CONTROL,
     ObjectCapacityError,
     ObjectConflictError,
     ObjectInfo,
@@ -157,7 +158,7 @@ def _string(value: object, *, bound: int = 2048, empty: bool = False) -> str:
         not isinstance(value, str)
         or (not value and not empty)
         or len(value) > bound
-        or any(ord(character) < 32 or ord(character) == 127 for character in value)
+        or _ASCII_CONTROL.search(value)
     ):
         raise ObjectIntegrityError("S3 returned an invalid object identifier")
     return value
