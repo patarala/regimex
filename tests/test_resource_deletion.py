@@ -200,6 +200,78 @@ def test_modified_review_cannot_authorize_removal(
     assert value.store.stat(foreign.object.key) == foreign.object
 
 
+@pytest.mark.parametrize("disagreement", ["owner", "connection", "missing"])
+def test_inconsistent_charge_rolls_back_deletion_before_tombstones_commit(
+    database: DatabaseRepository, tmp_path: Path, disagreement: str
+) -> None:
+    value = service(database, tmp_path)
+    owner = principal()
+    snapshot = value.create_snapshot(owner, export())
+    analysis = submit(value, snapshot)
+    report = complete(value, analysis, tmp_path / "report")
+    deleter = deletion(value)
+    preview = deleter.preview(owner, "experiment", snapshot.snapshot_id)
+    with database.connection() as connection:
+        if disagreement == "missing":
+            connection.execute(
+                "DELETE FROM regimex_storage_reservations WHERE object_key=%s", (report.key,)
+            )
+        elif disagreement == "owner":
+            connection.execute(
+                "UPDATE regimex_storage_reservations SET owner_id='other' WHERE object_key=%s",
+                (report.key,),
+            )
+        else:
+            token = database.create_token(
+                "other", "integration", source_namespace=snapshot.source_id
+            )
+            connection.execute(
+                "UPDATE regimex_storage_reservations SET integration_id=%s WHERE object_key=%s",
+                (database.authenticate(token).integration_id, report.key),
+            )
+    with pytest.raises(Conflict, match="inventory"):
+        deleter.apply(owner, preview.plan_id, expected_sha256=preview.sha256)
+    assert database.get_snapshot(owner, snapshot.snapshot_id) == snapshot
+    assert database.get_analysis_summary(owner, analysis).report_available
+    assert value.store.stat(snapshot.object.key) == snapshot.object
+    assert value.store.stat(report.key) == report
+    assert not deleter.list_pending(owner)
+
+
+def test_charge_changed_during_storage_io_is_preserved_until_corrected(
+    database: DatabaseRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    value = service(database, tmp_path)
+    owner = principal()
+    snapshot = value.create_snapshot(owner, export())
+    deleter = deletion(value)
+    preview = deleter.preview(owner, "experiment", snapshot.snapshot_id)
+    remove = value.store.delete_version
+
+    def change_charge(info: ObjectInfo) -> None:
+        remove(info)
+        with database.connection() as connection:
+            connection.execute(
+                "UPDATE regimex_storage_reservations SET owner_id='other' WHERE object_key=%s",
+                (info.key,),
+            )
+
+    monkeypatch.setattr(value.store, "delete_version", change_charge)
+    with pytest.raises(Conflict, match="inventory"):
+        deleter.apply(owner, preview.plan_id, expected_sha256=preview.sha256)
+    assert value.storage_usage(principal("other")).reserved_bytes == snapshot.object.size_bytes
+    with database.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_storage_reservations SET owner_id=%s WHERE object_key=%s",
+            (owner.owner_id, snapshot.object.key),
+        )
+    assert deleter.receipt(owner, preview.plan_id).state == "pending"
+    assert (
+        deleter.apply(owner, preview.plan_id, expected_sha256=preview.sha256).state == "completed"
+    )
+    assert value.storage_usage(owner).reserved_bytes == 0
+
+
 def test_modified_pending_object_cannot_redirect_retry(
     database: DatabaseRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

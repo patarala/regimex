@@ -81,15 +81,16 @@ class DeletionService:
                         store_scope_id=self.store.scope_id,
                         archive_run=archive_run,
                     )
+                    # A missing or misattributed charge must roll back the tombstones.
+                    pending = self.repository.pending_objects(connection, principal, plan)
+                    if pending and plan.store_scope_id != self.store.scope_id:
+                        raise Conflict("Pending deletion belongs to another storage location.")
             except (ForeignKeyViolation, UniqueViolation) as exc:
                 raise Conflict(
                     "Resource references changed; review a new deletion preview."
                 ) from exc
             # Tombstones and visibility changes must commit before any object
             # disappears. The owner's upload lock remains held across this work.
-            pending = self.repository.pending_objects(connection, plan)
-            if pending and plan.store_scope_id != self.store.scope_id:
-                raise Conflict("Pending deletion belongs to another storage location.")
             for info in pending:
                 if time.monotonic() >= deadline:
                     break
@@ -101,7 +102,9 @@ class DeletionService:
                 except OSError, ValueError:
                     failure = "Some files could not be removed. Retry to finish freeing storage."
                 with connection.transaction():
-                    self.repository.record_object(connection, plan_id, info, failure=failure)
+                    self.repository.record_object(
+                        connection, principal, plan, info, failure=failure
+                    )
             with connection.transaction():
                 self.repository.finish(connection, plan_id)
                 return self.repository._receipt(connection, principal, plan_id)
