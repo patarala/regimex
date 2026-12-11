@@ -235,7 +235,8 @@
     const labels = series.intervals.map((intervals) =>
       stateLabel(stateAt(intervals, step)));
     const price = series.prices[step];
-    const priceText = price === null ? "unavailable" : `${price} (${series.price_states[step]})`;
+    const priceState = series.price_states[step].replaceAll("_", " ");
+    const priceText = `${price ?? "unavailable"} (${priceState})`;
     const bounds = `[${axis.boundary(step)}, ${axis.boundary(step + 1)})`;
     const interval = axis.relative ? `${axis.unit} ${bounds}` : `Time ${bounds} ${axis.unit}`;
     $("inspection").textContent =

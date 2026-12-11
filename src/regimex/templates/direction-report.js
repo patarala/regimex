@@ -144,11 +144,15 @@
   function pricePage(offset) {
     priceOffset = offset;
     const steps = current.steps.slice(offset, offset + pageSize);
+    const {last_price, best_bid, best_ask} = current.observations;
+    const {price_state, bid_state, ask_state} = current.availability;
     $("price-rows").replaceChildren(...steps.map(step => {
-      const {last_price, best_bid, best_ask} = current.observations;
       const row = document.createElement("tr");
-      for (const value of [step, last_price[step], human(current.availability.price_state[step]), best_bid[step], best_ask[step]])
-        cell(row, value ?? "—");
+      cell(row, step);
+      cell(row, last_price[step] ?? "—");
+      cell(row, human(price_state[step]));
+      cell(row, best_bid[step] ?? bid_state[step]);
+      cell(row, best_ask[step] ?? ask_state[step]);
       return row;
     }));
     $("price-prev").disabled = offset === 0;

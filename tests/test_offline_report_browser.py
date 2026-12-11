@@ -588,6 +588,33 @@ def test_comparison_retains_small_price_differences(browser: Any, tmp_path: Path
         page.close()
 
 
+def test_comparison_distinguishes_no_execution_from_unknown_prices(
+    browser: Any, tmp_path: Path
+) -> None:
+    raw = _export(steps=16).model_dump(mode="json", exclude={"content_sha256"})
+    raw["capabilities"]["price_policy"] = "execution_in_bin_only"
+    for step, state in enumerate(("unknown", "no_execution")):
+        raw["observations"][step].update(
+            last_price=None, price_state=state, trade_count=None, trade_volume=None
+        )
+    export = seal_export(ExportPayloadV2.model_validate_json(json.dumps(raw)))
+    report = tmp_path / "comparison.html"
+    report.write_bytes(
+        _render(export, prediction_for(export), prediction_for(export, direction=Direction.DECLINE))
+    )
+    page = browser.new_page(offline=True)
+    try:
+        page.goto(report.as_uri())
+        text = page.locator("#inspection")
+        assert "Price unavailable (unknown)" in text.inner_text()
+        page.get_by_label("Inspect step").fill("1")
+        assert "Price unavailable (no execution)" in text.inner_text()
+        page.get_by_label("Instrument", exact=True).select_option("1")
+        assert "Price 100.1 (observed)" in text.inner_text()
+    finally:
+        page.close()
+
+
 def test_cli_pause_selection_keeps_zoom_on_instrument_change(browser: Any, tmp_path: Path) -> None:
     from test_analysis_report import pause_report_inputs
     from test_inspection import source
@@ -1162,6 +1189,34 @@ def test_blind_report_pages_original_observations_without_plotly(
         expect(rows.last.locator("td").first).to_have_text("127")
         expect(page.get_by_role("button", name="Previous steps")).to_be_focused()
         assert page.locator("#intervals tr").count() == 0
+    finally:
+        page.close()
+
+
+def test_offline_price_table_distinguishes_empty_and_unknown_quotes(
+    browser: Any, tmp_path: Path
+) -> None:
+    from regimex.visualization import review_reference
+
+    raw = _export(steps=4).model_dump(mode="json", exclude={"content_sha256"})
+    raw["capabilities"]["historical_quotes"].update(mode="retained_snapshots", coverage="partial")
+    raw["observations"][0]["bid_state"] = "empty"
+    raw["observations"][1]["ask_state"] = "empty"
+    raw["observations"][2].update(
+        best_bid=99.0, bid_state="observed", best_ask=101.0, ask_state="observed"
+    )
+    export = seal_export(ExportPayloadV2.model_validate_json(json.dumps(raw)))
+    output = tmp_path / "blind"
+    review_reference(export, output)
+    (output / "plotly.min.js").unlink()
+    page = browser.new_page(offline=True)
+    try:
+        page.goto((output / "index.html").as_uri())
+        page.get_by_text("Observed prices by step").click()
+        rows = page.locator("#price-rows tr")
+        assert rows.nth(0).locator("td").all_inner_texts()[-2:] == ["empty", "unknown"]
+        assert rows.nth(1).locator("td").all_inner_texts()[-2:] == ["unknown", "empty"]
+        assert rows.nth(2).locator("td").all_inner_texts()[-2:] == ["99", "101"]
     finally:
         page.close()
 
