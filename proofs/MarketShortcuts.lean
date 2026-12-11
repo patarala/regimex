@@ -58,4 +58,29 @@ theorem replayIdle (opening : List α) (steps start : Nat) :
   | zero => rfl
   | succ n ih => simp [idleRows, stepNumbers, List.bind, ih]
 
+-- The matching loop subtracts one positive quantity per fill. Whether the
+-- final remainder rests or is cancelled, the incoming order's starting lots
+-- minus that remainder equal the volume a journal would have recorded.
+private def remaining (lots : Nat) : List Nat → Nat
+  | [] => lots
+  | filled :: rest => remaining (lots - filled) rest
+
+private def volume : List Nat → Nat
+  | [] => 0
+  | fill :: rest => fill + volume rest
+
+private theorem fillConservation (lots : Nat) (fills : List Nat) (available : volume fills ≤ lots) :
+    remaining lots fills + volume fills = lots := by
+  induction fills generalizing lots with
+  | nil => simp [remaining, volume]
+  | cons fill rest ih =>
+    simp only [remaining, volume] at *
+    have tail := ih (lots - fill) (by omega)
+    omega
+
+theorem aggregateVolume (lots : Nat) (fills : List Nat) (available : volume fills ≤ lots) :
+    lots - remaining lots fills = volume fills := by
+  have conserved := fillConservation lots fills available
+  omega
+
 end Regimex.MarketShortcuts

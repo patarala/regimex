@@ -13,7 +13,7 @@ from regimex.market import (
     simulate,
     trend_action,
 )
-from regimex.market_config import MarketConfig, ParticipantProfile
+from regimex.market_config import GeneratorVersion, MarketConfig, ParticipantProfile
 from regimex.market_sampling import sample_market
 
 
@@ -319,6 +319,51 @@ def test_singleton_draws_and_inactive_owners_preserve_published_random_streams()
     assert (
         export.content_sha256 == "51ad9d278b9ac5a0dfcc5a380b1c06254296db273166648eeec77fe1d69c728c"
     )
+
+
+@pytest.mark.parametrize(
+    "version,digest",
+    [
+        ("4.0", "d215626f92cc3093baa2f1e6f477feb08cd6ad4b9c182f33c2d01eade953e2ba"),
+        ("4.1", "bdd55d3ac70f122c56ed474a9c13918f8148fb3d2c7c7443dd9fc94e38bf229f"),
+    ],
+)
+def test_two_books_keep_their_sampled_order_streams(version: GeneratorVersion, digest: str) -> None:
+    from regimex.market_export import sample_snapshot
+
+    snapshot = sample_snapshot(seed=314159, steps=96, instruments=2, generator_version=version)
+    assert snapshot.content_sha256 == digest
+
+
+def test_aggregate_simulation_does_not_materialize_fill_records(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from regimex import market
+
+    config = sample_market(314159, 2)
+    recorded = simulate(config, seed=314159, steps=24, record_events=True)
+    assert recorded.journal
+    assert any(len(event.trades) > 1 for event in recorded.journal)
+    assert any(event.cancelled_lots for event in recorded.journal)
+
+    def unexpected_fill(*args: object) -> None:
+        pytest.fail("An aggregate-only run constructed an individual fill")
+
+    monkeypatch.setattr(market, "Trade", unexpected_fill)
+    aggregate = simulate(config, seed=314159, steps=24)
+    assert aggregate.observations == recorded.observations
+    assert aggregate.audit == recorded.audit
+    assert aggregate.audit.trades == sum(len(event.trades) for event in recorded.journal)
+    for row in aggregate.observations:
+        fills = [
+            trade
+            for event in recorded.journal
+            if event.step == row.step
+            and recorded.instruments[event.instrument].instrument_id == row.instrument_id
+            for trade in event.trades
+        ]
+        assert row.trade_count == len(fills)
+        assert row.trade_volume == pytest.approx(sum(t.lots for t in fills) * config.lot_size)
 
 
 def test_virtual_asset_names_are_distinct_stable_and_used_in_observations() -> None:
