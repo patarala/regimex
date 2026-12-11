@@ -208,6 +208,7 @@
       });
       $("differences").append(row);
     }
+    $("differences-table").scrollTo(0, 0);
   }
   for (const [id, delta] of [["difference-previous", -1], ["difference-next", 1]]) {
     $(id).addEventListener("click", () => {

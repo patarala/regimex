@@ -1207,6 +1207,15 @@ def test_long_difference_list_keeps_page_size_and_inspection_in_sync(
     try:
         page.goto(target.as_uri())
         assert page.locator("#differences tr").count() == 50
+        table = page.locator("#differences-table")
+        table.evaluate("node => { node.scrollTop = node.scrollHeight; }")
+        assert table.evaluate("node => node.scrollTop") > 0
+        page.get_by_role("button", name="Next", exact=True).click()
+        assert table.evaluate("node => node.scrollTop") == 0
+        table.evaluate("node => { node.scrollTop = node.scrollHeight; }")
+        page.get_by_label("Instrument", exact=True).select_option("1")
+        assert table.evaluate("node => node.scrollTop") == 0
+        assert page.locator("#difference-page").inner_text() == "1\N{EN DASH}50 of 120"
         page.get_by_role("button", name="Next", exact=True).click()
         page.get_by_role("button", name="Next", exact=True).click()
         assert page.locator("#difference-page").inner_text() == "101\N{EN DASH}120 of 120"
