@@ -660,6 +660,18 @@ def _registered_claims(
     return frozenset(found)
 
 
+def _wait_for_restore_guard(connection: Connection, *, deadline: float) -> None:
+    # pg_restore uses a separate session that can acknowledge an asynchronous
+    # commit. Its closed guard must survive a crash before any object is copied.
+    # Capture one position so writes to other databases cannot move the target.
+    position = _first(connection, "SELECT pg_catalog.pg_current_wal_insert_lsn()::text")
+    while connection.execute(
+        "SELECT pg_catalog.pg_current_wal_flush_lsn() >= %s::pg_lsn", (position,)
+    ).fetchone() != (True,):
+        check_deadline(deadline)
+        time.sleep(max(0, min(0.05, deadline - time.monotonic())))
+
+
 @_safe_recovery
 def restore_service(
     target_dsn: SecretStr,
@@ -783,9 +795,13 @@ def restore_service(
                 deadline=deadline,
                 output_limit=limits.max_dump_bytes,
             )
+        _wait_for_restore_guard(guard, deadline=deadline)
         old = {info.key: info for info in manifest.objects}
         with quiescent_transaction(guard, schema=schema, maximum_idle_seconds=0):
             connection = guard
+            # Returning a receipt promises that the ready row and all new object
+            # generations will still be present after PostgreSQL restarts.
+            connection.execute("SET LOCAL synchronous_commit=on")
             if manifest.evidence_timezone == "UTC":
                 connection.execute("SET LOCAL TIME ZONE 'UTC'")
             if (

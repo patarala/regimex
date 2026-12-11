@@ -928,6 +928,71 @@ def test_restore_refuses_existing_database_or_store(
         ).fetchone() == (None,)
 
 
+def test_restore_commits_readiness_synchronously_even_on_an_async_database(
+    minimal: MinimalBackup, databases: DatabaseFactory, tools: PostgresTools, tmp_path: Path
+) -> None:
+    with minimal.source.connection() as connection:
+        connection.execute(
+            "ALTER TABLE regimex_restore_state ADD CONSTRAINT durable_readiness "
+            "CHECK (current_setting('synchronous_commit')='on') NOT VALID"
+        )
+    directory = tmp_path / "guarded-backup"
+    backup = recovery.backup_service(
+        SecretStr(minimal.source._dsn),
+        minimal.source.schema,
+        minimal.store,
+        directory,
+        tools=tools,
+        attestation=stopped(),
+    )
+    target = databases(minimal.source.schema)
+    target_dsn = make_conninfo(target._dsn, options="-csynchronous_commit=off")
+    store = local(tmp_path / "target-objects")
+    receipt = recovery.restore_service(
+        SecretStr(target_dsn),
+        store,
+        directory,
+        expected_manifest_sha256=backup.manifest_sha256,
+        tools=tools,
+        attestation=stopped(),
+    )
+    assert receipt.object_count == 1
+    assert target.readiness()
+
+
+def test_restore_waits_for_the_closed_guard_to_reach_disk_before_object_writes(
+    minimal: MinimalBackup,
+    databases: DatabaseFactory,
+    tools: PostgresTools,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = databases(minimal.source.schema)
+    store = local(tmp_path / "target-objects")
+    first = recovery._first
+    delayed = False
+
+    def delayed_flush(connection: psycopg.Connection[tuple[object, ...]], query: str) -> object:
+        nonlocal delayed
+        if "pg_current_wal_insert_lsn" in query:
+            # A position beyond the disposable cluster's WAL simulates a stuck flush.
+            delayed = True
+            return "FFFFFFFF/FFFFFFFE"
+        return first(connection, query)
+
+    def deadline(limit: float) -> None:
+        recovery_objects.check_deadline(0 if delayed else limit)
+
+    monkeypatch.setattr(recovery, "_first", delayed_flush)
+    monkeypatch.setattr(recovery, "check_deadline", deadline)
+    with pytest.raises(TimeoutError, match="wall-time"):
+        restore(minimal, target, store, tools)
+    assert delayed
+    store.assert_empty_store()
+    target.migrate()
+    assert not target.readiness()
+
+
 def test_partial_object_restore_stays_closed_after_migration_and_restart(
     minimal: MinimalBackup,
     databases: DatabaseFactory,
