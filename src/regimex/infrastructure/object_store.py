@@ -943,12 +943,17 @@ class LocalObjectStore:
 
     def assert_payload_absent(self, key: str) -> None:
         parts = _key_parts(key)
-        # A missing store root cannot establish absence inside the reviewed store.
-        with self._locked_root(shared=True) as root:
+        # Deletion never removes directories. A missing parent can mean the
+        # reviewed volume is offline, even if a restart recreated the root.
+        with (
+            self._locked_root(shared=True) as root,
+            _child_directory(root, parts[:-1], create=False) as parent,
+        ):
             try:
-                with _child_directory(root, parts[:-1], create=False) as parent:
-                    os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+                os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
             except FileNotFoundError:
+                # The previous attempt could have stopped between unlink and fsync.
+                os.fsync(parent)
                 return
             raise ObjectConflictError("Another object generation occupies the removed key.")
 

@@ -801,6 +801,42 @@ def test_duplicate_rechecks_its_open_generation_after_concurrent_deletion(
         assert objects.stat(current.key) == current
 
 
+def test_missing_payload_needs_a_durable_unlink_before_quota_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    objects = store(tmp_path / "objects")
+    upload = source(tmp_path)
+    info = objects.put("nested/saved", upload, expected_sha256=checksum(upload.read_bytes()))
+    parent = (objects.root / info.key).parent.stat()
+    sync = os.fsync
+
+    def fail_directory_sync(descriptor: int) -> None:
+        if os.path.samestat(os.fstat(descriptor), parent):
+            raise OSError("directory sync failed")
+        sync(descriptor)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", fail_directory_sync)
+        with pytest.raises(OSError, match="directory sync failed"):
+            objects.delete_version(info)
+        assert not (objects.root / info.key).exists()
+        restarted = store(objects.root)
+        with pytest.raises(OSError, match="directory sync failed"):
+            restarted.assert_payload_absent(info.key)
+    restarted.assert_payload_absent(info.key)
+
+
+def test_missing_payload_directory_cannot_confirm_removal_after_restart(tmp_path: Path) -> None:
+    objects = store(tmp_path / "objects")
+    upload = source(tmp_path)
+    info = objects.put("nested/saved", upload, expected_sha256=checksum(upload.read_bytes()))
+    (objects.root / "nested").rename(tmp_path / "offline")
+    restarted = store(objects.root)
+    with pytest.raises(OSError):
+        restarted.assert_payload_absent(info.key)
+    assert (tmp_path / "offline" / "saved").exists()
+
+
 def test_replaced_volume_cannot_confirm_removed_object(tmp_path: Path) -> None:
     objects = store(tmp_path / "objects")
     upload = source(tmp_path)
