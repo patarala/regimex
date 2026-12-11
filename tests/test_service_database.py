@@ -232,6 +232,17 @@ def test_exact_numeric_results_survive_storage_and_normalization_is_rejected(
     assert json_bytes(saved.result) == expected
     assert saved.operation.result_sha256 == hashlib.sha256(expected).hexdigest()
     assert repository.result_document(_principal(), analysis_id)[1] == expected
+    with repository.serve_reads(max_size=1):
+        for read in (
+            repository.get_analysis_summary,
+            repository.result_document,
+            repository.report_with_summary,
+        ):
+            with pytest.raises(NotFound):
+                read(_principal("bob"), analysis_id)
+        summary = repository.get_analysis_summary(_principal(), analysis_id)
+        assert repository.result_document(_principal(), analysis_id) == (summary, expected)
+        assert repository.report_with_summary(_principal(), analysis_id) == (summary, report)
     with repository.connection() as connection:
         stored = connection.execute(
             "SELECT result::text FROM regimex_analyses WHERE analysis_id=%s", (analysis_id,)
