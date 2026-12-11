@@ -279,7 +279,14 @@ class UtilityForest:
     def calibration_summary(
         self, instruments: int, parameters: RoutedExpertsParameters
     ) -> RouterCalibration:
-        split_trees = int(np.count_nonzero(np.diff(self.offsets) > 1))
+        sizes = np.diff(self.offsets)
+        split_trees = int(np.count_nonzero(sizes > 1))
+        if split_trees:
+            # Each binary tree partitions the same instruments among (nodes + 1) / 2
+            # leaves. Only an unsplit root may have fewer than min_samples_leaf rows.
+            most_leaves = (int(sizes.max()) + 1) // 2
+            if most_leaves * parameters.min_samples_leaf > instruments:
+                raise ValueError("Router leaves exceed the calibration population")
         # A forest of root leaves returns the same mixture for any feature vector.
         return RouterCalibration(
             calibration_instruments=instruments,

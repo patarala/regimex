@@ -115,24 +115,26 @@ theorem paddedEndpoints (size padding radius i : Nat) (fits : radius ≤ padding
   have b : i + (padding + radius + 1) - padding = i + radius + 1 := by omega
   exact ⟨congrArg (min size) a, congrArg (min size) b⟩
 
--- A forest with as many nodes as trees must consist entirely of singleton
--- trees. Offset validation requires each tree to contain at least one node.
-private theorem positiveLengths (lengths : List Nat) (pos : ∀ n ∈ lengths, 0 < n) :
-    lengths.length ≤ total lengths := by
+private theorem supportedLengths (lengths : List Nat) (minimum : Nat)
+    (support : ∀ n ∈ lengths, minimum ≤ n) : lengths.length * minimum ≤ total lengths := by
   induction lengths with
   | nil => simp [total]
   | cons n ns ih =>
-    have hn := pos n (by simp)
-    have ht := ih (fun k hk => pos k (by simp [hk]))
-    simp [total] at *; omega
+    have hn := support n (by simp)
+    have ht := ih (fun k hk => support k (by simp [hk]))
+    simp [total, Nat.succ_mul]
+    omega
 
+-- A forest with as many nodes as trees must consist entirely of singleton
+-- trees. Offset validation requires each tree to contain at least one node.
 theorem rootLeaves (lengths : List Nat) (pos : ∀ n ∈ lengths, 0 < n)
     (equal : total lengths = lengths.length) : ∀ n ∈ lengths, n = 1 := by
   induction lengths with
   | nil => simp [total]
   | cons n ns ih =>
     have tailPos := fun k (hk : k ∈ ns) => pos k (by simp [hk])
-    have ht := positiveLengths ns tailPos
+    have ht := supportedLengths ns 1 tailPos
+    rw [Nat.mul_one] at ht
     have hn := pos n (by simp)
     simp [total] at equal
     have one : n = 1 := by omega
@@ -141,6 +143,17 @@ theorem rootLeaves (lengths : List Nat) (pos : ∀ n ∈ lengths, 0 < n)
     rcases List.mem_cons.mp hk with rfl | hk
     · exact one
     · exact ih tailPos rest k hk
+
+-- UtilityForest.validate checks two children per branch and a unique parent
+-- for each non-root node. In a split tree, leaf sizes partition calibration
+-- instruments and the trainer enforces a minimum number of rows per leaf.
+theorem calibrationPopulation (nodes branches minimum : Nat) (sizes : List Nat)
+    (kinds : nodes = branches + sizes.length) (edges : nodes = 2 * branches + 1)
+    (support : ∀ n ∈ sizes, minimum ≤ n) :
+    (nodes + 1) / 2 * minimum ≤ total sizes := by
+  have count : (nodes + 1) / 2 = sizes.length := by omega
+  rw [count]
+  exact supportedLengths sizes minimum support
 
 -- Utility-forest targets all zero have zero weighted sum and zero squared
 -- error in every child. No split strictly lowers squared error.
