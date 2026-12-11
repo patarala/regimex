@@ -168,7 +168,18 @@ def test_update_artifact_roundtrip_retains_exact_numeric_state(tmp_path: Path) -
 
 
 @pytest.mark.parametrize(
-    "damage", ["omission", "schedule", "batch", "padding", "overlong", "selected_update"]
+    "damage",
+    [
+        "omission",
+        "schedule",
+        "batch",
+        "padding",
+        "overlong",
+        "selected_update",
+        "pass_labels",
+        "seed_labels",
+        "pass_steps",
+    ],
 )
 def test_rehashed_inconsistent_update_history_cannot_load(tmp_path: Path, damage: str) -> None:
     backend, result, _ = fitted_updates()
@@ -192,10 +203,56 @@ def test_rehashed_inconsistent_update_history_cannot_load(tmp_path: Path, damage
         elif damage == "overlong":
             row = value["updates"][0]
             row.update(real_rows=(MAX_STEPS + 1) * row["trained_sequences"], padding_rows=0)
+        elif damage == "pass_labels":
+            value["updates"][0]["eligible_rows"] -= 1
+        elif damage == "seed_labels":
+            for row in value["updates"]:
+                if row["seed"] == 23:
+                    row["eligible_rows"] -= 1
+        elif damage == "pass_steps":
+            singleton = next(row for row in value["updates"] if row["trained_sequences"] == 1)
+            singleton["real_rows"] += 1
         else:
             value["updates"][0]["batch_in_pass"] = 100
         write_json(root / "history.json", value)
     with pytest.raises(ValueError):
+        backend.load_bundle(root, manifest_sha256=rehash(root), runtime=InferenceRuntime(threads=1))
+
+
+def test_update_history_preserves_labels_across_skipped_batches_and_partial_passes(
+    tmp_path: Path,
+) -> None:
+    lengths = (8, 9, 10, 11, 12)
+    training = inputs("train", lengths)
+    targets = np.repeat(np.array([-1, -1, 0, 1, 2]), lengths).astype(np.int64)
+    backend = TCNBackend()
+    result = backend.fit(
+        TrainingInputs(training, targets),
+        inputs("validation"),
+        parameters=TCNParameters(channels=4, dilations=(1,)),
+        policy=FixedUpdatePolicy(seeds=(11, 23), updates=6, validation_updates=(6,), batch_size=2),
+        analysis=AnalysisConfig(min_duration=4),
+        runtime=TrainingRuntime(threads=1),
+        evaluator=lambda _: 0.5,
+    )
+    root = tmp_path / "bundle"
+    sha = backend.write_bundle(
+        result, root, provenance=provenance(result), analysis=result.predictor.analysis
+    )
+    backend.load_bundle(root, manifest_sha256=sha, runtime=InferenceRuntime(threads=1))
+    history = json.loads((root / "history.json").read_bytes())
+    # Unlabeled sequences can share a supervised batch or disappear with a skipped one.
+    passes = [
+        [r for r in history["updates"] if r["seed"] == 11 and r["pass_index"] == index]
+        for index in (1, 2, 3)
+    ]
+    assert [sum(r["real_rows"] for r in rows) for rows in passes] == [42, 33, 38]
+    assert [sum(r["eligible_rows"] for r in rows) for rows in passes] == [33, 33, 21]
+    # Even an unfinished pass cannot use more labels than a completed one.
+    for row in passes[-1]:
+        row["eligible_rows"] = row["real_rows"]
+    write_json(root / "history.json", history)
+    with pytest.raises(ValueError, match="training population"):
         backend.load_bundle(root, manifest_sha256=rehash(root), runtime=InferenceRuntime(threads=1))
 
 
