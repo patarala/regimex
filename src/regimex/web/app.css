@@ -634,6 +634,9 @@ p {
 .rerun-controls .actions {
   margin-top: 0;
 }
+.rerun-controls:not([hidden]) + #result {
+  margin-top: var(--section-gap);
+}
 .comparison-controls {
   margin-top: 24px;
 }
@@ -948,6 +951,10 @@ iframe {
 @media (max-width: 820px) {
   .workspace-layout, .training-layout, .connections-layout {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .workspace-layout {
+    /* History moves below the report and upload form on narrow screens. */
+    reading-flow: grid-rows;
   }
   .workspace-layout > .panel {
     grid-column: 1;

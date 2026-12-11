@@ -8,6 +8,41 @@ from test_offline_report_browser import browser as browser
 from test_training_workspace_browser import ORIGIN, PREVIOUS, RUN_ID, TrainingAPI
 
 
+def test_tab_order_follows_the_analysis_layout_after_resize(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page(viewport={"width": 1280, "height": 720})
+    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
+    experiment = {
+        "snapshot_id": str(UUID(int=81)),
+        "run_id": "morning",
+        "instrument_ids": ["BTC/USD"],
+        "created_at": "2026-03-03T08:13:27Z",
+        "analysis_count": 0,
+        "matching_analysis_count": 0,
+    }
+    page.route("**/api/v1/experiments?*", lambda r: r.fulfill(json={"items": [experiment]}))
+    try:
+        page.goto(ORIGIN)
+        expect(page.locator("#upload-model")).to_be_enabled()
+        refresh = page.get_by_role("button", name="Refresh", exact=True)
+        search = page.get_by_role("searchbox", name="Search experiments")
+        refresh.press("Tab")
+        expect(search).to_be_focused()
+        page.set_viewport_size({"width": 320, "height": 720})
+        refresh.press("Tab")
+        expect(page.locator("#export-file")).to_be_focused()
+        page.keyboard.press("Shift+Tab")
+        expect(refresh).to_be_focused()
+        page.get_by_role("button", name="Try an example").press("Tab")
+        expect(search).to_be_focused()
+        page.get_by_role("button", name="Experiments", exact=True).press("Enter")
+        expect(page.locator("#history-title")).to_be_focused()
+        page.keyboard.press("Tab")
+        expect(search).to_be_focused()
+    finally:
+        page.close()
+
+
 def test_retry_validation_from_the_file_status(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     page = browser.new_page(viewport={"width": 320, "height": 720})
@@ -140,6 +175,11 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
         expect(title).to_be_focused()
         expect(title).to_be_in_viewport()
         expect(page).to_have_url(f"{ORIGIN}/?analysis={analysis_id}")
+        expect(page.locator("#result-summary")).to_be_visible()
+        assert page.locator("#rerun-controls").evaluate(
+            """controls => document.getElementById("result-summary").getBoundingClientRect().top
+                - controls.getBoundingClientRect().bottom >= 12"""
+        )
         page.get_by_text("Details", exact=True).click()
         expect(page.locator("#analysis-identity")).to_contain_text("Launch source: Web interface")
         expect(page.locator("#analysis-identity")).to_contain_text("Model new-default")
