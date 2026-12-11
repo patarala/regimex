@@ -891,6 +891,35 @@ def test_lease_uses_database_time_when_api_worker_and_maintenance_clocks_differ(
     assert expired.state == "queued"
 
 
+def test_recovery_handles_both_occurrences_of_a_repeated_local_hour(
+    repository: DatabaseRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from regimex.infrastructure.database import DatabaseRepository
+
+    monkeypatch.setenv("PGTZ", "America/New_York")
+    owner, snapshot = _ready(repository)
+    operations: list[Operation] = []
+    # Both instants are 01:30 in New York, on opposite sides of the clock change.
+    clock = datetime(2024, 11, 3, 5, 30, tzinfo=UTC)
+    monkeypatch.setattr(repository, "_now", lambda *_: clock)
+    for key in ("first", "second"):
+        analysis = repository.submit_analysis(
+            owner, snapshot.snapshot_id, idempotency_key=key, request_sha256="d" * 64
+        )
+        attempt = repository.claim_operation(analysis.operation.operation_id)
+        assert attempt is not None
+        operations.append(attempt)
+        clock += timedelta(hours=1)
+
+    reopened = DatabaseRepository(repository._dsn, schema=repository.schema)
+    with reopened.serve_reads(max_size=1):
+        for operation in operations:
+            assert reopened.get_operation(owner, operation.operation_id) == operation
+    recovered = reopened.recover_operations(operations[0].updated_at)
+    assert [item.operation_id for item in recovered] == [operations[0].operation_id]
+    assert reopened.get_operation(owner, operations[1].operation_id) == operations[1]
+
+
 def test_exhausted_recovery_is_terminal_and_queued_cancel_never_starts(
     repository: DatabaseRepository,
 ) -> None:

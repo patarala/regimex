@@ -237,6 +237,10 @@ class DatabaseRepository:
         # Check before opening the caller's transaction so maintenance can
         # select its own isolation level. Restores never overwrite a live DB.
         connection.autocommit = True
+        # A repeated local hour makes a zone-aware lease compare unequal to its
+        # fixed-offset JSON copy. libpq's PGTZ can override startup options.
+        if connection.info.parameter_status("TimeZone") != "UTC":
+            connection.execute("SET TIME ZONE 'UTC'")
         try:
             state = connection.execute(
                 "SELECT ready FROM regimex_restore_state WHERE singleton"
