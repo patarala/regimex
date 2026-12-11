@@ -29,7 +29,8 @@
   const quotes = $("quotes");
   const pauseToggle = $("trend-pauses");
   const nodes = ["price", "timeline", "activity", "volume", "coverage", "probability"].map($);
-  const axis = reportTimeAxis(grid, packed.last_bin_fraction);
+  // Plotly clamps linear axis ranges to its FP_SAFE limit before drawing.
+  const axis = reportTimeAxis(grid, packed.last_bin_fraction, Number.MAX_VALUE * 1e-4);
   const coordinate = axis.boundary;
   const timeUnit = axis.unit;
   const extent = [coordinate(0), coordinate(grid.step_count)];

@@ -267,8 +267,7 @@
     line(left, priceBottom, right, priceBottom, "axis");
     const first = axis.boundary(start);
     const last = axis.boundary(stop);
-    const ticks = [0, 0.25, 0.5, 0.75, 1].map((fraction) =>
-      fraction === 1 ? last : first + fraction * (last - first));
+    const ticks = reportTimeTicks(first, last);
     ticks.forEach((coordinate, tick) => {
       if (tick > 0 && tick < 4 && (coordinate === ticks[tick - 1] || coordinate === last)) return;
       const fraction = tick / 4;

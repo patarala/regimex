@@ -452,9 +452,17 @@ def test_long_report_renders_runs_and_keeps_sparse_values_on_the_grid(
         page.close()
 
 
-@pytest.mark.parametrize("width", [1280, 390])
+@pytest.mark.parametrize(
+    ("width", "origin", "bin_width", "horizon"),
+    [
+        (1280, 1.7e18, 10.0, 1.700000000000001e18),
+        (390, 1.7e18, 10.0, 1.700000000000001e18),
+        (1280, 1.7e9, 5e-7, 1700000000.00005),
+        (1280, 1e308, 1e305, 1.1e308),
+    ],
+)
 def test_high_resolution_report_preserves_each_bin(
-    browser: Any, tmp_path: Path, width: int
+    browser: Any, tmp_path: Path, width: int, origin: float, bin_width: float, horizon: float
 ) -> None:
     from test_analysis_report import digest, report_inputs
 
@@ -463,10 +471,10 @@ def test_high_resolution_report_preserves_each_bin(
     export, result = report_inputs(steps=100)
     grid = export.time_grid.model_copy(
         update={
-            "origin": 1.7e18,
-            "bin_width": 10.0,
-            "completed_horizon": 1.700000000000001e18,
-            "unit": "nanoseconds",
+            "origin": origin,
+            "bin_width": bin_width,
+            "completed_horizon": horizon,
+            "unit": "time units",
         }
     )
     payload = export.model_dump(exclude={"content_sha256"})
@@ -479,6 +487,13 @@ def test_high_resolution_report_preserves_each_bin(
         page.goto(path.as_uri())
         page.locator("#price .main-svg").first.wait_for()
         price = page.locator("#price")
+        # A distinct coordinate per point is insufficient when Plotly loses
+        # precision or clamps the actual displayed range.
+        assert price.evaluate("""node => {
+            const axis = node._fullLayout.xaxis;
+            return node.data[0].x.every((x, i, xs) =>
+                Math.abs(axis.l2p(x) - (i + 0.5) * axis._length / xs.length) < 0.1);
+        }""")
         assert price.evaluate("(node) => node.data[0].x") == [i + 0.5 for i in range(100)]
         assert price.evaluate("(node) => node.layout.xaxis.title.text") == "Bins from start"
         assert page.locator("#timeline").evaluate(
@@ -954,6 +969,52 @@ def test_comparison_keeps_nanosecond_bins_distinct_when_zoomed(
             )
         page.get_by_role("button", name="Reset zoom").click()
         assert page.get_by_label("Stop step").input_value() == "100"
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize(
+    ("origin", "bin_width", "horizon", "step", "inspection", "ticks"),
+    [
+        (
+            1.7e9,
+            1e-6,
+            1700000000.0000155,
+            15,
+            "Bins from start [15, 15.5)",
+            ["0", "3.875", "7.75", "11.625", "15.5"],
+        ),
+        (0.1, 0.1, 1.7, 1, "Time [0.2, 0.3)", ["0.1", "0.5", "0.9", "1.3", "1.7"]),
+    ],
+)
+def test_comparison_preserves_fractional_boundaries(
+    browser: Any,
+    tmp_path: Path,
+    origin: float,
+    bin_width: float,
+    horizon: float,
+    step: int,
+    inspection: str,
+    ticks: list[str],
+) -> None:
+    raw = _export(steps=16).model_dump(mode="json", exclude={"content_sha256"})
+    raw["time_grid"].update(
+        origin=origin,
+        bin_width=bin_width,
+        completed_horizon=horizon,
+        terminal_bin="include_partial_bin",
+    )
+    export = seal_export(ExportPayloadV2.model_validate_json(json.dumps(raw)))
+    report = tmp_path / "comparison.html"
+    report.write_bytes(
+        _render(export, prediction_for(export), prediction_for(export, direction=Direction.DECLINE))
+    )
+    page = browser.new_page(offline=True)
+    try:
+        page.goto(report.as_uri())
+        page.get_by_label("Inspect step").fill(str(step))
+        assert inspection in page.locator("#inspection").inner_text()
+        assert page.locator('#chart text[y="377"]').all_text_contents() == ticks
     finally:
         page.close()
 
