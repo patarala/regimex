@@ -1682,13 +1682,58 @@ def test_delayed_run_load_preserves_the_keyboard_position(browser: Any, open_lis
         new = page.get_by_role("button", name="New run", exact=True)
         new.focus()
         if open_list:
+            loading = page.get_by_text("Loading run history…", exact=True)
+            expect(loading).to_be_visible()
             pending[0].fulfill(json={"items": [api.run]})
             expect(page.locator("#training-runs [data-run-id]")).to_have_count(1)
         else:
+            loading = page.get_by_text("Loading training run…", exact=True)
+            expect(loading).to_be_visible()
             pending[0].fulfill(json=api.run)
             expect(page.locator("#training-detail-title")).to_be_visible()
+        expect(loading).to_be_hidden()
         expect(new).to_be_focused()
         expect(page).to_have_url(ORIGIN + path)
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_selecting_the_same_run_retries_a_failed_bookmark_read(browser: Any, width: int) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.run["display_name"] = "Morning fit"
+    api.runs = [api.run]
+    reads: list[Any] = []
+
+    def detail(route: Any) -> None:
+        reads.append(route)
+        if len(reads) == 1:
+            route.fulfill(status=404, json={"error": {"message": "Run unavailable."}})
+
+    page = browser.new_page(viewport={"width": width, "height": 720})
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route(f"{ORIGIN}/api/v1/training-runs/{RUN_ID}", detail)
+    try:
+        url = f"{ORIGIN}/training/{RUN_ID}"
+        page.goto(url)
+        notice = page.locator("#training-notice")
+        expect(notice).to_have_text("Run unavailable.")
+        for _ in range(2):
+            if width == 320:
+                page.get_by_role("button", name="Run history", exact=True).press("Enter")
+            page.get_by_role("link", name="Morning fit").press("Enter")
+            expect(notice).to_have_text("Loading training run…")
+            expect(page.locator("#training-title")).to_be_focused()
+        reads[1].fulfill(json={**api.run, "display_name": "Updated fit", "name_revision": 1})
+        expect(page.get_by_role("heading", name="Updated fit")).to_be_focused()
+        expect(page.locator("#training-runs [aria-current=page] strong")).to_have_text(
+            "Updated fit"
+        )
+        expect(notice).to_be_hidden()
+        expect(page).to_have_url(url)
+        assert [route.request.method for route in reads] == ["GET", "GET"]
+        assert not api.posts
     finally:
         page.close()
 
