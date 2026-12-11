@@ -24,6 +24,7 @@ from pydantic import JsonValue, ValidationError
 
 from regimex.admin_contracts import (
     MAX_PROGRESS_BATCH,
+    AdminRunRecord,
     AnnotationObject,
     CatalogBinding,
     DatasetRecord,
@@ -1597,6 +1598,80 @@ def test_fixed_evaluation_identity_and_publication_cas_are_atomic(
     with pytest.raises(Conflict, match="deployment changed"):
         repository.complete_publication(stale.run_id, claim(repository, stale.run_id))
     assert repository.database.get_active_model() == model
+
+
+@pytest.mark.parametrize("interrupt_first", [False, True])
+def test_competing_publications_expose_only_the_committed_winner(
+    repository: AdminRepository, monkeypatch: pytest.MonkeyPatch, interrupt_first: bool
+) -> None:
+    from threading import Event
+
+    from regimex.infrastructure.database import DatabaseRepository
+
+    database = repository.database
+    dataset, model = trained(repository)
+    evidence = evaluated(repository, dataset, model)
+    spec = PublicationSpec(
+        model_version_id=model.model_version_id, evaluation_run_id=evidence.run_id
+    )
+    first, second = (
+        repository.submit(principal(), spec, idempotency_key=key).run_id
+        for key in ("first-publication", "second-publication")
+    )
+    first_token, second_token = claim(repository, first), claim(repository, second)
+    staged, release = Event(), Event()
+    finish, lock = repository._finish, database._lock
+
+    def finish_publication(
+        connection: Connection, run: AdminRunRecord, token: UUID, output: dict[str, JsonValue]
+    ) -> AdminRunRecord:
+        if run.run_id == first:
+            # The deployment and audit row exist only in the first transaction.
+            staged.set()
+            assert release.wait(5)
+            if interrupt_first:
+                raise RuntimeError("Interrupted publication")
+        return finish(connection, run, token, output)
+
+    def compete(connection: Connection, scope: str) -> None:
+        if scope == "publication" and staged.is_set():
+            # The second attempt has locked and checked its own model and evidence.
+            release.set()
+        lock(connection, scope)
+
+    monkeypatch.setattr(repository, "_finish", finish_publication)
+    monkeypatch.setattr(database, "_lock", compete)
+    reader = principal("reader", admin=False)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(repository.complete_publication, first, first_token)
+        try:
+            assert staged.wait(5)
+            assert database.get_active_model() is None
+            assert database.list_models(reader) == ()
+            assert repository.get_publication_evaluation(model.model_version_id) is None
+            with pytest.raises(NotFound):
+                repository.get_evaluation(principal("other"), evidence.run_id)
+            with pytest.raises(NotFound):
+                database.cancel_operation(principal("other"), first)
+            if interrupt_first:
+                winner = repository.complete_publication(second, second_token)
+                with pytest.raises(RuntimeError, match="Interrupted publication"):
+                    pending.result(timeout=5)
+            else:
+                with pytest.raises(Conflict, match="deployment changed"):
+                    repository.complete_publication(second, second_token)
+                winner = pending.result(timeout=5)
+        finally:
+            release.set()
+
+    reopened = DatabaseRepository(database._dsn, schema=database.schema)
+    assert winner.operation.state == "succeeded"
+    assert reopened.get_active_model() == model
+    assert reopened.list_models(reader) == (model,)
+    with reopened.connection() as connection:
+        assert connection.execute(
+            "SELECT operation_id,evaluation_run_id FROM regimex_publication_audit"
+        ).fetchall() == [(winner.run_id, evidence.run_id)]
 
 
 @pytest.mark.parametrize(
