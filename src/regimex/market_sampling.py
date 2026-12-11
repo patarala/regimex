@@ -1,6 +1,7 @@
 """Seeded sampling of participant configurations, independent of annotation policy."""
 
-from typing import Literal
+import operator
+from typing import Any, Literal
 
 import numpy as np
 
@@ -8,10 +9,18 @@ from regimex.market_config import GENERATOR_VERSION as GENERATOR_VERSION
 from regimex.market_config import MarketConfig, ParticipantProfile, market_seed
 
 SamplingFamily = Literal["inactive", "one_sided", "fixed_price", "heterogeneous"]
+type SimulationSeed = int | np.integer[Any]
 
 # Participant streams use indices 0 through 256. This fixed index keeps the
 # sampled configuration independent of their events and reproducible across runs.
 _CONFIGURATION_STREAM = 0xC0FFEE
+
+
+def simulation_seed(seed: SimulationSeed) -> int:
+    """Accept NumPy integer draws locally while keeping exported seed contracts strict."""
+    if isinstance(seed, np.integer):
+        seed = operator.index(seed)
+    return market_seed(seed)
 
 
 def _sample_profile(
@@ -37,11 +46,11 @@ def _sample_profile(
     )
 
 
-def sample_market(seed: int, instrument_count: int) -> MarketConfig:
+def sample_market(seed: SimulationSeed, instrument_count: int) -> MarketConfig:
     """Draw participant profiles and initial prices from a seed."""
     if type(instrument_count) is not int or instrument_count not in (1, 2):
         raise ValueError("one or two instruments are required")
-    seed_sequence = np.random.SeedSequence([market_seed(seed), _CONFIGURATION_STREAM])
+    seed_sequence = np.random.SeedSequence([simulation_seed(seed), _CONFIGURATION_STREAM])
     rng = np.random.Generator(np.random.PCG64(seed_sequence))
     prices = tuple(float(rng.integers(2000, 20001)) / 100 for _ in range(instrument_count))
     choice = rng.random()

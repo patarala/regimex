@@ -4,6 +4,7 @@ import hashlib
 import heapq
 import math
 import operator
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import lru_cache
@@ -18,22 +19,25 @@ from regimex.market_config import (
     GeneratorVersion,
     MarketConfig,
     ParticipantProfile,
-    market_seed,
 )
+from regimex.market_sampling import SimulationSeed, simulation_seed
 
 Side = Literal["buy", "sell"]
 
 VIRTUAL_BASE_ASSETS = ("BTC", "ETH", "SOL", "XRP", "ADA", "LTC", "DOT", "DOGE")
 
 
-def market_instruments(config: MarketConfig, seed: int) -> tuple[Instrument, ...]:
+def market_instruments(config: MarketConfig, seed: SimulationSeed) -> tuple[Instrument, ...]:
     """Name virtual assets without consuming participant random streams.
 
     Names identify synthetic assets; their prices and participant behavior are
     not calibrated to the real currencies. A seed keeps its names when labels,
     observation duration, or the number of instruments change.
     """
-    seed = market_seed(seed)
+    return _market_instruments(config, simulation_seed(seed))
+
+
+def _market_instruments(config: MarketConfig, seed: int) -> tuple[Instrument, ...]:
     assets = sorted(
         VIRTUAL_BASE_ASSETS,
         key=lambda asset: hashlib.sha256(f"market-assets/1.0\0{seed}\0{asset}".encode()).digest(),
@@ -92,9 +96,6 @@ class _OrderTotals(NamedTuple):
     trade_count: int = 0
     traded_lots: int = 0
     cancelled_lots: int = 0
-
-    def submission(self, trades: list[Trade]) -> Submission:
-        return Submission(self.accepted, tuple(trades), self.cancelled_lots)
 
 
 _REJECTED = _OrderTotals(False)
@@ -177,7 +178,7 @@ class Exchange:
             _integer_unit(lots),
             trades,
         )
-        return totals.submission(trades)
+        return Submission(totals.accepted, tuple(trades), totals.cancelled_lots)
 
     def _submit_in_units(
         self,
@@ -388,21 +389,21 @@ def _record_event(
     order_id: int | None = None,
     price: int | None = None,
     lots: int | None = None,
-    submission: Submission | None = None,
+    totals: _OrderTotals | None = None,
+    trades: Sequence[Trade] = (),
 ) -> MarketEvent:
-    trades = submission.trades if submission else ()
-    affected = sorted({owner, *(trade.maker for trade in trades)})
+    affected = sorted({owner, *(trade.maker for trade in trades)}) if trades else (owner,)
     return MarketEvent(
         ordinal=step * len(exchange.wallets) + owner,
         step=step,
         participant=owner,
         instrument=instrument,
         action=side or "hold",
-        status="held" if submission is None else "accepted" if submission.accepted else "rejected",
+        status="held" if totals is None else "accepted" if totals.accepted else "rejected",
         order_id=order_id,
         price_ticks=price,
         lots=lots,
-        cancelled_lots=submission.cancelled_lots if submission else 0,
+        cancelled_lots=totals.cancelled_lots if totals is not None else 0,
         trades=tuple(
             JournalTrade(
                 maker=t.maker,
@@ -464,7 +465,7 @@ def _trading_profiles(profiles: tuple[ParticipantProfile, ...]) -> set[Participa
 
 def simulate(
     config: MarketConfig,
-    seed: int,
+    seed: SimulationSeed,
     steps: int,
     *,
     record_events: bool = False,
@@ -480,7 +481,8 @@ def simulate(
     steps = operator.index(steps)
     if record_events and steps * len(profiles) > 100_000:
         raise ValueError("event journaling supports at most 100000 events per experiment")
-    instruments = market_instruments(config, seed)
+    seed = simulation_seed(seed)
+    instruments = _market_instruments(config, seed)
     opening_cash = {profile.cash: config.cash_units(profile.cash) for profile in groups}
     exchange = Exchange(
         tuple(config.price_ticks(price) for price in config.initial_prices),
@@ -521,11 +523,17 @@ def simulate(
                 if journal is not None:
                     journal.append(_record_event(exchange, step, owner, instrument, side))
                 continue
-            # Scale one draw as Generator.uniform does. A fixed price offset
-            # still consumes the draw and keeps future orders on the same stream.
             low, high = profile.price_offset_bps
-            offset = low + (high - low) * rng.random()
-            price = order_price(exchange.last[instrument], offset)
+            if low == high:
+                # Even a fixed offset consumes a draw before the order volume.
+                rng.random()
+                price = exchange.last[instrument]
+                if low:
+                    price = order_price(price, low)
+            else:
+                # NumPy may fuse the multiply and add. Separate operations can
+                # move an offset across a half-tick and change which orders fill.
+                price = order_price(exchange.last[instrument], rng.uniform(low, high))
             if price > 10**12:
                 raise ValueError("simulated price exceeds supported tick range")
             minimum_lots, maximum_lots = profile.volume_lots
@@ -549,7 +557,8 @@ def simulate(
                         order_id,
                         price,
                         lots,
-                        result.submission(fills),
+                        result,
+                        fills,
                     )
                 )
             if not result.accepted:
