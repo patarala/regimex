@@ -89,3 +89,78 @@ def test_execution_evidence_after_gap_under_each_availability_policy() -> None:
         np.testing.assert_array_equal(features[:8, 66], 1)
         np.testing.assert_array_equal(features[8:16, 66], 0)
         np.testing.assert_array_equal(features[16:, 66], 14 / 16)
+
+
+@pytest.mark.parametrize(
+    ("gap", "level"), [(16, 100.10), (32, 99.3), (64, 1_000_000.0), (1, 100.1)]
+)
+def test_flat_execution_windows_have_no_slope_fit_or_dispersion(gap: int, level: float) -> None:
+    from test_segmentation import experiment
+
+    from regimex.backends.routed_residual import residual_features
+    from regimex.directions import AnalysisConfig
+
+    size = 512
+    counts = [int(i % gap == 0) for i in range(size)]
+    rows = experiment([100.0] * gap + [level] * (size - gap), counts).observations
+    features, _ = residual_features(
+        rows, np.full((size, 3), 1 / 3), AnalysisConfig(min_duration=max(32, gap))
+    )
+    for i, radius in enumerate((8, 16, 32, 64)):
+        # Once the first trade is outside the window, all remaining prints agree.
+        part = features[radius + 1 :, 48 + 4 * i : 52 + 4 * i]
+        np.testing.assert_array_equal(part[:, [0, 1, 3]], 0)
+        expected = []
+        for center in range(radius + 1, size):
+            window = counts[center - radius : center + radius + 1]
+            expected.append(sum(window) / len(window))
+        np.testing.assert_array_equal(part[:, 2], np.asarray(expected, dtype=np.float32))
+        if gap <= radius:
+            assert np.sign(features[0, 48 + 4 * i]) == np.sign(level - 100)
+
+
+def test_change_support_matches_all_windows_with_skipped_prints() -> None:
+    from itertools import product
+
+    from regimex.backends.routed_residual import _last_change_left
+
+    for series in product((1.0, 2.0, np.nan), repeat=6):
+        prices = np.asarray(series)
+        known = np.isfinite(prices)
+        latest = _last_change_left(prices, known)
+        for start in range(len(prices)):
+            for stop in range(start + 1, len(prices) + 1):
+                observed = {p for p in series[start:stop] if not np.isnan(p)}
+                assert (latest[stop] >= start) == (len(observed) >= 2)
+
+
+def test_correction_uses_the_feature_version_fitted_with_its_weights() -> None:
+    from test_segmentation import experiment
+
+    from regimex.backends.routed_residual import (
+        ResidualCorrection,
+        ResidualFeatureVersion,
+        residual_array_layout,
+    )
+    from regimex.directions import AnalysisConfig
+
+    # Make the first output sensitive only to the 17-step window slope.
+    weights = {
+        k: np.zeros(shape, dtype=dtype) for k, (shape, dtype) in residual_array_layout().items()
+    }
+    weights["residual.scale"].fill(1)
+    weights["residual.head.0.weight"][0, 48] = 1
+    weights["residual.head.2.weight"][0, 0] = 1
+    weights["residual.head.4.weight"][0, 0] = 1
+    legacy = ResidualCorrection.from_arrays(
+        weights, mix=1.0, feature_version=ResidualFeatureVersion.PREFIX_MOMENTS
+    )
+    current = ResidualCorrection.from_arrays(weights, mix=1.0)
+    rows = experiment(
+        [100.0] * 16 + [100.10] * 496, [int(i % 16 == 0) for i in range(512)]
+    ).observations
+    base = np.full((len(rows), 3), 1 / 3)
+    previous = legacy.predict(rows, base, AnalysisConfig())
+    fixed = current.predict(rows, base, AnalysisConfig())
+    np.testing.assert_array_equal(fixed[9:], base[9:])
+    assert np.abs(previous[9:] - base[9:]).max() > 0.001

@@ -31,7 +31,11 @@ from regimex.backends.routed_forest import (
     UtilityForest,
     router_features,
 )
-from regimex.backends.routed_residual import ResidualCorrection, residual_array_layout
+from regimex.backends.routed_residual import (
+    ResidualCorrection,
+    ResidualFeatureVersion,
+    residual_array_layout,
+)
 from regimex.backends.routed_training import calibration_split
 from regimex.backends.segment_moe import BlockScale
 from regimex.backends.segment_moe_layout import BLOCK_FEATURE_COUNT
@@ -243,7 +247,10 @@ def test_router_utility_and_checkpoint_reload(tmp_path: Path) -> None:
     np.testing.assert_array_equal(previous.predict(validation, runtime=runtime), expected)
 
 
-def test_imported_residual_restores_exact_parent_and_respects_cache_budget(tmp_path: Path) -> None:
+@pytest.mark.parametrize("version", [None, ResidualFeatureVersion.DISTINCT_PRINTS])
+def test_imported_residual_restores_exact_parent_and_respects_cache_budget(
+    tmp_path: Path, version: ResidualFeatureVersion | None
+) -> None:
     backend = RoutedExpertsBackend()
     runtime = InferenceRuntime(threads=1)
     validation = inputs("validation", (48, 57))
@@ -315,6 +322,7 @@ def test_imported_residual_restores_exact_parent_and_respects_cache_budget(tmp_p
             "validation_segment_macro_f1": trained.validation_segment_macro_f1,
             "epochs_completed": 8,
             "optimizer": "AdamW",
+            **({"residual_feature_version": version} if version is not None else {}),
         },
     )
     output = tmp_path / "bundle"
@@ -348,7 +356,8 @@ def test_imported_residual_restores_exact_parent_and_respects_cache_budget(tmp_p
     sha = pack()
     corrected = backend.load_bundle(output, manifest_sha256=sha, runtime=runtime)
     base = backend.load_bundle(parent_root, manifest_sha256=parent_digest, runtime=runtime)
-    direct = ResidualCorrection.from_arrays(arrays, mix=0.5)
+    expected_version = version or ResidualFeatureVersion.PREFIX_MOMENTS
+    direct = ResidualCorrection.from_arrays(arrays, mix=0.5, feature_version=expected_version)
     probabilities = base.predict(validation, runtime=runtime)
     per_instrument = np.split(probabilities, [len(validation.observations[0])])
     expected = np.concatenate(
@@ -360,6 +369,16 @@ def test_imported_residual_restores_exact_parent_and_respects_cache_budget(tmp_p
     assert not np.array_equal(expected, probabilities)
     np.testing.assert_array_equal(corrected.predict(validation, runtime=runtime), expected)
     assert base.correction is None and corrected.correction is not None
+    assert corrected.correction.feature_version == expected_version
+    manifest = json.loads((output / "manifest.json").read_bytes())
+    assert manifest["feature_version"] == expected_version
+    manifest["feature_version"] = next(v for v in ResidualFeatureVersion if v != expected_version)
+    write_json(output / "manifest.json", manifest)
+    with pytest.raises(ValueError, match="price-shape features"):
+        backend.load_bundle(output, manifest_sha256=rehash(output), runtime=runtime)
+    manifest["feature_version"] = expected_version
+    write_json(output / "manifest.json", manifest)
+    sha = rehash(output)
     # A budget that fits only the original tensors must reject the correction on restore and use.
     with np.load(parent_root / "weights.npz", allow_pickle=False) as archive:
         bytes_used = sum(value.nbytes for value in archive.values()) + 16 * BLOCK_FEATURE_COUNT

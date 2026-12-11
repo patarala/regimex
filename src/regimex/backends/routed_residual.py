@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from itertools import pairwise
 from typing import Self
 
@@ -26,6 +27,11 @@ _CLASSES = len(DIRECTION_NAMES)
 _PIECES_END = _CLASSES + 5 * _PIECE_WIDTH
 _WINDOWS_END = _PIECES_END + 4 * len(_RADII)
 _FEATURE_COUNT = _WINDOWS_END + 5
+
+
+class ResidualFeatureVersion(StrEnum):
+    PREFIX_MOMENTS = "routed-price-shape-residual/1.0"
+    DISTINCT_PRINTS = "routed-price-shape-residual/1.1"
 
 
 def residual_array_layout() -> dict[str, tuple[tuple[int, ...], np.dtype[np.float32]]]:
@@ -64,12 +70,24 @@ def _piece_features(signal: DoubleArray, executed: NDArray[np.bool_]) -> tuple[f
     )
 
 
+def _last_change_left(prices: DoubleArray, known: NDArray[np.bool_]) -> NDArray[np.int64]:
+    """For each exclusive stop, locate the left print of the last unequal pair."""
+    positions = np.flatnonzero(known)
+    left, right = positions[:-1], positions[1:]
+    changed = prices[left] != prices[right]
+    latest = np.full(len(prices) + 1, -1, dtype=np.int64)
+    latest[right[changed] + 1] = left[changed]
+    np.maximum.accumulate(latest, out=latest)
+    return latest
+
+
 def _block_features(
     block: FloatArray,
     prices: DoubleArray,
     executed: NDArray[np.bool_],
     start: int,
     analysis: AnalysisConfig,
+    version: ResidualFeatureVersion,
 ) -> None:
     size = len(prices)
     step = np.arange(size)
@@ -98,6 +116,11 @@ def _block_features(
     # centered windows can read views of one padded prefix.
     padding = _RADII[-1]
     padded = np.pad(prefix, ((padding, padding), (0, 0)), mode="edge")
+    last_change = (
+        _last_change_left(prices, known)
+        if version == ResidualFeatureVersion.DISTINCT_PRINTS
+        else None
+    )
     for i, radius in enumerate(_RADII):
         starts = np.maximum(0, step - radius)
         stops = np.minimum(size, step + radius + 1)
@@ -108,6 +131,12 @@ def _block_features(
         x_spread = xx - x * x / denominator
         y_spread = yy - y * y / denominator
         covariance = xy - x * y / denominator
+        if last_change is not None:
+            # Subtracting prefix moments can leave a nonzero covariance even
+            # for a single print. A flat window has exactly zero dispersion.
+            flat = last_change[stops] < starts
+            covariance[flat] = 0
+            y_spread[flat] = 0
         slope = covariance / np.maximum(x_spread, 1e-12)
         fit = (covariance**2 / np.maximum(x_spread * y_spread, 1e-16)).clip(0, 1)
         length = stops - starts
@@ -134,7 +163,9 @@ def residual_features(
     analysis: AnalysisConfig,
     *,
     price_series: Iterable[PriceBlock] | None = None,
+    version: ResidualFeatureVersion = ResidualFeatureVersion.DISTINCT_PRINTS,
 ) -> tuple[FloatArray, FloatArray]:
+    version = ResidualFeatureVersion(version)
     log_odds = np.log(probabilities.clip(1e-8, 1))
     log_odds -= log_odds.mean(axis=1, keepdims=True)
     features = np.zeros((len(rows), _FEATURE_COUNT), dtype=np.float32)
@@ -152,7 +183,7 @@ def residual_features(
             )
         else:
             executed = ~np.frombuffer(no_executions, dtype=np.bool_)
-        _block_features(features[span], block.prices, executed, block.start, analysis)
+        _block_features(features[span], block.prices, executed, block.start, analysis, version)
     return features, log_odds.astype(np.float32)
 
 
@@ -162,10 +193,15 @@ class ResidualCorrection:
     mean: FloatArray
     scale: FloatArray
     mix: float
+    feature_version: ResidualFeatureVersion
 
     @classmethod
     def from_arrays(
-        cls, weights: Mapping[str, FloatArray | DoubleArray | NDArray[np.int64]], *, mix: float
+        cls,
+        weights: Mapping[str, FloatArray | DoubleArray | NDArray[np.int64]],
+        *,
+        mix: float,
+        feature_version: ResidualFeatureVersion = ResidualFeatureVersion.DISTINCT_PRINTS,
     ) -> Self:
         if not 0 < mix <= 1:
             raise ValueError("Residual mixing strength must be positive and at most one")
@@ -193,7 +229,13 @@ class ResidualCorrection:
         network.load_state_dict(
             {key: torch.from_numpy(weights["residual.head." + key]) for key in network.state_dict()}
         )
-        return cls(network.eval().requires_grad_(False), mean, scale, mix)
+        return cls(
+            network.eval().requires_grad_(False),
+            mean,
+            scale,
+            mix,
+            ResidualFeatureVersion(feature_version),
+        )
 
     @property
     def size_bytes(self) -> int:
@@ -213,7 +255,7 @@ class ResidualCorrection:
         price_series: Iterable[PriceBlock] | None = None,
     ) -> DoubleArray:
         features, prior = residual_features(
-            rows, probabilities, analysis, price_series=price_series
+            rows, probabilities, analysis, price_series=price_series, version=self.feature_version
         )
         inputs = torch.from_numpy(((features - self.mean) / self.scale).clip(-8, 8))
         prior_tensor = torch.from_numpy(prior)

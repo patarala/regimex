@@ -39,7 +39,11 @@ from regimex.backends.routed_forest import (
     RouterCalibration,
     UtilityForest,
 )
-from regimex.backends.routed_residual import ResidualCorrection, residual_array_layout
+from regimex.backends.routed_residual import (
+    ResidualCorrection,
+    ResidualFeatureVersion,
+    residual_array_layout,
+)
 from regimex.backends.segment_moe import BlockScale
 from regimex.backends.tcn_layout import TEMPORAL_NAMES
 from regimex.backends.weight_archives import check_zip_directory
@@ -71,7 +75,6 @@ from regimex.temporal import TemporalPreprocessor
 from regimex.torch_runtime import configure_torch_threads
 
 _PREPROCESSING = "routed-expert-standardization/1.0"
-_RESIDUAL_FEATURES = "routed-price-shape-residual/1.0"
 _ROLES: dict[BundleRole, str] = {
     "configuration": "configuration.json",
     "history": "history.json",
@@ -106,6 +109,10 @@ class ResidualConfiguration(StrictModel):
     environment: dict[str, JsonValue]
     analysis: AnalysisConfig
     parent_features: RoutedFeatureVersion
+    residual_feature_version: ResidualFeatureVersion = Field(
+        default=ResidualFeatureVersion.PREFIX_MOMENTS,
+        exclude_if=lambda version: version == ResidualFeatureVersion.PREFIX_MOMENTS,
+    )
     mix: float = Field(gt=0, le=1)
     weights_sha256: Sha256
 
@@ -135,6 +142,8 @@ class ResidualSelection(StrictModel):
     """Fields shared by selection receipts from independent training workflows."""
 
     model_config = ConfigDict(extra="ignore")
+    # Receipts written before versioned windows used prefix moments throughout.
+    residual_feature_version: ResidualFeatureVersion = ResidualFeatureVersion.PREFIX_MOMENTS
     parent_manifest_sha256: Sha256
     correction_sha256: Sha256
     seed: int
@@ -270,12 +279,12 @@ def _predictor(
     runtime: InferenceRuntime,
     feature_version: RoutedFeatureVersion,
     *,
-    residual_mix: float | None = None,
+    correction: ResidualConfiguration | None = None,
 ) -> RoutedPredictor:
     with torch.random.fork_rng(devices=[]):
         segment, temporal = SegmentExperts(), temporal_network()
     layout = _layout(segment, temporal, parameters)
-    if residual_mix is not None:
+    if correction is not None:
         layout.update({key: ArrayLayout(*spec) for key, spec in residual_array_layout().items()})
     arrays = _arrays(path, layout, runtime.model_cache_budget_bytes)
     for prefix, m in (("segment", segment), ("tcn", temporal)):
@@ -306,8 +315,10 @@ def _predictor(
         analysis,
         feature_version=feature_version,
         correction=(
-            ResidualCorrection.from_arrays(arrays, mix=residual_mix)
-            if residual_mix is not None
+            ResidualCorrection.from_arrays(
+                arrays, mix=correction.mix, feature_version=correction.residual_feature_version
+            )
+            if correction is not None
             else None
         ),
     )
@@ -439,12 +450,10 @@ def load(root: Path, manifest_sha256: str, runtime: InferenceRuntime) -> RoutedP
     config = read_bundle_json(
         root / _ROLES["configuration"], RootModel[Configuration], limit=128 << 10
     ).root
-    residual_mix = None
     if isinstance(config, ResidualConfiguration):
-        if bundle.feature_version != _RESIDUAL_FEATURES:
+        if bundle.feature_version != config.residual_feature_version:
             raise ValueError("Residual configuration requires observed price-shape features")
         feature_version = config.parent_features
-        residual_mix = config.mix
     else:
         feature_version = RoutedFeatureVersion(bundle.feature_version)
     evidence = bundle.training
@@ -505,7 +514,7 @@ def load(root: Path, manifest_sha256: str, runtime: InferenceRuntime) -> RoutedP
         config.analysis,
         runtime,
         feature_version,
-        residual_mix=residual_mix,
+        correction=config if isinstance(config, ResidualConfiguration) else None,
     )
     if selected_router is not None and selected_router != model.forest.calibration_summary(
         selected_router.calibration_instruments, config.parameters
@@ -628,7 +637,7 @@ def import_residual_bundle(
     )
     if (
         {m.role: m.path for m in parent.members} != _ROLES
-        or parent.feature_version == _RESIDUAL_FEATURES
+        or parent.feature_version in ResidualFeatureVersion
         or parent.model_version_id == provenance.model_version_id
         or parent.analysis_profile != provenance.analysis_profile
         or parent.analysis_profile_sha256 != provenance.analysis_profile_sha256
@@ -679,7 +688,9 @@ def import_residual_bundle(
         raise ValueError("Residual weights differ from their selected digest")
     layout = {key: ArrayLayout(*spec) for key, spec in residual_array_layout().items()}
     arrays = _arrays(correction, layout, _MAX_WEIGHTS)
-    ResidualCorrection.from_arrays(arrays, mix=mix)
+    ResidualCorrection.from_arrays(
+        arrays, mix=mix, feature_version=selection.residual_feature_version
+    )
     weights = _numeric_weights(model, arrays)
     if len(weights) > _MAX_WEIGHTS:
         raise ValueError("Combined routed weights exceed the codec size limit")
@@ -688,6 +699,7 @@ def import_residual_bundle(
         environment=environment,
         analysis=model.analysis,
         parent_features=model.feature_version,
+        residual_feature_version=selection.residual_feature_version,
         mix=mix,
         weights_sha256=hashlib.sha256(weights).hexdigest(),
     )
@@ -704,5 +716,5 @@ def import_residual_bundle(
         },
         weights,
         provenance,
-        _RESIDUAL_FEATURES,
+        selection.residual_feature_version,
     )
