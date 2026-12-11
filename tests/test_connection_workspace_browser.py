@@ -9,6 +9,46 @@ from test_offline_report_browser import browser as browser
 from test_training_workspace_browser import ORIGIN, TrainingAPI
 
 
+def test_back_during_connection_load_leaves_the_create_form_usable(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    connection_id = str(UUID(int=81))
+    connection = {
+        "integration_id": connection_id,
+        "display_name": "Morning market",
+        "source_namespace": "market",
+        "owner_id": "desk",
+        "enabled": True,
+        "revision": 0,
+    }
+    api = ORIGIN + "/api/v1/admin/integrations"
+    detail = f"{api}/{connection_id}"
+    pending: list[Any] = []
+    page = browser.new_page(viewport={"width": 320, "height": 640})
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    page.route(api + "?*", lambda route: route.fulfill(json={"items": [connection]}))
+    page.route(detail, lambda route: pending.append(route))
+    try:
+        page.goto(ORIGIN + "/connections")
+        link = page.get_by_role("link", name="Morning market")
+        with page.expect_request(detail):
+            link.press("Enter")
+        expect(page.locator("#connection-notice")).to_have_text("Loading connection…")
+        page.go_back()
+        expect(link).to_be_focused()
+        page.locator("#connection-create-details > summary").press("Enter")
+        name = page.get_by_role("textbox", name="Name", exact=True)
+        expect(name).to_be_enabled()
+        name.fill("Evening market")
+        with page.expect_request_finished(lambda request: request.url == detail):
+            pending.pop().fulfill(json=connection)
+        expect(name).to_have_value("Evening market")
+        expect(name).to_be_focused()
+        expect(page.locator("#connection-detail")).to_be_hidden()
+        expect(page.get_by_role("button", name="Add connection")).to_be_enabled()
+    finally:
+        page.close()
+
+
 def test_connection_source_id_preserves_unicode_at_the_api_limit(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     page = browser.new_page()

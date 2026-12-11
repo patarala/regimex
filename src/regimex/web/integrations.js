@@ -125,6 +125,8 @@ export function createIntegrations({session, navigate}) {
       $(`${page.prefix}-range`).textContent = "";
     }
     if (!keepList) connectionList.clear();
+    // Back can reuse the list while the abandoned detail request still holds the form lock.
+    controls();
   }
 
   function renderSelection(next, {nameSaved = false} = {}) {
