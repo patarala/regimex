@@ -530,6 +530,66 @@ def test_bookmarked_comparison_retries_only_an_active_interrupted_read(
         page.close()
 
 
+def test_repeated_analyses_have_distinct_history_and_comparison_labels(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    experiment = {
+        "snapshot_id": str(UUID(int=70)),
+        "display_name": "Morning market",
+        "run_id": "morning",
+        "instrument_ids": ["BTC/USD"],
+        "step_count": 12,
+        "created_at": "2026-01-01T12:00:00Z",
+    }
+    ids = [
+        str(UUID(int=1)),
+        "00000002-0000-0000-0000-000000000001",
+        "00000003-0000-0000-0000-000000000003",
+    ]
+    runs = [
+        {
+            **experiment,
+            "analysis_id": run_id,
+            "job": {
+                "state": "succeeded",
+                "model": {"model_version_id": PREVIOUS},
+                "created_at": experiment["created_at"],
+            },
+            "result_available": True,
+            "report_available": False,
+        }
+        for run_id in ids
+    ]
+    experiment.update(analysis_count=3, matching_analysis_count=3, latest_analysis=runs[2])
+    page = browser.new_page(viewport={"width": 320, "height": 720})
+    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
+    page.route("**/api/v1/experiments?*", lambda r: r.fulfill(json={"items": [experiment]}))
+    page.route("**/api/v1/analyses?*", lambda r: r.fulfill(json={"items": runs}))
+    page.route("**/api/v1/analyses/" + ids[2], lambda r: r.fulfill(json=runs[2]))
+    try:
+        page.goto(ORIGIN)
+        page.get_by_role("button", name="Show 3 analyses").press("Enter")
+        rows = page.locator(".experiment-run")
+        expect(rows).to_have_count(3)
+        assert len(set(rows.all_inner_texts())) == 3
+        for label in ("#00000000…", "#00000002…"):
+            choice = page.get_by_role("checkbox", name=label)
+            expect(choice).to_be_enabled()
+            choice.press("Space")
+            expect(page.locator(".comparison-selection")).to_contain_text(label)
+        expect(page.get_by_role("button", name="Compare selected")).to_be_enabled()
+        rows.last.get_by_role("link").press("Enter")
+        expect(page).to_have_url(f"{ORIGIN}/?analysis={ids[2]}")
+        summary = page.get_by_text("Compare with another analysis", exact=True)
+        expect(summary).to_be_visible()
+        summary.press("Enter")
+        options = page.locator("#comparison-target option[value]:not([value=''])")
+        expect(options).to_have_count(2)
+        assert len(set(options.all_text_contents())) == 2
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    finally:
+        page.close()
+
+
 def test_compare_selected_keeps_both_runs_through_a_status_retry(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     snapshot, first, other = (str(UUID(int=n)) for n in (61, 62, 63))

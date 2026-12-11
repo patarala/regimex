@@ -1,5 +1,6 @@
 import {analysisStateLabel, isPlainLinkClick, notice, shortDate} from "./ui.js";
 import {displayName} from "./display-name.js";
+import {shortRecordId} from "./record-id.js";
 
 const PAGE_SIZE = 20;
 
@@ -27,6 +28,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   let editRevision = null, originalName = null;
   let editing = 0;
   const selected = new Map();
+  const labels = new Map();
   const node = element("li", "history-experiment");
   node.dataset.snapshotId = value.snapshot_id;
   function analysisLink(className) {
@@ -165,8 +167,10 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     compare.disabled = selected.size !== 2;
     clear.hidden = !selected.size;
     chosen.textContent = selected.size
-      ? `${selected.size} selected · ${[...selected.values()].map((item) =>
-        `${item.job.model?.model_version_id || "Model unavailable"} (${shortDate(item.job.created_at)})`).join(", ")}`
+      ? `${selected.size} selected · ${[...selected.keys()].map(id => {
+        const {model, date, suffix} = labels.get(id);
+        return `${model} (${date})${suffix}`;
+      }).join(", ")}`
       : "Select two completed analyses to compare.";
     for (const row of list.children) {
       const checkbox = row.children[0];
@@ -177,14 +181,26 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   }
   function renderRuns() {
     const focused = list.contains(document.activeElement) ? document.activeElement : null;
+    // Include selections from other pages when two runs share a model and displayed minute.
+    labels.clear();
+    for (const item of [...selected.values(), ...items]) {
+      labels.set(item.analysis_id, {model: item.job.model?.model_version_id || "Model unavailable",
+        date: shortDate(item.job.created_at)});
+    }
+    const records = [...labels];
+    for (const [id, label] of records) {
+      const peers = records.filter(([, other]) => other.model === label.model && other.date === label.date);
+      label.suffix = peers.length > 1 ? " #" + shortRecordId(id, peers.map(([key]) => key)) : "";
+    }
     list.replaceChildren();
     items.forEach((item) => {
       const row = element("li", "experiment-run");
+      const {model, date, suffix} = labels.get(item.analysis_id);
       const checkbox = element("input");
       checkbox.type = "checkbox";
       checkbox.dataset.analysisId = item.analysis_id;
       checkbox.dataset.available = String(item.job.state === "succeeded" && item.result_available);
-      checkbox.setAttribute("aria-label", `Select ${item.job.model?.model_version_id || "analysis"}, ${shortDate(item.job.created_at)} for comparison`);
+      checkbox.setAttribute("aria-label", `Select ${model}, ${date}${suffix} for comparison`);
       checkbox.addEventListener("change", () => {
         if (!isActive()) return;
         if (checkbox.checked && checkbox.dataset.available === "true" && selected.size < 2)
@@ -194,8 +210,10 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       });
       const entry = analysisLink("history-entry");
       linkToAnalysis(entry, item.analysis_id);
-      entry.append(element("strong", "", item.job.model?.model_version_id || "Model unavailable"),
-        element("time", "", shortDate(item.job.created_at)),
+      const stamp = element("span", "history-run");
+      stamp.append(element("time", "", date));
+      if (suffix) stamp.append(element("span", "", suffix));
+      entry.append(element("strong", "", model), stamp,
         element("span", "history-state", analysisStateLabel(item.job.state)));
       row.append(checkbox, entry);
       list.append(row);

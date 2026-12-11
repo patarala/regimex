@@ -1356,6 +1356,8 @@ iframe {
 }
 .training-run-meta .training-run-id {
   flex-basis: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .training-run-meta [data-state="failed"] {
   color: var(--danger);

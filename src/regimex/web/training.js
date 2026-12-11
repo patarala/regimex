@@ -15,6 +15,7 @@ import {parameterCountLabel} from "./training-size.js";
 import {queuedStageLabel} from "./queue-status.js";
 import {automaticRetryMessage, isTransientRequestError} from "./request-retry.js";
 import {importedFacts, isImported, showImportedResults} from "./training-import.js";
+import {shortRecordId} from "./record-id.js";
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
@@ -309,15 +310,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       state.dataset.state = row.state;
       const meta = element("span", "", "training-run-meta");
       meta.append(time, state);
-      let suffix = "";
-      if (sameTime.length) {
-        const short = row.id.slice(-8);
-        if (!sameTime.some(other => other.id.endsWith(short))) suffix = "#" + short;
-        else {
-          const head = row.id.slice(0, 8);
-          suffix = sameTime.some(other => other.id.startsWith(head)) ? "#" + row.id : "#" + head + "…";
-        }
-      }
+      const suffix = sameTime.length ? "#" + shortRecordId(row.id, sameTime.map(other => other.id)) : "";
       if (suffix) meta.append(element("span", suffix, "training-run-id"));
       link.append(meta);
       link.addEventListener("click", event => {

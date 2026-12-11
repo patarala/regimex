@@ -1729,6 +1729,7 @@ test("two completed runs from different pages of one experiment can be compared"
   list.children[0].children[0].checked = true;
   await list.children[0].children[0].emit("change");
   assert.equal(list.children[1].children[0].disabled, true);
+  assert.match(byClass(card, "comparison-selection").textContent, /#00000001.*#00000021/);
   const compare = byClass(card, "experiment-compare");
   assert.equal(compare.disabled, false);
   void compare.click();
