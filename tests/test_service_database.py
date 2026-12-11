@@ -473,6 +473,38 @@ def test_intake_replays_original_resolved_model_before_new_active_lookup(
         assert row == ("regimex.analysis", "analysis", {"operation_id": str(original.analysis_id)})
 
 
+def test_replay_follows_the_original_job_when_analysis_ids_are_independent(
+    repository: DatabaseRepository,
+) -> None:
+    owner, snapshot = _ready(repository)
+
+    def submit(key: str) -> UUID:
+        return repository.submit_analysis(
+            owner,
+            snapshot.snapshot_id,
+            idempotency_key=key,
+            request_sha256=hashlib.sha256(key.encode()).hexdigest(),
+        ).analysis_id
+
+    first, second = submit("first"), submit("second")
+    # Each table has its own primary key. A job ID can name a different analysis.
+    moved = uuid4()
+    with repository.connection() as connection:
+        for job, analysis in ((first, moved), (second, first)):
+            connection.execute(
+                "UPDATE regimex_analyses SET analysis_id=%s WHERE operation_id=%s",
+                (analysis, job),
+            )
+            connection.execute(
+                "UPDATE regimex_operations SET document=jsonb_set(document,'{resource_id}',"
+                "to_jsonb(%s::text)) WHERE operation_id=%s",
+                (str(analysis), job),
+            )
+    assert submit("first") == moved
+    assert submit("second") == first
+    assert _counts(repository) == (2, 2)
+
+
 @pytest.mark.parametrize("metadata", (True, False))
 def test_analysis_history_is_recent_before_pagination_with_owner_source_and_run_scope(
     repository: DatabaseRepository, monkeypatch: pytest.MonkeyPatch, metadata: bool

@@ -996,12 +996,15 @@ class DatabaseRepository:
             # replay before resolving "active" so it returns the original model.
             self._lock(connection, f"owner:{principal.owner_id}")
             row = connection.execute(
-                "SELECT o.operation_id,o.request_sha256,a.retry_of FROM regimex_operations o "
+                "SELECT a.analysis_id,o.request_sha256,a.retry_of FROM regimex_operations o "
                 "LEFT JOIN regimex_analyses a ON a.operation_id=o.operation_id "
                 "WHERE o.owner_id=%s AND o.kind='analysis' AND o.idempotency_key=%s",
                 (principal.owner_id, idempotency_key),
             ).fetchone()
             if row is not None:
+                # Deleted analyses leave their operation and idempotency key behind.
+                if row[0] is None:
+                    raise NotFound()
                 replay = self._summary(connection, principal, cast(UUID, row[0]))
                 if row[1] == request_sha256:
                     return replay
