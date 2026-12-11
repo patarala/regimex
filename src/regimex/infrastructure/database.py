@@ -1371,23 +1371,22 @@ class DatabaseRepository:
             parameters.append(principal.owner_id)
             if principal.role != "admin":
                 query += " AND o.kind='analysis'"
+            # A terminal job can outlive a deleted analysis for worker cleanup.
+            # Public reads and cancellations require the original owned resource.
+            query += (
+                " AND (o.kind<>'analysis' OR EXISTS(SELECT 1 FROM regimex_analyses a "
+                "JOIN regimex_snapshots s ON a.snapshot_id=s.snapshot_id "
+                "WHERE a.operation_id=o.operation_id AND s.owner_id=o.owner_id "
+                "AND a.analysis_id::text=o.document->>'resource_id' "
+                "AND a.model_version_id=o.document#>>'{model,model_version_id}'"
+            )
             if principal.role == "integration":
-                query += (
-                    " AND EXISTS(SELECT 1 FROM regimex_analyses a JOIN regimex_snapshots s "
-                    "ON a.snapshot_id=s.snapshot_id WHERE a.operation_id=o.operation_id "
-                    "AND s.source_id=%s"
-                )
+                query += " AND s.source_id=%s"
                 parameters.append(principal.source_namespace)
                 if principal.run_scope is not None:
                     query += " AND s.run_id=%s"
                     parameters.append(principal.run_scope)
-                query += ")"
-            else:
-                # Deletion removes the analysis row but keeps its terminal job for workers.
-                query += (
-                    " AND (o.kind<>'analysis' OR EXISTS(SELECT 1 FROM regimex_analyses a "
-                    "WHERE a.operation_id=o.operation_id))"
-                )
+            query += "))"
         if lock:
             query += " FOR UPDATE OF o"
         row = connection.execute(query, parameters).fetchone()

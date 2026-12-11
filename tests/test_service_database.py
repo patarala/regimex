@@ -1526,13 +1526,50 @@ def test_snapshot_identity_is_checked_in_single_and_history_reads(
         repository.list_snapshots(_principal())
 
 
-def test_history_rejects_job_pointing_to_another_analysis(repository: DatabaseRepository) -> None:
+def test_job_and_history_hide_an_analysis_linked_to_another_owners_snapshot(
+    repository: DatabaseRepository,
+) -> None:
+    from regimex.infrastructure.database import DatabaseRepository
+    from regimex.infrastructure.history_repository import HistoryRepository
+
+    job = _submit(repository)
+    foreign = _snapshot(repository, "bob")
+    with repository.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_analyses SET snapshot_id=%s WHERE operation_id=%s",
+            (foreign.snapshot_id, job),
+        )
+    reopened = DatabaseRepository(repository._dsn, schema=repository.schema)
+    integration = Principal(
+        owner_id="alice",
+        role="integration",
+        source_namespace=foreign.source_id,
+        run_scope=foreign.run_id,
+        token_id=uuid4(),
+    )
+    for principal in (_principal(), _principal("alice", "admin"), integration, _principal("bob")):
+        with pytest.raises(NotFound):
+            reopened.get_operation(principal, job)
+        with pytest.raises(NotFound):
+            reopened.cancel_operation(principal, job)
+        with pytest.raises(NotFound):
+            reopened.get_analysis_summary(principal, job)
+        assert reopened.list_analysis_summaries(principal) == ()
+        (experiment,) = HistoryRepository(reopened).list_experiments(principal)
+        assert experiment.analysis_count == 0
+    assert reopened.get_operation_internal(job).state == "queued"
+
+
+@pytest.mark.parametrize("field", ["{resource_id}", "{model,model_version_id}"])
+def test_history_rejects_job_pointing_to_another_analysis(
+    repository: DatabaseRepository, field: str
+) -> None:
     analysis_id = _submit(repository)
     with repository.connection() as connection:
         connection.execute(
-            "UPDATE regimex_operations SET document=jsonb_set(document,'{resource_id}', "
+            "UPDATE regimex_operations SET document=jsonb_set(document,%s::text[], "
             "to_jsonb(%s::text)) WHERE operation_id=%s",
-            (str(uuid4()), analysis_id),
+            (field, str(uuid4()), analysis_id),
         )
     from regimex.infrastructure.history_repository import HistoryRepository
 
@@ -1540,6 +1577,10 @@ def test_history_rejects_job_pointing_to_another_analysis(repository: DatabaseRe
         repository.get_analysis_summary(_principal(), analysis_id)
     with pytest.raises(Conflict, match="does not belong"):
         HistoryRepository(repository).list_experiments(_principal())
+    with pytest.raises(NotFound):
+        repository.get_operation(_principal(), analysis_id)
+    with pytest.raises(NotFound):
+        repository.cancel_operation(_principal(), analysis_id)
 
 
 def test_model_reads_match_the_pinned_version_in_active_and_listed_rows(

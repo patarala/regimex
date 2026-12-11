@@ -24,7 +24,7 @@ def analysis_scope(principal: Principal) -> tuple[str, list[object]]:
     query = (
         "FROM regimex_analyses a JOIN regimex_operations o "
         "ON a.operation_id=o.operation_id JOIN regimex_snapshots s "
-        "ON a.snapshot_id=s.snapshot_id WHERE o.owner_id=%s"
+        "ON a.snapshot_id=s.snapshot_id WHERE o.owner_id=%s AND s.owner_id=o.owner_id"
     )
     parameters: list[object] = [principal.owner_id]
     if principal.role == "integration":
@@ -69,9 +69,9 @@ class HistoryRepository:
         self.database._page(limit, offset)
         predicate, filter_parameters = analysis_filters(AnalysisHistoryFilter(q=q, state=state))
         scope = (
-            "FROM regimex_snapshots s LEFT JOIN regimex_analyses a "
-            "ON a.snapshot_id=s.snapshot_id LEFT JOIN regimex_operations o "
-            "ON a.operation_id=o.operation_id WHERE s.owner_id=%s"
+            "FROM regimex_snapshots s LEFT JOIN (regimex_analyses a "
+            "JOIN regimex_operations o ON a.operation_id=o.operation_id) "
+            "ON a.snapshot_id=s.snapshot_id AND o.owner_id=s.owner_id WHERE s.owner_id=%s"
         )
         scope_parameters: list[object] = [principal.owner_id]
         if principal.role == "integration":
