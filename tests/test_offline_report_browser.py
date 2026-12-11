@@ -352,6 +352,35 @@ def test_trend_pauses_on_the_price_chart(browser: Any, tmp_path: Path, width: in
         page.close()
 
 
+def test_saved_report_download_preserves_digest_bound_json_numbers(
+    browser: Any, tmp_path: Path
+) -> None:
+    from test_analysis_report import report_inputs
+
+    from regimex.application.report import render_analysis_report
+    from regimex.storage import content_hash, json_bytes
+
+    export, result = report_inputs(steps=2)
+    original = result.model_dump(mode="json")
+    original["time_grid"]["origin"] = 100
+    original["sequences"][0]["probabilities"][0] = [0, 1, -0.0]
+    original["sequences"][1]["intervals"][0]["statistics"]["price_change_percent"] = 0
+    digest = content_hash(original)
+    report = render_analysis_report(export, json_bytes(original), result_sha256=digest)
+    path = tmp_path / "saved.html"
+    path.write_bytes(report.html)
+    page = browser.new_page(offline=True)
+    try:
+        page.goto(path.as_uri())
+        with page.expect_download() as downloaded:
+            page.get_by_role("button", name="Download JSON").click()
+        saved = json.loads(downloaded.value.path().read_bytes())
+        assert saved["report"]["result_sha256"] == digest
+        assert json_bytes(saved["result"]) == json_bytes(original)
+    finally:
+        page.close()
+
+
 def test_long_report_renders_runs_and_keeps_sparse_values_on_the_grid(
     browser: Any, tmp_path: Path
 ) -> None:
