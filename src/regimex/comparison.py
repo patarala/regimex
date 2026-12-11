@@ -24,6 +24,7 @@ from regimex.score_contracts import (
     DirectionScores,
     MetricRecord,
     Score,
+    check_bootstrap_f1,
     check_point_counts,
 )
 from regimex.storage import content_hash, digest, output_directory, write_json
@@ -312,6 +313,50 @@ class _Confidence(MetricRecord):
     boundary_f1_undefined_draws: Count | None = None
     typed_boundary_f1_undefined_draws: Count | None = None
 
+    def check_population(self, experiments: list[_Experiment]) -> None:
+        if self.experiment_count == 1:
+            return
+        check_bootstrap_f1(
+            [e.segment_counts for e in experiments],
+            self.segment_macro_f1_percentile_interval,
+            self.segment_draws_pcg64,
+        )
+        support: list[tuple[set[int], int]] = [
+            (set(), self.repetitions),
+            (set(range(len(experiments))), 0),
+        ]
+        for rows, interval, missing in (
+            (
+                [e.point_counts for e in experiments],
+                self.point_macro_f1_percentile_interval,
+                self.point_macro_f1_undefined_draws,
+            ),
+            (
+                [[e.boundary_counts] for e in experiments],
+                self.boundary_f1_percentile_interval,
+                self.boundary_f1_undefined_draws,
+            ),
+            (
+                [[e.typed_boundary_counts] for e in experiments],
+                self.typed_boundary_f1_percentile_interval,
+                self.typed_boundary_f1_undefined_draws,
+            ),
+        ):
+            if missing is not None:
+                # Empty experiments add no counts to a defined draw. For per-step
+                # F1, check_point_counts excludes false positives without labels.
+                active = {i for i, counts in enumerate(rows) if any(any(row) for row in counts)}
+                support.append((active, missing))
+                rows = [rows[i] for i in active]
+            if rows:
+                check_bootstrap_f1(rows, interval)
+        # All metrics use the same draws. A metric supported by a subset of
+        # experiments must be undefined at least as often as the broader one.
+        for a, missing_a in support:
+            for b, missing_b in support:
+                if missing_a < missing_b and a <= b:
+                    raise ValueError("undefined bootstrap draws disagree with experiment support")
+
     @model_validator(mode="after")
     def ordered_limits(self) -> Self:
         if self.confidence_level != 0.95:
@@ -587,6 +632,7 @@ class _Evaluation(MetricRecord):
                 boundaries.reference_count - boundaries.matched,
             ]:
                 raise ValueError("experiment boundary counts disagree with evaluation totals")
+        self.confidence_intervals.check_population(self.experiment_statistics)
         from regimex.evaluation import lag_summary
 
         lags = [lag for item in self.experiment_statistics for lag in item.typed_boundary_lags]

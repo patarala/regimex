@@ -17,6 +17,7 @@ from regimex.mixed_scores import (
     interval_macro_f1,
 )
 from regimex.operations import Sha256
+from regimex.score_contracts import check_bootstrap_f1
 
 Score = Annotated[float, Field(strict=True, ge=0, le=1)]
 Count = Annotated[int, Field(strict=True, ge=0)]
@@ -108,6 +109,11 @@ class _Evidence(_Recorded):
         if len(ids) != self.experiment_count or len(ids) != len(self.experiment_statistics):
             raise ValueError("incomplete validation population")
         rows = self.experiment_statistics
+        interval = self.confidence_intervals.segment_macro_f1_percentile_interval
+        if self.experiment_count > 1:
+            check_bootstrap_f1([row.segment_counts for row in rows], interval, draws)
+        elif interval is not None and self.evaluation_version != "2.3":
+            raise ValueError("A sampling interval requires at least two experiments")
         if self.segment_macro_f1 is not None and self.mixed_interval_scores is None:
             pooled = [
                 [sum(row.segment_counts[c][i] for row in rows) for i in range(3)] for c in range(3)
