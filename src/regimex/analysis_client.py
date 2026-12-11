@@ -4,14 +4,14 @@ import asyncio
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, Literal, NamedTuple, Self
+from typing import Annotated, Literal, Self
 from uuid import UUID, uuid4
 
 import httpx2
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from regimex.contracts import MAX_INPUT_BYTES, MAX_STEPS, Identifier
-from regimex.exports import ExportInstrument, SourceIdentity, parse_export_v2
+from regimex.exports import ExportInstrument, ExportV2, SourceIdentity, parse_export_v2
 from regimex.operations import OperationFailure, OperationState, ResolvedModel, Sha256
 from regimex.report_contracts import MAX_REPORT_BYTES
 from regimex.service_client import connect, display_text, request
@@ -30,12 +30,6 @@ class _Job(BaseModel):
     state: OperationState
     failure: OperationFailure | None
     model: ResolvedModel
-
-
-class _ExportMetadata(NamedTuple):
-    source: SourceIdentity
-    instruments: tuple[ExportInstrument, ...]
-    time_grid_json: str
 
 
 class _Analysis(BaseModel):
@@ -85,7 +79,7 @@ class _Analysis(BaseModel):
 
 async def _submit(
     client: httpx2.AsyncClient, input_path: Path, model_version: str, key: UUID
-) -> tuple[_Analysis, _ExportMetadata]:
+) -> tuple[_Analysis, ExportV2]:
     payload = read_file(input_path, MAX_INPUT_BYTES)
     try:
         export = parse_export_v2(payload)
@@ -123,9 +117,7 @@ async def _submit(
                 "step_count": export.time_grid.step_count,
             }
         )
-    return analysis, _ExportMetadata(
-        export.source, export.instruments, export.time_grid.model_dump_json()
-    )
+    return analysis, export
 
 
 async def _wait_for_success(
@@ -176,7 +168,7 @@ async def _save_download(
     client: httpx2.AsyncClient,
     analysis: _Analysis,
     output_format: Literal["html", "json"],
-    submitted: _ExportMetadata | None,
+    submitted: ExportV2 | None,
     output: Path,
 ) -> None:
     path = f"analyses/{analysis.analysis_id}"
@@ -209,6 +201,8 @@ async def _save_download(
         raise ValueError("The analysis succeeded without a saved JSON result.")
     data = await request(client, path + "/result", limit=MAX_INPUT_BYTES)
     result = AnalysisResult.model_validate_json(data)
+    if "result_version" not in result.model_fields_set:
+        raise ValueError("The saved result is missing its result_version.")
     if (result.analysis_id, result.snapshot_id) != (analysis.analysis_id, analysis.snapshot_id):
         raise ValueError("The saved result belongs to a different analysis or snapshot.")
     if result.snapshot_sha256 != analysis.snapshot_sha256 or result.model != analysis.job.model:
@@ -219,10 +213,15 @@ async def _save_download(
     ):
         raise ValueError("The saved inference settings differ from the policy pinned at intake.")
     analysis.check_snapshot_metadata(result.source, result.instruments, result.time_grid.step_count)
-    if submitted is not None and submitted != _ExportMetadata(
-        result.source, result.instruments, result.time_grid.model_dump_json()
-    ):
-        raise ValueError("The saved result changed the source, instruments or grid of the export.")
+    if submitted is not None:
+        from regimex.application.report import verify_result_observations
+
+        try:
+            verify_result_observations(submitted, result)
+        except ValueError as error:
+            raise ValueError(
+                "The saved result conflicts with the metadata or observations of the export."
+            ) from error
     write_new_file(output, data)
 
 
@@ -258,6 +257,9 @@ async def analyze(
             key = idempotency_key or uuid4()
             progress(f"Idempotency key: {key}")
             status, submitted = await _submit(client, input_path, model_version or "active", key)
+            # Only JSON verification needs the original observations after submission.
+            if output_format == "html":
+                submitted = None
             analysis_id = status.analysis_id
         progress(f"Analysis ID: {analysis_id}")
         assert analysis_id is not None

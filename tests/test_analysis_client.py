@@ -27,6 +27,7 @@ ANALYSIS_ID = str(uuid4())
 OPERATION_ID = str(uuid4())
 SNAPSHOT_ID = str(uuid4())
 HTML = b"<!doctype html><html><title>Analysis</title></html>"
+ATTACHMENT = f'attachment; filename="regimex-analysis-{ANALYSIS_ID}.html"'
 
 
 def reply(status: int, value: object) -> httpx2.Response:
@@ -34,9 +35,7 @@ def reply(status: int, value: object) -> httpx2.Response:
     content_type = "text/html" if isinstance(value, bytes) else "application/json"
     headers = {"Content-Type": content_type, "Content-Length": str(len(body))}
     if isinstance(value, bytes):
-        headers["Content-Disposition"] = (
-            f'attachment; filename="regimex-analysis-{ANALYSIS_ID}.html"'
-        )
+        headers["Content-Disposition"] = ATTACHMENT
     return httpx2.Response(
         status,
         headers=headers,
@@ -129,7 +128,11 @@ def test_submit_wait_and_save(
         assert request.method == "GET"
         assert "X-Regimex-Command" not in request.headers
         if path.endswith("/report"):
-            return reply(200, HTML)
+            report = reply(200, HTML)
+            report.headers["Content-Disposition"] += (
+                f"; filename*=UTF-8''regimex-analysis-{ANALYSIS_ID}.html"
+            )
+            return report
         return reply(200, status_for("succeeded", report_url="https://invalid.example/"))
 
     mock_http(monkeypatch, service)
@@ -372,6 +375,8 @@ def test_save_json_predictions(
     recorded_grid: bool,
 ) -> None:
     export = load_export_v2(EXPORT)
+    input_path = tmp_path / "input.json"
+    input_path.write_bytes(EXPORT.read_bytes())
     payload = prediction_for(export).model_dump(mode="json")
     payload.update(analysis_id=ANALYSIS_ID, snapshot_id=SNAPSHOT_ID)
     # Large results use the artifact limit, while polling responses have a smaller limit.
@@ -385,6 +390,8 @@ def test_save_json_predictions(
         path = request.url.path
         calls.append((request.method, path))
         if path.endswith("/snapshots"):
+            # Verification must use the observations we sent even if the caller reuses the path.
+            input_path.write_bytes(b"replacement")
             return reply(201, {"snapshot_id": SNAPSHOT_ID, "content_sha256": export.content_sha256})
         if path.endswith("/analyses"):
             return reply(202, completed)
@@ -397,7 +404,7 @@ def test_save_json_predictions(
         )
 
     output = tmp_path / "predictions.json"
-    source = ["--analysis-id", ANALYSIS_ID] if resume else ["--input", str(EXPORT)]
+    source = ["--analysis-id", ANALYSIS_ID] if resume else ["--input", str(input_path)]
     mock_http(monkeypatch, service)
     result = CliRunner().invoke(
         app,
@@ -427,6 +434,7 @@ def test_save_json_predictions(
     [
         ("missing", "without a saved JSON result"),
         ("invalid", "schema"),
+        ("unversioned", "result_version"),
         ("wrong_id", "different analysis"),
         ("wrong_snapshot_hash", "pinned at intake"),
         ("wrong_weights", "pinned at intake"),
@@ -449,6 +457,8 @@ def test_rejects_unusable_json_result(
             data = PREDICTION.model_dump(mode="json")
             if issue != "wrong_id":
                 data.update(analysis_id=ANALYSIS_ID, snapshot_id=SNAPSHOT_ID)
+            if issue == "unversioned":
+                del data["result_version"]
             if issue == "wrong_snapshot_hash":
                 data["snapshot_sha256"] = "0" * 64
             if issue == "wrong_weights":
@@ -690,8 +700,8 @@ def test_submission_replay_after_lost_response(
     assert keys[0] == keys[1] and (tmp_path / "report.html").read_bytes() == HTML
 
 
-@pytest.mark.parametrize("field", ["time_grid", "source", "instruments"])
-def test_download_preserves_full_submitted_export_metadata(
+@pytest.mark.parametrize("field", ["time_grid", "source", "instruments", "trade_count", "status"])
+def test_download_preserves_submitted_export_metadata_and_observations(
     command: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, field: str
 ) -> None:
     def service(request: httpx2.Request) -> httpx2.Response:
@@ -707,8 +717,12 @@ def test_download_preserves_full_submitted_export_metadata(
             data[field]["unit"] = "days"
         elif field == "source":
             data[field]["configuration_id"] = "different-config"
-        else:
+        elif field == "instruments":
             data[field][0]["quote_asset"] = "different-currency"
+        elif field == "trade_count":
+            data["sequences"][0]["intervals"][0]["statistics"]["trade_count"] = None
+        else:
+            data["sequences"][0]["intervals"][0]["status"] = "no_trades"
         return reply(200, data)
 
     mock_http(monkeypatch, service)
@@ -717,14 +731,26 @@ def test_download_preserves_full_submitted_export_metadata(
     assert not (tmp_path / "report.html").exists()
 
 
-@pytest.mark.parametrize("disposition", ["inline", 'attachment; filename="other-analysis.html"'])
+@pytest.mark.parametrize(
+    "dispositions",
+    [
+        ("inline",),
+        ('attachment; filename="other-analysis.html"',),
+        (ATTACHMENT + '; filename="other-analysis.html"',),
+        (ATTACHMENT + "; filename*=UTF-8''other-analysis.html",),
+        (ATTACHMENT + "; size=50", 'attachment; filename="other-analysis.html"'),
+    ],
+)
 def test_report_download_rejects_an_unrelated_html_page(
-    command: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, disposition: str
+    command: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    dispositions: tuple[str, ...],
 ) -> None:
     def service(request: httpx2.Request) -> httpx2.Response:
         if request.url.path.endswith("/report"):
             response = reply(200, HTML)
-            response.headers["Content-Disposition"] = disposition
+            response.headers.update([("Content-Disposition", value) for value in dispositions])
             return response
         return reply(200, status_for("succeeded"))
 
