@@ -119,6 +119,10 @@ button:disabled {
   color: var(--ink);
   font: inherit;
 }
+:where(input, textarea)::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
 :where(select, input, textarea):disabled {
   color: var(--muted);
   background: var(--surface);
