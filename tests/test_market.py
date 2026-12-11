@@ -504,11 +504,18 @@ def test_market_simulation_discards_trades_older_than_every_strategy_lookback(
     assert all(row.last_price == 100 for row in run.observations)
 
 
-def test_native_sample_seed_must_be_representable_in_its_split_group() -> None:
+@pytest.mark.parametrize("seed", [True, False, 2**32, -1])
+def test_native_sample_seed_must_be_representable_in_its_split_group(seed: int) -> None:
     from regimex.market_export import sample_snapshot
 
     with pytest.raises(ValueError):
-        sample_snapshot(seed=2**32, steps=3, instruments=1)
+        sample_snapshot(seed=seed, steps=3, instruments=1)
+    with pytest.raises(ValueError):
+        sample_market(seed, 1)
+    with pytest.raises(ValueError):
+        simulate(MarketConfig(), seed, 3)
+    with pytest.raises(ValueError):
+        market_instruments(MarketConfig(), seed)
 
 
 @pytest.mark.parametrize("metadata", [{"steps": 4097}, {"configuration_id": ""}])

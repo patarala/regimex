@@ -18,6 +18,7 @@ from regimex.market_config import (
     GeneratorVersion,
     MarketConfig,
     ParticipantProfile,
+    market_seed,
 )
 
 Side = Literal["buy", "sell"]
@@ -32,6 +33,7 @@ def market_instruments(config: MarketConfig, seed: int) -> tuple[Instrument, ...
     not calibrated to the real currencies. A seed keeps its names when labels,
     observation duration, or the number of instruments change.
     """
+    seed = market_seed(seed)
     assets = sorted(
         VIRTUAL_BASE_ASSETS,
         key=lambda asset: hashlib.sha256(f"market-assets/1.0\0{seed}\0{asset}".encode()).digest(),
@@ -499,9 +501,6 @@ def simulate(
         for i, profile in enumerate(profiles)
         if active is None or profile in active
     ]
-    if not participants:
-        # Even a market with no active streams must validate its seed.
-        np.random.SeedSequence([seed, 0])
     observations: list[Observation] = []
     journal: list[MarketEvent] | None = [] if record_events else None
     price_unit = Fraction(str(config.tick_size))

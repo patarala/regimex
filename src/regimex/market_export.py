@@ -1,8 +1,6 @@
 """Produce sealed observation exports from the native market simulator."""
 
-from pydantic import TypeAdapter
-
-from regimex.contracts import Producer, Seed
+from regimex.contracts import Producer
 from regimex.exports import (
     ExportInstrument,
     ExportObservation,
@@ -17,11 +15,9 @@ from regimex.exports import (
     seal_export,
 )
 from regimex.market import MarketAudit, simulate
-from regimex.market_config import GENERATOR_VERSION, GeneratorVersion, MarketConfig
+from regimex.market_config import GENERATOR_VERSION, GeneratorVersion, MarketConfig, market_seed
 from regimex.market_identity import sampled_configuration, sampled_run_id
 from regimex.market_sampling import sample_market
-
-_SEED = TypeAdapter(Seed)
 
 
 def simulate_export(
@@ -33,7 +29,7 @@ def simulate_export(
     run_id: str,
     generator_version: GeneratorVersion = GENERATOR_VERSION,
 ) -> tuple[ExportV2, MarketAudit]:
-    seed = _SEED.validate_python(seed, strict=True)
+    seed = market_seed(seed)
     time_grid = ModelTimeGrid(
         origin=0.0,
         unit="simulation_step",
@@ -110,7 +106,7 @@ def sample_snapshot(
     generator_version: GeneratorVersion = GENERATOR_VERSION,
 ) -> ExportV2:
     """Simulate one sampled market with an identity reproducible across invocations."""
-    seed = _SEED.validate_python(seed, strict=True)
+    seed = market_seed(seed)
     market = sample_market(seed, instruments)
     identity = sampled_configuration(generator_version, seed, steps, instruments)
     run_id = sampled_run_id(seed, identity)

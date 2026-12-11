@@ -5,7 +5,7 @@ from typing import Literal
 import numpy as np
 
 from regimex.market_config import GENERATOR_VERSION as GENERATOR_VERSION
-from regimex.market_config import MarketConfig, ParticipantProfile
+from regimex.market_config import MarketConfig, ParticipantProfile, market_seed
 
 SamplingFamily = Literal["inactive", "one_sided", "fixed_price", "heterogeneous"]
 
@@ -41,7 +41,7 @@ def sample_market(seed: int, instrument_count: int) -> MarketConfig:
     """Draw participant profiles and initial prices from a seed."""
     if type(instrument_count) is not int or instrument_count not in (1, 2):
         raise ValueError("one or two instruments are required")
-    seed_sequence = np.random.SeedSequence([seed, _CONFIGURATION_STREAM])
+    seed_sequence = np.random.SeedSequence([market_seed(seed), _CONFIGURATION_STREAM])
     rng = np.random.Generator(np.random.PCG64(seed_sequence))
     prices = tuple(float(rng.integers(2000, 20001)) / 100 for _ in range(instrument_count))
     choice = rng.random()
