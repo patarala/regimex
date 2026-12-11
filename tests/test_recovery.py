@@ -32,7 +32,7 @@ from regimex.application.service import AnalysisService
 from regimex.directions import DEFAULT_ANALYSIS_PROFILE
 from regimex.exports import ExportPayloadV2, ExportV2, seal_export
 from regimex.infrastructure.database import DatabaseRepository
-from regimex.infrastructure.maintenance import ServicesStoppedAttestation
+from regimex.infrastructure.maintenance import Connection, ServicesStoppedAttestation
 from regimex.infrastructure.object_store import (
     LocalObjectStore,
     ObjectInfo,
@@ -972,7 +972,7 @@ def test_restore_waits_for_the_closed_guard_to_reach_disk_before_object_writes(
     first = recovery._first
     delayed = False
 
-    def delayed_flush(connection: psycopg.Connection[tuple[object, ...]], query: str) -> object:
+    def delayed_flush(connection: Connection, query: str) -> object:
         nonlocal delayed
         if "pg_current_wal_insert_lsn" in query:
             # A position beyond the disposable cluster's WAL simulates a stuck flush.
