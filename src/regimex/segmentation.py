@@ -643,10 +643,10 @@ def _competitive_starts(
     # For a fixed class and end, all starts add the same end cost and switch penalty.
     # The unsplit prefix is eligible whenever a partition of it is eligible.
     # A split already eligible at every future end is also a permanent competitor.
-    offsets = previous_cost[:, candidates] - cumulative[:, candidates]
+    offsets = previous_cost.take(candidates, axis=1) - cumulative.take(candidates, axis=1)
     permanent = eligible_after[candidates] <= stop
-    best = np.min(offsets[:, permanent], axis=1, initial=-penalty)
-    keep = np.any(offsets <= best[:, None] + roundoff, axis=0)
+    best = offsets.min(axis=1, where=permanent[None, :], initial=-penalty)
+    keep = (offsets <= best[:, None] + roundoff).any(axis=0)
     return candidates[keep]
 
 
@@ -751,7 +751,9 @@ def _decode_block(
 ) -> list[tuple[int, int, Direction]]:
     size = len(probabilities)
     label_count = len(DIRECTION_NAMES)
-    minimum = min(size, config.min_duration)
+    # Each step supplies at most one observation. This stronger spacing also
+    # makes more endpoints independent when the count exceeds the duration.
+    minimum = max(min(size, config.min_duration), config.minimum_observations)
     price_count = size if known is None else int(known[-1])
     if (
         price_count < config.minimum_observations
@@ -799,18 +801,20 @@ def _decode_block(
         return [(0, size, Direction(DIRECTION_NAMES[int(cumulative[:, -1].argmin())]))]
     sparse = 2 * len(possible) < size
     grid = np.r_[0, possible, size] if sparse else np.arange(size + 1)
-    eligible_after = (
-        _always_eligible_after(known, minimum, config) if not sparse and size >= 256 else None
-    )
+    eligible_after = _always_eligible_after(known, minimum, config) if len(grid) >= 256 else None
     if sparse:
         known = known[grid]
-        cumulative = cumulative[:, grid]
+        cumulative = cumulative.take(grid, axis=1)
+        if eligible_after is not None:
+            # Candidate indices are compressed. Their deadlines stay in original steps.
+            eligible_after = eligible_after[grid]
     starts = np.zeros((len(grid), label_count), dtype=np.int64)
     # At each possible split, cache the cheapest predecessor distinct from the
     # next label. Its cost and class are independent of the end of the new interval.
     previous_cost = np.full((label_count, len(grid)), np.inf)
     previous_label = np.zeros((label_count, len(grid)), dtype=np.int64)
     steps = np.arange(len(grid))
+    classes = np.arange(label_count)
     retained = steps[:0]
     # The offset comparison reassociates two additions and a subtraction. All finite
     # prefix optima are bounded above by the unsplit cost. Keep near-ties and score
@@ -839,10 +843,12 @@ def _decode_block(
         stop_positions = grid[first_stop:end]
         known_at_stop = known[first_stop:end]
         end_cost = cumulative[:, first_stop:end].T
-        eligible = (known_at_stop >= config.minimum_observations) & (
-            known_at_stop / stop_positions >= config.minimum_price_coverage
-        )
-        cost = np.where(eligible[:, None], end_cost, np.inf)
+        cost = end_cost.copy()
+        if not all_prices_known:
+            eligible = (known_at_stop >= config.minimum_observations) & (
+                known_at_stop / stop_positions >= config.minimum_price_coverage
+            )
+            cost[~eligible] = np.inf
         limit = (
             int(grid.searchsorted(stop_positions[-1] - minimum, side="right"))
             if sparse
@@ -856,7 +862,7 @@ def _decode_block(
                 previous_cost,
                 cumulative,
                 eligible_after,
-                first_stop,
+                int(grid[first_stop]),
                 config.decoder_switch_penalty,
                 roundoff,
             )
@@ -867,10 +873,11 @@ def _decode_block(
                 continue
             candidates = candidate_steps = retained
             next_candidate = limit
+        row = steps[: len(stops)]
         if len(candidate_steps):
             lengths = stop_positions[:, None] - (grid[candidates] if sparse else candidate_steps)
             if all_prices_known:
-                sufficient = lengths >= max(minimum, config.minimum_observations)
+                sufficient = lengths >= minimum
             else:
                 counts = known_at_stop[:, None] - known[candidates]
                 sufficient = (
@@ -878,19 +885,25 @@ def _decode_block(
                     & (counts >= config.minimum_observations)
                     & (counts / lengths >= config.minimum_price_coverage)
                 )
-            options = previous_cost[None, :, candidates] + end_cost[:, :, None]
-            options -= cumulative[None, :, candidates]
+            # Keep the reduction axis contiguous when gathering a pruned set.
+            if isinstance(candidates, slice):
+                initial = previous_cost[:, candidates]
+                prefix = cumulative[:, candidates]
+            else:
+                initial = previous_cost.take(candidates, axis=1)
+                prefix = cumulative.take(candidates, axis=1)
+            options = initial + end_cost[:, :, None]
+            options -= prefix
             options += config.decoder_switch_penalty
             np.copyto(options, np.inf, where=~sufficient[:, None, :])
             offsets = options.argmin(axis=2)
-            split_cost = np.take_along_axis(options, offsets[:, :, None], axis=2)[:, :, 0]
+            split_cost = options[row[:, None], classes, offsets]
             improved = split_cost < cost
             starts[first_stop:end] = np.where(improved, candidate_steps[offsets], 0)
             np.copyto(cost, split_cost, where=improved)
 
         # Stable class order also decides ties when reconstructing the path.
         first, second = np.argsort(cost, axis=1, kind="stable")[:, :2].T
-        row = np.arange(len(stops))
         previous_cost[:, first_stop:end] = cost[row, first]
         previous_label[:, first_stop:end] = first
         previous_cost[first, stops] = cost[row, second]

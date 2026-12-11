@@ -787,6 +787,34 @@ def test_distant_switch_costs_preserve_tied_boundary_choices(gap_at_boundary: bo
     assert tuple((s.start, s.stop, s.direction) for s in spans) == expected
 
 
+def test_competitive_starts_on_a_compressed_grid_use_original_price_counts() -> None:
+    steps = np.arange(864)
+    labels = steps // 16 % 3
+    labels[3] = 2
+    scores = np.full((len(steps), 3), 0.05)
+    scores[steps, labels] = 0.90
+    prices = [None if step % 17 == 6 else 100.0 for step in steps]
+    config = AnalysisConfig(min_duration=8)
+    known = np.r_[0, np.cumsum([price is not None for price in prices])]
+    losses = -np.log(scores)
+    changes = np.flatnonzero(labels[1:] != labels[:-1]) + 1
+    possible = segmentation._possible_switches(losses, known, changes, config, 8, 1e-8)
+    assert 256 <= len(possible) < len(steps) // 2
+    prefix = np.vstack((np.zeros(3), np.cumsum(losses, axis=0)))
+    expected = reference_duration_path(prefix.tolist(), prices, config)
+    assert tuple(segmentation._decode_block(scores, known, config)) == expected
+
+
+def test_observation_count_can_set_a_longer_minimum_than_duration() -> None:
+    rng = np.random.default_rng(413)
+    weights = rng.uniform(0.01, 1, (271, 3))
+    scores = weights / weights.sum(axis=1, keepdims=True)
+    config = AnalysisConfig(min_duration=2, minimum_observations=36)
+    prefix = np.vstack((np.zeros(3), np.cumsum(-np.log(scores), axis=0)))
+    expected = reference_duration_path(prefix.tolist(), [100.0] * len(scores), config)
+    assert tuple(segmentation._decode_block(scores, None, config)) == expected
+
+
 @pytest.mark.parametrize("middle_gain,kept", [(5.0, False), (7.0, True)])
 def test_omitting_a_middle_run_can_save_two_switch_penalties(
     middle_gain: float, kept: bool
