@@ -1241,3 +1241,37 @@ def test_saved_analysis_values_are_paged_and_follow_interval_selection(
         expect(rows).to_have_count(0)
     finally:
         page.close()
+
+
+def test_observation_page_tracks_chart_intervals_and_instrument_changes(
+    browser: Any, tmp_path: Path
+) -> None:
+    from playwright.sync_api import expect
+    from test_analysis_report import digest, report_inputs
+
+    from regimex.application.report import render_analysis_report
+
+    export, result = report_inputs(steps=108)
+    target = tmp_path / "analysis.html"
+    target.write_bytes(render_analysis_report(export, result, result_sha256=digest(result)).html)
+    page = browser.new_page(offline=True)
+    try:
+        page.goto(target.as_uri())
+        page.locator("#probability .main-svg").first.wait_for()
+        details = page.locator("#observation-values")
+        first_step = details.locator("tbody th").first
+        page.get_by_role("button", name="Inspect A/Q steps [102, 104)").click()
+        assert not details.evaluate("node => node.open")
+        details.locator("summary").click()
+        expect(first_step).to_have_text("100")
+        page.get_by_role("combobox", name="Instrument").select_option("B/Q")
+        expect(details.locator("caption")).to_contain_text("B/Q")
+        expect(first_step).to_have_text("100")
+        page.get_by_role("button", name="Inspect A/Q steps [74, 76)").click()
+        expect(details.locator("caption")).to_contain_text("A/Q")
+        expect(first_step).to_have_text("50")
+        assert page.locator("#price").evaluate("node => node.layout.xaxis.range") == [137, 138]
+        page.get_by_role("button", name="Inspect A/Q steps [0, 2)").click()
+        expect(first_step).to_have_text("0")
+    finally:
+        page.close()

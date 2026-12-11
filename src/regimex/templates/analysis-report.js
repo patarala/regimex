@@ -310,7 +310,8 @@
       "Time: " + grid.unit + " · bin width: " + grid.bin_width + " · price: " +
       instrument.quote_asset + " / " + instrument.base_asset + " · volume: " +
       instrument.base_asset + " · history [" + grid.origin + ", " + grid.completed_horizon + ")";
-    showValues(0);
+    // Both instruments share the same step grid, including the current page.
+    showValues(pageStart);
     updatePauseList();
     refresh();
   }
@@ -342,24 +343,18 @@
       .catch(() => { if (current === generation) failed(); }).finally(() => { synchronizing--; });
   }
   function selectInterval(instrument, start, stop) {
-    if (!chartsReady) {
-      if (selector.value !== instrument) {
-        selector.value = instrument;
-        changeInstrument();
-      }
-      values.open = true;
-      showValues(Math.floor(start / pageSize) * pageSize);
-      values.querySelector("summary").focus();
-      return;
-    }
     const range = [coordinate(start), coordinate(stop)];
+    pageStart = Math.floor(start / pageSize) * pageSize;
+    if (!chartsReady) values.open = true;
     if (selector.value === instrument) {
-      setRange(range);
+      showValues(pageStart);
+      if (chartsReady) setRange(range);
     } else {
       selector.value = instrument;
       visibleRange = range;
       changeInstrument();
     }
+    if (!chartsReady) values.querySelector("summary").focus();
   }
   for (const row of $("intervals").rows) {
     const instrument = input.instruments[Number(row.dataset.instrument)].instrument_id;
