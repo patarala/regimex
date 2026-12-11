@@ -596,3 +596,51 @@ def test_mixed_checkpoint_checks_source_alignment_before_selection() -> None:
         SharedSelectionEvaluator(
             inputs, tuple(s.annotations.intervals for s in samples), PROFILE, "automatic", mixed
         )
+
+
+def test_mixed_source_assignment_rejects_reordered_snapshots() -> None:
+    from regimex.application.training import mixed_interval_evaluator
+    from regimex.controlled_drift import drift_annotations, drift_export
+    from regimex.data_catalog import LabeledSnapshot, ValidatedAnnotations
+    from regimex.directions import MIXED_DIRECTION_POLICY
+    from regimex.exports import SnapshotGrid
+    from regimex.market_export import sample_snapshot
+    from regimex.market_identity import DRIFT_SOURCE_ID
+    from regimex.segmentation import annotate
+
+    exports = (
+        sample_snapshot(seed=7, steps=96, instruments=1),
+        sample_snapshot(seed=12, steps=96, instruments=2),
+        drift_export(13, 96),
+    )
+    snapshots = []
+    for export in exports:
+        document = (
+            drift_annotations(export, PROFILE)
+            if export.source.source_id == DRIFT_SOURCE_ID
+            else annotate(SnapshotGrid.from_export(export), PROFILE)
+        )
+        snapshots.append(
+            LabeledSnapshot(
+                source_namespace="mixed-fixture",
+                snapshot_id=export.source.snapshot_id,
+                export=export,
+                annotations=ValidatedAnnotations(
+                    experiment_id=document.experiment_id,
+                    policy=MIXED_DIRECTION_POLICY,
+                    analysis_profile=PROFILE,
+                    reference_kind="automatic",
+                    reviewer=None,
+                    intervals=document.intervals,
+                ),
+            )
+        )
+    samples = tuple(snapshots)
+    inputs = observation_inputs(samples)
+    mixed = mixed_interval_evaluator(samples, inputs)
+    assert mixed.sources == ("simulator", "simulator", "simulator", "known_direction")
+    reordered = mixed_interval_evaluator(samples[::-1], observation_inputs(samples[::-1]))
+    assert reordered.source_by_group == mixed.source_by_group
+    # All grids have the same size, but the first and last sources cannot trade places.
+    with pytest.raises(ValueError, match="align"):
+        mixed_interval_evaluator(samples[::-1], inputs)
