@@ -504,6 +504,11 @@ pass also closes abandoned maintenance jobs. Each pass clears up to 1,000
 successful recovery jobs and their queue events. Run `regimex service recover`
 to process another batch immediately. Failed jobs remain available for
 diagnosis. Permanent data or configuration errors end the operation.
+If a stored operation fails validation or disagrees with its indexed fields,
+recovery leaves that row unchanged and continues with the remaining jobs.
+The maintenance log records `invalid_operation` and the affected operation ID
+for investigation.
+
 Recovery leaves operations with an unsupported contract version for a compatible
 release to process. Their job endpoints return `unsupported_contract`. This query
 lists affected operations in the service schema for operation contract 1.2.

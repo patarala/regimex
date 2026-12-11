@@ -6,6 +6,7 @@ can make their result visible. The repository never deletes stored objects.
 """
 
 import hashlib
+import logging
 import re
 import secrets
 from collections.abc import Callable, Generator, Iterator, Sequence
@@ -98,6 +99,30 @@ def _checked_operation(row: tuple[object, ...]) -> Operation:
     ) != row[1:]:
         raise Conflict("The operation document differs from its stored identity or lease.")
     return operation
+
+
+def _recovery_batch(
+    connection: psycopg.Connection[tuple[object, ...]],
+    query: str,
+    parameters: Sequence[object],
+    limit: int,
+) -> list[Operation]:
+    # A bad row at the front of a SQL LIMIT would stall every subsequent pass.
+    # Fetch only as many locked rows as can still fit in the repair batch.
+    operations: list[Operation] = []
+    with connection.cursor(name="regimex_recovery") as cursor:
+        cursor.execute(query, parameters)
+        while len(operations) < limit and (rows := cursor.fetchmany(limit - len(operations))):
+            for row in rows:
+                try:
+                    operations.append(_checked_operation(row))
+                except Conflict, ValidationError:
+                    # Preserve the row for diagnosis. Validation errors may contain private data.
+                    logging.getLogger("regimex.recovery").error(
+                        "Skipped an inconsistent operation during recovery",
+                        extra={"action": "invalid_operation", "operation_id": str(row[1])},
+                    )
+    return operations
 
 
 _ANALYSIS_COLUMNS = (
@@ -1626,17 +1651,18 @@ class DatabaseRepository:
             assert stale_before is not None
             if stale_before > now:
                 raise ValueError("stale cutoff must not be in the future")
-            rows = connection.execute(
+            batch = _recovery_batch(
+                connection,
                 "SELECT document,operation_id,owner_id,kind,state,heartbeat_at "
                 "FROM regimex_operations WHERE "
                 "state IN ('running','cancel_requested') AND heartbeat_at<=%s "
                 "AND document->'version'=%s "
-                "ORDER BY heartbeat_at LIMIT %s FOR UPDATE SKIP LOCKED",
-                (stale_before, Jsonb(OPERATION_VERSION), limit),
-            ).fetchall()
+                "ORDER BY heartbeat_at,operation_id FOR UPDATE SKIP LOCKED",
+                (stale_before, Jsonb(OPERATION_VERSION)),
+                limit,
+            )
             recovered: list[Operation] = []
-            for row in rows:
-                operation = _checked_operation(row)
+            for operation in batch:
                 operation = recover_stale(operation, stale_before, max(now, operation.updated_at))
                 self._save(
                     connection,
@@ -1692,7 +1718,8 @@ class DatabaseRepository:
                     "SELECT procrastinate_finish_job_v1(id,'failed',false) FROM stalled",
                     (stalled_worker_seconds, limit),
                 )
-            rows = connection.execute(
+            batch = _recovery_batch(
+                connection,
                 "SELECT o.document,o.operation_id,o.owner_id,o.kind,o.state,o.heartbeat_at "
                 "FROM regimex_operations o WHERE o.state='queued' "
                 "AND o.document->'version'=%s "
@@ -1702,12 +1729,12 @@ class DatabaseRepository:
                 "AND j.queue_name=CASE WHEN o.kind='analysis' THEN 'analysis' ELSE 'admin' END "
                 "AND j.task_name='regimex.' || j.queue_name "
                 "AND j.args->>'operation_id'=o.operation_id::text) "
-                "ORDER BY o.operation_id LIMIT %s FOR UPDATE OF o SKIP LOCKED",
-                (Jsonb(OPERATION_VERSION), limit),
-            ).fetchall()
+                "ORDER BY o.operation_id FOR UPDATE OF o SKIP LOCKED",
+                (Jsonb(OPERATION_VERSION),),
+                limit,
+            )
             recovered: list[Operation] = []
-            for row in rows:
-                operation = _checked_operation(row)
+            for operation in batch:
                 token = uuid4()
                 # A lost delivery consumes an attempt without any time in a worker.
                 recovered_at = self._now(connection, operation)

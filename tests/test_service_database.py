@@ -1235,6 +1235,46 @@ def test_unknown_operation_version_does_not_block_recovery(
         assert original is not None and retained == original
 
 
+@pytest.mark.parametrize("running", [False, True])
+def test_invalid_operation_cannot_block_recovery_for_other_owners(
+    repository: DatabaseRepository, running: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    alice, snapshot = _ready(repository)
+    bob = _principal("bob")
+    invalid, valid = sorted(
+        repository.submit_analysis(
+            principal, item.snapshot_id, idempotency_key="same-key", request_sha256="d" * 64
+        ).operation.operation_id
+        for principal, item in ((alice, snapshot), (bob, _snapshot(repository, "bob")))
+    )
+    if running:
+        assert repository.claim_operation(invalid) is not None
+        assert repository.claim_operation(valid) is not None
+    with repository.connection() as connection:
+        # Exercise both a mismatched indexed field and a malformed document.
+        original = connection.execute(
+            "UPDATE regimex_operations SET document=CASE WHEN %s THEN "
+            "jsonb_set(document,'{owner_id}',to_jsonb('private-owner'::text)) "
+            "ELSE document-'model' END WHERE operation_id=%s RETURNING document,state",
+            (running, invalid),
+        ).fetchone()
+        if not running:
+            connection.execute("UPDATE procrastinate_jobs SET status='failed'")
+    if running:
+        recovered = repository.recover_operations(stale_after=timedelta(), limit=1)
+    else:
+        recovered = repository.recover_queued_deliveries(limit=1)
+    assert [(item.operation_id, item.state) for item in recovered] == [(valid, "queued")]
+    assert _counts(repository) == (2, 3)
+    assert any(getattr(record, "operation_id", None) == str(invalid) for record in caplog.records)
+    assert "private-owner" not in caplog.text
+    with repository.connection() as connection:
+        retained = connection.execute(
+            "SELECT document,state FROM regimex_operations WHERE operation_id=%s", (invalid,)
+        ).fetchone()
+        assert original is not None and retained == original
+
+
 @pytest.mark.parametrize("lost_worker", ["unregistered", "stale"])
 def test_abandoned_delivery_before_claim_consumes_one_attempt(
     repository: DatabaseRepository, lost_worker: str
