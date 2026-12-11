@@ -103,6 +103,34 @@ theorem unitRatio (a b c d : Nat) (ab : a < b) (cd : c < d) :
 theorem distinctBelowOne (overlap union : Nat) (smaller : overlap < union) (bounds : union ≤ 8192) :
     overlap * 2^53 ≤ union * (2^53-1) := by omega
 
+-- comparison._IntervalAgreement: a positive pair's union lies inside one
+-- instrument grid. Integer endpoints leave a finite gap below each cutoff.
+theorem overlappingUnionBound (a b c d : Nat) (left : b ≤ 4096) (right : d ≤ 4096)
+    (overlap : 0 < intersection a b c d) :
+    (b-a) + (d-c) - intersection a b c d ≤ 4096 := by
+  unfold intersection at *
+  omega
+
+theorem missedCutoffs (overlap union : Nat) (bounded : union ≤ 4096) :
+    (2 * overlap < union → 8192 * overlap ≤ 4095 * union) ∧
+    (4 * overlap < 3 * union → 16384 * overlap ≤ 12287 * union) := by omega
+
+-- A span in a 3/4 match has no other 1/2 partner. Its intersections
+-- with two different spans of the opposite grid are disjoint.
+theorem uniqueStrictPartner (width hit other union otherUnion : Nat)
+    (positive : 0 < width) (disjoint : hit + other ≤ width)
+    (left : width ≤ union) (right : width ≤ otherUnion)
+    (strict : 3 * union ≤ 4 * hit) : 2 * other < otherUnion := by omega
+
+-- The matching with maximum IoU sum need not maximize the 1/2 match count.
+-- Replacing its three nested counts by their separate upper bounds can
+-- only raise the credit bound, expressed here in units of 1/16384.
+theorem largerOverlapBound (s m n strict matched pairs : Nat)
+    (sm : s ≤ m) (mn : m ≤ n) (tight : s ≤ strict) (primary : m ≤ matched)
+    (capacity : n ≤ pairs) (nested : strict ≤ matched) (possible : matched ≤ pairs) :
+    16384*s + 12287*(m-s) + 8190*(n-m) ≤
+      16384*strict + 12287*(matched-strict) + 8190*(pairs-matched) := by omega
+
 -- Aligned grids have an identity overlap matrix regardless of the labels.
 theorem diagonal (a b : Nat) : intersection a b a b = b-a := by simp [intersection]
 

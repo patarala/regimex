@@ -91,6 +91,90 @@ def test_interval_agreement_must_credit_existing_threshold_matches(tmp_path: Pat
         render_model_comparison((first, second), tmp_path / "inconsistent")
 
 
+def _check_growth_agreement(
+    tmp_path: Path, metrics: dict[str, JsonValue], fabricated: float, *, strict: bool = True
+) -> None:
+    first, second = evaluation("baseline"), evaluation("tcn")
+    for item in (first, second):
+        item.update(metrics)
+        if not strict:
+            del item["strict_segment_metrics"]
+    render_model_comparison((first, second), tmp_path / "measured")
+    second["interval_agreement"] = {
+        "macro": fabricated / 3,
+        "defined": True,
+        "per_class": {"sideways": 0.0, "growth": fabricated, "decline": 0.0},
+    }
+    with pytest.raises(ValueError, match="interval agreement"):
+        render_model_comparison((first, second), tmp_path / "inconsistent")
+
+
+@pytest.mark.parametrize(
+    ("ends", "fabricated", "strict"),
+    [
+        ((5,), 0.50, False),
+        ((6,), 0.75, True),
+        ((9,), 0.60, True),
+        ((6, 9), 0.60, True),
+        ((6, 9), 0.90, True),
+    ],
+)
+def test_interval_agreement_respects_both_iou_thresholds(
+    tmp_path: Path, ends: tuple[int, ...], fabricated: float, strict: bool
+) -> None:
+    from test_evaluation import intervals, rows, sequences
+
+    from regimex.evaluation import report
+
+    observations = rows(12)
+    reference = intervals(observations, [(0, 12, Direction.GROWTH)])
+    predicted = tuple(
+        intervals(observations, [(0, end, Direction.GROWTH), (end, 12, Direction.DECLINE)])
+        for end in ends
+    )
+    metrics = report(sequences((reference,) * len(ends)), predicted, bootstrap_repetitions=20)
+    # Each experiment has one possible growth pair with IoU end / 12.
+    _check_growth_agreement(tmp_path, metrics, fabricated, strict=strict)
+
+
+def test_interval_agreement_cannot_pair_intervals_without_a_matching_step(tmp_path: Path) -> None:
+    from test_evaluation import intervals, rows, sequences
+
+    from regimex.evaluation import report
+
+    observations = rows(12)
+    growth, decline = Direction.GROWTH, Direction.DECLINE
+    reference = intervals(observations, [(0, 6, growth), (6, 12, decline)])
+    predicted = intervals(observations, [(0, 6, decline), (6, 12, growth)])
+    metrics = report(sequences((reference,)), (predicted,), bootstrap_repetitions=20)
+    _check_growth_agreement(tmp_path, metrics, 0.25)
+
+
+def test_interval_agreement_cannot_exchange_partners_across_experiments(tmp_path: Path) -> None:
+    from test_evaluation import intervals, rows, sequences
+
+    from regimex.evaluation import report
+
+    observations = rows(12)
+    growth, decline = Direction.GROWTH, Direction.DECLINE
+    split = intervals(observations, [(0, 4, growth), (4, 8, decline), (8, 12, growth)])
+    whole = intervals(observations, [(0, 12, growth)])
+    metrics = report(sequences((split, whole)), (whole, split), bootstrap_repetitions=20)
+    # Three growth spans on each side permit only one pair per experiment.
+    # Neither pair reaches 0.50, so agreement must be below 2 * 0.50 / 3.
+    _check_growth_agreement(tmp_path, metrics, 0.4)
+
+
+def test_each_matched_interval_requires_a_correctly_classified_step() -> None:
+    from regimex.comparison import _Experiment
+
+    metrics = evaluation("baseline")
+    saved = cast(list[dict[str, JsonValue]], metrics["experiment_statistics"])[0]
+    saved.update(point_macro_f1=0.0, point_counts=[[0, 32, 32]] * 3)
+    with pytest.raises(ValueError, match="matched intervals exceed"):
+        _Experiment.model_validate(saved)
+
+
 @pytest.mark.parametrize("scope", ["fixed_model_validation", "controlled_final_benchmark"])
 def test_displayed_selection_caveat_matches_evaluation_scope(tmp_path: Path, scope: str) -> None:
     node = shutil.which("node")
