@@ -28,6 +28,7 @@ def history(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
     run = {
         "id": 29,
         "run_attempt": 2,
+        "updated_at": "2026-03-03T11:00:00Z",
         "path": ".github/workflows/ci.yml",
         "status": "completed",
         "conclusion": "success",
@@ -48,18 +49,25 @@ def history(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
             "Select checks and verify documentation",
         )
     ]
-    responses: dict[str, Any] = {"workflow_runs": [run], "jobs": jobs}
+    responses: dict[str, Any] = {"workflow_runs": [run], "jobs": jobs, "requests": []}
 
-    def request(cmd: list[str], *, timeout: int) -> bytes:
+    def request(cmd: list[str], *, timeout: int = 0, text: bool = False) -> str | bytes:
+        if cmd[0] == "git":
+            assert text and cmd == ["git", "rev-parse", "HEAD^{tree}"]
+            return TREE
         assert 0 < timeout <= 20
         assert cmd[:2] == ["gh", "api"]
+        responses["requests"].append(cmd[2])
         if cmd[2] == f"repos/{repo}/actions/workflows/ci.yml/runs?per_page=20":
             return json.dumps({"workflow_runs": responses["workflow_runs"]}).encode()
+        if cmd[2] == f"repos/{repo}/actions/runs/29":
+            return json.dumps(responses.get("rechecked", run)).encode()
         assert cmd[2] == f"repos/{repo}/actions/runs/29/attempts/2/jobs"
         return json.dumps({"jobs": responses["jobs"]}).encode()
 
     monkeypatch.setattr(subprocess, "check_output", request)
     monkeypatch.setenv("GITHUB_REPOSITORY", repo)
+    monkeypatch.setenv("GITHUB_RUN_ID", "31")
     monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
     return responses
@@ -68,9 +76,23 @@ def history(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
 def test_verified_release_reuses_only_jobs_and_records_source(
     history: dict[str, Any], tmp_path: Path
 ) -> None:
+    history["workflow_runs"].insert(
+        0,
+        {
+            **history["workflow_runs"][0],
+            "id": 31,
+            "head_branch": "main",
+            "status": "in_progress",
+            "conclusion": None,
+        },
+    )
     reuse = runpy.run_path(str(SCRIPT))["reuse_checks"]
     assert reuse(TREE, frozenset(ALL)) == {"workflows"}
-    assert "/actions/runs/29" in (tmp_path / "summary").read_text()
+    assert "/actions/runs/29/attempts/2" in (tmp_path / "summary").read_text()
+    assert history["requests"][-2:] == [
+        "repos/example/regimex/actions/runs/29/attempts/2/jobs",
+        "repos/example/regimex/actions/runs/29",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -86,6 +108,7 @@ def test_verified_release_reuses_only_jobs_and_records_source(
         {"path": ".github/workflows/other.yml"},
         {"head_commit": {"tree_id": "c" * 40}},
         {"head_commit": None},
+        {"updated_at": "unavailable"},
     ],
 )
 def test_unrelated_or_incomplete_ci_is_never_reused(
@@ -93,11 +116,57 @@ def test_unrelated_or_incomplete_ci_is_never_reused(
 ) -> None:
     history["workflow_runs"][0].update(change)
     assert runpy.run_path(str(SCRIPT))["reuse_checks"](TREE, frozenset(ALL)) == ALL
+    assert len(history["requests"]) == 1
 
 
-def test_new_failure_supersedes_a_success(history: dict[str, Any]) -> None:
-    history["workflow_runs"].insert(0, {**history["workflow_runs"][0], "conclusion": "failure"})
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"conclusion": "failure"},
+        {"head_branch": "main", "conclusion": "failure"},
+        {"status": "in_progress", "conclusion": None},
+        {"updated_at": "2026-03-03T11:00:00Z", "conclusion": "failure"},
+        {"updated_at": "2026-03-03T11:00:00Z"},
+    ],
+)
+def test_updated_attempts_and_ties_block_older_evidence(
+    history: dict[str, Any], change: dict[str, Any]
+) -> None:
+    history["workflow_runs"].append(
+        {
+            **history["workflow_runs"][0],
+            "id": 28,
+            "run_attempt": 3,
+            "updated_at": "2026-03-03T12:00:00Z",
+            **change,
+        }
+    )
     assert runpy.run_path(str(SCRIPT))["reuse_checks"](TREE, frozenset(ALL)) == ALL
+    assert len(history["requests"]) == 1
+
+
+def test_recent_success_supersedes_a_failure_listed_first(history: dict[str, Any]) -> None:
+    history["workflow_runs"].insert(
+        0,
+        {
+            **history["workflow_runs"][0],
+            "id": 30,
+            "conclusion": "failure",
+            "updated_at": "2026-03-03T10:00:00Z",
+        },
+    )
+    assert runpy.run_path(str(SCRIPT))["reuse_checks"](TREE, frozenset(ALL)) == {"workflows"}
+
+
+@pytest.mark.parametrize(
+    "change", [{"id": 28}, {"run_attempt": 3}, {"status": "queued"}, {"conclusion": "failure"}]
+)
+def test_source_must_still_be_current_after_reading_jobs(
+    history: dict[str, Any], change: dict[str, Any], tmp_path: Path
+) -> None:
+    history["rechecked"] = {**history["workflow_runs"][0], **change}
+    assert runpy.run_path(str(SCRIPT))["reuse_checks"](TREE, frozenset(ALL)) == ALL
+    assert not (tmp_path / "summary").exists()
 
 
 def test_manual_run_must_cover_every_selected_job(history: dict[str, Any]) -> None:
@@ -105,6 +174,7 @@ def test_manual_run_must_cover_every_selected_job(history: dict[str, Any]) -> No
     history["jobs"][2]["conclusion"] = "skipped"
     reuse = runpy.run_path(str(SCRIPT))["reuse_checks"]
     assert reuse(TREE, frozenset(ALL)) == ALL
+    assert len(history["requests"]) == 2
     assert reuse(TREE, frozenset({"integration", "python"})) == set()
 
 
@@ -116,15 +186,47 @@ def test_pull_request_must_have_tested_the_actual_merge_tree(history: dict[str, 
     assert reuse(TREE, frozenset(ALL)) == ALL
     step["name"] = f"Verify documentation for tree {TREE}"
     assert reuse(TREE, frozenset(ALL)) == {"workflows"}
+    history["workflow_runs"][0]["head_commit"] = {"tree_id": "c" * 40}
+    assert reuse(TREE, frozenset(ALL)) == ALL
+
+
+@pytest.mark.parametrize(
+    ("attempt", "enabled", "requests"), [("1", {"workflows"}, 3), ("2", ALL, 0)]
+)
+def test_main_consults_history_only_on_the_first_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    history: dict[str, Any],
+    attempt: str,
+    enabled: set[str],
+    requests: int,
+) -> None:
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "changed"])
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", attempt)
+    monkeypatch.setenv("GH_TOKEN", "test")
+    runpy.run_path(str(SCRIPT), run_name="__main__")
+    lines = capsys.readouterr().out.splitlines()
+    assert {line.removesuffix("=true") for line in lines if line.endswith("=true")} == enabled
+    assert len(history["requests"]) == requests
 
 
 def test_failed_lookup_preserves_selected_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GITHUB_REPOSITORY", "example/regimex")
+    monkeypatch.setenv("GITHUB_RUN_ID", "31")
 
     def timeout(*args: object, **kwargs: object) -> bytes:
         raise subprocess.TimeoutExpired("gh", 10)
 
     monkeypatch.setattr(subprocess, "check_output", timeout)
+    assert runpy.run_path(str(SCRIPT))["reuse_checks"](TREE, frozenset(ALL)) == ALL
+
+
+def test_failed_summary_preserves_selected_jobs(
+    monkeypatch: pytest.MonkeyPatch, history: dict[str, Any], tmp_path: Path
+) -> None:
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path))
     assert runpy.run_path(str(SCRIPT))["reuse_checks"](TREE, frozenset(ALL)) == ALL
 
 

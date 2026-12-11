@@ -39,7 +39,7 @@ jobs:
     outputs:
       python: ${{ steps.select.outputs.python }}
       integration: ${{ steps.select.outputs.integration }}
-      container: ${{ steps.select.outputs.container }}
+      container: ${{ inputs.skip_container_check && 'false' || steps.select.outputs.container }}
       proofs: ${{ steps.select.outputs.proofs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -128,7 +128,7 @@ jobs:
   service-container:
     name: Compose backup and restore
     needs: changes
-    if: needs.changes.outputs.container == 'true' && !inputs.skip_container_check
+    if: needs.changes.outputs.container == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -158,7 +158,7 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           PYTHON: ${{ needs.changes.outputs.python }}:${{ needs.python.result }}
           SCIENTIFIC: ${{ needs.changes.outputs.integration }}:${{ needs.scientific.result }}
-          CONTAINER: ${{ needs.changes.outputs.container == 'true' && !inputs.skip_container_check }}:${{ needs.service-container.result }}
+          CONTAINER: ${{ needs.changes.outputs.container }}:${{ needs.service-container.result }}
           PROOFS: ${{ needs.changes.outputs.proofs }}:${{ needs.proofs.result }}
         run: |
           test "$CHANGES" = success

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tomllib
 from collections.abc import Iterable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -65,45 +66,72 @@ def api(path: str) -> dict[str, Any]:
     return dict(json.loads(data))
 
 
-def verified_run(tree: str, required: frozenset[str]) -> int | None:
-    """Reuse only a single successful run that covers the entire requested job set."""
+def latest_run(tree: str) -> dict[str, Any] | None:
+    """Find an unambiguous success, accounting for reruns of older workflow runs."""
     repo = os.environ["GITHUB_REPOSITORY"]
+    current = int(os.environ["GITHUB_RUN_ID"])
     version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+    matches: list[tuple[datetime, dict[str, Any]]] = []
     runs = api("workflows/ci.yml/runs?per_page=20")["workflow_runs"]
     for run in runs:
         if (
-            run["path"] != ".github/workflows/ci.yml"
+            run["id"] == current
+            or run["path"] != ".github/workflows/ci.yml"
             or run["repository"]["full_name"] != repo
             or not run["head_repository"]
             or run["head_repository"]["full_name"] != repo
             or not run["head_commit"]
             or run["head_commit"]["tree_id"] != tree
-            or not (
-                run["event"] in {"workflow_dispatch", "pull_request"}
-                or (run["event"] == "push" and run["head_branch"] == f"release/{version}")
-            )
         ):
             continue
-        # Never reach past a newer failure or an in-progress rerun of the same tree.
-        if run["status"] != "completed" or run["conclusion"] != "success":
+        event = run["event"]
+        if event == "push":
+            if run["head_branch"] not in {"main", f"release/{version}"}:
+                continue
+        elif event not in {"workflow_dispatch", "pull_request"}:
+            continue
+        if run["status"] != "completed":
             return None
-        run_id = int(run["id"])
-        attempt = int(run["run_attempt"])
-        jobs = api(f"runs/{run_id}/attempts/{attempt}/jobs")["jobs"]
-        passed = {job["name"]: job for job in jobs if job["conclusion"] == "success"}
-        if not {"CI result", *(JOBS[key] for key in required)} <= passed.keys():
+        # A green main push may have reused checks. A failed one rules out older evidence.
+        if event == "push" and run["head_branch"] == "main" and run["conclusion"] == "success":
+            continue
+        updated = datetime.fromisoformat(run["updated_at"])
+        if updated.tzinfo is None:
             return None
-        # A PR's head can differ from the merge commit actually checked out on the runner.
-        if run["event"] == "pull_request":
-            selection = passed["Select checks and verify documentation"]
-            if not any(
-                step["name"] == f"Verify documentation for tree {tree}"
-                and step["conclusion"] == "success"
-                for step in selection["steps"]
-            ):
-                return None
-        return run_id
-    return None
+        matches.append((updated, run))
+
+    matches.sort(key=lambda match: match[0], reverse=True)
+    if not matches or (len(matches) > 1 and matches[0][0] == matches[1][0]):
+        return None
+    newest = matches[0][1]
+    return newest if newest["conclusion"] == "success" else None
+
+
+def verified_run(tree: str, required: frozenset[str]) -> tuple[int, int] | None:
+    """Require every requested job to have passed in the same attempt."""
+    run = latest_run(tree)
+    if run is None:
+        return None
+    run_id = int(run["id"])
+    attempt = int(run["run_attempt"])
+    jobs = api(f"runs/{run_id}/attempts/{attempt}/jobs")["jobs"]
+    passed = {job["name"]: job for job in jobs if job["conclusion"] == "success"}
+    if not {"CI result", *(JOBS[key] for key in required)} <= passed.keys():
+        return None
+    # A PR's head can differ from the merge commit actually checked out on the runner.
+    if run["event"] == "pull_request":
+        selection = passed["Select checks and verify documentation"]
+        if not any(
+            step["name"] == f"Verify documentation for tree {tree}"
+            and step["conclusion"] == "success"
+            for step in selection["steps"]
+        ):
+            return None
+    # The attempt-specific jobs endpoint still returns old jobs after a rerun starts.
+    current = api(f"runs/{run_id}")
+    if any(current[key] != run[key] for key in ("id", "run_attempt", "status", "conclusion")):
+        return None
+    return run_id, attempt
 
 
 def reuse_checks(tree: str, checks: frozenset[str]) -> frozenset[str]:
@@ -111,19 +139,21 @@ def reuse_checks(tree: str, checks: frozenset[str]) -> frozenset[str]:
     if not required:
         return checks
     try:
-        run_id = verified_run(tree, required)
+        source = verified_run(tree, required)
+        if source is None:
+            return checks
+        run_id, attempt = source
+        repo = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}"
+        link = f"{repo}/actions/runs/{run_id}/attempts/{attempt}"
+        with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
+            print(
+                f"Reusing [run {run_id}, attempt {attempt}]({link}) for tree `{tree}`"
+                f" ({', '.join(sorted(required))}).",
+                file=summary,
+            )
     except (OSError, subprocess.SubprocessError, LookupError, TypeError, ValueError) as error:
-        print(f"CI history unavailable ({type(error).__name__}). Running checks.", file=sys.stderr)
+        print(f"Cannot reuse CI results ({type(error).__name__}). Running checks.", file=sys.stderr)
         return checks
-    if run_id is None:
-        return checks
-    link = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs"
-    with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
-        print(
-            f"Reusing [run {run_id}]({link}/{run_id}) for tree `{tree}`"
-            f" ({', '.join(sorted(required))}).",
-            file=summary,
-        )
     return checks - required
 
 
@@ -138,6 +168,7 @@ def main() -> None:
         args.mode == "changed"
         and os.environ.get("GITHUB_EVENT_NAME") == "push"
         and os.environ.get("GITHUB_REF") == "refs/heads/main"
+        and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"
         and os.environ.get("GH_TOKEN")
     ):
         checks = reuse_checks(tree, checks)
