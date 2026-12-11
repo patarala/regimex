@@ -1620,6 +1620,43 @@ def test_evaluation_cannot_commit_different_immutable_inputs(
         repository.get_evaluation(principal(), run.run_id)
 
 
+@pytest.mark.parametrize("kind", ["evaluation", "publication"])
+def test_admin_completion_rechecks_the_model_pinned_at_intake(
+    repository: AdminRepository, kind: str
+) -> None:
+    dataset, model = trained(repository)
+    spec: EvaluationSpec | PublicationSpec
+    if kind == "evaluation":
+        spec = EvaluationSpec(
+            model_version_id=model.model_version_id,
+            dataset_id=dataset.dataset_id,
+            reference_set_id="references-validation",
+        )
+    else:
+        evaluation = evaluated(repository, dataset, model)
+        spec = PublicationSpec(
+            model_version_id=model.model_version_id, evaluation_run_id=evaluation.run_id
+        )
+    run = repository.submit(principal(), spec, idempotency_key="fixed-input")
+    token = claim(repository, run.run_id)
+    with repository.database.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_operations SET document=jsonb_set(document,"
+            "'{model,bundle_sha256}',to_jsonb(%s::text)) WHERE operation_id=%s",
+            ("f" * 64, run.run_id),
+        )
+    with pytest.raises(Conflict, match="pinned model"):
+        if kind == "evaluation":
+            record = evaluation_record(repository, dataset, model, run.run_id)
+            repository.complete_evaluation(run.run_id, token, record)
+        else:
+            repository.complete_publication(run.run_id, token)
+    assert repository.get_run(principal(), run.run_id).operation.state == "running"
+    with pytest.raises(NotFound):
+        repository.get_evaluation(principal(), run.run_id)
+    assert repository.database.get_active_model() is None
+
+
 def test_publication_requires_matching_evaluation_and_cancelled_job_cannot_publish(
     repository: AdminRepository,
 ) -> None:
