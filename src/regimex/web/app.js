@@ -70,13 +70,19 @@ function saveReportLocation(url, replace) {
   $("open-analyses").href = url.href;
 }
 
-function rememberAnalysis(id) {
-  if (screen !== "analyses") return;
-  const url = new URL(location.href);
+function rememberAnalysis(id, submittedFrom) {
+  const active = screen === "analyses";
+  const url = new URL(active ? location.href : $("open-analyses").href, location.href);
+  if (!active && url.href !== submittedFrom) return;
   if (id) url.searchParams.set("analysis", id);
   else url.searchParams.delete("analysis");
   url.searchParams.delete("compare");
-  saveReportLocation(url, !id);
+  if (active) saveReportLocation(url, !id);
+  else {
+    // Keep the tab link valid for reloads and opening in a new tab without leaving this section.
+    $("open-analyses").href = url.href;
+    window.history.replaceState(reportTabState(url), "", location.href);
+  }
 }
 
 function rememberComparison(id, replace = false) {

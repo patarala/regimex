@@ -5,7 +5,7 @@ from uuid import UUID
 
 import pytest
 from test_offline_report_browser import browser as browser
-from test_training_workspace_browser import ORIGIN, PREVIOUS, TrainingAPI
+from test_training_workspace_browser import ORIGIN, PREVIOUS, RUN_ID, TrainingAPI
 
 
 def test_retry_validation_from_the_file_status(browser: Any) -> None:
@@ -256,6 +256,86 @@ def test_reload_recovers_only_the_owners_original_analysis(browser: Any) -> None
         expect(page).to_have_url(f"{ORIGIN}/?analysis={second}")
         expect(model).to_have_value("new-default")
         assert posts[2][0] != posts[0][0] and len(accepted) == 2
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize(
+    ("return_before_ack", "status"), [(False, 202), (True, 202), (False, 409), (False, 503)]
+)
+def test_rerun_survives_a_visit_to_training_during_submission(
+    browser: Any, return_before_ack: bool, status: int
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    snapshot, first, second = (str(UUID(int=n)) for n in (35, 36, 37))
+    metadata = {
+        "snapshot_id": snapshot,
+        "instrument_ids": ["BTC/USD"],
+        "step_count": 12,
+        "job": {"state": "succeeded", "model": {"model_version_id": PREVIOUS}},
+        "result_available": True,
+        "report_available": False,
+    }
+    api = TrainingAPI()
+    api.runs.append(api.run)
+    posts: list[Any] = []
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route(
+        "**/api/v1/analyses/*",
+        lambda r: r.fulfill(json={**metadata, "analysis_id": r.request.url.rsplit("/", 1)[1]}),
+    )
+    page.route("**/api/v1/analyses", lambda r: posts.append(r))
+    page.route("**/weights/deletion-preview", lambda r: r.fulfill(status=409, json={}))
+    try:
+        page.goto(f"{ORIGIN}/?analysis={first}")
+        with page.expect_request(ORIGIN + "/api/v1/analyses"):
+            page.get_by_role("button", name="Run again").press("Enter")
+        page.get_by_role("link", name="Training", exact=True).press("Enter")
+        expect(page).to_have_url(f"{ORIGIN}/training/{RUN_ID}")
+        if return_before_ack:
+            page.go_back()
+            expect(page.locator("#job-detail")).to_contain_text("Starting a new analysis")
+        else:
+            page.get_by_text("Run details and settings", exact=True).press("Enter")
+            page.get_by_role("button", name="Delete model weights").press("Enter")
+            expect(page.get_by_role("dialog")).to_be_visible()
+        with page.expect_request("**/api/v1/storage"):
+            if status == 202:
+                posts[0].fulfill(status=status, json={**metadata, "analysis_id": second})
+            else:
+                posts[0].fulfill(status=status, json={"error": {"message": "Run unavailable."}})
+        if not return_before_ack:
+            expect(page).to_have_url(f"{ORIGIN}/training/{RUN_ID}")
+            expect(page.locator("#notice")).to_be_hidden()
+            linked = second if status == 202 else first
+            expect(page.locator("#open-analyses")).to_have_js_property(
+                "href", f"{ORIGIN}/?analysis={linked}"
+            )
+            cancel = page.get_by_role("dialog").get_by_role("button", name="Cancel")
+            expect(cancel).to_be_focused()
+            cancel.press("Enter")
+            page.go_back()
+        if status == 503:
+            expect(page.locator("#job-guidance")).to_have_text("Run unavailable.")
+            expect(page.get_by_role("button", name="Retry request")).to_be_enabled()
+        else:
+            expected = second if status == 202 else first
+            expect(page).to_have_url(f"{ORIGIN}/?analysis={expected}")
+            expect(page.locator("#analysis-identity")).to_contain_text(expected)
+            expect(page.get_by_role("button", name="Download JSON")).to_be_visible()
+            if status == 409:
+                expect(page.locator("#notice")).to_have_text("Run unavailable.")
+                expect(page.get_by_role("button", name="Run again")).to_be_enabled()
+        if not return_before_ack:
+            page.go_forward()
+            expect(page).to_have_url(f"{ORIGIN}/training/{RUN_ID}")
+            if status == 202:
+                page.reload()
+                expect(page.get_by_role("link", name="Analyses")).to_have_js_property(
+                    "href", f"{ORIGIN}/?analysis={second}"
+                )
+        assert len(posts) == 1
     finally:
         page.close()
 

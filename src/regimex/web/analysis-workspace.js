@@ -45,6 +45,13 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
   }
 
   async function restoreAnalysis(url, resumed) {
+    const pending = analysis.current;
+    if (pending?.submittedFrom === url.href) {
+      // Keep Back/Forward history intact when the confirmation arrived in another section.
+      if (pending.acceptedId) return navigate("/?analysis=" + pending.acceptedId, true);
+      if (pending.rejection) return analysis.restoreRejectedRerun(pending);
+      return;
+    }
     const analysisId = url.searchParams.get("analysis");
     if (analysisId && uuid.test(analysisId)) {
       if (analysis.current?.id !== analysisId) return analysis.open(analysisId, {restore: true});
