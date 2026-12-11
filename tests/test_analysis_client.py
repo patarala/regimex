@@ -851,6 +851,49 @@ def test_retry_after_beyond_wait_budget_preserves_the_service_reason(
     assert OPERATION_ID in result.output
 
 
+@pytest.mark.parametrize(
+    ("status", "retry_after", "attempts"), [(422, None, 1), (429, "3600", 1), (503, None, 3)]
+)
+def test_interrupted_error_details_preserve_the_rejection_and_retry_policy(
+    tmp_path: Path,
+    token_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    retry_after: str | None,
+    attempts: int,
+) -> None:
+    class Interrupted(httpx2.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b'{"error":'
+            raise httpx2.ReadError("private connection details")
+
+    calls: list[str] = []
+    delays: list[float] = []
+
+    async def record_delay(seconds: float) -> None:
+        delays.append(seconds)
+
+    def service(request: httpx2.Request) -> httpx2.Response:
+        calls.append(request.headers["Idempotency-Key"])
+        headers = {"Content-Type": "application/json", "X-Request-ID": OPERATION_ID}
+        if retry_after is not None:
+            headers["Retry-After"] = retry_after
+        return httpx2.Response(status, headers=headers, stream=Interrupted())
+
+    mock_http(monkeypatch, service)
+    monkeypatch.setattr(asyncio, "sleep", record_delay)
+    training = tmp_path / "training.json"
+    training.write_text("{}")
+    result = CliRunner().invoke(
+        app, ["submit-training", "--input", str(training), "--token-file", str(token_file)]
+    )
+    assert result.exit_code == 1
+    assert len(calls) == attempts and len(set(calls)) == 1
+    assert delays == list(range(1, attempts))
+    assert f"HTTP {status}" in result.output and OPERATION_ID in result.output
+    assert "private connection details" not in result.output
+
+
 def test_download_retry_replaces_all_partial_bytes(
     tmp_path: Path, command: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

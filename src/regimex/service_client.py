@@ -152,6 +152,10 @@ async def _checked_body(
                 buffer = BytesIO()
                 await _read_response(response, _JSON_LIMIT, buffer)
                 body = buffer.getvalue()
+            except httpx2.RequestError:
+                # The status already decided whether to retry. Losing its optional
+                # details must not replay a rejected submission or hide the request ID.
+                raise RuntimeError(f"{message} Could not read the error details.") from None
             except ValueError as error:
                 raise RuntimeError(f"{message} Could not read the error details. {error}") from None
             detail = _service_error(body)
