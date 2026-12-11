@@ -179,6 +179,8 @@ def test_update_artifact_roundtrip_retains_exact_numeric_state(tmp_path: Path) -
         "pass_labels",
         "seed_labels",
         "pass_steps",
+        "longest_sequence",
+        "labeled_sequences",
     ],
 )
 def test_rehashed_inconsistent_update_history_cannot_load(tmp_path: Path, damage: str) -> None:
@@ -212,6 +214,16 @@ def test_rehashed_inconsistent_update_history_cannot_load(tmp_path: Path, damage
         elif damage == "pass_steps":
             singleton = next(row for row in value["updates"] if row["trained_sequences"] == 1)
             singleton["real_rows"] += 1
+        elif damage == "longest_sequence":
+            # A legal rectangle in isolation, but its longest sequence is absent on later passes.
+            pair = value["updates"][0]
+            pair["padding_rows"] = pair["real_rows"] - 2
+        elif damage == "labeled_sequences":
+            # Every pass has lengths (2, 2, 4) and four labels. The first pair
+            # needs two labeled sequences under seed 11, but only one under 23.
+            labels = (3, 1) * 2 + (1, 3) * 2
+            for row, count in zip(value["updates"], labels, strict=True):
+                row.update(real_rows=4, padding_rows=0, eligible_rows=count)
         else:
             value["updates"][0]["batch_in_pass"] = 100
         write_json(root / "history.json", value)

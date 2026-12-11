@@ -285,6 +285,18 @@ theorem batchOffset (first row width col : Nat) :
 theorem unsmoothed (classification regularizer : Nat) :
     classification + 0 * regularizer = classification := by simp
 
+-- In a padded TCN batch each active sequence has at least one label and at
+-- most the batch width. Every other sequence has an unlabeled real step.
+theorem batchSupport (width sequences active labels rows : Nat) (pos : 0 < width)
+    (capacity : labels ≤ active * width) (labeled : active ≤ labels)
+    (present : active ≤ sequences) (inactive : sequences - active + labels ≤ rows) :
+    max ((labels + width - 1) / width) (sequences - (rows - labels)) ≤ active ∧
+      active ≤ min sequences labels := by
+  have h : (labels + width - 1) / width < active + 1 := by
+    rw [Nat.div_lt_iff_lt_mul pos, Nat.succ_mul]
+    omega
+  omega
+
 -- The validation schedule may be indexed once and shared across all repeats.
 private def scheduled : List Nat → Nat → Bool
   | [], _ => false
