@@ -97,6 +97,15 @@ suite. A plain push to a topic branch can be checked locally or with
 **Actions → CI → Run workflow**. Leave **full checks** selected for a release
 candidate. Use the aggregate **CI result** job as the required branch check.
 
+On a push to `main`, CI still checks documentation and any changed workflows.
+It can reuse the other jobs from one successful run on the same Git tree,
+even when a merge changed the commit ID. It looks at the last 20 CI runs
+for a push to the matching release branch, a manual run or a pull request
+from this repository. For pull requests it also checks the tree tested by
+the runner. If any selected job lacks a successful result or the lookup
+fails, CI runs the selected jobs. The Actions summary links to a reused run.
+To run everything again, dispatch CI with **full checks**.
+
 The optional pre-commit hooks run Ruff on the Python files in the commit.
 Run the CI entry points from the checkout root:
 
