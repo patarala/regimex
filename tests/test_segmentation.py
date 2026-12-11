@@ -110,6 +110,32 @@ def test_piece_search_preserves_earliest_tied_cuts_and_fractional_price_coverage
     assert segmentation._pieces(observed, config, price_coverage=coverage) == [(0, 25), (25, 48)]
 
 
+@pytest.mark.parametrize(
+    "duration,minimum,spacing",
+    [(32, 4, 1), (12, 4, 3), (3, 8, 4), (7, 2, 1)],
+)
+def test_pruned_fit_matches_all_predecessors(
+    duration: int, minimum: int, spacing: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = AnalysisConfig(min_duration=duration, minimum_observations=minimum)
+    rng = np.random.default_rng(8143)
+    steps = np.arange(519)
+    coverage = np.ones(len(steps), dtype=bool)
+    # Adjacent tied cuts, a smooth reversal and a brief gap in execution evidence.
+    cases = [
+        np.cumsum(rng.standard_normal(len(steps))) * 0.002,
+        np.abs(steps % 120 - 60) * 0.003,
+        np.sin(steps / 22) * 0.02 + rng.standard_normal(len(steps)) * 0.0002,
+    ]
+    for values in cases:
+        values[(steps % spacing != 0) | ((steps > 135) & (steps < 171))] = np.nan
+        pruned = segmentation._pieces(values, config, price_coverage=coverage)
+        with monkeypatch.context() as context:
+            context.setattr(segmentation, "_fit_pruning_slack", lambda *_: math.inf)
+            exhaustive = segmentation._pieces(values, config, price_coverage=coverage)
+        assert pruned == exhaustive
+
+
 def test_generated_annotations_check_the_declared_grid_length() -> None:
     data = experiment([100.0] * 64)
     truncated = replace(data, step_count=data.step_count + 1)

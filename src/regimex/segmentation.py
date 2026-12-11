@@ -160,6 +160,17 @@ def _partition_with_at_most_one_split(
     return [(0, cut), (cut, size)]
 
 
+def _fit_pruning_slack(centered: NDArray[np.float64], minimum_count: int, penalty: float) -> float:
+    """Keep possible ties when comparing a line fit to two independently fitted lines."""
+    # Prefix subtraction can lose precision for short spans far from the origin.
+    # The moment and cost bounds for this comparison are in AnnotationPruning.lean.
+    size = len(centered)
+    if size > 4096:
+        return math.inf
+    scale = max(float(np.max(np.abs(centered))), float_info.epsilon)
+    return 2048 * float_info.epsilon * (size**3 * scale**2 / minimum_count + penalty)
+
+
 def _pieces(
     values: NDArray[np.float64],
     config: AnalysisConfig,
@@ -201,10 +212,10 @@ def _pieces(
     if math.isinf(penalty):
         return [(0, size)]
     steps = np.arange(size + 1)
-    width = config.min_duration
+    width = max(config.min_duration, config.minimum_observations)
     # For dense execution evidence the count difference is exactly the length.
     if len(observed) == size:
-        limits = steps - max(width, config.minimum_observations) + 1
+        limits = steps - width + 1
     else:
         limits = np.minimum(
             steps - width + 1,
@@ -246,15 +257,26 @@ def _pieces(
     retained_count = 1
     if retained is not None:
         retained[0] = 0
+    earliest = next_earliest = 0
+    # With all prices covered, duration and execution counts can only increase.
+    prune_after = first if complete_prices else size + 1
+    minimum_count = max(config.minimum_observations, width - (size - len(observed)))
+    slack = _fit_pruning_slack(y, minimum_count, penalty)
     while first <= size:
-        max_starts = limits[min(size, first + width - 1)] if retained is None else retained_count
+        if first >= prune_after:
+            earliest = next_earliest
+        if retained is None:
+            max_starts = limits[min(size, first + width - 1)] - earliest
+        else:
+            offset = int(retained[:retained_count].searchsorted(earliest))
+            max_starts = retained_count - offset
         batch_size = min(width, max(1, 8192 // max_starts))
         stops = steps[first : first + batch_size]
         limit = limits[stops[-1]]
-        candidates: slice | NDArray[np.int64] = slice(0, limit)
+        candidates: slice | NDArray[np.int64] = slice(earliest, limit)
         starts = steps[candidates]
         if retained is not None:
-            earlier = retained[:retained_count]
+            earlier = retained[offset:retained_count]
             candidates = starts = earlier[: earlier.searchsorted(limit)]
         error = fit_errors(candidates, stops[:, None])
         options = (cost[candidates] + error) + penalty
@@ -262,6 +284,14 @@ def _pieces(
         best = np.argmin(options, axis=1)
         cost[stops] = options[np.arange(len(stops)), best]
         previous[stops] = starts[best]
+        if first >= prune_after:
+            # A single line through a longer span cannot beat separate fits on
+            # either side of first. Once first itself is a legal cut, any start
+            # already behind by more than one extra penalty can never win again.
+            # Drop only a contiguous prefix so dense moments remain cheap slices.
+            keep = options[0] <= (cost[first] + penalty) + slack
+            next_earliest = int(starts[keep.argmax()])
+            prune_after = int(limits.searchsorted(first, side="right"))
         if retained is not None:
             distinct = stops[known[stops - 1] | (cost[stops] != cost[stops - 1])]
             retained[retained_count : retained_count + len(distinct)] = distinct
