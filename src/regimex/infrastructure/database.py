@@ -6,6 +6,7 @@ can make their result visible. The repository never deletes stored objects.
 """
 
 import hashlib
+import logging
 import re
 import secrets
 from collections.abc import Callable, Generator, Iterator, Sequence
@@ -23,6 +24,7 @@ from psycopg_pool import ConnectionPool
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from regimex.contracts import MAX_INPUT_BYTES
+from regimex.infrastructure import read_sessions
 from regimex.infrastructure.attempt_history import retire_progress
 from regimex.infrastructure.computed_result import ComputedResultDocument
 from regimex.infrastructure.heartbeat_connection import HeartbeatConnection
@@ -98,6 +100,30 @@ def _checked_operation(row: tuple[object, ...]) -> Operation:
     ) != row[1:]:
         raise Conflict("The operation document differs from its stored identity or lease.")
     return operation
+
+
+def _recovery_batch(
+    connection: psycopg.Connection[tuple[object, ...]],
+    query: str,
+    parameters: Sequence[object],
+    limit: int,
+) -> list[Operation]:
+    # A bad row at the front of a SQL LIMIT would stall every subsequent pass.
+    # Fetch only as many locked rows as can still fit in the repair batch.
+    operations: list[Operation] = []
+    with connection.cursor(name="regimex_recovery") as cursor:
+        cursor.execute(query, parameters)
+        while len(operations) < limit and (rows := cursor.fetchmany(limit - len(operations))):
+            for row in rows:
+                try:
+                    operations.append(_checked_operation(row))
+                except Conflict, ValidationError:
+                    # Preserve the row for diagnosis. Validation errors may contain private data.
+                    logging.getLogger("regimex.recovery").error(
+                        "Skipped an inconsistent operation during recovery",
+                        extra={"action": "invalid_operation", "operation_id": str(row[1])},
+                    )
+    return operations
 
 
 _ANALYSIS_COLUMNS = (
@@ -188,7 +214,7 @@ def create_queue_app(dsn: str, *, schema: str = "public") -> procrastinate.App:
 
 def _connection_options(schema: str, *, idle_transaction_seconds: int = 10) -> str:
     return (
-        f"-csearch_path={schema} -cstatement_timeout=10000 "
+        f"-csearch_path={schema} -cstatement_timeout=10000 -ctimezone=UTC "
         f"-cidle_in_transaction_session_timeout={idle_transaction_seconds}s -clock_timeout=5000"
     )
 
@@ -204,12 +230,12 @@ class DatabaseRepository:
         self._dsn = dsn
         self.schema = _schema_name(schema)
         self.queue_app = queue_app or create_queue_app(dsn, schema=schema)
-        self._read_pool: ConnectionPool[psycopg.Connection[tuple[object, ...]]] | None = None
+        self._read_pool: read_sessions.Pool | None = None
 
     @contextmanager
     def serve_reads(self, *, max_size: int) -> Iterator[None]:
         """Keep read sessions within the lifetime of one serving API process."""
-        pool: ConnectionPool[psycopg.Connection[tuple[object, ...]]] = ConnectionPool(
+        pool: read_sessions.Pool = ConnectionPool(
             self._dsn,
             kwargs={
                 "options": _connection_options(self.schema) + " -cdefault_transaction_read_only=on",
@@ -230,24 +256,16 @@ class DatabaseRepository:
             finally:
                 self._read_pool = None
 
-    @staticmethod
-    def _require_ready(
-        connection: psycopg.Connection[tuple[object, ...]], *, autocommit: bool = False
-    ) -> None:
-        # Check before opening the caller's transaction so maintenance can
-        # select its own isolation level. Restores never overwrite a live DB.
-        connection.autocommit = True
-        try:
-            state = connection.execute(
-                "SELECT ready FROM regimex_restore_state WHERE singleton"
-            ).fetchone()
-        except psycopg.errors.UndefinedTable as exc:
-            raise ServiceError(
-                "schema_unavailable", "Apply service migrations before serving requests.", 503
-            ) from exc
-        if state != (True,):
-            raise ServiceError("restore_incomplete", "Offline restoration has not completed.", 503)
-        connection.autocommit = autocommit
+    def read_record(
+        self, query: str, parameters: Sequence[object], *, binary: bool = False
+    ) -> tuple[object, ...] | None:
+        """Run a parameterized single-row SELECT without exposing a pooled connection."""
+        if self._read_pool is None:
+            with self.connection() as connection:
+                return connection.execute(query, parameters, binary=binary).fetchone()
+        return read_sessions.read_record(
+            self._read_pool, read_sessions.Lookup(query, parameters, binary)
+        )
 
     @contextmanager
     def read_connection(
@@ -258,31 +276,10 @@ class DatabaseRepository:
             with self.connection() as connection:
                 yield connection
             return
-        for attempt in range(2):
-            with self._read_pool.connection() as connection:
-                try:
-                    self._require_ready(connection, autocommit=single_statement)
-                except psycopg.OperationalError:
-                    # The restore check also probes idle sockets. Only reconnect
-                    # before handing a session to a caller.
-                    if attempt == 0 and connection.closed:
-                        continue
-                    raise
-                try:
-                    if single_statement:
-                        yield connection
-                    else:
-                        with connection.transaction():
-                            yield connection
-                finally:
-                    # Finish the reset before another owner receives the session.
-                    if not connection.closed:
-                        try:
-                            connection.autocommit = True
-                            connection.execute("DISCARD ALL")
-                        except psycopg.Error:
-                            connection.close()
-                return
+        with read_sessions.read_connection(
+            self._read_pool, single_statement=single_statement
+        ) as connection:
+            yield connection
 
     @contextmanager
     def connection(
@@ -295,7 +292,8 @@ class DatabaseRepository:
             application_name=service_application_name(self.schema),
             connect_timeout=5,
         ) as connection:
-            self._require_ready(connection)
+            read_sessions.require_ready(connection)
+            connection.autocommit = False
             yield connection
 
     def migrate(self) -> None:
@@ -996,12 +994,15 @@ class DatabaseRepository:
             # replay before resolving "active" so it returns the original model.
             self._lock(connection, f"owner:{principal.owner_id}")
             row = connection.execute(
-                "SELECT o.operation_id,o.request_sha256,a.retry_of FROM regimex_operations o "
+                "SELECT a.analysis_id,o.request_sha256,a.retry_of FROM regimex_operations o "
                 "LEFT JOIN regimex_analyses a ON a.operation_id=o.operation_id "
                 "WHERE o.owner_id=%s AND o.kind='analysis' AND o.idempotency_key=%s",
                 (principal.owner_id, idempotency_key),
             ).fetchone()
             if row is not None:
+                # Deleted analyses leave their operation and idempotency key behind.
+                if row[0] is None:
+                    raise NotFound()
                 replay = self._summary(connection, principal, cast(UUID, row[0]))
                 if row[1] == request_sha256:
                     return replay
@@ -1176,13 +1177,12 @@ class DatabaseRepository:
         self, principal: Principal, analysis_id: UUID
     ) -> tuple[AnalysisSummary, bytes]:
         scope, parameters = analysis_scope(principal)
-        with self.read_connection(single_statement=True) as connection:
-            row = connection.execute(
-                f"SELECT {self.summary_columns()},"
-                f"convert_to(a.result::text,'UTF8') {scope} AND a.analysis_id=%s",
-                [*parameters, analysis_id],
-                binary=True,
-            ).fetchone()
+        row = self.read_record(
+            f"SELECT {self.summary_columns()},"
+            f"convert_to(a.result::text,'UTF8') {scope} AND a.analysis_id=%s",
+            [*parameters, analysis_id],
+            binary=True,
+        )
         if row is None:
             raise NotFound()
         summary = self._summary_row(row[:-1])
@@ -1251,7 +1251,9 @@ class DatabaseRepository:
         return snapshot, summary
 
     @classmethod
-    def _summary_row(cls, row: tuple[object, ...]) -> AnalysisSummary:
+    def _summary_row(cls, row: tuple[object, ...] | None) -> AnalysisSummary:
+        if row is None:
+            raise NotFound()
         _, summary = cls.snapshot_and_latest_analysis(row)
         assert summary is not None
         return summary
@@ -1269,9 +1271,12 @@ class DatabaseRepository:
 
     @classmethod
     def _summary_query(
-        cls, principal: Principal, *, include_report: bool = False
+        cls, principal: Principal, analysis_id: UUID | None = None, *, include_report: bool = False
     ) -> tuple[str, list[object]]:
         scope, parameters = analysis_scope(principal)
+        if analysis_id is not None:
+            scope += " AND a.analysis_id=%s"
+            parameters.append(analysis_id)
         return f"SELECT {cls.summary_columns(include_report=include_report)} {scope}", parameters
 
     @classmethod
@@ -1281,17 +1286,11 @@ class DatabaseRepository:
         principal: Principal,
         analysis_id: UUID,
     ) -> AnalysisSummary:
-        query, parameters = cls._summary_query(principal)
-        row = connection.execute(
-            query + " AND a.analysis_id=%s", [*parameters, analysis_id]
-        ).fetchone()
-        if row is None:
-            raise NotFound()
-        return cls._summary_row(row)
+        query, parameters = cls._summary_query(principal, analysis_id)
+        return cls._summary_row(connection.execute(query, parameters).fetchone())
 
     def get_analysis_summary(self, principal: Principal, analysis_id: UUID) -> AnalysisSummary:
-        with self.read_connection(single_statement=True) as connection:
-            return self._summary(connection, principal, analysis_id)
+        return self._summary_row(self.read_record(*self._summary_query(principal, analysis_id)))
 
     def list_analysis_summaries(
         self,
@@ -1364,23 +1363,22 @@ class DatabaseRepository:
             parameters.append(principal.owner_id)
             if principal.role != "admin":
                 query += " AND o.kind='analysis'"
+            # A terminal job can outlive a deleted analysis for worker cleanup.
+            # Public reads and cancellations require the original owned resource.
+            query += (
+                " AND (o.kind<>'analysis' OR EXISTS(SELECT 1 FROM regimex_analyses a "
+                "JOIN regimex_snapshots s ON a.snapshot_id=s.snapshot_id "
+                "WHERE a.operation_id=o.operation_id AND s.owner_id=o.owner_id "
+                "AND a.analysis_id::text=o.document->>'resource_id' "
+                "AND a.model_version_id=o.document#>>'{model,model_version_id}'"
+            )
             if principal.role == "integration":
-                query += (
-                    " AND EXISTS(SELECT 1 FROM regimex_analyses a JOIN regimex_snapshots s "
-                    "ON a.snapshot_id=s.snapshot_id WHERE a.operation_id=o.operation_id "
-                    "AND s.source_id=%s"
-                )
+                query += " AND s.source_id=%s"
                 parameters.append(principal.source_namespace)
                 if principal.run_scope is not None:
                     query += " AND s.run_id=%s"
                     parameters.append(principal.run_scope)
-                query += ")"
-            else:
-                # Deletion removes the analysis row but keeps its terminal job for workers.
-                query += (
-                    " AND (o.kind<>'analysis' OR EXISTS(SELECT 1 FROM regimex_analyses a "
-                    "WHERE a.operation_id=o.operation_id))"
-                )
+            query += "))"
         if lock:
             query += " FOR UPDATE OF o"
         row = connection.execute(query, parameters).fetchone()
@@ -1475,11 +1473,8 @@ class DatabaseRepository:
     def report_with_summary(
         self, principal: Principal, analysis_id: UUID
     ) -> tuple[AnalysisSummary, AnalysisReportRecord | None]:
-        query, parameters = self._summary_query(principal, include_report=True)
-        with self.read_connection(single_statement=True) as connection:
-            row = connection.execute(
-                query + " AND a.analysis_id=%s", [*parameters, analysis_id]
-            ).fetchone()
+        query, parameters = self._summary_query(principal, analysis_id, include_report=True)
+        row = self.read_record(query, parameters)
         if row is None:
             raise NotFound()
         document = row[2]
@@ -1620,17 +1615,18 @@ class DatabaseRepository:
             assert stale_before is not None
             if stale_before > now:
                 raise ValueError("stale cutoff must not be in the future")
-            rows = connection.execute(
+            batch = _recovery_batch(
+                connection,
                 "SELECT document,operation_id,owner_id,kind,state,heartbeat_at "
                 "FROM regimex_operations WHERE "
                 "state IN ('running','cancel_requested') AND heartbeat_at<=%s "
                 "AND document->'version'=%s "
-                "ORDER BY heartbeat_at LIMIT %s FOR UPDATE SKIP LOCKED",
-                (stale_before, Jsonb(OPERATION_VERSION), limit),
-            ).fetchall()
+                "ORDER BY heartbeat_at,operation_id FOR UPDATE SKIP LOCKED",
+                (stale_before, Jsonb(OPERATION_VERSION)),
+                limit,
+            )
             recovered: list[Operation] = []
-            for row in rows:
-                operation = _checked_operation(row)
+            for operation in batch:
                 operation = recover_stale(operation, stale_before, max(now, operation.updated_at))
                 self._save(
                     connection,
@@ -1686,7 +1682,8 @@ class DatabaseRepository:
                     "SELECT procrastinate_finish_job_v1(id,'failed',false) FROM stalled",
                     (stalled_worker_seconds, limit),
                 )
-            rows = connection.execute(
+            batch = _recovery_batch(
+                connection,
                 "SELECT o.document,o.operation_id,o.owner_id,o.kind,o.state,o.heartbeat_at "
                 "FROM regimex_operations o WHERE o.state='queued' "
                 "AND o.document->'version'=%s "
@@ -1696,12 +1693,12 @@ class DatabaseRepository:
                 "AND j.queue_name=CASE WHEN o.kind='analysis' THEN 'analysis' ELSE 'admin' END "
                 "AND j.task_name='regimex.' || j.queue_name "
                 "AND j.args->>'operation_id'=o.operation_id::text) "
-                "ORDER BY o.operation_id LIMIT %s FOR UPDATE OF o SKIP LOCKED",
-                (Jsonb(OPERATION_VERSION), limit),
-            ).fetchall()
+                "ORDER BY o.operation_id FOR UPDATE OF o SKIP LOCKED",
+                (Jsonb(OPERATION_VERSION),),
+                limit,
+            )
             recovered: list[Operation] = []
-            for row in rows:
-                operation = _checked_operation(row)
+            for operation in batch:
                 token = uuid4()
                 # A lost delivery consumes an attempt without any time in a worker.
                 recovered_at = self._now(connection, operation)

@@ -78,7 +78,9 @@ class _Sampling(_Recorded):
         return self
 
 
-class _Evidence(_Recorded):
+class IntervalEvidence(_Recorded):
+    """Count-backed evidence shared by report publication and paired comparisons."""
+
     scope: EvaluationScope
     primary_metric: Literal["segment_macro_f1", "equal_source_macro_f1"] = "segment_macro_f1"
     evaluation_version: Literal["2.3", "2.4", "2.5"]
@@ -204,7 +206,7 @@ def compare_interval_scores(
 ) -> PairedValidationScore:
     """Resample fixed-weight evaluation evidence, including all instruments of each experiment."""
     try:
-        a, b = _Evidence.model_validate(first), _Evidence.model_validate(second)
+        a, b = IntervalEvidence.model_validate(first), IntervalEvidence.model_validate(second)
     except ValidationError:
         return PairedValidationScore(status="insufficient_evidence")
     if a.scope != scope or b.scope != scope:

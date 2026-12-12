@@ -13,7 +13,8 @@ from pathlib import Path
 from anyio import CapacityLimiter, to_thread
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
-from starlette.routing import compile_path
+from starlette.routing import Route, compile_path
+from starlette.types import Receive, Scope, Send
 
 from regimex.storage import open_binary_input
 from regimex.web.report_runtime import plot_runtime
@@ -123,6 +124,15 @@ def _read_browser_resource(name: str) -> tuple[bytes, str]:
     return body, etag
 
 
+class _PublicFileRoute(Route):
+    """Public files need no API dependency resolution or response serialization."""
+
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # Access logs need the route template, including on 404 and 405 responses.
+        scope["route"] = self
+        await super().handle(scope, receive, send)
+
+
 def install_web_routes(app: FastAPI) -> None:
     # Concurrent cold starts request the same modules. Share only the in-flight
     # lookup. A later request still sees a file replaced during deployment.
@@ -158,19 +168,18 @@ def install_web_routes(app: FastAPI) -> None:
         headers = {**_HEADERS, "Cache-Control": cache_control, "ETag": etag}
         return _asset_response(request, body, media_type, headers)
 
-    @app.api_route("/assets/{name}", methods=["GET", "HEAD"], include_in_schema=False)
-    async def asset(name: str, request: Request) -> Response:
+    async def asset(request: Request) -> Response:
+        name = request.path_params["name"]
         match = _ASSET_NAME.fullmatch(name)
         if match is None:
             raise HTTPException(404, "Asset was not found.")
         return await resource(request, name, _MEDIA_TYPES[match[1]], "no-cache")
 
-    @app.api_route("/examples/mixed-market.json", methods=["GET", "HEAD"], include_in_schema=False)
     async def mixed_market_example(request: Request) -> Response:
         return await resource(request, "mixed-market.json", "application/json", "no-cache")
 
-    @app.api_route("/assets/plotly/{digest}.js", methods=["GET", "HEAD"], include_in_schema=False)
-    def report_plotting_script(digest: str, request: Request) -> Response:
+    def report_plotting_script(request: Request) -> Response:
+        digest = request.path_params["digest"]
         if not re.fullmatch(r"[a-f0-9]{64}", digest):
             raise HTTPException(404, "Plotting runtime was not found.")
         runtime = plot_runtime()
@@ -193,5 +202,13 @@ def install_web_routes(app: FastAPI) -> None:
     async def standalone(request: Request) -> Response:
         return await resource(request, "index.html", "text/html", "no-store")
 
-    for path in _WORKSPACE_ROUTES:
-        app.add_api_route(path, standalone, methods=["GET", "HEAD"], include_in_schema=False)
+    pages = {
+        "/assets/{name}": asset,
+        "/examples/mixed-market.json": mixed_market_example,
+        "/assets/plotly/{digest}.js": report_plotting_script,
+        **dict.fromkeys(_WORKSPACE_ROUTES, standalone),
+    }
+    for path, endpoint in pages.items():
+        app.router.routes.append(
+            _PublicFileRoute(path, endpoint, methods=["GET", "HEAD"], include_in_schema=False)
+        )

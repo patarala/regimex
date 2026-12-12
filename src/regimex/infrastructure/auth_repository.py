@@ -108,16 +108,15 @@ class AuthRepository:
 
     def authenticate_session(self, raw_session: str) -> SessionRecord:
         checksum = session_hash(raw_session)
-        with self.database.read_connection(single_statement=True) as connection:
-            row = connection.execute(
-                "SELECT s.session_id,s.created_at,LEAST(s.expires_at,t.expires_at),"
-                "t.token_id,t.owner_id,t.role,t.source_namespace "
-                "FROM regimex_sessions s JOIN regimex_tokens t ON s.token_id=t.token_id "
-                "WHERE s.session_sha256=%s AND s.expires_at>clock_timestamp() "
-                "AND t.revoked_at IS NULL "
-                "AND (t.expires_at IS NULL OR t.expires_at>clock_timestamp())",
-                (checksum,),
-            ).fetchone()
+        row = self.database.read_record(
+            "SELECT s.session_id,s.created_at,LEAST(s.expires_at,t.expires_at),"
+            "t.token_id,t.owner_id,t.role,t.source_namespace "
+            "FROM regimex_sessions s JOIN regimex_tokens t ON s.token_id=t.token_id "
+            "WHERE s.session_sha256=%s AND s.expires_at>clock_timestamp() "
+            "AND t.revoked_at IS NULL "
+            "AND (t.expires_at IS NULL OR t.expires_at>clock_timestamp())",
+            (checksum,),
+        )
         if row is None:
             raise Unauthorized()
         principal = self._principal(row[3:])

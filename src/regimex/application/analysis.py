@@ -28,7 +28,7 @@ from regimex.computation_worker import (
 from regimex.contracts import MAX_INPUT_BYTES, StrictModel
 from regimex.infrastructure.computed_result import ComputedResultDocument
 from regimex.infrastructure.object_store import ObjectIntegrityError
-from regimex.model_bundles import MAX_BUNDLE_MANIFEST_BYTES, ModelBundle
+from regimex.model_bundles import MAX_BUNDLE_MANIFEST_BYTES, ModelBundle, verify_bundle_manifest
 from regimex.model_registry import RegistryError, canonical_architecture_id
 from regimex.operations import Operation, OperationFailure, Sha256
 from regimex.report_contracts import MAX_REPORT_BYTES, AnalysisReportRecord
@@ -147,16 +147,17 @@ def run_analysis(
                     )
                 )
             if (
+                operation.model.model_version_id,
                 operation.model.bundle_sha256,
                 operation.model.inference_policy_sha256,
-            ) != (model.bundle_sha256, model.inference_policy_sha256):
+            ) != (model.model_version_id, model.bundle_sha256, model.inference_policy_sha256):
                 raise ObjectIntegrityError("operation immutable model differs from its registry")
             require_thread_budget(model.inference_runtime.threads)
             with (
                 tempfile.TemporaryDirectory(
                     prefix=f"analysis-{operation_id}-", dir=service.work_root
                 ) as temporary,
-                ExitStack() as attempt_inputs,
+                ExitStack() as bundle_pin,
             ):
                 root = Path(temporary)
                 export = service._materialize_snapshot(
@@ -166,7 +167,7 @@ def run_analysis(
                 descriptor = service.registry.get(model.architecture_id)
                 if descriptor.backend_factory is None or descriptor.worker_probe is None:
                     raise RegistryError("the configured backend is unavailable on this worker")
-                bundle = attempt_inputs.enter_context(
+                bundle = bundle_pin.enter_context(
                     pinned_bundle(service, model, heartbeat=heartbeat.poll)
                 )
                 heartbeat.check("predicting")
@@ -215,6 +216,12 @@ def run_analysis(
                     computed = supervise_child(
                         payload, root, limits=limits, heartbeat=poll_child, task="analysis"
                     )
+                child_process_ms = (time.perf_counter_ns() - child_started) / 1_000_000
+                heartbeat.check("verifying")
+                manifest = verify_bundle_manifest(bundle, manifest_sha256=model.bundle_sha256)
+                # Only metadata is needed from here on. Release the reader before report I/O
+                # and keep malformed output from triggering a full cache integrity scan.
+                bundle_pin.close()
                 files = _ComputedFiles.model_validate_json(json_bytes(computed))
                 logging.getLogger("regimex.analysis").info(
                     "Analysis child finished",
@@ -222,7 +229,7 @@ def run_analysis(
                         "action": "analysis_child_finished",
                         "operation_id": str(operation_id),
                         "attempt": operation.attempt,
-                        "child_process_ms": (time.perf_counter_ns() - child_started) / 1_000_000,
+                        "child_process_ms": child_process_ms,
                         "predictor_reused": files.predictor_reused,
                         "model_load_ms": files.model_load_ms,
                         "prediction_ms": files.prediction_ms,
@@ -230,13 +237,11 @@ def run_analysis(
                         "report_ms": files.report_ms,
                     },
                 )
-                heartbeat.check("verifying")
                 result_bytes = _read_output(result_path, MAX_INPUT_BYTES, files.result_sha256)
                 from regimex.application.report import verify_result_observations
 
                 document = ComputedResultDocument(result_bytes)
                 result = document.result
-                verify_result_observations(export, result)
                 if (
                     result.analysis_id != analysis.analysis_id
                     or result.snapshot_id != snapshot.snapshot_id
@@ -247,6 +252,16 @@ def run_analysis(
                     or result.implementation_version != descriptor.implementation_version
                 ):
                     raise ObjectIntegrityError("computed result differs from the claimed analysis")
+                if (
+                    manifest.model_version_id != model.model_version_id
+                    or manifest.architecture_id != model.architecture_id
+                    or result.implementation_version != manifest.implementation_version
+                    or result.decoder_version != manifest.decoder_version
+                    or result.analysis_profile_id != manifest.analysis_profile
+                    or not manifest.matches_analysis(result.analysis)
+                ):
+                    raise ObjectIntegrityError("computed result differs from the pinned bundle")
+                verify_result_observations(export, result)
                 path = root / "analysis-report.html"
                 _verify_report(path, files.report_sha256, heartbeat.poll)
                 heartbeat.check("committing")

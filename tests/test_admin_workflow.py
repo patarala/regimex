@@ -434,6 +434,95 @@ def test_generic_candidate_evaluate_publish_and_saved_analysis(
     assert limits_by_run[str(training.run_id)].initial_threads == 1
 
 
+def test_evaluation_checks_child_provenance_before_upload(
+    admin: tuple[AdminService, Principal], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from test_baseline_backend import fit, provenance
+
+    from regimex.application import admin_computation, admin_service
+    from regimex.storage import digest, write_json
+
+    service, principal = admin
+    dataset = imported_dataset(service, principal)
+    spec = ReferenceGenerationSpec(
+        dataset_id=dataset.dataset_id, reference_set_id="fixture-validation", partition="validation"
+    )
+    references = service.generate_references(principal, spec, idempotency_key="labels")
+    completed(service, references.run_id)
+    backend, result, _ = fit(analysis=spec.analysis)
+    origin = provenance(result)
+    # An imported fit can have distinct training and validation populations.
+    training = origin.training.model_copy(
+        update={"validation_dataset_sha256": dataset.manifest.content_sha256}
+    )
+    root = tmp_path / "import-bundle"
+    checksum = backend.write_bundle(
+        result,
+        root,
+        provenance=origin.model_copy(update={"training": training}),
+        analysis=spec.analysis,
+    )
+    model = service.analysis_service.register_bundle(
+        principal, root, manifest_sha256=checksum, inference_runtime=InferenceRuntime(threads=1)
+    )
+    request = EvaluationSpec(
+        model_version_id=model.model_version_id,
+        dataset_id=dataset.dataset_id,
+        reference_set_id=spec.reference_set_id,
+    )
+    original_objects = service.analysis_service.store.inventory()
+    substitutions = {
+        "reference_kind": "human",
+        "independent": True,
+        "blind_review": 0,
+        "training_reference_sha256": "9" * 64,
+        "validation_selection_reference_sha256": "8" * 64,
+        "quality_status": "independent",
+        "primary_metric": "equal_source_macro_f1",
+        "observed_step_count": 1,
+        "experiment_id": "unrelated-experiment",
+        "reference_source": "known_direction",
+        "reference_grid_sha256": "7" * 64,
+        "reference_support": 2,
+        "segment_macro_f1": 0.123456,
+    }
+    returned: set[str] = set()
+
+    def incorrect_child(payload: dict[str, Any], root: Path, **kwargs: object) -> dict[str, Any]:
+        files = admin_computation.compute(payload, root)
+        path = root / "output/evaluation.json"
+        report = json.loads(path.read_bytes())
+        if field in {"experiment_id", "reference_source", "reference_grid_sha256"}:
+            report["experiment_statistics"][0][field] = substitutions[field]
+        elif field == "reference_support":
+            # Doubling all counts preserves every F1 score but invents reference intervals.
+            counts = report["experiment_statistics"][0]["segment_counts"]
+            for row in counts:
+                row[:] = [count * substitutions[field] for count in row]
+        else:
+            report[field] = substitutions[field]
+        write_json(path, report)
+        files["report_sha256"] = digest(path)
+        returned.add(field)
+        return files
+
+    with monkeypatch.context() as patch:
+        patch.setattr(admin_service, "supervise_child", incorrect_child)
+        for field in substitutions:
+            run = service.submit_evaluation(principal, request, idempotency_key=field)
+            finished = service.run_admin(run.run_id)
+            assert field in returned
+            assert finished is not None and finished.operation.state == "failed", field
+            failure = finished.operation.failure
+            assert failure is not None and failure.code == "invalid_data" and not failure.retryable
+            with pytest.raises(NotFound):
+                service.get_evaluation(principal, run.run_id)
+            assert service.analysis_service.store.inventory() == original_objects
+
+    valid = service.submit_evaluation(principal, request, idempotency_key="unchanged")
+    completed(service, valid.run_id)
+
+
 def test_generation_cannot_bypass_snapshot_storage_admission(
     admin: tuple[AdminService, Principal],
 ) -> None:
@@ -460,6 +549,215 @@ def test_generation_cannot_bypass_snapshot_storage_admission(
     assert not failure.retryable
     with pytest.raises(NotFound):
         service.get_dataset(principal, "quota-generation")
+    assert service.analysis_service.store.inventory() == ()
+    assert service.analysis_service.storage_usage(principal).reserved_bytes == 0
+
+
+@pytest.mark.parametrize(
+    "damage", ["duplicate_key", "noncanonical", "replaced_snapshot", "replaced_provenance"]
+)
+def test_generation_only_stores_the_verified_output_bytes(
+    admin: tuple[AdminService, Principal], monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    from regimex.application import admin_computation, admin_results, admin_service
+    from regimex.storage import read_file
+
+    service, principal = admin
+    spec = GenerationSpec(
+        dataset_id="snapshot-integrity",
+        plan=RawGenerationPlan(seed=123456, experiment_count=3, step_count=64),
+    )
+    run = service.submit_generation(principal, spec, idempotency_key="snapshot-integrity")
+    altered = False
+    replace = {
+        "replaced_snapshot": "snapshot-",
+        "replaced_provenance": "generation-provenance.json",
+    }.get(damage)
+
+    def run_child(payload: dict[str, Any], root: Path, **kwargs: object) -> dict[str, Any]:
+        nonlocal altered
+        files = admin_computation.compute(payload, root)
+        if replace is None:
+            snapshots = files["snapshots"]
+            assert isinstance(snapshots, list) and isinstance(snapshots[0], dict)
+            path = root / str(snapshots[0]["path"])
+            data = path.read_bytes()
+            if damage == "duplicate_key":
+                path.write_bytes(b'{"schema_version":"2.0",' + data[1:])
+            else:
+                path.write_bytes(data + b" ")
+            altered = True
+        return files
+
+    def read_then_replace(path: Path, limit: int) -> bytes:
+        nonlocal altered
+        data = read_file(path, limit)
+        if replace is not None and path.name.startswith(replace) and not altered:
+            path.write_bytes(b"{}".ljust(len(data)))
+            altered = True
+        return data
+
+    monkeypatch.setattr(admin_service, "supervise_child", run_child)
+    monkeypatch.setattr(admin_results, "read_file", read_then_replace)
+    finished = service.run_admin(run.run_id)
+    assert altered
+    assert finished is not None and finished.operation.state == "failed"
+    failure = finished.operation.failure
+    assert failure is not None and not failure.retryable
+    expected = "incompatible_artifact" if replace is not None else "invalid_data"
+    assert failure.code == expected
+    with pytest.raises(NotFound):
+        service.get_dataset(principal, spec.dataset_id)
+    assert service.analysis_service.repository.list_snapshots(principal) == ()
+    objects = service.analysis_service.store.inventory()
+    usage = service.analysis_service.storage_usage(principal)
+    assert usage.used_bytes == 0
+    # A failed upload and any preceding uploads remain reserved until offline reconciliation.
+    assert (usage.reserved_bytes > 0) == (replace is not None)
+    if damage == "replaced_provenance":
+        assert len(objects) == spec.plan.experiment_count
+        assert all(obj.key.startswith("snapshots/") for obj in objects)
+        assert usage.reserved_bytes == sum(obj.size_bytes for obj in objects)
+    else:
+        assert not objects
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "recipe",
+        "plan",
+        "splits",
+        "seed",
+        "seed_type",
+        "order",
+        "drift",
+        "precision",
+        "seed_and_group",
+        "wallet",
+        "asset_total",
+        "source_partitions",
+        "split_sizes",
+        "audit",
+        "trades",
+        "prices",
+        "duplicate",
+    ],
+)
+def test_generation_rejects_inconsistent_provenance_before_reserving_storage(
+    admin: tuple[AdminService, Principal], monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    from regimex.application import admin_computation, admin_service
+    from regimex.storage import write_json
+
+    service, principal = admin
+    spec = GenerationSpec(
+        dataset_id="provenance",
+        plan=RawGenerationPlan(
+            seed=47,
+            experiment_count=4,
+            step_count=64,
+            population="exchange"
+            if damage in {"trades", "prices", "split_sizes", "precision", "seed_and_group"}
+            else "exchange_and_drift",
+        ),
+    )
+    run = service.submit_generation(principal, spec, idempotency_key="provenance")
+    altered = False
+
+    def incorrect_child(payload: dict[str, Any], root: Path, **kwargs: object) -> dict[str, Any]:
+        nonlocal altered
+        files: dict[str, Any] = admin_computation.compute(payload, root)
+        path = root / str(files["provenance_path"])
+        receipt = json.loads(path.read_bytes())
+        members = receipt["members"]
+        if damage == "recipe":
+            receipt["version"] = "service-exchange-and-drift/1.0"
+        elif damage == "plan":
+            receipt["plan"]["seed"] += 1
+        elif damage == "splits":
+            receipt["splits"]["seed"] += 1
+        elif damage == "seed":
+            members[0]["seed"] += 1
+        elif damage == "seed_type":
+            members[0]["seed"] = float(members[0]["seed"])
+        elif damage == "order":
+            members.reverse()
+        elif damage == "drift":
+            drift = next(member for member in members if "configuration_id" in member)
+            drift["configuration_id"] = "a" * 64
+        elif damage == "audit":
+            exchange = next(member for member in members if "audit" in member)
+            exchange["audit"]["events"] += 1
+        elif damage == "precision":
+            # Keep settlement units unchanged but contradict the stored quote precision.
+            members[0]["market"].update(tick_size=0.001, lot_size=0.1)
+        elif damage == "seed_and_group":
+            from regimex.data_catalog import DatasetManifest, seal_dataset
+            from regimex.market import market_instruments
+            from regimex.market_config import MarketConfig
+            from regimex.market_identity import market_seed_group
+
+            manifest = DatasetManifest.model_validate_json(json.dumps(files["manifest"]))
+            first = manifest.members[0]
+            market = MarketConfig.model_validate_json(json.dumps(members[0]["market"]))
+            seed = next(
+                seed
+                for seed in range(100)
+                if market_instruments(market, seed)[0].instrument_id != first.instrument_ids[0]
+            )
+            group = market_seed_group(seed)
+            members[0]["seed"] = seed
+            files["snapshots"][0]["binding"]["split_group"] = group.model_dump(mode="json")
+            changed_first = first.model_copy(update={"split_group": group})
+            files["manifest"] = seal_dataset(
+                manifest.dataset_id, (changed_first, *manifest.members[1:])
+            ).model_dump(mode="json")
+        elif damage in {"wallet", "asset_total"}:
+            audit = next(row["audit"] for row in members if "audit" in row)
+            wallet = audit["final_balances"][0]
+            if damage == "wallet":
+                wallet["reserved_cash_units"] += 1
+            else:
+                # The receipt balances internally, but invents an extra opening lot.
+                audit["initial_asset_lots"][0] += 1
+                wallet["asset_lots"][0] += 1
+        elif damage in {"source_partitions", "split_sizes"}:
+            from regimex.data_catalog import DatasetManifest, seal_dataset
+
+            manifest = DatasetManifest.model_validate_json(json.dumps(files["manifest"]))
+            changed = list(manifest.members)
+            if damage == "split_sizes":
+                index = next(i for i, row in enumerate(changed) if row.partition == "train")
+                changed[index] = changed[index].model_copy(update={"partition": "validation"})
+            else:
+                # Keep the requested sizes but exchange the two held-out sources.
+                for i, row in enumerate(changed):
+                    if row.partition != "train":
+                        target = "test" if row.partition == "validation" else "validation"
+                        changed[i] = row.model_copy(update={"partition": target})
+            files["manifest"] = seal_dataset(manifest.dataset_id, tuple(changed)).model_dump(
+                mode="json"
+            )
+        elif damage == "trades":
+            members[0]["audit"]["trades"] += 1
+        elif damage == "prices":
+            members[0]["market"]["initial_prices"][0] += 1
+        if damage == "duplicate":
+            path.write_bytes(b'{"plan":{},' + path.read_bytes()[1:])
+        else:
+            write_json(path, receipt)
+        altered = True
+        return files
+
+    monkeypatch.setattr(admin_service, "supervise_child", incorrect_child)
+    finished = service.run_admin(run.run_id)
+    assert altered
+    assert finished is not None and finished.operation.state == "failed"
+    failure = finished.operation.failure
+    assert failure is not None and failure.code == "invalid_data" and not failure.retryable
+    with pytest.raises(NotFound):
+        service.get_dataset(principal, spec.dataset_id)
     assert service.analysis_service.store.inventory() == ()
     assert service.analysis_service.storage_usage(principal).reserved_bytes == 0
 
@@ -557,6 +855,16 @@ def test_unversioned_jobs_replay_with_their_original_generator_and_reference_pol
     for dataset, version in ((old, "4.0"), (new, "4.1")):
         export = service.analysis_service.read_snapshot(principal, dataset.snapshot_ids[0])
         assert export.source.source_version == export.producer.version == version
+        assert dataset.generation_provenance is not None
+        receipt = json.loads(
+            service.analysis_service.store.read_bytes(dataset.generation_provenance)
+        )
+        if version == "4.0":
+            assert receipt["version"] == "service-exchange/2.0"
+            assert "generator_version" not in receipt
+        else:
+            assert receipt["version"] == "service-exchange/2.1"
+            assert receipt["generator_version"] == version
     for label_id, saved_policy in (
         ("old-labels", None),
         ("pinned-labels", "retrospective-directions/4.1"),
@@ -589,6 +897,32 @@ def test_unversioned_jobs_replay_with_their_original_generator_and_reference_pol
         service.get_reference_set(principal, "new-labels").references.policy
         == "retrospective-directions/4.3"
     )
+
+
+def test_legacy_mixed_generation_keeps_its_recipe_and_ordered_members(
+    admin: tuple[AdminService, Principal],
+) -> None:
+    service, principal = admin
+    spec = GenerationSpec(
+        dataset_id="legacy-mixed",
+        plan=RawGenerationPlan(
+            seed=47, experiment_count=4, step_count=64, population="exchange_and_drift"
+        ),
+        generator_version="4.1",
+        drift_generator_version="1.0",
+    )
+    run = service.repository.submit(principal, spec, idempotency_key="legacy-mixed")
+    completed(service, run.run_id)
+    dataset = service.get_dataset(principal, spec.dataset_id)
+    assert dataset.generation_provenance is not None
+    receipt = json.loads(service.analysis_service.store.read_bytes(dataset.generation_provenance))
+    assert receipt["version"] == "service-exchange-and-drift/1.0"
+    assert [row["snapshot_id"] for row in receipt["members"]] == list(
+        map(str, dataset.snapshot_ids)
+    )
+    assert [row["seed"] for row in receipt["members"]] == [
+        member.split_group.seed for member in dataset.manifest.members
+    ]
 
 
 def test_sealed_test_references_are_not_available_to_training_or_downloads(
@@ -665,6 +999,64 @@ def test_wall_budget_kills_generation_before_any_dataset_is_committed(
     assert result.operation.failure.code == "capacity_limit"
     with pytest.raises(NotFound):
         service.get_dataset(principal, "timed-generation")
+
+
+@pytest.mark.parametrize(
+    "damage", ["decoder", "annotation_bytes", "input_replaced", "coverage", "statistics"]
+)
+def test_generated_references_reject_inconsistent_child_output_before_upload(
+    admin: tuple[AdminService, Principal], monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    from regimex.application import admin_computation, admin_service
+    from regimex.storage import digest, write_json
+
+    service, principal = admin
+    dataset = imported_dataset(service, principal)
+    spec = ReferenceGenerationSpec(
+        dataset_id=dataset.dataset_id, reference_set_id="fixture-labels", partition="train"
+    )
+    run = service.generate_references(principal, spec, idempotency_key="labels")
+    original_objects = service.analysis_service.store.inventory()
+    returned = False
+
+    def incorrect_child(payload: dict[str, Any], root: Path, **kwargs: object) -> dict[str, Any]:
+        nonlocal returned
+        result = admin_computation.compute(payload, root)
+        path = root / "output/annotation-0.json"
+        if damage == "annotation_bytes":
+            path.write_bytes(path.read_bytes() + b" ")
+        elif damage == "input_replaced":
+            snapshot = root / payload["inputs"]["snapshots"][0]["path"]
+            snapshot.write_bytes(snapshot.read_bytes() + b" ")
+        else:
+            # Re-seal the child's output. Its own checksums agree with the wrong metadata.
+            document = cast(dict[str, Any], result["references"])
+            del document["content_sha256"]
+            if damage == "decoder":
+                document["semantics"]["decoder_version"] = "unexpected/1.0"
+            else:
+                annotation = json.loads(path.read_bytes())
+                first = annotation["intervals"][0]
+                if damage == "coverage":
+                    first["start"] += 1
+                else:
+                    first["statistics"]["trade_count"] += 1
+                write_json(path, annotation)
+                document["members"][0]["annotations_sha256"] = digest(path)
+            payload_model = ReferencePayload.model_validate_json(json.dumps(document))
+            result["references"] = seal_reference_set(payload_model).model_dump(mode="json")
+        returned = True
+        return result
+
+    monkeypatch.setattr(admin_service, "supervise_child", incorrect_child)
+    finished = service.run_admin(run.run_id)
+    assert returned
+    assert finished is not None and finished.operation.state == "failed"
+    failure = finished.operation.failure
+    assert failure is not None and failure.code == "invalid_data" and not failure.retryable
+    with pytest.raises(NotFound):
+        service.get_reference_set(principal, spec.reference_set_id)
+    assert service.analysis_service.store.inventory() == original_objects
 
 
 def test_reference_generation_reports_corruption_of_a_registered_snapshot(

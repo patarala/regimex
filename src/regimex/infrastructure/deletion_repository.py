@@ -485,7 +485,7 @@ class DeletionRepository:
         return plan
 
     def _objects(
-        self, connection: Connection, plan: StoredDeletionPlan
+        self, connection: Connection, principal: Principal, plan: StoredDeletionPlan
     ) -> tuple[tuple[ObjectInfo, str, str | None], ...]:
         removed_analyses = {
             cast(UUID, row[0])
@@ -519,7 +519,7 @@ class DeletionRepository:
             raise Conflict("The candidate no longer points to its reviewed deletion.")
         rows = connection.execute(
             "SELECT d.object_key,d.document,d.state,d.failure,k.deletion_id,"
-            "q.owner_id,q.source_id,q.sha256,q.size_bytes,o.object_key "
+            "q.owner_id,q.source_id,q.integration_id,q.sha256,q.size_bytes,o.object_key "
             "FROM regimex_deletion_objects d "
             "LEFT JOIN regimex_deleted_object_keys k ON k.object_key=d.object_key "
             "LEFT JOIN regimex_storage_reservations q ON q.object_key=d.object_key "
@@ -539,6 +539,7 @@ class DeletionRepository:
             deletion_id,
             owner,
             source,
+            integration,
             digest,
             size,
             registered,
@@ -555,8 +556,14 @@ class DeletionRepository:
                 or (
                     state == "pending"
                     and plan.preview.target_kind != "model_weights"
-                    and (owner, source, digest, size)
-                    != (plan.owner_id, plan.source_id, info.sha256, info.size_bytes)
+                    and (owner, source, integration, digest, size)
+                    != (
+                        plan.owner_id,
+                        plan.source_id,
+                        principal.integration_id,
+                        info.sha256,
+                        info.size_bytes,
+                    )
                 )
                 or (plan.preview.target_kind == "model_weights" and owner is not None)
                 or (state == "deleted" and (owner is not None or failure is not None))
@@ -566,14 +573,22 @@ class DeletionRepository:
         return tuple(result)
 
     def pending_objects(
-        self, connection: Connection, plan: StoredDeletionPlan
+        self, connection: Connection, principal: Principal, plan: StoredDeletionPlan
     ) -> tuple[ObjectInfo, ...]:
         return tuple(
-            info for info, state, _ in self._objects(connection, plan) if state == "pending"
+            info
+            for info, state, _ in self._objects(connection, principal, plan)
+            if state == "pending"
         )
 
     def record_object(
-        self, connection: Connection, plan_id: UUID, info: ObjectInfo, *, failure: str | None
+        self,
+        connection: Connection,
+        principal: Principal,
+        plan: StoredDeletionPlan,
+        info: ObjectInfo,
+        *,
+        failure: str | None,
     ) -> None:
         changed = connection.execute(
             "UPDATE regimex_deletion_objects SET state=%s,failure=%s "
@@ -581,19 +596,30 @@ class DeletionRepository:
             (
                 "deleted" if failure is None else "pending",
                 failure,
-                plan_id,
+                plan.preview.plan_id,
                 info.key,
                 Jsonb(info.model_dump(mode="json")),
             ),
         )
         if changed.rowcount != 1:
             raise Conflict("The pending deletion no longer matches the reviewed object generation.")
-        if failure is None:
-            connection.execute(
+        if failure is None and plan.preview.target_kind != "model_weights":
+            # Recheck the charge after storage I/O in the transaction recording success.
+            released = connection.execute(
                 "DELETE FROM regimex_storage_reservations "
-                "WHERE object_key=%s AND sha256=%s AND size_bytes=%s",
-                (info.key, info.sha256, info.size_bytes),
+                "WHERE object_key=%s AND sha256=%s AND size_bytes=%s "
+                "AND owner_id=%s AND source_id=%s AND integration_id IS NOT DISTINCT FROM %s",
+                (
+                    info.key,
+                    info.sha256,
+                    info.size_bytes,
+                    plan.owner_id,
+                    plan.source_id,
+                    principal.integration_id,
+                ),
             )
+            if released.rowcount != 1:
+                raise Conflict("The storage charge differs from the reviewed object inventory.")
 
     def finish(self, connection: Connection, plan_id: UUID) -> None:
         connection.execute(
@@ -610,7 +636,7 @@ class DeletionRepository:
         plan, applied = self.plan(connection, principal, plan_id)
         if not applied:
             raise NotFound("This deletion has not been confirmed.")
-        rows = self._objects(connection, plan)
+        rows = self._objects(connection, principal, plan)
         pending = [row for row in rows if row[1] == "pending"]
         completed = connection.execute(
             "SELECT completed_at IS NOT NULL FROM regimex_deletion_plans WHERE plan_id=%s",

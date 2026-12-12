@@ -232,6 +232,17 @@ def test_exact_numeric_results_survive_storage_and_normalization_is_rejected(
     assert json_bytes(saved.result) == expected
     assert saved.operation.result_sha256 == hashlib.sha256(expected).hexdigest()
     assert repository.result_document(_principal(), analysis_id)[1] == expected
+    with repository.serve_reads(max_size=1):
+        for read in (
+            repository.get_analysis_summary,
+            repository.result_document,
+            repository.report_with_summary,
+        ):
+            with pytest.raises(NotFound):
+                read(_principal("bob"), analysis_id)
+        summary = repository.get_analysis_summary(_principal(), analysis_id)
+        assert repository.result_document(_principal(), analysis_id) == (summary, expected)
+        assert repository.report_with_summary(_principal(), analysis_id) == (summary, report)
     with repository.connection() as connection:
         stored = connection.execute(
             "SELECT result::text FROM regimex_analyses WHERE analysis_id=%s", (analysis_id,)
@@ -471,6 +482,38 @@ def test_intake_replays_original_resolved_model_before_new_active_lookup(
             "SELECT task_name,queue_name,args FROM procrastinate_jobs"
         ).fetchone()
         assert row == ("regimex.analysis", "analysis", {"operation_id": str(original.analysis_id)})
+
+
+def test_replay_follows_the_original_job_when_analysis_ids_are_independent(
+    repository: DatabaseRepository,
+) -> None:
+    owner, snapshot = _ready(repository)
+
+    def submit(key: str) -> UUID:
+        return repository.submit_analysis(
+            owner,
+            snapshot.snapshot_id,
+            idempotency_key=key,
+            request_sha256=hashlib.sha256(key.encode()).hexdigest(),
+        ).analysis_id
+
+    first, second = submit("first"), submit("second")
+    # Each table has its own primary key. A job ID can name a different analysis.
+    moved = uuid4()
+    with repository.connection() as connection:
+        for job, analysis in ((first, moved), (second, first)):
+            connection.execute(
+                "UPDATE regimex_analyses SET analysis_id=%s WHERE operation_id=%s",
+                (analysis, job),
+            )
+            connection.execute(
+                "UPDATE regimex_operations SET document=jsonb_set(document,'{resource_id}',"
+                "to_jsonb(%s::text)) WHERE operation_id=%s",
+                (str(analysis), job),
+            )
+    assert submit("first") == moved
+    assert submit("second") == first
+    assert _counts(repository) == (2, 2)
 
 
 @pytest.mark.parametrize("metadata", (True, False))
@@ -859,6 +902,35 @@ def test_lease_uses_database_time_when_api_worker_and_maintenance_clocks_differ(
     assert expired.state == "queued"
 
 
+def test_recovery_handles_both_occurrences_of_a_repeated_local_hour(
+    repository: DatabaseRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from regimex.infrastructure.database import DatabaseRepository
+
+    monkeypatch.setenv("PGTZ", "America/New_York")
+    owner, snapshot = _ready(repository)
+    operations: list[Operation] = []
+    # Both instants are 01:30 in New York, on opposite sides of the clock change.
+    clock = datetime(2024, 11, 3, 5, 30, tzinfo=UTC)
+    monkeypatch.setattr(repository, "_now", lambda *_: clock)
+    for key in ("first", "second"):
+        analysis = repository.submit_analysis(
+            owner, snapshot.snapshot_id, idempotency_key=key, request_sha256="d" * 64
+        )
+        attempt = repository.claim_operation(analysis.operation.operation_id)
+        assert attempt is not None
+        operations.append(attempt)
+        clock += timedelta(hours=1)
+
+    reopened = DatabaseRepository(repository._dsn, schema=repository.schema)
+    with reopened.serve_reads(max_size=1):
+        for operation in operations:
+            assert reopened.get_operation(owner, operation.operation_id) == operation
+    recovered = reopened.recover_operations(operations[0].updated_at)
+    assert [item.operation_id for item in recovered] == [operations[0].operation_id]
+    assert reopened.get_operation(owner, operations[1].operation_id) == operations[1]
+
+
 def test_exhausted_recovery_is_terminal_and_queued_cancel_never_starts(
     repository: DatabaseRepository,
 ) -> None:
@@ -1174,6 +1246,46 @@ def test_unknown_operation_version_does_not_block_recovery(
         assert original is not None and retained == original
 
 
+@pytest.mark.parametrize("running", [False, True])
+def test_invalid_operation_cannot_block_recovery_for_other_owners(
+    repository: DatabaseRepository, running: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    alice, snapshot = _ready(repository)
+    bob = _principal("bob")
+    invalid, valid = sorted(
+        repository.submit_analysis(
+            principal, item.snapshot_id, idempotency_key="same-key", request_sha256="d" * 64
+        ).operation.operation_id
+        for principal, item in ((alice, snapshot), (bob, _snapshot(repository, "bob")))
+    )
+    if running:
+        assert repository.claim_operation(invalid) is not None
+        assert repository.claim_operation(valid) is not None
+    with repository.connection() as connection:
+        # Exercise both a mismatched indexed field and a malformed document.
+        original = connection.execute(
+            "UPDATE regimex_operations SET document=CASE WHEN %s THEN "
+            "jsonb_set(document,'{owner_id}',to_jsonb('private-owner'::text)) "
+            "ELSE document-'model' END WHERE operation_id=%s RETURNING document,state",
+            (running, invalid),
+        ).fetchone()
+        if not running:
+            connection.execute("UPDATE procrastinate_jobs SET status='failed'")
+    if running:
+        recovered = repository.recover_operations(stale_after=timedelta(), limit=1)
+    else:
+        recovered = repository.recover_queued_deliveries(limit=1)
+    assert [(item.operation_id, item.state) for item in recovered] == [(valid, "queued")]
+    assert _counts(repository) == (2, 3)
+    assert any(getattr(record, "operation_id", None) == str(invalid) for record in caplog.records)
+    assert "private-owner" not in caplog.text
+    with repository.connection() as connection:
+        retained = connection.execute(
+            "SELECT document,state FROM regimex_operations WHERE operation_id=%s", (invalid,)
+        ).fetchone()
+        assert original is not None and retained == original
+
+
 @pytest.mark.parametrize("lost_worker", ["unregistered", "stale"])
 def test_abandoned_delivery_before_claim_consumes_one_attempt(
     repository: DatabaseRepository, lost_worker: str
@@ -1465,13 +1577,50 @@ def test_snapshot_identity_is_checked_in_single_and_history_reads(
         repository.list_snapshots(_principal())
 
 
-def test_history_rejects_job_pointing_to_another_analysis(repository: DatabaseRepository) -> None:
+def test_job_and_history_hide_an_analysis_linked_to_another_owners_snapshot(
+    repository: DatabaseRepository,
+) -> None:
+    from regimex.infrastructure.database import DatabaseRepository
+    from regimex.infrastructure.history_repository import HistoryRepository
+
+    job = _submit(repository)
+    foreign = _snapshot(repository, "bob")
+    with repository.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_analyses SET snapshot_id=%s WHERE operation_id=%s",
+            (foreign.snapshot_id, job),
+        )
+    reopened = DatabaseRepository(repository._dsn, schema=repository.schema)
+    integration = Principal(
+        owner_id="alice",
+        role="integration",
+        source_namespace=foreign.source_id,
+        run_scope=foreign.run_id,
+        token_id=uuid4(),
+    )
+    for principal in (_principal(), _principal("alice", "admin"), integration, _principal("bob")):
+        with pytest.raises(NotFound):
+            reopened.get_operation(principal, job)
+        with pytest.raises(NotFound):
+            reopened.cancel_operation(principal, job)
+        with pytest.raises(NotFound):
+            reopened.get_analysis_summary(principal, job)
+        assert reopened.list_analysis_summaries(principal) == ()
+        (experiment,) = HistoryRepository(reopened).list_experiments(principal)
+        assert experiment.analysis_count == 0
+    assert reopened.get_operation_internal(job).state == "queued"
+
+
+@pytest.mark.parametrize("field", ["{resource_id}", "{model,model_version_id}"])
+def test_history_rejects_job_pointing_to_another_analysis(
+    repository: DatabaseRepository, field: str
+) -> None:
     analysis_id = _submit(repository)
     with repository.connection() as connection:
         connection.execute(
-            "UPDATE regimex_operations SET document=jsonb_set(document,'{resource_id}', "
+            "UPDATE regimex_operations SET document=jsonb_set(document,%s::text[], "
             "to_jsonb(%s::text)) WHERE operation_id=%s",
-            (str(uuid4()), analysis_id),
+            (field, str(uuid4()), analysis_id),
         )
     from regimex.infrastructure.history_repository import HistoryRepository
 
@@ -1479,6 +1628,10 @@ def test_history_rejects_job_pointing_to_another_analysis(repository: DatabaseRe
         repository.get_analysis_summary(_principal(), analysis_id)
     with pytest.raises(Conflict, match="does not belong"):
         HistoryRepository(repository).list_experiments(_principal())
+    with pytest.raises(NotFound):
+        repository.get_operation(_principal(), analysis_id)
+    with pytest.raises(NotFound):
+        repository.cancel_operation(_principal(), analysis_id)
 
 
 def test_model_reads_match_the_pinned_version_in_active_and_listed_rows(

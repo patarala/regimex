@@ -1568,6 +1568,13 @@ class AdminRepository:
             ).fetchone()
         return None if row is None else (cast(UUID, row[0]), cast(str, row[1]))
 
+    def _validate_pinned_model(self, connection: Connection, run: AdminRunRecord) -> ResolvedModel:
+        assert isinstance(run.spec, EvaluationSpec | PublicationSpec)
+        model = self._validate_spec(connection, run.operation.owner_id, run.spec)
+        if model is None or model != run.operation.model:
+            raise Conflict("The pinned model differs from the registered model or policy.")
+        return model
+
     def complete_evaluation(
         self, run_id: UUID, token: UUID, evaluation: EvaluationRecord
     ) -> AdminRunRecord:
@@ -1581,7 +1588,7 @@ class AdminRepository:
         self._bounded(evaluation.metrics, limit=MAX_REPORT_BYTES, description="Evaluation metrics")
         with self._active_run(run_id, token, "evaluation") as (connection, run):
             assert isinstance(run.spec, EvaluationSpec)
-            model = self.database._model(connection, run.spec.model_version_id)
+            model = self._validate_pinned_model(connection, run)
             dataset = self._dataset(connection, run.operation.owner_id, run.spec.dataset_id)
             references = self._reference(
                 connection,
@@ -1589,7 +1596,6 @@ class AdminRepository:
                 run.spec.reference_set_id,
                 allow_test=run.spec.partition == "test",
             )
-            self._validate_spec(connection, run.operation.owner_id, run.spec)
             if (
                 evaluation.run_id,
                 evaluation.owner_id,
@@ -1645,7 +1651,7 @@ class AdminRepository:
     def complete_publication(self, run_id: UUID, token: UUID) -> AdminRunRecord:
         with self._active_run(run_id, token, "publication") as (connection, run):
             assert isinstance(run.spec, PublicationSpec)
-            self._validate_spec(connection, run.operation.owner_id, run.spec)
+            self._validate_pinned_model(connection, run)
             model = self.database._activate_model(
                 connection,
                 run.operation.owner_id,

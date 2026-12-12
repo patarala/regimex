@@ -360,14 +360,9 @@ def read_bundle_json[T: BaseModel](path: Path, record: type[T], *, limit: int = 
         return record.model_validate_json(data)
 
 
-def verify_model_bundle(
-    root: Path, *, manifest_sha256: str, architecture_id: str, implementation_version: str
-) -> ModelBundle:
-    """Verify recorded bytes; backend loaders still validate arrays and settings.
-
-    The caller must retain the materialized files immutably through backend
-    loading. These integrity checks do not authorize later mutable replacements.
-    """
+@contextmanager
+def _open_verified_manifest(root: Path, manifest_sha256: str) -> Iterator[tuple[int, ModelBundle]]:
+    """Keep the original directory open for callers that also verify its members."""
     try:
         with _directory(root) as root_descriptor:
             with _regular_file(root_descriptor, "manifest.json") as manifest_descriptor:
@@ -379,41 +374,56 @@ def verify_model_bundle(
                     raise BundleIntegrityError(str(exc)) from exc
             if hashlib.sha256(manifest_bytes).hexdigest() != manifest_sha256:
                 raise BundleIntegrityError("bundle manifest differs from its committed digest")
-            bundle = ModelBundle.from_manifest_bytes(manifest_bytes)
-            if (
-                canonical_architecture_id(bundle.architecture_id)
-                != canonical_architecture_id(architecture_id)
-                or bundle.implementation_version != implementation_version
-            ):
-                raise ValueError("bundle architecture implementation is incompatible")
-            expected = {member.path for member in bundle.members} | {"manifest.json"}
-            _verify_entries(root_descriptor, expected)
-            for member in bundle.members:
-                with _regular_file(root_descriptor, member.path) as descriptor:
-                    if os.fstat(descriptor).st_size != member.size_bytes:
-                        raise BundleIntegrityError(f"bundle member size differs: {member.path}")
-                    checksum = hashlib.sha256()
-                    remaining = member.size_bytes
-                    with os.fdopen(os.dup(descriptor), "rb") as stream:
-                        while remaining:
-                            block = stream.read(min(remaining, 1024 * 1024))
-                            if not block:
-                                raise BundleIntegrityError(
-                                    f"bundle member size differs: {member.path}"
-                                )
-                            remaining -= len(block)
-                            checksum.update(block)
-                        if stream.read(1):
-                            raise BundleIntegrityError(f"bundle member size differs: {member.path}")
-                    if checksum.hexdigest() != member.sha256:
-                        raise BundleIntegrityError(f"bundle member checksum differs: {member.path}")
-            return bundle
+            yield root_descriptor, ModelBundle.from_manifest_bytes(manifest_bytes)
     except OSError as exc:
         if exc.errno in {errno.ENOENT, errno.ENOTDIR, errno.ELOOP}:
             raise BundleIntegrityError(
                 "bundle must contain readable regular files without symbolic links"
             ) from exc
         raise
+
+
+def verify_bundle_manifest(root: Path, *, manifest_sha256: str) -> ModelBundle:
+    """Verify committed metadata only. Loading weights requires verify_model_bundle."""
+    with _open_verified_manifest(root, manifest_sha256) as (_, manifest):
+        return manifest
+
+
+def verify_model_bundle(
+    root: Path, *, manifest_sha256: str, architecture_id: str, implementation_version: str
+) -> ModelBundle:
+    """Verify recorded bytes; backend loaders still validate arrays and settings.
+
+    The caller must retain the materialized files immutably through backend
+    loading. These integrity checks do not authorize later mutable replacements.
+    """
+    with _open_verified_manifest(root, manifest_sha256) as (root_descriptor, bundle):
+        if (
+            canonical_architecture_id(bundle.architecture_id)
+            != canonical_architecture_id(architecture_id)
+            or bundle.implementation_version != implementation_version
+        ):
+            raise ValueError("bundle architecture implementation is incompatible")
+        expected = {member.path for member in bundle.members} | {"manifest.json"}
+        _verify_entries(root_descriptor, expected)
+        for member in bundle.members:
+            with _regular_file(root_descriptor, member.path) as descriptor:
+                if os.fstat(descriptor).st_size != member.size_bytes:
+                    raise BundleIntegrityError(f"bundle member size differs: {member.path}")
+                checksum = hashlib.sha256()
+                remaining = member.size_bytes
+                with os.fdopen(os.dup(descriptor), "rb") as stream:
+                    while remaining:
+                        block = stream.read(min(remaining, 1024 * 1024))
+                        if not block:
+                            raise BundleIntegrityError(f"bundle member size differs: {member.path}")
+                        remaining -= len(block)
+                        checksum.update(block)
+                    if stream.read(1):
+                        raise BundleIntegrityError(f"bundle member size differs: {member.path}")
+                if checksum.hexdigest() != member.sha256:
+                    raise BundleIntegrityError(f"bundle member checksum differs: {member.path}")
+        return bundle
 
 
 @contextmanager

@@ -1,16 +1,40 @@
 """Count-backed direction scores shared by comparison reports and evidence import."""
 
 import math
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
+from operator import itemgetter
 from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from regimex.directions import DIRECTION_NAMES
+from regimex.directions import DIRECTION_NAMES, DirectionSpan
+from regimex.storage import content_hash
 
 Score = Annotated[float, Field(ge=0, le=1)]
 Count = Annotated[int, Field(ge=0)]
 DirectionName = Literal["sideways", "growth", "decline"]
+
+
+def reference_grid_sha256(instruments: Iterable[tuple[str, int, Sequence[DirectionSpan]]]) -> str:
+    """Bind the scored intervals of one experiment independently of instrument order."""
+    return content_hash(
+        [
+            {
+                "instrument_id": instrument_id,
+                "step_count": step_count,
+                "intervals": [
+                    {
+                        "start": item.start,
+                        "stop": item.stop,
+                        "direction": item.direction.value if item.direction is not None else None,
+                        "status": item.status,
+                    }
+                    for item in intervals
+                ],
+            }
+            for instrument_id, step_count, intervals in sorted(instruments, key=itemgetter(0))
+        ]
+    )
 
 
 def check_point_counts(rows: Sequence[Sequence[int]]) -> None:

@@ -68,3 +68,45 @@ def test_reused_sessions_see_revocation_restore_and_database_disconnect(
         auth.revoke_session(session)
         with pytest.raises(Unauthorized):
             auth.authenticate_session(session)
+
+
+def test_lookup_keeps_null_rows_and_clears_session_state(persistent_api: PersistentAPI) -> None:
+    database = persistent_api.repository
+    nulls = "SELECT NULL::text,NULL::bytea WHERE %s"
+    assert database.read_record(nulls, (True,)) == (None, None)
+    with database.serve_reads(max_size=1):
+        for binary in (True, False):
+            assert database.read_record(nulls, (True,), binary=binary) == (None, None)
+            assert database.read_record(nulls, (False,), binary=binary) is None
+            value = bytes(range(256))
+            assert database.read_record("SELECT %s::bytea", (value,), binary=binary) == (value,)
+
+        marked = database.read_record(
+            "SELECT pg_backend_pid(),set_config('application_name',%s,false)", ("temporary",)
+        )
+        assert marked is not None
+        assert database.read_record(
+            "SELECT pg_backend_pid(),current_setting('application_name')", ()
+        ) == (marked[0], service_application_name(database.schema))
+
+
+def test_lookup_checks_restore_before_returning_and_reconnects(
+    persistent_api: PersistentAPI,
+) -> None:
+    database = persistent_api.repository
+    with database.connection() as admin, database.serve_reads(max_size=1):
+        admin.autocommit = True
+        old = database.read_record("SELECT pg_backend_pid()", ())
+        assert old is not None
+        admin.execute("SELECT pg_terminate_backend(%s,5000)", old)
+        new = database.read_record("SELECT pg_backend_pid()", ())
+        assert new is not None and old != new
+        admin.execute("DELETE FROM regimex_restore_state")
+        for present in (False, True):
+            with pytest.raises(ServiceError) as error:
+                database.read_record("SELECT 1 WHERE %s", (present,))
+            assert error.value.code == "restore_incomplete"
+        admin.execute("DROP TABLE regimex_restore_state")
+        with pytest.raises(ServiceError) as error:
+            database.read_record("SELECT 1", ())
+        assert error.value.code == "schema_unavailable"

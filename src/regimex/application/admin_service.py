@@ -1345,6 +1345,7 @@ class AdminService:
                     run=run,
                     principal=principal,
                     root=root,
+                    input_files=inputs.copies,
                     heartbeat=beat,
                 ).commit(result)
         except StaleAttempt:

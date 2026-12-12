@@ -1,11 +1,13 @@
 """Validate child artifacts and commit them under the original administrative attempt."""
 
+import hashlib
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
-from uuid import NAMESPACE_URL, UUID, uuid5
+from uuid import UUID
 
 from pydantic import JsonValue, TypeAdapter
 
@@ -21,26 +23,33 @@ from regimex.admin_contracts import (
     ReferenceSetRecord,
     TrainingSpec,
 )
+from regimex.application.generation import generated_snapshot_id, verify_generation_provenance
 from regimex.application.scratch import private_computation_file
 from regimex.application.service import AnalysisService
 from regimex.application.training_metrics import build_training_metrics
 from regimex.contracts import MAX_INPUT_BYTES, StrictModel
 from regimex.data_catalog import (
+    SnapshotMember,
     SourceSnapshot,
-    analysis_profile_hash,
     content_hash,
-    create_snapshot_member,
+    member_from_validated_snapshot,
     validate_reference_membership,
 )
-from regimex.directions import AnalysisConfig, DirectionAnnotations
-from regimex.exports import ExportV2
+from regimex.directions import (
+    DIRECTION_NAMES,
+    AnalysisConfig,
+    DirectionAnnotations,
+)
+from regimex.exports import SnapshotGrid, parse_export_v2, parse_snapshot_upload
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.market_identity import DRIFT_SOURCE_ID
-from regimex.model_bundles import verify_model_bundle
+from regimex.model_bundles import verify_bundle_manifest, verify_model_bundle
 from regimex.model_registry import configured_parameter_count
+from regimex.paired_scores import IntervalEvidence
 from regimex.report_contracts import MAX_REPORT_BYTES
+from regimex.score_contracts import reference_grid_sha256
 from regimex.service_contracts import CapacityExceeded, ModelRecord, Principal, SnapshotRecord
-from regimex.storage import digest, json_bytes, read_file
+from regimex.storage import json_bytes, read_file
 
 _METRICS = TypeAdapter(dict[str, JsonValue])
 
@@ -81,6 +90,7 @@ class AdminResultCommitter:
     run: AdminRunRecord
     principal: Principal
     root: Path
+    input_files: tuple[tuple[ObjectInfo, Path], ...]
     heartbeat: Callable[[], None]
 
     @property
@@ -93,14 +103,16 @@ class AdminResultCommitter:
     def _prefix(self) -> str:
         return f"admin/{self.run.run_id}/{self._token}"
 
-    def _upload(self, value: JsonValue, key: str) -> ObjectInfo:
-        path = _result_path(self.root, value)
-        return self.analysis_service.store.put(
-            key,
-            path,
-            expected_sha256=digest(path, checkpoint=self.heartbeat),
-            checkpoint=self.heartbeat,
+    def _read_input(self, info: ObjectInfo, path: Path) -> bytes:
+        # A child can modify its local inputs. Recheck the copy against the original object.
+        self.heartbeat()
+        local = private_computation_file(
+            self.root, str(path.relative_to(self.root)), directory="input"
         )
+        data = read_file(local, MAX_INPUT_BYTES)
+        if len(data) != info.size_bytes or hashlib.sha256(data).hexdigest() != info.sha256:
+            raise ValueError("Materialized input differs from its registered bytes.")
+        return data
 
     def commit(self, result: dict[str, JsonValue]) -> AdminRunRecord:
         spec = self.run.spec
@@ -128,18 +140,34 @@ class AdminResultCommitter:
             or len(manifest.members) != len(entries)
         ):
             raise ValueError("generation output identity or experiment count differs")
+        # Reject a mismatched receipt before any of the snapshots consume storage quota.
+        owner = self.principal.owner_id
+        provenance_path = _result_path(self.root, result["provenance_path"])
+        size = provenance_path.stat().st_size
+        if size > self.analysis_service.store.max_object_bytes:
+            raise CapacityExceeded("Generation provenance exceeds the object size limit.")
+        data = read_file(provenance_path, size)
+        sources = verify_generation_provenance(data, spec, manifest, owner)
+        provenance_sha256 = hashlib.sha256(data).hexdigest()
+        del data
         snapshots = []
         bindings = []
         for index, raw in enumerate(entries):
+            self.heartbeat()
             item = _dict(raw)
             binding = _model(item["binding"], CatalogBinding)
             path = _result_path(self.root, item["path"])
-            export = ExportV2.model_validate_json(read_file(path, MAX_INPUT_BYTES))
-            owner = self.principal.owner_id
+            data = read_file(path, MAX_INPUT_BYTES)
+            export, canonical = parse_snapshot_upload(data)
+            # Retries must reuse the same storage key and quota reservation.
+            if data != canonical:
+                raise ValueError("Generated snapshots require canonical export bytes.")
+            # Bind the upload to the bytes just validated, even if the file changes.
+            object_sha256 = hashlib.sha256(data).hexdigest()
+            del data, canonical
             if (
                 item.get("snapshot_id") != str(binding.snapshot_id)
-                or binding.snapshot_id
-                != uuid5(NAMESPACE_URL, f"regimex-snapshot:{owner}:{export.source.run_id}")
+                or binding.snapshot_id != generated_snapshot_id(owner, export.source.run_id)
                 or binding.source_namespace
                 != content_hash([owner, export.source.source_id, export.source.run_id])
             ):
@@ -160,9 +188,10 @@ class AdminResultCommitter:
                 or export.producer.name != export.source.source_id
             ):
                 raise ValueError("generated snapshot differs from its pinned generator version")
+            sources[index].check_export(export)
             member = manifest.members[index]
             if (
-                create_snapshot_member(
+                member_from_validated_snapshot(
                     SourceSnapshot(
                         source_namespace=binding.source_namespace,
                         split_group=binding.split_group,
@@ -173,12 +202,13 @@ class AdminResultCommitter:
                 != member
             ):
                 raise ValueError("generated snapshot differs from sealed dataset membership")
+            self.heartbeat()
             info = self.analysis_service.store_generated_snapshot(
                 self.principal.owner_id,
                 binding.snapshot_id,
                 export,
                 path,
-                expected_sha256=digest(path, checkpoint=self.heartbeat),
+                expected_sha256=object_sha256,
                 checkpoint=self.heartbeat,
             )
             snapshots.append(
@@ -197,8 +227,11 @@ class AdminResultCommitter:
             )
             bindings.append(binding)
             self.heartbeat()
-        provenance = self._upload(
-            result["provenance_path"], f"{self._prefix}/generation-provenance.json"
+        provenance = self.analysis_service.store.put(
+            f"{self._prefix}/generation-provenance.json",
+            provenance_path,
+            expected_sha256=provenance_sha256,
+            checkpoint=self.heartbeat,
         )
         dataset = DatasetRecord(
             dataset_id=spec.dataset_id,
@@ -230,21 +263,22 @@ class AdminResultCommitter:
             references.reference_set_id != spec.reference_set_id
             or references.partition != spec.partition
             or references.analysis_profile != spec.analysis
+            or references.semantics.decoder_version != spec.analysis.decoder_version
             or references.kind != "automatic"
             or references.policy != spec.saved_policy
         ):
             raise ValueError("generated references differ from the immutable request")
         documents = _list(result["annotations"])
-        if len(documents) != len(references.members):
+        if len(documents) != len(references.members) or len(documents) != len(self.input_files):
             raise ValueError("generated references do not cover their complete partition")
         objects = []
-        for index, (raw, reference_member) in enumerate(
-            zip(documents, references.members, strict=True)
+        for index, (raw, reference_member, snapshot) in enumerate(
+            zip(documents, references.members, self.input_files, strict=True)
         ):
             item = _dict(raw)
-            annotations = DirectionAnnotations.model_validate_json(
-                read_file(_result_path(self.root, item["path"]), MAX_INPUT_BYTES)
-            )
+            path = _result_path(self.root, item["path"])
+            data = read_file(path, MAX_INPUT_BYTES)
+            annotations = DirectionAnnotations.model_validate_json(data)
             if (
                 item.get("source_namespace") != reference_member.source_namespace
                 or item.get("snapshot_id") != reference_member.snapshot_id
@@ -253,11 +287,23 @@ class AdminResultCommitter:
                 )
                 or AnalysisConfig.model_validate(annotations.policy_config) != spec.analysis
                 or annotations.policy != references.policy
-                or content_hash(annotations.model_dump(mode="json"))
-                != reference_member.annotations_sha256
+                or data != json_bytes(annotations.model_dump(mode="json"))
+                or hashlib.sha256(data).hexdigest() != reference_member.annotations_sha256
             ):
                 raise ValueError("generated annotation differs from its sealed reference identity")
-            info = self._upload(item["path"], f"{self._prefix}/annotation-{index}.json")
+            del data
+            export = parse_export_v2(self._read_input(*snapshot))
+            if export.content_sha256 != reference_member.export_sha256:
+                raise ValueError("Reference snapshot differs from its dataset member.")
+            annotations.validate_for(SnapshotGrid.from_export(export))
+            del export
+            self.heartbeat()
+            info = self.analysis_service.store.put(
+                f"{self._prefix}/annotation-{index}.json",
+                path,
+                expected_sha256=reference_member.annotations_sha256,
+                checkpoint=self.heartbeat,
+            )
             objects.append(
                 AnnotationObject(
                     source_namespace=reference_member.source_namespace,
@@ -305,8 +351,7 @@ class AdminResultCommitter:
             or evidence.validation_references != validation_refs.references.identity()
             or evidence.validation_population_sha256 != dataset.manifest.content_sha256
             or bundle_manifest.analysis_profile != spec.analysis_profile_id
-            or bundle_manifest.analysis_profile_sha256
-            != analysis_profile_hash(validation_refs.references.analysis_profile)
+            or not bundle_manifest.matches_analysis(validation_refs.references.analysis_profile)
             or bundle_manifest.decoder_version
             != validation_refs.references.semantics.decoder_version
             or bundle_manifest.model_version_id != spec.model_version_id
@@ -375,12 +420,67 @@ class AdminResultCommitter:
             trainable_parameters=configured_parameter_count(spec.architecture_id, spec.parameters),
         )
 
+    def _verify_evaluation_references(
+        self,
+        metrics: dict[str, JsonValue],
+        members: list[SnapshotMember],
+        references: ReferenceSetRecord,
+        *,
+        mixed: bool,
+    ) -> None:
+        # Comparisons pair experiments by these IDs, grids and per-class reference counts.
+        evidence = IntervalEvidence.model_validate(metrics)
+        if (
+            evidence.segment_macro_f1 is None
+            or (evidence.mixed_interval_scores is not None) != mixed
+            or ("equal_source_macro_f1" in metrics) != mixed
+        ):
+            raise ValueError("Evaluation scores differ from the requested protocol.")
+        rows = {row.experiment_id: row for row in evidence.experiment_statistics}
+        paths = dict(self.input_files)
+        for member, annotation in zip(members, references.annotations, strict=True):
+            row = rows.get(content_hash([member.source_namespace, member.snapshot_id]))
+            path = paths.get(annotation.object)
+            source = None
+            if mixed:
+                source = "known_direction" if member.source_id == DRIFT_SOURCE_ID else "simulator"
+            if path is None or row is None or row.reference_source != source:
+                raise ValueError("Evaluation experiments differ from the requested partition.")
+            intervals = DirectionAnnotations.model_validate_json(
+                self._read_input(annotation.object, path)
+            ).intervals
+            grid = reference_grid_sha256(
+                (name, member.step_count, [i for i in intervals if i.instrument_id == name])
+                for name in member.instrument_ids
+            )
+            support = Counter(i.direction.value for i in intervals if i.direction is not None)
+            if row.reference_grid_sha256 != grid or row.reference_support != tuple(
+                support[name] for name in DIRECTION_NAMES
+            ):
+                raise ValueError("Evaluation intervals differ from the sealed reference set.")
+
     def _evaluation(self, spec: EvaluationSpec, result: dict[str, JsonValue]) -> AdminRunRecord:
         model = self.analysis_service.repository.get_model(spec.model_version_id)
         dataset = self.repository.get_dataset(self.principal, spec.dataset_id)
-        evaluation_refs = self.repository.get_reference_set(
+        reference_record = self.repository.get_reference_set(
             self.principal, spec.reference_set_id, allow_test=spec.partition == "test"
         )
+        references = reference_record.references
+        manifest = verify_bundle_manifest(
+            self.root / "input/model", manifest_sha256=model.bundle_sha256
+        )
+        training = manifest.training
+        if (
+            manifest.model_version_id != model.model_version_id
+            or manifest.architecture_id != model.architecture_id
+            or manifest.analysis_profile_sha256 != references.semantics.profile_sha256
+            or manifest.decoder_version != references.semantics.decoder_version
+            or (
+                spec.partition == "validation"
+                and training.validation_population_sha256 != dataset.manifest.content_sha256
+            )
+        ):
+            raise ValueError("Evaluation inputs differ from the pinned model.")
         report_path = _result_path(self.root, result["report_path"])
         with report_path.open("rb") as stream:
             data = stream.read(MAX_REPORT_BYTES + 1)
@@ -393,6 +493,12 @@ class AdminResultCommitter:
         del data
         if content_hash(metrics) != expected:
             raise ValueError("Evaluation report differs from the computed metrics.")
+        members = [
+            member for member in dataset.manifest.members if member.partition == spec.partition
+        ]
+        equal_source = spec.mixed_protocol is not None and (
+            training.mixed_validation is not None or spec.imported_selection_protocol is not None
+        )
         expected_identity = {
             "scope": "fixed_model_validation"
             if spec.partition == "validation"
@@ -401,18 +507,34 @@ class AdminResultCommitter:
             "model_version_id": model.model_version_id,
             "bundle_sha256": model.bundle_sha256,
             "dataset_sha256": dataset.manifest.content_sha256,
-            "reference_sha256": evaluation_refs.references.content_sha256,
-            "reference_policy": evaluation_refs.references.policy,
-            "analysis_profile_sha256": evaluation_refs.references.semantics.profile_sha256,
-            "decoder_version": evaluation_refs.references.semantics.decoder_version,
+            "experiment_count": len(members),
+            "instrument_sequence_count": sum(len(m.instrument_ids) for m in members),
+            "observed_step_count": sum(m.step_count * len(m.instrument_ids) for m in members),
+            "reference_sha256": references.content_sha256,
+            "reference_policy": references.policy,
+            "reference_kind": references.kind,
+            "independent": references.independent,
+            "blind_review": references.blind_review,
+            "training_reference_kind": training.labels.kind,
+            "training_reference_policy": training.labels.policy,
+            "training_reference_sha256": training.labels.content_sha256,
+            "validation_selection_reference_sha256": training.validation_references.content_sha256,
+            "analysis_profile_sha256": manifest.analysis_profile_sha256,
+            "decoder_version": manifest.decoder_version,
             "inference_runtime": model.inference_runtime.model_dump(mode="json"),
+            "quality_status": model.quality_status,
+            "primary_metric": "equal_source_macro_f1" if equal_source else "segment_macro_f1",
         }
-        if any(
-            key not in metrics or metrics[key] != value for key, value in expected_identity.items()
-        ):
+        # JSON distinguishes review flags from 0/1 and binds the exact runtime numbers.
+        reported = {key: metrics[key] for key in expected_identity if key in metrics}
+        if json_bytes(reported) != json_bytes(expected_identity):
             raise ValueError("Evaluation report provenance differs from the requested evaluation.")
         if spec.partition != "validation" and "validation_examples" in metrics:
             raise ValueError("only validation reports can contain missed interval examples")
+        self._verify_evaluation_references(
+            metrics, members, reference_record, mixed=spec.mixed_protocol is not None
+        )
+        self.heartbeat()
         info = self.analysis_service.store.put(
             f"{self._prefix}/evaluation.json",
             report_path,
@@ -429,8 +551,8 @@ class AdminResultCommitter:
             inference_policy_sha256=model.inference_policy_sha256,
             dataset_id=dataset.dataset_id,
             dataset_sha256=dataset.manifest.content_sha256,
-            reference_set_id=evaluation_refs.references.reference_set_id,
-            reference_sha256=evaluation_refs.references.content_sha256,
+            reference_set_id=references.reference_set_id,
+            reference_sha256=references.content_sha256,
             partition=spec.partition,
             report=info,
             metrics={key: value for key, value in metrics.items() if key != "validation_examples"},

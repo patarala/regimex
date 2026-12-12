@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import logging
 import threading
 from importlib.resources import files
 from pathlib import Path
@@ -15,8 +16,30 @@ pytest.importorskip("httpx2", reason="install the service-test group")
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from regimex.service_logging import install_http_logging
 from regimex.storage import open_binary_input
 from regimex.web import install_web_routes, report_runtime
+
+
+def test_public_files_use_route_templates_even_on_errors(caplog: pytest.LogCaptureFixture) -> None:
+    app = FastAPI()
+    install_web_routes(app)
+    install_http_logging(app)
+    assert app.openapi()["paths"] == {}
+    with TestClient(app) as client, caplog.at_level(logging.INFO, logger="regimex.http"):
+        assert client.head("/assets/app.js").status_code == 200
+        assert client.get("/assets/private-file.js").status_code == 404
+        rejected = client.post("/assets/app.js")
+        assert rejected.status_code == 405
+        assert set(rejected.headers["allow"].split(", ")) == {"GET", "HEAD"}
+        assert client.get("/training/00000000-0000-0000-0000-000000000001").status_code == 200
+    records = [record for record in caplog.records if record.name == "regimex.http"]
+    assert [vars(record)["route"] for record in records] == [
+        "/assets/{name}",
+        "/assets/{name}",
+        "/assets/{name}",
+        "/training/{run_id:uuid}",
+    ]
 
 
 def test_packaged_browser_assets_are_available_without_authentication() -> None:

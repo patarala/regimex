@@ -60,7 +60,7 @@ from regimex.service_contracts import (
     StaleAttempt,
 )
 from regimex.service_settings import ServiceSettings
-from regimex.storage import json_bytes
+from regimex.storage import content_hash, json_bytes
 from regimex.storage_contracts import StorageBusy
 
 
@@ -753,6 +753,35 @@ def test_corrupt_cached_model_requeues_the_same_analysis(
     assert service.run_analysis(queued.analysis_id) is None
 
 
+def test_manifest_damage_after_prediction_still_triggers_cache_repair(
+    service: AnalysisService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from regimex.application.analysis_computation import compute
+
+    published_model(service, tmp_path)
+    owner = principal(service.repository)
+    snapshot = service.create_snapshot(owner, source(2004).export)
+    queued = service.submit_analysis(owner, snapshot.snapshot_id, idempotency_key="late-damage")
+
+    def damage_manifest(payload: dict[str, Any], root: Path, **kwargs: object) -> dict[str, Any]:
+        files = compute(payload, root)
+        path = Path(payload["bundle_path"]) / "manifest.json"
+        data = path.read_bytes()
+        assert data.endswith(b"\n")
+        path.chmod(0o600)
+        path.write_bytes(data[:-1] + b" ")
+        return files
+
+    with monkeypatch.context() as patch:
+        patch.setattr(analysis_worker, "supervise_child", damage_manifest)
+        first = service.run_analysis(queued.analysis_id)
+    assert first is not None and first.state == "queued" and first.stage == "retry_pending"
+    summary = service.get_analysis_summary(owner, queued.analysis_id)
+    assert not summary.result_available and not summary.report_available
+    retry = service.run_analysis(queued.analysis_id)
+    assert retry is not None and retry.state == "succeeded" and retry.model == first.model
+
+
 def test_repeated_local_model_damage_exhausts_attempts_without_publishing(
     service: AnalysisService, tmp_path: Path
 ) -> None:
@@ -886,6 +915,37 @@ def test_bundle_eviction_respects_reader_pins_and_can_fetch_a_removed_version(
     with model_cache.pinned_bundle(service, first) as fetched:
         assert fetched == original and fetched.is_dir()
         assert not replacement.exists()
+
+
+def test_report_upload_leaves_the_model_cache_available_for_another_policy(
+    service: AnalysisService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    published_model(service, tmp_path)
+    owner = principal(service.repository)
+    snapshot = service.create_snapshot(owner, source(2001).export)
+    queued = service.submit_analysis(owner, snapshot.snapshot_id, idempotency_key="cache-pressure")
+    model = service.repository.get_model("active")
+    with model_cache.pinned_bundle(service, model) as original:
+        service.cache_budget_bytes = model_cache._cached_bundle_bytes(original)
+    runtime = InferenceRuntime(threads=1, max_batch_size=1)
+    other = model.model_copy(
+        update={
+            "inference_runtime": runtime,
+            "inference_policy_sha256": content_hash(runtime.model_dump(mode="json")),
+        }
+    )
+    store = service.store_owned_object
+
+    def upload(*args: Any, **kwargs: Any) -> ObjectInfo:
+        # A concurrent reader has room only after the completed prediction releases its pin.
+        with model_cache.pinned_bundle(service, other):
+            return store(*args, **kwargs)
+
+    monkeypatch.setattr(service, "store_owned_object", upload)
+    completed = service.run_analysis(queued.analysis_id)
+    assert completed is not None and completed.state == "succeeded", completed
+    assert not original.exists()
+    assert service.get_analysis_summary(owner, queued.analysis_id).report_available
 
 
 def test_cache_usage_counts_nested_files_and_propagates_directory_read_errors(
@@ -1186,31 +1246,54 @@ def test_backend_cannot_publish_after_changing_the_verified_snapshot(
     assert not summary.result_available and not summary.report_available
 
 
-def test_supervisor_verifies_computed_statistics_before_publication(
-    service: AnalysisService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "mismatch", ["statistics", "decoder_version", "analysis_profile_id", "analysis"]
+)
+def test_supervisor_verifies_computed_result_before_publication(
+    service: AnalysisService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mismatch: str
 ) -> None:
-    from regimex.application.analysis_computation import compute
+    from regimex.analysis_result import AnalysisResult
+    from regimex.application import analysis_computation
 
     published_model(service, tmp_path)
     owner = principal(service.repository)
     snapshot = service.create_snapshot(owner, source(2007).export)
-    queued = service.submit_analysis(owner, snapshot.snapshot_id, idempotency_key="statistics")
+    queued = service.submit_analysis(owner, snapshot.snapshot_id, idempotency_key=mismatch)
+    original_objects = service.store.inventory()
+    predict = analysis_computation._predict_analysis
+    returned = False
+
+    def inaccurate_prediction(*args: Any, **kwargs: Any) -> tuple[AnalysisResult, float]:
+        result, elapsed = predict(*args, **kwargs)
+        document = result.model_dump(mode="json")
+        if mismatch == "statistics":
+            document["sequences"][0]["intervals"][0]["statistics"]["trade_count"] = 1_000_000
+        elif mismatch == "analysis":
+            document["analysis"]["decoder_switch_penalty"] += 1.0
+        else:
+            document[mismatch] = "unexpected/1.0"
+        return AnalysisResult.model_validate_json(json_bytes(document)), elapsed
 
     def inaccurate_child(payload: dict[str, Any], root: Path, **kwargs: object) -> dict[str, Any]:
-        files = compute(payload, root)
-        path = root / "analysis-result.json"
-        result = json.loads(path.read_bytes())
-        result["sequences"][0]["intervals"][0]["statistics"]["trade_count"] = 1_000_000
-        data = json_bytes(result)
-        path.write_bytes(data)
-        files["result_sha256"] = hashlib.sha256(data).hexdigest()
+        nonlocal returned
+        # Render the same inaccurate prediction so both output digests and the HTML agree.
+        files = analysis_computation.compute(payload, root)
+        monkeypatch.setattr(model_cache, "_verify_cache_files", unexpected_rehash)
+        returned = True
         return files
 
+    def unexpected_rehash(*args: object, **kwargs: object) -> Never:
+        pytest.fail("A bad prediction must not cause another full read of the model weights.")
+
+    monkeypatch.setattr(analysis_computation, "_predict_analysis", inaccurate_prediction)
     monkeypatch.setattr(analysis_worker, "supervise_child", inaccurate_child)
     terminal = service.run_analysis(queued.operation.operation_id)
+    assert returned
     assert terminal is not None and terminal.state == "failed"
+    assert terminal.failure is not None and terminal.failure.code == "incompatible_artifact"
     summary = service.get_analysis_summary(owner, queued.analysis_id)
     assert not summary.result_available and not summary.report_available
+    assert service.store.inventory() == original_objects
 
 
 def test_analysis_reports_rendering_during_render_and_verification_afterward(
