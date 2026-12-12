@@ -4,10 +4,11 @@ import hashlib
 import heapq
 import math
 import operator
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, NamedTuple
 
 import numpy as np
 from pydantic import Field
@@ -19,19 +20,24 @@ from regimex.market_config import (
     MarketConfig,
     ParticipantProfile,
 )
+from regimex.market_sampling import SimulationSeed, simulation_seed
 
 Side = Literal["buy", "sell"]
 
 VIRTUAL_BASE_ASSETS = ("BTC", "ETH", "SOL", "XRP", "ADA", "LTC", "DOT", "DOGE")
 
 
-def market_instruments(config: MarketConfig, seed: int) -> tuple[Instrument, ...]:
+def market_instruments(config: MarketConfig, seed: SimulationSeed) -> tuple[Instrument, ...]:
     """Name virtual assets without consuming participant random streams.
 
     Names identify synthetic assets; their prices and participant behavior are
     not calibrated to the real currencies. A seed keeps its names when labels,
     observation duration, or the number of instruments change.
     """
+    return _market_instruments(config, simulation_seed(seed))
+
+
+def _market_instruments(config: MarketConfig, seed: int) -> tuple[Instrument, ...]:
     assets = sorted(
         VIRTUAL_BASE_ASSETS,
         key=lambda asset: hashlib.sha256(f"market-assets/1.0\0{seed}\0{asset}".encode()).digest(),
@@ -83,6 +89,17 @@ class Submission:
     accepted: bool
     trades: tuple[Trade, ...] = ()
     cancelled_lots: int = 0
+
+
+class _OrderTotals(NamedTuple):
+    accepted: bool
+    trade_count: int = 0
+    traded_lots: int = 0
+    cancelled_lots: int = 0
+
+
+_REJECTED = _OrderTotals(False)
+_RESTING = _OrderTotals(True)
 
 
 def _observed_units(count: int, unit: Fraction) -> float:
@@ -152,17 +169,26 @@ class Exchange:
         order.remaining = 0
 
     def submit(self, owner: int, instrument: int, side: Side, price: int, lots: int) -> Submission:
-        return self._submit_in_units(
+        trades: list[Trade] = []
+        totals = self._submit_in_units(
             _integer_unit(owner),
             _integer_unit(instrument),
             side,
             _integer_unit(price),
             _integer_unit(lots),
+            trades,
         )
+        return Submission(totals.accepted, tuple(trades), totals.cancelled_lots)
 
     def _submit_in_units(
-        self, owner: int, instrument: int, side: Side, price: int, lots: int
-    ) -> Submission:
+        self,
+        owner: int,
+        instrument: int,
+        side: Side,
+        price: int,
+        lots: int,
+        trades: list[Trade] | None,
+    ) -> _OrderTotals:
         if (
             not 0 <= owner < len(self.wallets)
             or not 0 <= instrument < len(self.last)
@@ -177,17 +203,17 @@ class Exchange:
         if side == "buy":
             cost = price * lots
             if wallet.cash < cost:
-                return Submission(False)
+                return _REJECTED
             wallet.cash -= cost
             wallet.reserved_cash += cost
         else:
             if wallet.assets[instrument] < lots:
-                return Submission(False)
+                return _REJECTED
             wallet.assets[instrument] -= lots
             wallet.reserved_assets[instrument] += lots
         order = Order(order_id, owner, instrument, side, price, lots)
         opposite = self.asks[instrument] if side == "buy" else self.bids[instrument]
-        trades: list[Trade] = []
+        trade_count = 0
         while opposite and order.remaining:
             maker = opposite[0][2]
             if (side == "buy" and price < maker.price) or (side == "sell" and price > maker.price):
@@ -196,7 +222,7 @@ class Exchange:
                 # Cancel the incoming remainder: no self-trade or crossed resting book.
                 cancelled = order.remaining
                 self._release(order)
-                return Submission(True, tuple(trades), cancelled)
+                return _OrderTotals(True, trade_count, lots - cancelled, cancelled)
             quantity = min(order.remaining, maker.remaining)
             buyer, seller = (order, maker) if side == "buy" else (maker, order)
             buyer_wallet, seller_wallet = self.wallets[buyer.owner], self.wallets[seller.owner]
@@ -209,23 +235,27 @@ class Exchange:
             order.remaining -= quantity
             self.last[instrument] = maker.price
             self.history[instrument].append(maker.price)
-            trades.append(
-                Trade(
-                    maker.owner,
-                    owner,
-                    instrument,
-                    maker.price,
-                    quantity,
-                    maker.identifier,
-                    order.identifier,
+            trade_count += 1
+            if trades is not None:
+                trades.append(
+                    Trade(
+                        maker.owner,
+                        owner,
+                        instrument,
+                        maker.price,
+                        quantity,
+                        maker.identifier,
+                        order.identifier,
+                    )
                 )
-            )
             if maker.remaining == 0:
                 heapq.heappop(opposite)
         if order.remaining:
             book = self.bids[instrument] if side == "buy" else self.asks[instrument]
             heapq.heappush(book, (-price if side == "buy" else price, order.identifier, order))
-        return Submission(True, tuple(trades))
+        if not trade_count:
+            return _RESTING
+        return _OrderTotals(True, trade_count, lots - order.remaining)
 
     def check_invariants(self) -> None:
         reserved_cash = [0] * len(self.wallets)
@@ -359,21 +389,21 @@ def _record_event(
     order_id: int | None = None,
     price: int | None = None,
     lots: int | None = None,
-    submission: Submission | None = None,
+    totals: _OrderTotals | None = None,
+    trades: Sequence[Trade] = (),
 ) -> MarketEvent:
-    trades = submission.trades if submission else ()
-    affected = sorted({owner, *(trade.maker for trade in trades)})
+    affected = sorted({owner, *(trade.maker for trade in trades)}) if trades else (owner,)
     return MarketEvent(
         ordinal=step * len(exchange.wallets) + owner,
         step=step,
         participant=owner,
         instrument=instrument,
         action=side or "hold",
-        status="held" if submission is None else "accepted" if submission.accepted else "rejected",
+        status="held" if totals is None else "accepted" if totals.accepted else "rejected",
         order_id=order_id,
         price_ticks=price,
         lots=lots,
-        cancelled_lots=submission.cancelled_lots if submission else 0,
+        cancelled_lots=totals.cancelled_lots if totals is not None else 0,
         trades=tuple(
             JournalTrade(
                 maker=t.maker,
@@ -435,7 +465,7 @@ def _trading_profiles(profiles: tuple[ParticipantProfile, ...]) -> set[Participa
 
 def simulate(
     config: MarketConfig,
-    seed: int,
+    seed: SimulationSeed,
     steps: int,
     *,
     record_events: bool = False,
@@ -451,7 +481,8 @@ def simulate(
     steps = operator.index(steps)
     if record_events and steps * len(profiles) > 100_000:
         raise ValueError("event journaling supports at most 100000 events per experiment")
-    instruments = market_instruments(config, seed)
+    seed = simulation_seed(seed)
+    instruments = _market_instruments(config, seed)
     opening_cash = {profile.cash: config.cash_units(profile.cash) for profile in groups}
     exchange = Exchange(
         tuple(config.price_ticks(price) for price in config.initial_prices),
@@ -472,9 +503,6 @@ def simulate(
         for i, profile in enumerate(profiles)
         if active is None or profile in active
     ]
-    if not participants:
-        # Even a market with no active streams must validate its seed.
-        np.random.SeedSequence([seed, 0])
     observations: list[Observation] = []
     journal: list[MarketEvent] | None = [] if record_events else None
     price_unit = Fraction(str(config.tick_size))
@@ -495,7 +523,17 @@ def simulate(
                 if journal is not None:
                     journal.append(_record_event(exchange, step, owner, instrument, side))
                 continue
-            price = order_price(exchange.last[instrument], rng.uniform(*profile.price_offset_bps))
+            low, high = profile.price_offset_bps
+            if low == high:
+                # Even a fixed offset consumes a draw before the order volume.
+                rng.random()
+                price = exchange.last[instrument]
+                if low:
+                    price = order_price(price, low)
+            else:
+                # NumPy may fuse the multiply and add. Separate operations can
+                # move an offset across a half-tick and change which orders fill.
+                price = order_price(exchange.last[instrument], rng.uniform(low, high))
             if price > 10**12:
                 raise ValueError("simulated price exceeds supported tick range")
             minimum_lots, maximum_lots = profile.volume_lots
@@ -505,11 +543,22 @@ def simulate(
                 else int(rng.integers(minimum_lots, maximum_lots + 1))
             )
             order_id = exchange.next_order
-            result = exchange._submit_in_units(owner, instrument, side, price, lots)
-            if journal is not None:
+            # Training exports need the execution totals but never the per-fill journal.
+            fills: list[Trade] | None = [] if journal is not None else None
+            result = exchange._submit_in_units(owner, instrument, side, price, lots, fills)
+            if journal is not None and fills is not None:
                 journal.append(
                     _record_event(
-                        exchange, step, owner, instrument, side, order_id, price, lots, result
+                        exchange,
+                        step,
+                        owner,
+                        instrument,
+                        side,
+                        order_id,
+                        price,
+                        lots,
+                        result,
+                        fills,
                     )
                 )
             if not result.accepted:
@@ -520,10 +569,10 @@ def simulate(
             counts[instrument][column] += 1
             volumes[instrument][column] += lots
             cancellations += result.cancelled_lots > 0
-            if result.trades:
-                trades += len(result.trades)
-                counts[instrument][0] += len(result.trades)
-                volumes[instrument][0] += sum(trade.lots for trade in result.trades)
+            if result.trade_count:
+                trades += result.trade_count
+                counts[instrument][0] += result.trade_count
+                volumes[instrument][0] += result.traded_lots
         for i, instrument_info in enumerate(instruments):
             # Strategies only read the latest trade and their own lag. Trim in batches
             # to keep long simulations bounded without moving the buffer after each fill.

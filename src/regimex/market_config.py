@@ -4,15 +4,21 @@ import math
 from fractions import Fraction
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, TypeAdapter, model_validator
 
-from regimex.contracts import Nonnegative, Positive, StrictModel
+from regimex.contracts import Nonnegative, Positive, Seed, StrictModel
 from regimex.exports import MAX_DECIMAL_PLACES, decimal_places
 
 Probability = Annotated[float, Field(ge=0, le=1)]
 Lots = Annotated[int, Field(ge=0, le=10**12)]
 type GeneratorVersion = Literal["4.0", "4.1"]
 GENERATOR_VERSION: GeneratorVersion = "4.1"
+_SEED = TypeAdapter(Seed)
+
+
+def market_seed(seed: int) -> int:
+    """Keep the same seed domain for participant streams, asset names and split groups."""
+    return _SEED.validate_python(seed, strict=True)
 
 
 class ParticipantProfile(StrictModel):
