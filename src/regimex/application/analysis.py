@@ -158,7 +158,7 @@ def run_analysis(
                 tempfile.TemporaryDirectory(
                     prefix=f"analysis-{operation_id}-", dir=service.work_root
                 ) as temporary,
-                ExitStack() as attempt_inputs,
+                ExitStack() as bundle_pin,
             ):
                 root = Path(temporary)
                 export = service._materialize_snapshot(
@@ -168,7 +168,7 @@ def run_analysis(
                 descriptor = service.registry.get(model.architecture_id)
                 if descriptor.backend_factory is None or descriptor.worker_probe is None:
                     raise RegistryError("the configured backend is unavailable on this worker")
-                bundle = attempt_inputs.enter_context(
+                bundle = bundle_pin.enter_context(
                     pinned_bundle(service, model, heartbeat=heartbeat.poll)
                 )
                 heartbeat.check("predicting")
@@ -217,6 +217,12 @@ def run_analysis(
                     computed = supervise_child(
                         payload, root, limits=limits, heartbeat=poll_child, task="analysis"
                     )
+                child_process_ms = (time.perf_counter_ns() - child_started) / 1_000_000
+                heartbeat.check("verifying")
+                manifest = verify_bundle_manifest(bundle, manifest_sha256=model.bundle_sha256)
+                # Only metadata is needed from here on. Release the reader before report I/O
+                # and keep malformed output from triggering a full cache integrity scan.
+                bundle_pin.close()
                 files = _ComputedFiles.model_validate_json(json_bytes(computed))
                 logging.getLogger("regimex.analysis").info(
                     "Analysis child finished",
@@ -224,7 +230,7 @@ def run_analysis(
                         "action": "analysis_child_finished",
                         "operation_id": str(operation_id),
                         "attempt": operation.attempt,
-                        "child_process_ms": (time.perf_counter_ns() - child_started) / 1_000_000,
+                        "child_process_ms": child_process_ms,
                         "predictor_reused": files.predictor_reused,
                         "model_load_ms": files.model_load_ms,
                         "prediction_ms": files.prediction_ms,
@@ -232,8 +238,6 @@ def run_analysis(
                         "report_ms": files.report_ms,
                     },
                 )
-                heartbeat.check("verifying")
-                manifest = verify_bundle_manifest(bundle, manifest_sha256=model.bundle_sha256)
                 result_bytes = _read_output(result_path, MAX_INPUT_BYTES, files.result_sha256)
                 from regimex.application.report import verify_result_observations
 
