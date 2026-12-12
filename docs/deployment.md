@@ -313,9 +313,14 @@ publication and does not test remote worker environments or prediction quality.
 
 ### Update individual components
 
-For a change compatible with the running schema, queue payloads and saved data,
-open the new checkout with the deployment's Compose configuration. Keep the same
-project name (`COMPOSE_PROJECT_NAME` when set), secrets and storage configuration.
+Check the [version-specific upgrade notes](changes.md) first. Even with the
+same database schema, older workers may reject new queue payloads or model
+bundles, and older API listeners may lack modules the new workspace needs.
+For incompatible changes, use the [coordinated upgrade](#upgrade-an-existing-deployment).
+
+For compatible changes, open the new checkout with the deployment's Compose
+configuration. Keep the same project name (`COMPOSE_PROJECT_NAME` when set),
+secrets and storage configuration.
 For S3, keep the deployment's Compose overlays and provider settings. For a
 published release, point `COMPOSE_ENV_FILES` at the installation settings and
 the new release's `images.env`, then select the roles to update.
@@ -425,7 +430,7 @@ use the [multi-host rollout](multi-host.md#route-and-verify-traffic).
 ### Upgrade an existing deployment
 
 Use this coordinated procedure for schema migrations or incompatible changes to
-operation payloads and stored data.
+browser modules, operation payloads or stored data.
 
 Check the [version-specific upgrade notes](changes.md) for the required ordering
 of API, workers and data migrations. Before upgrading older database revisions,
