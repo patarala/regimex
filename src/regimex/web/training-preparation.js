@@ -247,6 +247,7 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
           await navigate(preparationPath(path));
         }
       } else if (record?.benchmark_id && !record.selection_closed) {
+        show("Loading the prepared dataset, labels and benchmark…");
         const used = await onUse(record.outputs, record.benchmark_id, () => active(stamp));
         if (!active(stamp)) return;
         if (used) {

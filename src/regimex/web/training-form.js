@@ -66,6 +66,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
   let sourceConfiguration = null;
   let jsonBase = null, importedBody = null;
   let converting = false, loading = false, catalogReady = false, analysisProfile;
+  let pendingPreparation = null;
   const jsonField = $("training-json");
   const architectureDrafts = new Map();
   const policy = createTrainingPolicy($("training-policy"));
@@ -104,7 +105,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     }
   }
   function updateSubmit() {
-    const locked = busy || converting;
+    const locked = busy || converting || pendingPreparation !== null;
     preparation.setFormReady(catalogReady && !loading && !locked);
     $("training-fields").disabled = Boolean(jsonBase || sourceConfiguration);
     $("training-parameters").disabled = !currentArchitecture;
@@ -154,6 +155,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
       choices(id, options[id], id === "training-benchmark" ? "No eligible benchmarks" : "No matching references");
   }
   async function loadDataset() {
+    pendingPreparation = null;
     const stamp = ++generation, valid = () => generation === stamp;
     const id = $("training-dataset").value;
     loading = Boolean(id);
@@ -189,7 +191,23 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
   }
   async function usePreparedData(outputs, benchmark, preparationCurrent) {
     if (jsonBase) throw new Error("Switch to the form to select the prepared data.");
-    const stamp = generation, valid = () => generation === stamp && preparationCurrent();
+    // Keep the old selection visible, but do not submit or copy it while its replacement loads.
+    const valid = () => pendingPreparation === valid && preparationCurrent();
+    pendingPreparation = valid;
+    updateSubmit();
+    try {
+      return await applyPreparedData(outputs, benchmark, valid);
+    } catch (error) {
+      if (valid()) throw error;
+      return false;
+    } finally {
+      if (pendingPreparation === valid) {
+        pendingPreparation = null;
+        updateSubmit();
+      }
+    }
+  }
+  async function applyPreparedData(outputs, benchmark, valid) {
     const [dataset, options] = await Promise.all([
       session.json(api + "datasets/" + encodeURIComponent(outputs.development)),
       datasetOptions(outputs.development, valid),
@@ -215,7 +233,6 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     for (const id of dependent) $(id).value = selected[id];
     loading = false;
     feedback();
-    updateSubmit();
     picker.dispatchEvent(new Event("input", {bubbles: true}));
     return true;
   }
@@ -296,6 +313,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     }
   }
   function close(remember = true) {
+    pendingPreparation = null;
     preparation.close();
     if (!remember) {
       draft = null;
@@ -351,6 +369,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     if (currentArchitecture && dependent.every(id => $(id).value)) feedback();
   });
   for (const id of dependent) $(id).addEventListener("change", () => {
+    pendingPreparation = null;
     if (dependent.every(field => $(field).value) && architectures.size) feedback();
     updateSubmit();
   });
@@ -506,7 +525,12 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     }
   }
   return {
-    open, close, payload, selectPreparation: preparation.select, updatePreparationLinks: preparation.updateLinks,
+    open, close, payload, updatePreparationLinks: preparation.updateLinks,
+    selectPreparation(id) {
+      pendingPreparation = null;
+      preparation.select(id);
+      updateSubmit();
+    },
     useSavedRun(configuration) { sourceConfiguration = configuration; },
     discard() { close(false); },
     setBusy(value) { busy = value; updateSubmit(); },
