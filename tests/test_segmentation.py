@@ -322,6 +322,63 @@ def test_large_level_change_preserves_the_fit_of_irregular_executions(
         assert (interval.start, interval.stop, interval.direction) == (0, 32, direction)
 
 
+def four_executions(
+    prices: tuple[Decimal, Decimal, Decimal, Decimal],
+    widths: tuple[int, int, int, int],
+    scale: Decimal,
+    *,
+    opening: float | None = None,
+) -> AnalyticGrid:
+    closes = [float(scale * p) for p, w in zip(prices, widths, strict=True) for _ in range(w)]
+    counts = [int(i == 0) for width in widths for i in range(width)]
+    if opening is not None:
+        closes.insert(0, opening)
+        counts.insert(0, 0)
+    return experiment(closes, counts)
+
+
+@pytest.mark.parametrize("opening", [None, 99.0, 100.0])
+@pytest.mark.parametrize("shift", [Decimal("1.1"), Decimal("0.001"), Decimal("1e-100")])
+def test_sparse_fit_at_half_explained_variance_ignores_units_and_carried_open(
+    opening: float | None,
+    shift: Decimal,
+) -> None:
+    # Within-level time differences (1, 3) and log movements (2, 1) give R² = 1/2.
+    ratio = Decimal("1.0004")
+    levels = (Decimal(1), ratio**2, shift, shift * ratio)
+    stricter = AnalysisConfig(minimum_directional_fit=0.500000000001)
+    for scale in (Decimal(1), Decimal(100), Decimal("0.001"), Decimal("1e200")):
+        data = four_executions(levels, (1, 27, 3, 1), scale, opening=opening)
+        (interval,) = segmentation.annotate(data).intervals
+        assert interval.direction == Direction.GROWTH
+        (below,) = segmentation.annotate(data, stricter).intervals
+        assert below.direction == Direction.SIDEWAYS
+
+
+def test_sparse_movement_at_threshold_survives_extrapolation_between_levels() -> None:
+    ratio = Decimal("1.005") ** (Decimal(1) / 33)
+    shift = Decimal("1.05")
+    levels = (Decimal(1), ratio, shift, shift * ratio)
+    stricter = AnalysisConfig(minimum_relative_change=0.005000000001)
+    for scale in (Decimal(1), Decimal(100), Decimal("0.01"), Decimal("1e200")):
+        data = four_executions(levels, (1, 31, 1, 1), scale)
+        (interval,) = segmentation.annotate(data).intervals
+        assert interval.direction == Direction.GROWTH
+        (below,) = segmentation.annotate(data, stricter).intervals
+        assert below.direction == Direction.SIDEWAYS
+
+
+def test_level_shift_cannot_hide_small_perfectly_aligned_changes() -> None:
+    ratio = Decimal("1.000000001")
+    shift = Decimal(2)
+    config = AnalysisConfig(minimum_relative_change=1e-8)
+    for scale in (Decimal(1), Decimal(100)):
+        levels = (Decimal(1), ratio, shift, shift * ratio)
+        data = four_executions(levels, (1, 29, 1, 1), scale)
+        (interval,) = segmentation.annotate(data, config).intervals
+        assert interval.direction == Direction.GROWTH
+
+
 @pytest.mark.parametrize("noisy", [False, True])
 def test_flat_and_oscillating_flat_prices_have_one_sideways_interval(noisy: bool) -> None:
     data = experiment(

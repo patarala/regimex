@@ -31,6 +31,7 @@ from regimex.directions import (
     ObservationAvailability,
     instrument_observations,
     is_exchange_direction_policy,
+    log_price_return,
     observation_availability,
     observation_blocks,
     summarize_interval,
@@ -50,19 +51,50 @@ def eligible_mask(
     return mask
 
 
+@dataclass(frozen=True, slots=True)
+class _LineFit:
+    slope: float
+    explained: float
+    slope_roundoff: float = 0.0
+    fit_roundoff: float = 0.0
+
+
+def _center_level(
+    values: NDArray[np.float64],
+    steps: NDArray[np.intp],
+    rows: tuple[Observation, ...] | None,
+) -> None:
+    """Rebase one level before centering, so a constant price gives exact zeros."""
+    if rows is None:
+        values -= values[0]
+    else:
+        # Two logs relative to a distant opening quote can round to the same value.
+        origin = rows[steps[0]].last_price
+        assert origin is not None
+        for i, step in enumerate(steps):
+            price = rows[step].last_price
+            assert price is not None
+            values[i] = log_price_return(origin, price)
+    values -= values.mean()
+
+
 def _fit(
-    values: NDArray[np.float64], policy: AutomaticPolicy = DIRECTION_POLICY
-) -> tuple[float, float]:
+    values: NDArray[np.float64],
+    policy: AutomaticPolicy = DIRECTION_POLICY,
+    *,
+    original_rows: tuple[Observation, ...] | None = None,
+) -> _LineFit:
     """Return the slope and R² of the best fit within a piece.
 
     Allowing a separate intercept on each side of a level change keeps that
     change from counting as sustained movement.
     """
     known = np.isfinite(values)
-    x = np.flatnonzero(known).astype(np.float64)
+    steps = np.flatnonzero(known)
+    x = steps.astype(np.float64)
     y = values[known]
     if len(y) < 2:
-        return 0.0, 0.0
+        return _LineFit(0.0, 0.0)
     x -= np.mean(x)
     y = y - np.mean(y)
     moments = np.array([[x @ x, y @ y, x @ y]])
@@ -104,16 +136,28 @@ def _fit(
         # A large level shift can bury the much smaller within-level variance
         # in the prefix-sum differences. Recenter only the chosen fit directly.
         cut = best + 1  # Candidate 1 has two independent prices on the left.
+        y = values[known]
         for side in (slice(None, cut), slice(cut, None)):
             x[side] -= x[side].mean()
-            y[side] -= y[side].mean()
+            _center_level(y[side], steps[side], original_rows)
         xx[best], yy[best], xy[best] = x @ x, y @ y, x @ y
     slope = float(xy[best] / xx[best])
     variance_floor = 1e-18 if legacy else tolerance
-    r_squared = (
-        min(1.0, max(0.0, slope**2 * xx[best] / yy[best])) if yy[best] > variance_floor else 0.0
+    if best and policy == DIRECTION_POLICY:
+        # A perfectly resolved trend can have a tiny variance relative to the jump.
+        variance_floor = 0.0
+    if yy[best] <= variance_floor:
+        return _LineFit(slope, 0.0)
+    r_squared = float(min(1.0, max(0.0, slope**2 * xx[best] / yy[best])))
+    if policy != DIRECTION_POLICY:
+        return _LineFit(slope, r_squared)
+    # Rounding n prices perturbs the centered log vector by about sqrt(n) half-ulps.
+    # The slope projects onto x / ||x||². The gradient of squared correlation
+    # has norm at most 1 / ||y||. Use the within-level norms for both estimates.
+    rounding = math.sqrt(len(y)) * (float_info.epsilon / 2)
+    return _LineFit(
+        slope, r_squared, rounding / math.sqrt(xx[best]), rounding / math.sqrt(yy[best])
     )
-    return slope, r_squared
 
 
 def _split_penalty(weight: float, size: int, noise: float) -> float:
@@ -323,6 +367,7 @@ class _FittedRun:
     stop: int
     sign: int
     log_movement: float
+    movement_roundoff: float
 
 
 def _fit_prices_without_isolated_prints(
@@ -363,35 +408,42 @@ def _directions(
     policy: AutomaticPolicy = DIRECTION_POLICY,
     *,
     price_coverage: NDArray[np.bool_] | None = None,
+    original_rows: tuple[Observation, ...] | None = None,
 ) -> list[tuple[int, int, Direction]]:
     groups: list[_FittedRun] = []
-    minimum_fit = config.minimum_directional_fit
-    if policy == DIRECTION_POLICY:
-        # Rounding a price ratio near one can cost hundreds of ulps in R²
-        # at the default 0.5% movement threshold. Cap the allowance for tiny cutoffs.
-        minimum_fit -= min(1024 * float_info.epsilon, minimum_fit * 1e-10)
     for start, stop in _pieces(values, config, price_coverage=price_coverage):
         piece = values[start:stop]
-        slope, fit = _fit(piece, policy)
-        sign = int(np.sign(slope)) if fit >= minimum_fit else 0
+        fit = _fit(
+            piece,
+            policy,
+            original_rows=original_rows[start:stop] if original_rows is not None else None,
+        )
+        minimum_fit = config.minimum_directional_fit
+        if policy == DIRECTION_POLICY:
+            allowance = max(1024 * float_info.epsilon, fit.fit_roundoff)
+            minimum_fit -= min(allowance, minimum_fit * 1e-10)
+        sign = int(np.sign(fit.slope)) if fit.explained >= minimum_fit else 0
         span = stop - start - 1
         if price_coverage is not None and sign:
             support = np.flatnonzero(np.isfinite(piece))
             span = int(support[-1] - support[0])
-        movement = slope * span if sign else 0.0
+        movement = fit.slope * span if sign else 0.0
+        roundoff = fit.slope_roundoff * span
         if groups and groups[-1].sign == sign:
             groups[-1].stop = stop
             groups[-1].log_movement += movement
+            groups[-1].movement_roundoff += roundoff
         else:
-            groups.append(_FittedRun(start, stop, sign, movement))
+            groups.append(_FittedRun(start, stop, sign, movement, roundoff))
 
     # Summing within-piece movement keeps level changes between pieces out of the trend.
     result: list[tuple[int, int, Direction]] = []
-    threshold = math.log1p(config.minimum_relative_change)
-    if config.version not in ("2.0", "2.1"):
-        # A change of quote units can round the same fitted log movement either way.
-        threshold -= min(16 * math.ulp(1.0), threshold * 1e-10)
+    minimum_change = math.log1p(config.minimum_relative_change)
     for group in groups:
+        threshold = minimum_change
+        if config.version not in ("2.0", "2.1"):
+            allowance = max(16 * float_info.epsilon, group.movement_roundoff)
+            threshold -= min(allowance, minimum_change * 1e-10)
         direction = Direction.SIDEWAYS
         if group.sign and abs(group.log_movement) >= threshold:
             direction = Direction.GROWTH if group.sign > 0 else Direction.DECLINE
@@ -402,9 +454,20 @@ def _directions(
     return result
 
 
-def _log_prices(rows: tuple[Observation, ...], config: AnalysisConfig) -> NDArray[np.float64]:
-    reference = next(row.last_price for row in rows if row.last_price is not None)
+def _log_prices(
+    rows: tuple[Observation, ...], config: AnalysisConfig, *, measured_origin: bool = False
+) -> NDArray[np.float64]:
     values = np.full(len(rows), np.nan)
+    reference = next(
+        (
+            row.last_price
+            for row in rows
+            if row.last_price is not None and (not measured_origin or not known_no_executions(row))
+        ),
+        None,
+    )
+    if reference is None:
+        return values
     for index, row in enumerate(rows):
         price = row.last_price
         if price is None:
@@ -412,7 +475,9 @@ def _log_prices(rows: tuple[Observation, ...], config: AnalysisConfig) -> NDArra
         if config.version not in ("2.0", "2.1"):
             ratio = price / reference
             # Fall back to separate logs when extreme endpoints lose precision in the ratio.
-            if math.isfinite(ratio) and ratio >= float_info.min:
+            if measured_origin and 0.5 <= ratio <= 1.5:
+                values[index] = math.log1p((price - reference) / reference)
+            elif math.isfinite(ratio) and ratio >= float_info.min:
                 values[index] = math.log(ratio)
             else:
                 values[index] = math.log(price) - math.log(reference)
@@ -578,8 +643,9 @@ def _label_blocks(
             )
             continue
         block = rows[start:stop]
-        values = _log_prices(block, config)
+        values = _log_prices(block, config, measured_origin=policy == DIRECTION_POLICY)
         coverage = None
+        original_rows = None
         if execution_aware:
             # A carried close is a known price but gives no new evidence about a slope.
             coverage = np.isfinite(values)
@@ -596,8 +662,14 @@ def _label_blocks(
                 )
                 continue
             if policy in (DIRECTION_POLICY_4_1, DIRECTION_POLICY_4_2, DIRECTION_POLICY):
-                values = _fit_prices_without_isolated_prints(values, config)
-        for left, right, direction in _directions(values, config, policy, price_coverage=coverage):
+                filtered = _fit_prices_without_isolated_prints(values, config)
+                # Never reintroduce a removed print during the final refit.
+                if policy == DIRECTION_POLICY and filtered is values:
+                    original_rows = block
+                values = filtered
+        for left, right, direction in _directions(
+            values, config, policy, price_coverage=coverage, original_rows=original_rows
+        ):
             intervals.append(
                 _interval(rows, start + left, start + right, direction, status, policy=policy)
             )
