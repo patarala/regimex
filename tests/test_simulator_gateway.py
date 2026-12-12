@@ -462,3 +462,61 @@ def test_gateway_verifies_each_intake_and_status_in_one_request(
         ("POST", "/api/v1/integration/analysis-intake"),
         ("GET", f"/api/v1/integration/analyses/{analysis_id}"),
     ]
+
+
+@pytest.mark.parametrize(
+    "case", ["original", "exact", "model", "unpinned", "runtime", "statistics", "decoder"]
+)
+def test_gateway_checks_saved_predictions_against_the_run_and_pinned_model(
+    gateway: GatewayContext, case: str
+) -> None:
+    from support.report_fixtures import prediction_for
+
+    from regimex.directions import AnalysisConfig
+
+    profile = AnalysisConfig(version="2.3") if case == "exact" else AnalysisConfig()
+    result = prediction_for(gateway.export, analysis=profile)
+    analysis_id = str(result.analysis_id)
+    status = {
+        "analysis_id": analysis_id,
+        "snapshot_id": str(result.snapshot_id),
+        "snapshot_sha256": result.snapshot_sha256,
+        "source_id": result.source.source_id,
+        "run_id": result.source.run_id,
+        "source_snapshot_id": result.source.snapshot_id,
+        "result_available": True,
+        "job": {
+            "operation_id": str(uuid4()),
+            "resource_id": analysis_id,
+            "kind": "analysis",
+            "state": "succeeded",
+            "model": None if case == "unpinned" else result.model.model_dump(mode="json"),
+        },
+    }
+    document = result.model_dump(mode="json")
+    if case == "model":
+        document["model"]["model_version_id"] = "another-model"
+    elif case == "runtime":
+        document["inference_runtime"]["threads"] += 1
+    elif case == "statistics":
+        document["sequences"][0]["intervals"][0]["statistics"]["trade_count"] = 888
+    elif case == "decoder":
+        document["decoder_version"] = AnalysisConfig(version="2.3").decoder_version
+    stored = json_bytes(document) + b"\n"
+
+    def respond(handler: BaseHTTPRequestHandler) -> None:
+        handler.send_response(200)
+        handler.send_header("Content-Type", "application/json")
+        handler.end_headers()
+        handler.wfile.write(stored if handler.path.endswith("/result") else json_bytes(status))
+
+    gateway.upstream.responder = respond
+    response = gateway.client.get(
+        f"/api/simulations/configuration-1/regime-analyses/{analysis_id}/result?run_id=run-1",
+        headers=authenticated(gateway),
+    )
+    if case in {"original", "exact"}:
+        assert response.status_code == 200 and response.content == stored
+    else:
+        assert response.status_code == 502
+        assert response.json()["error"]["code"] == "invalid_classification_response"

@@ -12,7 +12,8 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import Field, JsonValue, ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from regimex.application.service import AnalysisResult
+from regimex.analysis_result import AnalysisResult
+from regimex.application.report import verify_result_observations
 from regimex.contracts import MAX_INPUT_BYTES, StrictModel
 from regimex.exports import ExportV2, parse_export_v2
 
@@ -347,7 +348,9 @@ def create_gateway(
         run_id: Annotated[Identity, Query()],
         subject: Annotated[str, Depends(authenticate)],
     ) -> Response:
-        _, export, snapshot_id = bound_analysis(simulation_id, run_id, analysis_id, subject)
+        analysis, export, snapshot_id = bound_analysis(simulation_id, run_id, analysis_id, subject)
+        job = analysis["job"]
+        assert isinstance(job, dict)
         response = client.request(
             "GET",
             f"/api/v1/integration/analyses/{analysis_id}/result",
@@ -357,15 +360,13 @@ def create_gateway(
         response.json()
         try:
             parsed = AnalysisResult.model_validate_json(response.body)
-        except ValidationError:
+            verify_result_observations(export, parsed)
+        except ValueError:
             raise _unverified() from None
         if (
             parsed.analysis_id != analysis_id
             or parsed.snapshot_id != snapshot_id
-            or parsed.snapshot_sha256 != export.content_sha256
-            or parsed.source != export.source
-            or parsed.time_grid != export.time_grid
-            or parsed.instruments != export.instruments
+            or parsed.model.model_dump(mode="json") != job.get("model")
         ):
             raise _unverified()
         return Response(
