@@ -8,7 +8,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,7 +16,7 @@ from importlib import import_module
 from pathlib import Path
 from threading import Event, Thread, current_thread
 from types import SimpleNamespace, TracebackType
-from typing import Any, BinaryIO, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, cast
 
 import pytest
 from test_object_store_contract import (
@@ -41,6 +41,9 @@ from regimex.infrastructure.s3_object_store import (
     _ResponseBody,
 )
 from regimex.resource_limits import TimeBudgetExceeded
+
+if TYPE_CHECKING:
+    from regimex.infrastructure.s3_coordination import S3Coordinator
 
 
 @dataclass(frozen=True)
@@ -176,6 +179,55 @@ def test_cancelled_download_closes_body_and_keeps_generation(
     assert not destination.exists()
     assert not tuple(tmp_path.rglob(".regimex-temporary-*"))
     assert objects.stat(info.key) == info
+
+
+def test_lost_coordination_session_keeps_verified_download_private(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    destination = tmp_path / "download"
+    payload = b"data"
+    info = ObjectInfo(key="saved", version_id="v1", sha256=digest(payload), size_bytes=4)
+    lost = True
+
+    @contextmanager
+    def session(*args: object, **kwargs: object) -> Iterator[None]:
+        yield
+        # The coordinator checks the database session after the last byte arrives.
+        if lost:
+            raise OSError("lost coordination session")
+        assert not destination.exists()
+
+    def read(
+        client: _Client, key: str, *, write: Callable[[bytes], object], **kwargs: object
+    ) -> ObjectInfo:
+        write(payload)
+        return info
+
+    objects = S3ObjectStore(
+        plain_config(tmp_path / "coordination", coordination="postgres"),
+        coordinator=cast("S3Coordinator", SimpleNamespace(session=session)),
+        max_object_bytes=4,
+        max_total_bytes=4,
+    )
+    monkeypatch.setattr(objects, "_ready", lambda: None)
+    monkeypatch.setattr(objects, "_read", read)
+
+    def download() -> ObjectInfo:
+        return objects.materialize(
+            info.key,
+            destination,
+            expected_sha256=info.sha256,
+            expected_size_bytes=info.size_bytes,
+            expected_version_id=info.version_id,
+        )
+
+    with pytest.raises(OSError, match="lost coordination session"):
+        download()
+    assert not destination.exists()
+    assert not tuple(tmp_path.rglob(".regimex-temporary-*"))
+    lost = False
+    assert download() == info
+    assert destination.read_bytes() == payload
 
 
 def test_progressing_download_cannot_hide_the_attempt_deadline(
