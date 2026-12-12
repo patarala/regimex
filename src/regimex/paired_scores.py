@@ -17,7 +17,7 @@ from regimex.mixed_scores import (
     interval_macro_f1,
 )
 from regimex.operations import Sha256
-from regimex.score_contracts import check_bootstrap_f1
+from regimex.score_contracts import ClassScore, DirectionName, check_bootstrap_f1
 
 Score = Annotated[float, Field(strict=True, ge=0, le=1)]
 Count = Annotated[int, Field(strict=True, ge=0)]
@@ -42,6 +42,15 @@ class _Experiment(_Recorded):
     reference_source: Literal["simulator", "known_direction"] | None = None
     reference_grid_sha256: Sha256
     segment_counts: tuple[Counts, Counts, Counts]
+    segment_macro_f1: Score | None = None
+
+    @model_validator(mode="after")
+    def consistent_score(self) -> Self:
+        if self.segment_macro_f1 is not None and not isclose(
+            self.segment_macro_f1, interval_macro_f1(self.segment_counts), rel_tol=0, abs_tol=1e-12
+        ):
+            raise ValueError("Experiment interval F1 differs from its counts")
+        return self
 
     @property
     def reference_support(self) -> tuple[int, ...]:
@@ -51,6 +60,9 @@ class _Experiment(_Recorded):
 class _Metric(_Recorded):
     iou_threshold: Annotated[float, Field(ge=0.5, le=0.5, strict=True)]
     class_names: tuple[Literal["sideways"], Literal["growth"], Literal["decline"]]
+    # Older comparison inputs can carry just the matching rule and the counts.
+    macro_f1: Score | None = None
+    per_class: dict[DirectionName, ClassScore] | None = None
 
 
 class _Sampling(_Recorded):
@@ -116,14 +128,20 @@ class IntervalEvidence(_Recorded):
             check_bootstrap_f1([row.segment_counts for row in rows], interval, draws)
         elif interval is not None and self.evaluation_version != "2.3":
             raise ValueError("A sampling interval requires at least two experiments")
-        if self.segment_macro_f1 is not None and self.mixed_interval_scores is None:
-            pooled = [
-                [sum(row.segment_counts[c][i] for row in rows) for i in range(3)] for c in range(3)
-            ]
-            if not isclose(
-                self.segment_macro_f1, interval_macro_f1(pooled), rel_tol=0, abs_tol=1e-12
-            ):
+        pooled = [
+            [sum(row.segment_counts[c][i] for row in rows) for i in range(3)] for c in range(3)
+        ]
+        score = interval_macro_f1(pooled)
+        for recorded in (self.segment_macro_f1, self.segment_metrics.macro_f1):
+            if recorded is not None and not isclose(recorded, score, rel_tol=0, abs_tol=1e-12):
                 raise ValueError("Recorded overall score differs from the paired experiment counts")
+        per_class = self.segment_metrics.per_class
+        if per_class is not None:
+            for index, (tp, fp, fn) in enumerate(pooled):
+                item = per_class.get(self.segment_metrics.class_names[index])
+                expected = tp, tp + fp, tp + fn
+                if item is None or (item.matched, item.predicted, item.support) != expected:
+                    raise ValueError("Interval class totals differ from the experiment counts")
         summary = self.mixed_interval_scores
         if summary:
             summary.check_counts((row.reference_source, row.segment_counts) for row in rows)
@@ -211,6 +229,8 @@ def compare_interval_scores(
         return PairedValidationScore(status="insufficient_evidence")
     if a.scope != scope or b.scope != scope:
         return PairedValidationScore(status="insufficient_evidence")
+    # Both matching rules already require IoU 0.50 and the same three classes.
+    # The measured scores in segment_metrics can differ between the models.
     fields = (
         "dataset_sha256",
         "reference_sha256",
@@ -218,7 +238,6 @@ def compare_interval_scores(
         "reference_kind",
         "analysis_profile_sha256",
         "decoder_version",
-        "segment_metrics",
         "experiment_count",
     )
     if any(getattr(a, key) != getattr(b, key) for key in fields):

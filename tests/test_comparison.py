@@ -722,6 +722,38 @@ def test_pooled_bootstrap_can_exceed_every_experiment_macro_score(tmp_path: Path
     render_model_comparison((first, second), tmp_path / "output")
 
 
+@pytest.mark.parametrize(("score", "cached"), [(0.0, False), (0.0, True), (0.5, True)])
+def test_bootstrap_respects_classes_present_in_a_whole_experiment(
+    tmp_path: Path, score: float, cached: bool
+) -> None:
+    from test_evaluation import intervals, rows, sequences
+
+    from regimex.evaluation import report
+    from regimex.paired_scores import compare_interval_scores
+
+    targets = tuple(
+        intervals(rows(12), [(0, 12, d)]) for d in (Direction.GROWTH, Direction.DECLINE)
+    )
+    first, second = evaluation("baseline"), evaluation("tcn")
+    for item in (first, second):
+        item.update(
+            report(sequences(targets), targets, bootstrap_repetitions=2, keep_segment_draws=cached)
+        )
+    # Each draw scores exactly one or two perfect classes. Interpolation between
+    # those scores is valid for percentiles, even though no draw can score 0.5.
+    confidence = cast(dict[str, JsonValue], second["confidence_intervals"])
+    limits = cast(list[float], confidence["segment_macro_f1_percentile_interval"])
+    assert 1 / 3 < limits[0] < limits[1] < 2 / 3
+    assert compare_interval_scores(first, second).status == "available"
+    render_model_comparison((first, second), tmp_path / "measured")
+    confidence["segment_macro_f1_percentile_interval"] = [score, score]
+    if cached:
+        confidence["segment_draws_pcg64"] = [score, score]
+    assert compare_interval_scores(first, second).status == "insufficient_evidence"
+    with pytest.raises(ValueError, match="bootstrap scores"):
+        render_model_comparison((first, second), tmp_path / "inconsistent")
+
+
 @pytest.mark.parametrize(
     ("population", "metric"),
     [
@@ -956,6 +988,35 @@ def test_paired_comparison_checks_scores_against_their_population() -> None:
     for bounds in ([0.9, 0.1], [1.01, 1.1], ["0", "1"]):
         confidence["segment_macro_f1_percentile_interval"] = cast(JsonValue, bounds)
         assert compare_interval_scores(left, right).status == "insufficient_evidence"
+
+
+@pytest.mark.parametrize("damage", ["summary", "experiment", "class_counts"])
+def test_paired_comparison_checks_reported_interval_scores_against_counts(damage: str) -> None:
+    from regimex.paired_scores import compare_interval_scores
+
+    left, right = evaluation("baseline"), evaluation("tcn")
+    metrics = cast(dict[str, JsonValue], right["segment_metrics"])
+    if damage == "summary":
+        metrics["macro_f1"] = 0.0
+    elif damage == "experiment":
+        rows = cast(list[dict[str, JsonValue]], right["experiment_statistics"])
+        rows[0]["segment_macro_f1"] = 0.0
+    else:
+        # A second perfect match preserves all ratios but contradicts the experiment counts.
+        directions = cast(dict[str, dict[str, JsonValue]], metrics["per_class"])
+        directions["growth"].update(support=2, predicted=2, matched=2)
+    assert compare_interval_scores(left, right).status == "insufficient_evidence"
+
+
+def test_paired_comparison_allows_rounding_in_saved_interval_scores() -> None:
+    from regimex.paired_scores import compare_interval_scores
+
+    left, right = evaluation("baseline"), evaluation("tcn")
+    metrics = cast(dict[str, JsonValue], right["segment_metrics"])
+    rows = cast(list[dict[str, JsonValue]], right["experiment_statistics"])
+    metrics["macro_f1"] = rows[0]["segment_macro_f1"] = 1 - 5e-13
+    pair = compare_interval_scores(left, right)
+    assert pair.status == "available" and pair.scores == (1.0, 1.0)
 
 
 def test_one_model_manifest_cannot_identify_two_versions_in_a_comparison(tmp_path: Path) -> None:

@@ -43,7 +43,9 @@ from regimex.temporal import fit_tcn, predict_tcn
 from regimex.temporal_updates import fit_tcn_updates
 
 
-def fitted_updates() -> tuple[TCNBackend, FitResult, ObservationInputs]:
+def fitted_updates(
+    *, batch_size: int = 2, updates: int = 4
+) -> tuple[TCNBackend, FitResult, ObservationInputs]:
     backend = TCNBackend()
     training, validation = inputs("train"), inputs("validation")
     targets = np.repeat(np.arange(3), (24, 32, 28)).astype(np.int64)
@@ -53,7 +55,7 @@ def fitted_updates() -> tuple[TCNBackend, FitResult, ObservationInputs]:
         validation,
         parameters=TCNParameters(channels=4, dilations=(1, 2)),
         policy=FixedUpdatePolicy(
-            seeds=(11, 23), updates=4, validation_updates=(2, 4), batch_size=2
+            seeds=(11, 23), updates=updates, validation_updates=(2, updates), batch_size=batch_size
         ),
         analysis=AnalysisConfig(min_duration=4),
         runtime=TrainingRuntime(threads=1),
@@ -228,6 +230,32 @@ def test_rehashed_inconsistent_update_history_cannot_load(tmp_path: Path, damage
             value["updates"][0]["batch_in_pass"] = 100
         write_json(root / "history.json", value)
     with pytest.raises(ValueError):
+        backend.load_bundle(root, manifest_sha256=rehash(root), runtime=InferenceRuntime(threads=1))
+
+
+@pytest.mark.parametrize("damage", ["real_rows", "eligible_rows", "duplicate"])
+def test_single_sequence_updates_preserve_lengths_and_labels_across_passes(
+    tmp_path: Path, damage: str
+) -> None:
+    backend, result, _ = fitted_updates(batch_size=1, updates=5)
+    root = tmp_path / "bundle"
+    sha = backend.write_bundle(
+        result, root, provenance=provenance(result), analysis=result.predictor.analysis
+    )
+    backend.load_bundle(root, manifest_sha256=sha, runtime=InferenceRuntime(threads=1))
+    history = json.loads((root / "history.json").read_bytes())
+    updates = history["updates"]
+    if damage == "duplicate":
+        # A partial pass cannot draw the same unique sequence twice.
+        first, second = updates[3:5]
+        second.update(real_rows=first["real_rows"], eligible_rows=first["eligible_rows"])
+    else:
+        # Keep the totals and longest sequence unchanged in the first complete pass.
+        short, medium, _ = sorted(updates[:3], key=lambda row: row["real_rows"])
+        short[damage] += 1
+        medium[damage] -= 1
+    write_json(root / "history.json", history)
+    with pytest.raises(ValueError, match="training population"):
         backend.load_bundle(root, manifest_sha256=rehash(root), runtime=InferenceRuntime(threads=1))
 
 
