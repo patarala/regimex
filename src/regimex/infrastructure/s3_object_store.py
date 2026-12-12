@@ -835,10 +835,7 @@ class S3ObjectStore:
             raise ValueError(
                 "materialization destination must be outside the S3 coordination directory"
             )
-        with (
-            self._access(shared=True, checkpoint=checkpoint),
-            _local_parent(destination, create=True) as (parent, name),
-        ):
+        with _local_parent(destination, create=True) as (parent, name):
             try:
                 os.stat(name, dir_fd=parent, follow_symlinks=False)
             except FileNotFoundError:
@@ -846,13 +843,16 @@ class S3ObjectStore:
             else:
                 raise ObjectConflictError("materialization destination already exists")
             with _temporary_file(parent) as (temporary, temporary_name):
-                info = self._read(
-                    self._ready(),
-                    key,
-                    write=lambda block: _write_all(temporary, block),
-                    materialized_size=expected_size_bytes,
-                    checkpoint=checkpoint,
-                )
+                # Exiting _access checks that the database session survived the download.
+                # Keep the copy private until that check and payload verification succeed.
+                with self._access(shared=True, checkpoint=checkpoint):
+                    info = self._read(
+                        self._ready(),
+                        key,
+                        write=lambda block: _write_all(temporary, block),
+                        materialized_size=expected_size_bytes,
+                        checkpoint=checkpoint,
+                    )
                 if expected_version_id is not None and info.version_id != expected_version_id:
                     raise ObjectIntegrityError(
                         "object generation differs from its committed metadata"
