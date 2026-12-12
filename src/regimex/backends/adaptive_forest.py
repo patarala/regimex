@@ -132,11 +132,13 @@ def features(
     *,
     partition: PartitionRule = _greedy_partitions,
     legacy_prices: bool = False,
+    require_prints: bool = True,
 ) -> Floats:
     """Extract a row at each original step, keeping each available block independent."""
     result = np.zeros((len(rows), _WIDTH))
     scale = float(np.log1p(config.minimum_relative_change))
-    for start, log_price, prefix, noise in price_blocks(rows, config, legacy_prices=legacy_prices):
+    blocks = price_blocks(rows, config, legacy_prices=legacy_prices, require_prints=require_prints)
+    for start, log_price, prefix, noise in blocks:
         try:
             variance = noise**2
         except OverflowError:

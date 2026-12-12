@@ -25,7 +25,7 @@ from regimex.backends.routed_experts import (
     temporal_network,
 )
 from regimex.backends.routed_forest import (
-    RoutedFeatureVersion,
+    CURRENT_ROUTED_FEATURES,
     UtilityForest,
     action_utilities,
     router_features,
@@ -238,7 +238,7 @@ def fit(
         )
     torch.use_deterministic_algorithms(True)
     expert, calibration = calibration_split(training)
-    feature_version = RoutedFeatureVersion.BLOCK_GRID
+    feature_version = CURRENT_ROUTED_FEATURES
     segments = SegmentTable.prepare(
         expert.observations, analysis, check_budget, feature_version=feature_version.segment_version
     )

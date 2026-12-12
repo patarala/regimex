@@ -279,10 +279,10 @@ intervals with the same direction. A randomized regression forest learns to
 predict those scores from price changes and the two branches' confidence and
 disagreement. Each calibration group contributes equal total weight.
 
-New fits use `routed-temporal-segment/1.2`, which uses the same block-relative
-cuts as Segment MoE. Since version 1.1 the router computes relative log-price
-changes directly so changing price units preserves small movements near its
-threshold. Bundles with version `1.0`, including
+New fits use `routed-temporal-segment/1.3`. Its segment branch uses the same
+cuts and execution evidence as Segment MoE. Since version 1.1 the router
+computes relative log-price changes directly so changing price units preserves
+small movements near its threshold. Bundles with version `1.0`, including
 historical portable imports, retain their original differences of log prices.
 
 A routed model can include a neural correction fitted to a frozen parent.
@@ -334,10 +334,18 @@ then considers its two sides separately. **Multiscale** fits a sequence of
 spans at three boundary penalties. It measures the slope both with and without
 an adjustment for a shift in the price level.
 
-Multiscale forest 1.3, Segment MoE 1.4 and routed features 1.2 number candidate
-cuts from the start of each available block. Prepending a gap leaves the
-candidates unchanged within that block. For example, a 64-step reversal with
-a minimum duration of 32 steps retains its only possible cut at step 32.
+Both forests and the segment expert require enough independent prices to fit
+a trend. For example, one execution every 16 steps can fill 48 steps with
+three observed prices and 45 carried closes. At the default minimum of four
+observations, the block keeps all 48 steps and contributes no directional
+evidence. Unknown trade totals alone do
+not invalidate a published price. This rule starts with feature versions
+1.2 for Greedy, 1.4 for Multiscale, 1.5 for Segment MoE and 1.3 for routed models.
+
+Starting with Multiscale 1.3, Segment MoE 1.4 and routed features 1.2, the
+search numbers cuts from the start of each available block. Prepending a gap
+leaves the candidates unchanged within that block. For example, a 64-step
+reversal with a 32-step minimum retains its only possible cut at step 32.
 The search checks every position for up to 192 candidates. For longer blocks
 it checks at most 512 positions, including the earliest and latest possible
 cuts. If prices are missing, the search moves each candidate to the nearest

@@ -14,6 +14,7 @@ from torch import Tensor, nn
 from regimex.backends import ROUTED_EXPERTS_VERSION
 from regimex.backends.price_segments import PriceBlock, observed_prices
 from regimex.backends.routed_forest import (
+    CURRENT_ROUTED_FEATURES,
     RoutedFeatureVersion,
     RouterCalibration,
     UtilityForest,
@@ -150,7 +151,7 @@ class InstrumentFeatures:
 class ExpertPreprocessing:
     segment: BlockScale
     temporal: TemporalPreprocessor
-    feature_version: RoutedFeatureVersion = RoutedFeatureVersion.BLOCK_GRID
+    feature_version: RoutedFeatureVersion = CURRENT_ROUTED_FEATURES
 
     def instruments(
         self,

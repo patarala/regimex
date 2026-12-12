@@ -22,7 +22,11 @@ from regimex.backends.epoch_history import (
     ValidationRecord,
     validate_epoch_selection,
 )
-from regimex.backends.segment_moe_features import SegmentFeatureVersion, segment_features
+from regimex.backends.segment_moe_features import (
+    CURRENT_SEGMENT_FEATURES,
+    SegmentFeatureVersion,
+    segment_features,
+)
 from regimex.backends.segment_moe_layout import (
     BLOCK_FEATURE_COUNT,
     CONTEXT_LENGTH,
@@ -128,7 +132,7 @@ class SegmentTable:
         config: AnalysisConfig,
         check_budget: Callable[[], None] | None = None,
         *,
-        feature_version: SegmentFeatureVersion = SegmentFeatureVersion.BLOCK_GRID,
+        feature_version: SegmentFeatureVersion = CURRENT_SEGMENT_FEATURES,
     ) -> SegmentTable:
         require_observation_inputs(inputs)
         spans, contexts, blocks = [], [], []
@@ -198,7 +202,7 @@ class SegmentMoEPredictor:
     model: SegmentMoE
     scale: BlockScale
     configuration: Configuration
-    feature_version: SegmentFeatureVersion = SegmentFeatureVersion.BLOCK_GRID
+    feature_version: SegmentFeatureVersion = CURRENT_SEGMENT_FEATURES
     architecture_id = SEGMENT_MOE_ID
     implementation_version = VERSION
     class_names = DIRECTION_NAMES

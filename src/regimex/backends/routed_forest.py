@@ -31,12 +31,18 @@ class RoutedFeatureVersion(StrEnum):
     LOG_DIFFERENCES = "routed-temporal-segment/1.0"
     STABLE_LOG_RATIOS = "routed-temporal-segment/1.1"
     BLOCK_GRID = "routed-temporal-segment/1.2"
+    EXECUTION_SUPPORT = "routed-temporal-segment/1.3"
 
     @property
     def segment_version(self) -> SegmentFeatureVersion:
+        if self == self.EXECUTION_SUPPORT:
+            return SegmentFeatureVersion.EXECUTION_SUPPORT
         if self == self.BLOCK_GRID:
             return SegmentFeatureVersion.BLOCK_GRID
         return SegmentFeatureVersion.STABLE_LOG_RATIOS
+
+
+CURRENT_ROUTED_FEATURES = RoutedFeatureVersion.EXECUTION_SUPPORT
 
 
 def router_features(

@@ -194,7 +194,9 @@ def test_routed_grid_follows_the_fitted_experts_on_both_price_paths() -> None:
     temporal, _ = fit_preprocessing(sequence)
     for version in RoutedFeatureVersion:
         expected = (
-            [[33, 65], [65, 97]] if version == RoutedFeatureVersion.BLOCK_GRID else [[33, 97]]
+            [[33, 65], [65, 97]]
+            if version in (RoutedFeatureVersion.BLOCK_GRID, RoutedFeatureVersion.EXECUTION_SUPPORT)
+            else [[33, 97]]
         )
         transform = ExpertPreprocessing(scale, temporal, version)
         for share in (False, True):
@@ -235,7 +237,7 @@ def test_router_utility_and_checkpoint_reload(tmp_path: Path) -> None:
         fit, tmp_path / "bundle", provenance=fit_provenance, analysis=fit.predictor.analysis
     )
     restored = backend.load_bundle(tmp_path / "bundle", manifest_sha256=digest, runtime=runtime)
-    assert restored.feature_version == RoutedFeatureVersion.BLOCK_GRID
+    assert restored.feature_version == RoutedFeatureVersion.EXECUTION_SUPPORT
     history_path = tmp_path / "bundle/history.json"
     history = json.loads(history_path.read_bytes())
     assert history["selected_router"] == restored.forest.calibration_summary(2, params).model_dump()

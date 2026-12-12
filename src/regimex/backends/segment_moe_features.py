@@ -30,6 +30,7 @@ class SegmentFeatureVersion(StrEnum):
     INCLUSIVE_COVERAGE = "segment-moe/1.2"
     STABLE_LOG_RATIOS = "segment-moe/1.3"
     BLOCK_GRID = "segment-moe/1.4"
+    EXECUTION_SUPPORT = "segment-moe/1.5"
 
     @property
     def partition_policy(self) -> PartitionPolicy:
@@ -48,6 +49,9 @@ class SegmentFeatureVersion(StrEnum):
             return cls(value)
         except ValueError as exc:
             raise ValueError(f"unsupported Segment MoE feature layout {value!r}") from exc
+
+
+CURRENT_SEGMENT_FEATURES = SegmentFeatureVersion.EXECUTION_SUPPORT
 
 
 def _block_evidence(values: Floats, version: SegmentFeatureVersion) -> Float32Array:
@@ -89,12 +93,13 @@ def segment_features(
     rows: tuple[Observation, ...],
     config: AnalysisConfig,
     *,
-    version: SegmentFeatureVersion | str = SegmentFeatureVersion.BLOCK_GRID,
+    version: SegmentFeatureVersion | str = CURRENT_SEGMENT_FEATURES,
 ) -> tuple[NDArray[np.int64], Float32Array, Float32Array]:
     """Return original-grid spans, adjacent-piece evidence and block evidence per span."""
     legacy_prices = version not in (
         SegmentFeatureVersion.STABLE_LOG_RATIOS,
         SegmentFeatureVersion.BLOCK_GRID,
+        SegmentFeatureVersion.EXECUTION_SUPPORT,
     )
     prices = observed_prices(rows, config, legacy_prices=legacy_prices)
     return segment_features_from_blocks(prices, config, version=version)
@@ -104,13 +109,16 @@ def segment_features_from_blocks(
     price_series: Iterable[PriceBlock],
     config: AnalysisConfig,
     *,
-    version: SegmentFeatureVersion | str = SegmentFeatureVersion.BLOCK_GRID,
+    version: SegmentFeatureVersion | str = CURRENT_SEGMENT_FEATURES,
 ) -> tuple[NDArray[np.int64], Float32Array, Float32Array]:
     version = SegmentFeatureVersion(version)
     spans = []
     contexts = []
     blocks = []
-    for start, prices, prefix, noise in profile_blocks(price_series, config):
+    profiles = profile_blocks(
+        price_series, config, require_prints=version == SegmentFeatureVersion.EXECUTION_SUPPORT
+    )
+    for start, prices, prefix, noise in profiles:
         cuts = profile_partition(
             prefix,
             start,

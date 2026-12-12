@@ -32,7 +32,7 @@ _MEASURES = (
     "next_fit",
 )
 FEATURE_NAMES = tuple(f"scale_{scale:g}_{name}" for scale in _SCALES for name in _MEASURES)
-FEATURE_VERSION = "adaptive-multiscale/1.3"
+FEATURE_VERSION = "adaptive-multiscale/1.4"
 LEGACY_FEATURE_VERSION = "adaptive-multiscale/1.0"
 
 
@@ -370,11 +370,13 @@ def features(
     *,
     policy: PartitionPolicy = PartitionPolicy.BLOCK_GRID,
     legacy_prices: bool = False,
+    require_prints: bool = True,
 ) -> Floats:
     """Describe each step from observed prices in its own instrument and available block."""
     output = np.zeros((len(rows), len(FEATURE_NAMES)))
     scale = math.log1p(config.minimum_relative_change)
-    for start, values, prefix, noise in price_blocks(rows, config, legacy_prices=legacy_prices):
+    blocks = price_blocks(rows, config, legacy_prices=legacy_prices, require_prints=require_prints)
+    for start, values, prefix, noise in blocks:
         measures = {}
         partitions = _partitions(prefix, start, config, noise, _SCALES, policy=policy)
         for level, cuts in enumerate(partitions):

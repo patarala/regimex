@@ -10,6 +10,7 @@ from numpy.typing import NDArray
 from regimex.contracts import Observation
 from regimex.directions import AnalysisConfig, observation_availability
 from regimex.features import log_price_changes
+from regimex.observation_availability import known_no_executions
 
 Floats = NDArray[np.float64]
 Ints = NDArray[np.int64]
@@ -42,22 +43,38 @@ def observed_prices(
         else:
             log_price = log_price_changes(raw, float(raw[first]))
             diff = log_price_changes(raw[1:], raw[:-1])
-        flags = no_executions[start:stop] if no_executions is not None else None
+        flags = (
+            no_executions[start:stop]
+            if no_executions is not None
+            else bytes(known_no_executions(row) for row in rows[start:stop])
+        )
         yield PriceBlock(start, log_price, diff, flags)
 
 
 def price_blocks(
-    rows: tuple[Observation, ...], config: AnalysisConfig, *, legacy_prices: bool = False
+    rows: tuple[Observation, ...],
+    config: AnalysisConfig,
+    *,
+    legacy_prices: bool = False,
+    require_prints: bool = False,
 ) -> Iterator[tuple[int, Floats, Floats, float]]:
-    return profile_blocks(observed_prices(rows, config, legacy_prices=legacy_prices), config)
+    prices = observed_prices(rows, config, legacy_prices=legacy_prices)
+    return profile_blocks(prices, config, require_prints=require_prints)
 
 
 def profile_blocks(
-    blocks: Iterable[PriceBlock], config: AnalysisConfig
+    blocks: Iterable[PriceBlock], config: AnalysisConfig, *, require_prints: bool = False
 ) -> Iterator[tuple[int, Floats, Floats, float]]:
     """Prepare line-fit moments and noise for segment partitioning."""
-    for start, log_price, diff, _ in blocks:
+    for start, log_price, diff, no_executions in blocks:
         present = np.isfinite(log_price)
+        if require_prints and no_executions is not None and b"\x01" in no_executions:
+            measured = present & ~np.frombuffer(no_executions, dtype=np.bool_)
+            if np.count_nonzero(measured) < config.minimum_observations:
+                # The close is available, but repeats without a trade cannot
+                # support a slope. Keep gaps and the shared TCN input intact.
+                log_price = np.where(present, 0.0, np.nan)
+                diff = np.diff(log_price)
         size = len(log_price)
         x = np.arange(size, dtype=np.float64) * present
         y = np.where(present, log_price, 0.0)
