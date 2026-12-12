@@ -124,11 +124,14 @@ def run_analysis(
     assert operation.attempt_token is not None
     token = operation.attempt_token
     try:
-        with AttemptSupervisor(
-            lambda stage: service.repository.heartbeat_operation(operation_id, token, stage),
-            heartbeat_seconds=service.heartbeat_seconds,
-            time_budget_seconds=service.time_budget_seconds,
-        ) as heartbeat:
+        with (
+            service.repository.attempt_heartbeat(operation_id, token) as renew,
+            AttemptSupervisor(
+                renew,
+                heartbeat_seconds=service.heartbeat_seconds,
+                time_budget_seconds=service.time_budget_seconds,
+            ) as heartbeat,
+        ):
             analysis, snapshot, model = service.repository.analysis_inputs(operation_id)
             if analysis.operation.attempt_token != token:
                 raise StaleAttempt()

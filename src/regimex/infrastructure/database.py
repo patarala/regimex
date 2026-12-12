@@ -312,17 +312,24 @@ class DatabaseRepository:
         ) as connection:
             yield connection
 
-    @contextmanager
-    def connection(
-        self, *, heartbeat: bool = False
-    ) -> Iterator[psycopg.Connection[tuple[object, ...]]]:
-        connect = HeartbeatConnection.connect if heartbeat else psycopg.connect
-        with connect(
+    def _connect[Session: psycopg.Connection[tuple[object, ...]]](
+        self, connect: Callable[..., Session]
+    ) -> Session:
+        return connect(
             self._dsn,
             options=_connection_options(self.schema),
             application_name=service_application_name(self.schema),
             connect_timeout=5,
-        ) as connection:
+        )
+
+    @contextmanager
+    def connection(
+        self, *, heartbeat: bool = False
+    ) -> Iterator[psycopg.Connection[tuple[object, ...]]]:
+        connect: Callable[..., psycopg.Connection[tuple[object, ...]]] = (
+            HeartbeatConnection.connect if heartbeat else psycopg.connect
+        )
+        with self._connect(connect) as connection:
             read_sessions.require_ready(connection)
             connection.autocommit = False
             yield connection
@@ -1486,15 +1493,53 @@ class DatabaseRepository:
             self._save(connection, operation)
             return operation
 
+    @contextmanager
+    def attempt_heartbeat(
+        self, operation_id: UUID, token: UUID
+    ) -> Iterator[Callable[[str], Operation]]:
+        """Reuse one session for serialized renewals, with no locks between stages."""
+        connection: HeartbeatConnection | None = None
+        active = True
+
+        def ready() -> HeartbeatConnection:
+            nonlocal connection
+            if not active:
+                raise RuntimeError("The heartbeat session has ended.")
+            if connection is not None:
+                try:
+                    connection.start_renewal()
+                    read_sessions.require_ready(connection)
+                    return connection
+                except psycopg.OperationalError:
+                    # Replace a disconnected idle socket only before any writes.
+                    if not connection.closed or connection.timed_out:
+                        raise
+            # Connect inside the supervisor's wall-time budget.
+            connection = self._connect(HeartbeatConnection.connect)
+            read_sessions.require_ready(connection)
+            return connection
+
+        def renew(stage: str) -> Operation:
+            session = ready()
+            with session.transaction():
+                operation = self._operation(session, operation_id, lock=True)
+                try:
+                    operation = heartbeat(operation, token, stage, self._now(session, operation))
+                except ValueError as exc:
+                    raise StaleAttempt() from exc
+                self._save(session, operation)
+                return operation
+
+        try:
+            yield renew
+        finally:
+            active = False
+            if connection is not None:
+                connection.close()
+
     def heartbeat_operation(self, operation_id: UUID, token: UUID, stage: str) -> Operation:
-        with self.connection(heartbeat=True) as connection:
-            operation = self._operation(connection, operation_id, lock=True)
-            try:
-                operation = heartbeat(operation, token, stage, self._now(connection, operation))
-            except ValueError as exc:
-                raise StaleAttempt() from exc
-            self._save(connection, operation)
-            return operation
+        with self.attempt_heartbeat(operation_id, token) as renew:
+            return renew(stage)
 
     def get_analysis_report(
         self, principal: Principal, analysis_id: UUID

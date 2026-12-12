@@ -861,6 +861,132 @@ def test_cancelled_and_recovered_attempts_cannot_commit(repository: DatabaseRepo
     assert _counts(repository) == (1, 2)
 
 
+def test_attempt_heartbeat_reuses_only_an_idle_session_and_commits_each_stage(
+    repository: DatabaseRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import psycopg
+
+    from regimex.infrastructure.heartbeat_connection import HeartbeatConnection
+
+    operation_id = _submit(repository)
+    attempt = repository.claim_operation(operation_id)
+    assert attempt is not None and attempt.attempt_token is not None
+    connections: list[HeartbeatConnection] = []
+    save = repository._save
+
+    def observe(connection: psycopg.Connection[tuple[object, ...]], value: Operation) -> None:
+        if isinstance(connection, HeartbeatConnection):
+            connections.append(connection)
+        save(connection, value)
+
+    monkeypatch.setattr(repository, "_save", observe)
+    with repository.attempt_heartbeat(operation_id, attempt.attempt_token) as renew:
+        first = renew("loading")
+        assert repository.get_operation_internal(operation_id) == first
+        assert connections[0].info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+        # Simulate a long computation without sleeping through the transaction timeout.
+        connections[0]._deadline = 0.0
+        with ThreadPoolExecutor(max_workers=1) as background:
+            second = background.submit(renew, "predicting").result(timeout=5)
+        assert repository.get_operation_internal(operation_id) == second
+        repository.cancel_operation(_principal(), operation_id)
+        assert renew("rendering").state == "cancel_requested"
+    assert len(connections) == 3 and len(set(connections)) == 1
+    assert connections[0].closed
+
+
+def test_attempt_heartbeat_replaces_an_idle_connection_lost_before_a_write(
+    repository: DatabaseRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import psycopg
+
+    from regimex.infrastructure import read_sessions
+    from regimex.infrastructure.heartbeat_connection import HeartbeatConnection
+
+    operation_id = _submit(repository)
+    attempt = repository.claim_operation(operation_id)
+    assert attempt is not None and attempt.attempt_token is not None
+    ready = read_sessions.require_ready
+    sessions: list[HeartbeatConnection] = []
+
+    def check(connection: read_sessions.Connection) -> None:
+        if isinstance(connection, HeartbeatConnection):
+            sessions.append(connection)
+            if len(sessions) == 2:
+                connection.close()
+                raise psycopg.OperationalError("idle connection lost")
+        ready(connection)
+
+    monkeypatch.setattr(read_sessions, "require_ready", check)
+    with repository.attempt_heartbeat(operation_id, attempt.attempt_token) as renew:
+        renew("loading")
+        second = renew("predicting")
+    assert repository.get_operation_internal(operation_id) == second
+    assert len(sessions) == 3 and sessions[0] is sessions[1] and sessions[1] is not sessions[2]
+    assert all(session.closed for session in sessions)
+
+
+@pytest.mark.parametrize("used", [False, True])
+def test_attempt_heartbeat_cannot_reopen_after_its_supervisor_exits(
+    repository: DatabaseRepository, used: bool
+) -> None:
+    operation_id = _submit(repository)
+    attempt = repository.claim_operation(operation_id)
+    assert attempt is not None and attempt.attempt_token is not None
+    with repository.attempt_heartbeat(operation_id, attempt.attempt_token) as renew:
+        if used:
+            renew("loading")
+    with pytest.raises(RuntimeError, match="heartbeat session has ended"):
+        renew("predicting")
+
+
+def test_attempt_heartbeat_rechecks_restore_and_attempt_ownership(
+    repository: DatabaseRepository,
+) -> None:
+    operation_id = _submit(repository)
+    attempt = repository.claim_operation(operation_id)
+    assert attempt is not None and attempt.attempt_token is not None
+    with repository.attempt_heartbeat(operation_id, attempt.attempt_token) as renew:
+        renew("loading")
+        repository.recover_operations(stale_after=timedelta())
+        with pytest.raises(StaleAttempt):
+            renew("predicting")
+    replacement = repository.claim_operation(operation_id)
+    assert replacement is not None and replacement.attempt_token is not None
+    with repository.attempt_heartbeat(operation_id, replacement.attempt_token) as renew:
+        renew("loading")
+        with repository.connection() as connection:
+            connection.execute("DELETE FROM regimex_restore_state")
+        with pytest.raises(ServiceError) as error:
+            renew("predicting")
+        assert error.value.code == "restore_incomplete"
+
+
+def test_attempt_heartbeat_does_not_replay_an_interrupted_write(
+    repository: DatabaseRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import psycopg
+
+    operation_id = _submit(repository)
+    attempt = repository.claim_operation(operation_id)
+    assert attempt is not None and attempt.attempt_token is not None
+    save = repository._save
+    writes = 0
+
+    def interrupt(connection: psycopg.Connection[tuple[object, ...]], value: Operation) -> None:
+        nonlocal writes
+        writes += 1
+        save(connection, value)
+        raise psycopg.OperationalError("interrupted")
+
+    with repository.attempt_heartbeat(operation_id, attempt.attempt_token) as renew:
+        first = renew("loading")
+        monkeypatch.setattr(repository, "_save", interrupt)
+        with pytest.raises(psycopg.OperationalError, match="interrupted"):
+            renew("predicting")
+    assert writes == 1 and repository.get_operation_internal(operation_id) == first
+
+
 def test_lease_uses_database_time_when_api_worker_and_maintenance_clocks_differ(
     repository: DatabaseRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

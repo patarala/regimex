@@ -100,5 +100,7 @@ def test_deadline_covers_commit_and_discards_expired_transaction(
     connection = HeartbeatConnection.connect(database_dsn, connect_timeout=2)
     with pytest.raises(psycopg.OperationalError, match="timed out"), connection:
         assert connection.execute("SELECT 1").fetchone() == (1,)
+        with pytest.raises(psycopg.ProgrammingError, match="still in progress"):
+            connection.start_renewal()
         time.sleep(0.15)
     assert connection.closed

@@ -144,6 +144,11 @@ If requests slow down while workers are idle, inspect the API and PostgreSQL.
 Group timings by `predictor_reused` to distinguish a fresh model load from
 a warm prediction. [Analysis timings](analysis-timings.md) · [Load testing](load-testing.md)
 
+Allow one PostgreSQL heartbeat connection per active analysis in addition to
+the queue and storage connections. Each renewal checks readiness, locks the
+operation and commits separately. The worker holds no heartbeat transaction
+while running the model. It closes the connection when the attempt ends.
+
 The API bounds its active requests, waiting requests and open connections. It
 keeps separate capacity for readiness checks and reuses PostgreSQL connections
 for reads. Each request still checks ownership and session revocation.
