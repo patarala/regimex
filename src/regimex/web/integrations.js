@@ -154,7 +154,7 @@ export function createIntegrations({session, navigate}) {
     $("connection-owner").textContent = selection.owner_id;
     $("connection-source").textContent = selection.source_namespace;
     $("connection-id").textContent = selection.integration_id;
-    $("connection-verify-url").textContent = location.origin + "/api/v1/connection";
+    $("connection-verify-url").replaceChildren(location.origin, document.createElement("wbr"), "/api/v1/connection");
     $("connection-toggle").textContent = selection.enabled ? "Pause connection" : "Resume connection";
     $("connection-key-details").hidden = !selection.enabled;
     $("connection-paused").hidden = selection.enabled;

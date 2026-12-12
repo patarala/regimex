@@ -380,6 +380,9 @@ p {
   grid-column: 1 / -1;
   color: var(--muted);
 }
+#connection-setup {
+  container-type: inline-size;
+}
 .connection-facts {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -392,6 +395,21 @@ p {
   margin: 0;
   overflow-wrap: anywhere;
   user-select: all;
+}
+#connection-id, #connection-verify-url {
+  font: 13px/1.5 ui-monospace, monospace;
+}
+@container (max-width: 31rem) {
+  .connection-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .connection-facts dt {
+    font-size: 13px;
+  }
+  .connection-facts dd + dt {
+    margin-top: 8px;
+  }
 }
 .hint.error {
   color: var(--danger);

@@ -211,6 +211,12 @@ def test_keyboard_key_handoff_and_backend_setup(browser: Any, width: int) -> Non
         page.get_by_text("Backend setup", exact=True).press("Enter")
         expect(page.locator("#connection-verify-url")).to_have_text(ORIGIN + "/api/v1/connection")
         expect(page.locator("#connection-id")).to_have_text(connection_id)
+        if width == 320:
+            for value in ("#connection-id", "#connection-verify-url"):
+                assert page.locator(value).evaluate(
+                    """el => el.clientHeight <= 2 * parseFloat(getComputedStyle(el).lineHeight)
+                        && el.scrollWidth <= el.clientWidth"""
+                )
         summary = page.get_by_text("Create service key", exact=True)
         summary.press("Enter")
         page.get_by_label("Key name").fill(str(key["name"]))
