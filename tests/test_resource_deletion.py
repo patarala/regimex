@@ -612,14 +612,65 @@ def test_missing_local_storage_does_not_confirm_a_reviewed_deletion(
     root = tmp_path / "objects"
     moved = root.rename(tmp_path / "offline-volume")
     try:
-        receipt = deleter.apply(owner, preview.plan_id, expected_sha256=preview.sha256)
-        assert receipt.state == "pending" and receipt.pending_bytes == snapshot.object.size_bytes
+        with pytest.raises(Conflict, match="storage volume"):
+            deleter.apply(owner, preview.plan_id, expected_sha256=preview.sha256)
+        assert database.get_snapshot(owner, snapshot.snapshot_id) == snapshot
+        assert not deleter.list_pending(owner)
     finally:
         moved.rename(root)
     assert value.store.stat(snapshot.object.key) == snapshot.object
     assert (
         deleter.apply(owner, preview.plan_id, expected_sha256=preview.sha256).state == "completed"
     )
+
+
+@pytest.mark.parametrize("when", ["before_preview", "after_preview", "pending"])
+def test_recreated_volume_with_a_sibling_cannot_release_offline_payloads(
+    database: DatabaseRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    original = service(database, tmp_path)
+    owner = principal()
+    snapshot = original.create_snapshot(owner, export())
+    controller = deletion(original)
+    if when != "before_preview":
+        preview = controller.preview(owner, "experiment", snapshot.snapshot_id)
+
+    def fail(info: ObjectInfo) -> None:
+        raise OSError("storage temporarily unavailable")
+
+    if when == "pending":
+        with monkeypatch.context() as patch:
+            patch.setattr(original.store, "delete_version", fail)
+            pending = controller.apply(owner, preview.plan_id, expected_sha256=preview.sha256)
+            assert pending.state == "pending"
+
+    root = tmp_path / "objects"
+    offline = root.rename(tmp_path / "offline")
+    replacement = service(database, tmp_path)
+    sibling = tmp_path / "sibling"
+    sibling.write_bytes(b"other")
+    replacement.store.put(
+        str(Path(snapshot.object.key).with_name("sibling")),
+        sibling,
+        expected_sha256=hashlib.sha256(b"other").hexdigest(),
+    )
+    wrong = deletion(replacement)
+    if when == "before_preview":
+        preview = wrong.preview(owner, "experiment", snapshot.snapshot_id)
+    usage = original.storage_usage(owner)
+    with pytest.raises(Conflict, match=r"[Ss]torage"):
+        wrong.apply(owner, preview.plan_id, expected_sha256=preview.sha256)
+    assert original.storage_usage(owner) == usage
+    assert (offline / snapshot.object.key).exists()
+    root.rename(tmp_path / "replacement")
+    offline.rename(root)
+    if when == "before_preview":
+        preview = controller.preview(owner, "experiment", snapshot.snapshot_id)
+    assert (
+        controller.apply(owner, preview.plan_id, expected_sha256=preview.sha256).state
+        == "completed"
+    )
+    assert original.storage_usage(owner).reserved_bytes == 0
 
 
 def test_snapshot_replay_is_serialized_with_confirmed_deletion(

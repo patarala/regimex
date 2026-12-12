@@ -6,6 +6,7 @@ from uuid import UUID
 
 from regimex.deletion_contracts import DeletionKind, DeletionPreview, DeletionReceipt
 from regimex.infrastructure.object_store import (
+    LocalObjectStore,
     ObjectConflictError,
     ObjectInfo,
     ObjectIntegrityError,
@@ -73,7 +74,7 @@ class DeletionService:
                 with connection.transaction():
                     # The tombstone must reach durable storage before removing the payload.
                     connection.execute("SET LOCAL synchronous_commit=on")
-                    plan = self.repository.apply_metadata(
+                    plan, first_apply = self.repository.apply_metadata(
                         connection,
                         principal,
                         plan_id,
@@ -85,6 +86,16 @@ class DeletionService:
                     pending = self.repository.pending_objects(connection, principal, plan)
                     if pending and plan.store_scope_id != self.store.scope_id:
                         raise Conflict("Pending deletion belongs to another storage location.")
+                    if first_apply and pending and isinstance(self.store, LocalObjectStore):
+                        # Only a retry can legitimately find a file already removed. A new
+                        # preview might have been issued while the real volume was offline.
+                        try:
+                            self.store.require_local_generations(pending)
+                        except (OSError, ValueError) as exc:
+                            raise Conflict(
+                                "Local storage differs from the reviewed files. "
+                                "Check the storage volume before retrying."
+                            ) from exc
             except (ForeignKeyViolation, UniqueViolation) as exc:
                 raise Conflict(
                     "Resource references changed; review a new deletion preview."

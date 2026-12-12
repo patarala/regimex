@@ -589,6 +589,7 @@ class S3ObjectStore:
         *,
         expected_sha256: str,
         checkpoint: Callable[[], None] | None = None,
+        before_publish: Callable[[], None] | None = None,
     ) -> ObjectInfo:
         self._full_key(key)
         _check_digest(expected_sha256)
@@ -612,6 +613,10 @@ class S3ObjectStore:
                 )
             if digest != expected_sha256:
                 raise ObjectIntegrityError("upload source SHA-256 mismatch")
+            # The namespace or per-key lock now excludes removal. Verify the
+            # application writer before reserving provider capacity or sending bytes.
+            if before_publish is not None:
+                before_publish()
             if self.coordinator is not None:
                 assert connection is not None
                 return self._put_reserved(

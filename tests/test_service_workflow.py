@@ -1723,9 +1723,14 @@ def test_cancellation_after_report_upload_cannot_publish_result_or_report(
         *,
         expected_sha256: str,
         checkpoint: Callable[[], None] | None = None,
+        before_publish: Callable[[], None] | None = None,
     ) -> ObjectInfo:
         info = original_put(
-            key, source_path, expected_sha256=expected_sha256, checkpoint=checkpoint
+            key,
+            source_path,
+            expected_sha256=expected_sha256,
+            checkpoint=checkpoint,
+            before_publish=before_publish,
         )
         if key.startswith("reports/"):
             assert process is None or process.session is not None
