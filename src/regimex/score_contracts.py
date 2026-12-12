@@ -55,19 +55,38 @@ def check_bootstrap_f1(
         return
     classes = len(experiments[0])
     minimum, maximum = [1.0] * classes, [0.0] * classes
+    supports: set[frozenset[int]] = set()
     # Within each class, pooling averages F1 with the denominators as weights.
-    # The weights differ by class, so bounding the experiment macro scores is unsafe.
+    # An absent class has zero weight and cannot dilute a present class's score.
     for counts in experiments:
+        present = set()
         for i, (tp, fp, fn) in enumerate(counts):
             denominator = 2 * tp + fp + fn
-            score = 2 * tp / denominator if denominator else 0.0
+            if not denominator:
+                continue
+            present.add(i)
+            score = 2 * tp / denominator
             minimum[i] = min(minimum[i], score)
             maximum[i] = max(maximum[i], score)
-    low, high = sum(minimum) / classes - 1e-12, sum(maximum) / classes + 1e-12
+        # A nonempty draw contains the union of its experiments' classes.
+        # There are at most eight such sets for the three directions.
+        support = frozenset(present)
+        if support not in supports:
+            supports |= {other | support for other in supports}
+            supports.add(support)
+
+    ranges = [
+        (
+            sum(minimum[i] for i in support) / classes - 1e-12,
+            sum(maximum[i] for i in support) / classes + 1e-12,
+        )
+        for support in supports
+    ]
+    # An interpolated percentile can lie between two attainable ranges.
     if (
-        interval[0] < low
-        or interval[1] > high
-        or any(not low <= score <= high for score in draws or ())
+        interval[0] < min(low for low, _ in ranges)
+        or interval[1] > max(high for _, high in ranges)
+        or any(not any(low <= score <= high for low, high in ranges) for score in draws or ())
     ):
         raise ValueError("bootstrap scores exceed the range allowed by experiment counts")
 

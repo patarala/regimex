@@ -81,6 +81,12 @@ theorem allZero (xs : List α) (f : α → Nat) :
     rw [← ih]
     omega
 
+-- For each class, take d = 2*TP + FP + FN. A draw's supported classes
+-- are the union of the class sets contributed by its sampled experiments.
+theorem sampledSupport (xs : List α) (d : α → Nat) :
+    total d xs ≠ 0 ↔ ∃ x ∈ xs, d x ≠ 0 := by
+  simp [ne_eq, allZero]
+
 -- Used separately for hits, point reference support and boundary denominators.
 -- A uniformly present or absent quantity keeps that status in any nonempty draw.
 theorem consistentSupport (x : α) (xs : List α) (f : α → Nat) (first : Nat)
