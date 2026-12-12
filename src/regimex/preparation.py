@@ -58,6 +58,12 @@ class PreparationRequest(StrictModel):
     )
 
 
+def _mixed_request(fields: dict[str, object]) -> bool:
+    # A missing or invalid request is reported by the model after defaults are resolved.
+    request = fields.get("request")
+    return isinstance(request, PreparationRequest) and request.population == "exchange_and_drift"
+
+
 class PreparationPlan(StrictModel):
     request: PreparationRequest
     development_seed: Seed
@@ -67,15 +73,11 @@ class PreparationPlan(StrictModel):
     analysis_profile_id: Identifier = DEFAULT_ANALYSIS_PROFILE
     policy: ReferencePolicy = Field(
         default_factory=lambda fields: (
-            MIXED_DIRECTION_POLICY
-            if fields["request"].population == "exchange_and_drift"
-            else DIRECTION_POLICY
+            MIXED_DIRECTION_POLICY if _mixed_request(fields) else DIRECTION_POLICY
         )
     )
     drift_generator_version: DriftVersion | None = Field(
-        default_factory=lambda fields: (
-            DRIFT_VERSION if fields["request"].population == "exchange_and_drift" else None
-        ),
+        default_factory=lambda fields: DRIFT_VERSION if _mixed_request(fields) else None,
         exclude_if=lambda version: version is None,
     )
     mixed_recipe_version: MixedRecipeVersion | None = Field(
@@ -108,12 +110,12 @@ class PreparationPlan(StrictModel):
         )
 
     def next_job(
-        self, stage: Stage, outputs: dict[Stage, str]
+        self, stage: Stage, outputs: dict[Stage, str], *, output_id: str | None = None
     ) -> GenerationSpec | ReferenceGenerationSpec:
         if stage == "development" or stage == "final":
             development = stage == "development"
             return GenerationSpec(
-                dataset_id="dataset-" + uuid4().hex,
+                dataset_id=output_id if output_id is not None else "dataset-" + uuid4().hex,
                 plan=RawGenerationPlan(
                     seed=self.development_seed if development else self.final_seed,
                     population=self.request.population,
@@ -128,7 +130,7 @@ class PreparationPlan(StrictModel):
                 splits=self.development_split if development else self.final_split,
             )
         return ReferenceGenerationSpec(
-            reference_set_id="reference-" + uuid4().hex,
+            reference_set_id=output_id if output_id is not None else "reference-" + uuid4().hex,
             dataset_id=outputs["final" if stage == "test" else "development"],
             partition=stage,
             analysis=self.analysis,

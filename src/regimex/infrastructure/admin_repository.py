@@ -1349,11 +1349,12 @@ class AdminRepository:
             (Json(output), run.run_id),
         )
         self.database._save(connection, completed)
+        result = run.model_copy(update={"operation": completed, "output": output})
         if isinstance(run.spec, GenerationSpec | ReferenceGenerationSpec):
             from regimex.infrastructure.preparation_repository import PreparationRepository
 
-            PreparationRepository(self).advance(connection, completed, run.spec)
-        return run.model_copy(update={"operation": completed, "output": output})
+            PreparationRepository(self).advance(connection, result)
+        return result
 
     def complete_generation(
         self,

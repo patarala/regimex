@@ -683,6 +683,69 @@ def test_adopt_started_browser_preparation_reuses_its_jobs(
     assert ctx.client.put(path, json=request, headers=ctx.headers).json() == current
 
 
+@pytest.mark.parametrize("damage", ["missing-dataset", "other-dataset", "partition", "input"])
+def test_preparation_recovery_verifies_saved_inputs_before_scheduling_references(
+    administrative_api: AdministrativeAPI,
+    previous_browser_datasets: tuple[UUID, dict[str, Any], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    damage: str,
+) -> None:
+    from psycopg.types.json import Jsonb
+
+    from regimex.infrastructure.preparation_repository import PreparationRepository
+
+    ctx = administrative_api
+    preparation, request, started = previous_browser_datasets
+    path = f"/api/v1/training-preparations/{preparation}"
+    adopted = ctx.client.put(path, json=request, headers=ctx.headers)
+    assert adopted.status_code == 202
+    owner = ctx.analysis.authenticate(ctx.token)
+    ctx.analysis.cancel_operation(owner, UUID(started[1]))
+    retried = ctx.service.retry_preparation(owner, preparation, UUID(started[1]))
+    with monkeypatch.context() as old_worker:
+        old_worker.setattr(PreparationRepository, "advance", lambda *_: None)
+        final = ctx.service.run_admin(retried.operation_id)
+    assert final is not None and isinstance(final.spec, GenerationSpec)
+    assert final.operation.state == "succeeded"
+    preparations = ctx.service.preparations
+    if damage in {"partition", "input"}:
+        assert preparations.recover(1) == 1
+        training = preparations.get(owner, preparation)
+        with monkeypatch.context() as old_worker:
+            old_worker.setattr(PreparationRepository, "advance", lambda *_: None)
+            completed = ctx.service.run_admin(training.operation_id)
+        assert completed is not None and isinstance(completed.spec, ReferenceGenerationSpec)
+        assert completed.operation.state == "succeeded"
+        change = (
+            {"partition": "validation"}
+            if damage == "partition"
+            else {"dataset_id": final.spec.dataset_id}
+        )
+        with preparations.database.connection() as connection:
+            connection.execute(
+                "UPDATE regimex_admin_runs SET request=(request::jsonb || %s)::json "
+                "WHERE operation_id=%s",
+                (Jsonb(change), training.operation_id),
+            )
+        expected = training.operation_id
+    else:
+        target = "private-missing" if damage == "missing-dataset" else final.spec.dataset_id
+        with preparations.database.connection() as connection:
+            connection.execute(
+                "UPDATE regimex_training_preparations SET outputs=%s WHERE operation_id=%s",
+                (Jsonb({"development": target}), retried.operation_id),
+            )
+        expected = retried.operation_id
+    assert preparations.recover(1) == 0
+    assert preparations.get(owner, preparation).operation_id == expected
+    assert any(
+        getattr(record, "action", None) == "invalid_operation"
+        and getattr(record, "operation_id", None) == str(expected)
+        for record in caplog.records
+    )
+
+
 @pytest.mark.parametrize(
     ("previous_browser_datasets", "policy", "conflict"),
     [
