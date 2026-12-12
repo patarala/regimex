@@ -397,7 +397,8 @@ class DeletionRepository:
         expected_sha256: str,
         store_scope_id: str,
         archive_run: bool = False,
-    ) -> StoredDeletionPlan:
+    ) -> tuple[StoredDeletionPlan, bool]:
+        """Return the reviewed plan and whether its tombstones were just created."""
         self.authorize(connection, principal)
         self.database._lock(connection, f"owner:{principal.owner_id}")
         plan, applied = self.plan(connection, principal, plan_id, lock=True)
@@ -406,7 +407,7 @@ class DeletionRepository:
         if archive_run and plan.preview.target_kind != "model_weights":
             raise Conflict("Only model weight deletion can archive a training run.")
         if applied:
-            return plan
+            return plan, False
         if plan.preview.expires_at <= self.database._now(connection):
             raise Conflict("The deletion preview expired; review the current resources again.")
         if plan.store_scope_id != store_scope_id:
@@ -482,7 +483,7 @@ class DeletionRepository:
             "UPDATE regimex_deletion_plans SET applied_at=clock_timestamp() WHERE plan_id=%s",
             (plan_id,),
         )
-        return plan
+        return plan, True
 
     def _objects(
         self, connection: Connection, principal: Principal, plan: StoredDeletionPlan

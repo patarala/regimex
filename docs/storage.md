@@ -75,6 +75,14 @@ file and directory fsync, and user extended attributes. Keep temporary work file
 and the model cache elsewhere. Uploading the same bytes under the same key
 reuses the file. A different payload under that key is rejected.
 
+Keep the volume mounted at the same path and preserve its extended attributes.
+New stores record a random identity on the root directory so an empty replacement
+at the same path cannot acknowledge old deletions. Stores with existing capacity
+records retain their original path-based identity to allow pending work to finish.
+Complete pending deletions before switching volumes. A new deletion checks the
+local file generations before hiding any records. If the check fails, restore
+the correct mount and review the deletion again.
+
 Uploads copy and verify their source in private staging files. Readers pin the
 requested generation while hashing or copying it. Deletion waits for readers
 of that generation. Uploads and reads of other keys can continue, including

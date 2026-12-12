@@ -32,6 +32,7 @@ _CHUNK_BYTES = 1024 * 1024
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _ASCII_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _USAGE_ATTRIBUTE = "user.regimex.committed-usage-v1"
+_SCOPE_ATTRIBUTE = "user.regimex.store-scope-v1"
 _VERSION_ATTRIBUTE = "user.regimex.object-version"
 _TEMPORARY_NAME = re.compile(r"\.regimex-temporary-[0-9a-f]{32}\Z")
 _BINDING_NAME = ".regimex-s3-binding.json"
@@ -488,6 +489,30 @@ def _rebuild_usage(root: int) -> tuple[int, int]:
     return count, size
 
 
+def _local_scope(root: int, path: Path) -> str:
+    """Assign the volume identity once, under the exclusive namespace lock."""
+    location = {"backend": "local", "root": str(path)}
+    try:
+        token = os.getxattr(root, _SCOPE_ATTRIBUTE)
+    except OSError as exc:
+        if exc.errno != errno.ENODATA:
+            raise
+        # Older stores with committed data can have outstanding deletion and
+        # retention receipts bound to the path. Preserve their existing scope.
+        token = (
+            b"existing"
+            if _USAGE_ATTRIBUTE in os.listxattr(root)
+            else uuid.uuid4().hex.encode("ascii")
+        )
+        os.setxattr(root, _SCOPE_ATTRIBUTE, token, os.XATTR_CREATE)
+        os.fsync(root)
+    if token != b"existing":
+        if not re.fullmatch(rb"[0-9a-f]{32}", token):
+            raise ObjectIntegrityError("Invalid local storage identity.")
+        location["volume"] = token.decode("ascii")
+    return "local:" + hashlib.sha256(json_bytes(location)).hexdigest()
+
+
 def _read_usage(root: int) -> tuple[int, int]:
     try:
         raw = os.getxattr(root, _USAGE_ATTRIBUTE)
@@ -618,11 +643,23 @@ class LocalObjectStore:
         with self._locked_root(create=True) as root_fd:
             info = os.fstat(root_fd)
             self._root_identity = (info.st_dev, info.st_ino)
+            self._scope_id = _local_scope(root_fd, self.root)
 
     @property
     def scope_id(self) -> str:
-        location = {"backend": "local", "root": str(self.root)}
-        return "local:" + hashlib.sha256(json_bytes(location)).hexdigest()
+        return self._scope_id
+
+    def require_local_generations(self, objects: tuple[ObjectInfo, ...]) -> None:
+        """Check local identities without streaming payloads or waiting for their readers."""
+        with self._locked_root(shared=True) as root:
+            for item in objects:
+                parts = _key_parts(item.key)
+                with (
+                    _child_directory(root, parts[:-1], create=False) as parent,
+                    _regular_file(parent, parts[-1]) as source,
+                ):
+                    if _stored_version(source) != item.version_id:
+                        raise ObjectConflictError("A local generation differs from its record.")
 
     @contextmanager
     def _locked_root(

@@ -20,6 +20,7 @@ from regimex.infrastructure.object_store import (
     ObjectStore,
 )
 from regimex.resource_limits import TimeBudgetExceeded
+from regimex.storage import content_hash
 
 
 def checksum(data: bytes) -> str:
@@ -846,6 +847,43 @@ def test_replaced_volume_cannot_confirm_removed_object(tmp_path: Path) -> None:
     with pytest.raises(ObjectIntegrityError, match="directory identity"):
         objects.assert_payload_absent(info.key)
     assert (tmp_path / "unmounted" / info.key).exists()
+
+
+def test_local_scope_follows_one_store_across_restarts(tmp_path: Path) -> None:
+    root = tmp_path / "objects"
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        opened = list(executor.map(store, [root] * 8))
+    original = opened[0]
+    assert {item.scope_id for item in opened} == {original.scope_id}
+    original.put("example", source(tmp_path), expected_sha256=checksum(b"payload"))
+    assert store(root).scope_id == original.scope_id
+    offline = root.rename(tmp_path / "offline")
+    assert store(root).scope_id != original.scope_id
+    root.rename(tmp_path / "replacement")
+    offline.rename(root)
+    assert store(root).scope_id == original.scope_id
+
+
+def test_previous_volume_receipts_remain_valid_but_new_roots_cannot_replay_them(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "objects"
+    original = store(root)
+    info = original.put("example", source(tmp_path), expected_sha256=checksum(b"payload"))
+    os.removexattr(root, object_store._SCOPE_ATTRIBUTE)
+    old_scope = "local:" + content_hash({"backend": "local", "root": str(root)})
+    upgraded = store(root)
+    assert upgraded.stat(info.key) == info
+    assert upgraded.scope_id == store(root).scope_id == old_scope
+    root.rename(tmp_path / "offline")
+    assert store(root).scope_id != old_scope
+
+
+def test_invalid_local_volume_identity_blocks_startup(tmp_path: Path) -> None:
+    original = store(tmp_path / "objects")
+    os.setxattr(original.root, object_store._SCOPE_ATTRIBUTE, b"broken")
+    with pytest.raises(ObjectIntegrityError, match="storage identity"):
+        store(original.root)
 
 
 def test_empty_restore_target_must_have_consistent_capacity_accounting(tmp_path: Path) -> None:
