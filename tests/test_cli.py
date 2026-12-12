@@ -214,6 +214,9 @@ def test_schema_export_stays_lightweight_and_excludes_previous_format(tmp_path: 
     for path in output.iterdir():
         expected = json.loads((published / path.name).read_bytes())
         assert json.loads(path.read_bytes()) == expected, path.name
+    result = json.loads((output / "analysis-result.schema.json").read_text())
+    assert "result_version" in result["required"]
+    assert result["properties"]["result_version"]["const"] == "2.0"
     observation = json.loads((output / "experiment-v2.schema.json").read_text())
     assert observation["properties"]["schema_version"]["const"] == "2.1"
     assert "v1_import" not in observation["properties"]

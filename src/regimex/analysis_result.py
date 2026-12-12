@@ -42,7 +42,7 @@ class PredictionSequence(StrictModel):
 
 
 class AnalysisResult(StrictModel):
-    result_version: Literal["2.0"] = "2.0"
+    result_version: Literal["2.0"]
     analysis_id: UUID
     snapshot_id: UUID
     snapshot_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]

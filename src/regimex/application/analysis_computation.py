@@ -112,6 +112,7 @@ def _predict_analysis(
         start = stop
     assert analysis.operation.model is not None
     result = AnalysisResult(
+        result_version="2.0",
         analysis_id=analysis.analysis_id,
         snapshot_id=snapshot.snapshot_id,
         snapshot_sha256=export.content_sha256,

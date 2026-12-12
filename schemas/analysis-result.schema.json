@@ -648,7 +648,6 @@
     },
     "result_version": {
       "const": "2.0",
-      "default": "2.0",
       "title": "Result Version",
       "type": "string"
     },
@@ -679,6 +678,7 @@
     }
   },
   "required": [
+    "result_version",
     "analysis_id",
     "snapshot_id",
     "snapshot_sha256",

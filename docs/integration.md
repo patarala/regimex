@@ -105,7 +105,10 @@ In Connections, the last-used timestamp of an integration key updates at most on
 The delivery response is an `application/zip` attachment with uncompressed
 members. `analysis.json` contains the scoped analysis detail (up to 128 KiB).
 The [analysis result schema](../schemas/analysis-result.schema.json) describes the
-classification returned by the API and the ZIP download.
+classification returned by the API and the ZIP download. Require an explicit
+`result_version` of `"2.0"`. Check that `decoder_version` matches the saved
+`analysis.version`. Versions `2.0` through `2.2` use `duration-viterbi/1.0`,
+and version `2.3` uses `duration-viterbi/1.1`.
 
 `result.json` contains the exact canonical bytes of the saved result (up to
 16 MiB). `report.html` is present only when requested and is limited to 16 MiB.
