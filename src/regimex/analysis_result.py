@@ -59,8 +59,13 @@ class AnalysisResult(StrictModel):
     instruments: Annotated[tuple[ExportInstrument, ...], Field(min_length=1, max_length=2)]
     sequences: Annotated[tuple[PredictionSequence, ...], Field(min_length=1, max_length=2)]
 
+    def matches_inference_policy(self) -> bool:
+        return self.inference_runtime.policy_sha256 == self.model.inference_policy_sha256
+
     @model_validator(mode="after")
-    def original_grid(self) -> AnalysisResult:
+    def consistent_prediction(self) -> AnalysisResult:
+        if self.decoder_version != self.analysis.decoder_version:
+            raise ValueError("the saved decoder differs from the analysis profile")
         instrument_ids = tuple(item.instrument_id for item in self.instruments)
         if len(set(instrument_ids)) != len(instrument_ids):
             raise ValueError("analysis instrument identifiers must be unique")

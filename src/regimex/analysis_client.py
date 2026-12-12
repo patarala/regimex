@@ -15,7 +15,7 @@ from regimex.exports import ExportInstrument, ExportV2, SourceIdentity, parse_ex
 from regimex.operations import OperationFailure, OperationState, ResolvedModel, Sha256
 from regimex.report_contracts import MAX_REPORT_BYTES
 from regimex.service_client import connect, display_text, request
-from regimex.storage import content_hash, new_binary_output, read_file, write_new_file
+from regimex.storage import new_binary_output, read_file, write_new_file
 
 
 class _Snapshot(BaseModel):
@@ -207,10 +207,7 @@ async def _save_download(
         raise ValueError("The saved result belongs to a different analysis or snapshot.")
     if result.snapshot_sha256 != analysis.snapshot_sha256 or result.model != analysis.job.model:
         raise ValueError("The saved result differs from the snapshot or model pinned at intake.")
-    if (
-        content_hash(result.inference_runtime.model_dump(mode="json"))
-        != result.model.inference_policy_sha256
-    ):
+    if not result.matches_inference_policy():
         raise ValueError("The saved inference settings differ from the policy pinned at intake.")
     analysis.check_snapshot_metadata(result.source, result.instruments, result.time_grid.step_count)
     if submitted is not None:

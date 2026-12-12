@@ -1444,9 +1444,7 @@ class AdminRepository:
                 run.spec.model_version_id,
                 canonical_architecture_id(run.spec.architecture_id),
                 run.spec.inference_runtime,
-            ) or model.inference_policy_sha256 != hashlib.sha256(
-                json_bytes(model.inference_runtime.model_dump(mode="json"))
-            ).hexdigest():
+            ) or model.inference_policy_sha256 != model.inference_runtime.policy_sha256:
                 raise Conflict(
                     "Candidate identity, architecture or inference policy differs from training."
                 )

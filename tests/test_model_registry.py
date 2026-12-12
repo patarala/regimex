@@ -89,6 +89,18 @@ def installed_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
+def test_runtime_digest_uses_the_complete_persisted_policy() -> None:
+    runtime = InferenceRuntime(threads=3)
+    assert (
+        runtime.policy_sha256 == "00c65b8519145253c32213bbc893bfcee9dbde6b0b36c34f4f38d80cd19ad660"
+    )
+    assert (
+        InferenceRuntime.model_validate_json('{"threads":3}').policy_sha256 == runtime.policy_sha256
+    )
+    assert InferenceRuntime(threads=4).policy_sha256 != runtime.policy_sha256
+    assert "policy_sha256" not in runtime.model_dump()
+
+
 def test_read_inference_runtime_accepts_a_link_and_checks_the_byte_limit(tmp_path: Path) -> None:
     config = tmp_path / "runtime.json"
     link = tmp_path / "current"

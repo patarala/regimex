@@ -5,6 +5,8 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
+const savedProfile = {result_version: "2.0", analysis: {version: "2.2"}, decoder_version: "duration-viterbi/1.0"};
+
 async function loadClient(env = {}, file = "load_analysis.js", fixtures = {}) {
   const metrics = new Map();
   const logs = [];
@@ -157,7 +159,7 @@ test("a verified result needs the resolved model and a complete classification o
     instruments: [instrument], latest: null };
   const interval = { instrument_id: "ETH/USD", start: 0, stop: 2, status: "observed", direction: "sideways" };
   const valid = {
-    result_version: "2.0", analysis_id: "analysis", snapshot_id: snapshot.id, snapshot_sha256: snapshot.digest,
+    ...savedProfile, analysis_id: "analysis", snapshot_id: snapshot.id, snapshot_sha256: snapshot.digest,
     model: { model_version_id: "fixture-model", bundle_sha256: "12".repeat(32), inference_policy_sha256: "34".repeat(32) },
     inference_runtime: {device: "cpu", threads: 2},
     time_grid: snapshot.grid, source: Object.fromEntries(Object.entries(snapshot.source).reverse()),
@@ -196,6 +198,9 @@ test("a verified result needs the resolved model and a complete classification o
     result => { result.model.bundle_sha256 = "aa".repeat(32); },
     result => { result.model.inference_policy_sha256 = "aa".repeat(32); },
     result => { result.result_version = "1"; },
+    result => { delete result.analysis; },
+    result => { result.analysis.version = "2.3"; },
+    result => { result.decoder_version = "unknown"; },
     result => { result.class_names.reverse(); },
     result => { delete result.source; },
     result => { result.source.run_id = "another-run"; },
@@ -255,6 +260,7 @@ test("a verified result needs the resolved model and a complete classification o
   assert.deepEqual(metrics.get("analyses_verified"), classifications.map(() => 1));
   assert.equal(metrics.get("analyses_failed").length,
     invalid.length + invalidClassifications.length + 2 * invalidSources.length + changes.length);
+  verify({...valid, analysis: {version: "2.3"}, decoder_version: "duration-viterbi/1.1"});
   snapshot.latest = {id: "previous", time: {millis: Date.parse("2026-01-01T00:00:00Z"), micros: 123}};
   const submittedAt = fraction => verify(valid, apiSource, apiSource, view => {
     view.job.created_at = `2026-01-01T00:00:00.000${fraction}Z`;
@@ -316,7 +322,7 @@ test("burst records refusals and checks admitted jobs after submission and polli
     }
     assert.equal(name, "download result");
     const {source, grid, instruments} = state[owner].anchor;
-    return {status: 200, json: () => ({...view, result_version: "2.0", model,
+    return {status: 200, json: () => ({...view, ...savedProfile, model,
       class_names: ["sideways", "growth", "decline"], source, time_grid: grid, instruments, sequences: []})};
   };
   assert.throws(() => client.default(state), /HTTP 500[\s\S]*job-1: Unexpected analysis state failed/);
@@ -366,7 +372,7 @@ test("journey deadlines include the terminal poll and the result download", asyn
           downloads++;
           now = downloadEnd;
           return {status: 200, json: () => ({
-            ...view, result_version: "2.0", model, class_names: ["sideways", "growth", "decline"],
+            ...view, ...savedProfile, model, class_names: ["sideways", "growth", "decline"],
             source: {run_id: "inputs/anchor.json"}, time_grid: {step_count: 256}, instruments: [], sequences: [],
           })};
         default: assert.fail(name);
@@ -400,7 +406,7 @@ test("browse setup verifies the first owner's job after the second submission fa
       case "submit analysis": return owner === "first" ? {status: 202, json: () => view} : {status: 500};
       case "poll analysis": return {status: 200, json: () => ({...view, report_available: true, result_available: true,
         job: {...view.job, state: "succeeded"}})};
-      case "download result": return {status: 200, json: () => ({...view, result_version: "2.0", model,
+      case "download result": return {status: 200, json: () => ({...view, ...savedProfile, model,
         class_names: ["sideways", "growth", "decline"], source: {run_id: "inputs/anchor.json"},
         time_grid: {step_count: 256}, instruments: [], sequences: []})};
       default: assert.fail(name);
@@ -513,7 +519,7 @@ async function workspaceFixture(duration = 45) {
     result_available: true, report_available: true,
   });
   const result = analysis => ({
-    result_version: "2.0", analysis_id: analysis, snapshot_id: user.snapshot, snapshot_sha256: digest, model,
+    ...savedProfile, analysis_id: analysis, snapshot_id: user.snapshot, snapshot_sha256: digest, model,
     class_names: ["sideways", "growth", "decline"], time_grid: input.time_grid, instruments: input.instruments,
     source: input.source, sequences: [{ instrument_id: "ETH/USD", probabilities: [[1, 0, 0], [1, 0, 0]],
       intervals: [{ instrument_id: "ETH/USD", start: 0, stop: 2, status: "observed", direction: "sideways" }] }],

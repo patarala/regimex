@@ -1,7 +1,6 @@
 """Atomic local output and checksummed artifact manifests."""
 
 import hashlib
-import json
 import os
 import shutil
 import stat
@@ -10,6 +9,9 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import IO, BinaryIO
+
+from regimex.canonical_json import content_hash as content_hash
+from regimex.canonical_json import json_bytes as json_bytes
 
 
 def open_binary_input(
@@ -37,17 +39,6 @@ def read_file(path: Path, limit: int) -> bytes:
     if len(data) > limit:
         raise ValueError(f"{path} exceeds the {limit}-byte limit.")
     return data
-
-
-def json_bytes(value: object) -> bytes:
-    return (
-        json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
-    ).encode()
-
-
-def content_hash(value: object) -> str:
-    """SHA-256 of the repository's canonical JSON encoding, including its newline."""
-    return hashlib.sha256(json_bytes(value)).hexdigest()
 
 
 def write_json(path: Path, value: object) -> None:
