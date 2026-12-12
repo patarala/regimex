@@ -87,27 +87,38 @@ async function loadWorkspace(context, entryFile = "app.js") {
   return entry.namespace;
 }
 
-test("unconfirmed training requests survive reload and belong to the submitting account", async () => {
+test("training retries keep the original deadline, owner and exact body after reload", async () => {
   const values = new Map(), sessionStorage = {
     getItem: key => values.get(key) ?? null,
     setItem: (key, value) => values.set(key, value),
     removeItem: key => values.delete(key),
   };
-  let id = 0;
+  let id = 0, now = 100000;
+  const {checkSubmissionReady, recordSubmissionError} = await loadWorkspace(
+    {Date: {now: () => now}}, "submission-recovery.js");
   async function reload() {
     const {createTrainingSubmissions} = await loadWorkspace({
-      window: {sessionStorage}, crypto: {randomUUID: () => String(++id)},
+      window: {sessionStorage}, crypto: {randomUUID: () => String(++id)}, Date: {now: () => now},
     }, "training-submission.js");
     return createTrainingSubmissions();
   }
   const first = await reload(), inFlight = new Set();
   const body = '{"architecture_id":"tcn","parameters":{"number":9007199254740993}}';
   const original = first.begin("alice", body, null, inFlight);
+  recordSubmissionError(first, "alice", original, {status: 429, retryAfter: 120000});
+  now += 30000;
   const reopened = await reload();
   assert.equal(reopened.entries("bob").length, 0);
-  assert.equal(reopened.begin("alice", body, null, inFlight).key, original.key);
+  checkSubmissionReady(reopened.begin("bob", body, null, inFlight));
+  const saved = reopened.begin("alice", body, null, inFlight);
+  assert.equal(saved.key, original.key);
+  assert.throws(() => checkSubmissionReady(saved), {retryAfter: 90000});
   const different = reopened.begin("alice", body.replace("993", "992"), null, inFlight);
   assert.notEqual(different.key, original.key);
+  checkSubmissionReady(different);
+  now += 90000;
+  checkSubmissionReady(saved);
+  assert.equal(saved.body, body);
   reopened.confirm("alice", original.key);
   assert.equal((await reload()).entries("alice")[0].key, different.key);
 });
@@ -349,6 +360,7 @@ test("experiment deletion requires review and blocks referenced data", async () 
   assert.equal(ui.get("deletion-confirm").disabled, true);
   ui.pending(`/api/v1/experiments/${id(1000)}/deletion-preview`).reply(plan);
   await flush();
+  assert.ok(ui.get("deletion-summary").textContent.includes(plan.target_id));
   assert.match(ui.get("deletion-summary").textContent, /1 experiment and 1 analysis/);
   assert.match(ui.get("deletion-storage").textContent, /1 KiB/);
   assert.equal(ui.get("deletion-blockers").children[0].textContent, plan.blockers[0].message);
@@ -370,6 +382,7 @@ test("deletion keeps quota charged while cleanup is pending and retries the revi
   void ui.get("delete-analysis").click();
   ui.pending(`/api/v1/analyses/${id(1)}/deletion-preview`).reply(plan);
   await flush();
+  assert.ok(ui.get("deletion-summary").textContent.includes(plan.target_id));
   ui.state.holdStorage = true;
   void ui.get("deletion-confirm").click();
   const apply = ui.pending(`/api/v1/deletions/${plan.plan_id}`);
@@ -1717,6 +1730,64 @@ test("history pages experiments before expanding a bounded list of their analyse
   assert.equal(ui.get("history-range").textContent, "21–26");
 });
 
+test("inconsistent experiment metadata cannot redirect a history link", async () => {
+  const ui = await workspace(2);
+  await flush();
+  const [first, second] = ui.groups();
+  ui.state.holdHistory = true;
+  for (const invalid of [{latest_analysis: second.latest_analysis}, {display_name: {}}, {run_id: null}]) {
+    const refresh = ui.get("refresh-analyses").click();
+    ui.pending("/api/v1/experiments?limit=21&offset=0").reply({items: [{...first, ...invalid}, second]});
+    await refresh;
+    assert.deepEqual(ui.rows(), [id(1), id(2)]);
+    assert.match(ui.get("history-error").textContent, /inconsistent/);
+  }
+});
+
+test("invalid analysis pages preserve selections, while withdrawn access clears them", async () => {
+  const ui = await groupedWorkspace();
+  const card = ui.get("history-list").children[0];
+  await byClass(card, "experiment-expand").click();
+  const list = byClass(card, "experiment-run-list");
+  const compare = byClass(card, "experiment-compare");
+  const status = byClass(card, "experiment-runs").children[3];
+  const reload = byClass(card, "experiment-run-pages").children[2];
+  for (const row of list.children.slice(0, 2)) {
+    row.children[0].checked = true;
+    await row.children[0].emit("change");
+  }
+  const latest = list.children[0];
+  ui.state.holdHistory = true;
+  async function refresh(data, responseStatus = 200) {
+    const loading = reload.click();
+    ui.pending(`/api/v1/analyses?snapshot_id=${id(1000)}&limit=21&offset=0`).reply(data, responseStatus);
+    await loading;
+  }
+  for (const page of [
+    {items: [ui.items[0], ui.items[0]]},
+    {items: ui.items.slice(20, 30), offset: 20},
+    {items: ui.items.slice(0, 22)},
+    {items: [{...ui.items[0], job: null}]},
+    {items: [{...ui.items[0], job: {state: "succeeded", resource_id: id(2)}}]},
+    {items: [{...ui.items[0], job: {state: "succeeded", kind: "training"}}]},
+  ]) {
+    await refresh(page);
+    assert.match(status.textContent, /inconsistent/);
+    assert.equal(list.children[0], latest);
+    assert.equal(compare.disabled, false);
+  }
+  for (const denied of [403, 404]) {
+    await refresh({error: {message: "No access."}}, denied);
+    assert.equal(status.textContent, "No access.");
+    assert.equal(list.children.length, 0);
+    assert.equal(compare.disabled, true);
+    assert.equal(byClass(card, "experiment-clear-selection").hidden, true);
+    await refresh({items: ui.items.slice(0, 21)});
+    assert.equal(list.children.length, 20);
+    assert.equal(list.children[0].children[0].checked, false);
+  }
+});
+
 test("two completed runs from different pages of one experiment can be compared", async () => {
   const ui = await groupedWorkspace();
   const card = ui.get("history-list").children[0];
@@ -1729,6 +1800,7 @@ test("two completed runs from different pages of one experiment can be compared"
   list.children[0].children[0].checked = true;
   await list.children[0].children[0].emit("change");
   assert.equal(list.children[1].children[0].disabled, true);
+  assert.match(byClass(card, "comparison-selection").textContent, /#00000001.*#00000021/);
   const compare = byClass(card, "experiment-compare");
   assert.equal(compare.disabled, false);
   void compare.click();
@@ -1847,6 +1919,35 @@ test("late child pages cannot populate a different experiment page", async () =>
   await flush();
   assert.equal(byClass(card, "experiment-run-list").children.length, 0);
   assert.equal(ui.rows()[0], id(50));
+});
+
+test("experiment actions distinguish a confirmed rename even if the list refresh fails", async () => {
+  const ui = await workspace(2);
+  await flush();
+  const [first, second] = ui.get("history-list").children;
+  ui.state.names.set(id(1000), {display_name: "Morning  market", revision: 1});
+  await ui.get("refresh-analyses").click();
+  await byClass(second, "experiment-rename").click();
+  const editor = byClass(second, "experiment-name");
+  editor.children[0].children[0].value = "Morning market";
+  ui.state.holdHistory = true;
+  void editor.emit("submit", {preventDefault() {}});
+  ui.pending(`/api/v1/experiments/${id(1001)}/name`).reply({
+    snapshot_id: id(1001), display_name: "Morning market", revision: 1,
+  });
+  await flush();
+  ui.pending("/api/v1/experiments?limit=21&offset=0").reply({}, 503);
+  await flush();
+  for (const [card, run] of [[first, "run-1"], [second, "run-2"]]) {
+    assert.equal(byClass(card, "history-run").textContent, "Run " + run);
+    for (const control of ["open", "expand", "rename", "delete"]) {
+      const label = byClass(card, "experiment-" + control).getAttribute("aria-label");
+      assert.ok(label.endsWith(" · Run " + run));
+    }
+  }
+  ui.state.holdHistory = false;
+  await ui.get("refresh-analyses").click();
+  assert.equal(byClass(second, "history-run").textContent, "Run run-2");
 });
 
 test("renames freeze the submitted name and revision and can clear a custom name", async () => {
@@ -2472,6 +2573,24 @@ test("reloading during batch admission recovers that file without resending the 
   assert.equal(reopened.calls.some(call => call.url === "/api/v1/snapshots"), false);
 });
 
+test("recovered batch rows for the same file and snapshot keep distinct request keys", async () => {
+  const body = JSON.stringify({snapshot_id: id(1234), model_version_id: "tcn-1"});
+  const first = {body, label: "market.json", batch: true, key: id(90)};
+  const second = {...first, key: first.key.replace(/^00000000/, "aabbccdd")};
+  const sessionStorage = {getItem: key => key === "regimex.analysis-submissions.v1.test-owner"
+    ? JSON.stringify([first, second]) : null};
+  const ui = await workspace(0, {sessionStorage});
+  await flush();
+  const [, a, b] = ui.get("analysis-unconfirmed").children;
+  assert.notEqual(a.children[0].textContent, b.children[0].textContent);
+  assert.match(b.children[0].textContent, /Request #aabbccdd…/);
+  assert.match(b.children[1].getAttribute("aria-label"), /Request #aabbccdd…/);
+  void b.children[0].click();
+  const resumed = ui.pending("/api/v1/analyses");
+  assert.equal(resumed.options.body, body);
+  assert.equal(resumed.options.headers["Idempotency-Key"], second.key);
+});
+
 test("retrying one failed file leaves the other failed analysis available", async () => {
   const ui = await workspace();
   await flush();
@@ -3027,7 +3146,7 @@ test("progress cursors belong to their own training run even when attempt number
   assert.equal(pages.at(-1), "/second?attempt=1&after=0");
 });
 
-test("deletion receipts with the same short ID have distinct accessible targets", async () => {
+test("deletion receipts with matching UUID endings identify each target through cleanup", async () => {
   const ui = await workspace();
   await flush();
   ui.state.holdDeletions = true;
@@ -3036,8 +3155,14 @@ test("deletion receipts with the same short ID have distinct accessible targets"
   ui.pending("/api/v1/deletions?limit=21&offset=0").reply({items: [deletionReceipt(first, "pending"), deletionReceipt(second, "pending")]});
   await flush();
   const buttons = ui.get("pending-deletion-list").children.map(row => row.children[0]);
+  assert.notEqual(buttons[0].textContent, buttons[1].textContent);
+  assert.match(buttons[1].textContent, /f0000000…/);
   assert.match(buttons[0].getAttribute("aria-label"), new RegExp(first.target_id));
   assert.match(buttons[1].getAttribute("aria-label"), new RegExp(second.target_id));
+  void buttons[1].click();
+  ui.pending(`/api/v1/deletions/${second.plan_id}`).reply(deletionReceipt(second, "pending"));
+  await flush();
+  assert.ok(ui.get("deletion-summary").textContent.includes(second.target_id));
 });
 
 test("pending deletions recover a previous page after cleanup finishes during pagination", async () => {

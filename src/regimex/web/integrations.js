@@ -1,4 +1,4 @@
-import {$, element} from "./ui.js";
+import {$, element, isPlainLinkClick} from "./ui.js";
 import {clearStorage, renderStorage, storageError} from "./storage.js";
 
 const ROOT = "/api/v1/admin/integrations";
@@ -125,6 +125,8 @@ export function createIntegrations({session, navigate}) {
       $(`${page.prefix}-range`).textContent = "";
     }
     if (!keepList) connectionList.clear();
+    // Back can reuse the list while the abandoned detail request still holds the form lock.
+    controls();
   }
 
   function renderSelection(next, {nameSaved = false} = {}) {
@@ -227,6 +229,14 @@ export function createIntegrations({session, navigate}) {
     const link = element("a", "", "button quiet");
     link.href = "/connections/" + encodeURIComponent(item.integration_id);
     link.setAttribute("data-workspace-link", "");
+    link.addEventListener("click", event => {
+      if (item.integration_id !== selectedId || !isPlainLinkClick(event)) return;
+      event.preventDefault();
+      if (selection) return $("connection-title").focus();
+      // The URL already matches this row after a failed read, so navigation alone cannot retry.
+      $("connections-title").focus();
+      if (!busy) void loadDetails(selectedId, true);
+    });
     if (item.integration_id === selectedId) link.setAttribute("aria-current", "page");
     if (item.integration_id === selectedId && selection?.revision > item.revision) item = selection;
     connectionList.set(item.integration_id, {link, record: item});

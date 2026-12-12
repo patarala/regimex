@@ -1,7 +1,17 @@
 import {$, notice} from "./ui.js";
-import {createExperimentHistory} from "./experiment-history.js";
+import {createExperimentHistory, validHistoryAnalysis} from "./experiment-history.js";
 
 const HISTORY_PAGE_SIZE = 20;
+
+function validExperiment(item) {
+  const latest = item?.latest_analysis;
+  return typeof item?.snapshot_id === "string" && item.snapshot_id.trim() !== "" &&
+    (item.display_name == null || typeof item.display_name === "string") &&
+    typeof item.run_id === "string" && Array.isArray(item.instrument_ids) &&
+    item.instrument_ids.every(id => typeof id === "string") &&
+    (latest == null || (validHistoryAnalysis(latest) && latest.snapshot_id === item.snapshot_id));
+}
+
 export function createHistory({session, getSelection, openAnalysis, chooseExperiment, compareAnalyses, deleteExperiment}) {
   let pageRequest = null;
   let historyOffset = 0;
@@ -53,9 +63,9 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
       if (historyState) query.set("state", historyState);
       const data = await session.json(`/api/v1/experiments?${query}`, {signal: request.signal});
       if (!current()) return;
-      const ids = data?.items?.map(item => item?.snapshot_id);
-      if (!Array.isArray(ids) || ids.length > HISTORY_PAGE_SIZE + 1 || new Set(ids).size !== ids.length ||
-          ids.some(id => typeof id !== "string" || !id) || (data.offset != null && data.offset !== offset))
+      if (!Array.isArray(data?.items) || data.items.length > HISTORY_PAGE_SIZE + 1 ||
+          (data.offset != null && data.offset !== offset) || !data.items.every(validExperiment) ||
+          new Set(data.items.map(item => item.snapshot_id)).size !== data.items.length)
         throw new Error("The service returned an inconsistent experiment list. Refresh to try again.");
       const items = data.items.slice(0, HISTORY_PAGE_SIZE);
       // Removing the final item can empty a page. Try its neighbor, then the first page.
@@ -102,6 +112,11 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
     return history(offset).catch(() => {});
   }
 
+  function labelExperiments() {
+    // Include confirmed edits even if the follow-up list request fails or returns older names.
+    const page = Array.from(records.values(), record => record.experiment);
+    for (const record of records.values()) record.labelExperiment(page);
+  }
   function renderHistory() {
     const focused = document.activeElement;
     const scrollTop = $("history-list").scrollTop;
@@ -112,7 +127,7 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
       else {
         record = createExperimentHistory({session, experiment: item,
           filters: {q: historyQuery, state: historyState}, getSelection, openAnalysis, chooseExperiment,
-          compareAnalyses, deleteExperiment,
+          compareAnalyses, deleteExperiment, labelExperiments,
           isActive: () => records.get(item.snapshot_id) === record,
           refresh: history,
         });
@@ -121,6 +136,7 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
     }
     for (const [id, record] of records) if (!next.has(id)) record.stopReading();
     records = next;
+    labelExperiments();
     const list = $("history-list");
     const nodes = [...records.values()].map(record => record.node);
     if (nodes.length !== list.children.length || nodes.some((node, i) => node !== list.children[i])) {

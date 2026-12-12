@@ -4,6 +4,7 @@ import {createFinalBenchmark} from "./training-benchmark.js";
 import {createTrainingMetrics} from "./training-metrics.js";
 import {createTrainingAttempts} from "./training-attempts.js";
 import {createTrainingSubmissions} from "./training-submission.js";
+import {checkSubmissionReady, labelSubmissions, recordSubmissionError} from "./submission-recovery.js";
 import {createTrainingProgress} from "./training-progress.js";
 import {createRunArchive, finished} from "./training-archive.js";
 import {architectureName} from "./training-architectures.js";
@@ -15,12 +16,14 @@ import {parameterCountLabel} from "./training-size.js";
 import {queuedStageLabel} from "./queue-status.js";
 import {automaticRetryMessage, isTransientRequestError} from "./request-retry.js";
 import {importedFacts, isImported, showImportedResults} from "./training-import.js";
+import {shortRecordId} from "./record-id.js";
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 const api = "/api/v1/";
 const pageSize = 12;
 const submittingMessage = "Submitting training run…";
+const openingMessage = "Loading training run…";
 const inProgress = (job) => ["queued", "running", "cancel_requested"].includes(job.state);
 const route = (id) => api + "training-runs/" + encodeURIComponent(id);
 
@@ -144,7 +147,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   let opened = false, epoch = 0, selection = 0, listRequest = 0;
   let offset = 0, timer = null, busy = false, pollRevision = 0;
   let run = null, evaluation = null, activeModel, metricsLoaded = false;
-  let pendingDownstream = false, retryDelay = 2500, target = null;
+  let pendingDownstream = false, retryDelay = 2500, target = null, openingRun = null;
   let renderedFacts = null;
   let renderedEvaluations = null;
   let draftRevision = 0, submittingDraft = null, acceptedDraftRun = null;
@@ -309,15 +312,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       state.dataset.state = row.state;
       const meta = element("span", "", "training-run-meta");
       meta.append(time, state);
-      let suffix = "";
-      if (sameTime.length) {
-        const short = row.id.slice(-8);
-        if (!sameTime.some(other => other.id.endsWith(short))) suffix = "#" + short;
-        else {
-          const head = row.id.slice(0, 8);
-          suffix = sameTime.some(other => other.id.startsWith(head)) ? "#" + row.id : "#" + head + "…";
-        }
-      }
+      const suffix = sameTime.length ? "#" + shortRecordId(row.id, sameTime.map(other => other.id)) : "";
       if (suffix) meta.append(element("span", suffix, "training-run-id"));
       link.append(meta);
       link.addEventListener("click", event => {
@@ -349,7 +344,13 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     history.inert = listedView !== view;
     prev.disabled = next.disabled = true;
     archive.showPage([...listed.values()], history.inert);
-    if (history.inert) empty.hidden = true;
+    if (history.inert) {
+      empty.hidden = listed.size > 0;
+      if (!listed.size) {
+        empty.classList.remove("error");
+        empty.textContent = "Loading run history…";
+      }
+    }
     let page;
     try {
       page = await readRecords(api + "training-runs?archive=" + view + "&limit=" + (pageSize + 1) + "&offset=" + offset);
@@ -431,14 +432,22 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       if (!submissions.persistsOnReload(owner)) hint += " Tab storage is unavailable. Resume before reloading.";
       container.append(element("p", hint));
     }
-    for (const record of records) {
-      const request = JSON.parse(record.body);
-      const title = request.display_name || request.architecture_id;
-      const button = element("button", "Resume submission" + (title ? " · " + title : ""), "quiet");
+    const rows = labelSubmissions(records, request =>
+      typeof request.display_name === "string" && request.display_name || request.architecture_id);
+    for (const {record, label} of rows) {
+      const button = element("button", "Resume submission · " + label, "quiet");
       button.type = "button";
       button.disabled = busy;
       button.addEventListener("click", () => submitDraft(record));
       container.append(button);
+      if (rows.length > 1) {
+        const review = element("details");
+        const summary = element("summary", "Review settings");
+        summary.setAttribute("aria-label", "Review settings for " + label);
+        // The stored JSON retains numeric literals that a parse/serialize round trip can change.
+        review.append(summary, element("pre", record.body));
+        container.append(review);
+      }
     }
   }
 
@@ -812,19 +821,34 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   async function loadRun(id, stamp, cached, focus = false) {
     if (document.hidden || !selected(stamp)) return;
     clearTimeout(timer);
-    const previousFocus = document.activeElement;
+    const opening = {stamp, previousFocus: focus ? document.activeElement : null};
+    if (!cached) {
+      openingRun = opening;
+      message(openingMessage);
+    }
     try {
       const row = cached || await readRun(id);
       if (!selected(stamp)) return;
       $("training-sync").hidden = true;
       retryDelay = 2500;
-      run = withSavedChanges(row, listed.get(id));
+      const entry = listed.get(id);
+      run = withSavedChanges(row, entry);
+      if (entry && row.name_revision > entry.name_revision) {
+        listed.set(id, withSavedChanges(entry, row));
+        renderRows(true);
+      }
       const recheckRun = Boolean(cached && cached !== preselectedRun && finished(row.job));
       if (recheckRun) facts();
       void refresh(stamp, recheckRun);
-      if (focus && document.activeElement === previousFocus) $("training-detail-title").focus();
+      if (opening.previousFocus && document.activeElement === opening.previousFocus)
+        $("training-detail-title").focus();
     } catch (error) {
       if (selected(stamp)) handleRunReadError(error, () => loadRun(id, stamp));
+    } finally {
+      if (openingRun === opening) {
+        openingRun = null;
+        if (selected(stamp) && $("training-notice").textContent === openingMessage) message();
+      }
     }
   }
 
@@ -858,6 +882,15 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   function chooseFromHistory(id) {
     if (id !== target) return navigate(runPath(id));
     runsToggle.setAttribute("aria-expanded", "false");
+    // A failed bookmark still matches this link. Verify access again before showing the run.
+    if (id !== "new" && !run) {
+      $("training-title").focus();
+      if (openingRun?.stamp === selection) {
+        openingRun.previousFocus = document.activeElement;
+        return;
+      }
+      return loadRun(id, selection, null, true);
+    }
     $(id === "new" ? "training-config-title" : "training-detail-title").focus();
   }
   runsToggle.addEventListener("click", () => {
@@ -916,6 +949,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       const submission = submissions.begin(owner, body, saved?.key ?? draftRequests.get(fingerprint), inFlight);
       // Resuming an earlier request must not claim the key of the draft currently in the editor.
       if (!saved) draftRequests.set(fingerprint, submission.key);
+      checkSubmissionReady(submission);
       inFlight.add(submission.key);
       submittingDraft = revision;
       submissionStatus(submittingMessage);
@@ -930,8 +964,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
         submissions.confirm(owner, submission.key);
         if (saved && draftRequests.get(fingerprint) === submission.key) draftRequests.delete(fingerprint);
       } catch (error) {
-        if (!isTransientRequestError(error) && error.status !== 401)
-          submissions.confirm(owner, submission.key);
+        recordSubmissionError(submissions, owner, submission, error);
         throw error;
       } finally {
         inFlight.delete(submission.key);

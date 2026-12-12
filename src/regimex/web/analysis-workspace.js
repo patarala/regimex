@@ -16,7 +16,7 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
     getBusy: () => analysis.busy, getUploadReady: () => analysis.uploadReady,
     getBatchLocked: () => analysis.batchLocked});
   const history = createHistory({session, getSelection, openAnalysis: (id) => analysis.open(id),
-    chooseExperiment: experiment => analysis.chooseExperiment(experiment),
+    chooseExperiment: (experiment, snapshotLabel) => analysis.chooseExperiment(experiment, snapshotLabel),
     deleteExperiment: (id, title) => deletion.open("experiment", id, title),
     compareAnalyses: (first, second) => {
       const opening = openComparison(first.analysis_id, second.analysis_id);
@@ -45,6 +45,13 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
   }
 
   async function restoreAnalysis(url, resumed) {
+    const pending = analysis.current;
+    if (pending?.submittedFrom === url.href) {
+      // Keep Back/Forward history intact when the confirmation arrived in another section.
+      if (pending.acceptedId) return navigate("/?analysis=" + pending.acceptedId, true);
+      if (pending.rejection) return analysis.restoreRejectedRerun(pending);
+      return;
+    }
     const analysisId = url.searchParams.get("analysis");
     if (analysisId && uuid.test(analysisId)) {
       if (analysis.current?.id !== analysisId) return analysis.open(analysisId, {restore: true});

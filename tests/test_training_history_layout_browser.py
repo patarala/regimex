@@ -235,21 +235,23 @@ def test_history_tooltip_keeps_parameter_counts_and_dataset_ids_readable(
         page.close()
 
 
+@pytest.mark.parametrize(
+    "other_id",
+    ["00000002-0000-0000-0000-000000000001", "00000000-0001-0000-0000-000000000001"],
+    ids=["matching-suffixes", "matching-prefixes-and-suffixes"],
+)
 def test_selecting_namesake_runs_identifies_timestamps_and_conflicting_short_ids(
-    browser: Any,
+    browser: Any, other_id: str
 ) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
-    ids = [
-        RUN_ID,
-        "00000002-0000-0000-0000-000000000001",
-        "00000003-0000-0000-0000-000000000003",
-    ]
+    ids = [RUN_ID, other_id, "00000003-0000-0000-0000-000000000003"]
     api.runs = [completed_run(run_id, "training") for run_id in ids]
+    api.run = api.runs[0]
     for run in api.runs:
         run["display_name"] = "Validation"
     api.runs[2]["job"]["created_at"] = "2026-01-02T12:00:00Z"
-    page = browser.new_page()
+    page = browser.new_page(viewport={"width": 821, "height": 720})
     page.route(ORIGIN + "/**", api.dispatch)
     try:
         page.goto(f"{ORIGIN}/training")
@@ -258,9 +260,21 @@ def test_selecting_namesake_runs_identifies_timestamps_and_conflicting_short_ids
         expect(selectors).to_have_count(3)
         labels = [box.get_attribute("aria-label") for box in selectors.all()]
         assert len(set(labels)) == 3
-        assert {box.inner_text() for box in page.locator(".training-run-id").all()} == {
-            "#00000000…",
-            "#00000002…",
-        }
+        expected = ["#00000000…", "#00000002…"]
+        if other_id.startswith("00000000"):
+            expected = ["#" + RUN_ID, "#" + other_id]
+        suffixes = page.locator(".training-run-id")
+        expect(suffixes).to_have_text(expected)
+        assert suffixes.evaluate_all("""nodes => nodes.every(node =>
+            node.scrollWidth <= node.clientWidth &&
+            node.getBoundingClientRect().right <= node.closest("a").getBoundingClientRect().right
+        )""")
+        selectors.nth(0).press("Space")
+        selectors.nth(1).press("Space")
+        page.get_by_role("button", name="Compare", exact=True).press("Enter")
+        headings = page.get_by_role("table", name="Run results").get_by_role("link")
+        expect(headings).to_have_text(
+            [f"A · Validation {expected[0]}", f"B · Validation {expected[1]}"]
+        )
     finally:
         page.close()

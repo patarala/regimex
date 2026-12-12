@@ -119,6 +119,10 @@ button:disabled {
   color: var(--ink);
   font: inherit;
 }
+:where(input, textarea)::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
 :where(select, input, textarea):disabled {
   color: var(--muted);
   background: var(--surface);
@@ -634,6 +638,9 @@ p {
 .rerun-controls .actions {
   margin-top: 0;
 }
+.rerun-controls:not([hidden]) + #result {
+  margin-top: var(--section-gap);
+}
 .comparison-controls {
   margin-top: 24px;
 }
@@ -655,6 +662,30 @@ p {
   flex-wrap: wrap;
   gap: 10px;
   margin-top: 20px;
+}
+#analysis-unconfirmed {
+  margin-bottom: 20px;
+}
+#analysis-unconfirmed button,
+#training-unconfirmed button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+#training-unconfirmed button {
+  display: block;
+}
+#training-unconfirmed details + button {
+  margin-top: 8px;
+}
+#training-unconfirmed details {
+  margin-top: 6px;
+  font-size: 13px;
+}
+#training-unconfirmed pre {
+  max-height: 16rem;
+  overflow: auto;
+  white-space: pre-wrap;
 }
 .job-actions:has(> [hidden]):not(:has(> :not([hidden]))) {
   display: none;
@@ -948,6 +979,10 @@ iframe {
 @media (max-width: 820px) {
   .workspace-layout, .training-layout, .connections-layout {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .workspace-layout {
+    /* History moves below the report and upload form on narrow screens. */
+    reading-flow: grid-rows;
   }
   .workspace-layout > .panel {
     grid-column: 1;
@@ -1349,6 +1384,8 @@ iframe {
 }
 .training-run-meta .training-run-id {
   flex-basis: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .training-run-meta [data-state="failed"] {
   color: var(--danger);

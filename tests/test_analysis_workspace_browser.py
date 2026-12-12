@@ -5,7 +5,42 @@ from uuid import UUID
 
 import pytest
 from test_offline_report_browser import browser as browser
-from test_training_workspace_browser import ORIGIN, PREVIOUS, TrainingAPI
+from test_training_workspace_browser import ORIGIN, PREVIOUS, RUN_ID, TrainingAPI
+
+
+def test_tab_order_follows_the_analysis_layout_after_resize(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page(viewport={"width": 1280, "height": 720})
+    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
+    experiment = {
+        "snapshot_id": str(UUID(int=81)),
+        "run_id": "morning",
+        "instrument_ids": ["BTC/USD"],
+        "created_at": "2026-03-03T08:13:27Z",
+        "analysis_count": 0,
+        "matching_analysis_count": 0,
+    }
+    page.route("**/api/v1/experiments?*", lambda r: r.fulfill(json={"items": [experiment]}))
+    try:
+        page.goto(ORIGIN)
+        expect(page.locator("#upload-model")).to_be_enabled()
+        refresh = page.get_by_role("button", name="Refresh", exact=True)
+        search = page.get_by_role("searchbox", name="Search experiments")
+        refresh.press("Tab")
+        expect(search).to_be_focused()
+        page.set_viewport_size({"width": 320, "height": 720})
+        refresh.press("Tab")
+        expect(page.locator("#export-file")).to_be_focused()
+        page.keyboard.press("Shift+Tab")
+        expect(refresh).to_be_focused()
+        page.get_by_role("button", name="Try an example").press("Tab")
+        expect(search).to_be_focused()
+        page.get_by_role("button", name="Experiments", exact=True).press("Enter")
+        expect(page.locator("#history-title")).to_be_focused()
+        page.keyboard.press("Tab")
+        expect(search).to_be_focused()
+    finally:
+        page.close()
 
 
 def test_retry_validation_from_the_file_status(browser: Any) -> None:
@@ -140,6 +175,11 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
         expect(title).to_be_focused()
         expect(title).to_be_in_viewport()
         expect(page).to_have_url(f"{ORIGIN}/?analysis={analysis_id}")
+        expect(page.locator("#result-summary")).to_be_visible()
+        assert page.locator("#rerun-controls").evaluate(
+            """controls => document.getElementById("result-summary").getBoundingClientRect().top
+                - controls.getBoundingClientRect().bottom >= 12"""
+        )
         page.get_by_text("Details", exact=True).click()
         expect(page.locator("#analysis-identity")).to_contain_text("Launch source: Web interface")
         expect(page.locator("#analysis-identity")).to_contain_text("Model new-default")
@@ -174,6 +214,139 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
         page.go_back()
         expect(title).to_be_visible()
         expect(page).to_have_url(f"{ORIGIN}/?analysis={analysis_id}")
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width", [320, 375])
+def test_identical_experiments_remain_distinct_through_deletion_review(
+    browser: Any, width: int
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    first, second = str(UUID(int=80)), "abcd1234-0000-0000-0000-000000000050"
+    experiments = [
+        {
+            "snapshot_id": snapshot,
+            "run_id": "morning",
+            "instrument_ids": ["BTC/USD"],
+            "created_at": "2026-03-03T08:13:27Z",
+            "analysis_count": 0,
+            "matching_analysis_count": 0,
+        }
+        for snapshot in (first, second)
+    ]
+    page = browser.new_page(viewport={"width": width, "height": 720})
+    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
+    page.route("**/api/v1/experiments?*", lambda r: r.fulfill(json={"items": experiments}))
+    page.route(
+        f"**/api/v1/experiments/{second}/deletion-preview",
+        lambda r: r.fulfill(
+            json={
+                "target_kind": "experiment",
+                "target_id": second,
+                "plan_id": str(UUID(int=81)),
+                "sha256": "a" * 64,
+                "expires_at": "2099-01-01T00:00:00Z",
+                "experiment_count": 1,
+                "analysis_count": 0,
+                "object_count": 1,
+                "size_bytes": 100,
+                "blockers": [],
+            }
+        ),
+    )
+    try:
+        page.goto(ORIGIN)
+        cards = page.locator(".experiment-open")
+        expect(cards).to_have_count(2)
+        assert len(set(cards.all_inner_texts())) == 2
+        setup = page.get_by_role("button", name="Set up analysis of BTC/USD")
+        context = "BTC/USD · Run morning · #abcd1234…"
+        expect(setup.last).to_have_accessible_name(f"Set up analysis of {context}")
+        setup.last.press("Enter")
+        expect(page.locator("#file-summary")).to_contain_text("#abcd1234…")
+        manage = page.locator(".experiment-management > summary").last
+        expect(manage).to_have_accessible_name(f"Manage {context}")
+        manage.press("Enter")
+        delete = page.get_by_role("button", name="Delete experiment")
+        expect(delete).to_have_accessible_name(f"Delete experiment {context}")
+        delete.press("Enter")
+        dialog = page.get_by_role("dialog")
+        expect(dialog.get_by_role("button", name="Delete", exact=True)).to_be_enabled()
+        expect(dialog).to_contain_text(second)
+        expect(dialog).not_to_contain_text(first)
+        expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()
+        assert dialog.evaluate("node => node.scrollWidth <= node.clientWidth")
+        page.keyboard.press("Escape")
+        expect(delete).to_be_focused()
+        experiments.pop(0)
+        page.locator("#refresh-analyses").press("Enter")
+        expect(cards).to_have_count(1)
+        expect(setup).to_have_accessible_name("Set up analysis of BTC/USD")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    finally:
+        page.close()
+
+
+def test_unconfirmed_analyses_stay_identifiable_on_a_phone(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    first, second, result = (str(UUID(int=n)) for n in range(90, 93))
+    snapshots = {
+        first: str(UUID(int=93)),
+        second: "abcd1234-0000-0000-0000-00000000005d",
+    }
+    posts: list[tuple[str, str]] = []
+    title = "run-" + "z" * 116
+
+    def metadata(route: Any) -> None:
+        analysis = route.request.url.rsplit("/", 1)[1]
+        route.fulfill(
+            json={
+                "analysis_id": analysis,
+                "snapshot_id": snapshots.get(analysis, snapshots[second]),
+                "run_id": title,
+                "job": {"state": "failed", "model": {"model_version_id": PREVIOUS}},
+            }
+        )
+
+    def submit(route: Any) -> None:
+        posts.append((route.request.headers["idempotency-key"], route.request.post_data))
+        if len(posts) <= 2:
+            route.abort()
+        else:
+            route.fulfill(status=202, json={"analysis_id": result})
+
+    page = browser.new_page(viewport={"width": 320, "height": 720})
+    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
+    page.route("**/api/v1/analyses/*", metadata)
+    page.route("**/api/v1/analyses", submit)
+    try:
+        for analysis in (first, second):
+            page.goto(f"{ORIGIN}/?analysis={analysis}")
+            page.get_by_role("button", name="Run again").press("Enter")
+            expect(page.locator("#job-guidance")).to_contain_text("Could not connect")
+        page.goto(ORIGIN)
+        resume = page.get_by_role("button", name="Resume analysis")
+        forget = page.get_by_role("button", name="Forget request")
+        expect(resume).to_have_count(2)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert len(set(resume.all_inner_texts())) == 2
+        expect(resume.last).to_contain_text("Experiment #abcd1234…")
+        expect(forget.last).to_have_accessible_name(
+            f"Forget request for {title} · {PREVIOUS} · Experiment #abcd1234…"
+        )
+        resume.last.focus()
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(resume.last).to_be_focused()
+        resume.last.press("Enter")
+        expect(page).to_have_url(f"{ORIGIN}/?analysis={result}")
+        assert len(posts) == 3 and posts[0] != posts[1] == posts[2]
+        expect(resume).to_have_count(1)
+        page.once("dialog", lambda dialog: dialog.accept())
+        forget.press("Enter")
+        expect(resume).to_have_count(0)
+        expect(page.locator("#upload-title")).to_be_focused()
+        expect(page).to_have_url(f"{ORIGIN}/?analysis={result}")
     finally:
         page.close()
 
@@ -256,6 +429,86 @@ def test_reload_recovers_only_the_owners_original_analysis(browser: Any) -> None
         expect(page).to_have_url(f"{ORIGIN}/?analysis={second}")
         expect(model).to_have_value("new-default")
         assert posts[2][0] != posts[0][0] and len(accepted) == 2
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize(
+    ("return_before_ack", "status"), [(False, 202), (True, 202), (False, 409), (False, 503)]
+)
+def test_rerun_survives_a_visit_to_training_during_submission(
+    browser: Any, return_before_ack: bool, status: int
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    snapshot, first, second = (str(UUID(int=n)) for n in (35, 36, 37))
+    metadata = {
+        "snapshot_id": snapshot,
+        "instrument_ids": ["BTC/USD"],
+        "step_count": 12,
+        "job": {"state": "succeeded", "model": {"model_version_id": PREVIOUS}},
+        "result_available": True,
+        "report_available": False,
+    }
+    api = TrainingAPI()
+    api.runs.append(api.run)
+    posts: list[Any] = []
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route(
+        "**/api/v1/analyses/*",
+        lambda r: r.fulfill(json={**metadata, "analysis_id": r.request.url.rsplit("/", 1)[1]}),
+    )
+    page.route("**/api/v1/analyses", lambda r: posts.append(r))
+    page.route("**/weights/deletion-preview", lambda r: r.fulfill(status=409, json={}))
+    try:
+        page.goto(f"{ORIGIN}/?analysis={first}")
+        with page.expect_request(ORIGIN + "/api/v1/analyses"):
+            page.get_by_role("button", name="Run again").press("Enter")
+        page.get_by_role("link", name="Training", exact=True).press("Enter")
+        expect(page).to_have_url(f"{ORIGIN}/training/{RUN_ID}")
+        if return_before_ack:
+            page.go_back()
+            expect(page.locator("#job-detail")).to_contain_text("Starting a new analysis")
+        else:
+            page.get_by_text("Run details and settings", exact=True).press("Enter")
+            page.get_by_role("button", name="Delete model weights").press("Enter")
+            expect(page.get_by_role("dialog")).to_be_visible()
+        with page.expect_request("**/api/v1/storage"):
+            if status == 202:
+                posts[0].fulfill(status=status, json={**metadata, "analysis_id": second})
+            else:
+                posts[0].fulfill(status=status, json={"error": {"message": "Run unavailable."}})
+        if not return_before_ack:
+            expect(page).to_have_url(f"{ORIGIN}/training/{RUN_ID}")
+            expect(page.locator("#notice")).to_be_hidden()
+            linked = second if status == 202 else first
+            expect(page.locator("#open-analyses")).to_have_js_property(
+                "href", f"{ORIGIN}/?analysis={linked}"
+            )
+            cancel = page.get_by_role("dialog").get_by_role("button", name="Cancel")
+            expect(cancel).to_be_focused()
+            cancel.press("Enter")
+            page.go_back()
+        if status == 503:
+            expect(page.locator("#job-guidance")).to_have_text("Run unavailable.")
+            expect(page.get_by_role("button", name="Retry request")).to_be_enabled()
+        else:
+            expected = second if status == 202 else first
+            expect(page).to_have_url(f"{ORIGIN}/?analysis={expected}")
+            expect(page.locator("#analysis-identity")).to_contain_text(expected)
+            expect(page.get_by_role("button", name="Download JSON")).to_be_visible()
+            if status == 409:
+                expect(page.locator("#notice")).to_have_text("Run unavailable.")
+                expect(page.get_by_role("button", name="Run again")).to_be_enabled()
+        if not return_before_ack:
+            page.go_forward()
+            expect(page).to_have_url(f"{ORIGIN}/training/{RUN_ID}")
+            if status == 202:
+                page.reload()
+                expect(page.get_by_role("link", name="Analyses")).to_have_js_property(
+                    "href", f"{ORIGIN}/?analysis={second}"
+                )
+        assert len(posts) == 1
     finally:
         page.close()
 
@@ -406,6 +659,84 @@ def test_bookmarked_comparison_retries_only_an_active_interrupted_read(
                 expect(page.locator("#notice")).to_have_text("Reconnecting to the comparison…")
                 page.clock.fast_forward(1000)
                 expect(page.frame_locator("#comparison-preview").get_by_text("OK")).to_be_visible()
+    finally:
+        page.close()
+
+
+def test_repeated_analyses_have_distinct_history_and_comparison_labels(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    experiment = {
+        "snapshot_id": str(UUID(int=70)),
+        "display_name": "Morning market",
+        "run_id": "morning",
+        "instrument_ids": ["BTC/USD"],
+        "step_count": 12,
+        "created_at": "2026-01-01T12:00:00Z",
+    }
+    ids = [
+        str(UUID(int=1)),
+        "00000002-0000-0000-0000-000000000001",
+        "00000003-0000-0000-0000-000000000003",
+    ]
+    runs = [
+        {
+            **experiment,
+            "analysis_id": run_id,
+            "job": {
+                "state": "succeeded",
+                "model": {"model_version_id": PREVIOUS},
+                "created_at": experiment["created_at"],
+            },
+            "result_available": True,
+            "report_available": False,
+        }
+        for run_id in ids
+    ]
+    experiment.update(analysis_count=3, matching_analysis_count=3, latest_analysis=runs[2])
+    page = browser.new_page(viewport={"width": 320, "height": 720})
+    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
+    page.route("**/api/v1/experiments?*", lambda r: r.fulfill(json={"items": [experiment]}))
+    page.route("**/api/v1/analyses?*", lambda r: r.fulfill(json={"items": runs}))
+    page.route("**/api/v1/analyses/" + ids[2], lambda r: r.fulfill(json=runs[2]))
+    try:
+        page.goto(ORIGIN)
+        page.get_by_role("button", name="Show 3 analyses").press("Enter")
+        rows = page.locator(".experiment-run")
+        expect(rows).to_have_count(3)
+        assert len(set(rows.all_inner_texts())) == 3
+        for label in ("#00000000…", "#00000002…"):
+            choice = page.get_by_role("checkbox", name=label)
+            expect(choice).to_be_enabled()
+            choice.press("Space")
+            expect(page.locator(".comparison-selection")).to_contain_text(label)
+        compare = page.get_by_role("button", name="Compare selected")
+        expect(compare).to_be_enabled()
+        reload = page.locator(".experiment-run-pages").get_by_role("button", name="Refresh")
+        page.route(
+            "**/api/v1/analyses?*",
+            lambda r: r.fulfill(json={"items": [runs[0], runs[0]]}),
+            times=1,
+        )
+        reload.press("Enter")
+        expect(page.locator(".experiment-runs [role=status]")).to_contain_text("inconsistent")
+        expect(rows).to_have_count(3)
+        expect(compare).to_be_enabled()
+        page.route("**/api/v1/analyses?*", lambda r: r.fulfill(json={}, status=403), times=1)
+        reload.press("Enter")
+        expect(rows).to_have_count(0)
+        expect(compare).to_be_disabled()
+        reload.press("Enter")
+        expect(rows).to_have_count(3)
+        expect(page.locator(".experiment-run input:checked")).to_have_count(0)
+        rows.last.get_by_role("link").press("Enter")
+        expect(page).to_have_url(f"{ORIGIN}/?analysis={ids[2]}")
+        summary = page.get_by_text("Compare with another analysis", exact=True)
+        expect(summary).to_be_visible()
+        summary.press("Enter")
+        options = page.locator("#comparison-target option[value]:not([value=''])")
+        expect(options).to_have_count(2)
+        assert len(set(options.all_text_contents())) == 2
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     finally:
         page.close()
 

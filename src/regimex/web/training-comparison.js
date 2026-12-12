@@ -4,6 +4,7 @@ import {isTransientRequestError} from "./request-retry.js";
 import {architectureName} from "./training-architectures.js";
 import {differentSettings} from "./training-json.js";
 import {isImported} from "./training-import.js";
+import {shortRecordId} from "./record-id.js";
 
 function sameValidation(left, right) {
   if (left.analysis_profile_id !== right.analysis_profile_id || !left.analysis_profile_id) return false;
@@ -87,8 +88,10 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
   function runHeadings(runs) {
     const names = runs.map(run => run.display_name || (isImported(run) ? run.training.model_version_id
       : architectureName(run.training.architecture_id, true)));
+    const ids = runs.map(run => run.run_id);
     return runs.map((run, index) => ({
-      name: (index === 0 ? "A · " : "B · ") + names[index] + (names[0] === names[1] ? " #" + run.run_id.slice(-8) : ""),
+      name: (index === 0 ? "A · " : "B · ") + names[index] +
+        (names[0] === names[1] ? " #" + shortRecordId(run.run_id, ids) : ""),
       href: runPath(run.run_id),
     }));
   }

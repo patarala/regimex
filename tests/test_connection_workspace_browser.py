@@ -9,6 +9,99 @@ from test_offline_report_browser import browser as browser
 from test_training_workspace_browser import ORIGIN, TrainingAPI
 
 
+def market_connection(connection_id: str) -> dict[str, Any]:
+    return {
+        "integration_id": connection_id,
+        "display_name": "Morning market",
+        "source_namespace": "market",
+        "owner_id": "desk",
+        "enabled": True,
+        "revision": 0,
+    }
+
+
+def test_back_during_connection_load_leaves_the_create_form_usable(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    connection_id = str(UUID(int=81))
+    connection = market_connection(connection_id)
+    api = ORIGIN + "/api/v1/admin/integrations"
+    detail = f"{api}/{connection_id}"
+    pending: list[Any] = []
+    page = browser.new_page(viewport={"width": 320, "height": 640})
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    page.route(api + "?*", lambda route: route.fulfill(json={"items": [connection]}))
+    page.route(detail, lambda route: pending.append(route))
+    try:
+        page.goto(ORIGIN + "/connections")
+        link = page.get_by_role("link", name="Morning market")
+        with page.expect_request(detail):
+            link.press("Enter")
+        expect(page.locator("#connection-notice")).to_have_text("Loading connection…")
+        page.go_back()
+        expect(link).to_be_focused()
+        page.locator("#connection-create-details > summary").press("Enter")
+        name = page.get_by_role("textbox", name="Name", exact=True)
+        expect(name).to_be_enabled()
+        name.fill("Evening market")
+        with page.expect_request_finished(lambda request: request.url == detail):
+            pending.pop().fulfill(json=connection)
+        expect(name).to_have_value("Evening market")
+        expect(name).to_be_focused()
+        expect(page.locator("#connection-detail")).to_be_hidden()
+        expect(page.get_by_role("button", name="Add connection")).to_be_enabled()
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_same_connection_link_retries_failed_read_and_focuses_details(
+    browser: Any, width: int
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    connection_id = str(UUID(int=82))
+    connection = market_connection(connection_id)
+    api = ORIGIN + "/api/v1/admin/integrations"
+    detail = f"{api}/{connection_id}"
+    reads: list[Any] = []
+
+    def read(route: Any) -> None:
+        reads.append(route)
+        if len(reads) == 1:
+            route.fulfill(status=404, json={"error": {"message": "Connection unavailable."}})
+
+    page = browser.new_page(viewport={"width": width, "height": 720})
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    page.route(api + "?*", lambda route: route.fulfill(json={"items": [connection]}))
+    page.route(detail, read)
+    page.route(detail + "/*?*", lambda route: route.fulfill(json={"items": []}))
+    usage = {"used_bytes": 0, "reserved_bytes": 0, "limit_bytes": 1024}
+    page.route(detail + "/storage", lambda route: route.fulfill(json=usage))
+    try:
+        url = f"{ORIGIN}/connections/{connection_id}"
+        page.goto(url)
+        notice = page.locator("#connection-notice")
+        expect(notice).to_contain_text("Connection unavailable.")
+        link = page.get_by_role("link", name="Morning market")
+        for _ in range(2):
+            link.press("Enter")
+            expect(notice).to_have_text("Loading connection…")
+            expect(page.locator("#connections-title")).to_be_focused()
+        reads[1].fulfill(json=connection)
+        title = page.get_by_role("heading", name="Morning market")
+        expect(title).to_be_focused()
+        expect(notice).to_be_hidden()
+        if width == 1280:
+            draft = page.get_by_role("textbox", name="Name", exact=True)
+            draft.fill("Unsaved connection name")
+            link.press("Enter")
+            expect(title).to_be_focused()
+            expect(draft).to_have_value("Unsaved connection name")
+        expect(page).to_have_url(url)
+        assert [route.request.method for route in reads] == ["GET", "GET"]
+    finally:
+        page.close()
+
+
 def test_connection_source_id_preserves_unicode_at_the_api_limit(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     page = browser.new_page()

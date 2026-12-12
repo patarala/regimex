@@ -1,5 +1,6 @@
 import {$, notice, option, setPreview, shortDate} from "./ui.js";
 import {isTransientRequestError} from "./request-retry.js";
+import {shortRecordId} from "./record-id.js";
 
 const COMPARISON_PAGE_SIZE = 20;
 const RETRY_NOTICE = "Reconnecting to the comparison…";
@@ -75,10 +76,11 @@ export function createComparison({session, getSelection, openComparison, remembe
       const picker = $("comparison-target");
       const previousTarget = picker.value;
       picker.replaceChildren(option("", "Choose an analysis"));
+      const ids = comparisonItems.map(item => item.analysis_id);
       comparisonItems.forEach((item) => {
         const date = shortDate(item.job.created_at);
         picker.append(option(item.analysis_id,
-          `${item.job.model?.model_version_id || "Model unavailable"} · ${date} · ${item.analysis_id.slice(-8)}`));
+          `${item.job.model?.model_version_id || "Model unavailable"} · ${date} · #${shortRecordId(item.analysis_id, ids)}`));
       });
       const soleTarget = offset === 0 && !comparisonHasMore && comparisonItems.length === 1;
       const previousAvailable = comparisonItems.some(item => item.analysis_id === previousTarget);

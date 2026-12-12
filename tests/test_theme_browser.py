@@ -17,9 +17,11 @@ def luminance(rgb: list[int]) -> float:
     return 0.2126 * red + 0.7152 * green + 0.0722 * blue
 
 
-def rendered_colors(locator: Any, foreground: str = "color") -> tuple[list[int], list[int]]:
+def rendered_colors(
+    locator: Any, foreground: str = "color", pseudo: str | None = None
+) -> tuple[list[int], list[int]]:
     background, ink = locator.evaluate(
-        """(element, foreground) => {
+        """(element, [foreground, pseudo]) => {
           // Let the browser resolve CSS color syntax and blend translucent ancestor backgrounds.
           const canvas = document.createElement('canvas');
           canvas.width = 2;
@@ -33,18 +35,22 @@ def rendered_colors(locator: Any, foreground: str = "color") -> tuple[list[int],
             ctx.fillStyle = getComputedStyle(node).backgroundColor;
             ctx.fillRect(0, 0, 2, 1);
           }
-          ctx.fillStyle = getComputedStyle(element)[foreground];
+          const style = getComputedStyle(element, pseudo);
+          ctx.globalAlpha = Number(style.opacity);
+          ctx.fillStyle = style[foreground];
           ctx.fillRect(1, 0, 1, 1);
           const pixels = ctx.getImageData(0, 0, 2, 1).data;
           return [Array.from(pixels.slice(0, 3)), Array.from(pixels.slice(4, 7))];
         }""",
-        foreground,
+        [foreground, pseudo],
     )
     return background, ink
 
 
-def assert_contrast(locator: Any, minimum: float, foreground: str = "color") -> None:
-    background, ink = rendered_colors(locator, foreground)
+def assert_contrast(
+    locator: Any, minimum: float, foreground: str = "color", pseudo: str | None = None
+) -> None:
+    background, ink = rendered_colors(locator, foreground, pseudo)
     low, high = sorted((luminance(background), luminance(ink)))
     ratio = (high + 0.05) / (low + 0.05)
     assert ratio >= minimum, f"{locator}: {ink} on {background} gives {ratio:.2f}:1"
@@ -160,6 +166,28 @@ def test_theme_follows_os_or_saved_choice_across_sessions(browser: Any, width: i
         for selector in ("#login-submit", "#token-hint", "#token"):
             assert_contrast(page.locator(selector), 4.5)
         assert_contrast(theme.locator(".theme-icon"), 3, "stroke")
+    finally:
+        page.close()
+
+
+def test_training_placeholders_are_readable_in_both_themes(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page(viewport={"width": 320, "height": 720}, color_scheme="light")
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    try:
+        page.goto(ORIGIN + "/training/new")
+        expect(page.get_by_text("Training policy", exact=True)).to_be_visible()
+        page.get_by_text("Training policy", exact=True).press("Enter")
+        page.get_by_label("Training budget").select_option("updates")
+        page.get_by_text("Advanced settings", exact=True).press("Enter")
+        for scheme in ("dark", "light"):
+            theme_button(page).press("Space")
+            assert_scheme(page, scheme)
+            for label in ("Validation checkpoints", "Training resources", "Inference resources"):
+                field = page.get_by_label(label)
+                expect(field).to_be_visible()
+                assert field.evaluate("node => node.matches(':placeholder-shown')")
+                assert_contrast(field, 4.5, pseudo="::placeholder")
     finally:
         page.close()
 

@@ -1,7 +1,24 @@
 import {analysisStateLabel, isPlainLinkClick, notice, shortDate} from "./ui.js";
 import {displayName} from "./display-name.js";
+import {shortRecordId} from "./record-id.js";
 
 const PAGE_SIZE = 20;
+
+export function validHistoryAnalysis(item) {
+  return typeof item?.analysis_id === "string" && item.analysis_id.trim() !== "" &&
+    typeof item.job?.state === "string" &&
+    (item.job.resource_id == null || item.job.resource_id === item.analysis_id) &&
+    (item.job.kind == null || item.job.kind === "analysis");
+}
+
+function title(experiment) {
+  return experiment.display_name || experiment.instrument_ids.join(", ") || "Market experiment";
+}
+
+// Two names can look identical after the browser collapses spaces.
+function visibleText(text) {
+  return text.normalize("NFC").trim().replace(/\s+/g, " ");
+}
 
 function element(tag, className = "", text = "") {
   const node = document.createElement(tag);
@@ -17,7 +34,7 @@ function button(className, text) {
 }
 
 export function createExperimentHistory({session, experiment, filters, isActive, getSelection,
-  openAnalysis, chooseExperiment, compareAnalyses, deleteExperiment, refresh}) {
+  openAnalysis, chooseExperiment, compareAnalyses, deleteExperiment, refresh, labelExperiments}) {
   let value = experiment;
   let pageRequest = null;
   let offset = 0;
@@ -27,6 +44,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   let editRevision = null, originalName = null;
   let editing = 0;
   const selected = new Map();
+  const labels = new Map();
   const node = element("li", "history-experiment");
   node.dataset.snapshotId = value.snapshot_id;
   function analysisLink(className) {
@@ -48,15 +66,17 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   name.setAttribute("dir", "auto");
   const model = element("span");
   const instruments = element("span", "history-instruments");
+  const context = element("span", "history-run");
+  let snapshotLabel = "";
   const date = element("time");
   const state = element("span", "history-state");
-  latest.append(name, model, instruments, date, state);
+  latest.append(name, model, instruments, context, date, state);
 
   const tools = element("div", "experiment-tools");
   const expand = button("quiet experiment-expand", "");
   const setup = button("quiet experiment-setup", "Set up analysis");
   setup.addEventListener("click", () => {
-    if (isActive() && !value.latest_analysis) chooseExperiment(value);
+    if (isActive() && !value.latest_analysis) chooseExperiment(value, snapshotLabel);
   });
   const rename = button("quiet experiment-rename", "Rename");
   const remove = button("quiet delete-action experiment-delete", "Delete experiment");
@@ -66,7 +86,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   manageActions.append(rename, remove);
   management.append(manage, manageActions);
   remove.addEventListener("click", () => {
-    if (isActive()) return deleteExperiment(value.snapshot_id, title());
+    if (isActive()) return deleteExperiment(value.snapshot_id, title(value));
   });
   tools.append(expand, setup, management);
   const editor = element("form", "experiment-name");
@@ -115,8 +135,24 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   runs.append(selectionActions, chosen, list, runStatus, pages);
   node.append(latest, tools, editor, runs);
 
-  function title() {
-    return value.display_name || value.instrument_ids.join(", ") || "Market experiment";
+  function labelExperiment(page) {
+    const displayed = visibleText(title(value));
+    const peers = page.filter(other => visibleText(title(other)) === displayed);
+    const run = visibleText(value.run_id);
+    const sameRun = peers.filter(other => visibleText(other.run_id) === run);
+    snapshotLabel = sameRun.length > 1
+      ? "#" + shortRecordId(value.snapshot_id, sameRun.map(other => other.snapshot_id)) : "";
+    context.hidden = peers.length < 2;
+    context.textContent = context.hidden ? "" : [`Run ${run}`, snapshotLabel].filter(Boolean).join(" · ");
+    labelActions();
+  }
+  function labelActions() {
+    const label = [title(value), context.textContent].filter(Boolean).join(" · ");
+    latest.setAttribute("aria-label", value.latest_analysis ? `Open latest analysis of ${label}` : label);
+    setup.setAttribute("aria-label", "Set up analysis of " + label);
+    expand.setAttribute("aria-label", expand.textContent + " for " + label);
+    for (const action of [manage, rename, remove])
+      action.setAttribute("aria-label", action.textContent + " " + label);
   }
   function update(nextValue) {
     // A list request started before a rename must not restore its older name.
@@ -124,8 +160,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       nextValue = {...nextValue, display_name: value.display_name, name_revision: value.name_revision};
     value = nextValue;
     const analysis = value.latest_analysis;
-    name.textContent = title();
-    manage.setAttribute("aria-label", "Manage " + title());
+    name.textContent = title(value);
     instruments.textContent = value.display_name ? value.instrument_ids.join(", ") : "";
     model.textContent = analysis ? analysis.job.model?.model_version_id || "Model unavailable"
       : value.analysis_count ? "Latest analysis unavailable" : "No analyses";
@@ -136,20 +171,15 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     state.textContent = analysis ? analysisStateLabel(analysis.job.state) : "";
     linkToAnalysis(latest, analysis?.analysis_id);
     latest.title = analysis ? `Open latest analysis · ${value.run_id}` : value.run_id;
-    latest.setAttribute("aria-label", analysis ? `Open latest analysis of ${title()}` : title());
     const count = value.matching_analysis_count === value.analysis_count
       ? value.analysis_count : `${value.matching_analysis_count} of ${value.analysis_count}`;
     expand.textContent = `${runs.hidden ? "Show" : "Hide"} ${count} ${value.analysis_count === 1 ? "analysis" : "analyses"}`;
     expand.hidden = value.analysis_count === 0;
     setup.hidden = Boolean(value.analysis_count);
-    setup.setAttribute("aria-label", "Set up analysis of " + title());
+    labelActions();
     if (!value.analysis_count) {
       stopReading();
-      items = [];
-      selected.clear();
-      list.replaceChildren();
-      offset = 0;
-      hasMore = false;
+      clearRuns();
       runs.hidden = true;
       expand.setAttribute("aria-expanded", "false");
     }
@@ -165,8 +195,10 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     compare.disabled = selected.size !== 2;
     clear.hidden = !selected.size;
     chosen.textContent = selected.size
-      ? `${selected.size} selected · ${[...selected.values()].map((item) =>
-        `${item.job.model?.model_version_id || "Model unavailable"} (${shortDate(item.job.created_at)})`).join(", ")}`
+      ? `${selected.size} selected · ${[...selected.keys()].map(id => {
+        const {model, date, suffix} = labels.get(id);
+        return `${model} (${date})${suffix}`;
+      }).join(", ")}`
       : "Select two completed analyses to compare.";
     for (const row of list.children) {
       const checkbox = row.children[0];
@@ -177,14 +209,26 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   }
   function renderRuns() {
     const focused = list.contains(document.activeElement) ? document.activeElement : null;
+    // Include selections from other pages when two runs share a model and displayed minute.
+    labels.clear();
+    for (const item of [...selected.values(), ...items]) {
+      labels.set(item.analysis_id, {model: item.job.model?.model_version_id || "Model unavailable",
+        date: shortDate(item.job.created_at)});
+    }
+    const records = [...labels];
+    for (const [id, label] of records) {
+      const peers = records.filter(([, other]) => other.model === label.model && other.date === label.date);
+      label.suffix = peers.length > 1 ? " #" + shortRecordId(id, peers.map(([key]) => key)) : "";
+    }
     list.replaceChildren();
     items.forEach((item) => {
       const row = element("li", "experiment-run");
+      const {model, date, suffix} = labels.get(item.analysis_id);
       const checkbox = element("input");
       checkbox.type = "checkbox";
       checkbox.dataset.analysisId = item.analysis_id;
       checkbox.dataset.available = String(item.job.state === "succeeded" && item.result_available);
-      checkbox.setAttribute("aria-label", `Select ${item.job.model?.model_version_id || "analysis"}, ${shortDate(item.job.created_at)} for comparison`);
+      checkbox.setAttribute("aria-label", `Select ${model}, ${date}${suffix} for comparison`);
       checkbox.addEventListener("change", () => {
         if (!isActive()) return;
         if (checkbox.checked && checkbox.dataset.available === "true" && selected.size < 2)
@@ -194,8 +238,10 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       });
       const entry = analysisLink("history-entry");
       linkToAnalysis(entry, item.analysis_id);
-      entry.append(element("strong", "", item.job.model?.model_version_id || "Model unavailable"),
-        element("time", "", shortDate(item.job.created_at)),
+      const stamp = element("span", "history-run");
+      stamp.append(element("time", "", date));
+      if (suffix) stamp.append(element("span", "", suffix));
+      entry.append(element("strong", "", model), stamp,
         element("span", "history-state", analysisStateLabel(item.job.state)));
       row.append(checkbox, entry);
       list.append(row);
@@ -210,6 +256,13 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     pageRequest?.abort();
     pageRequest = null;
     pendingOffset = null;
+  }
+  function clearRuns() {
+    items = [];
+    selected.clear();
+    offset = 0;
+    hasMore = false;
+    renderRuns();
   }
   async function load(page = offset, fallback = Math.max(0, page - PAGE_SIZE)) {
     stopReading();
@@ -226,6 +279,12 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       if (filters.state) query.set("state", filters.state);
       const data = await session.json(`/api/v1/analyses?${query}`, {signal: request.signal});
       if (!active()) return;
+      // Validate before changing the page or pruning selections from other pages.
+      if (!Array.isArray(data?.items) || data.items.length > PAGE_SIZE + 1 ||
+          (data.offset != null && data.offset !== page) ||
+          !data.items.every(validHistoryAnalysis) ||
+          new Set(data.items.map(item => item.analysis_id)).size !== data.items.length)
+        throw new Error("The service returned an inconsistent analysis list. Refresh to try again.");
       if (data.items.some(item => item.snapshot_id !== value.snapshot_id))
         throw new Error("The service returned analyses for a different experiment. Refresh to try again.");
       if (!data.items.length && page > 0) return load(fallback, 0);
@@ -247,7 +306,9 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       renderRuns();
       runStatus.textContent = items.length ? "" : "No analyses on this page.";
     } catch (error) {
-      if (active()) runStatus.textContent = error.message;
+      if (!active()) return;
+      if (error.status === 403 || error.status === 404) clearRuns();
+      runStatus.textContent = error.message;
     } finally {
       if (active()) {
         pageRequest = null;
@@ -332,6 +393,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
           saved.display_name !== body.display_name)
         throw new Error("The service did not confirm this name. Refresh the experiment history and try again.");
       update({...value, display_name: saved.display_name, name_revision: saved.revision});
+      labelExperiments();
       if (editor.contains(document.activeElement)) rename.focus();
       editor.hidden = true;
       await refresh().catch((error) => {
@@ -367,5 +429,6 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       matching_analysis_count: Math.max(0, value.matching_analysis_count - 1)});
     renderRuns();
   }
-  return {node, update, observe, markSelected, refreshRuns, forgetAnalysis, stopReading};
+  return {node, update, get experiment() { return value; }, labelExperiment, observe, markSelected,
+    refreshRuns, forgetAnalysis, stopReading};
 }

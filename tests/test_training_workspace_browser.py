@@ -1388,6 +1388,94 @@ def test_reload_recovers_exact_unconfirmed_training_request(browser: Any) -> Non
         page.close()
 
 
+@pytest.mark.parametrize("status", [429, 503])
+def test_training_retries_respect_the_server_delay_across_reload(browser: Any, status: int) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    requests: list[tuple[str, str]] = []
+
+    def submit(route: Any) -> None:
+        requests.append((route.request.headers["idempotency-key"], route.request.post_data))
+        if len(requests) == 1:
+            route.fulfill(
+                status=status,
+                headers={"Retry-After": "120"},
+                json={"error": {"message": "Please wait."}},
+            )
+        else:
+            api.post(route, "training-runs")
+
+    page = browser.new_page()
+    page.clock.set_fixed_time("2027-01-01T12:00:00Z")
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route(ORIGIN + "/api/v1/training-runs", submit)
+    try:
+        page.goto(ORIGIN + "/training/new")
+        page.locator("#training-name").fill("Deferred fit")
+        start = page.get_by_role("button", name="Start training")
+        feedback = page.locator("#training-submit-status")
+        start.press("Enter")
+        expect(feedback).to_contain_text("Retry in 120 seconds")
+        page.clock.set_fixed_time("2027-01-01T12:01:00Z")
+        start.press("Enter")
+        expect(feedback).to_contain_text("Retry in 60 seconds")
+        assert len(requests) == 1
+        page.reload()
+        page.clock.set_fixed_time("2027-01-01T12:01:59Z")
+        resume = page.get_by_role("button", name="Resume submission · Deferred fit")
+        resume.press("Enter")
+        expect(feedback).to_contain_text("Retry in 1 second")
+        assert len(requests) == 1
+        page.clock.set_fixed_time("2027-01-01T12:02:00Z")
+        resume.press("Enter")
+        expect(page).to_have_url(ORIGIN + "/training/" + RUN_ID)
+        assert len(requests) == 2 and requests[0] == requests[1]
+    finally:
+        page.close()
+
+
+def test_unconfirmed_training_requests_with_the_same_name_replay_the_selected_settings(
+    browser: Any,
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    requests: list[tuple[str, str]] = []
+
+    def submit(route: Any) -> None:
+        requests.append((route.request.headers["idempotency-key"], route.request.post_data))
+        if len(requests) <= 2:
+            route.abort()
+        else:
+            api.post(route, "training-runs")
+
+    page = browser.new_page(viewport={"width": 320, "height": 720})
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route(ORIGIN + "/api/v1/training-runs", submit)
+    try:
+        page.goto(ORIGIN + "/training/new")
+        page.locator("#training-name").fill("Morning fit")
+        page.locator("#training-advanced-settings > summary").press("Enter")
+        for value in ("1.00", "2.00"):
+            page.locator("#training-parameters").fill('{"coefficient":' + value + "}")
+            page.get_by_role("button", name="Start training").press("Enter")
+            expect(page.locator("#training-submit-status")).to_contain_text("Could not connect")
+        page.reload()
+        resume = page.get_by_role("button", name="Resume submission · Morning fit")
+        expect(resume).to_have_count(2)
+        assert len(set(resume.all_inner_texts())) == 2
+        review = page.locator("#training-unconfirmed details").last
+        review.locator("summary").press("Enter")
+        expect(review.locator("pre")).to_be_visible()
+        assert review.locator("pre").text_content() == requests[1][1]
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        resume.last.press("Enter")
+        expect(page).to_have_url(ORIGIN + "/training/" + RUN_ID)
+        assert len(requests) == 3 and requests[0] != requests[1] == requests[2]
+        assert "2.00" in requests[2][1]
+    finally:
+        page.close()
+
+
 def test_sign_in_can_resume_training_before_the_old_request_finishes(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
@@ -1682,13 +1770,58 @@ def test_delayed_run_load_preserves_the_keyboard_position(browser: Any, open_lis
         new = page.get_by_role("button", name="New run", exact=True)
         new.focus()
         if open_list:
+            loading = page.get_by_text("Loading run history…", exact=True)
+            expect(loading).to_be_visible()
             pending[0].fulfill(json={"items": [api.run]})
             expect(page.locator("#training-runs [data-run-id]")).to_have_count(1)
         else:
+            loading = page.get_by_text("Loading training run…", exact=True)
+            expect(loading).to_be_visible()
             pending[0].fulfill(json=api.run)
             expect(page.locator("#training-detail-title")).to_be_visible()
+        expect(loading).to_be_hidden()
         expect(new).to_be_focused()
         expect(page).to_have_url(ORIGIN + path)
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_selecting_the_same_run_retries_a_failed_bookmark_read(browser: Any, width: int) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.run["display_name"] = "Morning fit"
+    api.runs = [api.run]
+    reads: list[Any] = []
+
+    def detail(route: Any) -> None:
+        reads.append(route)
+        if len(reads) == 1:
+            route.fulfill(status=404, json={"error": {"message": "Run unavailable."}})
+
+    page = browser.new_page(viewport={"width": width, "height": 720})
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route(f"{ORIGIN}/api/v1/training-runs/{RUN_ID}", detail)
+    try:
+        url = f"{ORIGIN}/training/{RUN_ID}"
+        page.goto(url)
+        notice = page.locator("#training-notice")
+        expect(notice).to_have_text("Run unavailable.")
+        for _ in range(2):
+            if width == 320:
+                page.get_by_role("button", name="Run history", exact=True).press("Enter")
+            page.get_by_role("link", name="Morning fit").press("Enter")
+            expect(notice).to_have_text("Loading training run…")
+            expect(page.locator("#training-title")).to_be_focused()
+        reads[1].fulfill(json={**api.run, "display_name": "Updated fit", "name_revision": 1})
+        expect(page.get_by_role("heading", name="Updated fit")).to_be_focused()
+        expect(page.locator("#training-runs [aria-current=page] strong")).to_have_text(
+            "Updated fit"
+        )
+        expect(notice).to_be_hidden()
+        expect(page).to_have_url(url)
+        assert [route.request.method for route in reads] == ["GET", "GET"]
+        assert not api.posts
     finally:
         page.close()
 

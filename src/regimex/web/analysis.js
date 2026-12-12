@@ -152,12 +152,12 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     models.updateActions();
   }
 
-  function chooseExperiment(experiment) {
+  function chooseExperiment(experiment, snapshotLabel) {
     if (!prepareInput()) return;
     snapshot = experiment;
     $("export-file").value = "";
     showInput(experiment.display_name || experiment.run_id, ["Saved experiment",
-      experiment.display_name && experiment.run_id,
+      experiment.display_name && experiment.run_id, snapshotLabel,
       experiment.step_count != null && `${experiment.step_count.toLocaleString()} steps`,
       experiment.instrument_ids.join(", ")]);
     $("file-name").focus();
@@ -254,7 +254,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     onSelectionChange();
     $("delete-analysis").hidden = true;
     const workspace = session.epoch;
-    const selection = { id: null, job: null, cancelling: false, submission };
+    const selection = { id: null, job: null, cancelling: false, submission, submittedFrom: location.href };
     current = selection;
     result = null;
     stopPolling();
@@ -285,13 +285,18 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       if (workspace !== session.epoch) return;
       const analysis = await submissions.request(submission);
       historyChanged = true;
-      if (current === selection) await openAnalysis(analysis.analysis_id, {focus: false, accepted: analysis});
+      if (current !== selection) return;
+      // Opening the result also closes the shared deletion dialog. Another section may own it now.
+      if ($("workspace").hidden) {
+        selection.acceptedId = analysis.analysis_id;
+        rememberAnalysis(selection.acceptedId, selection.submittedFrom);
+      } else await openAnalysis(analysis.analysis_id, {focus: false, accepted: analysis});
     } catch (error) {
       if (current !== selection || workspace !== session.epoch) return;
       const recoverable = isTransientRequestError(error);
       if (!recoverable && submission.sourceId) {
-        void openAnalysis(submission.sourceId, {restore: true});
-        notice(error.message, true);
+        selection.rejection = error.message;
+        if (!$("workspace").hidden) void restoreRejectedRerun(selection);
         return;
       }
       $("progress").hidden = true;
@@ -313,6 +318,12 @@ export function createAnalysis({session, models, history, comparison, onStorageC
         models.updateActions();
       }
     }
+  }
+
+  function restoreRejectedRerun(selection) {
+    const opening = openAnalysis(selection.submission.sourceId, {restore: true});
+    notice(selection.rejection, true);
+    return opening;
   }
 
   async function openAnalysis(id, {restore = false, focus = !restore, accepted = null} = {}) {
@@ -624,7 +635,8 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     if (background && current?.lastRead != null && Date.now() - current.lastRead < POLL_MS) return;
     if (!read && current?.metadata && !current.follow && !current.cancelling) return poll(current);
   }
-  return {reset, refreshSaved, open: openAnalysis, chooseExperiment, setVisible, clearSelection, forgetDeleted, updateTitle, get current() { return current; },
+  return {reset, refreshSaved, open: openAnalysis, restoreRejectedRerun, chooseExperiment, setVisible,
+    clearSelection, forgetDeleted, updateTitle, get current() { return current; },
     get busy() { return busy; }, get uploadReady() { return Boolean(exportInput || snapshot) || batch.ready; },
     get batchLocked() { return batch.locked; }};
 }
