@@ -59,7 +59,10 @@ def history(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
         assert cmd[:2] == ["gh", "api"]
         responses["requests"].append(cmd[2])
         if cmd[2] == f"repos/{repo}/actions/workflows/ci.yml/runs?per_page=20":
-            return json.dumps({"workflow_runs": responses["workflow_runs"]}).encode()
+            runs = responses["workflow_runs"]
+            if responses["requests"].count(cmd[2]) > 1:
+                runs = responses.get("latest_runs", runs)
+            return json.dumps({"workflow_runs": runs}).encode()
         if cmd[2] == f"repos/{repo}/actions/runs/29":
             return json.dumps(responses.get("rechecked", run)).encode()
         assert cmd[2] == f"repos/{repo}/actions/runs/29/attempts/2/jobs"
@@ -89,9 +92,10 @@ def test_verified_release_reuses_only_jobs_and_records_source(
     reuse = runpy.run_path(str(SCRIPT))["reuse_checks"]
     assert reuse(TREE, frozenset(ALL)) == {"workflows"}
     assert "/actions/runs/29/attempts/2" in (tmp_path / "summary").read_text()
-    assert history["requests"][-2:] == [
+    assert history["requests"][-3:] == [
         "repos/example/regimex/actions/runs/29/attempts/2/jobs",
         "repos/example/regimex/actions/runs/29",
+        "repos/example/regimex/actions/workflows/ci.yml/runs?per_page=20",
     ]
 
 
@@ -169,6 +173,26 @@ def test_source_must_still_be_current_after_reading_jobs(
     assert not (tmp_path / "summary").exists()
 
 
+@pytest.mark.parametrize(
+    ("status", "conclusion"),
+    [("queued", None), ("completed", "failure"), ("completed", "success")],
+)
+def test_newer_run_during_job_lookup_invalidates_existing_evidence(
+    history: dict[str, Any], status: str, conclusion: str | None, tmp_path: Path
+) -> None:
+    initial = history["workflow_runs"][0]
+    concurrent = {
+        **initial,
+        "id": 30,
+        "updated_at": "2026-03-03T11:00:40Z",
+        "status": status,
+        "conclusion": conclusion,
+    }
+    history["latest_runs"] = [concurrent, initial]
+    assert runpy.run_path(str(SCRIPT))["reuse_checks"](TREE, frozenset(ALL)) == ALL
+    assert not (tmp_path / "summary").exists()
+
+
 def test_manual_run_must_cover_every_selected_job(history: dict[str, Any]) -> None:
     history["workflow_runs"][0]["event"] = "workflow_dispatch"
     history["jobs"][2]["conclusion"] = "skipped"
@@ -191,7 +215,7 @@ def test_pull_request_must_have_tested_the_actual_merge_tree(history: dict[str, 
 
 
 @pytest.mark.parametrize(
-    ("attempt", "enabled", "requests"), [("1", {"workflows"}, 3), ("2", ALL, 0)]
+    ("attempt", "enabled", "requests"), [("1", {"workflows"}, 4), ("2", ALL, 0)]
 )
 def test_main_consults_history_only_on_the_first_attempt(
     monkeypatch: pytest.MonkeyPatch,
