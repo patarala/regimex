@@ -23,8 +23,22 @@ class Element {
     this.checked = true;
     this.classList = {toggle() {}};
   }
+  get firstElementChild() { return this.children[0]; }
+  get lastElementChild() { return this.children.at(-1); }
+  get childElementCount() { return this.children.length; }
   append(...children) { this.children.push(...children); }
-  replaceChildren(...children) { this.children = children; }
+  replaceChildren(...children) {
+    this.children = children.filter(child => typeof child !== "string");
+    this.textContent = children.map(child => typeof child === "string" ? child : child.textContent).join("");
+  }
+  replaceChild(next, previous) { this.children[this.children.indexOf(previous)] = next; }
+  removeChild(child) { this.children.splice(this.children.indexOf(child), 1); }
+  isEqualNode(other) {
+    return this.href === other.href && this.textContent === other.textContent &&
+      this["aria-current"] === other["aria-current"] && this.dataset.revokeKey === other.dataset.revokeKey &&
+      this.children.length === other.children.length &&
+      this.children.every((child, index) => child.isEqualNode(other.children[index]));
+  }
   setAttribute(name, value) { this[name] = value; }
   removeAttribute(name) { delete this[name]; }
   querySelectorAll() { return []; }
@@ -157,6 +171,29 @@ test("switching between connections preserves the loaded list until a refresh or
   assert.equal(list.children.length, 0);
   await page.controller.show("two");
   assert.equal(listReads(), 3);
+});
+
+test("background refresh keeps unchanged rows stable and exposes read failures", async () => {
+  const page = await workspace();
+  await page.controller.show();
+  const list = page.get("connection-list");
+  const [first, second] = list.children;
+  const status = page.get("connections-status");
+  page.state.delayList = true;
+  const pending = page.controller.refreshAfterReturn();
+  assert.equal(list["aria-busy"], "true");
+  assert.equal(status.hidden, true);
+  page.calls.at(-1).resolve({items: [connection("one"), connection("other")]});
+  await pending;
+  assert.equal(list.children[0], first);
+  assert.notEqual(list.children[1], second);
+  assert.equal(list.children[1].firstElementChild.href, "/connections/other");
+  const failed = page.controller.refreshAfterReturn();
+  page.calls.at(-1).reject(new Error("Service unavailable"));
+  await failed;
+  assert.equal(status.hidden, false);
+  assert.match(status.textContent, /Service unavailable/);
+  assert.equal(list["aria-busy"], "false");
 });
 
 test("overlapping list and detail reads display the latest connection revision in both panes", async () => {

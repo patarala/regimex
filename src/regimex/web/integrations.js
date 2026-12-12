@@ -166,12 +166,12 @@ export function createIntegrations({session, navigate}) {
     const page = pages[name];
     const request = ++page.request;
     const active = () => current(stamp) && request === page.request;
-    const status = $(`${page.prefix}-status`);
+    const status = $(`${page.prefix}-status`), list = $(page.list);
     page.loading = true;
-    $(page.list).setAttribute("aria-busy", "true");
+    list.setAttribute("aria-busy", "true");
     status.classList.toggle("error", false);
     status.textContent = `Loading ${page.label}…`;
-    status.hidden = false;
+    status.hidden = page.loaded && page.offset === offset && list.childElementCount > 0;
     controls();
     try {
       const data = await session.json(`${page.url()}?limit=${PAGE_SIZE + 1}&offset=${offset}`);
@@ -185,17 +185,24 @@ export function createIntegrations({session, navigate}) {
       const focusedLink = name === "connections"
         && [...connectionList].find(([, item]) => item.link === document.activeElement);
       if (name === "connections") {
-        const updated = items.find(item => item.integration_id === selectedId);
+        const index = items.findIndex(item => item.integration_id === selectedId);
+        const updated = items[index];
         if (selection && updated && updated.revision > selection.revision) {
           const stateChanged = updated.enabled !== selection.enabled;
           renderSelection(updated);
           if (stateChanged) void loadPage("keys");
         }
-        connectionList.clear();
+        if (selection && updated && selection.revision > updated.revision) items[index] = selection;
       }
-      $(page.list).replaceChildren(...items.map(page.render));
+      updateRows(list, items.map(page.render));
+      if (name === "connections") {
+        connectionList.clear();
+        items.forEach((record, index) => {
+          connectionList.set(record.integration_id, {link: list.children[index].firstElementChild, record});
+        });
+      }
       if (focusedKey) {
-        const replacement = [...$(page.list).querySelectorAll("button")]
+        const replacement = [...list.querySelectorAll("button")]
           .find(button => button.dataset.revokeKey === focusedKey);
         (replacement || $("connection-refresh")).focus({preventScroll: true});
       }
@@ -215,13 +222,24 @@ export function createIntegrations({session, navigate}) {
       page.loaded = false;
       status.textContent = `Could not load ${page.label}. ${error.message}`;
       status.classList.toggle("error", true);
+      status.hidden = false;
     } finally {
       if (active()) {
         page.loading = false;
-        $(page.list).setAttribute("aria-busy", "false");
+        list.setAttribute("aria-busy", "false");
         controls();
       }
     }
+  }
+
+  function updateRows(list, rows) {
+    // Replacing an unchanged target between pointerdown and pointerup cancels the click.
+    rows.forEach((row, index) => {
+      const current = list.children[index];
+      if (!current) list.append(row);
+      else if (!current.isEqualNode(row)) list.replaceChild(row, current);
+    });
+    while (list.childElementCount > rows.length) list.removeChild(list.lastElementChild);
   }
 
   function renderConnection(item) {
@@ -238,8 +256,6 @@ export function createIntegrations({session, navigate}) {
       if (!busy) void loadDetails(selectedId, true);
     });
     if (item.integration_id === selectedId) link.setAttribute("aria-current", "page");
-    if (item.integration_id === selectedId && selection?.revision > item.revision) item = selection;
-    connectionList.set(item.integration_id, {link, record: item});
     link.append(element("strong", item.display_name), element("span", item.enabled ? "Active" : "Paused", "hint"),
       element("small", `${item.owner_id} / ${item.source_namespace}`));
     row.append(link);

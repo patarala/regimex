@@ -20,6 +20,29 @@ def market_connection(connection_id: str) -> dict[str, Any]:
     }
 
 
+def test_refresh_during_pointer_click_keeps_the_same_connection_link(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    connection_id = str(UUID(int=80))
+    connection = market_connection(connection_id)
+    api = ORIGIN + "/api/v1/admin/integrations"
+    page = browser.new_page(viewport={"width": 320, "height": 720})
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    page.route(api + "?*", lambda route: route.fulfill(json={"items": [connection]}))
+    page.route(f"{api}/{connection_id}", lambda route: route.fulfill(status=404, json={}))
+    try:
+        page.goto(ORIGIN + "/connections")
+        link = page.get_by_role("link", name="Morning market")
+        link.hover()
+        page.mouse.down()
+        with page.expect_response(api + "?*"):
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(page.locator("#connection-list")).to_have_attribute("aria-busy", "false")
+        page.mouse.up()
+        expect(page).to_have_url(f"{ORIGIN}/connections/{connection_id}")
+    finally:
+        page.close()
+
+
 def test_back_during_connection_load_leaves_the_create_form_usable(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     connection_id = str(UUID(int=81))
