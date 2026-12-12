@@ -6,7 +6,7 @@ from pathlib import Path
 from statistics import mean
 
 import numpy as np
-from compare_profile_21 import RUNTIME, Corpus, record, sha256
+from compare_profile_21 import REFERENCE_POLICY, RUNTIME, Corpus, record, sha256
 from compare_tcn_slopes import ExposureIndex
 from compare_tcn_widths import DATASET_SHA256, POLICY, PROFILE, generate
 from compare_temporal_architectures import (
@@ -20,7 +20,12 @@ from compare_temporal_architectures import (
     scientific_digests,
     summary,
 )
-from compare_training_populations import ARMS, per_seed_history, policy_for
+from compare_training_populations import (
+    ARMS,
+    candidate_reference_hashes,
+    per_seed_history,
+    policy_for,
+)
 from confirm_tcn_widths import audit_population
 from pydantic import TypeAdapter
 
@@ -58,6 +63,7 @@ def protocol():
         "populations": [spec.model_dump(mode="json") for spec in POPULATIONS],
         "partitions": "All generated experiments belong to the holdout.",
         "profile": PROFILE.model_dump(mode="json"),
+        "reference_policy": REFERENCE_POLICY,
         "runtime": RUNTIME.model_dump(mode="json"),
         "selection": "Highest mean of seed-specific best validation scores; earliest arm on a tie.",
         "primary": ["pooled decoded interval macro-F1 (IoU >= 0.5)", "same F1 at 1024 steps"],
@@ -111,6 +117,7 @@ def reserve(output: Path, original: Path, exposure: Path) -> None:
         set(development_plan["candidates"]) != set(ARMS)
         or tuple(development_plan["order"]) != ARMS
         or development_plan["development_sha256"] != old.content_sha256
+        or development_plan.get("reference_policy") != REFERENCE_POLICY
         or development_plan["augmentation_sha256"] != extra.content_sha256
         or development_plan["exposure_audit"] != augmentation_audit
     ):
@@ -183,12 +190,14 @@ def frozen_models(output: Path, reservation: dict):
         )
         metadata = read(bundle / "manifest.json")
         training = metadata["training"]
+        references = candidate_reference_hashes(training, plan)
         scores = per_seed_history(bundle / "history.json", policy_for(name))
         best = max(scores, key=lambda row: row["interval_macro_f1"])
         if (
             metadata["model_version_id"] != name
             or entry["dataset_sha256"] != plan["candidates"][name]["dataset_sha256"]
             or training["dataset_sha256"] != entry["dataset_sha256"]
+            or any(entry[key] != value for key, value in references.items())
             or training["seeds"] != list(POLICY.seeds)
             or training["selected_seed"] != best["seed"]
             or training["validation_segment_macro_f1"] != best["interval_macro_f1"]
@@ -226,7 +235,9 @@ def score(output: Path) -> None:
     samples = []
     digests = {}
     for partition in ("train", "validation", "test"):
-        references, labels = holdout.references(partition, profile=PROFILE)
+        references, labels = holdout.references(
+            partition, profile=PROFILE, policy=reservation["protocol"]["reference_policy"]
+        )
         digests[partition] = references.content_sha256
         samples.extend(
             _load_partition(

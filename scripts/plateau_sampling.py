@@ -9,7 +9,7 @@ from regimex.data_catalog import (
     SourceSnapshot,
     create_snapshot_member,
 )
-from regimex.directions import AnalysisConfig, Direction
+from regimex.directions import PREVIOUS_DIRECTION_POLICY, AnalysisConfig, AutomaticPolicy, Direction
 from regimex.segmentation import annotate
 
 PROFILE = AnalysisConfig(version="2.2")
@@ -70,6 +70,8 @@ def enrich_short_sideways(
     uniform: Sequence[SnapshotMember],
     pool: Sequence[SnapshotMember],
     snapshot_reader: Callable[[SnapshotMember], SourceSnapshot],
+    *,
+    policy: AutomaticPolicy = PREVIOUS_DIRECTION_POLICY,
 ) -> tuple[tuple[SnapshotMember, ...], dict[str, object]]:
     """Retain the length and instrument mix, using annotations from training members only."""
     members = {_seed(m): m for m in pool}
@@ -83,7 +85,7 @@ def enrich_short_sideways(
         source = snapshot_reader(member)
         if create_snapshot_member(source, "train") != member:
             raise ValueError("A training snapshot differs from its registered identity")
-        labels = annotate(SnapshotGrid.from_export(source.export), PROFILE)
+        labels = annotate(SnapshotGrid.from_export(source.export), PROFILE, policy=policy)
         short_counts[_seed(member)] = sum(
             interval.direction == Direction.SIDEWAYS
             and interval.stop - interval.start < SHORT_STEPS

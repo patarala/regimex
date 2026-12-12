@@ -8,7 +8,17 @@ from pathlib import Path
 from typing import TypedDict
 
 import numpy as np
-from compare_profile_21 import LENGTHS, PROFILE, RUNTIME, Corpus, record, request, sha256
+from compare_profile_21 import (
+    LENGTHS,
+    PROFILE,
+    RUNTIME,
+    Corpus,
+    frozen_reference_policy,
+    profile_training_data,
+    record,
+    request,
+    sha256,
+)
 from pydantic import JsonValue, TypeAdapter
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
@@ -22,9 +32,9 @@ from regimex.data_catalog import (
     SnapshotGrid,
     SnapshotMember,
     content_hash,
-    load_training_data,
     seal_dataset,
 )
+from regimex.directions import AutomaticPolicy
 from regimex.evaluation import (
     _metrics,
     _segment_counts,
@@ -33,7 +43,7 @@ from regimex.evaluation import (
 )
 from regimex.exports import ExportV2, load_export_v2
 from regimex.features import IntArray
-from regimex.model_bundles import ModelBundle
+from regimex.model_bundles import verify_bundle_manifest
 from regimex.model_registry import ArchitectureRegistry, TCNParameters
 from regimex.operations import Sha256
 from regimex.segmentation import DecoderGrid, annotate
@@ -68,6 +78,7 @@ class SelectionFreeze(TypedDict):
 class ComparisonPlan(TypedDict):
     corpus: Sha256
     centered_manifest: Sha256
+    reference_policy: AutomaticPolicy
     training: dict[str, JsonValue]
     holdout: dict[str, int | list[int]]
     selection: str
@@ -221,6 +232,9 @@ def protocol(corpus: Corpus) -> ComparisonPlan:
     return {
         "corpus": corpus.dataset.content_sha256,
         "centered_manifest": freeze["bundles"]["tcn"],
+        "reference_policy": frozen_reference_policy(
+            corpus.output / "tcn", freeze["bundles"]["tcn"]
+        ),
         "training": original_request.model_dump(mode="json"),
         "holdout": {"seed": HOLDOUT_SEED, "lengths": list(LENGTHS), "per_length": COUNT_PER_LENGTH},
         "selection": "Select each checkpoint by decoded validation interval macro-F1. Freeze both.",
@@ -243,16 +257,7 @@ def fit(output: Path, corpus: Corpus) -> None:
     if read(reservation, TypeAdapter(Reservation))["dataset"] != HOLDOUT_DIGEST:
         raise ValueError("Reserve the registered population before fitting")
     record(output / "plan.json", plan)
-    training, labels = corpus.references("train")
-    validation, annotations = corpus.references("validation")
-    labels.update(annotations)
-    data = load_training_data(
-        corpus.dataset,
-        training,
-        validation,
-        snapshot_reader=corpus.snapshot,
-        reference_reader=lambda _, member: labels[member.source_namespace, member.snapshot_id],
-    )
+    data = profile_training_data(corpus, policy=plan["reference_policy"])
     req = request("tcn", "tcn-slopes-" + content_hash(plan))
     req = req.model_copy(
         update={
@@ -279,14 +284,16 @@ def fit(output: Path, corpus: Corpus) -> None:
         ):
             raise ValueError("The compared models differ from the registered protocol")
         path = corpus.output / "tcn" if name == MODES[0] else output / name
-        evidence = ModelBundle.model_validate_json((path / "manifest.json").read_bytes()).training
+        evidence = verify_bundle_manifest(path, manifest_sha256=manifests[name]).training
         if (
-            evidence.labels.content_sha256 != training.content_sha256
-            or evidence.validation_references.content_sha256 != validation.content_sha256
+            evidence.labels != data.labels
+            or evidence.validation_references != data.validation_references
             or evidence.dataset_sha256 != corpus.dataset.content_sha256
         ):
             raise ValueError("Training or validation provenance differs for the two models")
-    reports = compare((item.export for item in data.validation), models)
+    reports = compare(
+        (item.export for item in data.validation), models, policy=plan["reference_policy"]
+    )
     record(output / "validation.json", reports)
     record(
         output / "freeze.json",
@@ -316,11 +323,13 @@ def load_models(output: Path, corpus: Corpus, manifests: dict[str, str]) -> dict
     return models
 
 
-def compare(exports: Iterable[ExportV2], models: dict[str, TCNPredictor]) -> Comparison:
+def compare(
+    exports: Iterable[ExportV2], models: dict[str, TCNPredictor], *, policy: AutomaticPolicy
+) -> Comparison:
     counts: dict[str, list[IntArray]] = {name: [] for name in MODES}
     for export in exports:
         inputs = snapshot_inputs(export)
-        annotation = annotate(SnapshotGrid.from_export(export), PROFILE)
+        annotation = annotate(SnapshotGrid.from_export(export), PROFILE, policy=policy)
         grids = [DecoderGrid(rows, PROFILE) for rows in inputs.observations]
         for name, model in models.items():
             probabilities = model.predict(inputs, runtime=RUNTIME)
@@ -425,7 +434,7 @@ def score(output: Path, corpus: Corpus) -> None:
             export = load_export_v2(folder / locations[member.source_namespace])
             yield member.bind_export(export).export
 
-    result = compare(exports(), models)
+    result = compare(exports(), models, policy=plan["reference_policy"])
     record(folder / "results.json", result)
     print("Held out:", result["pooled"], result["paired_bootstrap"], flush=True)
 

@@ -7,9 +7,11 @@ from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
+from regimex.directions import DIRECTION_POLICY_4_2, PREVIOUS_DIRECTION_POLICY
 from regimex.storage import digest, write_json
 
 pytestmark = pytest.mark.usefixtures("script_path")
@@ -526,7 +528,98 @@ def test_pause_checkpoint_loader_validates_numeric_weights(tmp_path: Path, inval
         mod.load_weights(tmp_path, control)
 
 
-@pytest.mark.parametrize("change", ["configuration", "checkpoint", "register"])
+def write_comparison_corpus(folder: Path) -> str:
+    from test_data_catalog import dataset
+
+    manifest, sources = dataset()
+    locations: dict[str, dict[str, str]] = {}
+    for source in sources:
+        key = source.export.source.snapshot_id
+        locations.setdefault(source.source_namespace, {})[key] = key + ".json"
+        (folder / (key + ".json")).write_text(source.export.model_dump_json())
+    write_json(folder / "locations.json", locations)
+    write_json(folder / "reservation.json", {"dataset_sha256": manifest.content_sha256})
+    (folder / "dataset.json").write_text(manifest.model_dump_json())
+    return manifest.content_sha256
+
+
+def test_population_plan_checks_the_labels_used_for_checkpoint_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = import_module("compare_training_populations")
+    sampler = import_module("plateau_sampling")
+    temporal = import_module("compare_temporal_architectures")
+    corpus = mod.Corpus(tmp_path, expected_digest=write_comparison_corpus(tmp_path))
+    train = tuple(m for m in corpus.dataset.members if m.partition == "train")
+    monkeypatch.setattr(mod, "DATASET_SHA256", corpus.dataset.content_sha256)
+    monkeypatch.setattr(mod, "ARMS", ("short-96",))
+    monkeypatch.setattr(mod, "augmentation", lambda _: corpus)
+    monkeypatch.setattr(mod, "audit_population", lambda *_: {})
+    monkeypatch.setattr(mod, "scientific_environment", dict)
+    monkeypatch.setattr(
+        mod,
+        "uniform_cohorts",
+        lambda *_: dict.fromkeys(("short-96", "mixed-96", "mixed-192"), train),
+    )
+    with patch.object(sampler, "annotate", wraps=sampler.annotate) as annotate:
+        mod.prepare(tmp_path, tmp_path, tmp_path / "exposure.json")
+    assert annotate.call_args.kwargs["policy"] == PREVIOUS_DIRECTION_POLICY
+    plan = mod.read(tmp_path / "development" / "plan.json")
+    assert plan["reference_policy"] == PREVIOUS_DIRECTION_POLICY
+    assert temporal.plan()["reference_policy"] == PREVIOUS_DIRECTION_POLICY
+    expected = plan["validation_labels_sha256"]
+    data = mod.training_data(corpus, expected_validation_labels_sha256=expected)
+    assert data.labels.policy == data.validation_references.policy == PREVIOUS_DIRECTION_POLICY
+    references, _ = corpus.references("validation", profile=mod.PROFILE)
+    assert references.identity() == data.validation_references
+    changed, _ = corpus.references("validation", profile=mod.PROFILE, policy=DIRECTION_POLICY_4_2)
+    with pytest.raises(ValueError, match="annotations have changed"):
+        mod.training_data(
+            corpus, expected_validation_labels_sha256=mod.validation_labels_hash(changed)
+        )
+
+
+def test_population_confirmation_replays_the_policy_on_every_holdout_partition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import numpy as np
+
+    mod = import_module("confirm_training_populations")
+    folder = mod.holdout_folder(tmp_path)
+    folder.mkdir(parents=True)
+    corpus = mod.Corpus(folder, expected_digest=write_comparison_corpus(folder))
+    receipt = {"protocol": mod.protocol(), "dataset_sha256": corpus.dataset.content_sha256}
+    assert receipt["protocol"]["reference_policy"] == PREVIOUS_DIRECTION_POLICY
+    write_json(tmp_path / "confirmation" / "reservation.json", receipt)
+    (tmp_path / "fitted").mkdir()
+    write_json(tmp_path / "fitted" / "freeze.json", {})
+    model = SimpleNamespace(
+        predict=lambda inp, runtime: np.tile([0.0, 1.0, 0.0], (inp.row_count, 1))
+    )
+    monkeypatch.setattr(mod, "checked_reservation", lambda *_: receipt)
+    monkeypatch.setattr(mod, "frozen_models", lambda *_: ({"short-96": model}, "short-96"))
+    monkeypatch.setattr(mod, "CONTRASTS", {})
+    monkeypatch.setattr(mod, "LENGTHS", (6,))
+    mod.score(tmp_path)
+    result = mod.read(tmp_path / "confirmation" / "results.json")
+    for partition in ("train", "validation", "test"):
+        references, _ = corpus.references(
+            partition, profile=mod.PROFILE, policy=PREVIOUS_DIRECTION_POLICY
+        )
+        assert result["reference_digests_by_partition"][partition] == references.content_sha256
+
+
+def test_forest_comparison_uses_the_original_exchange_annotations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = import_module("compare_forest_training_mix")
+    corpus = mod.Corpus(tmp_path, expected_digest=write_comparison_corpus(tmp_path))
+    monkeypatch.setattr(mod, "evaluator", lambda samples: samples)
+    samples = next(mod.batches(corpus, corpus.dataset.members))
+    assert {s.annotations.policy for s in samples} == {PREVIOUS_DIRECTION_POLICY}
+
+
+@pytest.mark.parametrize("change", ["configuration", "checkpoint", "policy", "register"])
 def test_resuming_training_population_checks_the_completed_candidate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -544,6 +637,7 @@ def test_resuming_training_population_checks_the_completed_candidate(
         "environment": {},
         "augmentation_sha256": "A",
         "parameters": {"channels": 48},
+        "reference_policy": PREVIOUS_DIRECTION_POLICY,
         "validation_labels_sha256": "V",
         "validation": {"rows": 50},
         "training_runtime": TrainingRuntime(threads=1).model_dump(mode="json"),
@@ -557,14 +651,26 @@ def test_resuming_training_population_checks_the_completed_candidate(
     write_json(plan_path, plan)
     write_json(
         tmp_path / "confirmation" / "reservation.json",
-        {"development_plan_sha256": digest(plan_path), "augmentation_sha256": "A"},
+        {
+            "development_plan_sha256": digest(plan_path),
+            "augmentation_sha256": "A",
+            "protocol": {"reference_policy": PREVIOUS_DIRECTION_POLICY},
+        },
     )
     manifest = {
         "model_version_id": "sample",
         "training": {
             "dataset_sha256": "D",
-            "labels": {"content_sha256": "L"},
-            "validation_references": {"content_sha256": "R"},
+            "labels": {
+                "kind": "automatic",
+                "content_sha256": "L",
+                "policy": PREVIOUS_DIRECTION_POLICY,
+            },
+            "validation_references": {
+                "kind": "automatic",
+                "content_sha256": "R",
+                "policy": DIRECTION_POLICY_4_2 if change == "policy" else PREVIOUS_DIRECTION_POLICY,
+            },
         },
     }
     write_json(out / "bundle" / "manifest.json", manifest)
@@ -603,7 +709,7 @@ def test_resuming_training_population_checks_the_completed_candidate(
         mod.fit(tmp_path)
         assert registered == [(out / "bundle", "dummy")]
     else:
-        with pytest.raises(ValueError, match=r"configuration|summary"):
+        with pytest.raises(ValueError, match=r"configuration|summary|reference policy"):
             mod.fit(tmp_path)
         assert not (tmp_path / "fitted" / "freeze.json").exists()
 
@@ -743,14 +849,90 @@ def test_drift_transfer_rejects_another_consistent_native_reservation(
     assert not list(tmp_path.glob("*opened.json"))
 
 
-def test_single_export_tcn_slope_confirmation_has_no_confidence_interval() -> None:
+@pytest.mark.parametrize("architecture", ["baseline", "tcn"])
+def test_context_and_slope_comparisons_replay_the_frozen_policy_on_a_streamed_holdout(
+    tmp_path: Path, architecture: str
+) -> None:
     import numpy as np
-    from test_data_catalog import snapshot
+    from test_model_bundles import bundle
 
-    mod = import_module("compare_tcn_slopes")
+    profile = import_module("compare_profile_21")
+    mod = import_module(
+        "compare_baseline_context" if architecture == "baseline" else "compare_tcn_slopes"
+    )
+    corpus = profile.Corpus(tmp_path, expected_digest=write_comparison_corpus(tmp_path))
+    root = tmp_path / architecture
+    original = bundle(root)
+    labels, _ = corpus.references("train", policy=DIRECTION_POLICY_4_2)
+    validation, _ = corpus.references("validation", policy=DIRECTION_POLICY_4_2)
+    training = original.training.model_copy(
+        update={
+            "labels": labels.identity(),
+            "validation_references": validation.identity(),
+            "dataset_sha256": corpus.dataset.content_sha256,
+            "split_manifest_sha256": corpus.dataset.split_manifest_sha256,
+        }
+    )
+    saved = original.model_copy(update={"training": training, "architecture_id": architecture})
+    path = root / "manifest.json"
+    path.write_text(saved.model_dump_json())
+    # Older training plans identified the policy only through their frozen bundles.
+    request = profile.request(architecture, "historical").model_dump(mode="json")
+    write_json(tmp_path / "training-plan.json", {"requests": {architecture: request}})
+    write_json(
+        tmp_path / "freeze.json",
+        {
+            "bundles": {architecture: digest(path)},
+            "training_plan_sha256": digest(tmp_path / "training-plan.json"),
+        },
+    )
+
+    plan = mod.protocol(tmp_path, corpus) if architecture == "baseline" else mod.protocol(corpus)
+    assert plan["reference_policy"] == DIRECTION_POLICY_4_2
+    data = mod.profile_training_data(corpus, policy=plan["reference_policy"])
+    assert data.labels == training.labels
+    assert data.validation_references == training.validation_references
+    export = corpus.snapshot(corpus.dataset.members[-1]).export
     model = SimpleNamespace(
         predict=lambda inp, runtime: np.tile([0.0, 1.0, 0.0], (inp.row_count, 1))
     )
-    result = mod.compare([snapshot(1).export], dict.fromkeys(mod.MODES, model))
+    with patch.object(mod, "annotate", wraps=mod.annotate) as annotate:
+        if architecture == "baseline":
+            result = mod.compare(iter([(export, export)]), model, policy=plan["reference_policy"])
+        else:
+            result = mod.compare(
+                iter([export]), dict.fromkeys(mod.MODES, model), policy=plan["reference_policy"]
+            )
+            assert result["paired_bootstrap"]["interval_macro_f1"]["interval_95pct"] is None
     assert result["experiments"] == 1
-    assert result["paired_bootstrap"]["interval_macro_f1"]["interval_95pct"] is None
+    assert annotate.call_args.kwargs["policy"] == DIRECTION_POLICY_4_2
+    if architecture == "baseline":
+        temporal = import_module("compare_temporal_architectures")
+        with pytest.raises(ValueError, match="registered reference policy"):
+            temporal.baseline(corpus, digest(path))
+
+
+def test_frozen_policy_requires_intact_and_consistent_automatic_references(tmp_path: Path) -> None:
+    from test_model_bundles import bundle
+
+    from regimex.model_bundles import BundleIntegrityError
+
+    profile = import_module("compare_profile_21")
+    root = tmp_path / "baseline"
+    original = bundle(root)
+    path = root / "manifest.json"
+    committed = digest(path)
+    with pytest.raises(ValueError, match="automatic exchange"):
+        profile.frozen_reference_policy(root, committed)
+    validation = original.training.validation_references.model_copy(
+        update={"kind": "automatic", "policy": DIRECTION_POLICY_4_2}
+    )
+    labels = original.training.labels.model_copy(update={"policy": PREVIOUS_DIRECTION_POLICY})
+    training = original.training.model_copy(
+        update={"labels": labels, "validation_references": validation}
+    )
+    path.write_text(original.model_copy(update={"training": training}).model_dump_json())
+    with pytest.raises(BundleIntegrityError, match="committed digest"):
+        profile.frozen_reference_policy(root, committed)
+    with pytest.raises(ValueError, match="automatic exchange"):
+        profile.frozen_reference_policy(root, digest(path))

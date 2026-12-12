@@ -7,7 +7,16 @@ from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
-from compare_profile_21 import PROFILE, RUNTIME, Corpus, record, request, sha256
+from compare_profile_21 import (
+    PROFILE,
+    RUNTIME,
+    Corpus,
+    frozen_reference_policy,
+    profile_training_data,
+    record,
+    request,
+    sha256,
+)
 from evaluate_missing_data import dense_states, prepare_masked_members, registered_views
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
@@ -22,10 +31,10 @@ from regimex.data_catalog import (
     SourceSnapshot,
     content_hash,
     create_snapshot_member,
-    load_training_data,
 )
 from regimex.evaluation import _metrics, _segment_counts, probabilities_valid, scores
 from regimex.export_robustness import NO_TRADES, WINDOW, masked_export
+from regimex.model_bundles import verify_bundle_manifest
 from regimex.model_registry import ArchitectureRegistry, SummaryMode
 from regimex.segmentation import DecoderGrid, annotate
 from regimex.storage import json_bytes
@@ -55,11 +64,13 @@ def model_path(mode, corpus, output):
     return corpus / "baseline" if mode == ORIGINAL else output / mode
 
 
-def compare(exports, model, *, interval_counts=None):
+def compare(exports, model, *, policy, interval_counts=None):
     counts = {name: np.zeros((3, 3), dtype=np.int64) for name in ("pristine", GAP)}
     expected, pristine, masked, distant = [], [], [], []
+    experiments = 0
     for export, gap in exports:
-        labels = annotate(SnapshotGrid.from_export(export), PROFILE)
+        experiments += 1
+        labels = annotate(SnapshotGrid.from_export(export), PROFILE, policy=policy)
         experiment = {}
         for name, source, states in (("pristine", export, pristine), (GAP, gap, masked)):
             inputs = snapshot_inputs(source)
@@ -90,7 +101,7 @@ def compare(exports, model, *, interval_counts=None):
     far = common & np.concatenate(distant)
     changed = original != incomplete
     return {
-        "experiments": len(exports),
+        "experiments": experiments,
         "instrument_series": len(expected),
         "classifiable_pristine": int((original < NO_TRADES).sum()),
         "classifiable_gap": int((incomplete < NO_TRADES).sum()),
@@ -151,6 +162,7 @@ def protocol(corpus_path, corpus):
             "baseline.py",
             "backends/baseline.py",
             "features.py",
+            "directions.py",
             "segmentation.py",
             "duration_decoder.py",
             "probabilities.py",
@@ -168,9 +180,11 @@ def protocol(corpus_path, corpus):
             "compare_baseline_context.py",
         )
     )
+    original_manifest = read(corpus_path / "freeze.json")["bundles"]["baseline"]
     return {
         "data_sha256": corpus.dataset.content_sha256,
-        "original_manifest": read(corpus_path / "freeze.json")["bundles"]["baseline"],
+        "original_manifest": original_manifest,
+        "reference_policy": frozen_reference_policy(corpus_path / "baseline", original_manifest),
         "generation": GENERATION.model_dump(mode="json"),
         "final_dataset_sha256": FINAL_DATASET_SHA256,
         "modes": list(SummaryMode),
@@ -197,16 +211,7 @@ def fit(corpus_path, output):
     output.mkdir(parents=True)
     plan = protocol(corpus_path, corpus)
     record(output / "plan.json", plan)
-    train, annotations = corpus.references("train")
-    val, val_annotations = corpus.references("validation")
-    annotations.update(val_annotations)
-    data = load_training_data(
-        corpus.dataset,
-        train,
-        val,
-        snapshot_reader=corpus.snapshot,
-        reference_reader=lambda _, m: annotations[m.source_namespace, m.snapshot_id],
-    )
+    data = profile_training_data(corpus, policy=plan["reference_policy"])
     pairs, variants = [], []
     members = {(m.source_namespace, m.snapshot_id): m for m in corpus.dataset.members}
     for item in data.validation:
@@ -246,22 +251,19 @@ def fit(corpus_path, output):
             )
             manifest = fitted.manifest_sha256
             register_completed_bundle(output / mode, manifest)
-        model = BaselineBackend().load_bundle(
-            model_path(mode, corpus_path, output), manifest_sha256=manifest, runtime=RUNTIME
-        )
         path = model_path(mode, corpus_path, output)
+        model = BaselineBackend().load_bundle(path, manifest_sha256=manifest, runtime=RUNTIME)
+        evidence = verify_bundle_manifest(path, manifest_sha256=manifest).training
         if (
             model.analysis != PROFILE
             or model.model.summaries != mode
             or model.model.context_sizes != (32, 128)
             or read(path / "validation.json")["regularization"] != 1.0
-            or read(path / "manifest.json")["training"]["validation_references"]["content_sha256"]
-            != val.content_sha256
-            or read(path / "manifest.json")["training"]["labels"]["content_sha256"]
-            != train.content_sha256
+            or evidence.labels != data.labels
+            or evidence.validation_references != data.validation_references
         ):
             raise ValueError("Restored comparison model differs from its profile or summary mode")
-        reports[mode] = compare(pairs, model)
+        reports[mode] = compare(pairs, model, policy=plan["reference_policy"])
         manifests[mode] = manifest
         record(output / f"{mode}-validation.json", reports[mode])
         print(reports[mode], flush=True)
@@ -360,7 +362,9 @@ def score(corpus, output, history):
                 paths, dataset.members, variants, scenarios=(GAP,)
             )
         )
-        result[mode] = compare(pairs, model, interval_counts=counts[mode])
+        result[mode] = compare(
+            pairs, model, policy=plan["reference_policy"], interval_counts=counts[mode]
+        )
     result["paired"] = paired_intervals(counts[ORIGINAL], counts[selected])
     record(folder / "results.json", result)
     print(result, flush=True)

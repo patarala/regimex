@@ -4,7 +4,7 @@ import argparse
 from pathlib import Path
 from statistics import mean
 
-from compare_profile_21 import RUNTIME, Corpus, sha256, software, write
+from compare_profile_21 import REFERENCE_POLICY, RUNTIME, Corpus, sha256, software, write
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan, SplitPolicy
 from regimex.application.admin_computation import _generation
@@ -12,8 +12,15 @@ from regimex.application.training import TrainingRequest, train_candidate
 from regimex.backends.baseline import BaselineBackend
 from regimex.backends.tcn import TCNBackend
 from regimex.backends.tcn_update_records import UpdateHistoryRecord
-from regimex.data_catalog import DatasetManifest, RawTrainingData, load_training_data, seal_dataset
-from regimex.directions import PREVIOUS_DIRECTION_POLICY, AnalysisConfig
+from regimex.data_catalog import (
+    DatasetManifest,
+    RawTrainingData,
+    ReferenceSet,
+    content_hash,
+    load_training_data,
+    seal_dataset,
+)
+from regimex.directions import AnalysisConfig
 from regimex.model_registry import (
     BASELINE_DEFAULT_POLICY,
     ArchitectureRegistry,
@@ -98,13 +105,23 @@ def best_checkpoints(model_dir: Path) -> list[dict[str, int | float]]:
     return rows
 
 
-def training_data(corpus: Corpus) -> RawTrainingData:
-    train, training_labels = corpus.references(
-        "train", profile=PROFILE, policy=PREVIOUS_DIRECTION_POLICY
-    )
+def validation_labels_hash(references: ReferenceSet) -> str:
+    # Training cohorts change the dataset digest while validation labels must stay identical.
+    return content_hash([member.model_dump(mode="json") for member in references.members])
+
+
+def training_data(
+    corpus: Corpus, *, expected_validation_labels_sha256: str | None = None
+) -> RawTrainingData:
+    train, training_labels = corpus.references("train", profile=PROFILE, policy=REFERENCE_POLICY)
     validation, validation_labels = corpus.references(
-        "validation", profile=PROFILE, policy=PREVIOUS_DIRECTION_POLICY
+        "validation", profile=PROFILE, policy=REFERENCE_POLICY
     )
+    if (
+        expected_validation_labels_sha256 is not None
+        and validation_labels_hash(validation) != expected_validation_labels_sha256
+    ):
+        raise ValueError("Validation membership, ordering or annotations have changed")
     annotations = training_labels | validation_labels
     return load_training_data(
         corpus.dataset,
@@ -156,7 +173,7 @@ def compare(output: Path) -> None:
         output / "plan.json",
         {
             "widths": list(WIDTHS),
-            "reference_policy": PREVIOUS_DIRECTION_POLICY,
+            "reference_policy": REFERENCE_POLICY,
             "comparison_script_sha256": sha256(Path(__file__)),
             "dataset_sha256": DATASET_SHA256,
             "populations": [p.model_dump(mode="json") for p in POPULATIONS],

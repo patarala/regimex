@@ -8,7 +8,15 @@ from statistics import mean
 
 import numpy as np
 import torch
-from compare_profile_21 import RUNTIME, Corpus, sha256, software, write
+from compare_profile_21 import (
+    REFERENCE_POLICY,
+    RUNTIME,
+    Corpus,
+    frozen_reference_policy,
+    sha256,
+    software,
+    write,
+)
 from compare_tcn_slopes import metrics
 from compare_tcn_widths import DATASET_SHA256, POLICY, PROFILE, generate, training_data
 from confirm_tcn_widths import audit_population
@@ -54,6 +62,7 @@ def plan():
     return {
         "development": DATASET_SHA256,
         "profile": PROFILE.model_dump(mode="json"),
+        "reference_policy": REFERENCE_POLICY,
         "candidates": [asdict(candidate) for candidate in CANDIDATES],
         "policy": POLICY.model_dump(mode="json"),
         "dropout": 0.15,
@@ -257,6 +266,8 @@ def scientific_digests():
 
 def baseline(development, digest):
     folder = development.output / "baseline"
+    if frozen_reference_policy(folder, digest) != REFERENCE_POLICY:
+        raise ValueError("The baseline must use the registered reference policy")
     model = BaselineBackend().load_bundle(folder, manifest_sha256=digest, runtime=RUNTIME)
     manifest = read(folder / "manifest.json")
     if manifest["training"]["dataset_sha256"] != DATASET_SHA256 or model.analysis != PROFILE:
@@ -393,7 +404,7 @@ def score(output, development):
     holdout = Corpus(output / "holdout", expected_digest=reservation["dataset_sha256"])
     samples = []
     for partition in ("train", "validation", "test"):
-        references, labels = holdout.references(partition, profile=PROFILE)
+        references, labels = holdout.references(partition, profile=PROFILE, policy=REFERENCE_POLICY)
         samples.extend(
             _load_partition(
                 holdout.dataset,
