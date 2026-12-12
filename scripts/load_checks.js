@@ -87,6 +87,11 @@ export function checkResult(result, id, snapshot, resolved, model) {
     result.model.inference_policy_sha256 !== resolved.inference_policy_sha256) {
     fail("Result belongs to a different submission or model");
   }
+  const profile = result.analysis?.version;
+  if (!["2.0", "2.1", "2.2", "2.3"].includes(profile) ||
+      result.decoder_version !== (profile === "2.3" ? "duration-viterbi/1.1" : "duration-viterbi/1.0")) {
+    fail("Decoder differs from the saved analysis profile");
+  }
   if (!Array.isArray(result.class_names) || result.class_names.length !== classNames.length ||
     !classNames.every((name, index) => name === result.class_names[index])) {
     fail("Invalid direction classes");

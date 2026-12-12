@@ -31,6 +31,30 @@ function validInstruments(ids) {
     new Set(ids).size === ids.length;
 }
 
+function sameModel(pinned, actual) {
+  return ["model_version_id", "bundle_sha256", "inference_policy_sha256"].every(key =>
+    pinned?.[key] == null || actual?.[key] === pinned[key]);
+}
+
+function consistentGrid(previous, instruments, steps) {
+  const known = previous?.instrument_ids;
+  return (previous?.step_count == null || previous.step_count === steps) &&
+    (!known?.length || (known.length === instruments.length && known.every((id, i) => id === instruments[i])));
+}
+
+function statusWithGrid(previous, status) {
+  // During a rolling upgrade, an older replica may omit known grid summaries.
+  const ids = status.instrument_ids ?? [];
+  const steps = status.step_count ?? previous?.step_count;
+  if (!Array.isArray(ids) || (ids.length && !validInstruments(ids)) ||
+      (steps != null && (!Number.isSafeInteger(steps) || steps < 1)))
+    throw new Error("The selected analysis has an inconsistent observation grid.");
+  const instruments = ids.length ? ids : previous?.instrument_ids ?? [];
+  if (!consistentGrid(previous, instruments, steps))
+    throw new Error("The observation grid changed while checking this analysis. Refresh to try again.");
+  return {...status, instrument_ids: instruments, step_count: steps};
+}
+
 export function createAnalysis({session, models, history, comparison, onStorageChange,
   onSelectionChange, onResultReady, rememberAnalysis, showSetup, deleteAnalysis}) {
   let exportInput = null;
@@ -59,8 +83,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   function sameAnalysisInputs(previous, next) {
     return ["snapshot_id", "snapshot_sha256", "source_id", "run_id", "source_snapshot_id"].every(key => previous[key] == null || next[key] === previous[key]) &&
       (previous.job.operation_id == null || next.job?.operation_id === previous.job.operation_id) &&
-      ["model_version_id", "bundle_sha256", "inference_policy_sha256"].every(key =>
-        previous.job.model?.[key] == null || next.job?.model?.[key] === previous.job.model[key]);
+      sameModel(previous.job.model, next.job?.model);
   }
 
   function stopPolling() {
@@ -384,10 +407,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       if (!job || !["queued", "running", "cancel_requested", "succeeded", "failed", "cancelled"].includes(job.state) ||
           (job.state !== "succeeded" && (value.result_available || value.report_available)))
         throw new Error("The service returned an inconsistent analysis status. Refresh to try again.");
-      if ((value.instrument_ids != null && (!Array.isArray(value.instrument_ids) ||
-            (value.instrument_ids.length && !validInstruments(value.instrument_ids)))) ||
-          (value.step_count != null && (!Number.isSafeInteger(value.step_count) || value.step_count < 1)))
-        throw new Error("The selected analysis has an inconsistent observation grid.");
+      value = statusWithGrid(selection.metadata, value);
       if (!selection.metadata && models.ready)
         models.fillSelect("rerun-model", job.model?.model_version_id);
       const savedReport = result && selection.metadata?.report_available === value.report_available;
@@ -495,18 +515,20 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       // Snapshots created before grid summaries were stored only carry this in the result.
       const data = await session.json(`/api/v1/analyses/${id}/result`, {signal});
       if (!active()) return;
-      if ((metadata.snapshot_sha256 != null && data.snapshot_sha256 !== metadata.snapshot_sha256) ||
-          (data.model?.model_version_id != null && data.model.model_version_id !== metadata.job.model?.model_version_id) ||
-          (metadata.job.model?.bundle_sha256 != null && data.model?.bundle_sha256 !== metadata.job.model.bundle_sha256) ||
-          (data.analysis_id != null && data.analysis_id !== id) ||
-          (data.snapshot_id != null && metadata.snapshot_id != null && data.snapshot_id !== metadata.snapshot_id))
+      if (data?.result_version !== "2.0" || data.analysis_id !== id ||
+          (metadata.snapshot_id != null && data.snapshot_id !== metadata.snapshot_id) ||
+          (metadata.snapshot_sha256 != null && data.snapshot_sha256 !== metadata.snapshot_sha256) ||
+          (metadata.source_id != null && data.source?.source_id !== metadata.source_id) ||
+          (metadata.run_id != null && data.source?.run_id !== metadata.run_id) ||
+          (metadata.source_snapshot_id != null && data.source?.snapshot_id !== metadata.source_snapshot_id) ||
+          !sameModel(metadata.job.model, data.model))
         throw new Error("The result belongs to a different analysis or experiment. Refresh to try again.");
       instruments = Array.isArray(data.instruments) ? data.instruments.map(item => item?.instrument_id) : [];
       steps = data.time_grid?.step_count;
       if (!Number.isSafeInteger(steps) || steps < 1 || !validInstruments(instruments) ||
-          (metadata.step_count != null && metadata.step_count !== steps) || (metadata.instrument_ids?.length &&
-            (metadata.instrument_ids.length !== instruments.length || metadata.instrument_ids.some((id, i) => id !== instruments[i]))))
+          !consistentGrid(metadata, instruments, steps))
         throw new Error("The saved result has an inconsistent observation grid.");
+      selection.metadata = {...metadata, instrument_ids: instruments, step_count: steps};
     }
     result = metadata.result_available;
     $("result-summary").replaceChildren();

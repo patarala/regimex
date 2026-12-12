@@ -104,7 +104,8 @@ With two workers, only one worker is guaranteed to have seen the model. Supply
 
 k6 checks that every status response refers to the accepted analysis, queue
 operation, snapshot and pinned model. It checks the result against the model
-digests, source revision, instruments, units and time grid. For every step it
+digests, decoder version for the recorded profile, source revision, instruments,
+units and time grid. For every step it
 checks normalized class probabilities. Decoded intervals must cover the input and represent each
 unavailable interval with a null direction.
 

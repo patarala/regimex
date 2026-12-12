@@ -335,6 +335,15 @@ function metadata(job, state = "running") {
   };
 }
 
+function savedResult() {
+  return {
+    result_version: "2.0", analysis_id: id(1), snapshot_id: id(1000),
+    model: {model_version_id: "test-model", bundle_sha256: "a".repeat(64), inference_policy_sha256: "b".repeat(64)},
+    instruments: [{instrument_id: "BTC/USD"}], time_grid: {step_count: 12},
+    source: {source_id: "exchange", run_id: "run", snapshot_id: "snapshot"},
+  };
+}
+
 function deletionPlan(kind = "experiment", target = id(1000)) {
   return {plan_id: id(9000), sha256: "a".repeat(64), target_kind: kind, target_id: target,
     analysis_count: 1, experiment_count: kind === "experiment" ? 1 : 0,
@@ -811,6 +820,54 @@ test("a late saved-result response cannot install the previous report", async ()
   assert.equal(ui.get("job-state").textContent, "Running");
 });
 
+test("the saved grid cannot come from an unrelated result when status omits it", async () => {
+  for (const change of [
+    result => { delete result.analysis_id; },
+    result => { delete result.snapshot_id; },
+    result => { result.result_version = "1"; },
+    result => { result.model.inference_policy_sha256 = "f".repeat(64); },
+    result => { result.source.run_id = "another-run"; },
+  ]) {
+    const ui = await workspace(1);
+    await flush();
+    void ui.select(0);
+    const status = metadata("finished", "succeeded");
+    status.run_id = "run";
+    status.job.model = savedResult().model;
+    ui.pending(`/api/v1/analyses/${id(1)}`).reply(status);
+    await flush();
+    const result = savedResult();
+    change(result);
+    ui.pending(`/api/v1/analyses/${id(1)}/result`).reply(result);
+    await flush();
+    assert.equal(ui.get("result").hidden, true);
+    assert.equal(ui.get("download-report").hidden, true);
+    assert.match(ui.get("job-guidance").textContent, /different analysis/);
+  }
+});
+
+test("polling pins the first known grid across replicas that omit it", async () => {
+  for (const conflicting of [false, true]) {
+    const ui = await workspace(1);
+    await flush();
+    void ui.select(0);
+    const path = `/api/v1/analyses/${id(1)}`;
+    ui.pending(path).reply({...metadata("same-job"), instrument_ids: ["ETH/USD"], step_count: 80});
+    await flush();
+    void ui.timers.values().next().value();
+    ui.pending(path).reply({...metadata("same-job", "succeeded"),
+      ...(conflicting ? {instrument_ids: ["ETH/USD"], step_count: 81} : {})});
+    await flush();
+    assert.equal(ui.calls.some(call => call.url.endsWith("/result")), false);
+    if (conflicting) {
+      assert.equal(ui.get("result").hidden, true);
+      assert.match(ui.get("job-guidance").textContent, /observation grid/);
+    } else {
+      assert.equal(ui.get("result-summary").children[1].children[1].textContent, "80");
+    }
+  }
+});
+
 test("a completed analysis shows its snapshot summary without fetching the full result", async () => {
   const ui = await workspace();
   await flush();
@@ -1136,7 +1193,7 @@ test("sign-out clears an expired session but allows retry after a service failur
   void ui.select(0);
   ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata("finished", "succeeded"));
   await flush();
-  ui.pending(`/api/v1/analyses/${id(1)}/result`).reply({instruments: [{instrument_id: "BTC/USD"}], time_grid: {step_count: 12}});
+  ui.pending(`/api/v1/analyses/${id(1)}/result`).reply(savedResult());
   await flush();
   ui.state.holdSession = true;
   void ui.get("logout").click();
@@ -1514,7 +1571,7 @@ test("comparisons page only completed matching snapshots and clear when selectio
   void ui.select(0);
   ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata("job-A", "succeeded"));
   await flush();
-  ui.pending(`/api/v1/analyses/${id(1)}/result`).reply({instruments: [{instrument_id: "BTC/USD"}], time_grid: {step_count: 12}});
+  ui.pending(`/api/v1/analyses/${id(1)}/result`).reply(savedResult());
   await flush();
   ui.get("comparison-controls").open = true;
   await ui.get("comparison-controls").emit("toggle");
@@ -1665,7 +1722,7 @@ test("late comparison lists cannot expose candidates for an earlier selection", 
   void ui.select(0);
   ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata("job-A", "succeeded"));
   await flush();
-  ui.pending(`/api/v1/analyses/${id(1)}/result`).reply({instruments: [{instrument_id: "BTC/USD"}], time_grid: {step_count: 12}});
+  ui.pending(`/api/v1/analyses/${id(1)}/result`).reply(savedResult());
   await flush();
   ui.state.holdHistory = true;
   ui.get("comparison-controls").open = true;
@@ -1806,7 +1863,7 @@ test("two completed runs from different pages of one experiment can be compared"
   void compare.click();
   ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata("first-job", "succeeded"));
   await flush();
-  ui.pending(`/api/v1/analyses/${id(1)}/result`).reply({instruments: [{instrument_id: "BTC/USD"}], time_grid: {step_count: 12}});
+  ui.pending(`/api/v1/analyses/${id(1)}/result`).reply(savedResult());
   await flush();
   ui.pending(`/api/v1/analyses/${id(21)}`).reply(ui.items[20]);
   await flush();
@@ -1885,7 +1942,7 @@ test("group comparison cannot replace an analysis selected while its first resul
   void ui.select(1);
   ui.pending(`/api/v1/analyses/${id(31)}`).reply(metadata("new-job", "running"));
   await flush();
-  stale.reply({instruments: [{instrument_id: "BTC/USD"}], time_grid: {step_count: 12}});
+  stale.reply(savedResult());
   await flush();
   assert.equal(ui.get("comparison-preview").src, undefined);
   assert.match(ui.get("analysis-identity").textContent, new RegExp(`^${id(31)}`));
@@ -2108,7 +2165,7 @@ test("diagnostic failure does not interrupt polling or loading a completed resul
   void ui.timers.values().next().value();
   ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata("queued-job", "succeeded"));
   await flush();
-  ui.pending(`/api/v1/analyses/${id(1)}/result`).reply({instruments: [{instrument_id: "BTC/USD"}], time_grid: {step_count: 12}});
+  ui.pending(`/api/v1/analyses/${id(1)}/result`).reply(savedResult());
   await flush();
   assert.equal(ui.get("job-detail").textContent, "");
   assert.equal(ui.get("result").hidden, false);
