@@ -26,4 +26,19 @@ theorem intersection (index timeLimit countLimit : Nat)
     index < min timeLimit countLimit ↔
       width ≤ stop - start ∧ minimum ≤ countStop - countStart := by omega
 
+-- _covered_grid tests the entire prefix and suffix at a proposed cut.
+-- On the finite set of attainable price fractions, take p/q to be the
+-- smallest accepted fraction. Joining two accepted neighbors cannot turn
+-- either coverage or the minimum observation count into a rejection.
+theorem joinCovered (p q minimum left right leftCount rightCount : Nat)
+    (leftMinimum : minimum ≤ leftCount)
+    (leftCovered : left * p ≤ leftCount * q)
+    (rightCovered : right * p ≤ rightCount * q) :
+    minimum ≤ leftCount + rightCount ∧
+      (left + right) * p ≤ (leftCount + rightCount) * q := by
+  constructor
+  · exact Nat.le_trans leftMinimum (Nat.le_add_right _ _)
+  · rw [Nat.add_mul, Nat.add_mul]
+    exact Nat.add_le_add leftCovered rightCovered
+
 end Regimex.SegmentPredecessors

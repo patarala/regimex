@@ -182,6 +182,67 @@ def test_block_grid_includes_extremes_and_stays_bounded(width: int, minimum: int
             np.testing.assert_array_equal(nodes, shifted)
 
 
+@pytest.mark.parametrize(("size", "boundary"), [(260, 125), (1020, 495)])
+def test_block_grid_keeps_the_only_cut_with_enough_observations(size: int, boundary: int) -> None:
+    np = pytest.importorskip("numpy")
+    from test_segmentation import experiment
+
+    from regimex.backends.multiscale_segments import _partitions
+    from regimex.backends.price_segments import price_blocks
+    from regimex.directions import AnalysisConfig
+
+    def mask(n: int) -> list[int]:
+        # Each side reaches 80% coverage only at its end. Any earlier cut
+        # leaves the other side just below the threshold.
+        return [1] * 5 + [1, 1, 1, 1, 0] * (n // 5 - 2) + [1, 1, 1, 0, 0]
+
+    known = np.array(mask(boundary) + mask(size - boundary))
+    config = AnalysisConfig()
+    width = config.min_duration
+    allowed = [
+        i
+        for i in range(width, size - width + 1)
+        if min(known[:i].mean(), known[i:].mean()) >= config.minimum_price_coverage
+    ]
+    assert allowed == [boundary]
+    signal = np.exp(0.001 * np.minimum(np.arange(size), 2 * boundary - np.arange(size)))
+    prices = [100.0 * p if seen else None for p, seen in zip(signal, known, strict=True)]
+    for gap in (32, 33):
+        rows = experiment([None] * gap + prices).observations
+        ((start, _, prefix, noise),) = price_blocks(rows, config)
+        assert (
+            _partitions(prefix, start, config, noise, (0.625, 1.0, 1.625))
+            == [[0, boundary, size]] * 3
+        )
+
+
+def test_long_grid_projects_anchors_without_exceeding_the_search_budget() -> None:
+    np = pytest.importorskip("numpy")
+    from regimex.backends.multiscale_segments import (
+        PartitionPolicy,
+        _candidate_grid,
+        _covered_grid,
+        _required_prices,
+    )
+    from regimex.directions import AnalysisConfig
+
+    size = 4095
+    config = AnalysisConfig()
+    nodes, stride = _candidate_grid(0, size, config, PartitionPolicy.BLOCK_GRID)
+    counts = np.r_[0.0, np.cumsum(np.arange(size) % 5 != 4)]
+    required = _required_prices(size, config, False)
+    projected, step = _covered_grid(nodes, stride, counts, required)
+    assert step == stride
+    assert len(projected) <= len(nodes) <= 514
+    assert np.all(np.diff(projected) > 0)
+    # One missing price per five bins makes exactly every fifth boundary feasible.
+    possible = np.arange(35, size - 34, 5)
+    assert projected[0] == 0 and projected[-1] == size
+    assert np.isin(projected[1:-1], possible).all()
+    nearest = np.abs(nodes[1:-1, None] - possible).argmin(axis=1)
+    np.testing.assert_array_equal(projected[1:-1], np.unique(possible[nearest]))
+
+
 def test_flat_partition_respects_bundle_price_coverage() -> None:
     pytest.importorskip("numpy")
     from test_segmentation import experiment

@@ -339,9 +339,11 @@ cuts from the start of each available block. Prepending a gap leaves the
 candidates unchanged within that block. For example, a 64-step reversal with
 a minimum duration of 32 steps retains its only possible cut at step 32.
 The search checks every position for up to 192 candidates. For longer blocks
-it checks at most 512 positions, including both duration limits, then jointly
-refines the cuts within one grid stride. This lets two neighboring cuts move
-together while preserving the minimum duration of the span between them.
+it checks at most 512 positions, including the earliest and latest possible
+cuts. If prices are missing, the search moves each candidate to the nearest
+step where both sides meet the coverage threshold. It then jointly refines
+the cuts within one grid stride. This lets two neighboring cuts move together
+while preserving the minimum duration of the span between them.
 Earlier feature versions use an absolute grid.
 
 Both the multiscale forest and Segment MoE accept a candidate segment when

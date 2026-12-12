@@ -83,6 +83,28 @@ def _required_prices(size: int, config: AnalysisConfig, legacy_coverage: bool) -
     return np.maximum(counts, config.minimum_observations)
 
 
+def _covered_grid(nodes: Ints, stride: int, counts: Floats, required: Ints) -> tuple[Ints, int]:
+    """Keep the coarse grid close to cuts that can belong to a feasible partition."""
+    # Each side of any cut is a union of covered spans. Its coverage is their
+    # length-weighted mean, so a cut that fails either side can never be used.
+    first, last = int(nodes[1]), int(nodes[-2])
+    covered = (counts >= required) & (counts[-1] - counts >= required[::-1])
+    eligible = np.flatnonzero(covered[first : last + 1]) + first
+    if len(eligible) <= max(_EXACT_CUT_LIMIT, len(nodes) - 2):
+        return np.r_[0, eligible, nodes[-1]], 1
+    if len(eligible) == last - first + 1:
+        return nodes, stride
+
+    # Project each anchor onto its nearest admissible neighbor. In particular,
+    # a narrow feasible region between anchors can still seed local refinement.
+    anchors = nodes[1:-1]
+    right = eligible.searchsorted(anchors)
+    before = eligible[np.maximum(right - 1, 0)]
+    after = eligible[np.minimum(right, len(eligible) - 1)]
+    closest = np.where(anchors - before <= after - anchors, before, after)
+    return np.r_[0, np.unique(closest), nodes[-1]], stride
+
+
 def _best_predecessors(
     prefix: Floats,
     nodes: Ints,
@@ -182,6 +204,8 @@ def _partitions(
             return [[0, size] for _ in scales]
     nodes, stride = _candidate_grid(start, size, config, policy)
     required_prices = _required_prices(size, config, legacy_coverage)
+    if policy == PartitionPolicy.BLOCK_GRID and stride > 1 and known < size:
+        nodes, stride = _covered_grid(nodes, stride, prefix[:, 0], required_prices)
     parents = iter(
         _best_predecessors(prefix, nodes, width, stride, required_prices, penalties[active])
     )
