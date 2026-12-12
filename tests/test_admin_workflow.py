@@ -434,6 +434,82 @@ def test_generic_candidate_evaluate_publish_and_saved_analysis(
     assert limits_by_run[str(training.run_id)].initial_threads == 1
 
 
+def test_evaluation_checks_child_provenance_before_upload(
+    admin: tuple[AdminService, Principal], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from test_baseline_backend import fit, provenance
+
+    from regimex.application import admin_computation, admin_service
+    from regimex.storage import digest, write_json
+
+    service, principal = admin
+    dataset = imported_dataset(service, principal)
+    spec = ReferenceGenerationSpec(
+        dataset_id=dataset.dataset_id, reference_set_id="fixture-validation", partition="validation"
+    )
+    references = service.generate_references(principal, spec, idempotency_key="labels")
+    completed(service, references.run_id)
+    backend, result, _ = fit(analysis=spec.analysis)
+    origin = provenance(result)
+    # An imported fit can have distinct training and validation populations.
+    training = origin.training.model_copy(
+        update={"validation_dataset_sha256": dataset.manifest.content_sha256}
+    )
+    root = tmp_path / "import-bundle"
+    checksum = backend.write_bundle(
+        result,
+        root,
+        provenance=origin.model_copy(update={"training": training}),
+        analysis=spec.analysis,
+    )
+    model = service.analysis_service.register_bundle(
+        principal, root, manifest_sha256=checksum, inference_runtime=InferenceRuntime(threads=1)
+    )
+    request = EvaluationSpec(
+        model_version_id=model.model_version_id,
+        dataset_id=dataset.dataset_id,
+        reference_set_id=spec.reference_set_id,
+    )
+    original_objects = service.analysis_service.store.inventory()
+    substitutions = {
+        "reference_kind": "human",
+        "independent": True,
+        "blind_review": 0,
+        "training_reference_sha256": "9" * 64,
+        "validation_selection_reference_sha256": "8" * 64,
+        "quality_status": "independent",
+        "primary_metric": "equal_source_macro_f1",
+        "observed_step_count": 1,
+    }
+    returned: set[str] = set()
+
+    def incorrect_child(payload: dict[str, Any], root: Path, **kwargs: object) -> dict[str, Any]:
+        files = admin_computation.compute(payload, root)
+        path = root / "output/evaluation.json"
+        report = json.loads(path.read_bytes())
+        report[field] = substitutions[field]
+        write_json(path, report)
+        files["report_sha256"] = digest(path)
+        returned.add(field)
+        return files
+
+    with monkeypatch.context() as patch:
+        patch.setattr(admin_service, "supervise_child", incorrect_child)
+        for field in substitutions:
+            run = service.submit_evaluation(principal, request, idempotency_key=field)
+            finished = service.run_admin(run.run_id)
+            assert field in returned
+            assert finished is not None and finished.operation.state == "failed", field
+            failure = finished.operation.failure
+            assert failure is not None and failure.code == "invalid_data" and not failure.retryable
+            with pytest.raises(NotFound):
+                service.get_evaluation(principal, run.run_id)
+            assert service.analysis_service.store.inventory() == original_objects
+
+    valid = service.submit_evaluation(principal, request, idempotency_key="unchanged")
+    completed(service, valid.run_id)
+
+
 def test_generation_cannot_bypass_snapshot_storage_admission(
     admin: tuple[AdminService, Principal],
 ) -> None:

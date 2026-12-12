@@ -36,7 +36,7 @@ from regimex.directions import DECODER_VERSION, AnalysisConfig, DirectionAnnotat
 from regimex.exports import ExportV2
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.market_identity import DRIFT_SOURCE_ID
-from regimex.model_bundles import verify_model_bundle
+from regimex.model_bundles import verify_bundle_manifest, verify_model_bundle
 from regimex.model_registry import configured_parameter_count
 from regimex.report_contracts import MAX_REPORT_BYTES
 from regimex.service_contracts import CapacityExceeded, ModelRecord, Principal, SnapshotRecord
@@ -379,9 +379,24 @@ class AdminResultCommitter:
     def _evaluation(self, spec: EvaluationSpec, result: dict[str, JsonValue]) -> AdminRunRecord:
         model = self.analysis_service.repository.get_model(spec.model_version_id)
         dataset = self.repository.get_dataset(self.principal, spec.dataset_id)
-        evaluation_refs = self.repository.get_reference_set(
+        references = self.repository.get_reference_set(
             self.principal, spec.reference_set_id, allow_test=spec.partition == "test"
+        ).references
+        manifest = verify_bundle_manifest(
+            self.root / "input/model", manifest_sha256=model.bundle_sha256
         )
+        training = manifest.training
+        if (
+            manifest.model_version_id != model.model_version_id
+            or manifest.architecture_id != model.architecture_id
+            or manifest.analysis_profile_sha256 != references.semantics.profile_sha256
+            or manifest.decoder_version != references.semantics.decoder_version
+            or (
+                spec.partition == "validation"
+                and training.validation_population_sha256 != dataset.manifest.content_sha256
+            )
+        ):
+            raise ValueError("Evaluation inputs differ from the pinned model.")
         report_path = _result_path(self.root, result["report_path"])
         with report_path.open("rb") as stream:
             data = stream.read(MAX_REPORT_BYTES + 1)
@@ -394,6 +409,12 @@ class AdminResultCommitter:
         del data
         if content_hash(metrics) != expected:
             raise ValueError("Evaluation report differs from the computed metrics.")
+        members = [
+            member for member in dataset.manifest.members if member.partition == spec.partition
+        ]
+        equal_source = spec.mixed_protocol is not None and (
+            training.mixed_validation is not None or spec.imported_selection_protocol is not None
+        )
         expected_identity = {
             "scope": "fixed_model_validation"
             if spec.partition == "validation"
@@ -402,15 +423,27 @@ class AdminResultCommitter:
             "model_version_id": model.model_version_id,
             "bundle_sha256": model.bundle_sha256,
             "dataset_sha256": dataset.manifest.content_sha256,
-            "reference_sha256": evaluation_refs.references.content_sha256,
-            "reference_policy": evaluation_refs.references.policy,
-            "analysis_profile_sha256": evaluation_refs.references.semantics.profile_sha256,
-            "decoder_version": evaluation_refs.references.semantics.decoder_version,
+            "experiment_count": len(members),
+            "instrument_sequence_count": sum(len(m.instrument_ids) for m in members),
+            "observed_step_count": sum(m.step_count * len(m.instrument_ids) for m in members),
+            "reference_sha256": references.content_sha256,
+            "reference_policy": references.policy,
+            "reference_kind": references.kind,
+            "independent": references.independent,
+            "blind_review": references.blind_review,
+            "training_reference_kind": training.labels.kind,
+            "training_reference_policy": training.labels.policy,
+            "training_reference_sha256": training.labels.content_sha256,
+            "validation_selection_reference_sha256": training.validation_references.content_sha256,
+            "analysis_profile_sha256": manifest.analysis_profile_sha256,
+            "decoder_version": manifest.decoder_version,
             "inference_runtime": model.inference_runtime.model_dump(mode="json"),
+            "quality_status": model.quality_status,
+            "primary_metric": "equal_source_macro_f1" if equal_source else "segment_macro_f1",
         }
-        if any(
-            key not in metrics or metrics[key] != value for key, value in expected_identity.items()
-        ):
+        # JSON distinguishes review flags from 0/1 and binds the exact runtime numbers.
+        reported = {key: metrics[key] for key in expected_identity if key in metrics}
+        if json_bytes(reported) != json_bytes(expected_identity):
             raise ValueError("Evaluation report provenance differs from the requested evaluation.")
         if spec.partition != "validation" and "validation_examples" in metrics:
             raise ValueError("only validation reports can contain missed interval examples")
@@ -430,8 +463,8 @@ class AdminResultCommitter:
             inference_policy_sha256=model.inference_policy_sha256,
             dataset_id=dataset.dataset_id,
             dataset_sha256=dataset.manifest.content_sha256,
-            reference_set_id=evaluation_refs.references.reference_set_id,
-            reference_sha256=evaluation_refs.references.content_sha256,
+            reference_set_id=references.reference_set_id,
+            reference_sha256=references.content_sha256,
             partition=spec.partition,
             report=info,
             metrics={key: value for key, value in metrics.items() if key != "validation_examples"},
