@@ -178,6 +178,32 @@ def test_router_calibration_does_not_score_unlabeled_parts_of_an_instrument() ->
     )
 
 
+def test_routed_grid_follows_the_fitted_experts_on_both_price_paths() -> None:
+    data = inputs("reversal", (97,))
+    rows = tuple(
+        row.model_copy(
+            update={
+                "last_price": None if i < 33 else 100 + 0.1 * min(i - 33, 96 - i),
+                "price_state": "unknown" if i < 33 else "observed",
+            }
+        )
+        for i, row in enumerate(data.observations[0])
+    )
+    sequence = replace(data, observations=(rows,))
+    scale = BlockScale(mean=(0.0,) * BLOCK_FEATURE_COUNT, scale=(1.0,) * BLOCK_FEATURE_COUNT)
+    temporal, _ = fit_preprocessing(sequence)
+    for version in RoutedFeatureVersion:
+        expected = (
+            [[33, 65], [65, 97]]
+            if version in (RoutedFeatureVersion.BLOCK_GRID, RoutedFeatureVersion.EXECUTION_SUPPORT)
+            else [[33, 97]]
+        )
+        transform = ExpertPreprocessing(scale, temporal, version)
+        for share in (False, True):
+            (item,) = transform.instruments(sequence, AnalysisConfig(), share_price_series=share)
+            assert item.segments.spans.tolist() == expected
+
+
 def test_router_utility_and_checkpoint_reload(tmp_path: Path) -> None:
     data = sample()
     validation = inputs("validation", (48, 57))
@@ -211,7 +237,7 @@ def test_router_utility_and_checkpoint_reload(tmp_path: Path) -> None:
         fit, tmp_path / "bundle", provenance=fit_provenance, analysis=fit.predictor.analysis
     )
     restored = backend.load_bundle(tmp_path / "bundle", manifest_sha256=digest, runtime=runtime)
-    assert restored.feature_version == RoutedFeatureVersion.STABLE_LOG_RATIOS
+    assert restored.feature_version == RoutedFeatureVersion.EXECUTION_SUPPORT
     history_path = tmp_path / "bundle/history.json"
     history = json.loads(history_path.read_bytes())
     assert history["selected_router"] == restored.forest.calibration_summary(2, params).model_dump()

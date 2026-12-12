@@ -61,7 +61,7 @@ if TYPE_CHECKING:
 
 ARCHITECTURE_ID = "adaptive"
 IMPLEMENTATION_VERSION = ADAPTIVE_VERSION
-FEATURE_VERSION = "adaptive-segments/1.1"
+FEATURE_VERSION = "adaptive-segments/1.2"
 PREPROCESSING_VERSION: Final = "block-log-price/1.0"
 _MEMBERS: dict[BundleRole, str] = {
     "configuration": "configuration.json",
@@ -88,12 +88,29 @@ _FEATURE_SETS = {
     ),
 }
 _PREVIOUS_FEATURE_SETS = {
-    ("greedy", "adaptive-segments/1.0"): partial(features, legacy_prices=True),
+    ("greedy", "adaptive-segments/1.0"): partial(
+        features, legacy_prices=True, require_prints=False
+    ),
+    ("greedy", "adaptive-segments/1.1"): partial(features, require_prints=False),
+    ("multiscale", "adaptive-multiscale/1.3"): partial(
+        multiscale_segments.features, require_prints=False
+    ),
+    ("multiscale", "adaptive-multiscale/1.2"): partial(
+        multiscale_segments.features,
+        policy=multiscale_segments.PartitionPolicy.ABSOLUTE_GRID,
+        require_prints=False,
+    ),
     ("multiscale", "adaptive-multiscale/1.1"): partial(
-        multiscale_segments.features, legacy_prices=True
+        multiscale_segments.features,
+        policy=multiscale_segments.PartitionPolicy.ABSOLUTE_GRID,
+        legacy_prices=True,
+        require_prints=False,
     ),
     ("multiscale", multiscale_segments.LEGACY_FEATURE_VERSION): partial(
-        multiscale_segments.features, legacy_coverage=True, legacy_prices=True
+        multiscale_segments.features,
+        policy=multiscale_segments.PartitionPolicy.ROUNDED_COVERAGE,
+        legacy_prices=True,
+        require_prints=False,
     ),
 }
 

@@ -25,7 +25,7 @@ from regimex.backends.routed_experts import (
     temporal_network,
 )
 from regimex.backends.routed_forest import (
-    RoutedFeatureVersion,
+    CURRENT_ROUTED_FEATURES,
     UtilityForest,
     action_utilities,
     router_features,
@@ -163,7 +163,6 @@ def _router(
     parameters: RoutedExpertsParameters,
     seed: int,
     check_budget: Callable[[], None],
-    feature_version: RoutedFeatureVersion,
 ) -> UtilityForest:
     x, y, weights = [], [], []
     group_counts = Counter(item.group for item in calibration)
@@ -171,7 +170,14 @@ def _router(
         check_budget()
         segment = item.instrument.segment_probabilities(segment_model, 128)
         temporal = item.instrument.temporal_probabilities(temporal_model)
-        x.append(router_features(item.instrument.rows, segment, temporal, version=feature_version))
+        x.append(
+            router_features(
+                item.instrument.rows,
+                segment,
+                temporal,
+                version=item.instrument.preprocessing.feature_version,
+            )
+        )
         y.append(action_utilities(item.reference, item.grid, segment, temporal))
         weights.append(1 / group_counts[item.group])
     check_budget()
@@ -232,14 +238,16 @@ def fit(
         )
     torch.use_deterministic_algorithms(True)
     expert, calibration = calibration_split(training)
-    segments = SegmentTable.prepare(expert.observations, analysis, check_budget)
+    feature_version = CURRENT_ROUTED_FEATURES
+    segments = SegmentTable.prepare(
+        expert.observations, analysis, check_budget, feature_version=feature_version.segment_version
+    )
     if not len(segments.spans):
         raise ValueError("Routed experts require observable training segments")
     scale = BlockScale.fit(segments.blocks)
     examples = TrainingSegments.from_table(segments.standardized(scale), expert.targets)
     temporal, prepared = fit_preprocessing(expert.observations, check_budget=check_budget)
-    transform = ExpertPreprocessing(scale, temporal)
-    feature_version = RoutedFeatureVersion.STABLE_LOG_RATIOS
+    transform = ExpertPreprocessing(scale, temporal, feature_version)
     class_weights, weights = temporal_loss_weights(
         expert.targets, prepared.offsets, tcn_parameters.interval_weight_power
     )
@@ -304,7 +312,6 @@ def fit(
                     parameters,
                     seed,
                     check_budget,
-                    feature_version,
                 )
                 predictor = RoutedPredictor(
                     segment_model,
@@ -313,7 +320,6 @@ def fit(
                     forest,
                     analysis,
                     config,
-                    feature_version,
                 )
 
                 scores = score_checkpoint(

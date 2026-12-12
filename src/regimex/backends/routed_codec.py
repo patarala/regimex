@@ -310,10 +310,9 @@ def _predictor(
     result = RoutedPredictor(
         segment,
         temporal,
-        ExpertPreprocessing(scale, TemporalPreprocessor(fill, mean, std)),
+        ExpertPreprocessing(scale, TemporalPreprocessor(fill, mean, std), feature_version),
         forest,
         analysis,
-        feature_version=feature_version,
         correction=(
             ResidualCorrection.from_arrays(
                 arrays, mix=correction.mix, feature_version=correction.residual_feature_version

@@ -1,7 +1,7 @@
 """Combine temporal and segment neural predictions using per-instrument utilities."""
 
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from typing import Final
@@ -14,6 +14,7 @@ from torch import Tensor, nn
 from regimex.backends import ROUTED_EXPERTS_VERSION
 from regimex.backends.price_segments import PriceBlock, observed_prices
 from regimex.backends.routed_forest import (
+    CURRENT_ROUTED_FEATURES,
     RoutedFeatureVersion,
     RouterCalibration,
     UtilityForest,
@@ -109,7 +110,9 @@ class InstrumentFeatures:
             if self.price_series is not None
             else observed_prices(self.rows, self.analysis)
         )
-        spans, contexts, blocks = segment_features_from_blocks(prices, self.analysis)
+        spans, contexts, blocks = segment_features_from_blocks(
+            prices, self.analysis, version=self.preprocessing.feature_version.segment_version
+        )
         table = SegmentTable(
             spans, torch.from_numpy(contexts), torch.from_numpy(blocks), len(self.rows)
         )
@@ -148,6 +151,7 @@ class InstrumentFeatures:
 class ExpertPreprocessing:
     segment: BlockScale
     temporal: TemporalPreprocessor
+    feature_version: RoutedFeatureVersion = CURRENT_ROUTED_FEATURES
 
     def instruments(
         self,
@@ -190,11 +194,14 @@ class RoutedPredictor:
     forest: UtilityForest
     analysis: AnalysisConfig
     workspace: WorkspaceSettings | None = None
-    feature_version: RoutedFeatureVersion = RoutedFeatureVersion.LOG_DIFFERENCES
-    correction: ResidualCorrection | None = None
+    correction: ResidualCorrection | None = field(default=None, kw_only=True)
     architecture_id = ARCHITECTURE_ID
     implementation_version = VERSION
     class_names = DIRECTION_NAMES
+
+    @property
+    def feature_version(self) -> RoutedFeatureVersion:
+        return self.preprocessing.feature_version
 
     def check_cache(self, runtime: InferenceRuntime) -> None:
         tensors = (*self.segment.state_dict().values(), *self.temporal.state_dict().values())

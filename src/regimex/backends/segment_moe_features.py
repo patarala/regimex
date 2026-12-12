@@ -8,7 +8,7 @@ from typing import Self
 import numpy as np
 from numpy.typing import NDArray
 
-from regimex.backends.multiscale_segments import profile_partition
+from regimex.backends.multiscale_segments import PartitionPolicy, profile_partition
 from regimex.backends.price_segments import Floats, PriceBlock, observed_prices, profile_blocks
 from regimex.backends.price_segments import piece_evidence as _piece_evidence
 from regimex.backends.segment_moe_layout import (
@@ -29,6 +29,16 @@ class SegmentFeatureVersion(StrEnum):
     ORIGINAL_STEPS = "segment-moe/1.1"
     INCLUSIVE_COVERAGE = "segment-moe/1.2"
     STABLE_LOG_RATIOS = "segment-moe/1.3"
+    BLOCK_GRID = "segment-moe/1.4"
+    EXECUTION_SUPPORT = "segment-moe/1.5"
+
+    @property
+    def partition_policy(self) -> PartitionPolicy:
+        if self in (self.OBSERVED_PRICES, self.ORIGINAL_STEPS):
+            return PartitionPolicy.ROUNDED_COVERAGE
+        if self in (self.INCLUSIVE_COVERAGE, self.STABLE_LOG_RATIOS):
+            return PartitionPolicy.ABSOLUTE_GRID
+        return PartitionPolicy.BLOCK_GRID
 
     @classmethod
     def from_bundle(cls, value: str) -> Self:
@@ -39,6 +49,9 @@ class SegmentFeatureVersion(StrEnum):
             return cls(value)
         except ValueError as exc:
             raise ValueError(f"unsupported Segment MoE feature layout {value!r}") from exc
+
+
+CURRENT_SEGMENT_FEATURES = SegmentFeatureVersion.EXECUTION_SUPPORT
 
 
 def _block_evidence(values: Floats, version: SegmentFeatureVersion) -> Float32Array:
@@ -80,12 +93,15 @@ def segment_features(
     rows: tuple[Observation, ...],
     config: AnalysisConfig,
     *,
-    version: SegmentFeatureVersion = SegmentFeatureVersion.STABLE_LOG_RATIOS,
+    version: SegmentFeatureVersion | str = CURRENT_SEGMENT_FEATURES,
 ) -> tuple[NDArray[np.int64], Float32Array, Float32Array]:
     """Return original-grid spans, adjacent-piece evidence and block evidence per span."""
-    prices = observed_prices(
-        rows, config, legacy_prices=version != SegmentFeatureVersion.STABLE_LOG_RATIOS
+    legacy_prices = version not in (
+        SegmentFeatureVersion.STABLE_LOG_RATIOS,
+        SegmentFeatureVersion.BLOCK_GRID,
+        SegmentFeatureVersion.EXECUTION_SUPPORT,
     )
+    prices = observed_prices(rows, config, legacy_prices=legacy_prices)
     return segment_features_from_blocks(prices, config, version=version)
 
 
@@ -93,19 +109,22 @@ def segment_features_from_blocks(
     price_series: Iterable[PriceBlock],
     config: AnalysisConfig,
     *,
-    version: SegmentFeatureVersion = SegmentFeatureVersion.STABLE_LOG_RATIOS,
+    version: SegmentFeatureVersion | str = CURRENT_SEGMENT_FEATURES,
 ) -> tuple[NDArray[np.int64], Float32Array, Float32Array]:
+    version = SegmentFeatureVersion(version)
     spans = []
     contexts = []
     blocks = []
-    for start, prices, prefix, noise in profile_blocks(price_series, config):
+    profiles = profile_blocks(
+        price_series, config, require_prints=version == SegmentFeatureVersion.EXECUTION_SUPPORT
+    )
+    for start, prices, prefix, noise in profiles:
         cuts = profile_partition(
             prefix,
             start,
             config,
             noise,
-            legacy_coverage=version
-            in (SegmentFeatureVersion.OBSERVED_PRICES, SegmentFeatureVersion.ORIGINAL_STEPS),
+            policy=version.partition_policy,
         )
         pieces = np.array([_piece_evidence(prices[a:b]) for a, b in pairwise(cuts)], np.float32)
         # Reset the window at each availability boundary.
