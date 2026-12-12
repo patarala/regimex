@@ -58,8 +58,7 @@ def _validate_registered_model(model: ModelRecord) -> None:
         or model.manifest.size_bytes > MAX_BUNDLE_MANIFEST_BYTES
         or sum(info.size_bytes for info in model.members.values()) + model.manifest.size_bytes
         > model.inference_runtime.model_cache_budget_bytes
-        or hashlib.sha256(json_bytes(model.inference_runtime.model_dump(mode="json"))).hexdigest()
-        != model.inference_policy_sha256
+        or model.inference_runtime.policy_sha256 != model.inference_policy_sha256
     ):
         raise ObjectIntegrityError("registered model digest, policy or resource budget differs")
 

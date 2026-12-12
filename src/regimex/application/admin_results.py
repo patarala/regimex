@@ -407,7 +407,7 @@ class AdminResultCommitter:
             manifest=manifest_object,
             members=members,
             inference_runtime=spec.inference_runtime,
-            inference_policy_sha256=content_hash(spec.inference_runtime.model_dump(mode="json")),
+            inference_policy_sha256=spec.inference_runtime.policy_sha256,
             created_at=datetime.now(UTC),
         )
         self.heartbeat()

@@ -21,6 +21,7 @@ from pydantic import ConfigDict, Field, JsonValue, ValidationError, model_valida
 
 from regimex import backends
 from regimex.backends import baseline_layout, segment_moe_layout, tcn_layout
+from regimex.canonical_json import content_hash
 from regimex.contracts import MAX_STEPS, Seed, StrictModel
 
 ENTRY_POINT_GROUP = "regimex.models"
@@ -322,6 +323,11 @@ class InferenceRuntime(StrictModel):
     threads: Annotated[int, Field(ge=1, le=256)] = 2
     max_batch_size: Annotated[int, Field(ge=1, le=4096)] = 16
     model_cache_budget_bytes: Annotated[int, Field(ge=1)] = 512 * 1024**2
+
+    @property
+    def policy_sha256(self) -> str:
+        """Digest the resolved settings, including defaults, in the saved document format."""
+        return content_hash(self.model_dump(mode="json"))
 
 
 _MAX_INFERENCE_RUNTIME_BYTES = 8 * 1024

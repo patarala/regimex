@@ -65,7 +65,7 @@ from regimex.service_contracts import (
     StaleAttempt,
     UnsupportedContract,
 )
-from regimex.storage import content_hash, json_bytes
+from regimex.storage import json_bytes
 
 _RESULT = TypeAdapter(dict[str, JsonValue])
 _REVISION = "0020_benchmark_checkpoint"
@@ -163,10 +163,7 @@ def _model_record(row: tuple[object, ...]) -> ModelRecord:
         model.manifest.key,
     ) != row[1:]:
         raise Conflict("The model document differs from its registered identity.")
-    if (
-        content_hash(model.inference_runtime.model_dump(mode="json"))
-        != model.inference_policy_sha256
-    ):
+    if model.inference_runtime.policy_sha256 != model.inference_policy_sha256:
         raise Conflict("The stored inference runtime differs from its policy digest.")
     return model
 

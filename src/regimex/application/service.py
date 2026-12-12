@@ -839,9 +839,7 @@ class AnalysisService:
         total_size = len(data) + sum(member.size_bytes for member in manifest.members)
         if total_size > min(inference_runtime.model_cache_budget_bytes, self.cache_budget_bytes):
             raise CapacityExceeded("Model bundle exceeds the inference cache budget.")
-        policy_sha256 = hashlib.sha256(
-            json_bytes(inference_runtime.model_dump(mode="json"))
-        ).hexdigest()
+        policy_sha256 = inference_runtime.policy_sha256
         existing = self.repository.existing_registration(principal, manifest.model_version_id)
         if existing is not None:
             if (existing.bundle_sha256, existing.inference_policy_sha256) != (

@@ -6,7 +6,6 @@ enforced by the application. Its digest covers canonical content, not JSON layou
 """
 
 import hashlib
-import json
 import math
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -17,6 +16,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, ValidationInfo, model_validator
 
+from regimex.canonical_json import json_fragment
 from regimex.contracts import (
     MAX_INPUT_BYTES,
     MAX_STEPS,
@@ -319,10 +319,6 @@ class ExportPayloadV2(StrictModel):
             raise ValueError("complete historical quotes cannot contain unknown sides")
 
 
-def _canonical_json(value: object) -> bytes:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
-
-
 @dataclass(slots=True)
 class SnapshotEncoding:
     """Retain the canonical export members while Pydantic verifies the content digest."""
@@ -334,7 +330,7 @@ class SnapshotEncoding:
         for index, key in enumerate(sorted(self._values)):
             if index:
                 yield b","
-            yield _canonical_json(key)
+            yield json_fragment(key)
             yield b":"
             yield self._values[key]
         yield b"}"
@@ -342,14 +338,14 @@ class SnapshotEncoding:
     def digest(self, content: dict[str, object]) -> str:
         # The stored document inserts one sorted member into the hashed payload.
         # Retain the encoded values so the observations array is serialized once.
-        self._values = {key: _canonical_json(value) for key, value in content.items()}
+        self._values = {key: json_fragment(value) for key, value in content.items()}
         digest = hashlib.sha256()
         for chunk in self._chunks():
             digest.update(chunk)
         return digest.hexdigest()
 
     def sealed_chunks(self, verified_digest: str) -> Iterator[bytes]:
-        self._values["content_sha256"] = _canonical_json(verified_digest)
+        self._values["content_sha256"] = json_fragment(verified_digest)
         yield from self._chunks()
         yield b"\n"
 
@@ -361,7 +357,7 @@ def export_content_sha256(
     content = payload.model_dump(mode="json", exclude={"content_sha256"})
     if encoding is not None:
         return encoding.digest(content)
-    return hashlib.sha256(_canonical_json(content)).hexdigest()
+    return hashlib.sha256(json_fragment(content)).hexdigest()
 
 
 class ExportV2(ExportPayloadV2):

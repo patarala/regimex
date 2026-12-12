@@ -10,7 +10,6 @@ from regimex.directions import PROBABILITY_SUM_TOLERANCE, AnalysisConfig, Direct
 from regimex.exports import ExportInstrument, ModelTimeGrid, SourceIdentity
 from regimex.model_registry import InferenceRuntime
 from regimex.operations import ResolvedModel
-from regimex.storage import content_hash
 
 
 class PredictionSequence(StrictModel):
@@ -61,10 +60,7 @@ class AnalysisResult(StrictModel):
     sequences: Annotated[tuple[PredictionSequence, ...], Field(min_length=1, max_length=2)]
 
     def matches_inference_policy(self) -> bool:
-        return (
-            content_hash(self.inference_runtime.model_dump(mode="json"))
-            == self.model.inference_policy_sha256
-        )
+        return self.inference_runtime.policy_sha256 == self.model.inference_policy_sha256
 
     @model_validator(mode="after")
     def consistent_prediction(self) -> AnalysisResult:
