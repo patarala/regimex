@@ -102,11 +102,23 @@ def _checked_operation(row: tuple[object, ...]) -> Operation:
     return operation
 
 
+_HAS_LIVE_DELIVERY = (
+    "EXISTS (SELECT 1 FROM regimex_deliveries d "
+    "JOIN procrastinate_jobs j ON j.id=d.job_id "
+    "WHERE d.operation_id=o.operation_id AND j.status IN ('todo','doing') "
+    "AND j.queue_name=CASE WHEN o.kind='analysis' THEN 'analysis' ELSE 'admin' END "
+    "AND j.task_name='regimex.' || j.queue_name "
+    "AND j.args->>'operation_id'=o.operation_id::text)"
+)
+
+
 def _recovery_batch(
     connection: psycopg.Connection[tuple[object, ...]],
     query: str,
     parameters: Sequence[object],
     limit: int,
+    *,
+    recheck_deliveries: bool = False,
 ) -> list[Operation]:
     # A bad row at the front of a SQL LIMIT would stall every subsequent pass.
     # Fetch only as many locked rows as can still fit in the repair batch.
@@ -114,6 +126,19 @@ def _recovery_batch(
     with connection.cursor(name="regimex_recovery") as cursor:
         cursor.execute(query, parameters)
         while len(operations) < limit and (rows := cursor.fetchmany(limit - len(operations))):
+            if recheck_deliveries:
+                # Another recovery can enqueue a replacement after DECLARE but before
+                # FETCH locks the still-queued operation. Check a fresh snapshot under
+                # those locks before spending any of the remaining attempts.
+                live = {
+                    row[0]
+                    for row in connection.execute(
+                        "SELECT o.operation_id FROM regimex_operations o "
+                        f"WHERE o.operation_id=ANY(%s) AND {_HAS_LIVE_DELIVERY}",
+                        ([row[1] for row in rows],),
+                    )
+                }
+                rows = [row for row in rows if row[1] not in live]
             for row in rows:
                 try:
                     operations.append(_checked_operation(row))
@@ -1692,15 +1717,11 @@ class DatabaseRepository:
                 "SELECT o.document,o.operation_id,o.owner_id,o.kind,o.state,o.heartbeat_at "
                 "FROM regimex_operations o WHERE o.state='queued' "
                 "AND o.document->'version'=%s "
-                "AND NOT EXISTS (SELECT 1 FROM regimex_deliveries d "
-                "JOIN procrastinate_jobs j ON j.id=d.job_id "
-                "WHERE d.operation_id=o.operation_id AND j.status IN ('todo','doing') "
-                "AND j.queue_name=CASE WHEN o.kind='analysis' THEN 'analysis' ELSE 'admin' END "
-                "AND j.task_name='regimex.' || j.queue_name "
-                "AND j.args->>'operation_id'=o.operation_id::text) "
+                f"AND NOT {_HAS_LIVE_DELIVERY} "
                 "ORDER BY o.operation_id FOR UPDATE OF o SKIP LOCKED",
                 (Jsonb(OPERATION_VERSION),),
                 limit,
+                recheck_deliveries=True,
             )
             recovered: list[Operation] = []
             for operation in batch:

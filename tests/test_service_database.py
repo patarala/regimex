@@ -1412,6 +1412,40 @@ def test_recovery_prunes_successful_ticks_and_preserves_periodic_deduplication(
         assert connection.execute(defer_tick).fetchone() == (None,)
 
 
+def test_queued_repair_rechecks_delivery_after_locking_the_operation(
+    repository: DatabaseRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from psycopg import ServerCursor
+
+    owner, snapshot = _ready(repository)
+    first, second = sorted(
+        repository.submit_analysis(
+            owner, snapshot.snapshot_id, idempotency_key=key, request_sha256="d" * 64
+        ).operation.operation_id
+        for key in ("first", "second")
+    )
+    with repository.connection() as connection:
+        connection.execute("DELETE FROM procrastinate_jobs")
+
+    fetch = ServerCursor.fetchmany
+
+    def fetch_after_repair(
+        cursor: ServerCursor[tuple[object, ...]], size: int = 0
+    ) -> list[tuple[object, ...]]:
+        # A second transaction commits its repair after DECLARE took the snapshot
+        # but before FETCH takes the row lock. Both operations are still queued.
+        monkeypatch.setattr(ServerCursor, "fetchmany", fetch)
+        (repaired,) = repository.recover_queued_deliveries(limit=1)
+        assert (repaired.operation_id, repaired.attempt) == (first, 1)
+        return fetch(cursor, size)
+
+    monkeypatch.setattr(ServerCursor, "fetchmany", fetch_after_repair)
+    (repaired,) = repository.recover_queued_deliveries(limit=1)
+    assert (repaired.operation_id, repaired.attempt) == (second, 1)
+    assert repository.get_operation(owner, first).attempt == 1
+    assert _counts(repository) == (2, 2)
+
+
 def test_pruned_delivery_and_concurrent_repair_do_not_lose_or_duplicate_work(
     repository: DatabaseRepository,
 ) -> None:
