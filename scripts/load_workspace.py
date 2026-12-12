@@ -12,6 +12,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.request import Request, urlopen
+from uuid import UUID
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -121,9 +122,17 @@ def prepare_users(count, env, scratch, out):
         while time.monotonic() < deadline:
             with urlopen(status, timeout=15) as response:
                 view = json.load(response)
-            if view["analysis_id"] != user["analysis"] or view["snapshot_id"] != user["snapshot"]:
+            if (
+                view["analysis_id"] != user["analysis"]
+                or view["snapshot_id"] != user["snapshot"]
+                or view["job"]["operation_id"] != user["operation"]
+            ):
                 raise ValueError("The prepared analysis changed identity")
-            if view["job"]["state"] == "succeeded" and view["result_available"]:
+            if (
+                view["job"]["state"] == "succeeded"
+                and view["result_available"] is True
+                and view["report_available"] is True
+            ):
                 break
             if view["job"]["state"] not in ("queued", "running"):
                 raise RuntimeError(f"Prepared analysis reached {view['job']['state']}")
@@ -139,6 +148,58 @@ def prepare_users(count, env, scratch, out):
     path = scratch / "sessions.json"
     save(path, users)
     return path
+
+
+def verify_completions(out: Path, sessions: Path, duration: int) -> None:
+    """Reconcile the per-user k6 evidence before removing the private fixture."""
+    from regimex.json_input import decode_json
+
+    users = decode_json(sessions.read_bytes())
+    missing = set(range(len(users)))
+    identities = {key: {UUID(user[key]) for user in users} for key in ("analysis", "operation")}
+    visits = 0
+    with (out / "console.log").open("rb") as lines:
+        for line in lines:
+            if not line.startswith(b"REGIMEX_WORKSPACE "):
+                continue
+            record = decode_json(line.removeprefix(b"REGIMEX_WORKSPACE "))
+            index = record.get("index") if isinstance(record, dict) else None
+            if type(index) is not int or index not in missing:
+                raise ValueError("Unexpected or duplicate workspace completion")
+            missing.remove(index)
+            reads = record.get("reads")
+            if type(reads) is not int or reads * 3 < duration:
+                raise ValueError("Insufficient completed visits in a workspace session")
+            visits += reads
+            for key, seen in identities.items():
+                if index % 10:
+                    if key in record:
+                        raise ValueError("Unexpected submission from a read-only session")
+                    continue
+                if not isinstance(record.get(key), str):
+                    raise ValueError(f"Missing workspace {key} ID")
+                identity = UUID(record[key])
+                if identity in seen:
+                    raise ValueError(f"Reused workspace {key} ID")
+                seen.add(identity)
+    if missing:
+        raise ValueError(f"Missing {len(missing)} workspace completions")
+
+    writers = (len(users) + 9) // 10
+    metrics = decode_json((out / "summary.json").read_bytes())["metrics"]
+    expected = {
+        "workspace_users_completed": len(users),
+        "workspace_new_results_verified": writers,
+        "workspace_previews_verified": len(users) + writers,
+        "workspace_visits_completed": visits,
+    }
+    for metric, count in expected.items():
+        actual = metrics.get(metric, {}).get("count")
+        if type(actual) is not int or actual != count:
+            raise ValueError(f"Workspace evidence disagrees with {metric}")
+    failures = metrics.get("http_req_failed", {}).get("passes")
+    if type(failures) is not int or failures != 0:
+        raise ValueError("Workspace requires a recorded zero HTTP failure count")
 
 
 def main():
@@ -162,6 +223,11 @@ def main():
         parser.error("Use 1-8 analysis workers")
     from load_stand import clean_env, disposable_services, installation_config, save, versions
 
+    from regimex.web.report_runtime import plot_runtime
+
+    runtime = plot_runtime()
+    if runtime is None:
+        parser.error("The workspace workload requires the installed Plotly runtime")
     try:
         with on_cpus(args.client_cpus) as client_cpus:
             installation = installation_config(args.bundle, args.runtime_file)
@@ -196,6 +262,7 @@ def main():
             for file in assets.iterdir()
             if file.suffix in (".html", ".js", ".css")
         }
+        digests["plotly.min.js"] = runtime.digest
         save(out / "asset-digests.json", digests)
         print(
             f"Running {args.users} browser sessions for {args.duration_seconds} seconds", flush=True
@@ -209,6 +276,7 @@ def main():
             "REGIMEX_LOAD_ASSETS": str(out / "asset-digests.json"),
             "REGIMEX_LOAD_INPUT": str(out / "input.json"),
             "REGIMEX_LOAD_DURATION_SECONDS": str(args.duration_seconds),
+            "REGIMEX_LOAD_PLOTLY_INTEGRITY": runtime.integrity,
         }
         # The server, PostgreSQL and workers already inherited the original CPU mask.
         with on_cpus(args.client_cpus), (out / "k6.log").open("wb") as log:
@@ -218,6 +286,9 @@ def main():
                     "run",
                     "--quiet",
                     "--no-usage-report",
+                    "--log-format=raw",
+                    "--console-output",
+                    out / "console.log",
                     "--summary-export",
                     out / "summary.json",
                     ROOT / "scripts/load_workspace.js",
@@ -229,6 +300,7 @@ def main():
             )
         if result.returncode:
             raise RuntimeError(f"k6 exited {result.returncode}. See {out / 'k6.log'}")
+        verify_completions(out, sessions, args.duration_seconds)
     print(
         f"Passed. Open {out / 'summary.json'} for per-route latency and request counts.", flush=True
     )
