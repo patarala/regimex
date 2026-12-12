@@ -122,7 +122,8 @@ the same unpublished version for compatible fixes, rerun the checks on the
 revised candidate and present the new commit for approval.
 
 After approval, fast-forward `main` and push a signed `vMAJOR.MINOR.PATCH` tag
-on the approved commit. The [release workflow](../.github/workflows/release.yml)
+on the approved commit. CI on `main` can [reuse checks](development.md#what-ci-runs)
+from the candidate. The [release workflow](../.github/workflows/release.yml)
 verifies the tag signature, package version and membership in the history of
 `main`. It reuses a successful full CI run on the same commit from the
 matching release branch, or runs the checks itself. It then tests analysis,

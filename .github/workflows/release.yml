@@ -46,13 +46,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           verified=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
-            -f event=push -f status=success -f branch="release/${GITHUB_REF_NAME#v}" \
-            -f head_sha="$(git rev-parse HEAD)" -f per_page=1 --jq '.workflow_runs | length > 0') || verified=false
+            -f event=push -f branch="release/${GITHUB_REF_NAME#v}" \
+            -f head_sha="$(git rev-parse HEAD)" -f per_page=1 \
+            --jq '.workflow_runs[0] | .status == "completed" and .conclusion == "success"') || verified=false
           echo "verified=$verified" >> "$GITHUB_OUTPUT"
 
   checks:
     needs: version
     if: needs.version.outputs.verified != 'true'
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/ci.yml
     with:
       full_checks: true
