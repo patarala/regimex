@@ -128,6 +128,35 @@ def test_exact_costs_and_coverage_match_all_paths_on_short_grids() -> None:
         assert tuple((a, b, DIRECTION_NAMES.index(d)) for a, b, d in actual) == expected
 
 
+@pytest.mark.parametrize("gap", ["isolated", "clustered", "none"])
+def test_switch_screen_preserves_tied_cuts_and_original_steps(gap: str) -> None:
+    from regimex.duration_decoder import minimum_cost_path
+
+    labels = np.repeat([2, 1, 0, 2, 0, 1], 68)
+    labels[6] = 0  # Forces a search despite the otherwise unambiguous runs.
+    scores = np.full((len(labels), 3), 0.05)
+    scores[np.arange(len(labels)), labels] = 0.90
+    scores[67:69] = [0.02, 0.49, 0.49]
+    profile = AnalysisConfig(version="2.3", min_duration=24)
+    measured = np.ones(len(labels), dtype=np.int64)
+    if gap == "isolated":
+        measured[::16] = 0
+    if gap == "clustered":
+        measured[55:69] = 0
+    known = np.r_[0, measured.cumsum()]
+    losses = -np.log(scores)
+    changes = np.flatnonzero(np.diff(scores.argmax(axis=1))) + 1
+    possible = segmentation._possible_switches(
+        losses, known, changes, profile, profile.min_duration, 0.0
+    )
+    expected = minimum_cost_path(losses, known, profile.min_duration, profile)
+    assert 0 < len(possible) < len(scores) // 2
+    assert len(expected) == 6
+    assert all(cut in possible for cut, _, _ in expected[1:])
+    actual = segmentation._decode_block(scores, None if gap == "none" else known, profile)
+    assert actual == expected
+
+
 def test_saved_profile_keeps_original_drift_projection() -> None:
     from regimex.controlled_drift import drift_annotations, drift_export
 

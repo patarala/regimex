@@ -57,4 +57,41 @@ theorem offsetOrder (costA costB prefixA prefixB finish : Int)
       costA + (finish - prefixA) = costB + (finish - prefixB) := by omega
   rw [lt, eq]
 
+-- A genuine switch can start from the best prefix whenever it ends in a
+-- different class. Otherwise extending the best prefix wins, even if the
+-- alternative prefix was tied in cost and the switch fee is zero. The two
+-- covered spans also form one covered span.
+theorem keepBestPrefix (best other extension fee left mid right : Int)
+    (bestCount otherCount : Nat) (feeNonnegative : 0 ≤ fee)
+    (optimal : prefers best other bestCount otherCount True)
+    (first : left ≤ mid) (second : mid ≤ right) :
+    left ≤ right ∧ prefers (best + extension) (other + fee + extension)
+      bestCount (otherCount + 1) False := by
+  unfold prefers at *
+  simp at *
+  omega
+
+-- A single rank suffices if each end covers the largest balance among
+-- starts that meet the duration constraint.
+theorem singleRank (balance : Nat → Int) (prefixMax : Nat → Int)
+    (dominates : ∀ a b, a ≤ b → balance a ≤ prefixMax b)
+    (first last width : Nat) (duration : first + width ≤ last)
+    (check : prefixMax (last - width) ≤ balance last) :
+    balance first ≤ balance last := by
+  exact Int.le_trans (dominates first (last - width) (by omega)) check
+
+-- The switch screen rounds each step loss and each fee down to a coarser
+-- unit. All numbers here are costs in common fine units. An exact optimum
+-- is within the reference path's rounding allowance, so even tied optima
+-- survive the screen. Subtracting the same row minima preserves the bound.
+theorem keepCoarseTie (sampleLoss fees coarseLoss coarseFees optimal coarseOptimal
+    floor lowerBound common allowance : Int)
+    (lossError : sampleLoss - coarseLoss ≤ allowance)
+    (feeError : fees - coarseFees ≤ allowance)
+    (roundedDown : coarseOptimal ≤ optimal)
+    (best : optimal ≤ sampleLoss + fees)
+    (lower : lowerBound ≤ coarseOptimal - common)
+    (upper : coarseLoss + coarseFees - common ≤ floor) :
+    lowerBound ≤ floor + 2 * allowance := by omega
+
 end Regimex.DurationFrontier

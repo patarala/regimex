@@ -30,8 +30,9 @@ intervals with the same direction merge.
 
 A saved analysis profile also fixes the decoder. The workspace uses
 `direction-32/2.2` with `duration-viterbi/1.0`. In offline Python experiments,
-`AnalysisConfig(version="2.3")` selects `duration-viterbi/1.1`. It sums the
-rounded log losses and switch penalties exactly. At equal cost it prefers
+`AnalysisConfig(version="2.3")` selects `duration-viterbi/1.1`. It computes
+`-log(max(p, 1e-12))` on every step of an observed block, including short gaps,
+then sums the rounded losses and switch penalties exactly. At equal cost it prefers
 fewer changes, then the first final direction in class order, then the
 earlier start of the final interval. The same choice applies recursively to
 the preceding intervals. This avoids artificial boundaries on tied evidence.

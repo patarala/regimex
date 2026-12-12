@@ -717,6 +717,18 @@ def _possible_switches(
 ) -> NDArray[np.int64]:
     """Keep every boundary that can beat a feasible path, including numerical ties."""
     size = len(losses)
+    penalty = config.decoder_switch_penalty
+    if config.decoder_version == EXACT_DECODER_VERSION:
+        # Keep the cheap screen independent of summation order. On at most
+        # 4096 rows with losses < 28, the sums below are exact multiples of
+        # 2^-32 in binary64. Rounding down one loss and at most one switch per
+        # step costs less than 2 * size units, even for an optimal path.
+        if penalty >= math.ceil(-math.log(_MIN_DECODER_PROBABILITY)) * size:
+            return np.empty(0, dtype=np.int64)
+        unit = 2.0**-32
+        losses = np.floor(losses / unit) * unit
+        penalty = math.floor(penalty / unit) * unit
+        tolerance = 2 * size * unit
     width = max(minimum, config.minimum_observations)
     # Subtract the unconstrained best loss at each step. The remaining loss and
     # switch penalties are nonnegative, so any feasible path gives an upper bound.
@@ -741,10 +753,8 @@ def _possible_switches(
             costs = np.diff(regret[cuts], axis=0)
             labels = costs.argmin(axis=1)
             switches = np.count_nonzero(labels[1:] != labels[:-1])
-            if not switches or config.decoder_switch_penalty <= bound / switches:
-                bound = min(
-                    bound, costs.min(axis=1).sum() + config.decoder_switch_penalty * switches
-                )
+            if not switches or penalty <= bound / switches:
+                bound = min(bound, costs.min(axis=1).sum() + penalty * switches)
 
     # A switch has two different classes on its flanks for at least width steps.
     # Even granting perfect predictions elsewhere, those costs and one switch
@@ -755,21 +765,21 @@ def _possible_switches(
     best = np.full(len(positions), np.inf)
     for previous_label, next_label in permutations(range(losses.shape[1]), 2):
         np.minimum(best, left[:, previous_label] + right[:, next_label], out=best)
-    cutoff = (bound - config.decoder_switch_penalty) + tolerance
+    cutoff = (bound - penalty) + tolerance
     keep: NDArray[np.bool_] = best <= cutoff
-    if len(cuts) > 3 and config.decoder_switch_penalty > 0:
+    if len(cuts) > 3 and penalty > 0:
         # A window straddling a change pays either its cheapest constant-class
         # regret or at least one switch. Charge only whole, disjoint windows
         # outside both mandatory flanks; switches on their edges cost nothing here.
         changes_in_path = np.asarray(cuts[1:-1])
         edges = np.r_[0, (changes_in_path[:-1] + changes_in_path[1:]) // 2, size]
         cheapest = np.diff(regret[edges], axis=0).min(axis=1)
-        fees = np.r_[0.0, np.minimum(cheapest, config.decoder_switch_penalty).cumsum()]
+        fees = np.r_[0.0, np.minimum(cheapest, penalty).cumsum()]
         before = edges.searchsorted(positions - width, side="right") - 1
         after = edges.searchsorted(positions + width)
         best += fees[before] + (fees[-1] - fees[after])
-        # The window sums use differences of rounded prefixes and at most size
-        # further additions. Keep a second error allowance for this lower bound.
+        # Profile 2.2 subtracts rounded prefixes and makes at most size further
+        # additions. A second allowance is conservative for either profile.
         keep &= best <= cutoff + tolerance
     return positions[keep]
 
@@ -828,7 +838,11 @@ def _decode_block(
                 for start, stop in pairwise(boundaries)
             ]
     if exact:
-        return minimum_cost_path(losses, known, minimum, config)
+        possible = None
+        if can_split:
+            counts = known if known is not None else np.arange(size + 1, dtype=np.int64)
+            possible = _possible_switches(losses, counts, changes, config, minimum, tolerance)
+        return minimum_cost_path(losses, known, minimum, config, possible)
     cumulative = np.vstack((np.zeros((1, label_count)), np.cumsum(losses, axis=0))).T.copy()
     if unsplit or not can_split:
         return [(0, size, Direction(DIRECTION_NAMES[int(cumulative[:, -1].argmin())]))]
