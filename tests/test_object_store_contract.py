@@ -178,6 +178,25 @@ def test_failed_materialization_exposes_no_destination(
     assert not tuple(tmp_path.rglob(".regimex-temporary-*"))
 
 
+def test_refused_publication_keeps_staged_bytes_private(backend: Backend, tmp_path: Path) -> None:
+    objects = backend.create(1024, 4096)
+    path = source(tmp_path)
+    attempts = 0
+
+    def refuse() -> None:
+        nonlocal attempts
+        attempts += 1
+        raise RuntimeError("write session expired")
+
+    with pytest.raises(RuntimeError, match="write session expired"):
+        objects.put("pending", path, expected_sha256=digest(b"payload"), before_publish=refuse)
+    assert attempts == 1
+    assert objects.inventory() == ()
+    assert objects.list_multipart_uploads() == ()
+    stored = objects.put("pending", path, expected_sha256=digest(b"payload"))
+    assert objects.read_bytes(stored) == b"payload"
+
+
 def test_materialization_checks_admitted_size_before_copying_the_payload(
     backend: Backend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

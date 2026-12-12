@@ -385,7 +385,15 @@ class AnalysisService:
         if expected.size_bytes > self.store.max_object_bytes:
             raise ObjectCapacityError("Object exceeds the configured per-object byte limit.")
         self.storage_quotas.reserve(owner_id, source_id, expected, principal=principal)
-        actual = self.store.put(key, path, expected_sha256=expected_sha256, checkpoint=checkpoint)
+        # A dropped session releases the owner lock even while a file is being copied.
+        # Recheck on that same session once the store excludes a concurrent deletion.
+        actual = self.store.put(
+            key,
+            path,
+            expected_sha256=expected_sha256,
+            checkpoint=checkpoint,
+            before_publish=lambda: require_object_key(connection, key),
+        )
         if (actual.key, actual.sha256, actual.size_bytes) != (
             expected.key,
             expected.sha256,

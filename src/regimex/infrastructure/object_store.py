@@ -107,7 +107,10 @@ class ObjectStore(Protocol):
         *,
         expected_sha256: str,
         checkpoint: Callable[[], None] | None = None,
-    ) -> ObjectInfo: ...
+        before_publish: Callable[[], None] | None = None,
+    ) -> ObjectInfo:
+        """Check admission after staging while holding the lock that excludes deletion."""
+        ...
 
     def stat(self, key: str, *, checkpoint: Callable[[], None] | None = None) -> ObjectInfo:
         """Read and hash the current generation, returning its verified identity."""
@@ -723,6 +726,7 @@ class LocalObjectStore:
         *,
         expected_sha256: str,
         checkpoint: Callable[[], None] | None = None,
+        before_publish: Callable[[], None] | None = None,
     ) -> ObjectInfo:
         parts = _key_parts(key)
         _check_digest(expected_sha256)
@@ -754,6 +758,8 @@ class LocalObjectStore:
                         try:
                             existing = opened.enter_context(_regular_file(parent, parts[-1]))
                         except FileNotFoundError:
+                            if before_publish is not None:
+                                before_publish()
                             self._publish(root, parent, parts[-1], temporary_name, size, checkpoint)
                             return ObjectInfo(
                                 key=key,
@@ -780,6 +786,8 @@ class LocalObjectStore:
                             raise ObjectConflictError(
                                 "immutable object key already has other content"
                             )
+                        if before_publish is not None:
+                            before_publish()
                         _read_usage(root)
                         os.fsync(parent)
                         return info

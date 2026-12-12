@@ -214,9 +214,16 @@ def test_failed_object_write_keeps_its_reservation_and_retry_reuses_it(
         *,
         expected_sha256: str,
         checkpoint: Callable[[], None] | None = None,
+        before_publish: Callable[[], None] | None = None,
     ) -> ObjectInfo:
         if after_write:
-            original(key, source, expected_sha256=expected_sha256, checkpoint=checkpoint)
+            original(
+                key,
+                source,
+                expected_sha256=expected_sha256,
+                checkpoint=checkpoint,
+                before_publish=before_publish,
+            )
         raise OSError("simulated ambiguous upload failure")
 
     with monkeypatch.context() as patch:
@@ -231,6 +238,49 @@ def test_failed_object_write_keeps_its_reservation_and_retry_reuses_it(
     assert application.create_snapshot(principal(), value) == saved
     usage = application.storage_usage(principal())
     assert (usage.used_bytes, usage.reserved_bytes, usage.available_bytes) == (size, 0, 0)
+
+
+def test_staged_upload_stops_if_the_owners_database_session_closes(
+    database: DatabaseRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import psycopg
+
+    from regimex.infrastructure import object_store
+    from regimex.infrastructure.resource_lifecycle import owner_payload_lock
+
+    application = service(database, tmp_path)
+    path = tmp_path / "input"
+    payload = b"unpublished snapshot"
+    path.write_bytes(payload)
+    digest = hashlib.sha256(payload).hexdigest()
+    stream = object_store._stream
+
+    with owner_payload_lock(database, "alice") as connection:
+
+        def copy_then_disconnect(
+            source: int,
+            destination: int | None,
+            *,
+            limit: int,
+            checkpoint: Callable[[], None] | None = None,
+        ) -> tuple[int, str]:
+            result = stream(source, destination, limit=limit, checkpoint=checkpoint)
+            connection.close()
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(object_store, "_stream", copy_then_disconnect)
+            with pytest.raises(psycopg.OperationalError):
+                application._upload_owned(
+                    connection, "alice", "simulator", "snapshots/staged", path, digest, None
+                )
+    assert application.store.inventory() == ()
+    assert application.storage_usage(principal()).reserved_bytes == len(payload)
+    retried = application.store_owned_object(
+        "alice", "simulator", "snapshots/staged", path, expected_sha256=digest
+    )
+    assert application.store.read_bytes(retried) == payload
+    assert application.storage_usage(principal()).reserved_bytes == len(payload)
 
 
 def test_generation_shares_one_reservation_before_either_dataset_commits(
