@@ -22,6 +22,7 @@ from regimex.admin_contracts import (
 )
 from regimex.application.analysis_computation import restore_predictor
 from regimex.application.generation import (
+    SeedAssignment,
     exchange_run_id,
     generated_snapshot_id,
     generation_recipe,
@@ -132,10 +133,7 @@ def _snapshot_reader(
     return read
 
 
-def _generation(spec: GenerationSpec, root: Path, owner: str) -> dict[str, JsonValue]:
-    recipe = generation_recipe(spec)
-    version = spec.saved_generator_version
-    identity = content_hash(recipe)
+def _seed_assignments(spec: GenerationSpec) -> tuple[SeedAssignment, ...]:
     seeds = [
         int(np.random.SeedSequence([spec.plan.seed, index]).generate_state(1)[0])
         for index in range(spec.plan.experiment_count)
@@ -169,13 +167,24 @@ def _generation(spec: GenerationSpec, root: Path, owner: str) -> dict[str, JsonV
         # Recipe 1.0 chose the source after the split shuffle. Its saved jobs replay exactly.
         drift_seeds = set(ordering[1::2])
     partitions = dict(zip(ordering, partition_layout(len(groups), spec.splits), strict=True))
+    return tuple(SeedAssignment(seed, partitions[seed], seed in drift_seeds) for seed in seeds)
+
+
+def _generation(spec: GenerationSpec, root: Path, owner: str) -> dict[str, JsonValue]:
+    recipe = generation_recipe(spec)
+    version = spec.saved_generator_version
+    identity = content_hash(recipe)
+    assignments = _seed_assignments(spec)
+    # Freeze the entire mapping before simulation. Counts alone miss a pair
+    # of seeds accidentally exchanged between validation and test.
+    assignment_sha256 = content_hash(assignments)
     sources = []
     records: list[JsonValue] = []
     provenance = []
     (root / "output").mkdir()
-    for index, seed in enumerate(seeds):
+    for index, (seed, partition, drift) in enumerate(assignments):
         detail: dict[str, JsonValue]
-        if seed in drift_seeds:
+        if drift:
             export = drift_export(seed, spec.plan.step_count)
             group = drift_seed_group(seed)
             detail = {
@@ -209,7 +218,7 @@ def _generation(spec: GenerationSpec, root: Path, owner: str) -> dict[str, JsonV
         source = SourceSnapshot(
             source_namespace=namespace, split_group=binding.split_group, export=export
         )
-        sources.append(create_snapshot_member(source, partitions[seed]))
+        sources.append(create_snapshot_member(source, partition))
         name = f"output/snapshot-{snapshot_id}.json"
         (root / name).write_bytes(json_bytes(export.model_dump(mode="json")))
         records.append(
@@ -241,6 +250,7 @@ def _generation(spec: GenerationSpec, root: Path, owner: str) -> dict[str, JsonV
     )
     return {
         "manifest": manifest.model_dump(mode="json"),
+        "assignment_sha256": assignment_sha256,
         "snapshots": records,
         "provenance_path": "output/generation-provenance.json",
     }
