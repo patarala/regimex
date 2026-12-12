@@ -4,6 +4,13 @@ import {shortRecordId} from "./record-id.js";
 
 const PAGE_SIZE = 20;
 
+export function validHistoryAnalysis(item) {
+  return typeof item?.analysis_id === "string" && item.analysis_id.trim() !== "" &&
+    typeof item.job?.state === "string" &&
+    (item.job.resource_id == null || item.job.resource_id === item.analysis_id) &&
+    (item.job.kind == null || item.job.kind === "analysis");
+}
+
 function title(experiment) {
   return experiment.display_name || experiment.instrument_ids.join(", ") || "Market experiment";
 }
@@ -172,11 +179,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     labelActions();
     if (!value.analysis_count) {
       stopReading();
-      items = [];
-      selected.clear();
-      list.replaceChildren();
-      offset = 0;
-      hasMore = false;
+      clearRuns();
       runs.hidden = true;
       expand.setAttribute("aria-expanded", "false");
     }
@@ -254,6 +257,13 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     pageRequest = null;
     pendingOffset = null;
   }
+  function clearRuns() {
+    items = [];
+    selected.clear();
+    offset = 0;
+    hasMore = false;
+    renderRuns();
+  }
   async function load(page = offset, fallback = Math.max(0, page - PAGE_SIZE)) {
     stopReading();
     const request = new AbortController();
@@ -269,6 +279,12 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       if (filters.state) query.set("state", filters.state);
       const data = await session.json(`/api/v1/analyses?${query}`, {signal: request.signal});
       if (!active()) return;
+      // Validate before changing the page or pruning selections from other pages.
+      if (!Array.isArray(data?.items) || data.items.length > PAGE_SIZE + 1 ||
+          (data.offset != null && data.offset !== page) ||
+          !data.items.every(validHistoryAnalysis) ||
+          new Set(data.items.map(item => item.analysis_id)).size !== data.items.length)
+        throw new Error("The service returned an inconsistent analysis list. Refresh to try again.");
       if (data.items.some(item => item.snapshot_id !== value.snapshot_id))
         throw new Error("The service returned analyses for a different experiment. Refresh to try again.");
       if (!data.items.length && page > 0) return load(fallback, 0);
@@ -290,7 +306,9 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       renderRuns();
       runStatus.textContent = items.length ? "" : "No analyses on this page.";
     } catch (error) {
-      if (active()) runStatus.textContent = error.message;
+      if (!active()) return;
+      if (error.status === 403 || error.status === 404) clearRuns();
+      runStatus.textContent = error.message;
     } finally {
       if (active()) {
         pageRequest = null;

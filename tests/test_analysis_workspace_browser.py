@@ -709,7 +709,25 @@ def test_repeated_analyses_have_distinct_history_and_comparison_labels(browser: 
             expect(choice).to_be_enabled()
             choice.press("Space")
             expect(page.locator(".comparison-selection")).to_contain_text(label)
-        expect(page.get_by_role("button", name="Compare selected")).to_be_enabled()
+        compare = page.get_by_role("button", name="Compare selected")
+        expect(compare).to_be_enabled()
+        reload = page.locator(".experiment-run-pages").get_by_role("button", name="Refresh")
+        page.route(
+            "**/api/v1/analyses?*",
+            lambda r: r.fulfill(json={"items": [runs[0], runs[0]]}),
+            times=1,
+        )
+        reload.press("Enter")
+        expect(page.locator(".experiment-runs [role=status]")).to_contain_text("inconsistent")
+        expect(rows).to_have_count(3)
+        expect(compare).to_be_enabled()
+        page.route("**/api/v1/analyses?*", lambda r: r.fulfill(json={}, status=403), times=1)
+        reload.press("Enter")
+        expect(rows).to_have_count(0)
+        expect(compare).to_be_disabled()
+        reload.press("Enter")
+        expect(rows).to_have_count(3)
+        expect(page.locator(".experiment-run input:checked")).to_have_count(0)
         rows.last.get_by_role("link").press("Enter")
         expect(page).to_have_url(f"{ORIGIN}/?analysis={ids[2]}")
         summary = page.get_by_text("Compare with another analysis", exact=True)

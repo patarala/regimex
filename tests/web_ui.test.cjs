@@ -1730,6 +1730,64 @@ test("history pages experiments before expanding a bounded list of their analyse
   assert.equal(ui.get("history-range").textContent, "21–26");
 });
 
+test("inconsistent experiment metadata cannot redirect a history link", async () => {
+  const ui = await workspace(2);
+  await flush();
+  const [first, second] = ui.groups();
+  ui.state.holdHistory = true;
+  for (const invalid of [{latest_analysis: second.latest_analysis}, {display_name: {}}, {run_id: null}]) {
+    const refresh = ui.get("refresh-analyses").click();
+    ui.pending("/api/v1/experiments?limit=21&offset=0").reply({items: [{...first, ...invalid}, second]});
+    await refresh;
+    assert.deepEqual(ui.rows(), [id(1), id(2)]);
+    assert.match(ui.get("history-error").textContent, /inconsistent/);
+  }
+});
+
+test("invalid analysis pages preserve selections, while withdrawn access clears them", async () => {
+  const ui = await groupedWorkspace();
+  const card = ui.get("history-list").children[0];
+  await byClass(card, "experiment-expand").click();
+  const list = byClass(card, "experiment-run-list");
+  const compare = byClass(card, "experiment-compare");
+  const status = byClass(card, "experiment-runs").children[3];
+  const reload = byClass(card, "experiment-run-pages").children[2];
+  for (const row of list.children.slice(0, 2)) {
+    row.children[0].checked = true;
+    await row.children[0].emit("change");
+  }
+  const latest = list.children[0];
+  ui.state.holdHistory = true;
+  async function refresh(data, responseStatus = 200) {
+    const loading = reload.click();
+    ui.pending(`/api/v1/analyses?snapshot_id=${id(1000)}&limit=21&offset=0`).reply(data, responseStatus);
+    await loading;
+  }
+  for (const page of [
+    {items: [ui.items[0], ui.items[0]]},
+    {items: ui.items.slice(20, 30), offset: 20},
+    {items: ui.items.slice(0, 22)},
+    {items: [{...ui.items[0], job: null}]},
+    {items: [{...ui.items[0], job: {state: "succeeded", resource_id: id(2)}}]},
+    {items: [{...ui.items[0], job: {state: "succeeded", kind: "training"}}]},
+  ]) {
+    await refresh(page);
+    assert.match(status.textContent, /inconsistent/);
+    assert.equal(list.children[0], latest);
+    assert.equal(compare.disabled, false);
+  }
+  for (const denied of [403, 404]) {
+    await refresh({error: {message: "No access."}}, denied);
+    assert.equal(status.textContent, "No access.");
+    assert.equal(list.children.length, 0);
+    assert.equal(compare.disabled, true);
+    assert.equal(byClass(card, "experiment-clear-selection").hidden, true);
+    await refresh({items: ui.items.slice(0, 21)});
+    assert.equal(list.children.length, 20);
+    assert.equal(list.children[0].children[0].checked, false);
+  }
+});
+
 test("two completed runs from different pages of one experiment can be compared", async () => {
   const ui = await groupedWorkspace();
   const card = ui.get("history-list").children[0];
