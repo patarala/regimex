@@ -1,6 +1,5 @@
 """Deterministic participant events and a price/time priority limit-order exchange."""
 
-import hashlib
 import heapq
 import math
 import operator
@@ -22,11 +21,11 @@ from regimex.market_config import (
     MarketConfig,
     ParticipantProfile,
 )
+from regimex.market_identity import VIRTUAL_BASE_ASSETS as VIRTUAL_BASE_ASSETS
+from regimex.market_identity import seeded_instruments
 from regimex.market_sampling import SimulationSeed, simulation_seed
 
 Side = Literal["buy", "sell"]
-
-VIRTUAL_BASE_ASSETS = ("BTC", "ETH", "SOL", "XRP", "ADA", "LTC", "DOT", "DOGE")
 
 
 def market_instruments(config: MarketConfig, seed: SimulationSeed) -> tuple[Instrument, ...]:
@@ -36,25 +35,7 @@ def market_instruments(config: MarketConfig, seed: SimulationSeed) -> tuple[Inst
     not calibrated to the real currencies. A seed keeps its names when labels,
     observation duration, or the number of instruments change.
     """
-    return _market_instruments(config, simulation_seed(seed))
-
-
-def _market_instruments(config: MarketConfig, seed: int) -> tuple[Instrument, ...]:
-    assets = sorted(
-        VIRTUAL_BASE_ASSETS,
-        key=lambda asset: hashlib.sha256(f"market-assets/1.0\0{seed}\0{asset}".encode()).digest(),
-    )
-    return tuple(
-        Instrument(
-            instrument_id=f"{asset}/USD",
-            base_asset=asset,
-            quote_asset="USD",
-            initial_price=price,
-        )
-        for asset, price in zip(
-            assets[: len(config.initial_prices)], config.initial_prices, strict=True
-        )
-    )
+    return seeded_instruments(config, simulation_seed(seed))
 
 
 @dataclass
@@ -465,7 +446,7 @@ def simulate(
     if record_events and steps * len(profiles) > 100_000:
         raise ValueError("event journaling supports at most 100000 events per experiment")
     seed = simulation_seed(seed)
-    instruments = _market_instruments(config, seed)
+    instruments = seeded_instruments(config, seed)
     opening_cash = {profile.cash: config.cash_units(profile.cash) for profile in groups}
     exchange = Exchange(
         tuple(config.price_ticks(price) for price in config.initial_prices),

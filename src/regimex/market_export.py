@@ -2,21 +2,18 @@
 
 from regimex.contracts import Producer
 from regimex.exports import (
-    ExportInstrument,
     ExportObservation,
     ExportPayloadV2,
     ExportV2,
     HistoricalQuoteCapability,
-    InstrumentUnits,
     ModelTimeGrid,
     SourceCapabilities,
     SourceIdentity,
-    decimal_places,
     seal_export,
 )
 from regimex.market import MarketAudit, simulate
 from regimex.market_config import GENERATOR_VERSION, GeneratorVersion, MarketConfig, market_seed
-from regimex.market_identity import sampled_configuration, sampled_run_id
+from regimex.market_identity import export_instruments, sampled_configuration, sampled_run_id
 from regimex.market_sampling import sample_market
 
 
@@ -72,18 +69,7 @@ def simulate_export(
                 order_count_policy="accepted_submissions_including_immediate_fills",
                 rejected_order_policy="excluded",
             ),
-            instruments=tuple(
-                ExportInstrument(
-                    **instrument.model_dump(),
-                    units=InstrumentUnits(
-                        price_unit="quote_asset_per_base_asset",
-                        volume_unit="base_asset",
-                        price_decimal_places=decimal_places(market.tick_size),
-                        volume_decimal_places=decimal_places(market.lot_size),
-                    ),
-                )
-                for instrument in run.instruments
-            ),
+            instruments=export_instruments(market, run.instruments),
             observations=tuple(
                 ExportObservation(
                     **row.model_dump(),

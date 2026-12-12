@@ -8,11 +8,17 @@ from pydantic import JsonValue
 
 from regimex.admin_contracts import GenerationSpec, SplitPolicy
 from regimex.data_catalog import DatasetManifest, Partition
-from regimex.exports import ExportV2
+from regimex.exports import ExportInstrument, ExportV2
 from regimex.json_input import decode_json
 from regimex.market_audit import MarketAudit
 from regimex.market_config import MarketConfig
-from regimex.market_identity import DRIFT_SOURCE_ID, DRIFT_VERSION, drift_configuration
+from regimex.market_identity import (
+    DRIFT_SOURCE_ID,
+    DRIFT_VERSION,
+    drift_configuration,
+    export_instruments,
+    seeded_instruments,
+)
 from regimex.storage import content_hash, json_bytes
 
 
@@ -77,14 +83,14 @@ def generated_snapshot_id(owner: str, run_id: str) -> UUID:
 @dataclass(frozen=True, slots=True)
 class GeneratedSource:
     configuration_id: str
-    initial_prices: tuple[float, ...] | None = None
+    instruments: tuple[ExportInstrument, ...] | None = None
     accepted_orders: int | None = None
     trades: int | None = None
 
     def check_export(self, export: ExportV2) -> None:
         if export.source.configuration_id != self.configuration_id:
             raise ValueError("Generated snapshot differs from its configuration.")
-        if self.initial_prices is None:
+        if self.instruments is None:
             return
         trades = orders = 0
         for row in export.observations:
@@ -97,7 +103,7 @@ class GeneratedSource:
             trades += row.trade_count
             orders += row.buy_order_count + row.sell_order_count
         if (
-            tuple(item.initial_price for item in export.instruments) != self.initial_prices
+            export.instruments != self.instruments
             or trades != self.trades
             or orders != self.accepted_orders
         ):
@@ -158,9 +164,17 @@ def verify_generation_provenance(
         market = MarketConfig.model_validate_json(json_bytes(row["market"]))
         if spec.plan.market is not None and market != spec.plan.market:
             raise ValueError("Exchange provenance differs from the market configuration.")
+        instruments = seeded_instruments(market, seed)
+        if tuple(item.instrument_id for item in instruments) != member.instrument_ids:
+            raise ValueError("Exchange instrument names differ from the original seed.")
         audit = MarketAudit.model_validate_json(json_bytes(row["audit"]))
         audit.validate_for(market, spec.plan.step_count)
         sources.append(
-            GeneratedSource(identity, market.initial_prices, audit.accepted_orders, audit.trades)
+            GeneratedSource(
+                identity,
+                export_instruments(market, instruments),
+                audit.accepted_orders,
+                audit.trades,
+            )
         )
     return tuple(sources)

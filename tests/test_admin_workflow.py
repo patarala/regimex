@@ -632,6 +632,8 @@ def test_generation_only_stores_the_verified_output_bytes(
         "seed_type",
         "order",
         "drift",
+        "precision",
+        "seed_and_group",
         "wallet",
         "asset_total",
         "source_partitions",
@@ -656,7 +658,7 @@ def test_generation_rejects_inconsistent_provenance_before_reserving_storage(
             experiment_count=4,
             step_count=64,
             population="exchange"
-            if damage in {"trades", "prices", "split_sizes"}
+            if damage in {"trades", "prices", "split_sizes", "precision", "seed_and_group"}
             else "exchange_and_drift",
         ),
     )
@@ -665,7 +667,7 @@ def test_generation_rejects_inconsistent_provenance_before_reserving_storage(
 
     def incorrect_child(payload: dict[str, Any], root: Path, **kwargs: object) -> dict[str, Any]:
         nonlocal altered
-        files = admin_computation.compute(payload, root)
+        files: dict[str, Any] = admin_computation.compute(payload, root)
         path = root / str(files["provenance_path"])
         receipt = json.loads(path.read_bytes())
         members = receipt["members"]
@@ -687,6 +689,30 @@ def test_generation_rejects_inconsistent_provenance_before_reserving_storage(
         elif damage == "audit":
             exchange = next(member for member in members if "audit" in member)
             exchange["audit"]["events"] += 1
+        elif damage == "precision":
+            # Keep settlement units unchanged but contradict the stored quote precision.
+            members[0]["market"].update(tick_size=0.001, lot_size=0.1)
+        elif damage == "seed_and_group":
+            from regimex.data_catalog import DatasetManifest, seal_dataset
+            from regimex.market import market_instruments
+            from regimex.market_config import MarketConfig
+            from regimex.market_identity import market_seed_group
+
+            manifest = DatasetManifest.model_validate_json(json.dumps(files["manifest"]))
+            first = manifest.members[0]
+            market = MarketConfig.model_validate_json(json.dumps(members[0]["market"]))
+            seed = next(
+                seed
+                for seed in range(100)
+                if market_instruments(market, seed)[0].instrument_id != first.instrument_ids[0]
+            )
+            group = market_seed_group(seed)
+            members[0]["seed"] = seed
+            files["snapshots"][0]["binding"]["split_group"] = group.model_dump(mode="json")
+            changed_first = first.model_copy(update={"split_group": group})
+            files["manifest"] = seal_dataset(
+                manifest.dataset_id, (changed_first, *manifest.members[1:])
+            ).model_dump(mode="json")
         elif damage in {"wallet", "asset_total"}:
             audit = next(row["audit"] for row in members if "audit" in row)
             wallet = audit["final_balances"][0]

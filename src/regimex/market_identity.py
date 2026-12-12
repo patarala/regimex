@@ -1,13 +1,14 @@
 """Identify related native simulations when their exports enter a dataset."""
 
+import hashlib
 from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import ConfigDict
 
-from regimex.contracts import Identifier, Seed, StrictModel
-from regimex.exports import ExportV2
-from regimex.market_config import market_seed
+from regimex.contracts import Identifier, Instrument, Seed, StrictModel
+from regimex.exports import ExportInstrument, ExportV2, InstrumentUnits, decimal_places
+from regimex.market_config import MarketConfig, market_seed
 from regimex.storage import content_hash
 
 DRIFT_SOURCE_ID = "regimex-controlled-drift"
@@ -15,6 +16,40 @@ type MixedRecipeVersion = Literal["2.0"]
 MIXED_RECIPE_VERSION: MixedRecipeVersion = "2.0"
 type DriftVersion = Literal["1.0"]
 DRIFT_VERSION: DriftVersion = "1.0"
+
+
+VIRTUAL_BASE_ASSETS = ("BTC", "ETH", "SOL", "XRP", "ADA", "LTC", "DOT", "DOGE")
+
+
+def seeded_instruments(config: MarketConfig, seed: int) -> tuple[Instrument, ...]:
+    """Derive asset names from a validated seed without advancing the simulation."""
+    assets = sorted(
+        VIRTUAL_BASE_ASSETS,
+        key=lambda asset: hashlib.sha256(f"market-assets/1.0\0{seed}\0{asset}".encode()).digest(),
+    )
+    return tuple(
+        Instrument(
+            instrument_id=f"{asset}/USD",
+            base_asset=asset,
+            quote_asset="USD",
+            initial_price=price,
+        )
+        for asset, price in zip(
+            assets[: len(config.initial_prices)], config.initial_prices, strict=True
+        )
+    )
+
+
+def export_instruments(
+    config: MarketConfig, instruments: tuple[Instrument, ...]
+) -> tuple[ExportInstrument, ...]:
+    units = InstrumentUnits(
+        price_unit="quote_asset_per_base_asset",
+        volume_unit="base_asset",
+        price_decimal_places=decimal_places(config.tick_size),
+        volume_decimal_places=decimal_places(config.lot_size),
+    )
+    return tuple(ExportInstrument(**item.model_dump(), units=units) for item in instruments)
 
 
 class SplitGroup(StrictModel):
