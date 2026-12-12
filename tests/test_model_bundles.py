@@ -17,6 +17,7 @@ from regimex.model_bundles import (
     ReferenceIdentity,
     TrainingEvidence,
     read_bundle_json,
+    verify_bundle_manifest,
     verify_model_bundle,
 )
 from regimex.storage import digest, write_json
@@ -121,6 +122,20 @@ def test_integrity_checks_allow_independent_human_validation_provenance(tmp_path
     assert verify(root) == expected
     assert expected.training.labels.kind == "automatic"
     assert expected.training.validation_references.kind == "human"
+
+
+def test_manifest_verification_checks_the_digest_without_opening_weights(tmp_path: Path) -> None:
+    root = tmp_path / "bundle"
+    expected = bundle(root)
+    path = root / "manifest.json"
+    committed = digest(path)
+    (root / "weights.bin").unlink()
+    assert verify_bundle_manifest(root, manifest_sha256=committed) == expected
+    with pytest.raises(BundleIntegrityError):
+        verify(root)
+    path.write_bytes(path.read_bytes() + b" ")
+    with pytest.raises(BundleIntegrityError, match="committed digest"):
+        verify_bundle_manifest(root, manifest_sha256=committed)
 
 
 @pytest.mark.parametrize("damage", ["later_checkpoint", "missing_checkpoint", "missing_seed"])

@@ -1186,31 +1186,50 @@ def test_backend_cannot_publish_after_changing_the_verified_snapshot(
     assert not summary.result_available and not summary.report_available
 
 
-def test_supervisor_verifies_computed_statistics_before_publication(
-    service: AnalysisService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "mismatch", ["statistics", "decoder_version", "analysis_profile_id", "analysis"]
+)
+def test_supervisor_verifies_computed_result_before_publication(
+    service: AnalysisService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mismatch: str
 ) -> None:
-    from regimex.application.analysis_computation import compute
+    from regimex.analysis_result import AnalysisResult
+    from regimex.application import analysis_computation
 
     published_model(service, tmp_path)
     owner = principal(service.repository)
     snapshot = service.create_snapshot(owner, source(2007).export)
-    queued = service.submit_analysis(owner, snapshot.snapshot_id, idempotency_key="statistics")
+    queued = service.submit_analysis(owner, snapshot.snapshot_id, idempotency_key=mismatch)
+    original_objects = service.store.inventory()
+    predict = analysis_computation._predict_analysis
+    returned = False
+
+    def inaccurate_prediction(*args: Any, **kwargs: Any) -> tuple[AnalysisResult, float]:
+        result, elapsed = predict(*args, **kwargs)
+        document = result.model_dump(mode="json")
+        if mismatch == "statistics":
+            document["sequences"][0]["intervals"][0]["statistics"]["trade_count"] = 1_000_000
+        elif mismatch == "analysis":
+            document["analysis"]["decoder_switch_penalty"] += 1.0
+        else:
+            document[mismatch] = "unexpected/1.0"
+        return AnalysisResult.model_validate_json(json_bytes(document)), elapsed
 
     def inaccurate_child(payload: dict[str, Any], root: Path, **kwargs: object) -> dict[str, Any]:
-        files = compute(payload, root)
-        path = root / "analysis-result.json"
-        result = json.loads(path.read_bytes())
-        result["sequences"][0]["intervals"][0]["statistics"]["trade_count"] = 1_000_000
-        data = json_bytes(result)
-        path.write_bytes(data)
-        files["result_sha256"] = hashlib.sha256(data).hexdigest()
+        nonlocal returned
+        # Render the same inaccurate prediction so both output digests and the HTML agree.
+        files = analysis_computation.compute(payload, root)
+        returned = True
         return files
 
+    monkeypatch.setattr(analysis_computation, "_predict_analysis", inaccurate_prediction)
     monkeypatch.setattr(analysis_worker, "supervise_child", inaccurate_child)
     terminal = service.run_analysis(queued.operation.operation_id)
+    assert returned
     assert terminal is not None and terminal.state == "failed"
+    assert terminal.failure is not None and terminal.failure.code == "incompatible_artifact"
     summary = service.get_analysis_summary(owner, queued.analysis_id)
     assert not summary.result_available and not summary.report_available
+    assert service.store.inventory() == original_objects
 
 
 def test_analysis_reports_rendering_during_render_and_verification_afterward(

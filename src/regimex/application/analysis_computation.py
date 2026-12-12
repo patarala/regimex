@@ -9,6 +9,7 @@ from pydantic import JsonValue
 
 from regimex.analysis_result import AnalysisResult, PredictionSequence
 from regimex.contracts import MAX_INPUT_BYTES
+from regimex.data_catalog import analysis_profile_hash
 from regimex.directions import DIRECTION_NAMES
 from regimex.evaluation import probabilities_valid
 from regimex.exports import ExportV2, export_content_sha256
@@ -73,8 +74,7 @@ def restore_bundle(
         predictor.architecture_id != descriptor.architecture_id
         or predictor.implementation_version != descriptor.implementation_version
         or predictor.class_names != DIRECTION_NAMES
-        or hashlib.sha256(json_bytes(predictor.analysis.model_dump(mode="json"))).hexdigest()
-        != manifest.analysis_profile_sha256
+        or analysis_profile_hash(predictor.analysis) != manifest.analysis_profile_sha256
     ):
         raise ValueError("restored predictor identity, class order or analysis differs")
     return predictor, manifest

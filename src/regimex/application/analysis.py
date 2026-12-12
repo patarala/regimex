@@ -26,9 +26,10 @@ from regimex.computation_worker import (
     supervise_child,
 )
 from regimex.contracts import MAX_INPUT_BYTES, StrictModel
+from regimex.data_catalog import analysis_profile_hash
 from regimex.infrastructure.computed_result import ComputedResultDocument
 from regimex.infrastructure.object_store import ObjectIntegrityError
-from regimex.model_bundles import MAX_BUNDLE_MANIFEST_BYTES, ModelBundle
+from regimex.model_bundles import MAX_BUNDLE_MANIFEST_BYTES, ModelBundle, verify_bundle_manifest
 from regimex.model_registry import RegistryError, canonical_architecture_id
 from regimex.operations import Operation, OperationFailure, Sha256
 from regimex.report_contracts import MAX_REPORT_BYTES, AnalysisReportRecord
@@ -147,9 +148,10 @@ def run_analysis(
                     )
                 )
             if (
+                operation.model.model_version_id,
                 operation.model.bundle_sha256,
                 operation.model.inference_policy_sha256,
-            ) != (model.bundle_sha256, model.inference_policy_sha256):
+            ) != (model.model_version_id, model.bundle_sha256, model.inference_policy_sha256):
                 raise ObjectIntegrityError("operation immutable model differs from its registry")
             require_thread_budget(model.inference_runtime.threads)
             with (
@@ -231,12 +233,12 @@ def run_analysis(
                     },
                 )
                 heartbeat.check("verifying")
+                manifest = verify_bundle_manifest(bundle, manifest_sha256=model.bundle_sha256)
                 result_bytes = _read_output(result_path, MAX_INPUT_BYTES, files.result_sha256)
                 from regimex.application.report import verify_result_observations
 
                 document = ComputedResultDocument(result_bytes)
                 result = document.result
-                verify_result_observations(export, result)
                 if (
                     result.analysis_id != analysis.analysis_id
                     or result.snapshot_id != snapshot.snapshot_id
@@ -247,6 +249,16 @@ def run_analysis(
                     or result.implementation_version != descriptor.implementation_version
                 ):
                     raise ObjectIntegrityError("computed result differs from the claimed analysis")
+                if (
+                    manifest.model_version_id != model.model_version_id
+                    or manifest.architecture_id != model.architecture_id
+                    or result.implementation_version != manifest.implementation_version
+                    or result.decoder_version != manifest.decoder_version
+                    or result.analysis_profile_id != manifest.analysis_profile
+                    or analysis_profile_hash(result.analysis) != manifest.analysis_profile_sha256
+                ):
+                    raise ObjectIntegrityError("computed result differs from the pinned bundle")
+                verify_result_observations(export, result)
                 path = root / "analysis-report.html"
                 _verify_report(path, files.report_sha256, heartbeat.poll)
                 heartbeat.check("committing")
