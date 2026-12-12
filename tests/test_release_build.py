@@ -405,6 +405,30 @@ def test_release_paths_extract_consistently_across_platforms(tmp_path: Path) -> 
         assert not target.exists()
 
 
+def test_sdist_skips_runtime_data_during_file_discovery(tmp_path: Path) -> None:
+    import tarfile
+    from unittest.mock import patch
+
+    from hatchling.builders.sdist import SdistBuilder
+
+    root = tmp_path / "source"
+    module = "src/regimex/__init__.py"
+    (root / module).parent.mkdir(parents=True)
+    for name in ("pyproject.toml", ".gitignore", "README.md", "LICENSE", module):
+        (root / name).write_bytes((BUILDER.parents[1] / name).read_bytes())
+    runtime = root / "var"
+    runtime.mkdir()
+    (runtime / "snapshot.json").write_text("{}")
+
+    with patch("os.scandir", wraps=os.scandir) as scans:
+        (path,) = SdistBuilder(str(root)).build(directory=str(tmp_path / "dist"))
+    assert runtime not in {Path(call.args[0]) for call in scans.call_args_list}
+    with tarfile.open(path) as archive:
+        members = {entry.name.partition("/")[2] for entry in archive}
+    assert module in members
+    assert "var/snapshot.json" not in members
+
+
 def test_release_checks_sdist_contents_independently_of_wheel(
     source: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

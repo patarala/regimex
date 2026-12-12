@@ -79,6 +79,8 @@ explicit = true
 packages = ["src/regimex"]
 
 [tool.hatch.build.targets.sdist]
+# Avoid scanning ignored runtime data in var/ while selecting source files.
+skip-excluded-dirs = true
 include = [
   "/src", "/tests", "/schemas", "/docs", "/deploy", "/scripts", "/proofs",
   "/README.md", "/AGENTS.md", "/LICENSE", "/pyproject.toml", "/uv.lock",
