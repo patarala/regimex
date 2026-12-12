@@ -2223,10 +2223,24 @@ test("price pause bands follow the original grid and affect only the price chart
   assert.equal(get("pause-list").children.length, 0);
 });
 
+test("analysis report places observations at decimal bin centers", async () => {
+  const {get} = await drawAnalysisReport({origin: 0.1, completed_horizon: 0.45, bin_width: 0.1}, 0.5);
+  assert.deepEqual(Array.from(get("price").data[0].x), [0.15, 0.25, 0.35, 0.425]);
+});
+
+test("a tiny partial bin near zero keeps its representable absolute time", async () => {
+  const {get} = await drawAnalysisReport({
+    origin: -0.9, completed_horizon: 1e-20, bin_width: 0.3,
+  }, 1e-20 / 0.3);
+  assert.deepEqual(Array.from(get("price").data[0].x), [-0.75, -0.45, -0.15, 5e-21]);
+});
+
 test("analysis report keeps sample times finite for large origins and offsets", async () => {
   for (const [grid, expected, lastBinFraction] of [
+    [{origin: 1e304, completed_horizon: 1.4e304, bin_width: 1e303},
+      [1.05e304, 1.15e304, 1.25e304, 1.35e304]],
     [{origin: 1e308, completed_horizon: 1.4e308, bin_width: 1e307},
-      [1.05e308, 1.15e308, 1.25e308, 1.35e308]],
+      [0.5, 1.5, 2.5, 3.5]],
     [{origin: -1.5e308, completed_horizon: 1.25e308, bin_width: 7e307},
       [0.5, 1.5, 2.5, 3 + (65 / 70) / 2], 65 / 70],
   ]) {

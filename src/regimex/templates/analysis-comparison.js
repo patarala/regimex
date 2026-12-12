@@ -208,6 +208,7 @@
       });
       $("differences").append(row);
     }
+    $("differences-table").scrollTo(0, 0);
   }
   for (const [id, delta] of [["difference-previous", -1], ["difference-next", 1]]) {
     $(id).addEventListener("click", () => {
@@ -235,7 +236,8 @@
     const labels = series.intervals.map((intervals) =>
       stateLabel(stateAt(intervals, step)));
     const price = series.prices[step];
-    const priceText = price === null ? "unavailable" : `${price} (${series.price_states[step]})`;
+    const priceState = series.price_states[step].replaceAll("_", " ");
+    const priceText = `${price ?? "unavailable"} (${priceState})`;
     const bounds = `[${axis.boundary(step)}, ${axis.boundary(step + 1)})`;
     const interval = axis.relative ? `${axis.unit} ${bounds}` : `Time ${bounds} ${axis.unit}`;
     $("inspection").textContent =
@@ -266,8 +268,7 @@
     line(left, priceBottom, right, priceBottom, "axis");
     const first = axis.boundary(start);
     const last = axis.boundary(stop);
-    const ticks = [0, 0.25, 0.5, 0.75, 1].map((fraction) =>
-      fraction === 1 ? last : first + fraction * (last - first));
+    const ticks = reportTimeTicks(first, last);
     ticks.forEach((coordinate, tick) => {
       if (tick > 0 && tick < 4 && (coordinate === ticks[tick - 1] || coordinate === last)) return;
       const fraction = tick / 4;

@@ -352,6 +352,35 @@ def test_trend_pauses_on_the_price_chart(browser: Any, tmp_path: Path, width: in
         page.close()
 
 
+def test_saved_report_download_preserves_digest_bound_json_numbers(
+    browser: Any, tmp_path: Path
+) -> None:
+    from test_analysis_report import report_inputs
+
+    from regimex.application.report import render_analysis_report
+    from regimex.storage import content_hash, json_bytes
+
+    export, result = report_inputs(steps=2)
+    original = result.model_dump(mode="json")
+    original["time_grid"]["origin"] = 100
+    original["sequences"][0]["probabilities"][0] = [0, 1, -0.0]
+    original["sequences"][1]["intervals"][0]["statistics"]["price_change_percent"] = 0
+    digest = content_hash(original)
+    report = render_analysis_report(export, json_bytes(original), result_sha256=digest)
+    path = tmp_path / "saved.html"
+    path.write_bytes(report.html)
+    page = browser.new_page(offline=True)
+    try:
+        page.goto(path.as_uri())
+        with page.expect_download() as downloaded:
+            page.get_by_role("button", name="Download JSON").click()
+        saved = json.loads(downloaded.value.path().read_bytes())
+        assert saved["report"]["result_sha256"] == digest
+        assert json_bytes(saved["result"]) == json_bytes(original)
+    finally:
+        page.close()
+
+
 def test_long_report_renders_runs_and_keeps_sparse_values_on_the_grid(
     browser: Any, tmp_path: Path
 ) -> None:
@@ -423,9 +452,17 @@ def test_long_report_renders_runs_and_keeps_sparse_values_on_the_grid(
         page.close()
 
 
-@pytest.mark.parametrize("width", [1280, 390])
+@pytest.mark.parametrize(
+    ("width", "origin", "bin_width", "horizon"),
+    [
+        (1280, 1.7e18, 10.0, 1.700000000000001e18),
+        (390, 1.7e18, 10.0, 1.700000000000001e18),
+        (1280, 1.7e9, 5e-7, 1700000000.00005),
+        (1280, 1e308, 1e305, 1.1e308),
+    ],
+)
 def test_high_resolution_report_preserves_each_bin(
-    browser: Any, tmp_path: Path, width: int
+    browser: Any, tmp_path: Path, width: int, origin: float, bin_width: float, horizon: float
 ) -> None:
     from test_analysis_report import digest, report_inputs
 
@@ -434,10 +471,10 @@ def test_high_resolution_report_preserves_each_bin(
     export, result = report_inputs(steps=100)
     grid = export.time_grid.model_copy(
         update={
-            "origin": 1.7e18,
-            "bin_width": 10.0,
-            "completed_horizon": 1.700000000000001e18,
-            "unit": "nanoseconds",
+            "origin": origin,
+            "bin_width": bin_width,
+            "completed_horizon": horizon,
+            "unit": "time units",
         }
     )
     payload = export.model_dump(exclude={"content_sha256"})
@@ -450,6 +487,13 @@ def test_high_resolution_report_preserves_each_bin(
         page.goto(path.as_uri())
         page.locator("#price .main-svg").first.wait_for()
         price = page.locator("#price")
+        # A distinct coordinate per point is insufficient when Plotly loses
+        # precision or clamps the actual displayed range.
+        assert price.evaluate("""node => {
+            const axis = node._fullLayout.xaxis;
+            return node.data[0].x.every((x, i, xs) =>
+                Math.abs(axis.l2p(x) - (i + 0.5) * axis._length / xs.length) < 0.1);
+        }""")
         assert price.evaluate("(node) => node.data[0].x") == [i + 0.5 for i in range(100)]
         assert price.evaluate("(node) => node.layout.xaxis.title.text") == "Bins from start"
         assert page.locator("#timeline").evaluate(
@@ -584,6 +628,121 @@ def test_comparison_retains_small_price_differences(browser: Any, tmp_path: Path
         assert "Price 100000.01" in page.locator("#inspection").inner_text()
         page.locator("#inspect-step").fill("3")
         assert "Price 100000.04" in page.locator("#inspection").inner_text()
+    finally:
+        page.close()
+
+
+def test_saved_chart_hovers_retain_small_ticks_counts_and_probabilities(
+    browser: Any, tmp_path: Path
+) -> None:
+    from test_analysis_report import digest
+
+    from regimex.application.report import render_analysis_report
+
+    raw = _export(steps=8).model_dump(mode="json", exclude={"content_sha256"})
+    for row in raw["observations"]:
+        row.update(last_price=(10_000_000 + row["step"]) / 100, trade_count=1_000_001)
+    export = seal_export(ExportPayloadV2.model_validate_json(json.dumps(raw)))
+    result = prediction_for(export)
+    first, second = result.sequences
+    first = first.model_copy(update={"probabilities": ((1e-8, 0.99999998, 1e-8),) * 8})
+    result = result.model_copy(update={"sequences": (first, second)})
+    target = tmp_path / "report.html"
+    target.write_bytes(render_analysis_report(export, result, result_sha256=digest(result)).html)
+    page = browser.new_page(offline=True)
+    try:
+        page.goto(target.as_uri())
+        for panel, expected in (
+            ("price", "100000.01"),
+            ("activity", "1000001"),
+            ("probability", "1e-8"),
+        ):
+            page.evaluate("id => Plotly.Fx.hover(id, [{curveNumber: 0, pointNumber: 1}])", panel)
+            assert expected in page.locator(f"#{panel} .hoverlayer").text_content()
+    finally:
+        page.close()
+
+
+def test_extreme_observations_stay_inside_plot_scales(browser: Any, tmp_path: Path) -> None:
+    from test_analysis_report import digest
+    from test_inspection import source
+
+    from regimex.application.report import render_analysis_report
+    from regimex.visualization import render_snapshot_report
+
+    raw = _export(steps=8).model_dump(mode="json", exclude={"content_sha256"})
+    raw["capabilities"]["historical_quotes"].update(mode="retained_snapshots", coverage="partial")
+    for row in raw["observations"]:
+        if row["instrument_id"] == "A/Q":
+            row.update(last_price=1.0 if row["step"] == 0 else 1e308, trade_volume=1e308)
+        else:
+            row.update(best_ask=1e308, ask_state="observed")
+    export = seal_export(ExportPayloadV2.model_validate_json(json.dumps(raw)))
+    result = prediction_for(export)
+    target = tmp_path / "report.html"
+    target.write_bytes(render_analysis_report(export, result, result_sha256=digest(result)).html)
+    directory = tmp_path / "cli"
+    render_snapshot_report(
+        (source(0).model_copy(update={"export": export}),), directory, results=(result,)
+    )
+    page = browser.new_page(offline=True)
+    try:
+        for path, price, volume, volume_axis in (
+            (target, "price", "volume", "yaxis"),
+            (directory / "index.html", "explorer", "explorer", "yaxis4"),
+        ):
+            page.goto(path.as_uri())
+            for name, axis in ((price, "yaxis"), (volume, volume_axis)):
+                plot = page.locator(f"#{name}")
+                assert plot.evaluate(
+                    """(node, key) => {
+                        const axis = node._fullLayout[key];
+                        const id = key.replace("axis", "");
+                        const trace = node.data.find(t => (t.yaxis || "y") === id);
+                        const scale = Number(axis.title.text.split(" \N{MULTIPLICATION SIGN} ")[0]);
+                        return Math.abs(scale * trace.y[1] / 1e308 - 1) < 1e-12 &&
+                            trace.y.every(y => axis.l2p(y) >= 0 && axis.l2p(y) <= axis._length);
+                    }""",
+                    axis,
+                )
+            page.evaluate("id => Plotly.Fx.hover(id, [{curveNumber: 0, pointNumber: 1}])", price)
+            assert "1e+308" in page.locator(f"#{price} .hoverlayer").text_content()
+            page.get_by_role("combobox", name="Instrument").select_option(label="B/Q")
+            page.evaluate("id => Plotly.relayout(id, {'yaxis.range': [1e27, 1.1e28]})", price)
+            page.locator("#quotes").uncheck()
+            assert page.locator(f"#{price}").evaluate("""node => {
+                const axis = node._fullLayout.yaxis;
+                return node.data[0].y[0] === 100 &&
+                    !axis.title.text.includes(" \N{MULTIPLICATION SIGN} ") &&
+                    axis.range[0] < 100 && axis.range[1] > 100;
+            }""")
+    finally:
+        page.close()
+
+
+def test_comparison_distinguishes_no_execution_from_unknown_prices(
+    browser: Any, tmp_path: Path
+) -> None:
+    raw = _export(steps=16).model_dump(mode="json", exclude={"content_sha256"})
+    raw["capabilities"]["price_policy"] = "execution_in_bin_only"
+    for step, state in enumerate(("unknown", "no_execution")):
+        raw["observations"][step].update(
+            last_price=None, price_state=state, trade_count=None, trade_volume=None
+        )
+    export = seal_export(ExportPayloadV2.model_validate_json(json.dumps(raw)))
+    report = tmp_path / "comparison.html"
+    report.write_bytes(
+        _render(export, prediction_for(export), prediction_for(export, direction=Direction.DECLINE))
+    )
+    page = browser.new_page(offline=True)
+    try:
+        page.goto(report.as_uri())
+        text = page.locator("#inspection")
+        assert "Price unavailable (unknown)" in text.inner_text()
+        page.get_by_label("Inspect step").fill("1")
+        assert "Price unavailable (no execution)" in text.inner_text()
+        page.get_by_label("Instrument", exact=True).select_option("1")
+        assert "Price 100.1 (observed)" in text.inner_text()
     finally:
         page.close()
 
@@ -902,6 +1061,52 @@ def test_comparison_keeps_nanosecond_bins_distinct_when_zoomed(
         page.close()
 
 
+@pytest.mark.parametrize(
+    ("origin", "bin_width", "horizon", "step", "inspection", "ticks"),
+    [
+        (
+            1.7e9,
+            1e-6,
+            1700000000.0000155,
+            15,
+            "Bins from start [15, 15.5)",
+            ["0", "3.875", "7.75", "11.625", "15.5"],
+        ),
+        (0.1, 0.1, 1.7, 1, "Time [0.2, 0.3)", ["0.1", "0.5", "0.9", "1.3", "1.7"]),
+    ],
+)
+def test_comparison_preserves_fractional_boundaries(
+    browser: Any,
+    tmp_path: Path,
+    origin: float,
+    bin_width: float,
+    horizon: float,
+    step: int,
+    inspection: str,
+    ticks: list[str],
+) -> None:
+    raw = _export(steps=16).model_dump(mode="json", exclude={"content_sha256"})
+    raw["time_grid"].update(
+        origin=origin,
+        bin_width=bin_width,
+        completed_horizon=horizon,
+        terminal_bin="include_partial_bin",
+    )
+    export = seal_export(ExportPayloadV2.model_validate_json(json.dumps(raw)))
+    report = tmp_path / "comparison.html"
+    report.write_bytes(
+        _render(export, prediction_for(export), prediction_for(export, direction=Direction.DECLINE))
+    )
+    page = browser.new_page(offline=True)
+    try:
+        page.goto(report.as_uri())
+        page.get_by_label("Inspect step").fill(str(step))
+        assert inspection in page.locator("#inspection").inner_text()
+        assert page.locator('#chart text[y="377"]').all_text_contents() == ticks
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize("width", [1280, 390])
 def test_difference_zoom_and_partial_terminal_bin(browser: Any, tmp_path: Path, width: int) -> None:
     raw = _export(steps=8).model_dump(mode="json", exclude={"content_sha256"})
@@ -1090,6 +1295,15 @@ def test_long_difference_list_keeps_page_size_and_inspection_in_sync(
     try:
         page.goto(target.as_uri())
         assert page.locator("#differences tr").count() == 50
+        table = page.locator("#differences-table")
+        table.evaluate("node => { node.scrollTop = node.scrollHeight; }")
+        assert table.evaluate("node => node.scrollTop") > 0
+        page.get_by_role("button", name="Next", exact=True).click()
+        assert table.evaluate("node => node.scrollTop") == 0
+        table.evaluate("node => { node.scrollTop = node.scrollHeight; }")
+        page.get_by_label("Instrument", exact=True).select_option("1")
+        assert table.evaluate("node => node.scrollTop") == 0
+        assert page.locator("#difference-page").inner_text() == "1\N{EN DASH}50 of 120"
         page.get_by_role("button", name="Next", exact=True).click()
         page.get_by_role("button", name="Next", exact=True).click()
         assert page.locator("#difference-page").inner_text() == "101\N{EN DASH}120 of 120"
@@ -1162,6 +1376,34 @@ def test_blind_report_pages_original_observations_without_plotly(
         expect(rows.last.locator("td").first).to_have_text("127")
         expect(page.get_by_role("button", name="Previous steps")).to_be_focused()
         assert page.locator("#intervals tr").count() == 0
+    finally:
+        page.close()
+
+
+def test_offline_price_table_distinguishes_empty_and_unknown_quotes(
+    browser: Any, tmp_path: Path
+) -> None:
+    from regimex.visualization import review_reference
+
+    raw = _export(steps=4).model_dump(mode="json", exclude={"content_sha256"})
+    raw["capabilities"]["historical_quotes"].update(mode="retained_snapshots", coverage="partial")
+    raw["observations"][0]["bid_state"] = "empty"
+    raw["observations"][1]["ask_state"] = "empty"
+    raw["observations"][2].update(
+        best_bid=99.0, bid_state="observed", best_ask=101.0, ask_state="observed"
+    )
+    export = seal_export(ExportPayloadV2.model_validate_json(json.dumps(raw)))
+    output = tmp_path / "blind"
+    review_reference(export, output)
+    (output / "plotly.min.js").unlink()
+    page = browser.new_page(offline=True)
+    try:
+        page.goto((output / "index.html").as_uri())
+        page.get_by_text("Observed prices by step").click()
+        rows = page.locator("#price-rows tr")
+        assert rows.nth(0).locator("td").all_inner_texts()[-2:] == ["empty", "unknown"]
+        assert rows.nth(1).locator("td").all_inner_texts()[-2:] == ["unknown", "empty"]
+        assert rows.nth(2).locator("td").all_inner_texts()[-2:] == ["99", "101"]
     finally:
         page.close()
 
@@ -1239,5 +1481,39 @@ def test_saved_analysis_values_are_paged_and_follow_interval_selection(
         assert page.locator("#values-caption").inner_text().startswith("B/Q")
         details.locator("summary").click()
         expect(rows).to_have_count(0)
+    finally:
+        page.close()
+
+
+def test_observation_page_tracks_chart_intervals_and_instrument_changes(
+    browser: Any, tmp_path: Path
+) -> None:
+    from playwright.sync_api import expect
+    from test_analysis_report import digest, report_inputs
+
+    from regimex.application.report import render_analysis_report
+
+    export, result = report_inputs(steps=108)
+    target = tmp_path / "analysis.html"
+    target.write_bytes(render_analysis_report(export, result, result_sha256=digest(result)).html)
+    page = browser.new_page(offline=True)
+    try:
+        page.goto(target.as_uri())
+        page.locator("#probability .main-svg").first.wait_for()
+        details = page.locator("#observation-values")
+        first_step = details.locator("tbody th").first
+        page.get_by_role("button", name="Inspect A/Q steps [102, 104)").click()
+        assert not details.evaluate("node => node.open")
+        details.locator("summary").click()
+        expect(first_step).to_have_text("100")
+        page.get_by_role("combobox", name="Instrument").select_option("B/Q")
+        expect(details.locator("caption")).to_contain_text("B/Q")
+        expect(first_step).to_have_text("100")
+        page.get_by_role("button", name="Inspect A/Q steps [74, 76)").click()
+        expect(details.locator("caption")).to_contain_text("A/Q")
+        expect(first_step).to_have_text("50")
+        assert page.locator("#price").evaluate("node => node.layout.xaxis.range") == [137, 138]
+        page.get_by_role("button", name="Inspect A/Q steps [0, 2)").click()
+        expect(first_step).to_have_text("0")
     finally:
         page.close()

@@ -2,6 +2,29 @@
 
 const directionSymbols = { growth: "↗", decline: "↘", sideways: "→", no_trades: "—", insufficient_data: "—" };
 
+// Plotly clamps linear axes to its FP_SAFE limit before drawing.
+const plotlyAxisLimit = Number.MAX_VALUE * 1e-4;
+
+function needsObservationScaling(values) {
+  return values.some(value => value > plotlyAxisLimit / 2);
+}
+
+function prepareObservationAxis(traces, axis, revision) {
+  // Leave room for autorange padding. Even the smallest positive observation
+  // allowed by the 18-place export precision stays normal after this scaling.
+  const scaled = traces.some(trace => trace.visible !== false && needsObservationScaling(trace.y));
+  const divisor = 1e280;
+  // A zoom in scaled units cannot survive a change back to the original units.
+  axis.uirevision = JSON.stringify([revision, scaled]);
+  if (scaled) axis.title.text = `${divisor} × ${axis.title.text}`;
+  for (const trace of traces) {
+    // Axis tick formatting can turn distinct prices into identical hover labels.
+    if (trace.hovertemplate)
+      trace.hovertext = trace.y.map(value => value == null ? "" : String(value));
+    if (scaled) trace.y = trace.y.map(value => value == null ? null : value / divisor);
+  }
+}
+
 function plotLabel(value) {
   return String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;").replaceAll("'", "&#39;");

@@ -29,7 +29,7 @@
   const quotes = $("quotes");
   const pauseToggle = $("trend-pauses");
   const nodes = ["price", "timeline", "activity", "volume", "coverage", "probability"].map($);
-  const axis = reportTimeAxis(grid, packed.last_bin_fraction);
+  const axis = reportTimeAxis(grid, packed.last_bin_fraction, plotlyAxisLimit);
   const coordinate = axis.boundary;
   const timeUnit = axis.unit;
   const extent = [coordinate(0), coordinate(grid.step_count)];
@@ -132,7 +132,7 @@
     modeBarButtonsToRemove: ["toImage", "sendDataToCloud", "select2d", "lasso2d", "autoScale2d"],
   };
   function observationHover(name, state, notes) {
-    return "%{x}<br>%{y}" + (state ? "<br>%{customdata}" : "") +
+    return "%{x}<br>%{hovertext}" + (state ? "<br>%{customdata}" : "") +
       (notes ? "%{text}" : "") + "<extra>" + name + "</extra>";
   }
   function observationTraces(rows, field, name, color, dash = "solid", hoverNotes) {
@@ -157,6 +157,7 @@
   }
 
   function observationChart(node, traces, settings) {
+    prepareObservationAxis(traces, settings.yaxis, settings.uirevision);
     if (!traces.some(trace => trace.y.some(value => value != null))) {
       settings.annotations = [{
         text: "No observed values", xref: "paper", yref: "paper",
@@ -218,7 +219,7 @@
       x: times, y: sequence.probabilities.map((row) => row[index]),
       marker: {color: colors[name]},
       line: { color: colors[name], width: 1.6 },
-      hovertemplate: "%{x}<br>%{y:.4f}<extra>" + name + "</extra>",
+      hovertemplate: "%{x}<br>%{hovertext}<extra>" + name + "</extra>",
     }));
     const probability = layout(colors, "Model probabilities", "Probability", 290);
     probability.yaxis.range = [0, 1];
@@ -229,7 +230,7 @@
       observationChart($("volume"), volume, layout(colors, "Execution and accepted order volumes", volumeUnit + " per bin", 290)),
       ...(fields.length ? [[$("coverage"), unavailableLanes(fields, rows.length,
         (field, step) => rows[step][field], coordinate, colors), availability]] : []),
-      [$("probability"), probabilities, probability],
+      observationChart($("probability"), probabilities, probability),
     ];
     const drawn = definitions.map(([node]) => node);
     $("timeline").removeAllListeners?.("plotly_click");
@@ -310,7 +311,8 @@
       "Time: " + grid.unit + " · bin width: " + grid.bin_width + " · price: " +
       instrument.quote_asset + " / " + instrument.base_asset + " · volume: " +
       instrument.base_asset + " · history [" + grid.origin + ", " + grid.completed_horizon + ")";
-    showValues(0);
+    // Both instruments share the same step grid, including the current page.
+    showValues(pageStart);
     updatePauseList();
     refresh();
   }
@@ -342,24 +344,18 @@
       .catch(() => { if (current === generation) failed(); }).finally(() => { synchronizing--; });
   }
   function selectInterval(instrument, start, stop) {
-    if (!chartsReady) {
-      if (selector.value !== instrument) {
-        selector.value = instrument;
-        changeInstrument();
-      }
-      values.open = true;
-      showValues(Math.floor(start / pageSize) * pageSize);
-      values.querySelector("summary").focus();
-      return;
-    }
     const range = [coordinate(start), coordinate(stop)];
+    pageStart = Math.floor(start / pageSize) * pageSize;
+    if (!chartsReady) values.open = true;
     if (selector.value === instrument) {
-      setRange(range);
+      showValues(pageStart);
+      if (chartsReady) setRange(range);
     } else {
       selector.value = instrument;
       visibleRange = range;
       changeInstrument();
     }
+    if (!chartsReady) values.querySelector("summary").focus();
   }
   for (const row of $("intervals").rows) {
     const instrument = input.instruments[Number(row.dataset.instrument)].instrument_id;

@@ -1,6 +1,27 @@
 "use strict";
 
-function reportTimeAxis(grid, lastBinFraction) {
+function decimalTimeUnits(...values) {
+  // ModelTimeGrid uses decimal coordinates. Keep two extra decimal places so
+  // half-bin centers and quarter ticks stay integral until the final conversion.
+  const parts = values.map(value => {
+    const [digits, power = "0"] = String(value).split("e");
+    const [whole, fraction = ""] = digits.split(".");
+    return {coefficient: BigInt(whole + fraction), exponent: Number(power) - fraction.length};
+  });
+  const exponent = Math.min(...parts.map(part => part.exponent)) - 2;
+  return {
+    units: parts.map(part => part.coefficient * 10n ** BigInt(part.exponent - exponent)),
+    fromUnits: units => Number(`${units}e${exponent}`),
+  };
+}
+
+function reportTimeTicks(first, last) {
+  const {units: [start, stop], fromUnits} = decimalTimeUnits(first, last);
+  const quarter = (stop - start) / 4n;
+  return Array.from({length: 5}, (_, index) => fromUnits(start + BigInt(index) * quarter));
+}
+
+function reportTimeAxis(grid, lastBinFraction, coordinateLimit = Number.MAX_VALUE) {
   const count = grid.step_count;
   // On the native unit grid every edge and half-step is exactly representable.
   if (grid.origin === 0 && grid.bin_width === 1 && grid.completed_horizon === count
@@ -11,41 +32,54 @@ function reportTimeAxis(grid, lastBinFraction) {
       center: step => Number.isInteger(step) && step >= 0 && step < count ? step + 0.5 : NaN,
     };
   }
-  function midpoint(left, right) {
-    const sum = left + right;
-    return Number.isFinite(sum) ? sum / 2 : left / 2 + right / 2;
+  const pixels = 4096;
+  function fitsAxis(first, last, smallestWidth) {
+    // Distinct centers can still land at visibly uneven distances when the plot
+    // subtracts large offsets. Allow a pixel of rounding for a bin zoomed to 4K.
+    const magnitude = Math.max(Math.abs(first), Math.abs(last));
+    return magnitude <= coordinateLimit && Number.isFinite(last - first)
+      && Number.isFinite(pixels / smallestWidth)
+      && magnitude * Number.EPSILON * pixels <= smallestWidth;
   }
-  const boundaries = Array.from({length: grid.step_count + 1}, (_, step) =>
-    step === grid.step_count ? grid.completed_horizon : grid.origin + step * grid.bin_width);
-  // Adjacent bins at large absolute times may round to the same coordinate.
-  const absoluteTime = Number.isFinite(grid.completed_horizon - grid.origin)
-    && boundaries.every((edge, step) => {
-      if (step === 0) return true;
-      const previous = boundaries[step - 1];
-      const center = midpoint(previous, edge);
-      return previous < center && center < edge;
-    });
+  const boundaries = [];
+  const centers = [];
+  const {units: [origin, width, end], fromUnits} =
+    decimalTimeUnits(grid.origin, grid.bin_width, grid.completed_horizon);
+  // A short final bin can still be precise near zero, even on a long history.
+  const terminal = fromUnits(origin + BigInt(count - 1) * width);
+  const absoluteTime = fitsAxis(grid.origin, grid.completed_horizon, grid.bin_width)
+    && fitsAxis(terminal, grid.completed_horizon, grid.completed_horizon - terminal);
   let unit = grid.unit;
-  if (!absoluteTime) {
-    for (let step = 0; step < grid.step_count; step++) boundaries[step] = step;
-    const lastStart = grid.step_count - 1;
-    const lastStop = lastStart + lastBinFraction;
-    const lastCenter = midpoint(lastStart, lastStop);
+  if (absoluteTime) {
+    let start = origin;
+    for (let step = 0; step < count; step++) {
+      const stop = step === count - 1 ? end : start + width;
+      boundaries.push(fromUnits(start));
+      centers.push(fromUnits((start + stop) / 2n));
+      start = stop;
+    }
+    boundaries.push(grid.completed_horizon);
+  } else {
+    unit = "Bins from start";
     // Even relative coordinates may round a tiny terminal bin to zero width.
-    if (lastStart < lastCenter && lastCenter < lastStop) {
-      boundaries[grid.step_count] = lastStop;
-      unit = "Bins from start";
-    } else {
-      boundaries[grid.step_count] = grid.step_count;
+    const lastStart = count - 1;
+    const lastCenter = lastStart + lastBinFraction / 2;
+    if (!Number.isFinite(pixels / lastBinFraction) ||
+        !(lastStart < lastCenter && lastCenter < lastStart + lastBinFraction)) {
       unit = "Bin index";
       lastBinFraction = 1;
     }
+    for (let step = 0; step < count; step++) {
+      boundaries.push(step);
+      centers.push(step + (step === count - 1 ? lastBinFraction : 1) / 2);
+    }
+    boundaries.push(count - 1 + lastBinFraction);
   }
   return {
     unit,
     relative: !absoluteTime,
     lastBinFraction,
     boundary: (step) => boundaries[step],
-    center: (step) => midpoint(boundaries[step], boundaries[step + 1]),
+    center: (step) => centers[step] ?? NaN,
   };
 }

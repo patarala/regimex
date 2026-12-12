@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from functools import cache
 from importlib.metadata import version
 from operator import attrgetter
+from typing import Any
 
 from regimex.analysis_result import AnalysisResult
 from regimex.contracts import MAX_INPUT_BYTES, Observation
@@ -42,6 +43,12 @@ def _object_with_array(fields: Mapping[str, object], name: str, encoded_array: b
     return b"{" + b",".join(entries) + b"}"
 
 
+def _compact_intervals(sequence: dict[str, Any]) -> None:
+    # The chart groups intervals by instrument and stores its identifier once.
+    for interval in sequence["intervals"]:
+        del interval["instrument_id"]
+
+
 class EncodedAnalysisResult:
     """Share the exact probability arrays between the saved prediction and the HTML chart."""
 
@@ -54,9 +61,7 @@ class EncodedAnalysisResult:
         for sequence, probabilities in zip(self.result.sequences, self._probabilities, strict=True):
             fields = sequence.model_dump(mode="json", exclude={"probabilities"})
             if for_chart:
-                # The chart groups intervals by instrument and stores its identifier once.
-                for interval in fields["intervals"]:
-                    del interval["instrument_id"]
+                _compact_intervals(fields)
             sequences.append(_object_with_array(fields, "probabilities", probabilities))
         return b"[" + b",".join(sequences) + b"]"
 
@@ -177,6 +182,13 @@ def result_for_verified_export(
     export: ExportV2, result: AnalysisResult | bytes, *, result_sha256: str
 ) -> AnalysisResult:
     """Check result bytes, model identity, intervals and statistics against a verified snapshot."""
+    verified, _ = _verified_result_document(export, result, result_sha256)
+    return verified
+
+
+def _verified_result_document(
+    export: ExportV2, result: AnalysisResult | bytes, result_sha256: str
+) -> tuple[AnalysisResult, dict[str, Any] | None]:
     # A committed digest covers the stored numeric spelling, including integer probabilities.
     result_bytes = (
         result if isinstance(result, bytes) else json_bytes(result.model_dump(mode="json"))
@@ -185,11 +197,10 @@ def result_for_verified_export(
         raise ObjectCapacityError("analysis report inputs exceed their accepted size limits")
     if hashlib.sha256(result_bytes).hexdigest() != result_sha256:
         raise ObjectIntegrityError("report data, result and provenance identities differ")
-    if isinstance(result, bytes):
-        decode_json(result_bytes)
+    document = decode_json(result_bytes) if isinstance(result, bytes) else None
     result = AnalysisResult.model_validate_json(result_bytes)
     verify_result_observations(export, result)
-    return result
+    return result, document
 
 
 def verify_result_observations(export: ExportV2, result: AnalysisResult) -> None:
@@ -214,7 +225,7 @@ def verify_result_observations(export: ExportV2, result: AnalysisResult) -> None
 
 
 def render_analysis_report(
-    export: ExportV2, result: AnalysisResult, *, result_sha256: str
+    export: ExportV2, result: AnalysisResult | bytes, *, result_sha256: str
 ) -> RenderedReport:
     """Render the whole requested snapshot with its verified saved predictions."""
     return render_snapshot_report(_verified_export(export), result, result_sha256=result_sha256)
@@ -241,8 +252,15 @@ def render_snapshot_report(
     export: ExportV2, result: AnalysisResult | bytes, *, result_sha256: str
 ) -> RenderedReport:
     """Render a verified input snapshot with its digest-bound prediction."""
-    result = result_for_verified_export(export, result, result_sha256=result_sha256)
-    return render_computed_report(export, result, result_sha256=result_sha256)
+    verified, document = _verified_result_document(export, result, result_sha256)
+    if document is None:
+        return render_computed_report(export, verified, result_sha256=result_sha256)
+    # Validation converts integer inputs for float fields. Keep the saved JSON
+    # for the download so its canonical digest still matches the provenance.
+    sequences = document.pop("sequences")
+    for sequence in sequences:
+        _compact_intervals(sequence)
+    return _render_report(export, verified, result_sha256, document, _json_value(sequences))
 
 
 def render_computed_report(
@@ -250,7 +268,19 @@ def render_computed_report(
 ) -> RenderedReport:
     """Render the result just computed on this snapshot, or a verified saved result."""
     encoded = result if isinstance(result, EncodedAnalysisResult) else EncodedAnalysisResult(result)
-    result = encoded.result
+    header = encoded.result.model_dump(mode="json", exclude={"sequences"})
+    return _render_report(
+        export, encoded.result, result_sha256, header, encoded.sequences_json(for_chart=True)
+    )
+
+
+def _render_report(
+    export: ExportV2,
+    result: AnalysisResult,
+    result_sha256: str,
+    header: Mapping[str, object],
+    sequences: bytes,
+) -> RenderedReport:
     plotly_js, plotly_version, plotly_hash = _plotly_runtime()
     template = report_assets("analysis-report.html")
     css = report_assets("report-theme.css", "analysis-report.css")
@@ -283,7 +313,7 @@ def render_computed_report(
         _object_with_array(
             {
                 "export": export.model_dump(mode="json", exclude={"observations"}),
-                "result": result.model_dump(mode="json", exclude={"sequences"}),
+                "result": header,
                 "last_bin_fraction": float(export.time_grid.last_bin_fraction),
                 "observation_fields": fields,
                 "observations": observations,
@@ -296,7 +326,7 @@ def render_computed_report(
                 },
             },
             "sequences",
-            encoded.sequences_json(for_chart=True),
+            sequences,
         )
         + b"\n"
     )

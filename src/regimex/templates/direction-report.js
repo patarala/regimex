@@ -144,11 +144,15 @@
   function pricePage(offset) {
     priceOffset = offset;
     const steps = current.steps.slice(offset, offset + pageSize);
+    const {last_price, best_bid, best_ask} = current.observations;
+    const {price_state, bid_state, ask_state} = current.availability;
     $("price-rows").replaceChildren(...steps.map(step => {
-      const {last_price, best_bid, best_ask} = current.observations;
       const row = document.createElement("tr");
-      for (const value of [step, last_price[step], human(current.availability.price_state[step]), best_bid[step], best_ask[step]])
-        cell(row, value ?? "—");
+      cell(row, step);
+      cell(row, last_price[step] ?? "—");
+      cell(row, human(price_state[step]));
+      cell(row, best_bid[step] ?? bid_state[step]);
+      cell(row, best_ask[step] ?? ask_state[step]);
       return row;
     }));
     $("price-prev").disabled = offset === 0;
@@ -372,7 +376,6 @@
         connectgaps: false,
         showlegend: false,
         line: { color, width: 1.2 },
-        hovertext: values.map(value => value === null ? "" : String(value)),
         hovertemplate: "Step %{x}<br>%{hovertext}<extra>" + name + "</extra>",
         ...extras,
       };
@@ -487,6 +490,10 @@
         gridcolor: colors.grid,
         rangemode: index === 2 || index === 3 ? "tozero" : "normal",
       };
+      if (index < 4) {
+        const lines = traces.filter(trace => trace.yaxis === "y" + suffix);
+        prepareObservationAxis(lines, layout["yaxis" + suffix], layout.uirevision);
+      }
     });
     if (missingFields.length)
       Object.assign(layout.yaxis5, {
@@ -626,8 +633,10 @@
     Plotly.relayout("explorer", change).catch(() => { if (generation === renderGeneration) update(); });
   };
   $("quotes").onchange = () => {
-    // A quote can be the only price. Rebuild that panel's empty-state annotation when needed.
-    if (renderGeneration !== plottedGeneration || !current.observations.last_price.some(v => v != null)) {
+    // Quotes can change the panel's scale or be its only observed prices.
+    const {last_price, best_bid, best_ask} = current.observations;
+    if (renderGeneration !== plottedGeneration || !last_price.some(v => v != null)
+        || [best_bid, best_ask].some(needsObservationScaling)) {
       update(true, true);
       return;
     }
