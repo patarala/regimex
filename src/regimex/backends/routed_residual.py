@@ -27,6 +27,9 @@ _CLASSES = len(DIRECTION_NAMES)
 _PIECES_END = _CLASSES + 5 * _PIECE_WIDTH
 _WINDOWS_END = _PIECES_END + 4 * len(_RADII)
 _FEATURE_COUNT = _WINDOWS_END + 5
+# Keep roughly half the binary64 significand after prefix subtraction. If the
+# window spread is smaller, compute it locally before rounding to float32.
+_RELATIVE_SPREAD_LIMIT = np.sqrt(np.finfo(np.float64).eps)
 
 
 class ResidualFeatureVersion(StrEnum):
@@ -79,6 +82,31 @@ def _last_change_left(prices: DoubleArray, known: NDArray[np.bool_]) -> NDArray[
     latest[right[changed] + 1] = left[changed]
     np.maximum.accumulate(latest, out=latest)
     return latest
+
+
+def _centered_moments(
+    signal: DoubleArray, counts: DoubleArray, centers: NDArray[np.int64], radius: int
+) -> tuple[DoubleArray, DoubleArray]:
+    """Recompute small local variations without subtracting large prefix sums."""
+    # A moving window can contain exactly the same prints for many steps.
+    # Centering the values makes the covariance invariant to that time shift.
+    left = counts[np.maximum(0, centers - radius)]
+    right = counts[np.minimum(len(signal), centers + radius + 1)]
+    first = np.r_[True, (left[1:] != left[:-1]) | (right[1:] != right[:-1])]
+    distinct = centers[first]
+    relative = np.arange(-radius, radius + 1)
+    padded = np.pad(signal, radius, constant_values=np.nan)
+    windows = np.lib.stride_tricks.sliding_window_view(padded, len(relative))[distinct]
+    present = np.isfinite(windows)
+    # Subtract a price in the window first so the mean uses small differences.
+    windows -= windows[np.arange(len(distinct)), present.argmax(axis=1), None]
+    windows[~present] = 0
+    windows -= (windows.sum(axis=1) / present.sum(axis=1))[:, None]
+    windows[~present] = 0
+    spread = np.einsum("ij,ij->i", windows, windows)
+    covariance = windows @ relative
+    original = np.cumsum(first) - 1
+    return spread[original], covariance[original]
 
 
 def _block_features(
@@ -137,8 +165,14 @@ def _block_features(
             flat = last_change[stops] < starts
             covariance[flat] = 0
             y_spread[flat] = 0
+            small = np.flatnonzero(~flat & (y_spread <= _RELATIVE_SPREAD_LIMIT * prefix[stops, 5]))
+            if len(small):
+                y_spread[small], covariance[small] = _centered_moments(
+                    signal, prefix[:, 0], small, radius
+                )
         slope = covariance / np.maximum(x_spread, 1e-12)
-        fit = (covariance**2 / np.maximum(x_spread * y_spread, 1e-16)).clip(0, 1)
+        floor = 1e-16 if last_change is None else np.finfo(np.float64).tiny
+        fit = (covariance**2 / np.maximum(x_spread * y_spread, floor)).clip(0, 1)
         length = stops - starts
         column = _PIECES_END + 4 * i
         block[:, column : column + 4] = np.column_stack(

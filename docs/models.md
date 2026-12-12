@@ -297,7 +297,9 @@ above. [Price-shape correction](../src/regimex/backends/routed_residual.py)
 For correction fits, record `residual_feature_version` in the selection receipt.
 Version `routed-price-shape-residual/1.1` assigns zero slope, fit and dispersion
 to windows with fewer than two distinct execution prices. Their coverage still
-counts observed prints. Older receipts without this field use version `1.0`,
+counts observed prints. If subtracting cumulative sums would lose precision,
+the correction fits the window on locally centered prices instead.
+Older receipts without this field use version `1.0`,
 which preserves the original floating-point calculations for their weights.
 
 At inference, the forest chooses the highest-scoring blend from observations

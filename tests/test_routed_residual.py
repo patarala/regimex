@@ -119,6 +119,54 @@ def test_flat_execution_windows_have_no_slope_fit_or_dispersion(gap: int, level:
             assert np.sign(features[0, 48 + 4 * i]) == np.sign(level - 100)
 
 
+@pytest.mark.parametrize("gap", [1, 4, 16])
+def test_tiny_price_changes_after_large_levels_preserve_local_fits(gap: int) -> None:
+    from test_segmentation import experiment
+
+    from regimex.backends.routed_residual import residual_features
+    from regimex.directions import AnalysisConfig
+
+    size = 1024
+    prices = np.full(size, 120.0)
+    prices[:16] = 100.0
+    prices[-16:] += 1e-6
+    mask = np.arange(size) % gap == 0
+    rows = experiment(prices.tolist(), mask.astype(int).tolist()).observations
+    features, _ = residual_features(rows, np.full((size, 3), 1 / 3), AnalysisConfig())
+    for level, radius in enumerate((8, 16, 32, 64)):
+        center = 1000
+        left, right = center - radius, min(center + radius + 1, size)
+        steps = np.flatnonzero(mask[left:right]) + left
+        x = steps - steps.mean()
+        y = np.log1p((prices[steps] - prices[steps[0]]) / prices[steps[0]])
+        y -= y.mean()
+        expected = [
+            np.arcsinh(200 * (x @ y) / (x @ x) * (right - left)),
+            (x @ y) ** 2 / ((x @ x) * (y @ y)),
+            len(steps) / (right - left),
+            np.arcsinh(200 * np.sqrt((y @ y) / len(steps))),
+        ]
+        offset = 48 + 4 * level
+        np.testing.assert_allclose(features[center, offset : offset + 4], expected, rtol=2e-6)
+
+
+def test_repeated_windows_with_the_same_two_prints_keep_a_perfect_line() -> None:
+    from test_segmentation import experiment
+
+    from regimex.backends.routed_residual import residual_features
+    from regimex.directions import AnalysisConfig
+
+    # Only the two middle executions are inside all seven 17-step windows.
+    # Their squared covariance is below the fixed floor used by version 1.0.
+    size = 40
+    counts = [int(i in {0, 15, 25, 39}) for i in range(size)]
+    rows = experiment([100.0] * 15 + [120.0] * 10 + [120.00000001] * 15, counts).observations
+    features, _ = residual_features(rows, np.full((size, 3), 1 / 3), AnalysisConfig())
+    windows = features[17:24, 48:52]
+    np.testing.assert_array_equal(windows[:, 1], 1)
+    np.testing.assert_array_equal(windows, np.broadcast_to(windows[0], windows.shape))
+
+
 def test_change_support_matches_all_windows_with_skipped_prints() -> None:
     from itertools import product
 
