@@ -14,9 +14,9 @@ from regimex.backends.multiscale_segments import profile_partition
 from regimex.backends.price_segments import PriceBlock, block_noise, observed_prices, piece_evidence
 from regimex.contracts import Observation
 from regimex.directions import DIRECTION_NAMES, AnalysisConfig
-from regimex.evaluation import probabilities_valid
 from regimex.features import DoubleArray, FloatArray
 from regimex.observation_availability import known_no_executions
+from regimex.probabilities import probabilities_valid
 
 # Column order is part of the numeric weight codec. The three routed log odds are
 # followed by five neighboring pieces, four centered windows and block statistics.

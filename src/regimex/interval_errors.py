@@ -12,10 +12,10 @@ from regimex.directions import DIRECTION_NAMES, Direction, DirectionInterval
 from regimex.evaluation import (
     interval_iou,
     matched_interval_indices,
-    probabilities_valid,
     validate_interval_grid,
 )
 from regimex.features import DoubleArray, IntArray
+from regimex.probabilities import probabilities_valid
 
 
 class Outcome(StrEnum):

@@ -10,11 +10,11 @@ from pydantic import JsonValue
 from regimex.analysis_result import AnalysisResult, PredictionSequence
 from regimex.contracts import MAX_INPUT_BYTES
 from regimex.directions import DIRECTION_NAMES
-from regimex.evaluation import probabilities_valid
 from regimex.exports import ExportV2, export_content_sha256
 from regimex.model_bundles import ModelBundle, verify_model_bundle
 from regimex.model_contracts import LoadedPredictor, ModelBackend, ObservationInputs
 from regimex.model_registry import ArchitectureRegistry, InferenceRuntime, RegistryError
+from regimex.probabilities import probabilities_valid
 from regimex.segmentation import DecoderGrid
 from regimex.service_contracts import AnalysisRecord, ModelRecord, SnapshotRecord
 from regimex.storage import json_bytes, read_file

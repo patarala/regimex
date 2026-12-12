@@ -30,7 +30,6 @@ from regimex.backends.segment_moe_layout import (
 from regimex.backends.segment_moe_network import SegmentMoE
 from regimex.contracts import MAX_STEPS, StrictModel
 from regimex.directions import DIRECTION_NAMES, AnalysisConfig
-from regimex.evaluation import probabilities_valid
 from regimex.features import DoubleArray, IntArray
 from regimex.model_bundles import (
     BundleMember,
@@ -60,6 +59,7 @@ from regimex.model_registry import (
     TrainingRuntime,
     validate_segment_moe_policy,
 )
+from regimex.probabilities import probabilities_valid
 from regimex.resource_limits import ResourceBudgetExceeded
 from regimex.storage import content_hash, digest, output_directory, write_json
 from regimex.torch_runtime import configure_torch_threads

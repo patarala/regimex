@@ -40,6 +40,7 @@ from regimex.directions import (
 )
 from regimex.duration_decoder import coverage_balance, minimum_cost_path
 from regimex.observation_availability import known_no_executions
+from regimex.probabilities import validated_scores
 
 # Keep a batch's candidate scores under 512 KiB unless one endpoint alone needs more.
 _DECODER_COST_BUFFER_ELEMENTS = 65_536
@@ -976,23 +977,6 @@ def _decode_block(
     return result
 
 
-def _score_values(
-    probabilities: NDArray[np.float32] | NDArray[np.float64], size: int
-) -> NDArray[np.float64]:
-    scores: NDArray[np.float32 | np.float64] = np.asarray(probabilities)
-    if scores.shape != (size, len(DIRECTION_NAMES)):
-        raise ValueError("scores must have one row per observation and one column per direction")
-    if scores.dtype.kind not in "fiu":
-        raise ValueError("scores must be real numbers")
-    if scores.size and not (scores.min() >= 0 and scores.max() <= 1):
-        raise ValueError("scores must be finite values between zero and one")
-    values = scores.astype(np.float64, copy=False)
-    totals = values.sum(axis=1)
-    if totals.size and max(abs(totals.min() - 1), abs(totals.max() - 1)) > 1e-6:
-        raise ValueError("each score row must sum to one")
-    return values
-
-
 @dataclass(frozen=True, slots=True)
 class DecoderGrid:
     """Availability of an immutable instrument series under one analysis profile."""
@@ -1056,7 +1040,7 @@ def decode_spans(
     config: AnalysisConfig | None = None,
 ) -> tuple[DirectionSpan, ...]:
     """Return the boundaries and directions needed to evaluate a model."""
-    values = _score_values(probabilities, len(observations))
+    values = validated_scores(probabilities, len(observations))
     return DecoderGrid(observations, config or AnalysisConfig()).spans_from_validated(values)
 
 
@@ -1066,5 +1050,5 @@ def decode(
     config: AnalysisConfig | None = None,
 ) -> tuple[DirectionInterval, ...]:
     """Decode each available block and summarize its intervals on the original grid."""
-    values = _score_values(probabilities, len(observations))
+    values = validated_scores(probabilities, len(observations))
     return DecoderGrid(observations, config or AnalysisConfig()).intervals_from_validated(values)

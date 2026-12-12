@@ -967,6 +967,42 @@ def test_decoder_workspace_size_keeps_the_same_splits(monkeypatch: pytest.Monkey
         assert segmentation.decode(scores, rows, config) == decoded
 
 
+@pytest.mark.parametrize(
+    "row,accepted",
+    [
+        ((0.01, 0.18, 0.809999), True),
+        ((0.01, 0.12, 0.870001), False),
+        ((0.0, 0.0, 1.0), True),
+        ((-1e-8, 0.5, 0.5), False),
+    ],
+)
+def test_normalization_matches_during_scoring_decoding_and_saving(
+    row: tuple[float, float, float], accepted: bool
+) -> None:
+    from regimex.analysis_result import PredictionSequence
+    from regimex.evaluation import probabilities_valid
+
+    data = experiment([100.0] * 4)
+    scores = np.tile(row, (data.step_count, 1))
+
+    def save(intervals: tuple[DirectionInterval, ...]) -> PredictionSequence:
+        return PredictionSequence(
+            instrument_id="A/Q", probabilities=(row,) * data.step_count, intervals=intervals
+        )
+
+    if accepted:
+        probabilities_valid(scores, data.step_count)
+        saved = save(segmentation.decode(scores, data.observations))
+        assert PredictionSequence.model_validate_json(saved.model_dump_json()) == saved
+    else:
+        with pytest.raises(ValueError, match="invalid class scores"):
+            probabilities_valid(scores, data.step_count)
+        with pytest.raises(ValueError, match=r"sum to one|finite"):
+            segmentation.decode(scores, data.observations)
+        with pytest.raises(ValidationError, match="normalized and bounded"):
+            save(segmentation.annotate(data).intervals)
+
+
 def test_decoder_and_annotation_share_availability_and_validate_scores() -> None:
     data = experiment([100.0] * 32 + [None] * 32 + [100.0] * 32, [1] * 64 + [0] * 32)
     scores = np.tile([0.1, 0.8, 0.1], (96, 1))

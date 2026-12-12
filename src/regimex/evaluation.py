@@ -24,6 +24,7 @@ from regimex.mixed_scores import (
     source_macro_f1,
 )
 from regimex.model_bundles import CheckpointScores
+from regimex.probabilities import probabilities_valid as probabilities_valid
 from regimex.storage import json_bytes
 
 IOU_THRESHOLD = 0.5
@@ -75,20 +76,6 @@ def dense_labels(
     for interval in intervals:
         result[interval.start : interval.stop] = _POINT_TABLE_INDEX[interval.direction] - 1
     return result
-
-
-def probabilities_valid(probabilities: DoubleArray, rows: int) -> None:
-    if (
-        probabilities.dtype.kind not in "fiu"
-        or probabilities.shape != (rows, len(DIRECTION_NAMES))
-        or not probabilities.min(initial=1) >= 0
-        or not probabilities.max(initial=0) <= 1
-    ):
-        raise ValueError("invalid class scores")
-    # NumPy's three-element row reduction adds from left to right in binary64.
-    sideways, growth, decline = probabilities.astype(np.float64, copy=False).T
-    if not (np.abs(sideways + growth + decline - 1) <= 1e-6).all():
-        raise ValueError("invalid class scores")
 
 
 def _metrics(counts: IntArray) -> dict[str, JsonValue]:

@@ -23,7 +23,6 @@ from regimex.backends.adaptive import (
 from regimex.backends.weight_archives import check_zip_directory
 from regimex.contracts import StrictModel
 from regimex.directions import DIRECTION_NAMES, AnalysisConfig
-from regimex.evaluation import probabilities_valid
 from regimex.features import DoubleArray
 from regimex.model_bundles import (
     BundleMember,
@@ -37,6 +36,7 @@ from regimex.model_bundles import (
 from regimex.model_contracts import BundleProvenance, ObservationInputs, require_observation_inputs
 from regimex.model_registry import InferenceRuntime
 from regimex.operations import Sha256
+from regimex.probabilities import probabilities_valid
 from regimex.resource_limits import ResourceBudgetExceeded
 from regimex.storage import content_hash, digest, json_bytes, output_directory, write_json
 

@@ -6,7 +6,7 @@ from uuid import UUID
 from pydantic import Field, model_validator
 
 from regimex.contracts import MAX_STEPS, Identifier, StrictModel
-from regimex.directions import AnalysisConfig, DirectionInterval
+from regimex.directions import PROBABILITY_SUM_TOLERANCE, AnalysisConfig, DirectionInterval
 from regimex.exports import ExportInstrument, ModelTimeGrid, SourceIdentity
 from regimex.model_registry import InferenceRuntime
 from regimex.operations import ResolvedModel
@@ -26,7 +26,10 @@ class PredictionSequence(StrictModel):
         if not self.probabilities or not self.intervals:
             raise ValueError("predictions require the complete nonempty observation grid")
         for row in self.probabilities:
-            if min(row) < 0 or max(row) > 1 or abs(sum(row) - 1) > 1e-6:
+            # Match the left-to-right float64 addition in scoring and decoding.
+            # Python's compensated sum can round across the tolerance boundary.
+            total = row[0] + row[1] + row[2]
+            if min(row) < 0 or max(row) > 1 or abs(total - 1) > PROBABILITY_SUM_TOLERANCE:
                 raise ValueError("probability rows must be normalized and bounded")
         previous = 0
         for interval in self.intervals:
