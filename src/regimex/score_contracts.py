@@ -21,6 +21,33 @@ def check_point_counts(rows: Sequence[Sequence[int]]) -> None:
         raise ValueError("Step confusion counts cannot come from the same reference population")
 
 
+def check_bootstrap_f1(
+    experiments: Sequence[Sequence[Sequence[int]]],
+    interval: Sequence[float] | None,
+    draws: Sequence[float] | None = None,
+) -> None:
+    """Bound F1 in every whole-experiment resample, including its interpolated quantiles."""
+    if interval is None:
+        return
+    classes = len(experiments[0])
+    minimum, maximum = [1.0] * classes, [0.0] * classes
+    # Within each class, pooling averages F1 with the denominators as weights.
+    # The weights differ by class, so bounding the experiment macro scores is unsafe.
+    for counts in experiments:
+        for i, (tp, fp, fn) in enumerate(counts):
+            denominator = 2 * tp + fp + fn
+            score = 2 * tp / denominator if denominator else 0.0
+            minimum[i] = min(minimum[i], score)
+            maximum[i] = max(maximum[i], score)
+    low, high = sum(minimum) / classes - 1e-12, sum(maximum) / classes + 1e-12
+    if (
+        interval[0] < low
+        or interval[1] > high
+        or any(not low <= score <= high for score in draws or ())
+    ):
+        raise ValueError("bootstrap scores exceed the range allowed by experiment counts")
+
+
 class MetricRecord(BaseModel):
     model_config = ConfigDict(extra="ignore", strict=True, allow_inf_nan=False)
 

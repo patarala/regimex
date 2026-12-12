@@ -89,6 +89,36 @@ theorem consistentSupport (x : α) (xs : List α) (f : α → Nat) (first : Nat)
   rw [allZero]
   exact ⟨fun h => (same x (by simp)).mp (h x (by simp)), fun h a ha => (same a ha).mpr h⟩
 
+private def missing (support : α → Nat) (xs : List α) : Nat :=
+  if total support xs = 0 then 1 else 0
+
+-- comparison._Confidence: all metrics use the same whole-experiment draws.
+-- The metric with narrower support must be undefined at least as often.
+theorem missingDraws (draws : List (List α)) (narrow broad : α → Nat)
+    (subset : ∀ x, broad x = 0 → narrow x = 0) :
+    total (missing broad) draws ≤ total (missing narrow) draws := by
+  induction draws with
+  | nil => simp [total]
+  | cons xs rest ih =>
+    apply Nat.add_le_add _ ih
+    unfold missing
+    by_cases h : total broad xs = 0
+    · have hn := (allZero xs narrow).mpr (fun x hx => subset x ((allZero xs broad).mp h x hx))
+      simp [h, hn]
+    · simp [h]
+
+-- score_contracts.check_bootstrap_f1: take n = 2*TP and d = 2*TP+FP+FN
+-- separately per class. Swapping the two sides gives the lower bound.
+-- An absent class contributes zero to the macro average.
+theorem pooledRatioBound (xs : List α) (n d : α → Nat) (u v : Nat)
+    (bound : ∀ x ∈ xs, n x * v ≤ d x * u) :
+    total n xs * v ≤ total d xs * u := by
+  induction xs with
+  | nil => simp [total]
+  | cons x xs ih =>
+    simp only [total, Nat.add_mul]
+    exact Nat.add_le_add (bound x (by simp)) (ih (fun a ha => bound a (by simp [ha])))
+
 theorem pooledRatio (xs : List α) (hits errors : α → Nat) (firstHits firstErrors : Nat)
     (same : ∀ x ∈ xs, hits x * firstErrors = errors x * firstHits) :
     total hits xs * firstErrors = total errors xs * firstHits := by

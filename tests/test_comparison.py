@@ -91,6 +91,90 @@ def test_interval_agreement_must_credit_existing_threshold_matches(tmp_path: Pat
         render_model_comparison((first, second), tmp_path / "inconsistent")
 
 
+def _check_growth_agreement(
+    tmp_path: Path, metrics: dict[str, JsonValue], fabricated: float, *, strict: bool = True
+) -> None:
+    first, second = evaluation("baseline"), evaluation("tcn")
+    for item in (first, second):
+        item.update(metrics)
+        if not strict:
+            del item["strict_segment_metrics"]
+    render_model_comparison((first, second), tmp_path / "measured")
+    second["interval_agreement"] = {
+        "macro": fabricated / 3,
+        "defined": True,
+        "per_class": {"sideways": 0.0, "growth": fabricated, "decline": 0.0},
+    }
+    with pytest.raises(ValueError, match="interval agreement"):
+        render_model_comparison((first, second), tmp_path / "inconsistent")
+
+
+@pytest.mark.parametrize(
+    ("ends", "fabricated", "strict"),
+    [
+        ((5,), 0.50, False),
+        ((6,), 0.75, True),
+        ((9,), 0.60, True),
+        ((6, 9), 0.60, True),
+        ((6, 9), 0.90, True),
+    ],
+)
+def test_interval_agreement_respects_both_iou_thresholds(
+    tmp_path: Path, ends: tuple[int, ...], fabricated: float, strict: bool
+) -> None:
+    from test_evaluation import intervals, rows, sequences
+
+    from regimex.evaluation import report
+
+    observations = rows(12)
+    reference = intervals(observations, [(0, 12, Direction.GROWTH)])
+    predicted = tuple(
+        intervals(observations, [(0, end, Direction.GROWTH), (end, 12, Direction.DECLINE)])
+        for end in ends
+    )
+    metrics = report(sequences((reference,) * len(ends)), predicted, bootstrap_repetitions=20)
+    # Each experiment has one possible growth pair with IoU end / 12.
+    _check_growth_agreement(tmp_path, metrics, fabricated, strict=strict)
+
+
+def test_interval_agreement_cannot_pair_intervals_without_a_matching_step(tmp_path: Path) -> None:
+    from test_evaluation import intervals, rows, sequences
+
+    from regimex.evaluation import report
+
+    observations = rows(12)
+    growth, decline = Direction.GROWTH, Direction.DECLINE
+    reference = intervals(observations, [(0, 6, growth), (6, 12, decline)])
+    predicted = intervals(observations, [(0, 6, decline), (6, 12, growth)])
+    metrics = report(sequences((reference,)), (predicted,), bootstrap_repetitions=20)
+    _check_growth_agreement(tmp_path, metrics, 0.25)
+
+
+def test_interval_agreement_cannot_exchange_partners_across_experiments(tmp_path: Path) -> None:
+    from test_evaluation import intervals, rows, sequences
+
+    from regimex.evaluation import report
+
+    observations = rows(12)
+    growth, decline = Direction.GROWTH, Direction.DECLINE
+    split = intervals(observations, [(0, 4, growth), (4, 8, decline), (8, 12, growth)])
+    whole = intervals(observations, [(0, 12, growth)])
+    metrics = report(sequences((split, whole)), (whole, split), bootstrap_repetitions=20)
+    # Three growth spans on each side permit only one pair per experiment.
+    # Neither pair reaches 0.50, so agreement must be below 2 * 0.50 / 3.
+    _check_growth_agreement(tmp_path, metrics, 0.4)
+
+
+def test_each_matched_interval_requires_a_correctly_classified_step() -> None:
+    from regimex.comparison import _Experiment
+
+    metrics = evaluation("baseline")
+    saved = cast(list[dict[str, JsonValue]], metrics["experiment_statistics"])[0]
+    saved.update(point_macro_f1=0.0, point_counts=[[0, 32, 32]] * 3)
+    with pytest.raises(ValueError, match="matched intervals exceed"):
+        _Experiment.model_validate(saved)
+
+
 @pytest.mark.parametrize("scope", ["fixed_model_validation", "controlled_final_benchmark"])
 def test_displayed_selection_caveat_matches_evaluation_scope(tmp_path: Path, scope: str) -> None:
     node = shutil.which("node")
@@ -566,6 +650,125 @@ def test_paired_per_step_f1_omits_unlabeled_experiments_from_ties(tmp_path: Path
     assert point["tied_experiments"] == point["undefined_experiments"] == 1
     assert 0 < point["undefined_draws"] < 100
     assert point["percentile_interval"] is None
+
+
+@pytest.mark.parametrize(
+    "metric",
+    ["segment_macro_f1", "point_macro_f1", "boundary_f1", "typed_boundary_f1", "cached_draw"],
+)
+def test_bootstrap_scores_must_be_possible_for_the_experiment_counts(
+    tmp_path: Path, metric: str
+) -> None:
+    from test_evaluation import intervals, rows, sequences
+
+    from regimex.evaluation import report
+    from regimex.paired_scores import compare_interval_scores
+
+    reference = intervals(
+        rows(12),
+        [(0, 4, Direction.SIDEWAYS), (4, 8, Direction.GROWTH), (8, 12, Direction.DECLINE)],
+    )
+    if metric in ("point_macro_f1", "boundary_f1", "typed_boundary_f1"):
+        # The first draw includes both experiments. The empty one contributes
+        # no counts, so it cannot dilute a defined perfect score.
+        targets = (reference, intervals(rows(12), [(0, 12, None)]))
+        repetitions = 1
+    else:
+        targets = (reference, reference)
+        repetitions = 100
+    first, second = evaluation("baseline"), evaluation("tcn")
+    for item in (first, second):
+        item.update(
+            report(
+                sequences(targets),
+                targets,
+                bootstrap_repetitions=repetitions,
+                keep_segment_draws=True,
+            )
+        )
+    confidence = cast(dict[str, JsonValue], second["confidence_intervals"])
+    if metric == "cached_draw":
+        # A single impossible draw need not change either reported percentile.
+        cast(list[JsonValue], confidence["segment_draws_pcg64"])[0] = 0.5
+    else:
+        assert confidence[f"{metric}_percentile_interval"] == [1.0, 1.0]
+        confidence[f"{metric}_percentile_interval"] = [0.5, 0.5]
+        if metric == "segment_macro_f1":
+            confidence["segment_draws_pcg64"] = [0.5] * 100
+    if metric in ("segment_macro_f1", "cached_draw"):
+        assert compare_interval_scores(first, second).status == "insufficient_evidence"
+    with pytest.raises(ValueError, match="bootstrap scores"):
+        render_model_comparison((first, second), tmp_path / "output")
+
+
+def test_pooled_bootstrap_can_exceed_every_experiment_macro_score(tmp_path: Path) -> None:
+    from test_evaluation import intervals, rows, sequences
+
+    from regimex.evaluation import report
+    from regimex.paired_scores import compare_interval_scores
+
+    targets = tuple(
+        intervals(rows(12), [(0, 12, d)]) for d in (Direction.GROWTH, Direction.DECLINE)
+    )
+    first, second = evaluation("baseline"), evaluation("tcn")
+    for item in (first, second):
+        item.update(
+            report(sequences(targets), targets, bootstrap_repetitions=100, keep_segment_draws=True)
+        )
+    # Each experiment covers just one class. A draw containing both scores both classes.
+    confidence = cast(dict[str, JsonValue], second["confidence_intervals"])
+    assert confidence["segment_macro_f1_percentile_interval"] == [1 / 3, 2 / 3]
+    assert compare_interval_scores(first, second).status == "available"
+    render_model_comparison((first, second), tmp_path / "output")
+
+
+@pytest.mark.parametrize(
+    ("population", "metric"),
+    [
+        ("labeled", "point_macro_f1"),
+        ("unlabeled", "point_macro_f1"),
+        ("unlabeled", "boundary_f1"),
+        ("labeled", "typed_boundary_f1"),
+        ("mixed", "typed_boundary_f1"),
+    ],
+)
+def test_undefined_draws_must_agree_with_experiment_support(
+    tmp_path: Path, population: str, metric: str
+) -> None:
+    from test_evaluation import intervals, rows, sequences
+
+    from regimex.evaluation import report
+
+    observations = rows(12)
+    labeled = intervals(observations, [(0, 6, Direction.GROWTH), (6, 12, Direction.DECLINE)])
+    empty = intervals(observations, [(0, 12, None)])
+    targets = {
+        "labeled": (labeled, labeled),
+        "unlabeled": (empty, empty),
+        "mixed": (empty, labeled),
+    }
+    first, second = evaluation("baseline"), evaluation("tcn")
+    for item in (first, second):
+        # All abstentions score zero on labeled rows. They leave unlabeled rows undefined.
+        item.update(
+            report(sequences(targets[population]), (empty, empty), bootstrap_repetitions=100)
+        )
+    confidence = cast(dict[str, JsonValue], second["confidence_intervals"])
+    confidence[f"{metric}_percentile_interval"] = None
+    confidence[f"{metric}_undefined_draws"] = 1
+    with pytest.raises(ValueError, match="undefined bootstrap draws"):
+        render_model_comparison((first, second), tmp_path / "output")
+
+
+def test_browser_comparison_rejects_sampling_intervals_for_one_experiment() -> None:
+    from regimex.paired_scores import compare_interval_scores
+
+    first, second = evaluation("baseline"), evaluation("tcn")
+    confidence = cast(dict[str, JsonValue], second["confidence_intervals"])
+    confidence["segment_macro_f1_percentile_interval"] = [1.0, 1.0]
+    assert compare_interval_scores(first, second).status == "insufficient_evidence"
+    second["evaluation_version"] = "2.3"
+    assert compare_interval_scores(first, second).status == "available"
 
 
 @pytest.mark.parametrize("version", ["2.3", "2.4"])

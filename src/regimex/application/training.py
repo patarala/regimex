@@ -41,7 +41,7 @@ from regimex.evaluation import (
 )
 from regimex.features import DoubleArray, IntArray
 from regimex.market_identity import DRIFT_SOURCE_ID
-from regimex.mixed_scores import MixedIntervalScores, MixedSelectionProtocol
+from regimex.mixed_scores import MixedIntervalScores, MixedSelectionProtocol, ReferenceSource
 from regimex.model_bundles import CheckpointScores, TrainingEvidence, verify_model_bundle
 from regimex.model_contracts import (
     BundleProvenance,
@@ -98,28 +98,35 @@ class CandidateTrainingResult(StrictModel):
     fit_statistics: TrainingFitStatistics
 
 
+def _experiment_id(snapshot: LabeledSnapshot) -> str:
+    # The namespace and revision align evaluation instruments without exposing seed metadata.
+    return content_hash([snapshot.source_namespace, snapshot.snapshot_id])
+
+
 def observation_inputs(snapshots: tuple[LabeledSnapshot, ...]) -> ObservationInputs:
     """Keep original observations, timing and units; backends construct their features."""
-    # The namespace and revision align evaluation instruments without exposing seed metadata.
-    return ObservationInputs.from_exports(
-        (content_hash([item.source_namespace, item.snapshot_id]), item.export) for item in snapshots
-    )
+    return ObservationInputs.from_exports((_experiment_id(item), item.export) for item in snapshots)
 
 
 def mixed_interval_evaluator(
     snapshots: tuple[LabeledSnapshot, ...], inputs: ObservationInputs
 ) -> MixedIntervalEvaluator:
-    sources = tuple(
-        sample.export.source.source_id for sample in snapshots for _ in sample.export.instruments
-    )
-    if set(sources) - {"regimex-exchange", DRIFT_SOURCE_ID}:
-        raise ValueError("Mixed scoring requires native exchange or controlled-drift experiments.")
-    return MixedIntervalEvaluator(
-        tuple(
-            "known_direction" if source == DRIFT_SOURCE_ID else "simulator" for source in sources
-        ),
-        tuple(info.experiment_id for info in inputs.info),
-    )
+    sources: list[ReferenceSource] = []
+    expected = []
+    for sample in snapshots:
+        export = sample.export
+        source = export.source.source_id
+        if source not in ("regimex-exchange", DRIFT_SOURCE_ID):
+            raise ValueError(
+                "Mixed scoring requires native exchange or controlled-drift experiments."
+            )
+        experiment_id = _experiment_id(sample)
+        for instrument in export.instruments:
+            expected.append((experiment_id, instrument.instrument_id, export.time_grid.step_count))
+            sources.append("known_direction" if source == DRIFT_SOURCE_ID else "simulator")
+    if expected != [(i.experiment_id, i.instrument_id, i.step_count) for i in inputs.info]:
+        raise ValueError("Mixed source assignments must align with the evaluation sequences")
+    return MixedIntervalEvaluator(tuple(sources), tuple(info.experiment_id for info in inputs.info))
 
 
 def _references(

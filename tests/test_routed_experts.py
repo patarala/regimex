@@ -524,6 +524,20 @@ def test_forest_route_and_depth_validation() -> None:
         replace(model, left=np.array([0, -1, -1])).validate(params)
 
 
+def test_router_population_must_support_all_leaves_of_each_tree() -> None:
+    params = RoutedExpertsParameters(trees=3, max_depth=2, min_samples_leaf=2)
+    # Three distinct feature vectors each have two instruments, with unequal group weights.
+    groups = np.repeat(np.arange(3), 2)
+    x = np.repeat(groups[:, None], FEATURE_COUNT, axis=1).astype(np.float64)
+    y = np.eye(len(MIXTURE_WEIGHTS))[groups] - 0.2
+    weights = np.repeat([1.0, 0.5, 0.25], 2)
+    forest = UtilityForest.fit(x, y, weights, params, seed=11)
+    assert np.diff(forest.offsets).tolist() == [5, 5, 5]
+    assert forest.calibration_summary(6, params).trees_with_splits == params.trees
+    with pytest.raises(ValueError, match="calibration population"):
+        forest.calibration_summary(5, params)
+
+
 def test_numeric_weights_check_directory_and_array_layout() -> None:
     from io import BytesIO
 

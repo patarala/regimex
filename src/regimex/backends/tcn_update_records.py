@@ -1,11 +1,13 @@
 """Validated update histories for the native fixed-update TCN artifact codec."""
 
+from itertools import groupby
 from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
 from regimex.backends.checkpoints import ValidationCheckpoints
 from regimex.contracts import MAX_STEPS, Seed, StrictModel
+from regimex.directions import DIRECTION_NAMES
 from regimex.model_bundles import CheckpointMetrics, RepeatOutcome
 from regimex.model_registry import FixedUpdatePolicy
 
@@ -43,6 +45,61 @@ class UpdateValidationRecord(StrictModel):
     score: Annotated[float, Field(ge=0, le=1)]
     selected_seed: Seed
     selected_update: Annotated[int, Field(ge=1, le=32_000)]
+
+
+def _validate_training_population(
+    policy: FixedUpdatePolicy, sequence_count: int, history: UpdateHistoryRecord
+) -> None:
+    """Every shuffled pass and seed draws from the same labeled and unlabeled steps."""
+    min_rows, max_rows = sequence_count, sequence_count * MAX_STEPS
+    min_labeled, max_labeled = len(DIRECTION_NAMES), max_rows
+    min_unlabeled = 0
+    min_active, max_active = 1, sequence_count
+    min_longest, max_longest = 1, MAX_STEPS
+    for _, updates in groupby(history.updates, key=lambda row: (row.seed, row.pass_index)):
+        entries = list(updates)
+        last = entries[-1]
+        rows = labeled = longest = 0
+        required_active = possible_active = 0
+        missing = sequence_count
+        for row in entries:
+            rows += row.real_rows
+            labeled += row.eligible_rows
+            missing -= row.trained_sequences
+            width = (row.real_rows + row.padding_rows) // row.trained_sequences
+            longest = max(longest, width)
+            # Each active sequence has between one and width labels. Every
+            # inactive sequence accounts for at least one real unlabeled step.
+            required_active += max(
+                (row.eligible_rows + width - 1) // width,
+                row.trained_sequences - (row.real_rows - row.eligible_rows),
+            )
+            possible_active += min(row.trained_sequences, row.eligible_rows)
+        # Skipped batches contain no labels. Only the unseen tail after the
+        # final update of a seed can still contribute labeled steps.
+        unseen = (
+            max(0, sequence_count - last.batch_in_pass * policy.batch_size)
+            if last.update == policy.updates
+            else 0
+        )
+        skipped = missing - unseen
+        min_rows = max(min_rows, rows + missing)
+        max_rows = min(max_rows, rows + missing * MAX_STEPS)
+        min_labeled = max(min_labeled, labeled)
+        max_labeled = min(max_labeled, labeled + unseen * MAX_STEPS)
+        min_unlabeled = max(min_unlabeled, rows - labeled + skipped)
+        min_active = max(min_active, required_active)
+        max_active = min(max_active, possible_active + unseen)
+        min_longest = max(min_longest, longest)
+        if not missing:
+            max_longest = min(max_longest, longest)
+    if (
+        min_active > max_active
+        or min_longest > max_longest
+        or min_labeled > max_labeled
+        or max(min_rows, min_labeled + min_unlabeled) > max_rows
+    ):
+        raise ValueError("TCN update passes disagree on the training population")
 
 
 def validate_update_selection(
@@ -92,6 +149,7 @@ def validate_update_selection(
             seed=seed, step=policy.updates, best_step=checkpoints.best_step, reason="update_limit"
         ):
             raise ValueError("TCN repeat outcomes disagree with the validation history")
+    _validate_training_population(policy, sequence_count, history)
     if selected is None or (
         validation.selected_seed,
         validation.selected_update,

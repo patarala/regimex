@@ -7,7 +7,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, JsonValue, model_validator
 
-from regimex.contracts import Identifier
+from regimex.contracts import MAX_STEPS, Identifier
 from regimex.directions import DIRECTION_NAMES
 from regimex.mixed_scores import (
     MixedIntervalScores,
@@ -24,6 +24,7 @@ from regimex.score_contracts import (
     DirectionScores,
     MetricRecord,
     Score,
+    check_bootstrap_f1,
     check_point_counts,
 )
 from regimex.storage import content_hash, digest, output_directory, write_json
@@ -36,23 +37,44 @@ class _IntervalAgreement(MetricRecord):
     per_class: dict[DirectionName, Score]
     defined: bool
 
-    def check_population(self, intervals: DirectionScores) -> None:
+    def check_population(
+        self,
+        intervals: DirectionScores,
+        strict: DirectionScores | None,
+        experiments: list[_Experiment],
+    ) -> None:
         if set(self.per_class) != set(DIRECTION_NAMES) or not math.isclose(
             self.macro, sum(self.per_class.values()) / len(DIRECTION_NAMES), abs_tol=1e-12
         ):
             raise ValueError("interval agreement requires the mean of all three directions")
         has_intervals = False
-        for name, counts in intervals.per_class.items():
+        for index, name in enumerate(intervals.class_names):
+            counts = intervals.per_class[name]
             total = counts.support + counts.predicted
             has_intervals |= total > 0
-            maximum = 2 * min(counts.support, counts.predicted) / total if total else 0.0
+            # Each positive pair consumes a distinct correctly classified step
+            # and one interval from each side in the same experiment.
+            pairs = 0
+            for experiment in experiments:
+                hits, extra, missed = experiment.segment_counts[index]
+                pairs += min(hits + min(extra, missed), experiment.point_counts[index][0])
+            matched = counts.matched
+            tighter = strict.per_class[name].matched if strict is not None else 0
+            # A 0.75 match covers more than half of both spans. Neither can
+            # have another 0.50 partner, so every maximum 0.50 matching includes it.
+            minimum = (matched + 0.5 * tighter) / total if total else 0.0
+            # In any matching at most the recorded counts can clear each cutoff.
+            # Below p/q, an integer-grid IoU falls short by at least 1/(q * MAX_STEPS).
+            credit = (pairs - matched) * (0.5 - 1 / (2 * MAX_STEPS))
+            if strict is None:
+                credit += matched
+            else:
+                credit += tighter + (matched - tighter) * (0.75 - 1 / (4 * MAX_STEPS))
+            maximum = 2 * credit / total if total else 0.0
             if self.per_class[name] > maximum + 1e-12:
                 raise ValueError("interval agreement exceeds the available one-to-one pairs")
-            if intervals.iou_threshold is not None:
-                # Every match at this cutoff is also a valid pair for overlap credit.
-                minimum = intervals.iou_threshold * counts.f1
-                if self.per_class[name] < minimum - 1e-12:
-                    raise ValueError("interval agreement is below the overlap of known matches")
+            if self.per_class[name] < minimum - 1e-12:
+                raise ValueError("interval agreement is below the overlap of known matches")
         if self.defined != has_intervals:
             raise ValueError("interval agreement availability disagrees with the interval counts")
 
@@ -291,6 +313,50 @@ class _Confidence(MetricRecord):
     boundary_f1_undefined_draws: Count | None = None
     typed_boundary_f1_undefined_draws: Count | None = None
 
+    def check_population(self, experiments: list[_Experiment]) -> None:
+        if self.experiment_count == 1:
+            return
+        check_bootstrap_f1(
+            [e.segment_counts for e in experiments],
+            self.segment_macro_f1_percentile_interval,
+            self.segment_draws_pcg64,
+        )
+        support: list[tuple[set[int], int]] = [
+            (set(), self.repetitions),
+            (set(range(len(experiments))), 0),
+        ]
+        for rows, interval, missing in (
+            (
+                [e.point_counts for e in experiments],
+                self.point_macro_f1_percentile_interval,
+                self.point_macro_f1_undefined_draws,
+            ),
+            (
+                [[e.boundary_counts] for e in experiments],
+                self.boundary_f1_percentile_interval,
+                self.boundary_f1_undefined_draws,
+            ),
+            (
+                [[e.typed_boundary_counts] for e in experiments],
+                self.typed_boundary_f1_percentile_interval,
+                self.typed_boundary_f1_undefined_draws,
+            ),
+        ):
+            if missing is not None:
+                # Empty experiments add no counts to a defined draw. For per-step
+                # F1, check_point_counts excludes false positives without labels.
+                active = {i for i, counts in enumerate(rows) if any(any(row) for row in counts)}
+                support.append((active, missing))
+                rows = [rows[i] for i in active]
+            if rows:
+                check_bootstrap_f1(rows, interval)
+        # All metrics use the same draws. A metric supported by a subset of
+        # experiments must be undefined at least as often as the broader one.
+        for a, missing_a in support:
+            for b, missing_b in support:
+                if missing_a < missing_b and a <= b:
+                    raise ValueError("undefined bootstrap draws disagree with experiment support")
+
     @model_validator(mode="after")
     def ordered_limits(self) -> Self:
         if self.confidence_level != 0.95:
@@ -366,13 +432,15 @@ class _Experiment(MetricRecord):
             if not math.isclose(sum(f1(row) for row in counts) / 3, score, abs_tol=1e-12):
                 raise ValueError("experiment F1 disagrees with its counts")
         check_point_counts(self.point_counts)
-        if any(
-            hits + missed > steps + abstained_or_wrong
-            for (hits, _, missed), (steps, _, abstained_or_wrong) in zip(
-                self.segment_counts, self.point_counts, strict=True
-            )
+        for (hits, _, missed), (steps, _, abstained_or_wrong) in zip(
+            self.segment_counts, self.point_counts, strict=True
         ):
-            raise ValueError("reference intervals exceed their classified steps in an experiment")
+            if hits + missed > steps + abstained_or_wrong:
+                raise ValueError(
+                    "reference intervals exceed their classified steps in an experiment"
+                )
+            if hits > steps:
+                raise ValueError("matched intervals exceed correctly classified steps")
         for boundary_counts, score in (
             (self.boundary_counts, self.boundary_f1),
             (self.typed_boundary_counts, self.typed_boundary_f1),
@@ -494,8 +562,6 @@ class _Evaluation(MetricRecord):
                     tighter.predicted,
                 ) or tighter.matched > primary.matched:
                     raise ValueError("strict interval counts disagree with the primary evaluation")
-        if self.interval_agreement is not None:
-            self.interval_agreement.check_population(self.segment_metrics)
         reference_steps = sum(item.support for item in self.point_metrics.per_class.values())
         eligible_predicted_steps = sum(
             item.predicted for item in self.point_metrics.per_class.values()
@@ -548,6 +614,10 @@ class _Evaluation(MetricRecord):
                     score.support - score.matched,
                 ]:
                     raise ValueError("experiment direction counts disagree with evaluation totals")
+        if self.interval_agreement is not None:
+            self.interval_agreement.check_population(
+                self.segment_metrics, strict, self.experiment_statistics
+            )
         for key, boundaries in (
             ("boundary_counts", self.boundary_metrics),
             ("typed_boundary_counts", self.typed_boundary_metrics),
@@ -562,6 +632,7 @@ class _Evaluation(MetricRecord):
                 boundaries.reference_count - boundaries.matched,
             ]:
                 raise ValueError("experiment boundary counts disagree with evaluation totals")
+        self.confidence_intervals.check_population(self.experiment_statistics)
         from regimex.evaluation import lag_summary
 
         lags = [lag for item in self.experiment_statistics for lag in item.typed_boundary_lags]
