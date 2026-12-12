@@ -7,6 +7,7 @@ from pydantic import ConfigDict
 
 from regimex.contracts import Identifier, Seed, StrictModel
 from regimex.exports import ExportV2
+from regimex.market_config import market_seed
 from regimex.storage import content_hash
 
 DRIFT_SOURCE_ID = "regimex-controlled-drift"
@@ -32,6 +33,7 @@ class SplitGroup(StrictModel):
 
 def market_seed_group(seed: int) -> SplitGroup:
     # Asset names changed in generator 4.0. The same stochastic seeds still belong together.
+    seed = market_seed(seed)
     return SplitGroup(namespace="regimex-exchange-seed/3.0", group_id=f"seed:{seed}", seed=seed)
 
 

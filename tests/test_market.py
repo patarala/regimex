@@ -1,9 +1,14 @@
 """Exchange accounting, execution priority, participant behavior and label independence."""
 
+import math
+from enum import Enum
+
 import pytest
 from pydantic import ValidationError
 
 pytest.importorskip("numpy")
+
+import numpy as np
 
 from regimex.market import (
     VIRTUAL_BASE_ASSETS,
@@ -13,7 +18,8 @@ from regimex.market import (
     simulate,
     trend_action,
 )
-from regimex.market_config import MarketConfig, ParticipantProfile
+from regimex.market_config import GeneratorVersion, MarketConfig, ParticipantProfile
+from regimex.market_identity import market_seed_group
 from regimex.market_sampling import sample_market
 
 
@@ -164,6 +170,62 @@ def test_decimal_order_offsets_round_once_to_the_nearest_even_tick(
     run = simulate(market, 123, 1, record_events=True)
     assert run.journal and [event.price_ticks for event in run.journal] == [ticks, ticks]
     assert run.audit.trades == 1 and run.observations[0].last_price == ticks / 100
+
+
+@pytest.mark.parametrize("version", ["4.0", "4.1"])
+def test_uniform_rounding_at_half_a_tick_can_determine_whether_orders_cross(
+    version: GeneratorVersion, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    generator = np.random.Generator
+
+    class FusedGenerator:
+        def __init__(self, bit_generator: np.random.PCG64) -> None:
+            self.rng = generator(bit_generator)
+
+        def random(self) -> float:
+            return self.rng.random()
+
+        def uniform(self, low: float, high: float) -> float:
+            return math.fma(high - low, self.random(), low)
+
+    # The second draw gives exactly 50 bps with separate multiply and add,
+    # but slightly more than 50 bps if NumPy fuses them. Only the latter crosses.
+    monkeypatch.setattr(np.random, "Generator", FusedGenerator)
+    buyer = ParticipantProfile(
+        count=1,
+        buy_probability=1.0,
+        sell_probability=0.0,
+        hold_probability=0.0,
+        volume_lots=(1, 1),
+        price_offset_bps=(-2000.0, 5598.595095362087),
+    )
+    seller = buyer.model_copy(
+        update={"buy_probability": 0.0, "sell_probability": 1.0, "price_offset_bps": (100.0, 100.0)}
+    )
+    config = MarketConfig(initial_prices=(1.0,), profiles=(buyer,), test_participant=seller)
+    run = simulate(config, seed=0, steps=1, record_events=True, generator_version=version)
+    assert run.journal and [event.price_ticks for event in run.journal] == [101, 101]
+    assert run.audit.trades == 1
+
+
+@pytest.mark.parametrize("offset", [0.0, 150.0])
+def test_fixed_offsets_preserve_the_draw_before_each_order_volume(offset: float) -> None:
+    buyer = ParticipantProfile(
+        count=1,
+        buy_probability=1.0,
+        sell_probability=0.0,
+        hold_probability=0.0,
+        price_offset_bps=(offset, offset),
+    )
+    config = MarketConfig(profiles=(buyer,), test_participant=buyer)
+    run = simulate(config, seed=9, steps=8, record_events=True)
+    rng = np.random.Generator(np.random.PCG64(np.random.SeedSequence([9, 0])))
+    expected = []
+    for _ in range(8):
+        rng.random()  # action
+        rng.uniform(offset, offset)
+        expected.append(int(rng.integers(1, 101)))
+    assert run.journal and [event.lots for event in run.journal[::2]] == expected
 
 
 @pytest.mark.parametrize("price,tick", [(0.3, 0.1), (1234567890.12, 0.01)])
@@ -321,6 +383,51 @@ def test_singleton_draws_and_inactive_owners_preserve_published_random_streams()
     )
 
 
+@pytest.mark.parametrize(
+    "version,digest",
+    [
+        ("4.0", "d215626f92cc3093baa2f1e6f477feb08cd6ad4b9c182f33c2d01eade953e2ba"),
+        ("4.1", "bdd55d3ac70f122c56ed474a9c13918f8148fb3d2c7c7443dd9fc94e38bf229f"),
+    ],
+)
+def test_two_books_keep_their_sampled_order_streams(version: GeneratorVersion, digest: str) -> None:
+    from regimex.market_export import sample_snapshot
+
+    snapshot = sample_snapshot(seed=314159, steps=96, instruments=2, generator_version=version)
+    assert snapshot.content_sha256 == digest
+
+
+def test_aggregate_simulation_does_not_materialize_fill_records(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from regimex import market
+
+    config = sample_market(314159, 2)
+    recorded = simulate(config, seed=314159, steps=24, record_events=True)
+    assert recorded.journal
+    assert any(len(event.trades) > 1 for event in recorded.journal)
+    assert any(event.cancelled_lots for event in recorded.journal)
+
+    def unexpected_fill(*args: object) -> None:
+        pytest.fail("An aggregate-only run constructed an individual fill")
+
+    monkeypatch.setattr(market, "Trade", unexpected_fill)
+    aggregate = simulate(config, seed=314159, steps=24)
+    assert aggregate.observations == recorded.observations
+    assert aggregate.audit == recorded.audit
+    assert aggregate.audit.trades == sum(len(event.trades) for event in recorded.journal)
+    for row in aggregate.observations:
+        fills = [
+            trade
+            for event in recorded.journal
+            if event.step == row.step
+            and recorded.instruments[event.instrument].instrument_id == row.instrument_id
+            for trade in event.trades
+        ]
+        assert row.trade_count == len(fills)
+        assert row.trade_volume == pytest.approx(sum(t.lots for t in fills) * config.lot_size)
+
+
 def test_virtual_asset_names_are_distinct_stable_and_used_in_observations() -> None:
     single = MarketConfig(initial_prices=(100.0,))
     paired = MarketConfig(initial_prices=(100.0, 200.0))
@@ -401,8 +508,6 @@ def test_exchange_cannot_treat_shared_balances_as_separate_participants() -> Non
 
 
 def test_numpy_integer_order_cannot_overflow_the_wallet_reservation() -> None:
-    import numpy as np
-
     exchange = Exchange((100,), [Wallet(1000, [10])])
     price = np.int64(2**62)
     lot_count = np.int64(4)
@@ -459,11 +564,45 @@ def test_market_simulation_discards_trades_older_than_every_strategy_lookback(
     assert all(row.last_price == 100 for row in run.observations)
 
 
-def test_native_sample_seed_must_be_representable_in_its_split_group() -> None:
+@pytest.mark.parametrize(
+    "seed",
+    [True, False, np.bool_(True), np.bool_(False), 2**32, -1, np.uint64(2**32), np.int32(-1)],
+)
+def test_native_sample_seed_must_be_representable_in_its_split_group(seed: int) -> None:
     from regimex.market_export import sample_snapshot
 
     with pytest.raises(ValueError):
-        sample_snapshot(seed=2**32, steps=3, instruments=1)
+        sample_snapshot(seed=seed, steps=3, instruments=1)
+    with pytest.raises(ValueError):
+        sample_market(seed, 1)
+    with pytest.raises(ValueError):
+        simulate(MarketConfig(), seed, 3)
+    with pytest.raises(ValueError):
+        market_instruments(MarketConfig(), seed)
+    with pytest.raises(ValueError):
+        market_seed_group(seed)
+
+
+@pytest.mark.parametrize("seed", [np.int32(0), np.int64(13), np.uint32(7), np.uint64(2**32 - 1)])
+def test_numpy_integer_seeds_keep_their_streams_in_the_simulator_only(seed: int) -> None:
+    from regimex.market_export import sample_snapshot
+
+    config = sample_market(seed, 2)
+    assert config == sample_market(int(seed), 2)
+    assert market_instruments(config, seed) == market_instruments(config, int(seed))
+    assert simulate(config, seed, 3) == simulate(config, int(seed), 3)
+    with pytest.raises(ValueError):
+        sample_snapshot(seed=seed, steps=3, instruments=2)
+    with pytest.raises(ValueError):
+        market_seed_group(seed)
+
+
+def test_seed_group_and_instrument_names_use_the_numeric_value_of_integer_subclasses() -> None:
+    class Seed(int, Enum):
+        SAMPLE = 1
+
+    assert market_seed_group(Seed.SAMPLE) == market_seed_group(1)
+    assert market_instruments(MarketConfig(), Seed.SAMPLE) == market_instruments(MarketConfig(), 1)
 
 
 @pytest.mark.parametrize("metadata", [{"steps": 4097}, {"configuration_id": ""}])
