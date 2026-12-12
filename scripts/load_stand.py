@@ -1038,10 +1038,12 @@ def comparison_lines(rows, total):
         if row["phase"] == "sustained" and row.get("status") != "failed":
             counts = [row[f"queued_{half}_half"].get("samples") for half in ("first", "second")]
             coverage = " and ".join("unavailable" if n is None else str(n) for n in counts)
+            worker_label = "worker" if row["workers"] == 1 else "workers"
             lines.extend(
                 [
                     "",
-                    f"Sustained intake started {row['started']} arrivals, accepted "
+                    f"Sustained intake with {row['workers']} {worker_label} started "
+                    f"{row['started']} arrivals, accepted "
                     f"{row['accepted']}, refused {row['quota_refused']} at quota, "
                     f"failed {row['failed']} and dropped {row['dropped']}. "
                     f"Queued jobs peaked at {row['queued_first_half']['max']} in the "
@@ -1190,13 +1192,25 @@ def main():
     parser.add_argument("--rate-per-minute", type=int, default=6)
     parser.add_argument("--duration-seconds", type=int, default=120)
     parser.add_argument("--max-vus", type=int, default=16)
+    parser.add_argument(
+        "--sustained-workers",
+        nargs="+",
+        type=int,
+        action="extend",
+        choices=range(1, 9),
+        help="compare these worker counts on separate sustained workloads (default: 2)",
+    )
     parser.add_argument("--burst-per-owner", type=int, choices=range(2, 13), default=4)
     options = parser.parse_args()
     if options.http_concurrency_limit < 2:
         parser.error("--http-concurrency-limit must be at least 2")
     if min(options.cpus, options.memory_mib) < 1:
         parser.error("CPU and memory limits must be positive")
+    sustained_workers = []
     if options.profile in ("sustained", "standard", "all"):
+        sustained_workers = options.sustained_workers or [2]
+        if len(set(sustained_workers)) != len(sustained_workers):
+            parser.error("sustained worker counts must be distinct")
         if not (
             1 <= options.rate_per_minute <= 120
             and 2 <= options.duration_seconds <= 600
@@ -1208,6 +1222,8 @@ def main():
             )
         if options.rate_per_minute * options.duration_seconds % 60:
             parser.error("rate * duration / 60 must be a whole number of arrivals")
+    elif options.sustained_workers:
+        parser.error("--sustained-workers requires sustained, standard or all")
     try:
         parent_group = delegated_parent(options.cgroup_parent)
     except (ValueError, OSError) as exc:
@@ -1244,8 +1260,7 @@ def main():
     cells = []
     if options.profile in ("all", "standard", "matrix"):
         cells.extend(("parallel", steps, workers) for steps in (512, 4096) for workers in (1, 2))
-    if options.profile in ("all", "standard", "sustained"):
-        cells.append(("sustained", 512, 2))
+    cells.extend(("sustained", 512, workers) for workers in sustained_workers)
     if options.profile in ("all", "journeys"):
         cells.extend((f"journey-{name}", 256, 2) for name in JOURNEYS)
     elif options.profile in JOURNEYS:

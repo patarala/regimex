@@ -733,6 +733,71 @@ def test_stand_default_fits_single_cpu_affinity(
     assert exit.value.code == 2 and next_check in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("arguments", "counts"),
+    [([], [2]), (["--sustained-workers", "2", "1"], [2, 1])],
+)
+def test_sustained_load_freezes_one_cell_per_worker_count(
+    arguments: list[str], counts: list[int], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("psycopg")
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    main = runpy.run_path(str(scripts / "load_stand.py"))["main"]
+    out = tmp_path / "load"
+    monkeypatch.setattr(
+        sys, "argv", ["load_stand.py", "--profile", "sustained", "--output", str(out), *arguments]
+    )
+    monkeypatch.setitem(main.__globals__, "delegated_parent", lambda _: tmp_path)
+    monkeypatch.setitem(main.__globals__, "installation_config", lambda *args: {})
+    monkeypatch.setitem(main.__globals__, "versions", lambda _: {})
+    monkeypatch.setitem(main.__globals__, "SEEDS", ())
+    workers_seen = []
+
+    @contextmanager
+    def record(*args: object) -> Iterator[None]:
+        yield
+
+    def start(config: Path, _: object, steps: int, workers: int, phase: str) -> None:
+        assert steps == 512 and phase == "sustained"
+        assert json.loads(config.read_text())["planned_cells"] == [
+            f"sustained-512-{count}w" for count in counts
+        ]
+        workers_seen.append(workers)
+
+    monkeypatch.setitem(main.__globals__, "record_cell", record)
+    monkeypatch.setitem(main.__globals__, "start_supervisor", start)
+    main()
+    assert workers_seen == counts
+
+
+@pytest.mark.parametrize(
+    ("profile", "workers", "message"),
+    [
+        ("matrix", ["1"], "requires sustained"),
+        ("sustained", ["1", "1"], "must be distinct"),
+        ("sustained", ["0"], "invalid choice"),
+    ],
+)
+def test_invalid_worker_plans_fail_before_allocating_a_stand(
+    profile: str,
+    workers: list[str],
+    message: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    pytest.importorskip("psycopg")
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    main = runpy.run_path(str(scripts / "load_stand.py"))["main"]
+    monkeypatch.setattr(
+        sys, "argv", ["load_stand.py", "--profile", profile, "--sustained-workers", *workers]
+    )
+    with pytest.raises(SystemExit) as exit:
+        main()
+    assert exit.value.code == 2 and message in capsys.readouterr().err
+
+
 def test_workspace_uses_the_effective_client_affinity_and_restores_the_server_affinity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

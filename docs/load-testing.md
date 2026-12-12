@@ -95,7 +95,7 @@ The default stand runs the matrix and sustained profiles. Select `--profile matr
 | Profile | Workload | Workers |
 |---|---|---:|
 | Matrix | Four simultaneous submissions, one per market. Repeat with 512 and 4,096 steps | 1 and 2 at each size |
-| Sustained | New 512-step submissions at 6/min for two minutes, then allow outstanding jobs to finish | 2 |
+| Sustained | New 512-step submissions at 6/min for two minutes, then allow outstanding jobs to finish | 2 by default |
 
 Matrix and sustained runs reuse four two-instrument exports (seeds 42–45) and an
 immutable model version. The timer starts after snapshot upload and one warm-up.
@@ -123,6 +123,13 @@ The sustained executor schedules arrivals independently of completions. The defa
 sh scripts/load_test.sh --stand --profile sustained --rate-per-minute 12 \
     --duration-seconds 60 --max-vus 16 --bundle release/models/tcn
 ```
+
+To compare worker counts, add `--sustained-workers 1 2`. Each count gets its own
+installation, the same exports and a fresh arrival window, in the order given.
+The option accepts distinct counts from 1 to 8. It applies only to the sustained
+phase of `sustained`, `standard` or `all`. Check the cold and warm timings in
+`comparison.md` before attributing a delay to queueing. Only one analysis
+runs before the timed window, so another worker may still need to load the model.
 
 Choose a whole number of arrivals (`rate × seconds / 60`), up to 100. A documented quota refusal counts separately from a verified result. An exhausted k6 client pool, unexpected HTTP response, incomplete drain, result mismatch or missed threshold fails the run. Compare queue samples from the two halves of the arrival window. Finishing all admitted work during the drain can coexist with a growing queue during arrivals.
 
