@@ -666,6 +666,43 @@ def test_wall_budget_kills_generation_before_any_dataset_is_committed(
         service.get_dataset(principal, "timed-generation")
 
 
+def test_generated_references_must_use_the_expected_decoder(
+    admin: tuple[AdminService, Principal], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from regimex.application import admin_computation, admin_service
+
+    service, principal = admin
+    dataset = imported_dataset(service, principal)
+    spec = ReferenceGenerationSpec(
+        dataset_id=dataset.dataset_id, reference_set_id="fixture-labels", partition="train"
+    )
+    run = service.generate_references(principal, spec, idempotency_key="labels")
+    original_objects = service.analysis_service.store.inventory()
+    returned = False
+
+    def incorrect_child(payload: dict[str, Any], root: Path, **kwargs: object) -> dict[str, Any]:
+        nonlocal returned
+        result = admin_computation.compute(payload, root)
+        document = result["references"]
+        assert isinstance(document, dict) and isinstance(document["semantics"], dict)
+        del document["content_sha256"]
+        document["semantics"]["decoder_version"] = "unexpected/1.0"
+        payload_model = ReferencePayload.model_validate_json(json.dumps(document))
+        result["references"] = seal_reference_set(payload_model).model_dump(mode="json")
+        returned = True
+        return result
+
+    monkeypatch.setattr(admin_service, "supervise_child", incorrect_child)
+    finished = service.run_admin(run.run_id)
+    assert returned
+    assert finished is not None and finished.operation.state == "failed"
+    failure = finished.operation.failure
+    assert failure is not None and failure.code == "invalid_data" and not failure.retryable
+    with pytest.raises(NotFound):
+        service.get_reference_set(principal, spec.reference_set_id)
+    assert service.analysis_service.store.inventory() == original_objects
+
+
 def test_reference_generation_reports_corruption_of_a_registered_snapshot(
     admin: tuple[AdminService, Principal],
 ) -> None:

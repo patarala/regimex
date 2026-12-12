@@ -32,7 +32,7 @@ from regimex.data_catalog import (
     create_snapshot_member,
     validate_reference_membership,
 )
-from regimex.directions import AnalysisConfig, DirectionAnnotations
+from regimex.directions import DECODER_VERSION, AnalysisConfig, DirectionAnnotations
 from regimex.exports import ExportV2
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.market_identity import DRIFT_SOURCE_ID
@@ -230,6 +230,7 @@ class AdminResultCommitter:
             references.reference_set_id != spec.reference_set_id
             or references.partition != spec.partition
             or references.analysis_profile != spec.analysis
+            or references.semantics.decoder_version != DECODER_VERSION
             or references.kind != "automatic"
             or references.policy != spec.saved_policy
         ):
