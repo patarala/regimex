@@ -64,7 +64,7 @@ def prediction_for(
         ),
         architecture_id="fixture",
         implementation_version="1.0",
-        decoder_version="duration-viterbi/1.0",
+        decoder_version=analysis.decoder_version,
         analysis_profile_id="fixture-scale",
         analysis=analysis,
         inference_runtime=runtime,
