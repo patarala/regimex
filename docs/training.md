@@ -17,7 +17,10 @@ link printed by the command. [Terminal workflows](cli.md#find-a-run-started-in-t
    training for calibration. The form keeps any count you have entered.
    Select **Generate datasets**. You can close the tab and
    open its URL on another device, or find it under **Saved preparations**.
-   **Retry stage** resumes a failed or cancelled job using the completed
+   If the connection drops before you receive confirmation, **Retry request**
+   reuses the same preparation ID. Editing the settings switches the button
+   to **Generate datasets** and starts a separate preparation when pressed.
+   **Retry stage** resumes a failed or cancelled job and keeps the completed
    stages. To continue a setup saved by an earlier browser version, select
    **Resume previous preparation** in the browser where you started it.
    Whole experiments stay together in each split. Mixed preparations need at

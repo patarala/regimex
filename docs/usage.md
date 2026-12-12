@@ -13,17 +13,23 @@ export](../src/regimex/web/mixed-market.json) or
 2. Check the run and instrument names, choose a published model and select **Analyze**.
 3. When the job finishes, the preview appears on the result page. **Download
    report** saves an interactive HTML file. **Download JSON** saves intervals,
-   probabilities and statistics.
+   probabilities and statistics. Inside the report, **Download report data**
+   saves a single JSON file with the experiment, result and report metadata.
+   Use the workspace's **Download JSON** for the [command line](cli.md#generate-and-analyze-an-experiment).
 
 The worker continues if you leave the page. Results in **Experiments** have
 links you can copy or open in a separate tab. **Refresh** updates the history,
 published model choices and storage usage. On a phone, the **Experiments** button above the upload
 form takes you to the history. From a result, **New analysis** returns to the
-upload form. If the connection drops during submission, use **Retry
-request**. After a reload, open **Analyses** in the same tab and account and
-choose **Resume analysis** under **New analysis**. When tab storage is
-available, this resends the original request for the saved experiment. If the
-service already accepted it, you get the original analysis and model version.
+upload form.
+
+If the connection drops during submission, choose **Retry request**.
+After a reload, open **Analyses** in the same tab and account. Once the upload
+has been confirmed, the tab can save a pending analysis request. Choose
+**Resume analysis** under **New analysis** to resend it. If the service already
+accepted it, you get the original analysis and model version. If the upload
+itself was interrupted or tab storage was unavailable, check **Experiments**
+first. Reopen the saved experiment or select the original export again.
 To start a separate analysis with the same settings, choose **Forget request**
 and submit again. If processing fails, the result page shows the cause and
 what to try next. Open **Details** for the analysis ID.

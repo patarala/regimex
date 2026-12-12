@@ -55,8 +55,11 @@ With `--input`, the CLI also checks the full source identity, instrument
 definitions, time grid, interval availability and statistics against the
 uploaded export. HTML downloads must identify the requested report attachment
 without conflicting filenames.
-The offline report shows the SHA-256 of the canonical result JSON.
-To compare that hash with `sha256sum`, use the JSON file as downloaded.
+The SHA-256 in the offline report covers the result JSON. To verify the hash
+with `sha256sum` or to build a new report, use **Download JSON** on the
+workspace result page or save the file with the command below. **Download
+report data** inside the HTML includes the original experiment and report
+metadata as well, so the complete file has a different hash.
 
 ```sh
 uv run --locked regimex analyze --analysis-id ANALYSIS_UUID --format json --output var/result.json
