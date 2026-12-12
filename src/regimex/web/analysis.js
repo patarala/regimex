@@ -27,8 +27,14 @@ const POLL_MS = 1500;
 const QUEUED_POLL_MS = 5000;
 
 function validInstruments(ids) {
-  return Array.isArray(ids) && ids.length > 0 && ids.every(id => typeof id === "string" && id.trim()) &&
+  // API identifiers preserve whitespace and count Unicode code points. Exclude lone surrogates.
+  return Array.isArray(ids) && ids.length > 0 && ids.length <= 2 &&
+    ids.every(id => typeof id === "string" && /^\P{Cs}{1,128}$/u.test(id)) &&
     new Set(ids).size === ids.length;
+}
+
+function validStepCount(steps) {
+  return Number.isSafeInteger(steps) && steps >= 1 && steps <= 4096;
 }
 
 function sameModel(pinned, actual) {
@@ -47,7 +53,7 @@ function statusWithGrid(previous, status) {
   const ids = status.instrument_ids ?? [];
   const steps = status.step_count ?? previous?.step_count;
   if (!Array.isArray(ids) || (ids.length && !validInstruments(ids)) ||
-      (steps != null && (!Number.isSafeInteger(steps) || steps < 1)))
+      (steps != null && !validStepCount(steps)))
     throw new Error("The selected analysis has an inconsistent observation grid.");
   const instruments = ids.length ? ids : previous?.instrument_ids ?? [];
   if (!consistentGrid(previous, instruments, steps))
@@ -197,8 +203,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       if (signal.aborted) return;
       const validated = await session.json("/api/v1/validate", {method: "POST", body: input.text, signal});
       if (signal.aborted) return;
-      if (!Number.isSafeInteger(validated?.step_count) || validated.step_count < 1 ||
-          !validInstruments(validated.instrument_ids))
+      if (!validStepCount(validated?.step_count) || !validInstruments(validated.instrument_ids))
         throw new Error("The service did not confirm the export grid. Retry the check.");
       checkExportReceipt(input, validated, true);
       exportInput = input;
@@ -523,10 +528,13 @@ export function createAnalysis({session, models, history, comparison, onStorageC
           (metadata.source_snapshot_id != null && data.source?.snapshot_id !== metadata.source_snapshot_id) ||
           !sameModel(metadata.job.model, data.model))
         throw new Error("The result belongs to a different analysis or experiment. Refresh to try again.");
+      const version = data.analysis?.version;
+      if (!["2.0", "2.1", "2.2", "2.3"].includes(version) ||
+          data.decoder_version !== (version === "2.3" ? "duration-viterbi/1.1" : "duration-viterbi/1.0"))
+        throw new Error("The saved decoder does not match the analysis profile.");
       instruments = Array.isArray(data.instruments) ? data.instruments.map(item => item?.instrument_id) : [];
       steps = data.time_grid?.step_count;
-      if (!Number.isSafeInteger(steps) || steps < 1 || !validInstruments(instruments) ||
-          !consistentGrid(metadata, instruments, steps))
+      if (!validStepCount(steps) || !validInstruments(instruments) || !consistentGrid(metadata, instruments, steps))
         throw new Error("The saved result has an inconsistent observation grid.");
       selection.metadata = {...metadata, instrument_ids: instruments, step_count: steps};
     }

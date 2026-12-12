@@ -338,6 +338,7 @@ function metadata(job, state = "running") {
 function savedResult() {
   return {
     result_version: "2.0", analysis_id: id(1), snapshot_id: id(1000),
+    analysis: {version: "2.2"}, decoder_version: "duration-viterbi/1.0",
     model: {model_version_id: "test-model", bundle_sha256: "a".repeat(64), inference_policy_sha256: "b".repeat(64)},
     instruments: [{instrument_id: "BTC/USD"}], time_grid: {step_count: 12},
     source: {source_id: "exchange", run_id: "run", snapshot_id: "snapshot"},
@@ -820,6 +821,22 @@ test("a late saved-result response cannot install the previous report", async ()
   assert.equal(ui.get("job-state").textContent, "Running");
 });
 
+async function openSavedAnalysis(grid, result) {
+  const ui = await workspace(1);
+  await flush();
+  void ui.select(0);
+  const path = `/api/v1/analyses/${id(1)}`;
+  const status = metadata("finished", "succeeded");
+  status.job.model = savedResult().model;
+  ui.pending(path).reply({...status, run_id: "run", ...grid});
+  await flush();
+  if (result) {
+    ui.pending(path + "/result").reply(result);
+    await flush();
+  }
+  return ui;
+}
+
 test("the saved grid cannot come from an unrelated result when status omits it", async () => {
   for (const change of [
     result => { delete result.analysis_id; },
@@ -828,21 +845,44 @@ test("the saved grid cannot come from an unrelated result when status omits it",
     result => { result.model.inference_policy_sha256 = "f".repeat(64); },
     result => { result.source.run_id = "another-run"; },
   ]) {
-    const ui = await workspace(1);
-    await flush();
-    void ui.select(0);
-    const status = metadata("finished", "succeeded");
-    status.run_id = "run";
-    status.job.model = savedResult().model;
-    ui.pending(`/api/v1/analyses/${id(1)}`).reply(status);
-    await flush();
     const result = savedResult();
     change(result);
-    ui.pending(`/api/v1/analyses/${id(1)}/result`).reply(result);
-    await flush();
+    const ui = await openSavedAnalysis({}, result);
     assert.equal(ui.get("result").hidden, true);
     assert.equal(ui.get("download-report").hidden, true);
     assert.match(ui.get("job-guidance").textContent, /different analysis/);
+  }
+});
+
+test("the saved grid requires the decoder for the recorded analysis profile", async () => {
+  const original = "duration-viterbi/1.0", exact = "duration-viterbi/1.1";
+  for (const [version, decoder_version, valid] of [
+    ["2.0", original, true], ["2.1", original, true], ["2.2", original, true], ["2.3", exact, true],
+    ["2.3", original, false], ["2.2", exact, false], ["2.4", original, false],
+    [undefined, original, false], ["2.2", undefined, false],
+  ]) {
+    const result = {...savedResult(), analysis: {version}, decoder_version};
+    const ui = await openSavedAnalysis({instrument_ids: [], step_count: null}, result);
+    assert.equal(ui.get("result").hidden, !valid, `${version} with ${decoder_version}`);
+    assert.equal(ui.get("download-report").hidden, !valid);
+    if (!valid) assert.match(ui.get("job-guidance").textContent, /decoder/);
+  }
+});
+
+test("status and saved results enforce the same grid limits and preserve instrument IDs", async () => {
+  for (const [ids, steps, valid] of [
+    [[" ", "💹".repeat(128)], 4096, true], [["A"], 4097, false], [["A", "B", "C"], 1, false],
+    [["A", "A"], 1, false], [[""], 1, false], [["💹".repeat(129)], 1, false], [["\ud800"], 1, false],
+  ]) {
+    const status = await openSavedAnalysis({instrument_ids: ids, step_count: steps});
+    const result = await openSavedAnalysis({}, {...savedResult(), time_grid: {step_count: steps},
+      instruments: ids.map(instrument_id => ({instrument_id}))});
+    for (const ui of [status, result]) {
+      assert.equal(ui.get("result").hidden, !valid, JSON.stringify({ids, steps}));
+      assert.equal(ui.get("download-report").hidden, !valid);
+      if (valid) assert.equal(ui.get("result-summary").children[0].children[1].textContent, ids.join(", "));
+      else assert.match(ui.get("job-guidance").textContent, /observation grid/);
+    }
   }
 });
 
@@ -2983,13 +3023,16 @@ test("a quota-paused batch resumes when its accepted analysis was deleted betwee
 test("an invalid export check cannot enable submission", async () => {
   const ui = await workspace(0);
   await flush();
-  void ui.get("try-example").click();
-  ui.pending("/examples/mixed-market.json").reply('{"schema_version":"2.1"}');
-  await flush();
-  ui.pending("/api/v1/validate").reply({instrument_ids: []});
-  await flush();
-  assert.equal(ui.get("classify").disabled, true);
-  assert.equal(ui.get("retry-validation").hidden, false);
+  for (const grid of [{instrument_ids: []}, {instrument_ids: ["A"], step_count: 4097},
+    {instrument_ids: ["A", "B", "C"], step_count: 12}]) {
+    void ui.get("try-example").click();
+    ui.pending("/examples/mixed-market.json").reply('{"schema_version":"2.1"}');
+    await flush();
+    ui.pending("/api/v1/validate").reply(grid);
+    await flush();
+    assert.equal(ui.get("classify").disabled, true);
+    assert.equal(ui.get("retry-validation").hidden, false);
+  }
 });
 
 test("incomplete upload receipts keep a batch resumable before admission", async () => {
