@@ -349,6 +349,7 @@ test("experiment deletion requires review and blocks referenced data", async () 
   assert.equal(ui.get("deletion-confirm").disabled, true);
   ui.pending(`/api/v1/experiments/${id(1000)}/deletion-preview`).reply(plan);
   await flush();
+  assert.ok(ui.get("deletion-summary").textContent.includes(plan.target_id));
   assert.match(ui.get("deletion-summary").textContent, /1 experiment and 1 analysis/);
   assert.match(ui.get("deletion-storage").textContent, /1 KiB/);
   assert.equal(ui.get("deletion-blockers").children[0].textContent, plan.blockers[0].message);
@@ -370,6 +371,7 @@ test("deletion keeps quota charged while cleanup is pending and retries the revi
   void ui.get("delete-analysis").click();
   ui.pending(`/api/v1/analyses/${id(1)}/deletion-preview`).reply(plan);
   await flush();
+  assert.ok(ui.get("deletion-summary").textContent.includes(plan.target_id));
   ui.state.holdStorage = true;
   void ui.get("deletion-confirm").click();
   const apply = ui.pending(`/api/v1/deletions/${plan.plan_id}`);
@@ -1850,6 +1852,35 @@ test("late child pages cannot populate a different experiment page", async () =>
   assert.equal(ui.rows()[0], id(50));
 });
 
+test("experiment actions distinguish a confirmed rename even if the list refresh fails", async () => {
+  const ui = await workspace(2);
+  await flush();
+  const [first, second] = ui.get("history-list").children;
+  ui.state.names.set(id(1000), {display_name: "Morning  market", revision: 1});
+  await ui.get("refresh-analyses").click();
+  await byClass(second, "experiment-rename").click();
+  const editor = byClass(second, "experiment-name");
+  editor.children[0].children[0].value = "Morning market";
+  ui.state.holdHistory = true;
+  void editor.emit("submit", {preventDefault() {}});
+  ui.pending(`/api/v1/experiments/${id(1001)}/name`).reply({
+    snapshot_id: id(1001), display_name: "Morning market", revision: 1,
+  });
+  await flush();
+  ui.pending("/api/v1/experiments?limit=21&offset=0").reply({}, 503);
+  await flush();
+  for (const [card, run] of [[first, "run-1"], [second, "run-2"]]) {
+    assert.equal(byClass(card, "history-run").textContent, "Run " + run);
+    for (const control of ["open", "expand", "rename", "delete"]) {
+      const label = byClass(card, "experiment-" + control).getAttribute("aria-label");
+      assert.ok(label.endsWith(" · Run " + run));
+    }
+  }
+  ui.state.holdHistory = false;
+  await ui.get("refresh-analyses").click();
+  assert.equal(byClass(second, "history-run").textContent, "Run run-2");
+});
+
 test("renames freeze the submitted name and revision and can clear a custom name", async () => {
   const ui = await workspace(1);
   await flush();
@@ -3014,7 +3045,7 @@ test("progress cursors belong to their own training run even when attempt number
   assert.equal(pages.at(-1), "/second?attempt=1&after=0");
 });
 
-test("deletion receipts with the same short ID have distinct accessible targets", async () => {
+test("deletion receipts with matching UUID endings identify each target through cleanup", async () => {
   const ui = await workspace();
   await flush();
   ui.state.holdDeletions = true;
@@ -3023,8 +3054,14 @@ test("deletion receipts with the same short ID have distinct accessible targets"
   ui.pending("/api/v1/deletions?limit=21&offset=0").reply({items: [deletionReceipt(first, "pending"), deletionReceipt(second, "pending")]});
   await flush();
   const buttons = ui.get("pending-deletion-list").children.map(row => row.children[0]);
+  assert.notEqual(buttons[0].textContent, buttons[1].textContent);
+  assert.match(buttons[1].textContent, /f0000000…/);
   assert.match(buttons[0].getAttribute("aria-label"), new RegExp(first.target_id));
   assert.match(buttons[1].getAttribute("aria-label"), new RegExp(second.target_id));
+  void buttons[1].click();
+  ui.pending(`/api/v1/deletions/${second.plan_id}`).reply(deletionReceipt(second, "pending"));
+  await flush();
+  assert.ok(ui.get("deletion-summary").textContent.includes(second.target_id));
 });
 
 test("pending deletions recover a previous page after cleanup finishes during pagination", async () => {

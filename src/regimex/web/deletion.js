@@ -1,5 +1,6 @@
 import {$, notice} from "./ui.js";
 import {bytes} from "./storage.js";
+import {shortRecordId} from "./record-id.js";
 
 const PAGE_SIZE = 20;
 const ROOT = "/api/v1/deletions";
@@ -10,6 +11,10 @@ const targets = {
   experiment: {label: "Experiment", title: "Delete experiment", path: id => `experiments/${id}`},
   model_weights: {label: "Model weights", title: "Delete model weights", path: id => `training-runs/${id}/weights`},
 };
+
+function describeTarget(target) {
+  return target.title && target.title !== target.id ? `${target.title} · ${target.id}` : target.id;
+}
 
 function counts(value) {
   if (value.target_kind === "model_weights") return "model weights";
@@ -64,7 +69,7 @@ export function createDeletion({session, onApplied}) {
       pending: null, confirmed: false, uncertain: false};
     selection = value;
     $("deletion-title").textContent = targets[target.kind].title;
-    $("deletion-summary").textContent = target.title || target.id;
+    $("deletion-summary").textContent = describeTarget(target);
     $("deletion-storage").hidden = true;
     $("deletion-blockers").hidden = true;
     $("deletion-blockers").replaceChildren();
@@ -85,8 +90,7 @@ export function createDeletion({session, onApplied}) {
   function renderPlan(value) {
     const plan = value.plan;
     const weights = plan.target_kind === "model_weights";
-    $("deletion-summary").textContent = weights ? value.target.title || value.target.id
-      : `${value.target.title || value.target.id} · ${counts(plan)}`;
+    $("deletion-summary").textContent = describeTarget(value.target) + (weights ? "" : ` · ${counts(plan)}`);
     $("deletion-storage").hidden = false;
     $("deletion-storage").textContent = plan.object_count
       ? `${bytes(plan.size_bytes)} will be released after the stored files are removed.`
@@ -182,7 +186,7 @@ export function createDeletion({session, onApplied}) {
     if (receipt.state === "completed") {
       if (value.viewReceipt) {
         $("deletion-title").textContent = "Deletion complete";
-        $("deletion-summary").textContent = value.target.title || value.target.id;
+        $("deletion-summary").textContent = describeTarget(value.target);
         $("deletion-storage").hidden = false;
         $("deletion-storage").textContent = `${bytes(receipt.reclaimed_bytes)} released.`;
         $("deletion-status").textContent = "";
@@ -201,8 +205,9 @@ export function createDeletion({session, onApplied}) {
     }
     $("deletion-title").textContent = "Deletion needs cleanup";
     const weights = receipt.target_kind === "model_weights";
-    $("deletion-summary").textContent = weights ? "Model weights are unavailable. The training run is still saved."
+    const outcome = weights ? "Model weights are unavailable. The training run is still saved."
       : `${counts(receipt)} removed from history.`;
+    $("deletion-summary").textContent = `${describeTarget(value.target)} · ${outcome}`;
     $("deletion-storage").hidden = false;
     $("deletion-storage").textContent = weights ? `${bytes(receipt.pending_bytes)} waiting for cleanup.`
       : `${bytes(receipt.pending_bytes)} still counts toward your storage limit.`;
@@ -327,7 +332,9 @@ export function createDeletion({session, onApplied}) {
         button.type = "button";
         button.dataset.deletionId = receipt.deletion_id;
         button.className = "quiet";
-        button.textContent = `${targets[receipt.target_kind].label} ${receipt.target_id.slice(-8)} · ${bytes(receipt.pending_bytes)} pending`;
+        const peers = items.filter(other => other.target_kind === receipt.target_kind);
+        const id = shortRecordId(receipt.target_id, peers.map(other => other.target_id));
+        button.textContent = `${targets[receipt.target_kind].label} ${id} · ${bytes(receipt.pending_bytes)} pending`;
         button.title = receipt.target_id;
         button.setAttribute("aria-label", `${button.textContent}. ${receipt.target_id}`);
         button.addEventListener("click", () => {

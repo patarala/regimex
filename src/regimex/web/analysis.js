@@ -152,12 +152,12 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     models.updateActions();
   }
 
-  function chooseExperiment(experiment) {
+  function chooseExperiment(experiment, snapshotLabel) {
     if (!prepareInput()) return;
     snapshot = experiment;
     $("export-file").value = "";
     showInput(experiment.display_name || experiment.run_id, ["Saved experiment",
-      experiment.display_name && experiment.run_id,
+      experiment.display_name && experiment.run_id, snapshotLabel,
       experiment.step_count != null && `${experiment.step_count.toLocaleString()} steps`,
       experiment.instrument_ids.join(", ")]);
     $("file-name").focus();

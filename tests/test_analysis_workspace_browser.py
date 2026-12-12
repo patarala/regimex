@@ -218,6 +218,76 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
         page.close()
 
 
+@pytest.mark.parametrize("width", [320, 375])
+def test_identical_experiments_remain_distinct_through_deletion_review(
+    browser: Any, width: int
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    first, second = str(UUID(int=80)), "abcd1234-0000-0000-0000-000000000050"
+    experiments = [
+        {
+            "snapshot_id": snapshot,
+            "run_id": "morning",
+            "instrument_ids": ["BTC/USD"],
+            "created_at": "2026-03-03T08:13:27Z",
+            "analysis_count": 0,
+            "matching_analysis_count": 0,
+        }
+        for snapshot in (first, second)
+    ]
+    page = browser.new_page(viewport={"width": width, "height": 720})
+    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
+    page.route("**/api/v1/experiments?*", lambda r: r.fulfill(json={"items": experiments}))
+    page.route(
+        f"**/api/v1/experiments/{second}/deletion-preview",
+        lambda r: r.fulfill(
+            json={
+                "target_kind": "experiment",
+                "target_id": second,
+                "plan_id": str(UUID(int=81)),
+                "sha256": "a" * 64,
+                "expires_at": "2099-01-01T00:00:00Z",
+                "experiment_count": 1,
+                "analysis_count": 0,
+                "object_count": 1,
+                "size_bytes": 100,
+                "blockers": [],
+            }
+        ),
+    )
+    try:
+        page.goto(ORIGIN)
+        cards = page.locator(".experiment-open")
+        expect(cards).to_have_count(2)
+        assert len(set(cards.all_inner_texts())) == 2
+        setup = page.get_by_role("button", name="Set up analysis of BTC/USD")
+        context = "BTC/USD · Run morning · #abcd1234…"
+        expect(setup.last).to_have_accessible_name(f"Set up analysis of {context}")
+        setup.last.press("Enter")
+        expect(page.locator("#file-summary")).to_contain_text("#abcd1234…")
+        manage = page.locator(".experiment-management > summary").last
+        expect(manage).to_have_accessible_name(f"Manage {context}")
+        manage.press("Enter")
+        delete = page.get_by_role("button", name="Delete experiment")
+        expect(delete).to_have_accessible_name(f"Delete experiment {context}")
+        delete.press("Enter")
+        dialog = page.get_by_role("dialog")
+        expect(dialog.get_by_role("button", name="Delete", exact=True)).to_be_enabled()
+        expect(dialog).to_contain_text(second)
+        expect(dialog).not_to_contain_text(first)
+        expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()
+        assert dialog.evaluate("node => node.scrollWidth <= node.clientWidth")
+        page.keyboard.press("Escape")
+        expect(delete).to_be_focused()
+        experiments.pop(0)
+        page.locator("#refresh-analyses").press("Enter")
+        expect(cards).to_have_count(1)
+        expect(setup).to_have_accessible_name("Set up analysis of BTC/USD")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    finally:
+        page.close()
+
+
 def test_reload_recovers_only_the_owners_original_analysis(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     snapshot, previous, first, second = (str(UUID(int=n)) for n in range(31, 35))

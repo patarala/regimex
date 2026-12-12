@@ -102,6 +102,11 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
     return history(offset).catch(() => {});
   }
 
+  function labelExperiments() {
+    // Include confirmed edits even if the follow-up list request fails or returns older names.
+    const page = Array.from(records.values(), record => record.experiment);
+    for (const record of records.values()) record.labelExperiment(page);
+  }
   function renderHistory() {
     const focused = document.activeElement;
     const scrollTop = $("history-list").scrollTop;
@@ -112,7 +117,7 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
       else {
         record = createExperimentHistory({session, experiment: item,
           filters: {q: historyQuery, state: historyState}, getSelection, openAnalysis, chooseExperiment,
-          compareAnalyses, deleteExperiment,
+          compareAnalyses, deleteExperiment, labelExperiments,
           isActive: () => records.get(item.snapshot_id) === record,
           refresh: history,
         });
@@ -121,6 +126,7 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
     }
     for (const [id, record] of records) if (!next.has(id)) record.stopReading();
     records = next;
+    labelExperiments();
     const list = $("history-list");
     const nodes = [...records.values()].map(record => record.node);
     if (nodes.length !== list.children.length || nodes.some((node, i) => node !== list.children[i])) {

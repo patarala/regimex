@@ -4,6 +4,15 @@ import {shortRecordId} from "./record-id.js";
 
 const PAGE_SIZE = 20;
 
+function title(experiment) {
+  return experiment.display_name || experiment.instrument_ids.join(", ") || "Market experiment";
+}
+
+// Two names can look identical after the browser collapses spaces.
+function visibleText(text) {
+  return text.normalize("NFC").trim().replace(/\s+/g, " ");
+}
+
 function element(tag, className = "", text = "") {
   const node = document.createElement(tag);
   node.className = className;
@@ -18,7 +27,7 @@ function button(className, text) {
 }
 
 export function createExperimentHistory({session, experiment, filters, isActive, getSelection,
-  openAnalysis, chooseExperiment, compareAnalyses, deleteExperiment, refresh}) {
+  openAnalysis, chooseExperiment, compareAnalyses, deleteExperiment, refresh, labelExperiments}) {
   let value = experiment;
   let pageRequest = null;
   let offset = 0;
@@ -50,15 +59,17 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   name.setAttribute("dir", "auto");
   const model = element("span");
   const instruments = element("span", "history-instruments");
+  const context = element("span", "history-run");
+  let snapshotLabel = "";
   const date = element("time");
   const state = element("span", "history-state");
-  latest.append(name, model, instruments, date, state);
+  latest.append(name, model, instruments, context, date, state);
 
   const tools = element("div", "experiment-tools");
   const expand = button("quiet experiment-expand", "");
   const setup = button("quiet experiment-setup", "Set up analysis");
   setup.addEventListener("click", () => {
-    if (isActive() && !value.latest_analysis) chooseExperiment(value);
+    if (isActive() && !value.latest_analysis) chooseExperiment(value, snapshotLabel);
   });
   const rename = button("quiet experiment-rename", "Rename");
   const remove = button("quiet delete-action experiment-delete", "Delete experiment");
@@ -68,7 +79,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   manageActions.append(rename, remove);
   management.append(manage, manageActions);
   remove.addEventListener("click", () => {
-    if (isActive()) return deleteExperiment(value.snapshot_id, title());
+    if (isActive()) return deleteExperiment(value.snapshot_id, title(value));
   });
   tools.append(expand, setup, management);
   const editor = element("form", "experiment-name");
@@ -117,8 +128,24 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   runs.append(selectionActions, chosen, list, runStatus, pages);
   node.append(latest, tools, editor, runs);
 
-  function title() {
-    return value.display_name || value.instrument_ids.join(", ") || "Market experiment";
+  function labelExperiment(page) {
+    const displayed = visibleText(title(value));
+    const peers = page.filter(other => visibleText(title(other)) === displayed);
+    const run = visibleText(value.run_id);
+    const sameRun = peers.filter(other => visibleText(other.run_id) === run);
+    snapshotLabel = sameRun.length > 1
+      ? "#" + shortRecordId(value.snapshot_id, sameRun.map(other => other.snapshot_id)) : "";
+    context.hidden = peers.length < 2;
+    context.textContent = context.hidden ? "" : [`Run ${run}`, snapshotLabel].filter(Boolean).join(" · ");
+    labelActions();
+  }
+  function labelActions() {
+    const label = [title(value), context.textContent].filter(Boolean).join(" · ");
+    latest.setAttribute("aria-label", value.latest_analysis ? `Open latest analysis of ${label}` : label);
+    setup.setAttribute("aria-label", "Set up analysis of " + label);
+    expand.setAttribute("aria-label", expand.textContent + " for " + label);
+    for (const action of [manage, rename, remove])
+      action.setAttribute("aria-label", action.textContent + " " + label);
   }
   function update(nextValue) {
     // A list request started before a rename must not restore its older name.
@@ -126,8 +153,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       nextValue = {...nextValue, display_name: value.display_name, name_revision: value.name_revision};
     value = nextValue;
     const analysis = value.latest_analysis;
-    name.textContent = title();
-    manage.setAttribute("aria-label", "Manage " + title());
+    name.textContent = title(value);
     instruments.textContent = value.display_name ? value.instrument_ids.join(", ") : "";
     model.textContent = analysis ? analysis.job.model?.model_version_id || "Model unavailable"
       : value.analysis_count ? "Latest analysis unavailable" : "No analyses";
@@ -138,13 +164,12 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     state.textContent = analysis ? analysisStateLabel(analysis.job.state) : "";
     linkToAnalysis(latest, analysis?.analysis_id);
     latest.title = analysis ? `Open latest analysis · ${value.run_id}` : value.run_id;
-    latest.setAttribute("aria-label", analysis ? `Open latest analysis of ${title()}` : title());
     const count = value.matching_analysis_count === value.analysis_count
       ? value.analysis_count : `${value.matching_analysis_count} of ${value.analysis_count}`;
     expand.textContent = `${runs.hidden ? "Show" : "Hide"} ${count} ${value.analysis_count === 1 ? "analysis" : "analyses"}`;
     expand.hidden = value.analysis_count === 0;
     setup.hidden = Boolean(value.analysis_count);
-    setup.setAttribute("aria-label", "Set up analysis of " + title());
+    labelActions();
     if (!value.analysis_count) {
       stopReading();
       items = [];
@@ -350,6 +375,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
           saved.display_name !== body.display_name)
         throw new Error("The service did not confirm this name. Refresh the experiment history and try again.");
       update({...value, display_name: saved.display_name, name_revision: saved.revision});
+      labelExperiments();
       if (editor.contains(document.activeElement)) rename.focus();
       editor.hidden = true;
       await refresh().catch((error) => {
@@ -385,5 +411,6 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       matching_analysis_count: Math.max(0, value.matching_analysis_count - 1)});
     renderRuns();
   }
-  return {node, update, observe, markSelected, refreshRuns, forgetAnalysis, stopReading};
+  return {node, update, get experiment() { return value; }, labelExperiment, observe, markSelected,
+    refreshRuns, forgetAnalysis, stopReading};
 }

@@ -90,6 +90,7 @@ def test_discard_weights_and_resume_cleanup_with_metrics_and_evaluation(browser:
         expect(confirm).to_be_disabled()
         expect(archive).to_be_hidden()
         expect(dialog).to_contain_text("An evaluation is still running.")
+        expect(dialog).to_contain_text(RUN_ID)
         plan["blockers"] = []
         dialog.get_by_role("button", name="Refresh preview").press("Enter")
         expect(dialog).to_contain_text("8 KiB")
@@ -119,6 +120,7 @@ def test_discard_weights_and_resume_cleanup_with_metrics_and_evaluation(browser:
         expect(page.locator(".evaluation-summary")).to_be_visible()
         page.get_by_role("button", name="View deletion receipt").press("Enter")
         expect(dialog).to_contain_text("Deletion complete")
+        expect(dialog).to_contain_text(RUN_ID)
         expect(dialog).to_contain_text("8 KiB released.")
         assert len(submissions) == 2
     finally:

@@ -16,7 +16,7 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
     getBusy: () => analysis.busy, getUploadReady: () => analysis.uploadReady,
     getBatchLocked: () => analysis.batchLocked});
   const history = createHistory({session, getSelection, openAnalysis: (id) => analysis.open(id),
-    chooseExperiment: experiment => analysis.chooseExperiment(experiment),
+    chooseExperiment: (experiment, snapshotLabel) => analysis.chooseExperiment(experiment, snapshotLabel),
     deleteExperiment: (id, title) => deletion.open("experiment", id, title),
     compareAnalyses: (first, second) => {
       const opening = openComparison(first.analysis_id, second.analysis_id);
