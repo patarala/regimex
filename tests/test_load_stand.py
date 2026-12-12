@@ -759,6 +759,51 @@ def test_workspace_uses_the_effective_client_affinity_and_restores_the_server_af
     assert affinity == {0, 1}
 
 
+def test_disposable_http_ignores_proxies_and_rejects_redirects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from email.message import Message
+    from importlib import import_module
+    from unittest.mock import Mock
+    from urllib.error import HTTPError
+    from urllib.request import HTTPHandler, Request
+
+    pytest.importorskip("psycopg")
+    destinations = []
+
+    def redirect(_handler: HTTPHandler, request: Request) -> Mock:
+        destinations.append((request.host, request.selector))
+        headers = Message()
+        headers["Location"] = "http://redirect.invalid/elsewhere"
+        response = Mock(code=302, msg="Found")
+        response.info.return_value = headers
+        return response
+
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    monkeypatch.delitem(sys.modules, "load_stand", raising=False)
+    monkeypatch.setattr(HTTPHandler, "http_open", redirect)
+    monkeypatch.setenv("http_proxy", "http://proxy.invalid:8080")
+    for key in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(key, raising=False)
+    stand = import_module("load_stand")
+    workspace = runpy.run_path(str(scripts / "load_workspace.py"))
+    origin = "http://127.0.0.1:8123"
+    with pytest.raises(HTTPError, match="302") as health:
+        stand.loopback_request(origin + "/health/models", timeout=2)
+    with pytest.raises(HTTPError, match="302") as sign_in:
+        workspace["sign_in"](origin, "fixture-owner", "fixture-token")
+    for failed in (health, sign_in):
+        assert isinstance(failed.value.fp, Mock)
+        failed.value.fp.close.assert_called_once()
+    with pytest.raises(ValueError, match="loopback"):
+        stand.loopback_request("http://nonlocal.invalid:8123/health/models", timeout=2)
+    assert destinations == [
+        ("127.0.0.1:8123", "/health/models"),
+        ("127.0.0.1:8123", "/api/v1/session"),
+    ]
+
+
 def test_workspace_requires_distinct_completed_users_and_fresh_jobs(tmp_path: Path) -> None:
     scripts = Path(__file__).resolve().parents[1] / "scripts"
     verify = runpy.run_path(str(scripts / "load_workspace.py"))["verify_completions"]

@@ -20,7 +20,8 @@ from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from pathlib import Path
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
 
 import psycopg
@@ -66,6 +67,29 @@ def clean_env():
         "OMP_NUM_THREADS": "1",
         "MKL_NUM_THREADS": "1",
     }
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+# The driver still has the caller's environment. Keep the health probe and
+# credentialed fixture requests on the disposable API even with HTTP_PROXY set.
+_DIRECT = build_opener(ProxyHandler({}), _NoRedirect())
+
+
+def loopback_request(request, *, timeout):
+    if isinstance(request, str):
+        request = Request(request)
+    if request.type != "http" or not re.fullmatch(r"127\.0\.0\.1:[0-9]+", request.host):
+        raise ValueError("The disposable service requires an IPv4 loopback endpoint")
+    try:
+        return _DIRECT.open(request, timeout=timeout)
+    except HTTPError as error:
+        # A failed readiness probe owns the open response until it is closed.
+        error.close()
+        raise
 
 
 def once(command, env, log, timeout=120):
@@ -574,7 +598,7 @@ def disposable_services(config, scratch, cell, workers, *, users=()):
             )
 
         def ready():
-            with urlopen(origin + "/health/models", timeout=2) as response:
+            with loopback_request(origin + "/health/models", timeout=2) as response:
                 if not json.load(response)["deployment_configured"]:
                     return False
             with psycopg.connect(dsn, connect_timeout=2) as connection:

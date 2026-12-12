@@ -11,7 +11,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.request import Request, urlopen
+from urllib.request import Request
 from uuid import UUID
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,12 +43,14 @@ def on_cpus(requested):
 
 
 def sign_in(origin, owner, token):
+    from load_stand import loopback_request
+
     request = Request(
         f"{origin}/api/v1/session",
         data=json.dumps({"token": token}).encode(),
         headers={"Origin": origin, "Content-Type": "application/json"},
     )
-    with urlopen(request, timeout=15) as response:
+    with loopback_request(request, timeout=15) as response:
         cookie = response.headers["Set-Cookie"].split(";", 1)[0]
         session = json.load(response)
     if session["principal"] != {"owner_id": owner, "role": "user"}:
@@ -58,7 +60,7 @@ def sign_in(origin, owner, token):
 
 def prepare_users(count, env, scratch, out):
     """Populate owner-scoped histories before the timed browser workload starts."""
-    from load_stand import save
+    from load_stand import loopback_request, save
 
     from regimex.infrastructure.database import DatabaseRepository
     from regimex.market_export import sample_snapshot
@@ -82,7 +84,7 @@ def prepare_users(count, env, scratch, out):
             "Content-Type": "application/json",
         }
         upload = Request(f"{origin}/api/v1/snapshots", data=raw, headers=headers)
-        with urlopen(upload, timeout=15) as response:
+        with loopback_request(upload, timeout=15) as response:
             snapshot = json.load(response)
             if response.status != 201 or snapshot["content_sha256"] != sample.content_sha256:
                 raise ValueError("The saved snapshot differs from the prepared input")
@@ -96,7 +98,7 @@ def prepare_users(count, env, scratch, out):
             ).encode(),
             headers={**headers, "Idempotency-Key": "prior-analysis"},
         )
-        with urlopen(submit, timeout=15) as response:
+        with loopback_request(submit, timeout=15) as response:
             anchor = json.load(response)
             if response.status != 202 or anchor["snapshot_id"] != snapshot["snapshot_id"]:
                 raise ValueError("The prepared job references a different snapshot")
@@ -120,7 +122,7 @@ def prepare_users(count, env, scratch, out):
             headers={"Authorization": f"Bearer {token}"},
         )
         while time.monotonic() < deadline:
-            with urlopen(status, timeout=15) as response:
+            with loopback_request(status, timeout=15) as response:
                 view = json.load(response)
             if (
                 view["analysis_id"] != user["analysis"]

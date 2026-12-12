@@ -7,7 +7,8 @@ To measure a running Compose or source deployment, [point k6 at a dedicated test
 Run the signed-in workspace workload from a Linux source checkout with PostgreSQL
 16 and k6 installed. Set `REGIMEX_PG_BINDIR` if the PostgreSQL binaries are
 outside `PATH`. Supply a published model bundle. The command starts a temporary
-loopback installation using the service's default HTTP limits.
+loopback installation using the service's default HTTP limits. Its health
+probes and fixture requests bypass system proxies and reject HTTP redirects.
 
 ```sh
 sh scripts/load_test.sh --workspace --users 100 --duration-seconds 120 \
