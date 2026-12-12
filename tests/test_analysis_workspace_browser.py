@@ -288,6 +288,69 @@ def test_identical_experiments_remain_distinct_through_deletion_review(
         page.close()
 
 
+def test_unconfirmed_analyses_stay_identifiable_on_a_phone(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    first, second, result = (str(UUID(int=n)) for n in range(90, 93))
+    snapshots = {
+        first: str(UUID(int=93)),
+        second: "abcd1234-0000-0000-0000-00000000005d",
+    }
+    posts: list[tuple[str, str]] = []
+    title = "run-" + "z" * 116
+
+    def metadata(route: Any) -> None:
+        analysis = route.request.url.rsplit("/", 1)[1]
+        route.fulfill(
+            json={
+                "analysis_id": analysis,
+                "snapshot_id": snapshots.get(analysis, snapshots[second]),
+                "run_id": title,
+                "job": {"state": "failed", "model": {"model_version_id": PREVIOUS}},
+            }
+        )
+
+    def submit(route: Any) -> None:
+        posts.append((route.request.headers["idempotency-key"], route.request.post_data))
+        if len(posts) <= 2:
+            route.abort()
+        else:
+            route.fulfill(status=202, json={"analysis_id": result})
+
+    page = browser.new_page(viewport={"width": 320, "height": 720})
+    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
+    page.route("**/api/v1/analyses/*", metadata)
+    page.route("**/api/v1/analyses", submit)
+    try:
+        for analysis in (first, second):
+            page.goto(f"{ORIGIN}/?analysis={analysis}")
+            page.get_by_role("button", name="Run again").press("Enter")
+            expect(page.locator("#job-guidance")).to_contain_text("Could not connect")
+        page.goto(ORIGIN)
+        resume = page.get_by_role("button", name="Resume analysis")
+        forget = page.get_by_role("button", name="Forget request")
+        expect(resume).to_have_count(2)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert len(set(resume.all_inner_texts())) == 2
+        expect(resume.last).to_contain_text("Experiment #abcd1234…")
+        expect(forget.last).to_have_accessible_name(
+            f"Forget request for {title} · {PREVIOUS} · Experiment #abcd1234…"
+        )
+        resume.last.focus()
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(resume.last).to_be_focused()
+        resume.last.press("Enter")
+        expect(page).to_have_url(f"{ORIGIN}/?analysis={result}")
+        assert len(posts) == 3 and posts[0] != posts[1] == posts[2]
+        expect(resume).to_have_count(1)
+        page.once("dialog", lambda dialog: dialog.accept())
+        forget.press("Enter")
+        expect(resume).to_have_count(0)
+        expect(page.locator("#upload-title")).to_be_focused()
+        expect(page).to_have_url(f"{ORIGIN}/?analysis={result}")
+    finally:
+        page.close()
+
+
 def test_reload_recovers_only_the_owners_original_analysis(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     snapshot, previous, first, second = (str(UUID(int=n)) for n in range(31, 35))

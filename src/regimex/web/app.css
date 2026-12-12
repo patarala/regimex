@@ -663,6 +663,30 @@ p {
   gap: 10px;
   margin-top: 20px;
 }
+#analysis-unconfirmed {
+  margin-bottom: 20px;
+}
+#analysis-unconfirmed button,
+#training-unconfirmed button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+#training-unconfirmed button {
+  display: block;
+}
+#training-unconfirmed details + button {
+  margin-top: 8px;
+}
+#training-unconfirmed details {
+  margin-top: 6px;
+  font-size: 13px;
+}
+#training-unconfirmed pre {
+  max-height: 16rem;
+  overflow: auto;
+  white-space: pre-wrap;
+}
 .job-actions:has(> [hidden]):not(:has(> :not([hidden]))) {
   display: none;
 }

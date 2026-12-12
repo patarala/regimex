@@ -2501,6 +2501,24 @@ test("reloading during batch admission recovers that file without resending the 
   assert.equal(reopened.calls.some(call => call.url === "/api/v1/snapshots"), false);
 });
 
+test("recovered batch rows for the same file and snapshot keep distinct request keys", async () => {
+  const body = JSON.stringify({snapshot_id: id(1234), model_version_id: "tcn-1"});
+  const first = {body, label: "market.json", batch: true, key: id(90)};
+  const second = {...first, key: first.key.replace(/^00000000/, "aabbccdd")};
+  const sessionStorage = {getItem: key => key === "regimex.analysis-submissions.v1.test-owner"
+    ? JSON.stringify([first, second]) : null};
+  const ui = await workspace(0, {sessionStorage});
+  await flush();
+  const [, a, b] = ui.get("analysis-unconfirmed").children;
+  assert.notEqual(a.children[0].textContent, b.children[0].textContent);
+  assert.match(b.children[0].textContent, /Request #aabbccdd…/);
+  assert.match(b.children[1].getAttribute("aria-label"), /Request #aabbccdd…/);
+  void b.children[0].click();
+  const resumed = ui.pending("/api/v1/analyses");
+  assert.equal(resumed.options.body, body);
+  assert.equal(resumed.options.headers["Idempotency-Key"], second.key);
+});
+
 test("retrying one failed file leaves the other failed analysis available", async () => {
   const ui = await workspace();
   await flush();

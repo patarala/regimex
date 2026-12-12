@@ -4,7 +4,7 @@ import {createFinalBenchmark} from "./training-benchmark.js";
 import {createTrainingMetrics} from "./training-metrics.js";
 import {createTrainingAttempts} from "./training-attempts.js";
 import {createTrainingSubmissions} from "./training-submission.js";
-import {checkSubmissionReady, recordSubmissionError} from "./submission-recovery.js";
+import {checkSubmissionReady, labelSubmissions, recordSubmissionError} from "./submission-recovery.js";
 import {createTrainingProgress} from "./training-progress.js";
 import {createRunArchive, finished} from "./training-archive.js";
 import {architectureName} from "./training-architectures.js";
@@ -432,14 +432,22 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       if (!submissions.persistsOnReload(owner)) hint += " Tab storage is unavailable. Resume before reloading.";
       container.append(element("p", hint));
     }
-    for (const record of records) {
-      const request = JSON.parse(record.body);
-      const title = request.display_name || request.architecture_id;
-      const button = element("button", "Resume submission" + (title ? " · " + title : ""), "quiet");
+    const rows = labelSubmissions(records, request =>
+      typeof request.display_name === "string" && request.display_name || request.architecture_id);
+    for (const {record, label} of rows) {
+      const button = element("button", "Resume submission · " + label, "quiet");
       button.type = "button";
       button.disabled = busy;
       button.addEventListener("click", () => submitDraft(record));
       container.append(button);
+      if (rows.length > 1) {
+        const review = element("details");
+        const summary = element("summary", "Review settings");
+        summary.setAttribute("aria-label", "Review settings for " + label);
+        // The stored JSON retains numeric literals that a parse/serialize round trip can change.
+        review.append(summary, element("pre", record.body));
+        container.append(review);
+      }
     }
   }
 

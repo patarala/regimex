@@ -1434,6 +1434,48 @@ def test_training_retries_respect_the_server_delay_across_reload(browser: Any, s
         page.close()
 
 
+def test_unconfirmed_training_requests_with_the_same_name_replay_the_selected_settings(
+    browser: Any,
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    requests: list[tuple[str, str]] = []
+
+    def submit(route: Any) -> None:
+        requests.append((route.request.headers["idempotency-key"], route.request.post_data))
+        if len(requests) <= 2:
+            route.abort()
+        else:
+            api.post(route, "training-runs")
+
+    page = browser.new_page(viewport={"width": 320, "height": 720})
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route(ORIGIN + "/api/v1/training-runs", submit)
+    try:
+        page.goto(ORIGIN + "/training/new")
+        page.locator("#training-name").fill("Morning fit")
+        page.locator("#training-advanced-settings > summary").press("Enter")
+        for value in ("1.00", "2.00"):
+            page.locator("#training-parameters").fill('{"coefficient":' + value + "}")
+            page.get_by_role("button", name="Start training").press("Enter")
+            expect(page.locator("#training-submit-status")).to_contain_text("Could not connect")
+        page.reload()
+        resume = page.get_by_role("button", name="Resume submission · Morning fit")
+        expect(resume).to_have_count(2)
+        assert len(set(resume.all_inner_texts())) == 2
+        review = page.locator("#training-unconfirmed details").last
+        review.locator("summary").press("Enter")
+        expect(review.locator("pre")).to_be_visible()
+        assert review.locator("pre").text_content() == requests[1][1]
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        resume.last.press("Enter")
+        expect(page).to_have_url(ORIGIN + "/training/" + RUN_ID)
+        assert len(requests) == 3 and requests[0] != requests[1] == requests[2]
+        assert "2.00" in requests[2][1]
+    finally:
+        page.close()
+
+
 def test_sign_in_can_resume_training_before_the_old_request_finishes(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
