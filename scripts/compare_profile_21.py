@@ -23,6 +23,7 @@ from regimex.benchmarks import DirectionSemantics
 from regimex.data_catalog import (
     DatasetManifest,
     Partition,
+    RawTrainingData,
     ReferencePayload,
     ReferenceSet,
     SnapshotGrid,
@@ -37,13 +38,15 @@ from regimex.data_catalog import (
     seal_reference_set,
 )
 from regimex.directions import (
-    DIRECTION_POLICY,
+    PREVIOUS_DIRECTION_POLICY,
     AnalysisConfig,
     AutomaticPolicy,
     DirectionAnnotations,
+    is_exchange_direction_policy,
 )
 from regimex.exports import load_export_v2
 from regimex.json_input import decode_json
+from regimex.model_bundles import verify_bundle_manifest
 from regimex.model_registry import (
     ArchitectureRegistry,
     FixedUpdatePolicy,
@@ -60,6 +63,8 @@ from regimex.terminal_training import register_completed_bundle
 LENGTHS = (256, 512, 1024)
 ARCHITECTURES = ("baseline", "tcn")
 PROFILE = AnalysisConfig(version="2.1")
+# The original 2.1 and 2.2 comparisons both used the 3.0 exchange annotations.
+REFERENCE_POLICY = PREVIOUS_DIRECTION_POLICY
 RUNTIME = InferenceRuntime(threads=2, max_batch_size=8)
 DATASET_SHA256 = "682b79aa7915a2d864ec35b3f781c254f643570b38ba8e6b1e9630de3a29ec5e"
 SOURCE = Path(__file__).resolve().parents[1] / "src" / "regimex"
@@ -162,6 +167,20 @@ def software():
     }
 
 
+def frozen_reference_policy(bundle: Path, manifest_sha256: str) -> AutomaticPolicy:
+    """Replay the original supervision when comparing a new fit with a frozen model."""
+    evidence = verify_bundle_manifest(bundle, manifest_sha256=manifest_sha256).training
+    labels, validation = evidence.labels, evidence.validation_references
+    if (
+        labels.kind != "automatic"
+        or validation.kind != "automatic"
+        or labels.policy != validation.policy
+        or not is_exchange_direction_policy(validation.policy)
+    ):
+        raise ValueError("Both partitions must use the same automatic exchange reference policy")
+    return validation.policy
+
+
 class Corpus:
     def __init__(self, output: Path, *, expected_digest: str = DATASET_SHA256) -> None:
         self.output = output
@@ -188,7 +207,7 @@ class Corpus:
         partition: Partition,
         *,
         profile: AnalysisConfig = PROFILE,
-        policy: AutomaticPolicy = DIRECTION_POLICY,
+        policy: AutomaticPolicy = REFERENCE_POLICY,
     ) -> tuple[ReferenceSet, dict[tuple[str, str], DirectionAnnotations]]:
         annotations: dict[tuple[str, str], DirectionAnnotations] = {}
         members = []
@@ -215,6 +234,20 @@ class Corpus:
         return references, annotations
 
 
+def profile_training_data(corpus: Corpus, *, policy: AutomaticPolicy) -> RawTrainingData:
+    """Rebuild the 2.1 fit and its validation references under one recorded policy."""
+    train, labels = corpus.references("train", policy=policy)
+    validation, observations = corpus.references("validation", policy=policy)
+    labels.update(observations)
+    return load_training_data(
+        corpus.dataset,
+        train,
+        validation,
+        snapshot_reader=corpus.snapshot,
+        reference_reader=lambda _, m: labels[m.source_namespace, m.snapshot_id],
+    )
+
+
 def fit(output):
     corpus = Corpus(output)
     runtime = software()
@@ -227,18 +260,10 @@ def fit(output):
             "dataset_sha256": corpus.dataset.content_sha256,
             "requests": {name: req.model_dump(mode="json") for name, req in requests.items()},
             "analysis_profile": PROFILE.model_dump(mode="json"),
+            "reference_policy": REFERENCE_POLICY,
         },
     )
-    train, labels = corpus.references("train")
-    validation, observations = corpus.references("validation")
-    labels.update(observations)
-    data = load_training_data(
-        corpus.dataset,
-        train,
-        validation,
-        snapshot_reader=corpus.snapshot,
-        reference_reader=lambda _, m: labels[m.source_namespace, m.snapshot_id],
-    )
+    data = profile_training_data(corpus, policy=REFERENCE_POLICY)
     manifests = {}
     for name, req in requests.items():
         print(f"Fitting {name}", flush=True)
@@ -278,8 +303,13 @@ def score(output):
     if (
         freeze["training_plan_sha256"] != sha256(output / "training-plan.json")
         or plan["environment"] != software()
+        or plan.get("reference_policy") != REFERENCE_POLICY
         or freeze["reservation_sha256"] != sha256(output / "reservation.json")
         or plan["dataset_sha256"] != corpus.dataset.content_sha256
+        or any(
+            frozen_reference_policy(output / name, freeze["bundles"][name]) != REFERENCE_POLICY
+            for name in ARCHITECTURES
+        )
     ):
         raise ValueError("Training or generation identity has changed since the freeze")
     models = {
@@ -289,7 +319,7 @@ def score(output):
         for name, backend in (("baseline", BaselineBackend()), ("tcn", TCNBackend()))
     }
     record(output / "opened.json", {"freeze_sha256": sha256(output / "freeze.json")})
-    references, annotations = corpus.references("test")
+    references, annotations = corpus.references("test", policy=plan["reference_policy"])
     samples = _load_partition(
         corpus.dataset,
         references,

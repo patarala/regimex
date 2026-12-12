@@ -8,8 +8,15 @@ from pathlib import Path
 from statistics import mean
 
 import numpy as np
-from compare_profile_21 import RUNTIME, Corpus, record, sha256, software, write
-from compare_tcn_widths import DATASET_SHA256, POLICY, PROFILE, PROFILE_ID, training_data
+from compare_profile_21 import REFERENCE_POLICY, RUNTIME, Corpus, record, sha256, software, write
+from compare_tcn_widths import (
+    DATASET_SHA256,
+    POLICY,
+    PROFILE,
+    PROFILE_ID,
+    training_data,
+    validation_labels_hash,
+)
 from confirm_tcn_widths import audit_population
 from plateau_sampling import enrich_short_sideways
 
@@ -174,7 +181,7 @@ def prepare(output: Path, development: Path, exposure: Path) -> None:
         return corpus.snapshot(member)
 
     cohorts["mixed-96-enriched"], enrichment = enrich_short_sideways(
-        cohorts["mixed-96"], cohorts["mixed-192"], snapshot
+        cohorts["mixed-96"], cohorts["mixed-192"], snapshot, policy=REFERENCE_POLICY
     )
     fixed = tuple(m for m in base.dataset.members if m.partition != "train")
     validation = tuple(m for m in fixed if m.partition == "validation")
@@ -210,7 +217,7 @@ def prepare(output: Path, development: Path, exposure: Path) -> None:
             "train": population_summary(train),
             "policy": policy_for(name).model_dump(mode="json"),
         }
-    reference_set, _ = base.references("validation", profile=PROFILE)
+    reference_set, _ = base.references("validation", profile=PROFILE, policy=REFERENCE_POLICY)
     record(
         directory / "plan.json",
         {
@@ -220,10 +227,9 @@ def prepare(output: Path, development: Path, exposure: Path) -> None:
             "architecture": "tcn",
             "parameters": {"channels": 48},
             "profile": PROFILE.model_dump(mode="json"),
+            "reference_policy": REFERENCE_POLICY,
             "validation": population_summary(validation),
-            "validation_labels_sha256": content_hash(
-                [member.model_dump(mode="json") for member in reference_set.members]
-            ),
+            "validation_labels_sha256": validation_labels_hash(reference_set),
             "enrichment": enrichment,
             "order": ARMS,
             "selection": (
@@ -279,13 +285,7 @@ def fit_candidate(directory, name, candidate, plan, registry, destination):
         directory / candidate["dataset_path"], expected_digest=candidate["dataset_sha256"]
     )
     policy = FixedUpdatePolicy.model_validate_json(json_bytes(candidate["policy"]))
-    references, _ = corpus.references("validation", profile=PROFILE)
-    if (
-        content_hash([m.model_dump(mode="json") for m in references.members])
-        != plan["validation_labels_sha256"]
-    ):
-        raise ValueError("Validation membership, ordering or annotations have changed")
-    data = training_data(corpus)
+    data = training_data(corpus, expected_validation_labels_sha256=plan["validation_labels_sha256"])
     request = TrainingRequest(
         run_id=name,
         model_version_id=name,
@@ -325,6 +325,21 @@ def fit_candidate(directory, name, candidate, plan, registry, destination):
     return summary
 
 
+def candidate_reference_hashes(training, plan):
+    labels = training["labels"]
+    validation = training["validation_references"]
+    if plan.get("reference_policy") != REFERENCE_POLICY or any(
+        ref["kind"] != "automatic" or ref["policy"] != REFERENCE_POLICY
+        for ref in (labels, validation)
+    ):
+        raise ValueError("A finished candidate uses a different reference policy")
+    return {
+        "training_labels_sha256": labels["content_sha256"],
+        "validation_reference_sha256": validation["content_sha256"],
+        "validation_labels_sha256": plan["validation_labels_sha256"],
+    }
+
+
 def resume_candidate(destination, name, candidate, plan):
     from regimex.backends.tcn import TCNBackend
 
@@ -353,9 +368,7 @@ def resume_candidate(destination, name, candidate, plan):
     expected = {
         "bundle_path": f"{name}/bundle",
         "dataset_sha256": training["dataset_sha256"],
-        "training_labels_sha256": training["labels"]["content_sha256"],
-        "validation_reference_sha256": training["validation_references"]["content_sha256"],
-        "validation_labels_sha256": plan["validation_labels_sha256"],
+        **candidate_reference_hashes(training, plan),
         "selected_checkpoint": read(bundle / "validation.json"),
         "per_seed": per_seed,
         "mean_interval_macro_f1": mean(item["interval_macro_f1"] for item in per_seed),
@@ -382,6 +395,8 @@ def fit(output: Path) -> None:
     if (
         reservation["development_plan_sha256"] != binding["development_plan_sha256"]
         or reservation["augmentation_sha256"] != plan["augmentation_sha256"]
+        or plan.get("reference_policy") != REFERENCE_POLICY
+        or reservation["protocol"]["reference_policy"] != REFERENCE_POLICY
         or plan["environment"] != scientific_environment()
         or tuple(plan["order"]) != ARMS
     ):

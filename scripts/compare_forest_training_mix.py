@@ -11,7 +11,7 @@ import numpy as np
 from build_exposure_index import build
 from compare_adaptive_intervals import BUNDLE, BUNDLE_SHA, CONTROL, TRAINING, qualification
 from compare_direction_context import matrix, probability_metrics, targets
-from compare_profile_21 import RUNTIME, Corpus, sha256, write
+from compare_profile_21 import REFERENCE_POLICY, RUNTIME, Corpus, sha256, write
 from compare_selection_panels import experiment_id
 from compare_tcn_widths import PROFILE, generate
 from compare_temporal_architectures import LENGTHS, evaluator, experiment_counts, read, summary
@@ -169,7 +169,7 @@ def batches(corpus, members):
             snapshot = corpus.snapshot(member)
             export = snapshot.export
             grid = SnapshotGrid.from_export(export)
-            labels = annotate(grid, PROFILE)
+            labels = annotate(grid, PROFILE, policy=REFERENCE_POLICY)
             labels.validate_for(grid, export_sha256=member.export_sha256)
             samples.append(
                 LabeledSnapshot(
