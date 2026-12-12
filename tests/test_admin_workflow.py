@@ -504,10 +504,14 @@ def test_evaluation_checks_child_provenance_before_upload(
         elif field == "missing_class_scores":
             del report["segment_metrics"]["per_class"]
         elif field == "reference_support":
-            # Doubling all counts preserves every F1 score but invents reference intervals.
+            # Keep class totals and F1 consistent so only the sealed references
+            # can expose the invented intervals.
             counts = report["experiment_statistics"][0]["segment_counts"]
             for row in counts:
                 row[:] = [count * substitutions[field] for count in row]
+            for scores in report["segment_metrics"]["per_class"].values():
+                for key in ("support", "predicted", "matched"):
+                    scores[key] *= substitutions[field]
         else:
             report[field] = substitutions[field]
         write_json(path, report)
