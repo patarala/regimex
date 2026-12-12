@@ -7,32 +7,53 @@ To measure a running Compose or source deployment, [point k6 at a dedicated test
 Run the signed-in workspace workload from a Linux source checkout with PostgreSQL
 16 and k6 installed. Set `REGIMEX_PG_BINDIR` if the PostgreSQL binaries are
 outside `PATH`. Supply a published model bundle. The command starts a temporary
-loopback installation using the service's default HTTP limits.
+loopback installation using the service's default HTTP limits. Its health
+probes and fixture requests bypass system proxies and reject HTTP redirects.
 
 ```sh
 sh scripts/load_test.sh --workspace --users 100 --duration-seconds 120 \
   --bundle release/models/tcn
 ```
 
-Each user signs in to a distinct account, uploads a 256-step, two-instrument
-experiment and submits an analysis. The two workers finish these jobs before
-timing starts. Every user opens the Analyses page with an empty browser cache.
-The first visits arrive over 1.5 seconds. k6 loads the HTML, CSS and JavaScript
-dependency graph with up to six simultaneous connections per user. It checks
-their SHA-256 digests, restores the session and loads experiments, models,
-storage usage and pending deletions in that order. During the measurement each
-user reads status and history, downloads results and waits 1.5 seconds between
-visits. One user in ten also submits a job using a session cookie and CSRF
-token. k6 checks the owner-specific IDs, pinned model and complete prediction
-grid. It must download and verify each new result within three minutes of submission.
+Each user signs in to a distinct account, uploads the same 256-step,
+two-instrument experiment and submits an analysis. The two workers finish
+these jobs before timing starts. k6 reads one prepared JSON result as the
+reference for this run. This tests repeatability on a fixed input and model.
+For model accuracy see the [evaluation protocol](quality.md).
 
-A pass requires every user to finish, zero failed HTTP requests and p95 below
-five seconds for the cold open. History, status and result reads must each have
-p95 below one second. Each user must make at least one read per three seconds
-on average during the window.
-`summary.json` in the printed directory records the latency distributions and
-counts. `run.json` records the versions, bundle, CPU affinity, worker count and
-duration. By default the service and k6 share the caller's CPU allocation. To
+The first visits arrive over 1.5 seconds. Each user's window starts at their
+scheduled arrival and includes a cold open of the Analyses page. k6 fetches
+the HTML, CSS and JavaScript dependency graph with up to six simultaneous
+connections per user. It checks their SHA-256 digests, restores the session
+and loads experiments, models, storage usage and pending deletions in that
+order. Users then read history and status, download results and wait 1.5
+seconds between visits. One in ten also submits a job using a session cookie
+and CSRF token.
+
+Every user downloads the prepared result and opens its HTML preview during
+the window. k6 checks the prediction grid and compares the saved result bytes
+with the reference after masking only the analysis and snapshot UUIDs. The
+preview must contain the same observations, predictions and result digest.
+The workload models a shared cache for the immutable Plotly library. One user
+downloads and verifies it, and every preview must reference its installed
+digest and integrity attribute. Each new job has three minutes from submission
+through verification of its result and preview, including any time after the
+visit window. Final histories must agree with the completed jobs.
+
+A pass requires all users to finish, distinct analysis and operation IDs, zero
+failed HTTP requests and p95 below five seconds for the cold open. Experiments,
+history, status, result and preview reads must each have p95 below one second.
+Read latency includes connection waits for requests started in the window.
+Setup and drain reads are excluded. Only fully checked visits completed in
+the window count toward the minimum of one visit per three seconds on average
+per user. For a 45-second check use `--duration-seconds 45`. For 100 users
+this requires at least 1,500 visits, 10 new results and 110 verified previews.
+
+`summary.json` records latency distributions and counts. `console.log` records
+each user index, visit count and any new analysis and operation IDs. The runner
+checks those records against the summary and the prepared IDs. `run.json`
+records versions, bundle, CPU affinity, worker count and duration.
+By default the service and k6 share the caller's CPU allocation. To
 isolate the load generator, start the stand under `taskset` and give k6 its own
 logical CPU IDs via `--client-cpus`. The following command assumes logical CPUs
 0–7 are on eight distinct cores.

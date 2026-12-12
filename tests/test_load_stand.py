@@ -757,3 +757,104 @@ def test_workspace_uses_the_effective_client_affinity_and_restores_the_server_af
     with pytest.raises(ValueError, match="Only CPUs"), workspace["on_cpus"]([1, 4]):
         pytest.fail("A narrowed CPU mask must fail before launching k6")
     assert affinity == {0, 1}
+
+
+def test_disposable_http_ignores_proxies_and_rejects_redirects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from email.message import Message
+    from importlib import import_module
+    from unittest.mock import Mock
+    from urllib.error import HTTPError
+    from urllib.request import HTTPHandler, Request
+
+    pytest.importorskip("psycopg")
+    destinations = []
+
+    def redirect(_handler: HTTPHandler, request: Request) -> Mock:
+        destinations.append((request.host, request.selector))
+        headers = Message()
+        headers["Location"] = "http://redirect.invalid/elsewhere"
+        response = Mock(code=302, msg="Found")
+        response.info.return_value = headers
+        return response
+
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    monkeypatch.delitem(sys.modules, "load_stand", raising=False)
+    monkeypatch.setattr(HTTPHandler, "http_open", redirect)
+    monkeypatch.setenv("http_proxy", "http://proxy.invalid:8080")
+    for key in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(key, raising=False)
+    stand = import_module("load_stand")
+    workspace = runpy.run_path(str(scripts / "load_workspace.py"))
+    origin = "http://127.0.0.1:8123"
+    with pytest.raises(HTTPError, match="302") as health:
+        stand.loopback_request(origin + "/health/models", timeout=2)
+    with pytest.raises(HTTPError, match="302") as sign_in:
+        workspace["sign_in"](origin, "fixture-owner", "fixture-token")
+    for failed in (health, sign_in):
+        assert isinstance(failed.value.fp, Mock)
+        failed.value.fp.close.assert_called_once()
+    with pytest.raises(ValueError, match="loopback"):
+        stand.loopback_request("http://nonlocal.invalid:8123/health/models", timeout=2)
+    assert destinations == [
+        ("127.0.0.1:8123", "/health/models"),
+        ("127.0.0.1:8123", "/api/v1/session"),
+    ]
+
+
+def test_workspace_requires_distinct_completed_users_and_fresh_jobs(tmp_path: Path) -> None:
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    verify = runpy.run_path(str(scripts / "load_workspace.py"))["verify_completions"]
+    sessions = tmp_path / "sessions.json"
+    users = [
+        {"analysis": str(UUID(int=index)), "operation": str(UUID(int=1000 + index))}
+        for index in range(101)
+    ]
+    sessions.write_text(json.dumps(users))
+    records: list[dict[str, object]] = []
+    for index in range(len(users)):
+        row: dict[str, object] = {"index": index, "reads": 11}
+        if index % 10 == 0:
+            row.update(analysis=str(UUID(int=2000 + index)), operation=str(UUID(int=3000 + index)))
+        records.append(row)
+
+    def write(rows: list[dict[str, object]]) -> None:
+        (tmp_path / "console.log").write_text(
+            "".join("REGIMEX_WORKSPACE " + json.dumps(row) + "\n" for row in reversed(rows))
+        )
+
+    metrics = {
+        "workspace_users_completed": {"count": 101},
+        "workspace_new_results_verified": {"count": 11},
+        "workspace_previews_verified": {"count": 112},
+        "workspace_visits_completed": {"count": 1111},
+        "http_req_failed": {"passes": 0},
+    }
+    summary = tmp_path / "summary.json"
+    summary.write_text(json.dumps({"metrics": metrics}))
+    write(records)
+    verify(tmp_path, sessions, 31)
+    for changes, error in (
+        ({"index": 1}, "duplicate workspace completion"),
+        ({"reads": 10}, "Insufficient completed visits"),
+        ({"analysis": records[10]["analysis"]}, "Reused workspace analysis"),
+        ({"operation": users[17]["operation"]}, "Reused workspace operation"),
+        ({"operation": None}, "Missing workspace operation"),
+    ):
+        write([{**records[0], **changes}, *records[1:]])
+        with pytest.raises(ValueError, match=error):
+            verify(tmp_path, sessions, 31)
+    write(records[:-1])
+    with pytest.raises(ValueError, match="Missing 1 workspace completion"):
+        verify(tmp_path, sessions, 31)
+    write(records)
+    for metric, change, error in (
+        ("workspace_previews_verified", {"count": 111}, "workspace_previews_verified"),
+        ("workspace_visits_completed", {"count": 1112}, "workspace_visits_completed"),
+        ("http_req_failed", {"passes": 1}, "HTTP failure count"),
+    ):
+        summary.write_text(json.dumps({"metrics": {**metrics, metric: change}}))
+        with pytest.raises(ValueError, match=error):
+            verify(tmp_path, sessions, 31)

@@ -7,6 +7,7 @@ const vm = require("node:vm");
 
 async function loadClient(env = {}, file = "load_analysis.js", fixtures = {}) {
   const metrics = new Map();
+  const logs = [];
   const clock = { now: () => 0 };
   const http = { expectedStatuses() {} };
   const execution = { vu: { idInTest: 1 }, scenario: { startTime: 0, iterationInTest: 0 } };
@@ -19,7 +20,7 @@ async function loadClient(env = {}, file = "load_analysis.js", fixtures = {}) {
   }
 
   const context = vm.createContext({
-    Date: { now: () => clock.now(), parse: Date.parse }, console: { log() {} },
+    Date: { now: () => clock.now(), parse: Date.parse }, console: { log: line => logs.push(line) },
     __ENV: { REGIMEX_LOAD_PHASE: "sustained", REGIMEX_LOAD_DURATION_SECONDS: "10",
       REGIMEX_LOAD_MODEL: "fixture-model", REGIMEX_LOAD_TOKEN: "first-token", ...env },
     open: name => fixtures[name] !== undefined ? JSON.stringify(fixtures[name]) : name.endsWith("/inputs.json") ? JSON.stringify(Object.fromEntries(
@@ -30,7 +31,7 @@ async function loadClient(env = {}, file = "load_analysis.js", fixtures = {}) {
   const dependencies = {
     k6: { fail(message) { throw Error(message); }, sleep(seconds) { clock.advance?.(seconds * 1000); } },
     "k6/http": { default: http },
-    "k6/crypto": { default: { sha256: value => createHash("sha256").update(value).digest("hex") } },
+    "k6/crypto": { default: { sha256: (value, encoding) => createHash("sha256").update(value).digest(encoding) } },
     "k6/data": { SharedArray: class { constructor(_name, initialize) { return initialize(); } } },
     "k6/execution": { default: execution },
     "k6/metrics": { Counter: Metric, Trend: Metric },
@@ -53,7 +54,7 @@ async function loadClient(env = {}, file = "load_analysis.js", fixtures = {}) {
     return modules.get(name);
   });
   await client.evaluate();
-  return { client: client.namespace, http, clock, metrics, execution };
+  return { client: client.namespace, http, clock, metrics, execution, logs };
 
 }
 
@@ -469,14 +470,17 @@ test("concurrent uploads verify distinct owner/fixture IDs and stable IDs on rep
   }
 });
 
-test("workspace arrivals require owner-scoped histories, successful writes and fresh verified results", async () => {
+async function workspaceFixture(duration = 45) {
+  const sha256 = value => createHash("sha256").update(value).digest("hex");
   const digest = "ab".repeat(32);
   const input = {
     content_sha256: digest, time_grid: { step_count: 2 },
     instruments: [{ instrument_id: "ETH/USD" }], source: { source_id: "feed", run_id: "run", snapshot_id: "item" },
+    observations: [{ instrument_id: "ETH/USD", step: 0, trade_count: null }, { instrument_id: "ETH/USD", step: 1, trade_count: 0 }],
   };
-  const sessions = Array.from({ length: 120 }, (_, i) => ({
-    owner: `workspace-${i}`, cookie: `session=${i}`, csrf: `csrf${i}`, snapshot: `snapshot-${i}`, analysis: `prior-${i}`, operation: `job-prior-${i}`,
+  const id = (i, n) => `00000000-0000-4000-8000-${String(i * 5 + n).padStart(12, "0")}`;
+  const sessions = Array.from({ length: 100 }, (_, i) => ({
+    owner: `workspace-${i}`, cookie: `session=${i}`, csrf: `csrf${i}`, snapshot: id(i, 0), analysis: id(i, 1), operation: id(i, 2),
   }));
   const assets = {
     "index.html": '<script src="/assets/app.js"></script><link rel="stylesheet" href="/assets/app.css">',
@@ -485,87 +489,218 @@ test("workspace arrivals require owner-scoped histories, successful writes and f
     "ui.js": 'export {\n  $, view\n} from "./views.js";\nexport * from "./colors.js";',
     "views.js": "export const $ = 1, view = 2;", "colors.js": "export const accent = 3;",
     "analysis-workspace.js": 'import { view } from "./ui.js";',
+    "plotly.min.js": "plotly",
   };
-  const digests = Object.fromEntries(Object.entries(assets).map(([name, text]) =>
-    [name, createHash("sha256").update(text).digest("hex")]));
-  const { client, clock, http, metrics } = await loadClient({
-    REGIMEX_LOAD_ASSETS: "digests", REGIMEX_LOAD_SESSIONS: "sessions", REGIMEX_LOAD_INPUT: "input", REGIMEX_LOAD_DURATION_SECONDS: "30",
+  const digests = Object.fromEntries(Object.entries(assets).map(([name, text]) => [name, sha256(text)]));
+  const sri = source => "sha256-" + createHash("sha256").update(source).digest("base64");
+  const integrity = sri(assets["plotly.min.js"]);
+  const runtime = "/assets/plotly/" + digests["plotly.min.js"] + ".js";
+  const { client, clock, http, metrics, execution, logs } = await loadClient({
+    REGIMEX_LOAD_ASSETS: "digests", REGIMEX_LOAD_SESSIONS: "sessions", REGIMEX_LOAD_INPUT: "input",
+    REGIMEX_LOAD_DURATION_SECONDS: String(duration), REGIMEX_LOAD_PLOTLY_INTEGRITY: integrity,
     REGIMEX_LOAD_EXPECTED_BUNDLE_SHA256: digest, REGIMEX_LOAD_EXPECTED_POLICY_SHA256: digest,
   }, "load_workspace.js", { sessions, input, digests });
-  assert.equal(client.options.scenarios.workspace.vus, 120);
-  assert.deepEqual(Array.from(client.options.thresholds.workspace_new_results_verified), ["count==12"]);
   const model = { model_version_id: "fixture-model", bundle_sha256: digest, inference_policy_sha256: digest };
-  const view = id => ({
-    analysis_id: id, snapshot_id: "snapshot-0", snapshot_sha256: digest,
+  const files = [];
+  let user = sessions[0], newlySubmitted, submitted, now, mutate = () => {};
+  clock.now = () => now;
+  clock.advance = ms => { now += ms; };
+  const view = analysis => ({
+    analysis_id: analysis, snapshot_id: user.snapshot, snapshot_sha256: digest,
     source_id: "feed", run_id: "run", source_snapshot_id: "item", instrument_ids: ["ETH/USD"], step_count: 2,
-    job: { resource_id: id, operation_id: `job-${id}`, kind: "analysis", state: "succeeded", model,
-      launch_source: { channel: "web", command: null } }, result_available: true, report_available: true,
+    job: { resource_id: analysis, operation_id: analysis === user.analysis ? user.operation : newlySubmitted.operation,
+      kind: "analysis", state: "succeeded", model, launch_source: { channel: "web", command: null } },
+    result_available: true, report_available: true,
   });
-  const result = id => ({
-    result_version: "2.0", analysis_id: id, snapshot_id: "snapshot-0", snapshot_sha256: digest, model,
+  const result = analysis => ({
+    result_version: "2.0", analysis_id: analysis, snapshot_id: user.snapshot, snapshot_sha256: digest, model,
     class_names: ["sideways", "growth", "decline"], time_grid: input.time_grid, instruments: input.instruments,
     source: input.source, sequences: [{ instrument_id: "ETH/USD", probabilities: [[1, 0, 0], [1, 0, 0]],
       intervals: [{ instrument_id: "ETH/USD", start: 0, stop: 2, status: "observed", direction: "sideways" }] }],
   });
-  function run(problem = "") {
-    let now = 0;
-    clock.now = () => now;
-    clock.advance = ms => { now += ms; };
-    let submitted = false;
-    const fetched = [];
-    function file(name) {
-      fetched.push(name);
-      return {
-        status: 200, headers: { "Content-Type": name.endsWith(".html") ? "text/html" : name.endsWith(".css") ? "text/css" : "text/javascript" },
-        body: name === "ui.js" && problem === "corrupt asset" ? "wrong bytes" : assets[name],
-      };
+  function preview(analysis) {
+    const {sequences, ...header} = result(analysis);
+    const data = {
+      export: input, report: { result_sha256: sha256(JSON.stringify(result(analysis))) }, result: header,
+      observation_fields: ["step", "trade_count"], observations: [[0, 0, null], [0, 1, 0]],
+      sequences: [{ ...sequences[0], intervals: [{ start: 0, stop: 2, status: "observed", direction: "sideways" }] }],
+    };
+    mutate("chart", data);
+    const payload = JSON.stringify(data), script = "render();";
+    const policy = [integrity, sri(payload), sri(script)].map(value => `&#x27;${value}&#x27;`).join(" ");
+    return `<!doctype html><html><title>Regimex analysis ${analysis}</title>` +
+      `<meta http-equiv="Content-Security-Policy" content="script-src ${policy}">` +
+      `<script src="${runtime}" integrity="${integrity}" crossorigin="anonymous"></script>` +
+      `<script id="analysis-data" type="application/json">${payload}</script><script>${script}</script></html>`;
+  }
+  function file(name) {
+    files.push(name);
+    const mime = name.endsWith(".html") ? "text/html" : name.endsWith(".css") ? "text/css" : "text/javascript";
+    const response = { status: 200, headers: { "Content-Type": mime, "Access-Control-Allow-Origin": "*" }, body: assets[name] };
+    mutate(name, response);
+    return response;
+  }
+  http.get = (url, options) => {
+    if (url.endsWith(runtime)) {
+      assert.equal(options.responseType, "binary");
+      return file("plotly.min.js");
     }
-    http.get = () => ({
+    assert.equal(url, "http://127.0.0.1:8001/");
+    return {
       ...file("index.html"),
       html: () => ({ find: selector => ({ each: visit => visit(0, {
         getAttribute: () => selector.startsWith("script") ? "/assets/app.js" : "/assets/app.css",
       }) }) }),
-    });
-    http.batch = requests => requests.map(({ method, url, params }) => url.includes("/assets/") ?
-      file(url.split("/").pop()) : http.request(method, url, undefined, params));
-    http.request = (method, url, body, options) => {
-      assert.equal(options.headers.Cookie, sessions[0].cookie);
-      let value;
-      if (method === "POST") {
-        assert.equal(options.headers["X-CSRF-Token"], sessions[0].csrf);
-        assert.equal(options.headers.Origin, "http://127.0.0.1:8001");
-        assert.deepEqual(JSON.parse(body), { snapshot_id: "snapshot-0", model_version_id: "fixture-model" });
-        submitted = true;
-        value = view("new");
-      } else if (url.endsWith("/session")) {
-        value = { principal: { owner_id: "workspace-0", role: "user" }, csrf_token: "csrf0" };
-      } else if (url.endsWith("/storage")) value = { used_bytes: 420 };
-      else if (url.includes("/deletions?")) value = { items: [] };
-      else if (url.includes("/models?")) value = { active_model_version_id: "fixture-model", items: [model] };
-      else if (url.includes("/experiments?")) {
-        value = { items: [{ snapshot_id: "snapshot-0", analysis_count: submitted ? 2 : 1,
-          latest_analysis: { analysis_id: submitted ? "new" : "prior-0" } }] };
-      } else if (url.includes("/analyses?")) {
-        value = { items: [view("prior-0"), view(problem === "scope" ? "another-owner" : "new")] };
-      } else if (url.endsWith("/result")) {
-        value = result(problem === "wrong result" ? "different" : "new");
-      } else {
-        value = view(url.split("/").pop());
-      }
-      const status = method === "GET" ? 200 : problem === "busy" ? 503 : 202;
-      return { status, timings: { duration: 12 }, json: () => value };
     };
-    client.default();
-    assert.deepEqual(fetched, [
-      "index.html", "app.js", "app.css", "ui.js", "views.js", "colors.js", "analysis-workspace.js",
-    ]);
+  };
+  http.batch = requests => requests.map(({ url }) => file(url.split("/").pop()));
+  http.request = (method, url, body, options) => {
+    assert.equal(options.headers.Cookie, user.cookie);
+    const name = options.tags.name;
+    const analysis = url.split("/analyses/")[1]?.split("/")[0];
+    const headers = { "Content-Type": name === "preview" ? "text/html; charset=utf-8" : "application/json" };
+    let value;
+    if (method === "POST") {
+      assert.equal(options.headers["X-CSRF-Token"], user.csrf);
+      assert.equal(options.headers.Origin, "http://127.0.0.1:8001");
+      assert.deepEqual(JSON.parse(body), { snapshot_id: user.snapshot, model_version_id: "fixture-model" });
+      submitted = true;
+      value = view(newlySubmitted.analysis);
+    } else if (url.endsWith("/session")) {
+      value = { principal: { owner_id: user.owner, role: "user" }, csrf_token: user.csrf };
+    } else if (url.endsWith("/storage")) value = { used_bytes: 420 };
+    else if (url.endsWith("/service-status")) value = { state: "busy" };
+    else if (url.includes("/deletions?")) value = { items: [] };
+    else if (url.includes("/models?")) value = { active_model_version_id: "fixture-model", items: [model] };
+    else if (url.includes("/experiments?")) {
+      const count = submitted ? 2 : 1;
+      value = { items: [{ snapshot_id: user.snapshot, source_id: "feed", run_id: "run", step_count: 2, instrument_ids: ["ETH/USD"],
+        analysis_count: count, successful_analysis_count: count, matching_analysis_count: count,
+        latest_analysis: view(submitted ? newlySubmitted.analysis : user.analysis) }] };
+    } else if (url.includes("/analyses?")) {
+      assert.equal(new URL(url).searchParams.get("snapshot_id"), user.snapshot);
+      value = { items: [view(user.analysis)] };
+      if (submitted) value.items.unshift(view(newlySubmitted.analysis));
+    } else if (url.endsWith("/result")) {
+      value = result(analysis);
+      headers["Content-Disposition"] = `attachment; filename="${analysis}.json"`;
+    } else if (url.endsWith("/report/preview")) value = preview(analysis);
+    else value = view(analysis);
+    const response = { status: method === "GET" ? 200 : 202, headers, timings: { duration: 1 }, json: () => value };
+    mutate(name, value, response, newlySubmitted);
+    response.body = name === "preview" ? value : JSON.stringify(value);
+    if (name === "preview") mutate("html", response);
+    return response;
+  };
+  now = 0;
+  const reference = client.setup();
+  assert.deepEqual(files, []);
+  assert.deepEqual(metrics.get("workspace_read_ms"), []);
+  function run(index, change = () => {}) {
+    user = sessions[index];
+    newlySubmitted = { analysis: id(index, 3), operation: id(index, 4) };
+    execution.vu.idInTest = index + 1;
+    now = 0;
+    submitted = false;
+    mutate = change;
+    client.default(reference);
+    return now - (1500 + index * 15);
   }
-  run();
-  assert.deepEqual(metrics.get("workspace_users_completed"), [1]);
-  assert.deepEqual(metrics.get("workspace_new_results_verified"), [1]);
-  assert.throws(() => run("corrupt asset"), /unexpected ui.js/);
-  assert.throws(() => run("scope"), /History is missing/);
-  assert.throws(() => run("busy"), /HTTP 503/);
-  assert.throws(() => run("wrong result"), /different submission/);
-  assert.deepEqual(metrics.get("workspace_users_completed"), [1]);
+  return { client, clock, metrics, files, run, logs };
+}
+
+test("100 browser sessions each verify a prepared result and preview, sharing only the Plotly cache", async () => {
+  const { client, metrics, files, run, logs } = await workspaceFixture();
+  assert.equal(client.options.scenarios.workspace.vus, 100);
+  assert.deepEqual(Array.from(client.options.thresholds.workspace_new_results_verified), ["count==10"]);
+  assert.deepEqual(Array.from(client.options.thresholds["workspace_read_ms{name:preview}"]), ["p(95)<1000"]);
+  for (let i = 0; i < 100; i++) assert.equal(run(i), 45_000);
+  assert.deepEqual(files.slice(0, 8), [
+    "index.html", "app.js", "app.css", "ui.js", "views.js", "colors.js", "analysis-workspace.js", "plotly.min.js",
+  ]);
+  assert.equal(files.filter(name => name === "index.html").length, 100);
+  assert.equal(files.filter(name => name === "plotly.min.js").length, 1);
+  for (const [metric, count] of [["users_completed", 100], ["new_results_verified", 10], ["previews_verified", 110],
+      ["visits_completed", 3000]]) {
+    assert.equal(metrics.get("workspace_" + metric).reduce((a, b) => a + b), count);
+  }
+  assert.equal(logs.length, 100);
+  logs.forEach((line, index) => {
+    assert.match(line, /^REGIMEX_WORKSPACE /);
+    const record = JSON.parse(line.slice("REGIMEX_WORKSPACE ".length));
+    assert.deepEqual(Object.keys(record), index % 10 ? ["index", "reads"] : ["index", "reads", "analysis", "operation"]);
+    assert.equal(record.index, index);
+    assert.equal(record.reads, 30);
+  });
+});
+
+test("inconsistent status, history, result and preview responses cannot complete a workspace visit", async () => {
+  const { run, logs } = await workspaceFixture();
+  for (const [target, change, reason] of [
+    ["ui.js", file => { file.body = "wrong bytes"; }, /unexpected ui.js/],
+    ["submit", (_, response) => { response.status = 503; }, /HTTP 503/],
+    ["status", value => { value.report_available = false; }, /outputs disagree/],
+    ["history", value => { value.items[0].analysis_id = "another-owner"; }, /Status differs/],
+    ["history", value => { value.items[0].job.state = "failed"; value.items[0].result_available = value.items[0].report_available = false; }, /state/],
+    ["experiments", value => { value.items[0].latest_analysis.job.operation_id = "wrong"; }, /Status differs/],
+    ["experiments", value => { value.items[0].successful_analysis_count = 0; }, /experiment list/],
+    ["result", value => { value.analysis_id = "different"; }, /different submission/],
+    ["result", value => { value.sequences[0].probabilities[0] = [0, 0, 1]; }, /prepared reference/],
+    ["result", (value, _, current) => {
+      if (value.analysis_id === current.analysis) value.sequences[0].intervals[0].direction = "growth";
+    }, /prepared reference/],
+    ["preview", (_, response) => { response.status = 404; }, /HTTP 404/],
+    ["html", response => { response.body = response.body.replace("render();", "broken();"); }, /preview policy/],
+    ["html", response => { response.body = response.body.replace("integrity=", "missing="); }, /unexpected report preview/],
+    ["chart", data => { data.result.snapshot_id = "other"; }, /Preview data/],
+    ["chart", data => { data.report.result_sha256 = "stale"; }, /Preview data/],
+    ["chart", data => { data.sequences[0].probabilities[0] = [0, 1, 0]; }, /Preview data/],
+    ["chart", data => { data.observations[0][2] = 0; }, /Preview data/],
+    ["plotly.min.js", file => { file.body = "invalid"; }, /unexpected plotly/],
+    ["plotly.min.js", file => { delete file.headers["Access-Control-Allow-Origin"]; }, /sandboxed/],
+  ]) {
+    assert.throws(() => run(0, (name, ...args) => { if (name === target) change(...args); }), reason);
+  }
+  let downloads = 0;
+  assert.throws(() => run(1, (name, value) => {
+    if (name === "result" && ++downloads === 2) value.sequences[0].probabilities[1] = [0, 0, 1];
+  }), /Repeated download/);
+  assert.deepEqual(logs, []);
+});
+
+test("only visits completed inside each user's full window count towards the one-in-three-seconds minimum", async () => {
+  for (const [duration, latency] of [[30, 1700], [31, 1600], [30, 1500]]) {
+    const { run, clock, metrics } = await workspaceFixture(duration);
+    let visiting = false;
+    function delay(name) {
+      if (visiting && ["status", "preview", "history"].includes(name)) clock.advance(latency);
+      if (name === "status") visiting = true;
+    }
+    if (latency > 1500) assert.throws(() => run(1, delay), /too few reads/);
+    else {
+      run(1, delay);
+      assert.deepEqual(metrics.get("workspace_visits_completed"), [0, 10]);
+    }
+    assert.ok(metrics.get("workspace_read_ms").includes(latency));
+  }
+});
+
+test("a writer must check the result and preview before its deadline, even after the read window", async () => {
+  for (const late of [false, true]) {
+    const { run, clock, metrics } = await workspaceFixture(30);
+    function drain(name, value, response, current) {
+      if (name === "submit" || (name === "status" && value.analysis_id === current.analysis && clock.now() < 31500)) {
+        value.job.state = "queued";
+        value.report_available = value.result_available = false;
+      }
+      if (clock.now() >= 31500 && response) clock.advance(late && name === "preview" ? 150000 : 25);
+    }
+    if (late) assert.throws(() => run(0, drain), /deadline/);
+    else {
+      run(0, drain);
+      assert.deepEqual(metrics.get("workspace_submit_to_result_ms"), [30075]);
+      assert.deepEqual(metrics.get("workspace_new_results_verified"), [0, 1]);
+    }
+    assert.ok(metrics.get("workspace_read_ms").every(value => value === 0));
+  }
 });

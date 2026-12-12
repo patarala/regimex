@@ -44,7 +44,7 @@ export function validDigest(value) {
   return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 }
 
-function sameMetadata(expected, actual) {
+export function sameMetadata(expected, actual) {
   if (Object.is(expected, actual)) return true;
   if (expected === null || actual === null || typeof expected !== "object" || typeof actual !== "object" ||
     Array.isArray(expected) !== Array.isArray(actual)) return false;
