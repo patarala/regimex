@@ -1634,20 +1634,27 @@ def test_history_rejects_job_pointing_to_another_analysis(
         repository.cancel_operation(_principal(), analysis_id)
 
 
-def test_model_reads_match_the_pinned_version_in_active_and_listed_rows(
-    repository: DatabaseRepository,
+@pytest.mark.parametrize(
+    ("field", "value", "reason"),
+    [
+        ("model_version_id", "unregistered", "registered identity"),
+        ("inference_policy_sha256", "0" * 64, "inference runtime"),
+    ],
+)
+def test_model_reads_check_identity_and_runtime_in_active_and_listed_rows(
+    repository: DatabaseRepository, field: str, value: str, reason: str
 ) -> None:
     principal, _ = _ready(repository)
     with repository.connection() as connection:
         connection.execute(
-            "UPDATE regimex_models SET document=jsonb_set(document,'{model_version_id}', "
+            "UPDATE regimex_models SET document=jsonb_set(document,ARRAY[%s::text], "
             "to_jsonb(%s::text))",
-            ("unregistered",),
+            (field, value),
         )
     for version in ("active", "baseline-1"):
-        with pytest.raises(Conflict, match="registered identity"):
+        with pytest.raises(Conflict, match=reason):
             repository.get_model(version)
-    with pytest.raises(Conflict, match="registered identity"):
+    with pytest.raises(Conflict, match=reason):
         repository.list_models(principal)
 
 

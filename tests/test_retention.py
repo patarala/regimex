@@ -42,6 +42,7 @@ from regimex.service_contracts import (
     NotFound,
     Principal,
 )
+from regimex.storage import content_hash
 
 
 @dataclass
@@ -338,14 +339,15 @@ def test_fenced_bundle_member_rolls_back_the_entire_model_registration(context: 
     manifest = upload(context, "models/retry/manifest", b"non-executable SQL transaction fixture")
     # This fixture exercises the commit boundary only; it is never loaded as a
     # scientific bundle or treated as model-quality evidence.
+    runtime = InferenceRuntime()
     model = ModelRecord(
         model_version_id="retry-candidate",
         architecture_id="baseline",
         bundle_sha256="a" * 64,
         manifest=manifest,
         members={"weights.npz": weights},
-        inference_runtime=InferenceRuntime(),
-        inference_policy_sha256="b" * 64,
+        inference_runtime=runtime,
+        inference_policy_sha256=content_hash(runtime.model_dump(mode="json")),
         created_at=datetime.now(UTC),
     )
     database = context.repository.database

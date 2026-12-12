@@ -1696,8 +1696,9 @@ def test_evaluation_cannot_commit_different_immutable_inputs(
 
 
 @pytest.mark.parametrize("kind", ["evaluation", "publication"])
+@pytest.mark.parametrize("damage", ["pin", "runtime"])
 def test_admin_completion_rechecks_the_model_pinned_at_intake(
-    repository: AdminRepository, kind: str
+    repository: AdminRepository, kind: str, damage: str
 ) -> None:
     dataset, model = trained(repository)
     spec: EvaluationSpec | PublicationSpec
@@ -1715,12 +1716,21 @@ def test_admin_completion_rechecks_the_model_pinned_at_intake(
     run = repository.submit(principal(), spec, idempotency_key="fixed-input")
     token = claim(repository, run.run_id)
     with repository.database.connection() as connection:
-        connection.execute(
-            "UPDATE regimex_operations SET document=jsonb_set(document,"
-            "'{model,bundle_sha256}',to_jsonb(%s::text)) WHERE operation_id=%s",
-            ("f" * 64, run.run_id),
-        )
-    with pytest.raises(Conflict, match="pinned model"):
+        if damage == "pin":
+            connection.execute(
+                "UPDATE regimex_operations SET document=jsonb_set(document,"
+                "'{model,bundle_sha256}',to_jsonb(%s::text)) WHERE operation_id=%s",
+                ("f" * 64, run.run_id),
+            )
+            reason = "pinned model"
+        else:
+            connection.execute(
+                "UPDATE regimex_models SET document=jsonb_set(document,"
+                "'{inference_runtime,max_batch_size}',to_jsonb(%s::int)) WHERE model_version_id=%s",
+                (model.inference_runtime.max_batch_size + 1, model.model_version_id),
+            )
+            reason = "inference runtime"
+    with pytest.raises(Conflict, match=reason):
         if kind == "evaluation":
             record = evaluation_record(repository, dataset, model, run.run_id)
             repository.complete_evaluation(run.run_id, token, record)
