@@ -632,6 +632,94 @@ def test_comparison_retains_small_price_differences(browser: Any, tmp_path: Path
         page.close()
 
 
+def test_saved_chart_hovers_retain_small_ticks_counts_and_probabilities(
+    browser: Any, tmp_path: Path
+) -> None:
+    from test_analysis_report import digest
+
+    from regimex.application.report import render_analysis_report
+
+    raw = _export(steps=8).model_dump(mode="json", exclude={"content_sha256"})
+    for row in raw["observations"]:
+        row.update(last_price=(10_000_000 + row["step"]) / 100, trade_count=1_000_001)
+    export = seal_export(ExportPayloadV2.model_validate_json(json.dumps(raw)))
+    result = prediction_for(export)
+    first, second = result.sequences
+    first = first.model_copy(update={"probabilities": ((1e-8, 0.99999998, 1e-8),) * 8})
+    result = result.model_copy(update={"sequences": (first, second)})
+    target = tmp_path / "report.html"
+    target.write_bytes(render_analysis_report(export, result, result_sha256=digest(result)).html)
+    page = browser.new_page(offline=True)
+    try:
+        page.goto(target.as_uri())
+        for panel, expected in (
+            ("price", "100000.01"),
+            ("activity", "1000001"),
+            ("probability", "1e-8"),
+        ):
+            page.evaluate("id => Plotly.Fx.hover(id, [{curveNumber: 0, pointNumber: 1}])", panel)
+            assert expected in page.locator(f"#{panel} .hoverlayer").text_content()
+    finally:
+        page.close()
+
+
+def test_extreme_observations_stay_inside_plot_scales(browser: Any, tmp_path: Path) -> None:
+    from test_analysis_report import digest
+    from test_inspection import source
+
+    from regimex.application.report import render_analysis_report
+    from regimex.visualization import render_snapshot_report
+
+    raw = _export(steps=8).model_dump(mode="json", exclude={"content_sha256"})
+    raw["capabilities"]["historical_quotes"].update(mode="retained_snapshots", coverage="partial")
+    for row in raw["observations"]:
+        if row["instrument_id"] == "A/Q":
+            row.update(last_price=1.0 if row["step"] == 0 else 1e308, trade_volume=1e308)
+        else:
+            row.update(best_ask=1e308, ask_state="observed")
+    export = seal_export(ExportPayloadV2.model_validate_json(json.dumps(raw)))
+    result = prediction_for(export)
+    target = tmp_path / "report.html"
+    target.write_bytes(render_analysis_report(export, result, result_sha256=digest(result)).html)
+    directory = tmp_path / "cli"
+    render_snapshot_report(
+        (source(0).model_copy(update={"export": export}),), directory, results=(result,)
+    )
+    page = browser.new_page(offline=True)
+    try:
+        for path, price, volume, volume_axis in (
+            (target, "price", "volume", "yaxis"),
+            (directory / "index.html", "explorer", "explorer", "yaxis4"),
+        ):
+            page.goto(path.as_uri())
+            for name, axis in ((price, "yaxis"), (volume, volume_axis)):
+                plot = page.locator(f"#{name}")
+                assert plot.evaluate(
+                    """(node, key) => {
+                        const axis = node._fullLayout[key];
+                        const id = key.replace("axis", "");
+                        const trace = node.data.find(t => (t.yaxis || "y") === id);
+                        const scale = Number(axis.title.text.split(" \N{MULTIPLICATION SIGN} ")[0]);
+                        return Math.abs(scale * trace.y[1] / 1e308 - 1) < 1e-12 &&
+                            trace.y.every(y => axis.l2p(y) >= 0 && axis.l2p(y) <= axis._length);
+                    }""",
+                    axis,
+                )
+            page.evaluate("id => Plotly.Fx.hover(id, [{curveNumber: 0, pointNumber: 1}])", price)
+            assert "1e+308" in page.locator(f"#{price} .hoverlayer").text_content()
+            page.get_by_role("combobox", name="Instrument").select_option(label="B/Q")
+            page.evaluate("id => Plotly.relayout(id, {'yaxis.range': [1e27, 1.1e28]})", price)
+            page.locator("#quotes").uncheck()
+            assert page.locator(f"#{price}").evaluate("""node => {
+                const axis = node._fullLayout.yaxis;
+                return node.data[0].y[0] === 100 &&
+                    !axis.title.text.includes(" \N{MULTIPLICATION SIGN} ") &&
+                    axis.range[0] < 100 && axis.range[1] > 100;
+            }""")
+    finally:
+        page.close()
+
+
 def test_comparison_distinguishes_no_execution_from_unknown_prices(
     browser: Any, tmp_path: Path
 ) -> None:

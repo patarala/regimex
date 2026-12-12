@@ -29,8 +29,7 @@
   const quotes = $("quotes");
   const pauseToggle = $("trend-pauses");
   const nodes = ["price", "timeline", "activity", "volume", "coverage", "probability"].map($);
-  // Plotly clamps linear axis ranges to its FP_SAFE limit before drawing.
-  const axis = reportTimeAxis(grid, packed.last_bin_fraction, Number.MAX_VALUE * 1e-4);
+  const axis = reportTimeAxis(grid, packed.last_bin_fraction, plotlyAxisLimit);
   const coordinate = axis.boundary;
   const timeUnit = axis.unit;
   const extent = [coordinate(0), coordinate(grid.step_count)];
@@ -133,7 +132,7 @@
     modeBarButtonsToRemove: ["toImage", "sendDataToCloud", "select2d", "lasso2d", "autoScale2d"],
   };
   function observationHover(name, state, notes) {
-    return "%{x}<br>%{y}" + (state ? "<br>%{customdata}" : "") +
+    return "%{x}<br>%{hovertext}" + (state ? "<br>%{customdata}" : "") +
       (notes ? "%{text}" : "") + "<extra>" + name + "</extra>";
   }
   function observationTraces(rows, field, name, color, dash = "solid", hoverNotes) {
@@ -158,6 +157,7 @@
   }
 
   function observationChart(node, traces, settings) {
+    prepareObservationAxis(traces, settings.yaxis, settings.uirevision);
     if (!traces.some(trace => trace.y.some(value => value != null))) {
       settings.annotations = [{
         text: "No observed values", xref: "paper", yref: "paper",
@@ -219,7 +219,7 @@
       x: times, y: sequence.probabilities.map((row) => row[index]),
       marker: {color: colors[name]},
       line: { color: colors[name], width: 1.6 },
-      hovertemplate: "%{x}<br>%{y:.4f}<extra>" + name + "</extra>",
+      hovertemplate: "%{x}<br>%{hovertext}<extra>" + name + "</extra>",
     }));
     const probability = layout(colors, "Model probabilities", "Probability", 290);
     probability.yaxis.range = [0, 1];
@@ -230,7 +230,7 @@
       observationChart($("volume"), volume, layout(colors, "Execution and accepted order volumes", volumeUnit + " per bin", 290)),
       ...(fields.length ? [[$("coverage"), unavailableLanes(fields, rows.length,
         (field, step) => rows[step][field], coordinate, colors), availability]] : []),
-      [$("probability"), probabilities, probability],
+      observationChart($("probability"), probabilities, probability),
     ];
     const drawn = definitions.map(([node]) => node);
     $("timeline").removeAllListeners?.("plotly_click");
