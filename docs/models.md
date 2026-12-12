@@ -17,8 +17,9 @@ step exactly once.
 | `no_trades` | The observations establish a sustained pause in executions. Direction is null. |
 | `insufficient_data` | Too few prices are available to classify this part of the experiment. Direction is null. |
 
-With the current profile, `direction-32/2.2`, a zero trade count, zero volume,
-or a price state of `carried` or `no_execution` establishes that a step had no
+The service requires `direction-32/2.2` for new reference sets and training
+in the workspace. With this profile, a zero trade count, zero volume or a
+price state of `carried` or `no_execution` establishes that a step had no
 executions. A stretch of 32 or more inactive steps forms a pause even when
 prices are missing. A stretch of 32 or more missing prices otherwise marks a
 gap. Either rule also applies to a shorter stretch that spans the entire sequence.
@@ -28,14 +29,19 @@ gaps and pauses can fall inside a classified interval. The minimum duration is
 32 steps, or the length of the whole available block if shorter. Adjacent
 intervals with the same direction merge.
 
-A saved analysis profile also fixes the decoder. The workspace uses
-`direction-32/2.2` with `duration-viterbi/1.0`. In offline Python experiments,
-`AnalysisConfig(version="2.3")` selects `duration-viterbi/1.1`. It computes
-`-log(max(p, 1e-12))` on every step of an observed block, including short gaps,
-then sums the rounded losses and switch penalties exactly. At equal cost it prefers
-fewer changes, then the first final direction in class order, then the
-earlier start of the final interval. The same choice applies recursively to
-the preceding intervals. This avoids artificial boundaries on tied evidence.
+Each analysis uses the profile saved in the selected model's bundle.
+Check `analysis.version` and `decoder_version` in the result JSON.
+Profile versions 2.0 through 2.2 use `duration-viterbi/1.0`.
+In offline Python experiments, `AnalysisConfig(version="2.3")` selects
+`duration-viterbi/1.1`. An imported model with that profile also uses
+this decoder in the workspace.
+
+Decoder 1.1 computes `-log(max(p, 1e-12))` on every step of an observed block,
+including short gaps, then sums the rounded losses and switch penalties
+exactly. At equal cost it prefers fewer changes, then the first final
+direction in class order, then the earlier start of the final interval.
+It applies the same rule recursively to the preceding intervals. This
+avoids artificial boundaries on tied evidence.
 Use the same profile to create references, select checkpoints and evaluate a fit.
 
 A sideways interval means the model found no sustained rise or decline in
@@ -66,8 +72,8 @@ first and last execution prices in the pause. [Reading the report](usage.md#read
   also uses volume and price state, so it can count pauses when the count is
   missing.
 
-Saved models use the profile in their bundle. Profile `direction-32/2.0`
-recognizes pauses from trade counts alone and gives missing prices precedence.
+Profile `direction-32/2.0` recognizes pauses from trade counts alone and
+gives missing prices precedence.
 Both 2.0 and 2.1 fit absolute log prices and compare the fitted movement
 with its threshold exactly.
 To use the current rules for a published model, train and publish a new version.

@@ -6,6 +6,23 @@ and the API contract version in `info.version`.
 Follow the [deployment procedure](deployment.md#upgrade-an-existing-deployment)
 for backups, migrations and worker restarts.
 
+## Unreleased
+
+For installations running 0.5.0, plan a
+[coordinated upgrade](deployment.md#upgrade-an-existing-deployment).
+Block public traffic and drain pending preparations and jobs. Replace every
+API listener and worker, update the operator image and verify an analysis
+before reopening intake. A browser loading the new workspace can request a
+module that a 0.5.0 listener cannot serve. Reload open tabs after the upgrade.
+
+Administrative workers on 0.5.0 reject new reference jobs using
+`retrospective-directions/4.3` or `exchange-and-drift/2.3`. Analysis workers
+on 0.5.0 cannot load bundles that use the new [adaptive forest, Segment MoE
+or routed model features](models.md#learned-backends) or the
+`duration-viterbi/1.1` decoder.
+Existing bundles and reference sets retain their settings. The database
+stays at revision `0020_benchmark_checkpoint`.
+
 ## From 0.4.1 to 0.5.0
 
 Before recreating containers on a shared host, review the installation's

@@ -295,7 +295,9 @@ drift paths and retrospective labels for the other experiments. Queued jobs
 retain their saved reference policy on retry. Older datasets and reference sets
 can be used with their original labels. To use the [updated exchange
 rules](models.md#automatic-reference-labels), create new reference sets.
-Upgrade administrative workers before submitting jobs with the new policies.
+Before submitting jobs with the new policies, upgrade all administrative
+workers as described in the [upgrade notes](changes.md).
+
 Automatic generation returns `202` with the queued run. To import human
 references, provide one annotation document per snapshot and identify the
 reviewer who attests to independence. A successful import returns `201` with
