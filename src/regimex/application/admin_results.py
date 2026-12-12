@@ -1,6 +1,7 @@
 """Validate child artifacts and commit them under the original administrative attempt."""
 
 import hashlib
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -27,19 +28,27 @@ from regimex.application.service import AnalysisService
 from regimex.application.training_metrics import build_training_metrics
 from regimex.contracts import MAX_INPUT_BYTES, StrictModel
 from regimex.data_catalog import (
+    SnapshotMember,
     SourceSnapshot,
     analysis_profile_hash,
     content_hash,
     member_from_validated_snapshot,
     validate_reference_membership,
 )
-from regimex.directions import DECODER_VERSION, AnalysisConfig, DirectionAnnotations
+from regimex.directions import (
+    DECODER_VERSION,
+    DIRECTION_NAMES,
+    AnalysisConfig,
+    DirectionAnnotations,
+)
 from regimex.exports import SnapshotGrid, parse_export_v2, parse_snapshot_upload
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.market_identity import DRIFT_SOURCE_ID
 from regimex.model_bundles import verify_bundle_manifest, verify_model_bundle
 from regimex.model_registry import configured_parameter_count
+from regimex.paired_scores import IntervalEvidence
 from regimex.report_contracts import MAX_REPORT_BYTES
+from regimex.score_contracts import reference_grid_sha256
 from regimex.service_contracts import CapacityExceeded, ModelRecord, Principal, SnapshotRecord
 from regimex.storage import digest, json_bytes, read_file
 
@@ -404,12 +413,52 @@ class AdminResultCommitter:
             trainable_parameters=configured_parameter_count(spec.architecture_id, spec.parameters),
         )
 
+    def _verify_evaluation_references(
+        self,
+        metrics: dict[str, JsonValue],
+        members: list[SnapshotMember],
+        references: ReferenceSetRecord,
+        *,
+        mixed: bool,
+    ) -> None:
+        # Comparisons pair experiments by these IDs, grids and per-class reference counts.
+        evidence = IntervalEvidence.model_validate(metrics)
+        if (
+            evidence.segment_macro_f1 is None
+            or (evidence.mixed_interval_scores is not None) != mixed
+            or ("equal_source_macro_f1" in metrics) != mixed
+        ):
+            raise ValueError("Evaluation scores differ from the requested protocol.")
+        rows = {row.experiment_id: row for row in evidence.experiment_statistics}
+        paths = dict(self.input_files)
+        for member, annotation in zip(members, references.annotations, strict=True):
+            row = rows.get(content_hash([member.source_namespace, member.snapshot_id]))
+            path = paths.get(annotation.object)
+            source = None
+            if mixed:
+                source = "known_direction" if member.source_id == DRIFT_SOURCE_ID else "simulator"
+            if path is None or row is None or row.reference_source != source:
+                raise ValueError("Evaluation experiments differ from the requested partition.")
+            intervals = DirectionAnnotations.model_validate_json(
+                self._read_input(annotation.object, path)
+            ).intervals
+            grid = reference_grid_sha256(
+                (name, member.step_count, [i for i in intervals if i.instrument_id == name])
+                for name in member.instrument_ids
+            )
+            support = Counter(i.direction.value for i in intervals if i.direction is not None)
+            if row.reference_grid_sha256 != grid or row.reference_support != tuple(
+                support[name] for name in DIRECTION_NAMES
+            ):
+                raise ValueError("Evaluation intervals differ from the sealed reference set.")
+
     def _evaluation(self, spec: EvaluationSpec, result: dict[str, JsonValue]) -> AdminRunRecord:
         model = self.analysis_service.repository.get_model(spec.model_version_id)
         dataset = self.repository.get_dataset(self.principal, spec.dataset_id)
-        references = self.repository.get_reference_set(
+        reference_record = self.repository.get_reference_set(
             self.principal, spec.reference_set_id, allow_test=spec.partition == "test"
-        ).references
+        )
+        references = reference_record.references
         manifest = verify_bundle_manifest(
             self.root / "input/model", manifest_sha256=model.bundle_sha256
         )
@@ -475,6 +524,10 @@ class AdminResultCommitter:
             raise ValueError("Evaluation report provenance differs from the requested evaluation.")
         if spec.partition != "validation" and "validation_examples" in metrics:
             raise ValueError("only validation reports can contain missed interval examples")
+        self._verify_evaluation_references(
+            metrics, members, reference_record, mixed=spec.mixed_protocol is not None
+        )
+        self.heartbeat()
         info = self.analysis_service.store.put(
             f"{self._prefix}/evaluation.json",
             report_path,

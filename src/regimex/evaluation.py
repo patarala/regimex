@@ -1,6 +1,5 @@
 """Direction interval matching, point diagnostics, and experiment-level uncertainty."""
 
-import hashlib
 import math
 from bisect import bisect_left
 from collections.abc import Iterator, Sequence
@@ -24,7 +23,7 @@ from regimex.mixed_scores import (
     source_macro_f1,
 )
 from regimex.model_bundles import CheckpointScores
-from regimex.storage import json_bytes
+from regimex.score_contracts import reference_grid_sha256
 
 IOU_THRESHOLD = 0.5
 STRICT_IOU_THRESHOLD = 0.75
@@ -1010,28 +1009,6 @@ def paired_bootstrap(
     }
 
 
-def _reference_grid_sha256(sequences: IntervalEvaluationData, indices: list[int]) -> str:
-    grid = []
-    for index in sorted(indices, key=lambda i: sequences.info[i].instrument_id):
-        info = sequences.info[index]
-        grid.append(
-            {
-                "instrument_id": info.instrument_id,
-                "step_count": info.step_count,
-                "intervals": [
-                    {
-                        "start": item.start,
-                        "stop": item.stop,
-                        "direction": item.direction.value if item.direction is not None else None,
-                        "status": item.status,
-                    }
-                    for item in sequences.references[index]
-                ],
-            }
-        )
-    return hashlib.sha256(json_bytes(grid)).hexdigest()
-
-
 def report(
     sequences: IntervalEvaluationData,
     predictions: tuple[tuple[DirectionSpan, ...], ...],
@@ -1204,8 +1181,13 @@ def report(
             {
                 "experiment_id": identifier,
                 **({"reference_source": mixed.source_by_group[identifier]} if mixed else {}),
-                "reference_grid_sha256": _reference_grid_sha256(
-                    sequences, sequence_indices[identifier]
+                "reference_grid_sha256": reference_grid_sha256(
+                    (
+                        sequences.info[i].instrument_id,
+                        sequences.info[i].step_count,
+                        sequences.references[i],
+                    )
+                    for i in sequence_indices[identifier]
                 ),
                 "segment_counts": cast(JsonValue, grouped[identifier][0].tolist()),
                 "point_counts": cast(JsonValue, grouped[identifier][1].tolist()),

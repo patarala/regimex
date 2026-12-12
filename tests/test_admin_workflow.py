@@ -480,6 +480,11 @@ def test_evaluation_checks_child_provenance_before_upload(
         "quality_status": "independent",
         "primary_metric": "equal_source_macro_f1",
         "observed_step_count": 1,
+        "experiment_id": "unrelated-experiment",
+        "reference_source": "known_direction",
+        "reference_grid_sha256": "7" * 64,
+        "reference_support": 2,
+        "segment_macro_f1": 0.123456,
     }
     returned: set[str] = set()
 
@@ -487,7 +492,15 @@ def test_evaluation_checks_child_provenance_before_upload(
         files = admin_computation.compute(payload, root)
         path = root / "output/evaluation.json"
         report = json.loads(path.read_bytes())
-        report[field] = substitutions[field]
+        if field in {"experiment_id", "reference_source", "reference_grid_sha256"}:
+            report["experiment_statistics"][0][field] = substitutions[field]
+        elif field == "reference_support":
+            # Doubling all counts preserves every F1 score but invents reference intervals.
+            counts = report["experiment_statistics"][0]["segment_counts"]
+            for row in counts:
+                row[:] = [count * substitutions[field] for count in row]
+        else:
+            report[field] = substitutions[field]
         write_json(path, report)
         files["report_sha256"] = digest(path)
         returned.add(field)
