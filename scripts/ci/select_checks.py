@@ -131,6 +131,11 @@ def verified_run(tree: str, required: frozenset[str]) -> tuple[int, int] | None:
     current = api(f"runs/{run_id}")
     if any(current[key] != run[key] for key in ("id", "run_attempt", "status", "conclusion")):
         return None
+    # Another run on the same tree can start or finish while we read these jobs.
+    # Its jobs haven't been verified, even if its own conclusion is green.
+    latest = latest_run(tree)
+    if latest is None or latest["id"] != run_id or latest["run_attempt"] != attempt:
+        return None
     return run_id, attempt
 
 
