@@ -121,6 +121,7 @@ def report_inputs(
             )
         )
     result = AnalysisResult(
+        result_version="2.0",
         analysis_id=uuid4(),
         snapshot_id=uuid4(),
         snapshot_sha256=export.content_sha256,
@@ -172,11 +173,9 @@ def test_only_canonical_worker_bytes_are_admitted_for_publication() -> None:
     assert document.payload == raw and document.result == result
     document.result.__dict__["analysis_id"] = uuid4()
     assert json.loads(document.resource_identity)["analysis_id"] == str(result.analysis_id)
-    for invalid in (
-        b'{"result_version":"2.0",' + raw[1:],
-        raw.rstrip(),
-        raw.replace(b'"result_version":"2.0",', b""),
-    ):
+    with pytest.raises(ValueError, match="result_version"):
+        ComputedResultDocument(raw.replace(b'"result_version":"2.0",', b""))
+    for invalid in (b'{"result_version":"2.0",' + raw[1:], raw.rstrip()):
         assert invalid != raw
         with pytest.raises(ValueError, match="canonical representation"):
             ComputedResultDocument(invalid)

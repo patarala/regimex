@@ -193,8 +193,6 @@ class _ResultIdentity:
             if not isinstance(document, dict) or document.get("result_version") != "2.0":
                 raise UnsupportedContract() from None
             raise
-        if "result_version" not in result.model_fields_set:
-            raise UnsupportedContract()
         if not result.matches_inference_policy():
             raise ObjectIntegrityError("analysis result identity differs from its resource")
         return cls(

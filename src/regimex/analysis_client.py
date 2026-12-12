@@ -200,9 +200,14 @@ async def _save_download(
     if not analysis.result_available:
         raise ValueError("The analysis succeeded without a saved JSON result.")
     data = await request(client, path + "/result", limit=MAX_INPUT_BYTES)
-    result = AnalysisResult.model_validate_json(data)
-    if "result_version" not in result.model_fields_set:
-        raise ValueError("The saved result is missing its result_version.")
+    try:
+        result = AnalysisResult.model_validate_json(data)
+    except ValidationError as error:
+        if error.error_count() == 1:
+            detail = error.errors(include_context=False, include_input=False)[0]
+            if detail["loc"] == ("result_version",) and detail["type"] == "missing":
+                raise ValueError("The saved result is missing its result_version.") from None
+        raise
     if (result.analysis_id, result.snapshot_id) != (analysis.analysis_id, analysis.snapshot_id):
         raise ValueError("The saved result belongs to a different analysis or snapshot.")
     if result.snapshot_sha256 != analysis.snapshot_sha256 or result.model != analysis.job.model:

@@ -205,8 +205,6 @@ def _verified_result_document(
 
 def verify_result_observations(export: ExportV2, result: AnalysisResult) -> None:
     """Verify provenance and interval evidence against the supervisor's input."""
-    if "result_version" not in result.model_fields_set:
-        raise ValueError("The saved result is missing its result_version.")
     if (
         export.content_sha256 != result.snapshot_sha256
         or result.source != export.source

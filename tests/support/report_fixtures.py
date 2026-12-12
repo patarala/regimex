@@ -52,6 +52,7 @@ def prediction_for(
             )
         )
     return AnalysisResult(
+        result_version="2.0",
         analysis_id=uuid5(NAMESPACE_URL, f"prediction:{export.content_sha256}:{direction}"),
         snapshot_id=uuid5(NAMESPACE_URL, f"snapshot:{export.content_sha256}"),
         snapshot_sha256=export.content_sha256,

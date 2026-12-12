@@ -393,6 +393,7 @@ def test_openapi_describes_real_json_requests_and_resolves_component_references(
         }
     components = schema["components"]["schemas"]
     assert components["APIErrorResponse"]["required"] == ["error"]
+    assert "result_version" in components["AnalysisResult"]["required"]
 
     def check(value: object) -> None:
         if isinstance(value, dict):
@@ -971,6 +972,7 @@ def analysis_result_fixture(
 ) -> AnalysisResult:
     assert operation.model is not None
     return AnalysisResult(
+        result_version="2.0",
         analysis_id=UUID(operation.resource_id),
         snapshot_id=snapshot_id,
         snapshot_sha256=export.content_sha256,
@@ -1066,6 +1068,7 @@ def test_committed_result_survives_application_recreation_and_download_is_privat
     result_payload["sequences"][0]["probabilities"][0] = [1, 0, 0]
     assert result_payload["result_version"] == "2.0"
     for previous_shape in (
+        {key: value for key, value in result_payload.items() if key != "result_version"},
         {**result_payload, "result_version": "1.0"},
         {
             **result_payload,
