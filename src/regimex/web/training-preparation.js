@@ -55,6 +55,12 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     if (population.value === "exchange_and_drift") request.population = population.value;
     return request;
   }
+  function matchesPending(request) {
+    return pending && JSON.stringify(pending.request) === JSON.stringify(request);
+  }
+  function generationLabel() {
+    return matchesPending(fields()) ? "Retry request" : "Generate datasets";
+  }
   function counts() {
     const hint = $("preparation-population-hint");
     hint.hidden = population.value !== "exchange_and_drift";
@@ -97,7 +103,7 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     action.hidden = Boolean(record && !failed && !review && !ready && !error);
     action.disabled = busy || (!id && !limitReady) || (review && !check.checked) || (ready && !formReady);
     action.textContent = ready ? "Use prepared data" : review ? "Reserve benchmark" : failed ? "Retry stage"
-      : id ? "Refresh preparation" : pending ? "Retry request" : "Generate datasets";
+      : id ? "Refresh preparation" : generationLabel();
     $("preparation-new").hidden = !id;
     legacy.hidden = Boolean(id) || !olderSetup;
     legacy.disabled = busy;
@@ -236,8 +242,7 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     try {
       if (!id) {
         const request = fields();
-        if (!pending || JSON.stringify(pending.request) !== JSON.stringify(request))
-          rememberPending({id: crypto.randomUUID(), request});
+        if (!matchesPending(request)) rememberPending({id: crypto.randomUUID(), request});
         const accepted = await session.json(api + "/" + pending.id, {method: "PUT", body: request});
         if (active(stamp)) {
           const path = "/training/new?preparation=" + pending.id;
@@ -247,6 +252,7 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
           await navigate(preparationPath(path));
         }
       } else if (record?.benchmark_id && !record.selection_closed) {
+        show("Loading the prepared dataset, labels and benchmark…");
         const used = await onUse(record.outputs, record.benchmark_id, () => active(stamp));
         if (!active(stamp)) return;
         if (used) {
@@ -341,7 +347,11 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
   $("preparation-next").addEventListener("click", event => void list(historyOffset + pageSize, event.currentTarget));
   form.addEventListener("submit", submit);
   population.addEventListener("input", updateDevelopmentDefault);
-  $("preparation-size").addEventListener("input", counts);
+  $("preparation-size").addEventListener("input", () => {
+    counts();
+    // Keep the original key available if the user restores the unconfirmed settings.
+    if (!id && pending) action.textContent = generationLabel();
+  });
   check.addEventListener("change", () => show());
   $("preparation-new").addEventListener("click", async event => {
     if (!isPlainLinkClick(event)) return;

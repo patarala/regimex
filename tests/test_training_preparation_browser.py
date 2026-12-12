@@ -195,13 +195,29 @@ def test_preparation_restores_simulation_data_after_reload(
         page.close()
 
 
-@pytest.mark.parametrize("leave", [False, True], ids=["delayed-catalog", "new-preparation"])
-def test_using_prepared_data_waits_for_the_catalog_and_respects_newer_navigation(
-    browser: Any,
-    leave: bool,
+def _reserved_preparation(index: int, dataset: str, benchmark: str) -> dict[str, Any]:
+    return {
+        "preparation_id": str(UUID(int=index)),
+        "workspace_url": f"/training/new?preparation={UUID(int=index)}",
+        "created_at": "2026-01-01T12:00:00Z",
+        "request": {"development": 12, "final": 5, "steps": 64},
+        "outputs": {
+            "development": dataset,
+            "train": f"{dataset}-train",
+            "validation": f"{dataset}-validation",
+            "test": f"{dataset}-test",
+        },
+        "benchmark_id": benchmark,
+    }
+
+
+@pytest.mark.parametrize("outcome", ["applied", "new-preparation", "new-benchmark", "failed"])
+def test_using_prepared_data_waits_for_the_catalog_and_respects_newer_choices(
+    browser: Any, outcome: str
 ) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
+    api.benchmarks["development"].append("selection-v2")
     api.benchmarks["prepared"] = ["reserved"]
     page = browser.new_page()
     pending_catalog: list[Any] = []
@@ -212,44 +228,135 @@ def test_using_prepared_data_waits_for_the_catalog_and_respects_newer_navigation
     page.route("**/api/v1/datasets/prepared", lambda route: pending_dataset.append(route))
     page.route(
         "**/api/v1/training-preparations/*",
-        lambda r: r.fulfill(
-            json={
-                "request": {"development": 12, "final": 5, "steps": 64},
-                "outputs": {
-                    "development": "prepared",
-                    "train": "prepared-train",
-                    "validation": "prepared-validation",
-                    "test": "test",
-                },
-                "benchmark_id": "reserved",
-            }
-        ),
+        lambda r: r.fulfill(json=_reserved_preparation(7, "prepared", "reserved")),
     )
     try:
         page.goto(prep_url)
         use = page.get_by_role("button", name="Use prepared data")
         expect(use).to_be_visible()
-        if not leave:
-            expect(use).to_be_disabled()
+        expect(use).to_be_disabled()
         api.dispatch(pending_catalog.pop())
         expect(use).to_be_enabled()
         dataset = page.get_by_label("Development dataset")
+        benchmark = page.get_by_label("Reserved benchmark")
+        start = page.get_by_role("button", name="Start training")
+        edit = page.get_by_role("button", name="Edit JSON")
         expect(dataset).to_have_value("development")
+        expect(start).to_be_enabled()
         with page.expect_request("**/api/v1/datasets/prepared"):
             use.click()
-        if leave:
+        expect(page.locator("#preparation-status")).to_contain_text("Loading the prepared")
+        name = page.get_by_role("textbox", name="Run name (optional)")
+        name.fill("Morning")
+        expect(start).to_be_disabled()
+        expect(edit).to_be_disabled()
+        name.press("Enter")
+        assert not api.posts
+        if outcome == "new-preparation":
             page.get_by_role("link", name="New preparation").click()
             expect(page).to_have_url(ORIGIN + "/training/new?view=archived")
+            expect(start).to_be_enabled()
+        elif outcome == "new-benchmark":
+            benchmark.select_option("selection-v2")
+            expect(start).to_be_enabled()
         with page.expect_request_finished(lambda req: req.url.endswith("/datasets/prepared")):
             pending_dataset.pop().fulfill(
-                json={"dataset_id": "prepared", "partitions": {"train": 4, "validation": 2}}
+                json={
+                    "dataset_id": "other" if outcome == "failed" else "prepared",
+                    "partitions": {"train": 4, "validation": 2},
+                }
             )
-        expect(page).to_have_url(ORIGIN + "/training/new?view=archived")
-        expect(dataset).to_have_value("development" if leave else "prepared")
-        expect(page.get_by_label("Reserved benchmark")).to_have_value(
-            "selection-v1" if leave else "reserved"
+        if outcome in ("failed", "new-benchmark"):
+            expect(page.locator("#preparation-status")).to_contain_text(
+                "does not match" if outcome == "failed" else "The form changed"
+            )
+            expect(page).to_have_url(prep_url)
+            expect(use).to_be_enabled()
+        else:
+            expect(page).to_have_url(ORIGIN + "/training/new?view=archived")
+        expect(dataset).to_have_value("prepared" if outcome == "applied" else "development")
+        expected = {"applied": "reserved", "new-benchmark": "selection-v2"}
+        expect(benchmark).to_have_value(expected.get(outcome, "selection-v1"))
+        expect(name).to_have_value("Morning")
+        expect(edit).to_be_enabled()
+        expect(start).to_be_enabled()
+    finally:
+        page.close()
+
+
+def test_legacy_preparation_cannot_unlock_a_later_selection_from_history(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.benchmarks.update({"old": ["old-benchmark"], "new": ["new-benchmark"]})
+    page = browser.new_page()
+    previous = _reserved_preparation(1, "old", "old-benchmark")
+    latest = _reserved_preparation(11, "new", "new-benchmark")
+    rows = [
+        previous,
+        *[_reserved_preparation(i, f"data-{i}", f"test-{i}") for i in range(2, 11)],
+        latest,
+    ]
+    pending: dict[str, Any] = {}
+
+    def history(route: Any) -> None:
+        offset = int(parse_qs(urlsplit(route.request.url).query)["offset"][0])
+        route.fulfill(json={"items": rows[offset:], "offset": offset})
+
+    def hold_dataset(route: Any) -> None:
+        pending[route.request.url.split("/")[-1]] = route
+
+    def release(dataset: str) -> None:
+        with page.expect_request_finished(lambda req: req.url.endswith("/datasets/" + dataset)):
+            pending.pop(dataset).fulfill(
+                json={"dataset_id": dataset, "partitions": {"train": 4, "validation": 2}}
+            )
+
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route("**/training-preparations?*", history)
+    page.route(
+        "**/training-preparations/" + previous["preparation_id"], lambda r: r.fulfill(json=previous)
+    )
+    page.route(
+        "**/training-preparations/" + latest["preparation_id"], lambda r: r.fulfill(json=latest)
+    )
+    page.route("**/api/v1/datasets/*", hold_dataset)
+    try:
+        page.goto(ORIGIN + "/training")
+        page.evaluate(
+            """request => localStorage.setItem("regimex.training-preparation.v1.operator",
+                JSON.stringify(request))""",
+            {
+                "id": previous["preparation_id"],
+                **previous["request"],
+                "devSeed": 20,
+                "finalSeed": 21,
+            },
         )
-        expect(page.get_by_role("button", name="Start training")).to_be_enabled()
+        page.get_by_role("button", name="New run", exact=True).click()
+        page.get_by_text("Prepare training data", exact=True).click()
+        page.get_by_role("button", name="Resume previous preparation").click()
+        use = page.get_by_role("button", name="Use prepared data")
+        start = page.get_by_role("button", name="Start training")
+        with page.expect_request("**/datasets/old"):
+            use.click()
+        page.get_by_text("Saved preparations", exact=True).click()
+        page.get_by_role("button", name="Next", exact=True).click()
+        page.locator(f'#preparation-list a[href="{latest["workspace_url"]}"]').click()
+        expect(page).to_have_url(ORIGIN + latest["workspace_url"])
+        with page.expect_request("**/datasets/new"):
+            use.click()
+        release("old")
+        expect(start).to_be_disabled()
+        expect(page.get_by_label("Development dataset")).to_have_value("development")
+        release("new")
+        expect(page.get_by_label("Development dataset")).to_have_value("new")
+        with page.expect_request("**/training-runs") as submitted:
+            start.click()
+        body = submitted.value.post_data_json
+        assert body["dataset_id"] == "new"
+        assert body["labels_reference_set_id"] == "new-train"
+        assert body["validation_reference_set_id"] == "new-validation"
+        assert body["benchmark_selection_id"] == "new-benchmark"
     finally:
         page.close()
 
@@ -671,18 +778,35 @@ def test_unconfirmed_preparation_reuses_its_request_after_reload(
         page.goto(ORIGIN + "/training/new")
         page.get_by_text("Prepare training data", exact=True).click()
         field = page.get_by_label("Development experiments")
+        generate = page.get_by_role("button", name="Generate datasets")
+        retry = page.get_by_role("button", name="Retry request")
         field.fill("37")
-        page.get_by_role("button", name="Generate datasets").click()
-        expect(page.get_by_role("button", name="Retry request")).to_be_visible()
+        generate.click()
+        expect(retry).to_be_visible()
         if storage:
             page.reload()
         else:
             page.get_by_role("link", name="Analyses", exact=True).click()
             page.go_back()
         expect(field).to_have_value("37")
-        page.get_by_role("button", name="Retry request").click()
+        expect(retry).to_be_enabled()
+        field.fill("38")
+        expect(generate).to_be_enabled()
+        field.fill("37")
+        expect(retry).to_be_enabled()
+        population = page.get_by_label("Simulation data", exact=True)
+        population.select_option("exchange_and_drift")
+        expect(generate).to_be_enabled()
+        population.select_option("exchange")
+        retry.click()
         expect(page.locator("#preparation-status")).to_contain_text("Could not connect")
         assert len(attempts) == 2 and attempts[0] == attempts[1]
+        page.get_by_label("Steps per experiment").fill("128")
+        generate.click()
+        expect(retry).to_be_enabled()
+        assert len(attempts) == 3
+        assert attempts[2][0] != attempts[0][0]
+        assert attempts[2][1] == {**attempts[0][1], "steps": 128}
     finally:
         page.close()
 
