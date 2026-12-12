@@ -2,6 +2,7 @@
 
 from collections import Counter
 from dataclasses import dataclass
+from typing import NamedTuple
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import JsonValue
@@ -54,14 +55,29 @@ def partition_layout(groups: int, policy: SplitPolicy) -> tuple[Partition, ...]:
     return tuple(layout)
 
 
-def _check_partitions(spec: GenerationSpec, manifest: DatasetManifest) -> None:
+class SeedAssignment(NamedTuple):
+    seed: int
+    partition: Partition
+    drift: bool
+
+
+def _check_partitions(
+    spec: GenerationSpec, manifest: DatasetManifest, assignment_sha256: JsonValue
+) -> None:
     mixed = spec.plan.population == "exchange_and_drift"
+    assignments = []
+    for member in manifest.members:
+        seed = member.split_group.seed
+        if seed is None:
+            raise ValueError("A generated member requires its original seed.")
+        assignments.append(
+            SeedAssignment(seed, member.partition, member.source_id == DRIFT_SOURCE_ID)
+        )
+    if content_hash(assignments) != assignment_sha256:
+        raise ValueError("Generated membership differs from the pre-simulation assignments.")
     # Exchange-only recipes keep repeated seeds in a single group. Mixed
     # recipes resolve collisions and interleave sources before splitting.
-    groups = {
-        member.split_group.seed: (member.partition, member.source_id == DRIFT_SOURCE_ID)
-        for member in manifest.members
-    }
+    groups = {item.seed: (item.partition, item.drift) for item in assignments}
     if mixed and len(groups) != len(manifest.members):
         raise ValueError("Mixed generation must assign a distinct seed to each experiment.")
     layout = partition_layout(len(groups), spec.splits)
@@ -111,7 +127,11 @@ class GeneratedSource:
 
 
 def verify_generation_provenance(
-    data: bytes, spec: GenerationSpec, manifest: DatasetManifest, owner: str
+    data: bytes,
+    spec: GenerationSpec,
+    manifest: DatasetManifest,
+    owner: str,
+    assignment_sha256: JsonValue,
 ) -> tuple[GeneratedSource, ...]:
     document = decode_json(data)
     if not isinstance(document, dict):
@@ -130,7 +150,7 @@ def verify_generation_provenance(
     ):
         raise ValueError("Generation provenance differs from the requested recipe.")
     manifest.require_native_seed_groups()
-    _check_partitions(spec, manifest)
+    _check_partitions(spec, manifest, assignment_sha256)
     identity = content_hash(recipe)
     sources = []
     for index, (member, row) in enumerate(zip(manifest.members, members, strict=True)):

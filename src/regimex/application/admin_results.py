@@ -23,7 +23,11 @@ from regimex.admin_contracts import (
     ReferenceSetRecord,
     TrainingSpec,
 )
-from regimex.application.generation import generated_snapshot_id, verify_generation_provenance
+from regimex.application.generation import (
+    GeneratedSource,
+    generated_snapshot_id,
+    verify_generation_provenance,
+)
 from regimex.application.scratch import private_computation_file
 from regimex.application.service import AnalysisService
 from regimex.application.training_metrics import build_training_metrics
@@ -80,6 +84,13 @@ def _result_path(root: Path, value: JsonValue) -> Path:
 
 
 @dataclass(frozen=True, slots=True)
+class _VerifiedSnapshot:
+    binding: CatalogBinding
+    path: Path
+    sha256: str
+
+
+@dataclass(frozen=True, slots=True)
 class AdminResultCommitter:
     """Keep verified object uploads separate from the transactional visibility boundary.
 
@@ -131,6 +142,60 @@ class AdminResultCommitter:
         self.heartbeat()
         return self.repository.complete_publication(self.run.run_id, self._token)
 
+    def _verify_snapshot(
+        self, spec: GenerationSpec, raw: JsonValue, member: SnapshotMember, source: GeneratedSource
+    ) -> _VerifiedSnapshot:
+        self.heartbeat()
+        owner = self.principal.owner_id
+        item = _dict(raw)
+        binding = _model(item["binding"], CatalogBinding)
+        path = _result_path(self.root, item["path"])
+        data = read_file(path, MAX_INPUT_BYTES)
+        export, canonical = parse_snapshot_upload(data)
+        # Retries must reuse the same storage key and quota reservation.
+        if data != canonical:
+            raise ValueError("Generated snapshots require canonical export bytes.")
+        # Bind the upload to the bytes just validated, even if the file changes.
+        object_sha256 = hashlib.sha256(data).hexdigest()
+        del data, canonical
+        if (
+            item.get("snapshot_id") != str(binding.snapshot_id)
+            or binding.snapshot_id != generated_snapshot_id(owner, export.source.run_id)
+            or binding.source_namespace
+            != content_hash([owner, export.source.source_id, export.source.run_id])
+        ):
+            raise ValueError("Generated snapshot binding differs from its source run.")
+        if export.time_grid.step_count != spec.plan.step_count:
+            raise ValueError("Generated snapshot differs from the requested time grid.")
+        expected_version: str | None = spec.saved_generator_version
+        if (
+            export.source.source_id == DRIFT_SOURCE_ID
+            and spec.plan.population == "exchange_and_drift"
+        ):
+            expected_version = spec.drift_generator_version
+        elif export.source.source_id != "regimex-exchange":
+            raise ValueError("Generated snapshot uses an unexpected source generator.")
+        if (
+            export.source.source_version != expected_version
+            or export.producer.version != expected_version
+            or export.producer.name != export.source.source_id
+        ):
+            raise ValueError("generated snapshot differs from its pinned generator version")
+        source.check_export(export)
+        if (
+            member_from_validated_snapshot(
+                SourceSnapshot(
+                    source_namespace=binding.source_namespace,
+                    split_group=binding.split_group,
+                    export=export,
+                ),
+                member.partition,
+            )
+            != member
+        ):
+            raise ValueError("generated snapshot differs from sealed dataset membership")
+        return _VerifiedSnapshot(binding, path, object_sha256)
+
     def _generation(self, spec: GenerationSpec, result: dict[str, JsonValue]) -> AdminRunRecord:
         from regimex.data_catalog import DatasetManifest
 
@@ -149,82 +214,42 @@ class AdminResultCommitter:
         if size > self.analysis_service.store.max_object_bytes:
             raise CapacityExceeded("Generation provenance exceeds the object size limit.")
         data = read_file(provenance_path, size)
-        sources = verify_generation_provenance(data, spec, manifest, owner)
+        sources = verify_generation_provenance(
+            data, spec, manifest, owner, result.get("assignment_sha256")
+        )
         provenance_sha256 = hashlib.sha256(data).hexdigest()
         del data
+        # Reject malformed batches before reserving quota. Keep only the upload
+        # identity and digest so large datasets need just one export in memory.
+        files = [
+            self._verify_snapshot(spec, raw, member, source)
+            for raw, member, source in zip(entries, manifest.members, sources, strict=True)
+        ]
         snapshots = []
         bindings = []
-        for index, raw in enumerate(entries):
-            self.heartbeat()
-            item = _dict(raw)
-            binding = _model(item["binding"], CatalogBinding)
-            path = _result_path(self.root, item["path"])
-            data = read_file(path, MAX_INPUT_BYTES)
-            export, canonical = parse_snapshot_upload(data)
-            # Retries must reuse the same storage key and quota reservation.
-            if data != canonical:
-                raise ValueError("Generated snapshots require canonical export bytes.")
-            # Bind the upload to the bytes just validated, even if the file changes.
-            object_sha256 = hashlib.sha256(data).hexdigest()
-            del data, canonical
-            if (
-                item.get("snapshot_id") != str(binding.snapshot_id)
-                or binding.snapshot_id != generated_snapshot_id(owner, export.source.run_id)
-                or binding.source_namespace
-                != content_hash([owner, export.source.source_id, export.source.run_id])
-            ):
-                raise ValueError("Generated snapshot binding differs from its source run.")
-            if export.time_grid.step_count != spec.plan.step_count:
-                raise ValueError("Generated snapshot differs from the requested time grid.")
-            expected_version: str | None = spec.saved_generator_version
-            if (
-                export.source.source_id == DRIFT_SOURCE_ID
-                and spec.plan.population == "exchange_and_drift"
-            ):
-                expected_version = spec.drift_generator_version
-            elif export.source.source_id != "regimex-exchange":
-                raise ValueError("Generated snapshot uses an unexpected source generator.")
-            if (
-                export.source.source_version != expected_version
-                or export.producer.version != expected_version
-                or export.producer.name != export.source.source_id
-            ):
-                raise ValueError("generated snapshot differs from its pinned generator version")
-            sources[index].check_export(export)
-            member = manifest.members[index]
-            if (
-                member_from_validated_snapshot(
-                    SourceSnapshot(
-                        source_namespace=binding.source_namespace,
-                        split_group=binding.split_group,
-                        export=export,
-                    ),
-                    member.partition,
-                )
-                != member
-            ):
-                raise ValueError("generated snapshot differs from sealed dataset membership")
+        for upload, member in zip(files, manifest.members, strict=True):
+            binding = upload.binding
             self.heartbeat()
             info = self.analysis_service.store_generated_snapshot(
                 self.principal.owner_id,
                 binding.snapshot_id,
-                export,
-                path,
-                expected_sha256=object_sha256,
+                member,
+                upload.path,
+                expected_sha256=upload.sha256,
                 checkpoint=self.heartbeat,
             )
             snapshots.append(
                 SnapshotRecord(
                     snapshot_id=binding.snapshot_id,
                     owner_id=self.principal.owner_id,
-                    source_id=export.source.source_id,
-                    run_id=export.source.run_id,
-                    source_snapshot_id=export.source.snapshot_id,
-                    content_sha256=export.content_sha256,
+                    source_id=member.source_id,
+                    run_id=member.run_id,
+                    source_snapshot_id=member.snapshot_id,
+                    content_sha256=member.export_sha256,
                     object=info,
                     created_at=datetime.now(UTC),
-                    instrument_ids=tuple(item.instrument_id for item in export.instruments),
-                    step_count=export.time_grid.step_count,
+                    instrument_ids=member.instrument_ids,
+                    step_count=member.step_count,
                 )
             )
             bindings.append(binding)

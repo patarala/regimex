@@ -74,6 +74,7 @@ if TYPE_CHECKING:
 
     from regimex.admin_contracts import ForestValidationCurve
     from regimex.analysis_process import AnalysisProcess
+    from regimex.data_catalog import SnapshotMember
     from regimex.direction_quality import DirectionQualityEvidence
     from regimex.external_evaluations import ExternalEvaluation
     from regimex.external_latency import ExternalLatencyEvidence
@@ -317,21 +318,20 @@ class AnalysisService:
         self,
         owner_id: str,
         snapshot_id: UUID,
-        export: ExportV2,
+        member: SnapshotMember,
         path: Path,
         *,
         expected_sha256: str,
         checkpoint: Callable[[], None] | None = None,
     ) -> ObjectInfo:
-        source = export.source
         with owner_payload_lock(self.repository, owner_id) as connection:
             existing = self.repository.existing_snapshot(
                 connection,
                 owner_id,
-                source.source_id,
-                source.run_id,
-                source.snapshot_id,
-                export.content_sha256,
+                member.source_id,
+                member.run_id,
+                member.snapshot_id,
+                member.export_sha256,
             )
             if existing is not None:
                 if existing.snapshot_id != snapshot_id:
@@ -342,7 +342,7 @@ class AnalysisService:
             return self._upload_owned(
                 connection,
                 owner_id,
-                source.source_id,
+                member.source_id,
                 _snapshot_key(owner_id, expected_sha256),
                 path,
                 expected_sha256,

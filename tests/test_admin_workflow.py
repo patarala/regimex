@@ -554,7 +554,8 @@ def test_generation_cannot_bypass_snapshot_storage_admission(
 
 
 @pytest.mark.parametrize(
-    "damage", ["duplicate_key", "noncanonical", "replaced_snapshot", "replaced_provenance"]
+    "damage",
+    ["duplicate_key", "noncanonical", "invalid_last", "replaced_snapshot", "replaced_provenance"],
 )
 def test_generation_only_stores_the_verified_output_bytes(
     admin: tuple[AdminService, Principal], monkeypatch: pytest.MonkeyPatch, damage: str
@@ -579,8 +580,10 @@ def test_generation_only_stores_the_verified_output_bytes(
         files = admin_computation.compute(payload, root)
         if replace is None:
             snapshots = files["snapshots"]
-            assert isinstance(snapshots, list) and isinstance(snapshots[0], dict)
-            path = root / str(snapshots[0]["path"])
+            assert isinstance(snapshots, list)
+            target = snapshots[-1] if damage == "invalid_last" else snapshots[0]
+            assert isinstance(target, dict)
+            path = root / str(target["path"])
             data = path.read_bytes()
             if damage == "duplicate_key":
                 path.write_bytes(b'{"schema_version":"2.0",' + data[1:])
@@ -637,6 +640,7 @@ def test_generation_only_stores_the_verified_output_bytes(
         "wallet",
         "asset_total",
         "source_partitions",
+        "same_source_swap",
         "split_sizes",
         "audit",
         "trades",
@@ -658,7 +662,15 @@ def test_generation_rejects_inconsistent_provenance_before_reserving_storage(
             experiment_count=4,
             step_count=64,
             population="exchange"
-            if damage in {"trades", "prices", "split_sizes", "precision", "seed_and_group"}
+            if damage
+            in {
+                "trades",
+                "prices",
+                "split_sizes",
+                "precision",
+                "seed_and_group",
+                "same_source_swap",
+            }
             else "exchange_and_drift",
         ),
     )
@@ -722,7 +734,7 @@ def test_generation_rejects_inconsistent_provenance_before_reserving_storage(
                 # The receipt balances internally, but invents an extra opening lot.
                 audit["initial_asset_lots"][0] += 1
                 wallet["asset_lots"][0] += 1
-        elif damage in {"source_partitions", "split_sizes"}:
+        elif damage in {"source_partitions", "split_sizes", "same_source_swap"}:
             from regimex.data_catalog import DatasetManifest, seal_dataset
 
             manifest = DatasetManifest.model_validate_json(json.dumps(files["manifest"]))

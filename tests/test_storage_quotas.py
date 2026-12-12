@@ -14,8 +14,10 @@ from uuid import uuid4
 
 import pytest
 
+from regimex.data_catalog import SnapshotMember, SourceSnapshot, create_snapshot_member
 from regimex.exports import ExportV2
 from regimex.infrastructure.object_store import LocalObjectStore, ObjectInfo, ObjectIntegrityError
+from regimex.market_identity import SplitGroup
 from regimex.service_contracts import Conflict, Forbidden, NotFound, Principal, SnapshotRecord
 from regimex.storage import json_bytes
 from regimex.storage_contracts import StorageQuotaExceeded, StorageUsage
@@ -233,10 +235,22 @@ def test_failed_object_write_keeps_its_reservation_and_retry_reuses_it(
     assert (usage.used_bytes, usage.reserved_bytes, usage.available_bytes) == (size, 0, 0)
 
 
+def generated_member(value: ExportV2) -> SnapshotMember:
+    return create_snapshot_member(
+        SourceSnapshot(
+            source_namespace="test",
+            split_group=SplitGroup(namespace="test", group_id=value.source.run_id),
+            export=value,
+        ),
+        "train",
+    )
+
+
 def test_generation_shares_one_reservation_before_either_dataset_commits(
     database: DatabaseRepository, tmp_path: Path
 ) -> None:
     value = export()
+    member = generated_member(value)
     data = json_bytes(value.model_dump(mode="json"))
     application = service(database, tmp_path, maximum=len(data))
     path = tmp_path / "export.json"
@@ -249,7 +263,7 @@ def test_generation_shares_one_reservation_before_either_dataset_commits(
                 application.store_generated_snapshot,
                 "alice",
                 snapshot_id,
-                value,
+                member,
                 path,
                 expected_sha256=checksum,
             )
@@ -267,6 +281,7 @@ def test_generation_reuses_previously_registered_object_at_its_original_key(
     tmp_path: Path,
 ) -> None:
     value = export()
+    member = generated_member(value)
     data = json_bytes(value.model_dump(mode="json"))
     application = service(database, tmp_path, maximum=len(data))
     path = tmp_path / "export.json"
@@ -289,12 +304,12 @@ def test_generation_reuses_previously_registered_object_at_its_original_key(
         )
     )
     reused = application.store_generated_snapshot(
-        "alice", snapshot_id, value, path, expected_sha256=checksum
+        "alice", snapshot_id, member, path, expected_sha256=checksum
     )
     assert reused == info
     with pytest.raises(Conflict, match="another registered source snapshot"):
         application.store_generated_snapshot(
-            "alice", uuid4(), value, path, expected_sha256=checksum
+            "alice", uuid4(), member, path, expected_sha256=checksum
         )
     assert len(application.store.inventory()) == 1
     usage = application.storage_usage(principal())
@@ -303,13 +318,13 @@ def test_generation_reuses_previously_registered_object_at_its_original_key(
     (tmp_path / "objects" / info.key).unlink()
     with pytest.raises(FileNotFoundError):
         application.store_generated_snapshot(
-            "alice", snapshot_id, value, path, expected_sha256=checksum
+            "alice", snapshot_id, member, path, expected_sha256=checksum
         )
     replacement = application.store.put(info.key, path, expected_sha256=checksum)
     assert replacement.version_id != info.version_id
     with pytest.raises(ObjectIntegrityError, match="registered generation"):
         application.store_generated_snapshot(
-            "alice", snapshot_id, value, path, expected_sha256=checksum
+            "alice", snapshot_id, member, path, expected_sha256=checksum
         )
 
 
