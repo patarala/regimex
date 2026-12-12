@@ -142,9 +142,10 @@ noisy trend intact while allowing a one-off move followed by flat prices to
 receive sideways. Under the default profile a slope must explain at least half
 the price variation. If the second fit wins, policy 4.3 recomputes its slope
 and explained fraction from deviations about the mean on each side of the
-level change. This preserves small price differences within each level.
-The comparison allows for floating-point roundoff at the threshold so that
-quoting the same prices in different units keeps an exact tie inclusive.
+level change. It uses local log returns within each level unless isolated
+prints were filtered. In that case the fit keeps the interpolated prices.
+The tolerance at each threshold accounts for price rounding, the spread
+of the measured prices and how far apart the executions are in time.
 
 Neighboring slopes of the same sign contribute their movement over the distance
 between their first and last supporting observations. A cumulative absolute
