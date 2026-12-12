@@ -1,6 +1,7 @@
 """Multiscale piecewise-linear evidence for the adaptive direction forest."""
 
 import math
+from enum import Enum, auto
 from itertools import pairwise
 
 import numpy as np
@@ -31,8 +32,40 @@ _MEASURES = (
     "next_fit",
 )
 FEATURE_NAMES = tuple(f"scale_{scale:g}_{name}" for scale in _SCALES for name in _MEASURES)
-FEATURE_VERSION = "adaptive-multiscale/1.2"
+FEATURE_VERSION = "adaptive-multiscale/1.3"
 LEGACY_FEATURE_VERSION = "adaptive-multiscale/1.0"
+
+
+# Bound the quadratic table on long blocks. On short blocks searching every
+# position costs less than a coarse search followed by local refinement.
+_EXACT_CUT_LIMIT = 192
+_MAX_CUTS = 512
+
+
+class PartitionPolicy(Enum):
+    ROUNDED_COVERAGE = auto()
+    ABSOLUTE_GRID = auto()
+    BLOCK_GRID = auto()
+
+
+def _candidate_grid(
+    start: int, size: int, config: AnalysisConfig, policy: PartitionPolicy
+) -> tuple[Ints, int]:
+    width = config.min_duration
+    if policy != PartitionPolicy.BLOCK_GRID:
+        stride = max(2, math.ceil(size / _MAX_CUTS))
+        inside = np.arange((-start) % stride, size, stride)
+        return np.r_[0, inside[(inside >= width) & (inside <= size - width)], size], stride
+
+    # No admissible piece can be shorter than its required observation count.
+    # Always include the two extreme cuts. They coincide when only one split fits.
+    first = max(width, config.minimum_observations)
+    last = size - first
+    if last - first < _EXACT_CUT_LIMIT:
+        return np.r_[0, np.arange(first, last + 1), size], 1
+    stride = max(2, math.ceil((last - first - 1) / (_MAX_CUTS - 2)))
+    interior = np.arange((first // stride + 1) * stride, last, stride)
+    return np.r_[0, first, interior, last, size], stride
 
 
 def _required_prices(size: int, config: AnalysisConfig, legacy_coverage: bool) -> Ints:
@@ -121,7 +154,7 @@ def _partitions(
     noise: float,
     scales: tuple[float, ...],
     *,
-    legacy_coverage: bool = False,
+    policy: PartitionPolicy = PartitionPolicy.BLOCK_GRID,
 ) -> list[list[int]]:
     """Fit the requested scales jointly on a bounded grid, then refine cuts at single steps."""
     size = len(prefix) - 1
@@ -136,6 +169,7 @@ def _partitions(
     # Every additional piece costs at least one penalty, even with zero fit error.
     # The unsplit span is the first predecessor, so it also wins a tied cost.
     known = prefix[-1, 0]
+    legacy_coverage = policy == PartitionPolicy.ROUNDED_COVERAGE
     required_fraction = config.minimum_price_coverage
     covered = (
         known >= size * required_fraction if legacy_coverage else known / size >= required_fraction
@@ -146,10 +180,7 @@ def _partitions(
         active = ~(unsplit <= penalties)
         if not active.any():
             return [[0, size] for _ in scales]
-    # At most 512 interior candidates keep the dynamic program bounded on long exports.
-    stride = max(2, math.ceil(size / 512))
-    inside = np.arange((-start) % stride, size, stride)
-    nodes = np.r_[0, inside[(inside >= width) & (inside <= size - width)], size]
+    nodes, stride = _candidate_grid(start, size, config, policy)
     required_prices = _required_prices(size, config, legacy_coverage)
     parents = iter(
         _best_predecessors(prefix, nodes, width, stride, required_prices, penalties[active])
@@ -167,61 +198,81 @@ def _partitions(
             i = int(previous[i])
             cuts.append(int(nodes[i]))
         cuts.reverse()
-        if len(cuts) > 2:
+        if stride > 1 and len(cuts) > 2:
             coarse = tuple(cuts)
             if coarse in refined:
                 cuts = refined[coarse].copy()
             else:
-                _refine_cuts(prefix, cuts, width, stride, required_prices)
+                _refine_cuts(prefix, cuts, width, stride, required_prices, policy=policy)
                 refined[coarse] = cuts
         results.append(cuts)
     return results
 
 
-def _refine_cuts(prefix: Floats, cuts: list[int], width: int, stride: int, required: Ints) -> None:
-    """Refine left to right, reusing span costs at neighboring candidate positions."""
-    coarse = np.asarray(cuts)
+def _span_costs(
+    prefix: Floats, starts: Ints | int, stops: Ints | int, width: int, required: Ints
+) -> Floats:
+    lengths = stops - starts
+    moments = prefix[stops] - prefix[starts]
+    costs = line_residuals_from_moments(np.moveaxis(moments, -1, 0))
+    allowed = (lengths >= width) & (moments[..., 0] >= required[np.maximum(lengths, 0)])
+    costs[~allowed] = np.inf
+    return costs
+
+
+def _refine_cuts(
+    prefix: Floats,
+    cuts: list[int],
+    width: int,
+    stride: int,
+    required: Ints,
+    *,
+    policy: PartitionPolicy = PartitionPolicy.BLOCK_GRID,
+) -> None:
+    """Search within one stride of each coarse cut, keeping both outer endpoints fixed."""
     offsets = np.arange(-stride, stride + 1)
-    positions = np.clip(coarse[:, None] + offsets, 0, coarse[-1])
+    positions = np.clip(np.asarray(cuts)[:, None] + offsets, 0, cuts[-1])
     if len(cuts) == 3:
-        # Only one row of the previous-cut grid and one column of the next
-        # grid are ever read. With one cut all the other pairs would be discarded.
-        for i in range(1, len(cuts) - 1):
-            left, right = cuts[i - 1], cuts[i + 1]
-            options = positions[i]
-            lengths = options - left
-            remaining = right - options
-            left_moments = prefix[options] - prefix[left]
-            right_moments = prefix[right] - prefix[options]
-            costs = line_residuals_from_moments(left_moments.T) + line_residuals_from_moments(
-                right_moments.T
-            )
-            eligible = (
-                (lengths >= width)
-                & (remaining >= width)
-                & (left_moments[:, 0] >= required[np.maximum(lengths, 0)])
-                & (right_moments[:, 0] >= required[np.maximum(remaining, 0)])
-            )
-            costs[~eligible] = np.inf
-            cuts[i] = int(options[costs.argmin()])
+        candidates = positions[1]
+        left = _span_costs(prefix, 0, candidates, width, required)
+        right = _span_costs(prefix, candidates, cuts[-1], width, required)
+        cuts[1] = int(candidates[(left + right).argmin()])
         return
-    # Tabulate each adjacent pair once. The middle column is the coarse grid.
-    # A preceding cut already moved, while the following cut is still on that grid.
-    # Bound temporary moment arrays to a few thousand adjacent candidate pairs.
+
+    # Limit temporary moment arrays to a few thousand adjacent candidate pairs.
     batch_size = max(1, 4096 // len(offsets) ** 2)
-    previous = stride
-    for first in range(1, len(cuts) - 1, batch_size):
-        stop = min(first + batch_size, len(cuts) - 1)
-        starts = positions[first - 1 : stop, :, None]
-        stops = positions[first : stop + 1, None, :]
-        lengths = stops - starts
-        spans = prefix[stops] - prefix[starts]
-        costs = line_residuals_from_moments(np.moveaxis(spans, -1, 0))
-        eligible = (lengths >= width) & (spans[:, :, :, 0] >= required[np.maximum(lengths, 0)])
-        costs[~eligible] = np.inf
-        for i in range(stop - first):
-            previous = int((costs[i, previous] + costs[i + 1, :, stride]).argmin())
-            cuts[first + i] = int(positions[first + i, previous])
+    if policy != PartitionPolicy.BLOCK_GRID:
+        # Earlier models picked each cut before moving the following one.
+        previous = stride
+        for first in range(1, len(cuts) - 1, batch_size):
+            stop = min(first + batch_size, len(cuts) - 1)
+            starts = positions[first - 1 : stop, :, None]
+            stops = positions[first : stop + 1, None, :]
+            costs = _span_costs(prefix, starts, stops, width, required)
+            for i in range(stop - first):
+                previous = int((costs[i, previous] + costs[i + 1, :, stride]).argmin())
+                cuts[first + i] = int(positions[first + i, previous])
+        return
+
+    # Adjacent minimum-duration spans may need to move together. Keep the
+    # cheapest path to each offset, then trace back from the fixed final step.
+    parents = np.empty_like(positions)
+    best = np.full(len(offsets), np.inf)
+    best[stride] = 0.0
+    for first in range(1, len(cuts), batch_size):
+        stop = min(first + batch_size, len(cuts))
+        starts = positions[first - 1 : stop - 1, None, :]
+        stops = positions[first:stop, :, None]
+        costs = _span_costs(prefix, starts, stops, width, required)
+        for i, options in enumerate(costs, first):
+            options += best
+            parents[i] = options.argmin(axis=1)
+            best = options.min(axis=1)
+
+    index = stride
+    for i in range(len(cuts) - 1, 1, -1):
+        index = int(parents[i, index])
+        cuts[i - 1] = int(positions[i - 1, index])
 
 
 def profile_partition(
@@ -230,10 +281,10 @@ def profile_partition(
     config: AnalysisConfig,
     noise: float,
     *,
-    legacy_coverage: bool = False,
+    policy: PartitionPolicy = PartitionPolicy.BLOCK_GRID,
 ) -> list[int]:
     """Return the cuts at the profile's own boundary penalty for Segment MoE."""
-    return _partitions(prefix, start, config, noise, (1.0,), legacy_coverage=legacy_coverage)[0]
+    return _partitions(prefix, start, config, noise, (1.0,), policy=policy)[0]
 
 
 def _measure(values: Floats) -> tuple[float, float, float, float]:
@@ -293,7 +344,7 @@ def features(
     rows: tuple[Observation, ...],
     config: AnalysisConfig,
     *,
-    legacy_coverage: bool = False,
+    policy: PartitionPolicy = PartitionPolicy.BLOCK_GRID,
     legacy_prices: bool = False,
 ) -> Floats:
     """Describe each step from observed prices in its own instrument and available block."""
@@ -301,9 +352,7 @@ def features(
     scale = math.log1p(config.minimum_relative_change)
     for start, values, prefix, noise in price_blocks(rows, config, legacy_prices=legacy_prices):
         measures = {}
-        partitions = _partitions(
-            prefix, start, config, noise, _SCALES, legacy_coverage=legacy_coverage
-        )
+        partitions = _partitions(prefix, start, config, noise, _SCALES, policy=policy)
         for level, cuts in enumerate(partitions):
             for a, b in pairwise(cuts):
                 if (a, b) not in measures:

@@ -11,7 +11,7 @@ import torch
 from numpy.typing import NDArray
 from torch import Tensor, nn
 
-from regimex.backends.multiscale_segments import profile_partition
+from regimex.backends.multiscale_segments import PartitionPolicy, profile_partition
 from regimex.backends.price_segments import PriceBlock, block_noise, observed_prices, piece_evidence
 from regimex.contracts import Observation
 from regimex.directions import DIRECTION_NAMES, AnalysisConfig
@@ -103,7 +103,10 @@ def _block_features(
         # supply support for a split in this second, observation-only partition.
         profile = analysis.model_copy(update={"minimum_price_coverage": 1 / size})
         noise = block_noise(np.diff(signal), analysis.noise_floor)
-        cuts = profile_partition(prefix, start, profile, noise)
+        # These corrections were fitted using the absolute grid independently of the parent.
+        cuts = profile_partition(
+            prefix, start, profile, noise, policy=PartitionPolicy.ABSOLUTE_GRID
+        )
     pieces = np.array([_piece_features(signal[a:b], known[a:b]) for a, b in pairwise(cuts)])
     neighbors = np.pad(pieces, ((2, 2), (0, 0)))
     for i, (left, right) in enumerate(pairwise(cuts)):

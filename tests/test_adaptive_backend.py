@@ -192,7 +192,7 @@ def test_blend_restores_exact_mixture_without_parent_directories_and_enforces_co
     from regimex.backends.adaptive_blend import BlendedAdaptivePredictor
 
     sha, valid, greedy, multi = blended_bundle(tmp_path, legacy_multiscale=legacy_multiscale)
-    version = "adaptive-multiscale/1.0" if legacy_multiscale else "adaptive-multiscale/1.2"
+    version = "adaptive-multiscale/1.0" if legacy_multiscale else "adaptive-multiscale/1.3"
     assert (
         json.loads((tmp_path / "multiscale" / "manifest.json").read_bytes())["feature_version"]
         == version
@@ -572,3 +572,23 @@ def test_deadline_rejects_training_before_feature_allocation_exceeds_time(
             runtime=TrainingRuntime(time_budget_seconds=1),
             evaluator=lambda _: 0.5,
         )
+
+
+def test_multiscale_reversal_keeps_both_directions_after_an_odd_gap() -> None:
+    from test_segmentation import experiment
+
+    from regimex.backends.adaptive import forest_feature_set
+    from regimex.directions import AnalysisConfig
+
+    config = AnalysisConfig(min_duration=32)
+    prices = [100 + 0.1 * min(i, 63 - i) for i in range(64)]
+    shifted = experiment([*([None] * 33), *prices]).observations
+    current = forest_feature_set("multiscale")
+    previous = forest_feature_set("multiscale", "adaptive-multiscale/1.2")
+    old = previous.extract(shifted, config)[33:]
+    assert len(np.unique(old, axis=0)) == 1
+    features = current.extract(shifted, config)[33:]
+    assert features[0, 0] > 0 > features[-1, 0]
+    np.testing.assert_array_equal(
+        features, current.extract(experiment(prices).observations, config)
+    )

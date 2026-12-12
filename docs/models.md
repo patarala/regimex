@@ -279,9 +279,10 @@ intervals with the same direction. A randomized regression forest learns to
 predict those scores from price changes and the two branches' confidence and
 disagreement. Each calibration group contributes equal total weight.
 
-New fits use feature version `routed-temporal-segment/1.1`. Its router computes
-relative log-price changes directly so changing price units preserves small
-movements near the router's threshold. Bundles with version `1.0`, including
+New fits use `routed-temporal-segment/1.2`, which uses the same block-relative
+cuts as Segment MoE. Since version 1.1 the router computes relative log-price
+changes directly so changing price units preserves small movements near its
+threshold. Bundles with version `1.0`, including
 historical portable imports, retain their original differences of log prices.
 
 A routed model can include a neural correction fitted to a frozen parent.
@@ -331,9 +332,17 @@ can reduce the number of measurements. The reported model score uses every tree.
 The default, **Greedy**, splits a span at the step that most improves its fit,
 then considers its two sides separately. **Multiscale** fits a sequence of
 spans at three boundary penalties. It measures the slope both with and without
-an adjustment for a shift in the price level. On long spans, the search starts
-from a grid anchored to the original step numbers, then refines each cut.
-Prepending missing steps can therefore shift a boundary in the observed series.
+an adjustment for a shift in the price level.
+
+Multiscale forest 1.3, Segment MoE 1.4 and routed features 1.2 number candidate
+cuts from the start of each available block. Prepending a gap leaves the
+candidates unchanged within that block. For example, a 64-step reversal with
+a minimum duration of 32 steps retains its only possible cut at step 32.
+The search checks every position for up to 192 candidates. For longer blocks
+it checks at most 512 positions, including both duration limits, then jointly
+refines the cuts within one grid stride. This lets two neighboring cuts move
+together while preserving the minimum duration of the span between them.
+Earlier feature versions use an absolute grid.
 
 Both the multiscale forest and Segment MoE accept a candidate segment when
 its observed price fraction meets the profile's minimum coverage. For example,

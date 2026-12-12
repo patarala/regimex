@@ -122,3 +122,24 @@ def test_accumulation_joins_consecutive_evidence_and_reflects_direction() -> Non
         assert probabilities[2, 1] > probabilities[0, 1]
         torch.testing.assert_close(probabilities.sum(-1), torch.ones(3))
         assert BlockGate()(torch.ones(1, 28)).shape == (1, 1)
+
+
+def test_minimum_length_reversal_survives_an_odd_unavailable_prefix() -> None:
+    from test_segmentation import experiment
+
+    from regimex.backends.segment_moe_features import SegmentFeatureVersion, segment_features
+    from regimex.directions import AnalysisConfig
+
+    prices = [100 + 0.1 * min(i, 63 - i) for i in range(64)]
+    config = AnalysisConfig(min_duration=32)
+    expected = segment_features(experiment(prices).observations, config)
+    assert expected[0].tolist() == [[0, 32], [32, 64]]
+    for gap in (32, 33, 34, 1023):
+        rows = experiment([*([None] * gap), *prices]).observations
+        spans, contexts, blocks = segment_features(rows, config)
+        np.testing.assert_array_equal(spans - gap, expected[0])
+        np.testing.assert_array_equal(contexts, expected[1])
+        np.testing.assert_array_equal(blocks, expected[2])
+        old = segment_features(rows, config, version=SegmentFeatureVersion.STABLE_LOG_RATIOS)
+        if gap % 2:
+            assert old[0].tolist() == [[gap, gap + 64]]

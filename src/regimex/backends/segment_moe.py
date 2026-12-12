@@ -128,7 +128,7 @@ class SegmentTable:
         config: AnalysisConfig,
         check_budget: Callable[[], None] | None = None,
         *,
-        feature_version: SegmentFeatureVersion = SegmentFeatureVersion.STABLE_LOG_RATIOS,
+        feature_version: SegmentFeatureVersion = SegmentFeatureVersion.BLOCK_GRID,
     ) -> SegmentTable:
         require_observation_inputs(inputs)
         spans, contexts, blocks = [], [], []
@@ -198,7 +198,7 @@ class SegmentMoEPredictor:
     model: SegmentMoE
     scale: BlockScale
     configuration: Configuration
-    feature_version: SegmentFeatureVersion = SegmentFeatureVersion.STABLE_LOG_RATIOS
+    feature_version: SegmentFeatureVersion = SegmentFeatureVersion.BLOCK_GRID
     architecture_id = SEGMENT_MOE_ID
     implementation_version = VERSION
     class_names = DIRECTION_NAMES

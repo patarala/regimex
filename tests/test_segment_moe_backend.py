@@ -112,7 +112,7 @@ def test_workspace_fit_records_epochs_and_restores_identical_probabilities(tmp_p
     config_path = manifest_path.parent / "configuration.json"
     config = json.loads(config_path.read_bytes())
     assert manifest["architecture_id"] == "segment-moe"
-    assert manifest["feature_version"] == "segment-moe/1.3"
+    assert manifest["feature_version"] == "segment-moe/1.4"
     assert manifest["preprocessing_version"] == "segment-moe-block-standardization/1.0"
     assert config["codec_version"] == "segment-moe/1.0"
 

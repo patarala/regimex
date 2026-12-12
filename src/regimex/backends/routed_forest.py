@@ -9,6 +9,7 @@ from typing import Self
 import numpy as np
 from pydantic import Field, model_validator
 
+from regimex.backends.segment_moe_features import SegmentFeatureVersion
 from regimex.contracts import StrictModel
 from regimex.directions import DIRECTION_NAMES, DirectionSpan
 from regimex.evaluation import probabilities_valid
@@ -29,6 +30,13 @@ _ZERO_MOVE = 1e-12
 class RoutedFeatureVersion(StrEnum):
     LOG_DIFFERENCES = "routed-temporal-segment/1.0"
     STABLE_LOG_RATIOS = "routed-temporal-segment/1.1"
+    BLOCK_GRID = "routed-temporal-segment/1.2"
+
+    @property
+    def segment_version(self) -> SegmentFeatureVersion:
+        if self == self.BLOCK_GRID:
+            return SegmentFeatureVersion.BLOCK_GRID
+        return SegmentFeatureVersion.STABLE_LOG_RATIOS
 
 
 def router_features(

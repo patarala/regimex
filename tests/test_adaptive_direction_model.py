@@ -126,7 +126,7 @@ def test_multiscale_cuts_respect_missing_prices_and_the_shifted_grid() -> None:
     np = pytest.importorskip("numpy")
     from test_segmentation import experiment
 
-    from regimex.backends.multiscale_segments import _partitions
+    from regimex.backends.multiscale_segments import PartitionPolicy, _partitions
     from regimex.backends.price_segments import price_blocks
     from regimex.directions import AnalysisConfig
 
@@ -138,18 +138,55 @@ def test_multiscale_cuts_respect_missing_prices_and_the_shifted_grid() -> None:
     config = AnalysisConfig(min_duration=5, noise_floor=0.005)
     ((start, _, prefix, noise),) = price_blocks(rows.observations, config)
     assert start == 5
-    assert _partitions(prefix, start, config, noise, (0.625, 1.0, 1.625)) == [
+    scales = (0.625, 1.0, 1.625)
+    old = _partitions(prefix, start, config, noise, scales, policy=PartitionPolicy.ABSOLUTE_GRID)
+    assert old == [
         [0, 7, 17, 32, 41, 55],
         [0, 7, 17, 32, 41, 55],
         [0, 8, 33, 41, 55],
     ]
+    new = _partitions(prefix, start, config, noise, scales)
+    assert new == [*old[:2], [0, 7, 32, 41, 55]]
+
+    def residual(cuts: list[int]) -> float:
+        total = 0.0
+        for start, stop in pairwise(cuts):
+            keep = [i for i in range(start, stop) if i not in missing]
+            design = np.array([np.ones(len(keep)), keep]).T
+            values = np.log(prices[keep])
+            fit = np.linalg.lstsq(design, values, rcond=None)[0]
+            total += float(np.sum((values - design @ fit) ** 2))
+        return total
+
+    assert residual(new[-1]) < residual(old[-1])
+
+
+@pytest.mark.parametrize(("width", "minimum"), [(2, 2), (3, 5), (31, 4), (32, 5), (64, 128)])
+def test_block_grid_includes_extremes_and_stays_bounded(width: int, minimum: int) -> None:
+    np = pytest.importorskip("numpy")
+    from regimex.backends.multiscale_segments import PartitionPolicy, _candidate_grid
+    from regimex.directions import AnalysisConfig
+
+    config = AnalysisConfig(min_duration=width, minimum_observations=minimum)
+    bound = max(width, minimum)
+    for size in (2 * bound, 2 * bound + 191, 2 * bound + 192, 1024, 4095, 4096):
+        nodes, stride = _candidate_grid(0, size, config, PartitionPolicy.BLOCK_GRID)
+        assert [nodes[0], nodes[1], nodes[-2], nodes[-1]] == [0, bound, size - bound, size]
+        assert len(nodes) <= 514
+        assert np.all(np.diff(nodes) > 0)
+        assert np.all(np.diff(nodes[1:-1]) <= stride)
+        if size - 2 * bound < 192:
+            assert stride == 1
+        if size < 4096:
+            shifted, _ = _candidate_grid(1, size, config, PartitionPolicy.BLOCK_GRID)
+            np.testing.assert_array_equal(nodes, shifted)
 
 
 def test_flat_partition_respects_bundle_price_coverage() -> None:
     pytest.importorskip("numpy")
     from test_segmentation import experiment
 
-    from regimex.backends.multiscale_segments import profile_partition
+    from regimex.backends.multiscale_segments import PartitionPolicy, profile_partition
     from regimex.backends.price_segments import price_blocks
     from regimex.directions import AnalysisConfig
 
@@ -159,7 +196,9 @@ def test_flat_partition_respects_bundle_price_coverage() -> None:
     assert profile_partition(prefix, start, config, noise) == [0, 100]
     # The previous codec requires 56 observations for the complete span and
     # accepts 11 and 44 observations for these two shorter spans.
-    assert profile_partition(prefix, start, config, noise, legacy_coverage=True) == [0, 20, 100]
+    assert profile_partition(
+        prefix, start, config, noise, policy=PartitionPolicy.ROUNDED_COVERAGE
+    ) == [0, 20, 100]
 
 
 @pytest.mark.parametrize("width", [4, 32])
@@ -190,7 +229,7 @@ def test_exact_coverage_qualifies_on_the_coarse_grid_and_during_refinement(
     np = pytest.importorskip("numpy")
     from test_segmentation import experiment
 
-    from regimex.backends.multiscale_segments import _partitions
+    from regimex.backends.multiscale_segments import PartitionPolicy, _partitions
     from regimex.backends.price_segments import price_blocks
     from regimex.directions import AnalysisConfig
 
@@ -203,12 +242,15 @@ def test_exact_coverage_qualifies_on_the_coarse_grid_and_during_refinement(
     ]
     config = AnalysisConfig(min_duration=width, minimum_price_coverage=0.55)
     ((_, _, prefix, noise),) = price_blocks(experiment(prices).observations, config)
-    # At start 0 the only candidate is 100. At start 1 the coarse grid has
-    # odd cuts, so the optimum at 100 can be chosen only by single-step refinement.
+    # In the previous grid the odd offset required refinement to reach cut 100.
     scales = (0.625, 1.0, 1.625)
-    assert _partitions(prefix, start, config, noise, scales) == [[0, 100, 200]] * 3
+    for policy in (PartitionPolicy.ABSOLUTE_GRID, PartitionPolicy.BLOCK_GRID):
+        assert (
+            _partitions(prefix, start, config, noise, scales, policy=policy) == [[0, 100, 200]] * 3
+        )
     assert (
-        _partitions(prefix, start, config, noise, scales, legacy_coverage=True) == [legacy_cuts] * 3
+        _partitions(prefix, start, config, noise, scales, policy=PartitionPolicy.ROUNDED_COVERAGE)
+        == [legacy_cuts] * 3
     )
 
 
@@ -249,7 +291,7 @@ def test_predecessor_limits_match_masked_costs_with_sparse_support_and_ties(dens
 
 def test_refinement_preserves_sequential_choices_across_batches() -> None:
     np = pytest.importorskip("numpy")
-    from regimex.backends.multiscale_segments import _refine_cuts, _required_prices
+    from regimex.backends.multiscale_segments import PartitionPolicy, _refine_cuts, _required_prices
     from regimex.directions import AnalysisConfig
 
     size, width, stride = 512, 8, 8
@@ -279,9 +321,56 @@ def test_refinement_preserves_sequential_choices_across_batches() -> None:
         expected[index] = min(choices, key=lambda cut: error(left, cut) + error(cut, right))
 
     actual = coarse.copy()
-    _refine_cuts(prefix, actual, width, stride, counts)
+    _refine_cuts(prefix, actual, width, stride, counts, policy=PartitionPolicy.ABSOLUTE_GRID)
     assert actual == expected
     assert actual != coarse
+
+
+def test_refinement_can_shift_both_sides_of_a_minimum_length_piece() -> None:
+    np = pytest.importorskip("numpy")
+    from regimex.backends.multiscale_segments import PartitionPolicy, _refine_cuts, _required_prices
+    from regimex.backends.price_segments import PriceBlock, profile_blocks
+    from regimex.directions import AnalysisConfig
+
+    prices = np.repeat([0.0, 1.0, 0.0], [8, 6, 6])
+    config = AnalysisConfig(min_duration=6)
+    ((_, _, prefix, _),) = profile_blocks([PriceBlock(0, prices, np.diff(prices))], config)
+    required = _required_prices(20, config, False)
+    coarse = [0, 6, 12, 20]
+    old = coarse.copy()
+    _refine_cuts(prefix, old, 6, 2, required, policy=PartitionPolicy.ABSOLUTE_GRID)
+    assert old == [0, 6, 14, 20]
+    _refine_cuts(prefix, coarse, 6, 2, required)
+    assert coarse == [0, 8, 14, 20]
+
+
+def test_joint_refinement_matches_every_admissible_path_on_small_grids() -> None:
+    from itertools import product
+
+    np = pytest.importorskip("numpy")
+    from regimex.backends.multiscale_segments import _refine_cuts, _required_prices
+    from regimex.backends.price_segments import PriceBlock, line_residuals, profile_blocks
+    from regimex.directions import AnalysisConfig
+
+    rng = np.random.default_rng(12896)
+    config = AnalysisConfig(min_duration=5, minimum_price_coverage=0.8)
+    required = _required_prices(32, config, False)
+    paths = np.array(
+        [[0, a, b, c, 32] for a, b, c in product(range(6, 11), range(14, 19), range(22, 27))]
+    )
+    starts, stops = paths[:, :-1], paths[:, 1:]
+    lengths = stops - starts
+    for _ in range(24):
+        prices = rng.normal(size=32)
+        prices[[2, 8, 19, 28]] = np.nan
+        ((_, _, prefix, _),) = profile_blocks([PriceBlock(0, prices, np.diff(prices))], config)
+        eligible = (lengths >= 5) & (prefix[stops, 0] - prefix[starts, 0] >= required[lengths])
+        residuals = line_residuals(prefix, starts.ravel(), stops.ravel())
+        errors = residuals.reshape(starts.shape).sum(axis=1)
+        errors[~eligible.all(axis=1)] = np.inf
+        cuts = [0, 8, 16, 24, 32]
+        _refine_cuts(prefix, cuts, 5, 2, required)
+        assert cuts == paths[errors.argmin()].tolist()
 
 
 def test_training_weights_respect_unavailable_steps_and_each_instrument(

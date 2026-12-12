@@ -89,11 +89,18 @@ _FEATURE_SETS = {
 }
 _PREVIOUS_FEATURE_SETS = {
     ("greedy", "adaptive-segments/1.0"): partial(features, legacy_prices=True),
+    ("multiscale", "adaptive-multiscale/1.2"): partial(
+        multiscale_segments.features, policy=multiscale_segments.PartitionPolicy.ABSOLUTE_GRID
+    ),
     ("multiscale", "adaptive-multiscale/1.1"): partial(
-        multiscale_segments.features, legacy_prices=True
+        multiscale_segments.features,
+        policy=multiscale_segments.PartitionPolicy.ABSOLUTE_GRID,
+        legacy_prices=True,
     ),
     ("multiscale", multiscale_segments.LEGACY_FEATURE_VERSION): partial(
-        multiscale_segments.features, legacy_coverage=True, legacy_prices=True
+        multiscale_segments.features,
+        policy=multiscale_segments.PartitionPolicy.ROUNDED_COVERAGE,
+        legacy_prices=True,
     ),
 }
 
