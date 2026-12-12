@@ -1,14 +1,16 @@
 """Reproduce the saved generation recipe and check its evidence before publication."""
 
+from collections import Counter
 from dataclasses import dataclass
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import JsonValue
 
-from regimex.admin_contracts import GenerationSpec
-from regimex.data_catalog import DatasetManifest
+from regimex.admin_contracts import GenerationSpec, SplitPolicy
+from regimex.data_catalog import DatasetManifest, Partition
 from regimex.exports import ExportV2
 from regimex.json_input import decode_json
+from regimex.market_audit import MarketAudit
 from regimex.market_config import MarketConfig
 from regimex.market_identity import DRIFT_SOURCE_ID, DRIFT_VERSION, drift_configuration
 from regimex.storage import content_hash, json_bytes
@@ -32,6 +34,36 @@ def generation_recipe(spec: GenerationSpec) -> dict[str, JsonValue]:
             drift_generator_version=DRIFT_VERSION,
         )
     return recipe
+
+
+def partition_layout(groups: int, policy: SplitPolicy) -> tuple[Partition, ...]:
+    """Assign the shuffled seed groups, reserving at least one group per partition."""
+    if groups < 3:
+        raise ValueError("generation requires at least three independent seed groups")
+    train = min(groups - 2, max(1, int(groups * policy.train_fraction)))
+    validation = min(groups - train - 1, max(1, int(groups * policy.validation_fraction)))
+    layout: list[Partition] = ["train"] * train
+    layout.extend(["validation"] * validation)
+    layout.extend(["test"] * (groups - train - validation))
+    return tuple(layout)
+
+
+def _check_partitions(spec: GenerationSpec, manifest: DatasetManifest) -> None:
+    mixed = spec.plan.population == "exchange_and_drift"
+    # Exchange-only recipes keep repeated seeds in a single group. Mixed
+    # recipes resolve collisions and interleave sources before splitting.
+    groups = {
+        member.split_group.seed: (member.partition, member.source_id == DRIFT_SOURCE_ID)
+        for member in manifest.members
+    }
+    if mixed and len(groups) != len(manifest.members):
+        raise ValueError("Mixed generation must assign a distinct seed to each experiment.")
+    layout = partition_layout(len(groups), spec.splits)
+    expected = Counter(
+        (partition, mixed and index % 2 == 1) for index, partition in enumerate(layout)
+    )
+    if Counter(groups.values()) != expected:
+        raise ValueError("Generated source counts differ from the requested split.")
 
 
 def exchange_run_id(recipe_sha256: str, index: int) -> str:
@@ -92,6 +124,7 @@ def verify_generation_provenance(
     ):
         raise ValueError("Generation provenance differs from the requested recipe.")
     manifest.require_native_seed_groups()
+    _check_partitions(spec, manifest)
     identity = content_hash(recipe)
     sources = []
     for index, (member, row) in enumerate(zip(manifest.members, members, strict=True)):
@@ -123,21 +156,11 @@ def verify_generation_provenance(
         ):
             raise ValueError("Exchange provenance differs from its recipe and experiment index.")
         market = MarketConfig.model_validate_json(json_bytes(row["market"]))
-        participants = 1 + sum(profile.count for profile in market.profiles)
-        audit = row["audit"]
-        counts = ("events", "holds", "accepted_orders", "rejected_orders", "trades")
-        if (
-            (spec.plan.market is not None and market != spec.plan.market)
-            or not isinstance(audit, dict)
-            or any(type(audit.get(key)) is not int or audit[key] < 0 for key in counts)
-            or audit["events"] != participants * spec.plan.step_count
-            or audit["events"]
-            != audit["holds"] + audit["accepted_orders"] + audit["rejected_orders"]
-        ):
+        if spec.plan.market is not None and market != spec.plan.market:
             raise ValueError("Exchange provenance differs from the market configuration.")
+        audit = MarketAudit.model_validate_json(json_bytes(row["audit"]))
+        audit.validate_for(market, spec.plan.step_count)
         sources.append(
-            GeneratedSource(
-                identity, market.initial_prices, audit["accepted_orders"], audit["trades"]
-            )
+            GeneratedSource(identity, market.initial_prices, audit.accepted_orders, audit.trades)
         )
     return tuple(sources)

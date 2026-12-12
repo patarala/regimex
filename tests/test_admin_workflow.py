@@ -632,6 +632,10 @@ def test_generation_only_stores_the_verified_output_bytes(
         "seed_type",
         "order",
         "drift",
+        "wallet",
+        "asset_total",
+        "source_partitions",
+        "split_sizes",
         "audit",
         "trades",
         "prices",
@@ -651,7 +655,9 @@ def test_generation_rejects_inconsistent_provenance_before_reserving_storage(
             seed=47,
             experiment_count=4,
             step_count=64,
-            population="exchange" if damage in {"trades", "prices"} else "exchange_and_drift",
+            population="exchange"
+            if damage in {"trades", "prices", "split_sizes"}
+            else "exchange_and_drift",
         ),
     )
     run = service.submit_generation(principal, spec, idempotency_key="provenance")
@@ -681,6 +687,32 @@ def test_generation_rejects_inconsistent_provenance_before_reserving_storage(
         elif damage == "audit":
             exchange = next(member for member in members if "audit" in member)
             exchange["audit"]["events"] += 1
+        elif damage in {"wallet", "asset_total"}:
+            audit = next(row["audit"] for row in members if "audit" in row)
+            wallet = audit["final_balances"][0]
+            if damage == "wallet":
+                wallet["reserved_cash_units"] += 1
+            else:
+                # The receipt balances internally, but invents an extra opening lot.
+                audit["initial_asset_lots"][0] += 1
+                wallet["asset_lots"][0] += 1
+        elif damage in {"source_partitions", "split_sizes"}:
+            from regimex.data_catalog import DatasetManifest, seal_dataset
+
+            manifest = DatasetManifest.model_validate_json(json.dumps(files["manifest"]))
+            changed = list(manifest.members)
+            if damage == "split_sizes":
+                index = next(i for i, row in enumerate(changed) if row.partition == "train")
+                changed[index] = changed[index].model_copy(update={"partition": "validation"})
+            else:
+                # Keep the requested sizes but exchange the two held-out sources.
+                for i, row in enumerate(changed):
+                    if row.partition != "train":
+                        target = "test" if row.partition == "validation" else "validation"
+                        changed[i] = row.model_copy(update={"partition": target})
+            files["manifest"] = seal_dataset(manifest.dataset_id, tuple(changed)).model_dump(
+                mode="json"
+            )
         elif damage == "trades":
             members[0]["audit"]["trades"] += 1
         elif damage == "prices":

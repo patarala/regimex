@@ -14,6 +14,8 @@ import numpy as np
 from pydantic import Field
 
 from regimex.contracts import Count, Instrument, Observation, StrictModel
+from regimex.market_audit import Balance as Balance
+from regimex.market_audit import MarketAudit as MarketAudit
 from regimex.market_config import (
     GENERATOR_VERSION,
     GeneratorVersion,
@@ -308,25 +310,6 @@ def trend_action(history: list[int], window: int, threshold: float) -> Side | No
     if change <= -boundary:
         return "sell"
     return None
-
-
-class Balance(StrictModel):
-    cash_units: int = Field(ge=0)
-    reserved_cash_units: int = Field(ge=0)
-    asset_lots: tuple[int, ...]
-    reserved_asset_lots: tuple[int, ...]
-
-
-class MarketAudit(StrictModel):
-    events: Count
-    holds: Count
-    accepted_orders: Count
-    rejected_orders: Count
-    self_trade_cancellations: Count
-    trades: Count
-    initial_cash_units: int = Field(ge=0)
-    initial_asset_lots: tuple[int, ...]
-    final_balances: tuple[Balance, ...]
 
 
 class JournalTrade(StrictModel):

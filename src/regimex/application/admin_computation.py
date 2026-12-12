@@ -21,7 +21,12 @@ from regimex.admin_contracts import (
     TrainingSpec,
 )
 from regimex.application.analysis_computation import restore_predictor
-from regimex.application.generation import exchange_run_id, generated_snapshot_id, generation_recipe
+from regimex.application.generation import (
+    exchange_run_id,
+    generated_snapshot_id,
+    generation_recipe,
+    partition_layout,
+)
 from regimex.application.scratch import private_computation_file
 from regimex.application.training import (
     SharedSelectionEvaluator,
@@ -36,7 +41,6 @@ from regimex.benchmarks import DirectionSemantics
 from regimex.contracts import MAX_INPUT_BYTES, StrictModel
 from regimex.controlled_drift import drift_annotations, drift_export
 from regimex.data_catalog import (
-    Partition,
     ReferenceMember,
     ReferencePayload,
     ReferenceSet,
@@ -164,20 +168,7 @@ def _generation(spec: GenerationSpec, root: Path, owner: str) -> dict[str, JsonV
     elif spec.plan.population == "exchange_and_drift":
         # Recipe 1.0 chose the source after the split shuffle. Its saved jobs replay exactly.
         drift_seeds = set(ordering[1::2])
-    if len(groups) < 3:
-        raise ValueError("generation requires at least three independent seed groups")
-    train_count = min(len(groups) - 2, max(1, int(len(groups) * spec.splits.train_fraction)))
-    validation_count = min(
-        len(groups) - train_count - 1, max(1, int(len(groups) * spec.splits.validation_fraction))
-    )
-    partitions = {
-        seed: "train"
-        if index < train_count
-        else "validation"
-        if index < train_count + validation_count
-        else "test"
-        for index, seed in enumerate(ordering)
-    }
+    partitions = dict(zip(ordering, partition_layout(len(groups), spec.splits), strict=True))
     sources = []
     records: list[JsonValue] = []
     provenance = []
@@ -218,7 +209,7 @@ def _generation(spec: GenerationSpec, root: Path, owner: str) -> dict[str, JsonV
         source = SourceSnapshot(
             source_namespace=namespace, split_group=binding.split_group, export=export
         )
-        sources.append(create_snapshot_member(source, cast(Partition, partitions[seed])))
+        sources.append(create_snapshot_member(source, partitions[seed]))
         name = f"output/snapshot-{snapshot_id}.json"
         (root / name).write_bytes(json_bytes(export.model_dump(mode="json")))
         records.append(
