@@ -60,6 +60,7 @@ _MIXED_POLICIES = (
 SAVED_DIRECTION_POLICIES = (*_EXCHANGE_POLICIES, *_MIXED_POLICIES)
 DEFAULT_ANALYSIS_PROFILE = "direction-32/2.2"
 DECODER_VERSION = "duration-viterbi/1.0"
+EXACT_DECODER_VERSION = "duration-viterbi/1.1"
 
 
 def is_exchange_direction_policy(value: str) -> TypeIs[AutomaticPolicy]:
@@ -138,7 +139,7 @@ class AnalysisConfig(StrictModel):
     their coverage.
     """
 
-    version: Literal["2.0", "2.1", "2.2"] = "2.2"
+    version: Literal["2.0", "2.1", "2.2", "2.3"] = "2.2"
     min_duration: Annotated[int, Field(ge=2, le=MAX_STEPS)] = 32
     boundary_penalty: Annotated[float, Field(gt=0)] = 8.0
     noise_floor: Annotated[float, Field(gt=0)] = 0.001
@@ -147,6 +148,11 @@ class AnalysisConfig(StrictModel):
     minimum_observations: Annotated[int, Field(ge=2, le=MAX_STEPS)] = 4
     minimum_price_coverage: Annotated[float, Field(gt=0, le=1)] = 0.8
     decoder_switch_penalty: Annotated[float, Field(ge=0)] = 3.0
+
+    @property
+    def decoder_version(self) -> str:
+        """A saved profile determines both the loss arithmetic and tie order."""
+        return EXACT_DECODER_VERSION if self.version == "2.3" else DECODER_VERSION
 
 
 class IntervalStatistics(StrictModel):

@@ -35,6 +35,7 @@ from regimex.market_identity import (
 )
 from regimex.market_identity import SplitGroup as SplitGroup
 from regimex.model_bundles import ReferenceIdentity
+from regimex.model_bundles import analysis_profile_hash as analysis_profile_hash
 from regimex.storage import content_hash as content_hash
 from regimex.storage import json_bytes
 
@@ -43,10 +44,6 @@ Partition = Literal["train", "validation", "test"]
 
 class CatalogRecord(StrictModel):
     model_config = ConfigDict(revalidate_instances="always")
-
-
-def analysis_profile_hash(profile: AnalysisConfig) -> str:
-    return content_hash(profile.model_dump(mode="json"))
 
 
 CURRENT_TRAINING_SEMANTICS = DirectionSemantics(

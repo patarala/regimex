@@ -68,7 +68,7 @@ from regimex.model_bundles import ModelBundle
 from regimex.model_contracts import LoadedPredictor
 from regimex.model_registry import ArchitectureRegistry
 from regimex.report_contracts import MAX_REPORT_BYTES
-from regimex.segmentation import DECODER_VERSION, annotate
+from regimex.segmentation import annotate
 from regimex.service_contracts import ModelRecord
 from regimex.storage import json_bytes, read_file
 
@@ -334,7 +334,7 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
                 policy=spec.saved_policy,
                 semantics=DirectionSemantics(
                     profile_sha256=analysis_profile_hash(spec.analysis),
-                    decoder_version=DECODER_VERSION,
+                    decoder_version=spec.analysis.decoder_version,
                 ),
                 analysis_profile=spec.analysis,
                 members=tuple(members),

@@ -1,6 +1,5 @@
 """Feature preparation, fitting and numeric bundle I/O for the logistic baseline."""
 
-import hashlib
 import platform
 import time
 import zipfile
@@ -31,6 +30,7 @@ from regimex.model_bundles import (
     BundleRole,
     CheckpointScores,
     ModelBundle,
+    analysis_profile_hash,
     read_bundle_json,
     verify_model_bundle,
 )
@@ -53,8 +53,7 @@ from regimex.model_registry import (
 )
 from regimex.prediction_inputs import PredictionInputs, PreparedPredictionInputs
 from regimex.resource_limits import ResourceBudgetExceeded
-from regimex.segmentation import DECODER_VERSION
-from regimex.storage import digest, json_bytes, output_directory, write_json
+from regimex.storage import content_hash, digest, output_directory, write_json
 
 ARCHITECTURE_ID = "baseline"
 IMPLEMENTATION_VERSION = BASELINE_VERSION
@@ -395,8 +394,8 @@ class BaselineBackend:
         predictor = result.predictor
         if analysis != predictor.analysis:
             raise ValueError("saved analysis profile differs from the fitted selection profile")
-        analysis_sha256 = hashlib.sha256(json_bytes(analysis.model_dump(mode="json"))).hexdigest()
-        environment_sha256 = hashlib.sha256(json_bytes(result.environment)).hexdigest()
+        analysis_sha256 = analysis_profile_hash(analysis)
+        environment_sha256 = content_hash(result.environment)
         if (
             analysis_sha256 != provenance.analysis_profile_sha256
             or environment_sha256 != provenance.environment_sha256
@@ -457,7 +456,7 @@ class BaselineBackend:
                 if predictor.legacy_prices
                 else FEATURE_VERSION,
                 preprocessing_version=PREPROCESSING_VERSION,
-                decoder_version=DECODER_VERSION,
+                decoder_version=analysis.decoder_version,
                 analysis_profile=provenance.analysis_profile,
                 analysis_profile_sha256=analysis_sha256,
                 class_names=("sideways", "growth", "decline"),
@@ -499,10 +498,9 @@ class BaselineBackend:
             implementation_version=self.implementation_version,
         )
         if (
-            {member.role: member.path for member in bundle.members} != _MEMBERS
+            bundle.member_paths != _MEMBERS
             or bundle.feature_version not in (FEATURE_VERSION, LEGACY_FEATURE_VERSION)
             or bundle.preprocessing_version != PREPROCESSING_VERSION
-            or bundle.decoder_version != DECODER_VERSION
         ):
             raise ValueError("baseline bundle uses an incompatible codec or scientific contract")
         configuration = read_bundle_json(root / _MEMBERS["configuration"], BaselineConfiguration)
@@ -510,12 +508,8 @@ class BaselineBackend:
         history = read_bundle_json(root / _MEMBERS["history"], HistoryRecord)
         if (
             configuration.feature_names != FEATURE_NAMES
-            or hashlib.sha256(
-                json_bytes(configuration.analysis.model_dump(mode="json"))
-            ).hexdigest()
-            != bundle.analysis_profile_sha256
-            or hashlib.sha256(json_bytes(configuration.environment)).hexdigest()
-            != bundle.environment_sha256
+            or not bundle.matches_analysis(configuration.analysis)
+            or content_hash(configuration.environment) != bundle.environment_sha256
             or bundle.training.seeds != configuration.training_policy.seeds
             or bundle.training.selected_seed != validation.selected_seed
             or bundle.training.validation_segment_macro_f1 != validation.score

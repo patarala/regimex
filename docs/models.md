@@ -28,6 +28,15 @@ gaps and pauses can fall inside a classified interval. The minimum duration is
 32 steps, or the length of the whole available block if shorter. Adjacent
 intervals with the same direction merge.
 
+A saved analysis profile also fixes the decoder. The workspace uses
+`direction-32/2.2` with `duration-viterbi/1.0`. In offline Python experiments,
+`AnalysisConfig(version="2.3")` selects `duration-viterbi/1.1`. It sums the
+rounded log losses and switch penalties exactly. At equal cost it prefers
+fewer changes, then the first final direction in class order, then the
+earlier start of the final interval. The same choice applies recursively to
+the preceding intervals. This avoids artificial boundaries on tied evidence.
+Use the same profile to create references, select checkpoints and evaluate a fit.
+
 A sideways interval means the model found no sustained rise or decline in
 the available prices. It can contain many trades. The report's **Pauses within
 trends** overlay highlights trades that stay near one price inside a predicted

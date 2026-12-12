@@ -1,7 +1,6 @@
 """Train and restore Segment MoE from workspace observations."""
 
 import copy
-import hashlib
 import platform
 import time
 from collections.abc import Callable
@@ -38,6 +37,7 @@ from regimex.model_bundles import (
     BundleRole,
     ModelBundle,
     RepeatOutcome,
+    analysis_profile_hash,
     read_bundle_json,
     verify_model_bundle,
 )
@@ -61,8 +61,7 @@ from regimex.model_registry import (
     validate_segment_moe_policy,
 )
 from regimex.resource_limits import ResourceBudgetExceeded
-from regimex.segmentation import DECODER_VERSION
-from regimex.storage import digest, json_bytes, output_directory, write_json
+from regimex.storage import content_hash, digest, output_directory, write_json
 from regimex.torch_runtime import configure_torch_threads
 
 VERSION = SEGMENT_MOE_VERSION
@@ -213,10 +212,6 @@ class SegmentMoEPredictor:
         configure_torch_threads(runtime.threads)
         table = SegmentTable.prepare(inputs, self.analysis, feature_version=self.feature_version)
         return table.standardized(self.scale).predict(self.model, runtime.max_batch_size)
-
-
-def _hash(document: dict[str, JsonValue]) -> str:
-    return hashlib.sha256(json_bytes(document)).hexdigest()
 
 
 def _weight_bytes(model: SegmentMoE) -> int:
@@ -481,9 +476,9 @@ class SegmentMoEBackend:
         config = predictor.configuration
         if (
             analysis != config.analysis
-            or _hash(analysis.model_dump(mode="json")) != provenance.analysis_profile_sha256
+            or analysis_profile_hash(analysis) != provenance.analysis_profile_sha256
             or result.environment != config.environment
-            or _hash(config.environment) != provenance.environment_sha256
+            or content_hash(config.environment) != provenance.environment_sha256
             or provenance.training.seeds != config.training_policy.seeds
             or result.selected_seed != provenance.training.selected_seed
             or result.validation_score != provenance.training.validation_segment_macro_f1
@@ -534,7 +529,7 @@ class SegmentMoEBackend:
                 observation_version="2.1",
                 feature_version=predictor.feature_version.value,
                 preprocessing_version=PREPROCESSING,
-                decoder_version=DECODER_VERSION,
+                decoder_version=analysis.decoder_version,
                 class_names=("sideways", "growth", "decline"),
                 members=members,
                 **provenance.model_dump(),
@@ -554,11 +549,9 @@ class SegmentMoEBackend:
             architecture_id=SEGMENT_MOE_ID,
             implementation_version=VERSION,
         )
-        if (
-            {m.role: m.path for m in bundle.members} != _ROLES
-            or bundle.preprocessing_version
-            not in (PREPROCESSING, "persistence-block-standardization/1.0")
-            or bundle.decoder_version != DECODER_VERSION
+        if bundle.member_paths != _ROLES or bundle.preprocessing_version not in (
+            PREPROCESSING,
+            "persistence-block-standardization/1.0",
         ):
             raise ValueError("incompatible Segment MoE bundle codec or feature layout")
         feature_version = SegmentFeatureVersion.from_bundle(bundle.feature_version)
@@ -577,8 +570,8 @@ class SegmentMoEBackend:
             bundle.training.repeat_outcomes,
         )
         if (
-            _hash(config.analysis.model_dump(mode="json")) != bundle.analysis_profile_sha256
-            or _hash(config.environment) != bundle.environment_sha256
+            not bundle.matches_analysis(config.analysis)
+            or content_hash(config.environment) != bundle.environment_sha256
             or bundle.training.seeds != config.training_policy.seeds
             or bundle.training.selected_seed != validation.selected_seed
             or bundle.training.validation_segment_macro_f1 != validation.score

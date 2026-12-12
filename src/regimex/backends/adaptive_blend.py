@@ -22,7 +22,7 @@ from regimex.backends.adaptive import (
 )
 from regimex.backends.weight_archives import check_zip_directory
 from regimex.contracts import StrictModel
-from regimex.directions import DECODER_VERSION, DIRECTION_NAMES, AnalysisConfig
+from regimex.directions import DIRECTION_NAMES, AnalysisConfig
 from regimex.evaluation import probabilities_valid
 from regimex.features import DoubleArray
 from regimex.model_bundles import (
@@ -225,6 +225,7 @@ def _lineage(
         or training.selected_seed != multi.training.selected_seed
         or training.validation_dataset_sha256 is None
         or any(p.analysis_profile_sha256 != profile_sha for p in parents)
+        or parents[0].decoder_version != multi.decoder_version
     ):
         raise ValueError("adaptive blend provenance differs from the two fitted forests")
 
@@ -277,7 +278,7 @@ def pack_bundle(
             observation_version="2.1",
             feature_version=BLEND_VERSION,
             preprocessing_version=PREPROCESSING_VERSION,
-            decoder_version=DECODER_VERSION,
+            decoder_version=parents[0].decoder_version,
             class_names=("sideways", "growth", "decline"),
             members=members,
             **provenance.model_dump(),
@@ -292,11 +293,7 @@ def pack_bundle(
 def load_blend(
     root: Path, bundle: ModelBundle, runtime: InferenceRuntime
 ) -> BlendedAdaptivePredictor:
-    if (
-        {m.role: m.path for m in bundle.members} != _FILES
-        or bundle.decoder_version != DECODER_VERSION
-        or bundle.preprocessing_version != PREPROCESSING_VERSION
-    ):
+    if bundle.member_paths != _FILES or bundle.preprocessing_version != PREPROCESSING_VERSION:
         raise ValueError("adaptive blend codec or scientific contract differs")
     config = read_bundle_json(root / "configuration.json", BlendConfiguration)
     if bundle.environment_sha256 != content_hash(config.model_dump(mode="json")):
@@ -305,6 +302,8 @@ def load_blend(
         greedy_manifest, greedy = _restore_component(
             packed, "greedy", config.greedy_sha256, runtime
         )
+        if not bundle.matches_analysis(greedy.analysis):
+            raise ValueError("adaptive blend decoder or analysis differs from its parents")
         remaining = runtime.model_cache_budget_bytes - greedy.numeric_bytes
         if remaining < 1:
             raise ResourceBudgetExceeded("both forests must fit in the inference model cache")

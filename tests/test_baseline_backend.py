@@ -545,7 +545,12 @@ def test_original_grid_and_no_cross_sequence_context() -> None:
 
 
 @pytest.mark.parametrize(
-    "analysis", [AnalysisConfig(version="2.0", min_duration=4), AnalysisConfig(min_duration=4)]
+    "analysis",
+    [
+        AnalysisConfig(version="2.0", min_duration=4),
+        AnalysisConfig(min_duration=4),
+        AnalysisConfig(version="2.3", min_duration=4),
+    ],
 )
 def test_fresh_process_reload_has_no_torch_sklearn_or_fitting(
     tmp_path: Path, analysis: AnalysisConfig
@@ -650,6 +655,26 @@ def test_codec_rejects_invalid_numeric_state_even_with_valid_checksums(
     sha = rehash(root)
     with pytest.raises(ValueError, match=r"baseline|preprocessing"):
         backend.load_bundle(root, manifest_sha256=sha, runtime=InferenceRuntime())
+
+
+@pytest.mark.parametrize(
+    ("profile", "expected", "other"),
+    [
+        (AnalysisConfig(), "duration-viterbi/1.0", "duration-viterbi/1.1"),
+        (AnalysisConfig(version="2.3"), "duration-viterbi/1.1", "duration-viterbi/1.0"),
+    ],
+)
+def test_decoder_is_bound_to_saved_profile(
+    tmp_path: Path, profile: AnalysisConfig, expected: str, other: str
+) -> None:
+    backend, _, _, _ = bundle(tmp_path, analysis=profile)
+    root = tmp_path / "bundle"
+    manifest = json.loads((root / "manifest.json").read_text())
+    assert manifest["decoder_version"] == expected
+    manifest["decoder_version"] = other
+    write_json(root / "manifest.json", manifest)
+    with pytest.raises(ValueError):
+        backend.load_bundle(root, manifest_sha256=rehash(root), runtime=InferenceRuntime())
 
 
 @pytest.mark.parametrize(

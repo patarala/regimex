@@ -20,6 +20,7 @@ from regimex.directions import (
     DIRECTION_POLICY_4_0,
     DIRECTION_POLICY_4_1,
     DIRECTION_POLICY_4_2,
+    EXACT_DECODER_VERSION,
     PREVIOUS_DIRECTION_POLICY,
     AnalysisConfig,
     AnnotationGrid,
@@ -37,6 +38,7 @@ from regimex.directions import (
     summarize_interval,
     validate_interval_partition,
 )
+from regimex.duration_decoder import coverage_balance, minimum_cost_path
 from regimex.observation_availability import known_no_executions
 
 # Keep a batch's candidate scores under 512 KiB unless one endpoint alone needs more.
@@ -391,7 +393,7 @@ def _directions(
     # Summing within-piece movement keeps level changes between pieces out of the trend.
     result: list[tuple[int, int, Direction]] = []
     threshold = math.log1p(config.minimum_relative_change)
-    if config.version == "2.2":
+    if config.version not in ("2.0", "2.1"):
         # A change of quote units can round the same fitted log movement either way.
         threshold -= min(16 * math.ulp(1.0), threshold * 1e-10)
     for group in groups:
@@ -412,7 +414,7 @@ def _log_prices(rows: tuple[Observation, ...], config: AnalysisConfig) -> NDArra
         price = row.last_price
         if price is None:
             continue
-        if config.version == "2.2":
+        if config.version not in ("2.0", "2.1"):
             ratio = price / reference
             # Fall back to separate logs when extreme endpoints lose precision in the ratio.
             if math.isfinite(ratio) and ratio >= float_info.min:
@@ -653,14 +655,7 @@ def _always_eligible_after(
         enough[:after_gap] = len(known)
         return np.maximum(steps + minimum, enough)
     enough_prices = np.searchsorted(known, known + config.minimum_observations)
-    # Find the smallest attainable fraction accepted by the decoder's float comparison.
-    # E.g. four prices in five steps qualify at 0.8, including its binary rounding.
-    lengths = steps[1:]
-    needed = (config.minimum_price_coverage * lengths).astype(np.int64)
-    needed += needed / lengths < config.minimum_price_coverage
-    tightest = int(np.argmin(needed / lengths))
-    # Coverage from s to t qualifies exactly when balance[t] >= balance[s].
-    balance = known * int(lengths[tightest]) - steps * int(needed[tightest])
+    balance = coverage_balance(known, config.minimum_price_coverage)
     suffix_minimum = np.minimum.accumulate(balance[::-1])[::-1]
     enough_coverage = np.searchsorted(suffix_minimum, balance)
     return np.maximum(np.maximum(steps + minimum, enough_prices), enough_coverage)
@@ -799,10 +794,11 @@ def _decode_block(
     # prefix sums, path additions, and regret bounds before excluding any switch.
     maximum_cost = max(-math.log(_MIN_DECODER_PROBABILITY) * size, config.decoder_switch_penalty)
     tolerance = 64 * float_info.epsilon * size * maximum_cost
+    exact = config.decoder_version == EXACT_DECODER_VERSION
     winners = probabilities.argmax(axis=1)
     changes = np.flatnonzero(winners[:-1] != winners[1:]) + 1
     unsplit = not len(changes) and config.decoder_switch_penalty > tolerance
-    if not len(changes):
+    if not exact and not len(changes):
         winner = int(winners[0])
         first = probabilities[0]
         if unsplit:
@@ -817,6 +813,12 @@ def _decode_block(
             if probabilities[:, winner].min() - max(rival, _MIN_DECODER_PROBABILITY) > tolerance:
                 return [(0, size, Direction(DIRECTION_NAMES[winner]))]
     losses = -np.log(np.maximum(probabilities, _MIN_DECODER_PROBABILITY))
+    if exact:
+        # A class minimizing every step needs no switches, even when the first
+        # argmax changes between rows that tie on different subsets of classes.
+        common = np.flatnonzero((losses == losses.min(axis=1, keepdims=True)).all(axis=0))
+        if len(common):
+            return [(0, size, Direction(DIRECTION_NAMES[common[0]]))]
     can_split = size >= 2 * minimum and price_count >= 2 * config.minimum_observations
     if can_split and len(changes):
         boundaries = np.r_[0, changes, size]
@@ -825,6 +827,8 @@ def _decode_block(
                 (int(start), int(stop), Direction(DIRECTION_NAMES[winners[start]]))
                 for start, stop in pairwise(boundaries)
             ]
+    if exact:
+        return minimum_cost_path(losses, known, minimum, config)
     cumulative = np.vstack((np.zeros((1, label_count)), np.cumsum(losses, axis=0))).T.copy()
     if unsplit or not can_split:
         return [(0, size, Direction(DIRECTION_NAMES[int(cumulative[:, -1].argmin())]))]

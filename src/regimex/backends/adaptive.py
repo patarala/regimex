@@ -24,7 +24,7 @@ from regimex.backends.adaptive_forest import (
 )
 from regimex.contracts import Observation, Seed, StrictModel
 from regimex.data_catalog import analysis_profile_hash, content_hash
-from regimex.directions import DECODER_VERSION, DIRECTION_NAMES, AnalysisConfig
+from regimex.directions import DIRECTION_NAMES, AnalysisConfig
 from regimex.evaluation import probabilities_valid
 from regimex.features import DoubleArray
 from regimex.model_bundles import (
@@ -484,7 +484,7 @@ class AdaptiveBackend:
                 observation_version="2.1",
                 feature_version=feature_set.version,
                 preprocessing_version=PREPROCESSING_VERSION,
-                decoder_version=DECODER_VERSION,
+                decoder_version=analysis.decoder_version,
                 analysis_profile=provenance.analysis_profile,
                 analysis_profile_sha256=provenance.analysis_profile_sha256,
                 class_names=("sideways", "growth", "decline"),
@@ -517,10 +517,9 @@ class AdaptiveBackend:
     ) -> AdaptivePredictor:
         """Restore a single forest after its envelope and file digests have been verified."""
         if (
-            {member.role: member.path for member in bundle.members} != _MEMBERS
+            bundle.member_paths != _MEMBERS
             or bundle.training.parent_models
             or bundle.preprocessing_version != PREPROCESSING_VERSION
-            or bundle.decoder_version != DECODER_VERSION
         ):
             raise ValueError("adaptive bundle has an incompatible codec or scientific contract")
         config = read_bundle_json(root / _MEMBERS["configuration"], AdaptiveConfiguration)
@@ -530,7 +529,7 @@ class AdaptiveBackend:
         feature_set = forest_feature_set(config.parameters.feature_set, bundle.feature_version)
         if (
             preprocessing.feature_names != feature_set.names
-            or bundle.analysis_profile_sha256 != analysis_profile_hash(config.analysis)
+            or not bundle.matches_analysis(config.analysis)
             or bundle.environment_sha256 != content_hash(config.environment)
             or bundle.training.seeds != config.training_policy.seeds
             or bundle.training.selected_seed != validation.selected_seed

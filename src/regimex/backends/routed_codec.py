@@ -45,7 +45,7 @@ from regimex.backends.tcn_layout import TEMPORAL_NAMES
 from regimex.backends.weight_archives import check_zip_directory
 from regimex.contracts import StrictModel
 from regimex.data_catalog import analysis_profile_hash, content_hash
-from regimex.directions import DECODER_VERSION, DIRECTION_NAMES, AnalysisConfig
+from regimex.directions import DIRECTION_NAMES, AnalysisConfig
 from regimex.features import DoubleArray, IntArray
 from regimex.json_input import decode_json
 from regimex.model_bundles import (
@@ -335,12 +335,14 @@ def _numeric_weights(model: RoutedPredictor, extra: Mapping[str, Weights] | None
 
 def _write(
     root: Path,
+    configuration: Configuration,
     records: Mapping[BundleRole, StrictModel],
     weights: bytes,
     provenance: BundleProvenance,
     feature_version: str,
 ) -> str:
     with output_directory(root) as stage:
+        write_json(stage / _ROLES["configuration"], configuration.model_dump(mode="json"))
         for role, record in records.items():
             write_json(stage / _ROLES[role], record.model_dump(mode="json"))
         (stage / _ROLES["weights"]).write_bytes(weights)
@@ -352,7 +354,7 @@ def _write(
             observation_version="2.1",
             feature_version=feature_version,
             preprocessing_version=_PREPROCESSING,
-            decoder_version=DECODER_VERSION,
+            decoder_version=configuration.analysis.decoder_version,
             class_names=("sideways", "growth", "decline"),
             members=tuple(
                 BundleMember(
@@ -409,8 +411,8 @@ def write_fit(
     )
     return _write(
         root,
+        config,
         {
-            "configuration": config,
             "preprocessing": model.preprocessing.segment,
             "validation": validation,
             "history": history,
@@ -430,11 +432,7 @@ def load(root: Path, manifest_sha256: str, runtime: InferenceRuntime) -> RoutedP
         architecture_id=ARCHITECTURE_ID,
         implementation_version=VERSION,
     )
-    if (
-        {m.role: m.path for m in bundle.members} != _ROLES
-        or bundle.decoder_version != DECODER_VERSION
-        or bundle.preprocessing_version != _PREPROCESSING
-    ):
+    if bundle.member_paths != _ROLES or bundle.preprocessing_version != _PREPROCESSING:
         raise ValueError("Incompatible routed expert codec or observation features")
     config = read_bundle_json(
         root / _ROLES["configuration"], RootModel[Configuration], limit=128 << 10
@@ -449,7 +447,7 @@ def load(root: Path, manifest_sha256: str, runtime: InferenceRuntime) -> RoutedP
         feature_version = RoutedFeatureVersion(bundle.feature_version)
     evidence = bundle.training
     if (
-        analysis_profile_hash(config.analysis) != bundle.analysis_profile_sha256
+        not bundle.matches_analysis(config.analysis)
         or content_hash(config.environment) != bundle.environment_sha256
     ):
         raise ValueError("Routed expert configuration disagrees with model provenance")
@@ -572,8 +570,8 @@ def import_portable_bundle(
     )
     return _write(
         output,
+        config,
         {
-            "configuration": config,
             "preprocessing": scale,
             "history": history,
             "validation": validation,
@@ -627,7 +625,7 @@ def import_residual_bundle(
         implementation_version=VERSION,
     )
     if (
-        {m.role: m.path for m in parent.members} != _ROLES
+        parent.member_paths != _ROLES
         or parent.feature_version == _RESIDUAL_FEATURES
         or parent.model_version_id == provenance.model_version_id
         or parent.analysis_profile != provenance.analysis_profile
@@ -693,8 +691,8 @@ def import_residual_bundle(
     )
     return _write(
         output,
+        configuration,
         {
-            "configuration": configuration,
             "preprocessing": model.preprocessing.segment,
             "history": history,
             "validation": ImportedValidation(

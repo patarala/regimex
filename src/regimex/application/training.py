@@ -64,7 +64,7 @@ from regimex.model_registry import (
 from regimex.operations import Sha256
 from regimex.prediction_inputs import PredictionSequenceInfo
 from regimex.resource_limits import ResourceBudgetExceeded
-from regimex.segmentation import DECODER_VERSION, DecoderGrid
+from regimex.segmentation import DecoderGrid
 from regimex.storage import output_directory
 from regimex.training_statistics import TrainingFitStatistics
 from regimex.validation_examples import missed_interval_examples
@@ -284,7 +284,7 @@ def train_candidate(
     else:
         data = RawTrainingData.model_validate_json(data.model_dump_json())
     request = TrainingRequest.model_validate_json(request.model_dump_json())
-    if data.semantics.decoder_version != DECODER_VERSION:
+    if data.semantics.decoder_version != data.analysis_profile.decoder_version:
         raise ValueError("training references require an unsupported shared decoder")
     descriptor = registry.get(request.architecture_id)
     parameters = descriptor.validate_parameters(request.parameters)

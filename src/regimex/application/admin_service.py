@@ -73,7 +73,6 @@ from regimex.data_catalog import (
 )
 from regimex.deletion_contracts import DeletionPreview
 from regimex.directions import (
-    DECODER_VERSION,
     DEFAULT_ANALYSIS_PROFILE,
     DIRECTION_POLICY,
     MIXED_DIRECTION_POLICY,
@@ -284,7 +283,10 @@ class AdminService:
                 "invalid_data", "Training and validation direction semantics differ.", 422
             )
         self._profile(labels.references.analysis_profile, spec.analysis_profile_id)
-        if labels.references.semantics.decoder_version != DECODER_VERSION:
+        if (
+            labels.references.semantics.decoder_version
+            != labels.references.analysis_profile.decoder_version
+        ):
             raise ServiceError(
                 "unsupported_configuration", "Training references require the current decoder.", 422
             )
@@ -1000,7 +1002,7 @@ class AdminService:
                     policy="human-directions/1.0",
                     semantics=DirectionSemantics(
                         profile_sha256=analysis_profile_hash(spec.analysis),
-                        decoder_version=DECODER_VERSION,
+                        decoder_version=spec.analysis.decoder_version,
                     ),
                     analysis_profile=spec.analysis,
                     reviewer=spec.reviewer,

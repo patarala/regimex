@@ -30,7 +30,8 @@ to deploy the corresponding image.
 
 | Change | What to run |
 | --- | --- |
-| Model features, training or inference | Run the affected backend tests, e.g. `uv run --locked --extra ml pytest tests/test_adaptive_backend.py`. The baseline and TCN suites are `tests/test_baseline_backend.py` and `tests/test_tcn_backend.py`. For update-based TCN training or interval decoding, include `tests/test_fixed_update_tcn.py` or `tests/test_segmentation.py`. |
+| Model features, training or inference | Run the affected backend tests, e.g. `uv run --locked --extra ml pytest tests/test_adaptive_backend.py`. The baseline and TCN suites are `tests/test_baseline_backend.py` and `tests/test_tcn_backend.py`. For update-based TCN training, include `tests/test_fixed_update_tcn.py`. |
+| Interval decoding | Run `tests/test_segmentation.py` and `tests/test_deterministic_decoding.py` to check saved profiles against independent path searches. |
 | Python types, including optional dependencies | `uv run --locked --all-extras --all-groups mypy src tests` |
 | Workspace or report controls | `node --experimental-vm-modules --test tests/*.test.cjs`. Run the affected `tests/*_browser.py` suite with Chromium to check layout, navigation or offline reports. |
 | Analysis API or simulator export | Check the [integration contract](integration.md), `tests/test_simulator_gateway_integration.py` and the adapter in the simulator fork. For intake, polling or result changes, run `node --experimental-vm-modules --test tests/load_analysis.test.cjs` and a [k6 workload](load-testing.md#workloads) on a dedicated test instance. |

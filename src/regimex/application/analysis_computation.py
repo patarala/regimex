@@ -15,7 +15,7 @@ from regimex.exports import ExportV2, export_content_sha256
 from regimex.model_bundles import ModelBundle, verify_model_bundle
 from regimex.model_contracts import LoadedPredictor, ModelBackend, ObservationInputs
 from regimex.model_registry import ArchitectureRegistry, InferenceRuntime, RegistryError
-from regimex.segmentation import DECODER_VERSION, DecoderGrid
+from regimex.segmentation import DecoderGrid
 from regimex.service_contracts import AnalysisRecord, ModelRecord, SnapshotRecord
 from regimex.storage import json_bytes, read_file
 
@@ -55,12 +55,8 @@ def restore_bundle(
         architecture_id=descriptor.architecture_id,
         implementation_version=descriptor.implementation_version,
     )
-    if (
-        manifest.model_version_id != model_version_id
-        or manifest.decoder_version != DECODER_VERSION
-        or manifest.class_names != DIRECTION_NAMES
-    ):
-        raise ValueError("registered bundle identity, class order or decoder is incompatible")
+    if manifest.model_version_id != model_version_id or manifest.class_names != DIRECTION_NAMES:
+        raise ValueError("registered bundle identity or class order is incompatible")
     factory = registry.load_backend_factory_on_worker(architecture_id, runtime, worker_id=worker_id)
     backend = factory()
     if not isinstance(backend, ModelBackend) or (
@@ -73,8 +69,7 @@ def restore_bundle(
         predictor.architecture_id != descriptor.architecture_id
         or predictor.implementation_version != descriptor.implementation_version
         or predictor.class_names != DIRECTION_NAMES
-        or hashlib.sha256(json_bytes(predictor.analysis.model_dump(mode="json"))).hexdigest()
-        != manifest.analysis_profile_sha256
+        or not manifest.matches_analysis(predictor.analysis)
     ):
         raise ValueError("restored predictor identity, class order or analysis differs")
     return predictor, manifest

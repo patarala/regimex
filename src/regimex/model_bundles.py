@@ -19,11 +19,12 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, Field, model_validator
 
 from regimex.contracts import Identifier, Seed, StrictModel
-from regimex.directions import is_mixed_direction_policy
+from regimex.directions import AnalysisConfig, is_mixed_direction_policy
 from regimex.json_input import decode_json
 from regimex.mixed_scores import MixedIntervalScores
 from regimex.model_registry import canonical_architecture_id
 from regimex.operations import Sha256
+from regimex.storage import content_hash
 
 BundleRole = Literal["configuration", "preprocessing", "weights", "validation", "history"]
 REQUIRED_ROLES = frozenset({"configuration", "preprocessing", "weights", "validation", "history"})
@@ -277,6 +278,10 @@ class TrainingEvidence(StrictModel):
         return self
 
 
+def analysis_profile_hash(profile: AnalysisConfig) -> str:
+    return content_hash(profile.model_dump(mode="json"))
+
+
 class ModelBundle(StrictModel):
     bundle_version: Literal["1.0"]
     model_version_id: Identifier
@@ -295,6 +300,17 @@ class ModelBundle(StrictModel):
     build_id: Identifier
     environment_sha256: Sha256
     members: Annotated[tuple[BundleMember, ...], Field(min_length=5, max_length=64)]
+
+    @property
+    def member_paths(self) -> dict[BundleRole, str]:
+        return {member.role: member.path for member in self.members}
+
+    def matches_analysis(self, analysis: AnalysisConfig) -> bool:
+        """Bind the saved decoder and settings to the same restored profile."""
+        return (
+            self.decoder_version == analysis.decoder_version
+            and self.analysis_profile_sha256 == analysis_profile_hash(analysis)
+        )
 
     @classmethod
     def from_manifest_bytes(cls, data: bytes) -> Self:

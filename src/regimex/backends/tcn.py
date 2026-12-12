@@ -1,6 +1,5 @@
 """Price-shape TCN backend with a bounded, restricted Torch state codec."""
 
-import hashlib
 import pickle
 import platform
 import time
@@ -33,6 +32,7 @@ from regimex.model_bundles import (
     BundleRole,
     ModelBundle,
     RepeatOutcome,
+    analysis_profile_hash,
     read_bundle_json,
     verify_model_bundle,
 )
@@ -55,8 +55,7 @@ from regimex.model_registry import (
 )
 from regimex.prediction_inputs import PreparedPredictionInputs
 from regimex.resource_limits import ResourceBudgetExceeded
-from regimex.segmentation import DECODER_VERSION
-from regimex.storage import digest, json_bytes, output_directory, write_json
+from regimex.storage import content_hash, digest, output_directory, write_json
 from regimex.temporal import (
     CONTEXT_SIZES,
     SELECTION_BATCH_SIZE,
@@ -602,8 +601,8 @@ class TCNBackend:
         )
         if set(result.selected_settings) != {selected_unit}:
             raise ValueError("TCN selected settings must identify its configured checkpoint unit")
-        analysis_sha256 = hashlib.sha256(json_bytes(analysis.model_dump(mode="json"))).hexdigest()
-        environment_sha256 = hashlib.sha256(json_bytes(result.environment)).hexdigest()
+        analysis_sha256 = analysis_profile_hash(analysis)
+        environment_sha256 = content_hash(result.environment)
         if (
             analysis != predictor.analysis
             or analysis_sha256 != provenance.analysis_profile_sha256
@@ -682,7 +681,7 @@ class TCNBackend:
                 observation_version="2.1",
                 feature_version=feature_version,
                 preprocessing_version=PREPROCESSING_VERSION,
-                decoder_version=DECODER_VERSION,
+                decoder_version=analysis.decoder_version,
                 analysis_profile=provenance.analysis_profile,
                 analysis_profile_sha256=analysis_sha256,
                 class_names=("sideways", "growth", "decline"),
@@ -706,11 +705,7 @@ class TCNBackend:
             architecture_id=self.architecture_id,
             implementation_version=self.implementation_version,
         )
-        if (
-            {member.role: member.path for member in bundle.members} != _MEMBERS
-            or bundle.preprocessing_version != PREPROCESSING_VERSION
-            or bundle.decoder_version != DECODER_VERSION
-        ):
+        if bundle.member_paths != _MEMBERS or bundle.preprocessing_version != PREPROCESSING_VERSION:
             raise ValueError("TCN bundle uses an incompatible codec or scientific contract")
         configuration = read_bundle_json(
             root / _MEMBERS["configuration"], RootModel[NativeTCNConfiguration], limit=_JSON_LIMIT
@@ -744,12 +739,8 @@ class TCNBackend:
             bundle.feature_version not in versions
             or configuration.feature_names != feature_names(configuration.parameters.side_slopes)
             or configuration.context_sizes != CONTEXT_SIZES
-            or hashlib.sha256(
-                json_bytes(configuration.analysis.model_dump(mode="json"))
-            ).hexdigest()
-            != bundle.analysis_profile_sha256
-            or hashlib.sha256(json_bytes(configuration.environment)).hexdigest()
-            != bundle.environment_sha256
+            or not bundle.matches_analysis(configuration.analysis)
+            or content_hash(configuration.environment) != bundle.environment_sha256
             or bundle.training.seeds != configuration.training_policy.seeds
             or bundle.training.selected_seed != validation.selected_seed
             or bundle.training.validation_segment_macro_f1 != validation.score
