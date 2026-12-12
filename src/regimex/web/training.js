@@ -4,6 +4,7 @@ import {createFinalBenchmark} from "./training-benchmark.js";
 import {createTrainingMetrics} from "./training-metrics.js";
 import {createTrainingAttempts} from "./training-attempts.js";
 import {createTrainingSubmissions} from "./training-submission.js";
+import {checkSubmissionReady, recordSubmissionError} from "./submission-recovery.js";
 import {createTrainingProgress} from "./training-progress.js";
 import {createRunArchive, finished} from "./training-archive.js";
 import {architectureName} from "./training-architectures.js";
@@ -940,6 +941,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       const submission = submissions.begin(owner, body, saved?.key ?? draftRequests.get(fingerprint), inFlight);
       // Resuming an earlier request must not claim the key of the draft currently in the editor.
       if (!saved) draftRequests.set(fingerprint, submission.key);
+      checkSubmissionReady(submission);
       inFlight.add(submission.key);
       submittingDraft = revision;
       submissionStatus(submittingMessage);
@@ -954,8 +956,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
         submissions.confirm(owner, submission.key);
         if (saved && draftRequests.get(fingerprint) === submission.key) draftRequests.delete(fingerprint);
       } catch (error) {
-        if (!isTransientRequestError(error) && error.status !== 401)
-          submissions.confirm(owner, submission.key);
+        recordSubmissionError(submissions, owner, submission, error);
         throw error;
       } finally {
         inFlight.delete(submission.key);

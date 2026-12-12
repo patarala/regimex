@@ -87,27 +87,38 @@ async function loadWorkspace(context, entryFile = "app.js") {
   return entry.namespace;
 }
 
-test("unconfirmed training requests survive reload and belong to the submitting account", async () => {
+test("training retries keep the original deadline, owner and exact body after reload", async () => {
   const values = new Map(), sessionStorage = {
     getItem: key => values.get(key) ?? null,
     setItem: (key, value) => values.set(key, value),
     removeItem: key => values.delete(key),
   };
-  let id = 0;
+  let id = 0, now = 100000;
+  const {checkSubmissionReady, recordSubmissionError} = await loadWorkspace(
+    {Date: {now: () => now}}, "submission-recovery.js");
   async function reload() {
     const {createTrainingSubmissions} = await loadWorkspace({
-      window: {sessionStorage}, crypto: {randomUUID: () => String(++id)},
+      window: {sessionStorage}, crypto: {randomUUID: () => String(++id)}, Date: {now: () => now},
     }, "training-submission.js");
     return createTrainingSubmissions();
   }
   const first = await reload(), inFlight = new Set();
   const body = '{"architecture_id":"tcn","parameters":{"number":9007199254740993}}';
   const original = first.begin("alice", body, null, inFlight);
+  recordSubmissionError(first, "alice", original, {status: 429, retryAfter: 120000});
+  now += 30000;
   const reopened = await reload();
   assert.equal(reopened.entries("bob").length, 0);
-  assert.equal(reopened.begin("alice", body, null, inFlight).key, original.key);
+  checkSubmissionReady(reopened.begin("bob", body, null, inFlight));
+  const saved = reopened.begin("alice", body, null, inFlight);
+  assert.equal(saved.key, original.key);
+  assert.throws(() => checkSubmissionReady(saved), {retryAfter: 90000});
   const different = reopened.begin("alice", body.replace("993", "992"), null, inFlight);
   assert.notEqual(different.key, original.key);
+  checkSubmissionReady(different);
+  now += 90000;
+  checkSubmissionReady(saved);
+  assert.equal(saved.body, body);
   reopened.confirm("alice", original.key);
   assert.equal((await reload()).entries("alice")[0].key, different.key);
 });
