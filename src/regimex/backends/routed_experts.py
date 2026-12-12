@@ -28,7 +28,6 @@ from regimex.backends.tcn import prepare_observations
 from regimex.backends.tcn_layout import DEFAULT_DILATIONS, TEMPORAL_NAMES
 from regimex.contracts import StrictModel
 from regimex.directions import DIRECTION_NAMES, AnalysisConfig
-from regimex.evaluation import probabilities_valid
 from regimex.exports import ExportObservation
 from regimex.features import DoubleArray
 from regimex.model_contracts import (
@@ -47,6 +46,7 @@ from regimex.model_registry import (
     TrainingRuntime,
 )
 from regimex.prediction_inputs import PreparedPredictionInputs
+from regimex.probabilities import probabilities_valid
 from regimex.resource_limits import ResourceBudgetExceeded
 from regimex.temporal import (
     TCNClassifier,

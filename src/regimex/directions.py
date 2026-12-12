@@ -116,6 +116,7 @@ class Direction(StrEnum):
 
 
 DIRECTION_NAMES = tuple(direction.value for direction in Direction)
+PROBABILITY_SUM_TOLERANCE = 1e-6
 Fraction = Annotated[float, Field(ge=0, le=1)]
 Nonnegative = Annotated[float, Field(ge=0)]
 

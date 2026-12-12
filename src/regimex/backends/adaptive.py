@@ -25,7 +25,6 @@ from regimex.backends.adaptive_forest import (
 from regimex.contracts import Observation, Seed, StrictModel
 from regimex.data_catalog import analysis_profile_hash, content_hash
 from regimex.directions import DECODER_VERSION, DIRECTION_NAMES, AnalysisConfig
-from regimex.evaluation import probabilities_valid
 from regimex.features import DoubleArray
 from regimex.model_bundles import (
     BundleMember,
@@ -53,6 +52,7 @@ from regimex.model_registry import (
     TreeCount,
     TreeDepth,
 )
+from regimex.probabilities import probabilities_valid
 from regimex.resource_limits import ResourceBudgetExceeded
 from regimex.storage import digest, output_directory, write_json
 

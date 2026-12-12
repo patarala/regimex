@@ -34,7 +34,6 @@ from regimex.directions import (
 from regimex.evaluation import (
     MixedIntervalEvaluator,
     dense_labels,
-    probabilities_valid,
     report,
     segment_checkpoint_scores,
     segment_macro_f1,
@@ -63,6 +62,7 @@ from regimex.model_registry import (
 )
 from regimex.operations import Sha256
 from regimex.prediction_inputs import PredictionSequenceInfo
+from regimex.probabilities import probabilities_valid
 from regimex.resource_limits import ResourceBudgetExceeded
 from regimex.segmentation import DECODER_VERSION, DecoderGrid
 from regimex.storage import output_directory

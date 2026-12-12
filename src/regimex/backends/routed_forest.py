@@ -11,11 +11,11 @@ from pydantic import Field, model_validator
 
 from regimex.contracts import StrictModel
 from regimex.directions import DIRECTION_NAMES, DirectionSpan
-from regimex.evaluation import probabilities_valid
 from regimex.exports import ExportObservation
 from regimex.features import DoubleArray, IntArray, log_price_changes
 from regimex.interval_agreement import matched_iou_sum
 from regimex.model_registry import RoutedExpertsParameters
+from regimex.probabilities import probabilities_valid
 from regimex.segmentation import DecoderGrid
 
 MIXTURE_WEIGHTS = np.array([0.0, 0.25, 0.5, 0.75, 1.0])
