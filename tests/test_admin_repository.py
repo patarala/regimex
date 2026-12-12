@@ -77,6 +77,7 @@ from regimex.storage import json_bytes
 
 if TYPE_CHECKING:
     from regimex.infrastructure.admin_repository import AdminRepository, Connection
+    from regimex.preparation import PreparationView
 
 PROFILE = AnalysisConfig()
 
@@ -1050,55 +1051,115 @@ def test_cancelled_generation_cannot_expose_snapshots_or_dataset(
     assert repository.database.list_snapshots(principal()) == ()
 
 
-def test_preparation_recovery_advances_known_operation_versions(
-    repository: AdminRepository, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _missed_preparation(
+    repository: AdminRepository, monkeypatch: pytest.MonkeyPatch, owner: str
+) -> PreparationView:
     from regimex.infrastructure.preparation_repository import PreparationRepository
     from regimex.preparation import PreparationRequest
 
-    preparations = PreparationRepository(repository)
+    view = PreparationRepository(repository).start(
+        principal(owner),
+        uuid4(),
+        PreparationRequest(development=3, final=3, steps=64),
+        launch_source=None,
+        max_experiments=3,
+        max_pending=1,
+    )
+    run = repository.get_run_internal(view.operation_id)
+    assert isinstance(run.spec, GenerationSpec)
+    record, snapshots, bindings = dataset_records(
+        run.spec.dataset_id, owner=owner, generation=run.spec
+    )
     with monkeypatch.context() as old_worker:
         # A previous release published the dataset without advancing the preparation.
         old_worker.setattr(PreparationRepository, "advance", lambda *_: None)
-        views = []
-        for owner in ("future", "current"):
-            view = preparations.start(
-                principal(owner),
-                uuid4(),
-                PreparationRequest(development=3, final=3, steps=64),
-                launch_source=None,
-                max_experiments=3,
-                max_pending=1,
-            )
-            run = repository.get_run_internal(view.operation_id)
-            assert isinstance(run.spec, GenerationSpec)
-            record, snapshots, bindings = dataset_records(
-                run.spec.dataset_id, owner=owner, generation=run.spec
-            )
-            repository.complete_generation(
-                run.run_id,
-                claim(repository, run.run_id),
-                dataset=record,
-                snapshots=snapshots,
-                bindings=bindings,
-            )
-            views.append(view)
-    future, current = views
-    with repository.database.connection() as connection:
-        connection.execute(
-            """UPDATE regimex_operations SET document=jsonb_set(document,'{version}','"future"')
-               WHERE operation_id=%s""",
-            (future.operation_id,),
+        repository.complete_generation(
+            run.run_id,
+            claim(repository, run.run_id),
+            dataset=record,
+            snapshots=snapshots,
+            bindings=bindings,
         )
-    assert preparations.recover(1) == 1
+    return view
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"version": "future"},
+        {"request_sha256": "private-digest"},
+        {"owner_id": "private-owner"},
+        {"resource_id": "private-run"},
+    ],
+    ids=["future-version", "malformed", "owner-mismatch", "run-mismatch"],
+)
+def test_preparation_recovery_skips_invalid_and_unsupported_operations(
+    repository: AdminRepository,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    change: dict[str, str],
+) -> None:
+    from psycopg.types.json import Jsonb
+
+    from regimex.infrastructure.preparation_repository import PreparationRepository
+
+    preparations = PreparationRepository(repository)
+    skipped = _missed_preparation(repository, monkeypatch, "skipped")
+    current = _missed_preparation(repository, monkeypatch, "current")
+    with repository.database.connection() as connection:
+        original = connection.execute(
+            "UPDATE regimex_operations SET document=document || %s "
+            "WHERE operation_id=%s RETURNING document,state",
+            (Jsonb(change), skipped.operation_id),
+        ).fetchone()
+        assert original is not None
+    # A skipped operation at the front of a full batch must not starve the next owner.
+    assert preparations.recover(1, limit=1) == 1
+    errors = [record for record in caplog.records if record.name == "regimex.recovery"]
+    if "version" in change:
+        assert not errors
+    else:
+        (error,) = errors
+        assert getattr(error, "action", None) == "invalid_operation"
+        assert getattr(error, "operation_id", None) == str(skipped.operation_id)
+        assert error.exc_info is None
+        assert "private-" not in caplog.text
     assert preparations.recover(1) == 0
-    assert preparations.get(principal("current"), current.preparation_id).stage == "final"
+    advanced = preparations.get(principal("current"), current.preparation_id)
+    assert (advanced.stage, advanced.state) == ("final", "queued")
     with repository.database.connection() as connection:
         assert connection.execute(
-            "SELECT operation_id,stage,outputs FROM regimex_training_preparations "
-            "WHERE preparation_id=%s",
-            (future.preparation_id,),
-        ).fetchone() == (future.operation_id, "development", {})
+            "SELECT p.operation_id,p.stage,p.outputs,o.document,o.state "
+            "FROM regimex_training_preparations p JOIN regimex_operations o USING (operation_id) "
+            "WHERE p.preparation_id=%s",
+            (skipped.preparation_id,),
+        ).fetchone() == (skipped.operation_id, "development", {}, *original)
+
+
+def test_preparation_recovery_rolls_back_and_reports_advance_conflicts(
+    repository: AdminRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from regimex.infrastructure.preparation_repository import PreparationRepository
+
+    view = _missed_preparation(repository, monkeypatch, "current")
+    preparations = PreparationRepository(repository)
+    advance = preparations.advance
+
+    def fail_after_enqueue(
+        connection: Connection,
+        completed: Operation,
+        spec: GenerationSpec | ReferenceGenerationSpec,
+    ) -> Never:
+        advance(connection, completed, spec)
+        raise Conflict("Conflict after enqueue")
+
+    with monkeypatch.context() as failure:
+        failure.setattr(preparations, "advance", fail_after_enqueue)
+        with pytest.raises(Conflict, match="after enqueue"):
+            preparations.recover(1)
+    retained = preparations.get(principal("current"), view.preparation_id)
+    assert retained.operation_id == view.operation_id
+    assert preparations.recover(1) == 1
 
 
 def test_recovered_generation_fences_old_attempt_and_commits_all_effects_once(

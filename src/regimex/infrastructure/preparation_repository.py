@@ -1,10 +1,11 @@
 """Schedule the next stage in the same transaction that publishes the previous result."""
 
+from collections.abc import Iterator
 from typing import cast
 from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 from regimex.admin_contracts import (
     AdminRunRecord,
@@ -14,7 +15,7 @@ from regimex.admin_contracts import (
 )
 from regimex.directions import is_mixed_direction_policy
 from regimex.infrastructure.admin_repository import AdminRepository, Connection
-from regimex.infrastructure.database import _checked_operation
+from regimex.infrastructure.database import _checked_operation, _log_invalid_operation
 from regimex.infrastructure.intake_repository import IntakeRequest
 from regimex.operations import OPERATION_VERSION, LaunchSource, Operation
 from regimex.preparation import (
@@ -325,22 +326,35 @@ class PreparationRepository:
             (next_id, stage, Jsonb(outputs), selection, completed.operation_id),
         )
 
-    def recover(self, max_pending: int) -> int:
+    def _missed_stages(self, max_pending: int, limit: int) -> Iterator[tuple[str, UUID]]:
         # A worker from the previous release can finish a stage during a rolling update.
-        with self.database.connection() as connection:
-            missed = connection.execute(
-                "SELECT p.owner_id,p.operation_id FROM regimex_training_preparations p "
-                "JOIN regimex_operations o USING (operation_id) "
-                "WHERE NOT (p.outputs ? p.stage) AND o.state='succeeded' "
-                "AND o.document->'version'=%s "
-                "AND (p.stage='test' OR (SELECT count(*) FROM regimex_operations busy "
-                "WHERE busy.owner_id=p.owner_id AND busy.state IN "
-                "('queued','running','cancel_requested')) < %s) "
-                "ORDER BY p.created_at,p.preparation_id LIMIT 100",
-                (Jsonb(OPERATION_VERSION), max_pending),
-            ).fetchall()
+        # Page past invalid rows without holding a transaction open during repairs.
+        after: tuple[object, ...] = ()
+        while True:
+            cursor = "AND (p.created_at,p.preparation_id,p.owner_id)>(%s,%s,%s) " if after else ""
+            with self.database.connection() as connection:
+                missed = connection.execute(
+                    "SELECT p.created_at,p.preparation_id,p.owner_id,p.operation_id "
+                    "FROM regimex_training_preparations p JOIN regimex_operations o "
+                    "USING (operation_id) WHERE NOT (p.outputs ? p.stage) AND o.state='succeeded' "
+                    "AND o.document->'version'=%s "
+                    "AND (p.stage='test' OR (SELECT count(*) FROM regimex_operations busy "
+                    "WHERE busy.owner_id=p.owner_id AND busy.state IN "
+                    "('queued','running','cancel_requested')) < %s) "
+                    f"{cursor}ORDER BY p.created_at,p.preparation_id,p.owner_id LIMIT %s",
+                    (Jsonb(OPERATION_VERSION), max_pending, *after, limit),
+                ).fetchall()
+            for _, _, owner, operation_id in missed:
+                yield cast(str, owner), cast(UUID, operation_id)
+            if len(missed) < limit:
+                return
+            after = missed[-1][:3]
+
+    def recover(self, max_pending: int, *, limit: int = 100) -> int:
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise ValueError("recovery limit must be 1..1000")
         recovered = 0
-        for owner, operation_id in missed:
+        for owner, operation_id in self._missed_stages(max_pending, limit):
             with self.database.connection() as connection:
                 self.database._lock(connection, f"owner:{owner}")
                 stage = connection.execute(
@@ -353,14 +367,22 @@ class PreparationRepository:
                 if stage[0] != "test":
                     # Between releases the completed job's quota slot may have been claimed.
                     try:
-                        self.admin._check_capacity(connection, cast(str, owner), max_pending)
+                        self.admin._check_capacity(connection, owner, max_pending)
                     except CapacityExceeded:
                         continue
-                run = self.admin._run(connection, cast(UUID, operation_id))
-                if not isinstance(run.spec, GenerationSpec | ReferenceGenerationSpec):
-                    raise Conflict("A preparation stage must generate data or references.")
+                try:
+                    run = self.admin._run(connection, operation_id)
+                    if run.operation.owner_id != owner or not isinstance(
+                        run.spec, GenerationSpec | ReferenceGenerationSpec
+                    ):
+                        raise Conflict("The preparation does not match its registered operation.")
+                except Conflict, ValidationError:
+                    _log_invalid_operation(operation_id)
+                    continue
                 self.advance(connection, run.operation, run.spec)
                 recovered += 1
+                if recovered == limit:
+                    break
         return recovered
 
     def retry(

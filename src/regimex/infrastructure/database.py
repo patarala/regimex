@@ -112,6 +112,14 @@ _HAS_LIVE_DELIVERY = (
 )
 
 
+def _log_invalid_operation(operation_id: UUID) -> None:
+    # Validation errors may include private data from the operation document.
+    logging.getLogger("regimex.recovery").error(
+        "Skipped an inconsistent operation during recovery",
+        extra={"action": "invalid_operation", "operation_id": str(operation_id)},
+    )
+
+
 def _recovery_batch(
     connection: psycopg.Connection[tuple[object, ...]],
     query: str,
@@ -143,11 +151,7 @@ def _recovery_batch(
                 try:
                     operations.append(_checked_operation(row))
                 except Conflict, ValidationError:
-                    # Preserve the row for diagnosis. Validation errors may contain private data.
-                    logging.getLogger("regimex.recovery").error(
-                        "Skipped an inconsistent operation during recovery",
-                        extra={"action": "invalid_operation", "operation_id": str(row[1])},
-                    )
+                    _log_invalid_operation(cast(UUID, row[1]))
     return operations
 
 
