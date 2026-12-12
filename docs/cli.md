@@ -48,11 +48,13 @@ limit for either command. Accepted jobs continue on the server.
 To use the predictions in another program or a multi-experiment report, choose
 `--format json`. You can request JSON on the initial submission or download it
 later using the analysis ID printed by the command. Before saving JSON, the CLI
-checks the source run, snapshot and model against the job. It also verifies
-the inference settings against the pinned policy digest and checks the instruments
-and step count when the snapshot records them. On an initial submission it also
-compares the full source identity, instrument definitions and time grid with
-the original export. HTML downloads must identify the requested report attachment.
+checks the result version and compares the source run, snapshot and model with
+the job. It verifies the inference settings against the pinned policy digest
+and checks the instruments and step count when the snapshot records them.
+With `--input`, the CLI also checks the full source identity, instrument
+definitions, time grid, interval availability and statistics against the
+uploaded export. HTML downloads must identify the requested report attachment
+without conflicting filenames.
 The offline report shows the SHA-256 of the canonical result JSON.
 To compare that hash with `sha256sum`, use the JSON file as downloaded.
 

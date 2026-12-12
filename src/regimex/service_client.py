@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from email.message import Message
-from email.utils import parsedate_to_datetime
+from email.utils import collapse_rfc2231_value, parsedate_to_datetime
 from io import BytesIO
 from pathlib import Path
 from typing import IO, Literal
@@ -127,6 +127,18 @@ def _retry_delay(value: str | None, minimum: float) -> float:
     return minimum
 
 
+def _matches_attachment(response: httpx2.Response, expected: str) -> bool:
+    headers = response.headers.get_list("content-disposition")
+    if len(headers) != 1:
+        return False
+    disposition = Message()
+    disposition["Content-Disposition"] = headers[0]
+    # get_filename() only checks the first name, which can disagree with filename*.
+    parameters = disposition.get_params(header="content-disposition") or []
+    filenames = {collapse_rfc2231_value(value) for name, value in parameters if name == "filename"}
+    return disposition.get_content_disposition() == "attachment" and filenames == {expected}
+
+
 async def _checked_body(
     response: httpx2.Response,
     expected_status: int,
@@ -152,6 +164,10 @@ async def _checked_body(
                 buffer = BytesIO()
                 await _read_response(response, _JSON_LIMIT, buffer)
                 body = buffer.getvalue()
+            except httpx2.RequestError:
+                # The status already decided whether to retry. Losing its optional
+                # details must not replay a rejected submission or hide the request ID.
+                raise RuntimeError(f"{message} Could not read the error details.") from None
             except ValueError as error:
                 raise RuntimeError(f"{message} Could not read the error details. {error}") from None
             detail = _service_error(body)
@@ -160,14 +176,8 @@ async def _checked_body(
         raise RuntimeError(message)
     if actual_type != media_type:
         raise ValueError(f"Expected the service to return Content-Type {media_type}.")
-    if attachment is not None:
-        disposition = Message()
-        disposition["Content-Disposition"] = response.headers.get("content-disposition", "")
-        if (
-            disposition.get_content_disposition() != "attachment"
-            or disposition.get_filename() != attachment
-        ):
-            raise ValueError("The service did not return the requested report attachment.")
+    if attachment is not None and not _matches_attachment(response, attachment):
+        raise ValueError("The service did not return the requested report attachment.")
     if output is not None:
         # A retry starts the attachment again after an interrupted response body.
         output.seek(0)
