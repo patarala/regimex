@@ -205,14 +205,15 @@ def _verified_result_document(
 
 def verify_result_observations(export: ExportV2, result: AnalysisResult) -> None:
     """Verify provenance and interval evidence against the supervisor's input."""
+    if "result_version" not in result.model_fields_set:
+        raise ValueError("The saved result is missing its result_version.")
     if (
         export.content_sha256 != result.snapshot_sha256
         or result.source != export.source
         or json_bytes(result.time_grid.model_dump(mode="json"))
         != json_bytes(export.time_grid.model_dump(mode="json"))
         or result.instruments != export.instruments
-        or hashlib.sha256(json_bytes(result.inference_runtime.model_dump(mode="json"))).hexdigest()
-        != result.model.inference_policy_sha256
+        or not result.matches_inference_policy()
     ):
         raise ObjectIntegrityError("report data, result and provenance identities differ")
     DirectionAnnotations(

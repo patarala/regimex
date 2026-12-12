@@ -440,6 +440,7 @@ def test_save_json_predictions(
         ("wrong_weights", "pinned at intake"),
         ("wrong_inference_policy", "pinned at intake"),
         ("wrong_runtime", "inference settings"),
+        ("wrong_decoder", "schema"),
         ("wrong_source", "snapshot metadata"),
         ("wrong_instruments", "snapshot metadata"),
         ("wrong_steps", "snapshot metadata"),
@@ -467,6 +468,8 @@ def test_rejects_unusable_json_result(
                 data["model"]["inference_policy_sha256"] = "0" * 64
             if issue == "wrong_runtime":
                 data["inference_runtime"]["threads"] += 1
+            if issue == "wrong_decoder":
+                data["decoder_version"] = "duration-viterbi/1.1"
             if issue == "wrong_source":
                 data["source"]["run_id"] = "different-source-run"
             if issue == "duplicate_instrument":

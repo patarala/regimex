@@ -182,6 +182,25 @@ def test_only_canonical_worker_bytes_are_admitted_for_publication() -> None:
             ComputedResultDocument(invalid)
 
 
+@pytest.mark.parametrize("damage", ["missing_version", "decoder", "profile"])
+def test_offline_results_must_bind_the_decoder_and_explicit_format(damage: str) -> None:
+    from regimex.application.report import result_for_verified_export
+
+    export, result = report_inputs()
+    document = result.model_dump(mode="json")
+    if damage == "missing_version":
+        del document["result_version"]
+    elif damage == "decoder":
+        document["decoder_version"] = AnalysisConfig(version="2.3").decoder_version
+    else:
+        document["analysis"]["version"] = "2.3"
+    payload = json_bytes(document)
+    with pytest.raises(ValueError, match=r"result_version|decoder"):
+        result_for_verified_export(
+            export, payload, result_sha256=hashlib.sha256(payload).hexdigest()
+        )
+
+
 def pause_report_inputs() -> tuple[ExportV2, AnalysisResult]:
     """Two interleaved rising instruments. Only the first one has a plateau."""
     export, _ = report_inputs(steps=192, interleaved=True)
@@ -205,7 +224,11 @@ def embedded_data(report: bytes) -> dict[str, object]:
 
 @pytest.mark.parametrize(
     "analysis,status",
-    [(AnalysisConfig(version="2.0"), "observed"), (AnalysisConfig(), "no_trades")],
+    [
+        (AnalysisConfig(version="2.0"), "observed"),
+        (AnalysisConfig(), "no_trades"),
+        (AnalysisConfig(version="2.3"), "no_trades"),
+    ],
 )
 def test_saved_results_render_using_their_recorded_availability_profile(
     analysis: AnalysisConfig, status: str
@@ -239,6 +262,7 @@ def test_saved_results_render_using_their_recorded_availability_profile(
             "snapshot_sha256": export.content_sha256,
             "analysis": analysis,
             "analysis_profile_id": f"direction-32/{analysis.version}",
+            "decoder_version": analysis.decoder_version,
             "sequences": sequences,
         }
     )

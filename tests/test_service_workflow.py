@@ -1270,6 +1270,9 @@ def test_supervisor_verifies_computed_result_before_publication(
             document["sequences"][0]["intervals"][0]["statistics"]["trade_count"] = 1_000_000
         elif mismatch == "analysis":
             document["analysis"]["decoder_switch_penalty"] += 1.0
+        elif mismatch == "decoder_version":
+            # Bypass child validation to exercise the supervisor's independent check.
+            return result.model_copy(update={"decoder_version": "unexpected/1.0"}), elapsed
         else:
             document[mismatch] = "unexpected/1.0"
         return AnalysisResult.model_validate_json(json_bytes(document)), elapsed

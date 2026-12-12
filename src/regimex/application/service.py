@@ -194,10 +194,7 @@ class _ResultIdentity:
             raise
         if "result_version" not in result.model_fields_set:
             raise UnsupportedContract()
-        runtime_sha256 = hashlib.sha256(
-            json_bytes(result.inference_runtime.model_dump(mode="json"))
-        ).hexdigest()
-        if runtime_sha256 != result.model.inference_policy_sha256:
+        if not result.matches_inference_policy():
             raise ObjectIntegrityError("analysis result identity differs from its resource")
         return cls(
             result.analysis_id,
