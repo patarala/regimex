@@ -798,11 +798,14 @@ def test_wall_budget_kills_generation_before_any_dataset_is_committed(
         service.get_dataset(principal, "timed-generation")
 
 
-@pytest.mark.parametrize("damage", ["decoder", "annotation_bytes"])
+@pytest.mark.parametrize(
+    "damage", ["decoder", "annotation_bytes", "input_replaced", "coverage", "statistics"]
+)
 def test_generated_references_reject_inconsistent_child_output_before_upload(
     admin: tuple[AdminService, Principal], monkeypatch: pytest.MonkeyPatch, damage: str
 ) -> None:
     from regimex.application import admin_computation, admin_service
+    from regimex.storage import digest, write_json
 
     service, principal = admin
     dataset = imported_dataset(service, principal)
@@ -816,16 +819,29 @@ def test_generated_references_reject_inconsistent_child_output_before_upload(
     def incorrect_child(payload: dict[str, Any], root: Path, **kwargs: object) -> dict[str, Any]:
         nonlocal returned
         result = admin_computation.compute(payload, root)
-        if damage == "decoder":
-            document = result["references"]
-            assert isinstance(document, dict) and isinstance(document["semantics"], dict)
+        path = root / "output/annotation-0.json"
+        if damage == "annotation_bytes":
+            path.write_bytes(path.read_bytes() + b" ")
+        elif damage == "input_replaced":
+            snapshot = root / payload["inputs"]["snapshots"][0]["path"]
+            snapshot.write_bytes(snapshot.read_bytes() + b" ")
+        else:
+            # Re-seal the child's output. Its own checksums agree with the wrong metadata.
+            document = cast(dict[str, Any], result["references"])
             del document["content_sha256"]
-            document["semantics"]["decoder_version"] = "unexpected/1.0"
+            if damage == "decoder":
+                document["semantics"]["decoder_version"] = "unexpected/1.0"
+            else:
+                annotation = json.loads(path.read_bytes())
+                first = annotation["intervals"][0]
+                if damage == "coverage":
+                    first["start"] += 1
+                else:
+                    first["statistics"]["trade_count"] += 1
+                write_json(path, annotation)
+                document["members"][0]["annotations_sha256"] = digest(path)
             payload_model = ReferencePayload.model_validate_json(json.dumps(document))
             result["references"] = seal_reference_set(payload_model).model_dump(mode="json")
-        else:
-            path = root / "output/annotation-0.json"
-            path.write_bytes(path.read_bytes() + b" ")
         returned = True
         return result
 

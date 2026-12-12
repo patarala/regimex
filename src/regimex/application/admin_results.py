@@ -34,7 +34,8 @@ from regimex.data_catalog import (
     validate_reference_membership,
 )
 from regimex.directions import DECODER_VERSION, AnalysisConfig, DirectionAnnotations
-from regimex.exports import parse_snapshot_upload
+from regimex.exports import SnapshotGrid, parse_export_v2, parse_snapshot_upload
+from regimex.infrastructure.object_store import ObjectInfo
 from regimex.market_identity import DRIFT_SOURCE_ID
 from regimex.model_bundles import verify_bundle_manifest, verify_model_bundle
 from regimex.model_registry import configured_parameter_count
@@ -81,6 +82,7 @@ class AdminResultCommitter:
     run: AdminRunRecord
     principal: Principal
     root: Path
+    input_files: tuple[tuple[ObjectInfo, Path], ...]
     heartbeat: Callable[[], None]
 
     @property
@@ -92,6 +94,17 @@ class AdminResultCommitter:
     @property
     def _prefix(self) -> str:
         return f"admin/{self.run.run_id}/{self._token}"
+
+    def _read_input(self, info: ObjectInfo, path: Path) -> bytes:
+        # A child can modify its local inputs. Recheck the copy against the original object.
+        self.heartbeat()
+        local = private_computation_file(
+            self.root, str(path.relative_to(self.root)), directory="input"
+        )
+        data = read_file(local, MAX_INPUT_BYTES)
+        if len(data) != info.size_bytes or hashlib.sha256(data).hexdigest() != info.sha256:
+            raise ValueError("Materialized input differs from its registered bytes.")
+        return data
 
     def commit(self, result: dict[str, JsonValue]) -> AdminRunRecord:
         spec = self.run.spec
@@ -239,11 +252,11 @@ class AdminResultCommitter:
         ):
             raise ValueError("generated references differ from the immutable request")
         documents = _list(result["annotations"])
-        if len(documents) != len(references.members):
+        if len(documents) != len(references.members) or len(documents) != len(self.input_files):
             raise ValueError("generated references do not cover their complete partition")
         objects = []
-        for index, (raw, reference_member) in enumerate(
-            zip(documents, references.members, strict=True)
+        for index, (raw, reference_member, snapshot) in enumerate(
+            zip(documents, references.members, self.input_files, strict=True)
         ):
             item = _dict(raw)
             path = _result_path(self.root, item["path"])
@@ -262,6 +275,11 @@ class AdminResultCommitter:
             ):
                 raise ValueError("generated annotation differs from its sealed reference identity")
             del data
+            export = parse_export_v2(self._read_input(*snapshot))
+            if export.content_sha256 != reference_member.export_sha256:
+                raise ValueError("Reference snapshot differs from its dataset member.")
+            annotations.validate_for(SnapshotGrid.from_export(export))
+            del export
             self.heartbeat()
             info = self.analysis_service.store.put(
                 f"{self._prefix}/annotation-{index}.json",
