@@ -540,6 +540,62 @@ def test_generation_cannot_bypass_snapshot_storage_admission(
     assert service.analysis_service.storage_usage(principal).reserved_bytes == 0
 
 
+@pytest.mark.parametrize("damage", ["duplicate_key", "noncanonical", "replaced_file"])
+def test_generation_only_stores_the_verified_snapshot_bytes(
+    admin: tuple[AdminService, Principal], monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    from regimex.application import admin_computation, admin_results, admin_service
+    from regimex.storage import read_file
+
+    service, principal = admin
+    spec = GenerationSpec(
+        dataset_id="snapshot-integrity",
+        plan=RawGenerationPlan(seed=123456, experiment_count=3, step_count=64),
+    )
+    run = service.submit_generation(principal, spec, idempotency_key="snapshot-integrity")
+    altered = False
+
+    def run_child(payload: dict[str, Any], root: Path, **kwargs: object) -> dict[str, Any]:
+        nonlocal altered
+        files = admin_computation.compute(payload, root)
+        if damage != "replaced_file":
+            snapshots = files["snapshots"]
+            assert isinstance(snapshots, list) and isinstance(snapshots[0], dict)
+            path = root / str(snapshots[0]["path"])
+            data = path.read_bytes()
+            if damage == "duplicate_key":
+                path.write_bytes(b'{"schema_version":"2.0",' + data[1:])
+            else:
+                path.write_bytes(data + b" ")
+            altered = True
+        return files
+
+    def read_then_replace(path: Path, limit: int) -> bytes:
+        nonlocal altered
+        data = read_file(path, limit)
+        if damage == "replaced_file" and path.name.startswith("snapshot-") and not altered:
+            path.write_bytes(b"{}".ljust(len(data)))
+            altered = True
+        return data
+
+    monkeypatch.setattr(admin_service, "supervise_child", run_child)
+    monkeypatch.setattr(admin_results, "read_file", read_then_replace)
+    finished = service.run_admin(run.run_id)
+    assert altered
+    assert finished is not None and finished.operation.state == "failed"
+    failure = finished.operation.failure
+    assert failure is not None and not failure.retryable
+    expected = "incompatible_artifact" if damage == "replaced_file" else "invalid_data"
+    assert failure.code == expected
+    with pytest.raises(NotFound):
+        service.get_dataset(principal, spec.dataset_id)
+    assert service.analysis_service.store.inventory() == ()
+    usage = service.analysis_service.storage_usage(principal)
+    assert usage.used_bytes == 0
+    # A failed upload remains reserved until offline reconciliation.
+    assert (usage.reserved_bytes > 0) == (damage == "replaced_file")
+
+
 def test_generation_has_separate_references_and_complete_immutable_dataset(
     admin: tuple[AdminService, Principal],
 ) -> None:
@@ -742,8 +798,9 @@ def test_wall_budget_kills_generation_before_any_dataset_is_committed(
         service.get_dataset(principal, "timed-generation")
 
 
-def test_generated_references_must_use_the_expected_decoder(
-    admin: tuple[AdminService, Principal], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("damage", ["decoder", "annotation_bytes"])
+def test_generated_references_reject_inconsistent_child_output_before_upload(
+    admin: tuple[AdminService, Principal], monkeypatch: pytest.MonkeyPatch, damage: str
 ) -> None:
     from regimex.application import admin_computation, admin_service
 
@@ -759,12 +816,16 @@ def test_generated_references_must_use_the_expected_decoder(
     def incorrect_child(payload: dict[str, Any], root: Path, **kwargs: object) -> dict[str, Any]:
         nonlocal returned
         result = admin_computation.compute(payload, root)
-        document = result["references"]
-        assert isinstance(document, dict) and isinstance(document["semantics"], dict)
-        del document["content_sha256"]
-        document["semantics"]["decoder_version"] = "unexpected/1.0"
-        payload_model = ReferencePayload.model_validate_json(json.dumps(document))
-        result["references"] = seal_reference_set(payload_model).model_dump(mode="json")
+        if damage == "decoder":
+            document = result["references"]
+            assert isinstance(document, dict) and isinstance(document["semantics"], dict)
+            del document["content_sha256"]
+            document["semantics"]["decoder_version"] = "unexpected/1.0"
+            payload_model = ReferencePayload.model_validate_json(json.dumps(document))
+            result["references"] = seal_reference_set(payload_model).model_dump(mode="json")
+        else:
+            path = root / "output/annotation-0.json"
+            path.write_bytes(path.read_bytes() + b" ")
         returned = True
         return result
 

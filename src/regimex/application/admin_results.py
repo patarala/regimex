@@ -1,5 +1,6 @@
 """Validate child artifacts and commit them under the original administrative attempt."""
 
+import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -29,12 +30,11 @@ from regimex.data_catalog import (
     SourceSnapshot,
     analysis_profile_hash,
     content_hash,
-    create_snapshot_member,
+    member_from_validated_snapshot,
     validate_reference_membership,
 )
 from regimex.directions import DECODER_VERSION, AnalysisConfig, DirectionAnnotations
-from regimex.exports import ExportV2
-from regimex.infrastructure.object_store import ObjectInfo
+from regimex.exports import parse_snapshot_upload
 from regimex.market_identity import DRIFT_SOURCE_ID
 from regimex.model_bundles import verify_bundle_manifest, verify_model_bundle
 from regimex.model_registry import configured_parameter_count
@@ -93,15 +93,6 @@ class AdminResultCommitter:
     def _prefix(self) -> str:
         return f"admin/{self.run.run_id}/{self._token}"
 
-    def _upload(self, value: JsonValue, key: str) -> ObjectInfo:
-        path = _result_path(self.root, value)
-        return self.analysis_service.store.put(
-            key,
-            path,
-            expected_sha256=digest(path, checkpoint=self.heartbeat),
-            checkpoint=self.heartbeat,
-        )
-
     def commit(self, result: dict[str, JsonValue]) -> AdminRunRecord:
         spec = self.run.spec
         if isinstance(spec, GenerationSpec):
@@ -134,7 +125,14 @@ class AdminResultCommitter:
             item = _dict(raw)
             binding = _model(item["binding"], CatalogBinding)
             path = _result_path(self.root, item["path"])
-            export = ExportV2.model_validate_json(read_file(path, MAX_INPUT_BYTES))
+            data = read_file(path, MAX_INPUT_BYTES)
+            export, canonical = parse_snapshot_upload(data)
+            # Retries must reuse the same storage key and quota reservation.
+            if data != canonical:
+                raise ValueError("Generated snapshots require canonical export bytes.")
+            # Bind the upload to the bytes just validated, even if the file changes.
+            object_sha256 = hashlib.sha256(data).hexdigest()
+            del data, canonical
             owner = self.principal.owner_id
             if (
                 item.get("snapshot_id") != str(binding.snapshot_id)
@@ -162,7 +160,7 @@ class AdminResultCommitter:
                 raise ValueError("generated snapshot differs from its pinned generator version")
             member = manifest.members[index]
             if (
-                create_snapshot_member(
+                member_from_validated_snapshot(
                     SourceSnapshot(
                         source_namespace=binding.source_namespace,
                         split_group=binding.split_group,
@@ -173,12 +171,13 @@ class AdminResultCommitter:
                 != member
             ):
                 raise ValueError("generated snapshot differs from sealed dataset membership")
+            self.heartbeat()
             info = self.analysis_service.store_generated_snapshot(
                 self.principal.owner_id,
                 binding.snapshot_id,
                 export,
                 path,
-                expected_sha256=digest(path, checkpoint=self.heartbeat),
+                expected_sha256=object_sha256,
                 checkpoint=self.heartbeat,
             )
             snapshots.append(
@@ -197,8 +196,12 @@ class AdminResultCommitter:
             )
             bindings.append(binding)
             self.heartbeat()
-        provenance = self._upload(
-            result["provenance_path"], f"{self._prefix}/generation-provenance.json"
+        provenance_path = _result_path(self.root, result["provenance_path"])
+        provenance = self.analysis_service.store.put(
+            f"{self._prefix}/generation-provenance.json",
+            provenance_path,
+            expected_sha256=digest(provenance_path, checkpoint=self.heartbeat),
+            checkpoint=self.heartbeat,
         )
         dataset = DatasetRecord(
             dataset_id=spec.dataset_id,
@@ -243,9 +246,9 @@ class AdminResultCommitter:
             zip(documents, references.members, strict=True)
         ):
             item = _dict(raw)
-            annotations = DirectionAnnotations.model_validate_json(
-                read_file(_result_path(self.root, item["path"]), MAX_INPUT_BYTES)
-            )
+            path = _result_path(self.root, item["path"])
+            data = read_file(path, MAX_INPUT_BYTES)
+            annotations = DirectionAnnotations.model_validate_json(data)
             if (
                 item.get("source_namespace") != reference_member.source_namespace
                 or item.get("snapshot_id") != reference_member.snapshot_id
@@ -254,11 +257,18 @@ class AdminResultCommitter:
                 )
                 or AnalysisConfig.model_validate(annotations.policy_config) != spec.analysis
                 or annotations.policy != references.policy
-                or content_hash(annotations.model_dump(mode="json"))
-                != reference_member.annotations_sha256
+                or data != json_bytes(annotations.model_dump(mode="json"))
+                or hashlib.sha256(data).hexdigest() != reference_member.annotations_sha256
             ):
                 raise ValueError("generated annotation differs from its sealed reference identity")
-            info = self._upload(item["path"], f"{self._prefix}/annotation-{index}.json")
+            del data
+            self.heartbeat()
+            info = self.analysis_service.store.put(
+                f"{self._prefix}/annotation-{index}.json",
+                path,
+                expected_sha256=reference_member.annotations_sha256,
+                checkpoint=self.heartbeat,
+            )
             objects.append(
                 AnnotationObject(
                     source_namespace=reference_member.source_namespace,
