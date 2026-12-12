@@ -1,5 +1,6 @@
 """Validated update histories for the native fixed-update TCN artifact codec."""
 
+from collections import Counter
 from itertools import groupby
 from typing import Annotated, Literal
 
@@ -56,9 +57,11 @@ def _validate_training_population(
     min_unlabeled = 0
     min_active, max_active = 1, sequence_count
     min_longest, max_longest = 1, MAX_STEPS
+    known_sequences: Counter[tuple[int, int]] = Counter()
     for _, updates in groupby(history.updates, key=lambda row: (row.seed, row.pass_index)):
         entries = list(updates)
         last = entries[-1]
+        singletons: Counter[tuple[int, int]] = Counter()
         rows = labeled = longest = 0
         required_active = possible_active = 0
         missing = sequence_count
@@ -68,6 +71,8 @@ def _validate_training_population(
             missing -= row.trained_sequences
             width = (row.real_rows + row.padding_rows) // row.trained_sequences
             longest = max(longest, width)
+            if row.trained_sequences == 1:
+                singletons[row.real_rows, row.eligible_rows] += 1
             # Each active sequence has between one and width labels. Every
             # inactive sequence accounts for at least one real unlabeled step.
             required_active += max(
@@ -75,6 +80,10 @@ def _validate_training_population(
                 row.trained_sequences - (row.real_rows - row.eligible_rows),
             )
             possible_active += min(row.trained_sequences, row.eligible_rows)
+        # A singleton reveals both the length and label count of one active sequence.
+        # Shuffling visits each sequence at most once per pass, including partial passes.
+        for pair, count in singletons.items():
+            known_sequences[pair] = max(known_sequences[pair], count)
         # Skipped batches contain no labels. Only the unseen tail after the
         # final update of a seed can still contribute labeled steps.
         unseen = (
@@ -93,6 +102,7 @@ def _validate_training_population(
         min_longest = max(min_longest, longest)
         if not missing:
             max_longest = min(max_longest, longest)
+    min_active = max(min_active, known_sequences.total())
     if (
         min_active > max_active
         or min_longest > max_longest
