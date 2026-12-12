@@ -5,7 +5,6 @@ import platform
 from collections.abc import Callable
 from pathlib import Path
 from typing import cast
-from uuid import NAMESPACE_URL, uuid5
 
 import numpy as np
 from pydantic import JsonValue, RootModel
@@ -22,6 +21,7 @@ from regimex.admin_contracts import (
     TrainingSpec,
 )
 from regimex.application.analysis_computation import restore_predictor
+from regimex.application.generation import exchange_run_id, generated_snapshot_id, generation_recipe
 from regimex.application.scratch import private_computation_file
 from regimex.application.training import (
     SharedSelectionEvaluator,
@@ -59,7 +59,6 @@ from regimex.json_input import decode_json
 from regimex.market_export import simulate_export
 from regimex.market_identity import (
     DRIFT_SOURCE_ID,
-    DRIFT_VERSION,
     drift_seed_group,
     market_seed_group,
 )
@@ -130,22 +129,8 @@ def _snapshot_reader(
 
 
 def _generation(spec: GenerationSpec, root: Path, owner: str) -> dict[str, JsonValue]:
-    recipe: dict[str, JsonValue] = {
-        "version": "service-exchange/2.0",
-        "plan": spec.plan.model_dump(mode="json"),
-    }
-    # Jobs created before version pinning must reproduce their original snapshots on retry.
+    recipe = generation_recipe(spec)
     version = spec.saved_generator_version
-    if version != "4.0":
-        recipe.update(version="service-exchange/2.1", generator_version=version)
-    if spec.plan.population == "exchange_and_drift":
-        if spec.drift_generator_version != DRIFT_VERSION:
-            raise ValueError("Unsupported controlled-drift generator version.")
-        recipe.update(
-            version=f"service-exchange-and-drift/{spec.mixed_recipe_version or '1.0'}",
-            generator_version=version,
-            drift_generator_version=DRIFT_VERSION,
-        )
     identity = content_hash(recipe)
     seeds = [
         int(np.random.SeedSequence([spec.plan.seed, index]).generate_state(1)[0])
@@ -208,7 +193,7 @@ def _generation(spec: GenerationSpec, root: Path, owner: str) -> dict[str, JsonV
             }
         else:
             market = spec.plan.market or sample_market(seed, 1 + index % 2)
-            external_id = str(uuid5(NAMESPACE_URL, f"regimex:{identity}:{index}"))
+            external_id = exchange_run_id(identity, index)
             export, audit = simulate_export(
                 market,
                 seed=seed,
@@ -223,7 +208,7 @@ def _generation(spec: GenerationSpec, root: Path, owner: str) -> dict[str, JsonV
                 "audit": audit.model_dump(mode="json"),
             }
         external_id = export.source.run_id
-        snapshot_id = uuid5(NAMESPACE_URL, f"regimex-snapshot:{owner}:{external_id}")
+        snapshot_id = generated_snapshot_id(owner, external_id)
         namespace = content_hash([owner, export.source.source_id, external_id])
         binding = CatalogBinding(
             snapshot_id=snapshot_id,

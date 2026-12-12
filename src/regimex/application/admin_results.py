@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
-from uuid import NAMESPACE_URL, UUID, uuid5
+from uuid import UUID
 
 from pydantic import JsonValue, TypeAdapter
 
@@ -23,6 +23,7 @@ from regimex.admin_contracts import (
     ReferenceSetRecord,
     TrainingSpec,
 )
+from regimex.application.generation import generated_snapshot_id, verify_generation_provenance
 from regimex.application.scratch import private_computation_file
 from regimex.application.service import AnalysisService
 from regimex.application.training_metrics import build_training_metrics
@@ -50,7 +51,7 @@ from regimex.paired_scores import IntervalEvidence
 from regimex.report_contracts import MAX_REPORT_BYTES
 from regimex.score_contracts import reference_grid_sha256
 from regimex.service_contracts import CapacityExceeded, ModelRecord, Principal, SnapshotRecord
-from regimex.storage import digest, json_bytes, read_file
+from regimex.storage import json_bytes, read_file
 
 _METRICS = TypeAdapter(dict[str, JsonValue])
 
@@ -141,9 +142,20 @@ class AdminResultCommitter:
             or len(manifest.members) != len(entries)
         ):
             raise ValueError("generation output identity or experiment count differs")
+        # Reject a mismatched receipt before any of the snapshots consume storage quota.
+        owner = self.principal.owner_id
+        provenance_path = _result_path(self.root, result["provenance_path"])
+        size = provenance_path.stat().st_size
+        if size > self.analysis_service.store.max_object_bytes:
+            raise CapacityExceeded("Generation provenance exceeds the object size limit.")
+        data = read_file(provenance_path, size)
+        sources = verify_generation_provenance(data, spec, manifest, owner)
+        provenance_sha256 = hashlib.sha256(data).hexdigest()
+        del data
         snapshots = []
         bindings = []
         for index, raw in enumerate(entries):
+            self.heartbeat()
             item = _dict(raw)
             binding = _model(item["binding"], CatalogBinding)
             path = _result_path(self.root, item["path"])
@@ -155,11 +167,9 @@ class AdminResultCommitter:
             # Bind the upload to the bytes just validated, even if the file changes.
             object_sha256 = hashlib.sha256(data).hexdigest()
             del data, canonical
-            owner = self.principal.owner_id
             if (
                 item.get("snapshot_id") != str(binding.snapshot_id)
-                or binding.snapshot_id
-                != uuid5(NAMESPACE_URL, f"regimex-snapshot:{owner}:{export.source.run_id}")
+                or binding.snapshot_id != generated_snapshot_id(owner, export.source.run_id)
                 or binding.source_namespace
                 != content_hash([owner, export.source.source_id, export.source.run_id])
             ):
@@ -180,6 +190,7 @@ class AdminResultCommitter:
                 or export.producer.name != export.source.source_id
             ):
                 raise ValueError("generated snapshot differs from its pinned generator version")
+            sources[index].check_export(export)
             member = manifest.members[index]
             if (
                 member_from_validated_snapshot(
@@ -218,11 +229,10 @@ class AdminResultCommitter:
             )
             bindings.append(binding)
             self.heartbeat()
-        provenance_path = _result_path(self.root, result["provenance_path"])
         provenance = self.analysis_service.store.put(
             f"{self._prefix}/generation-provenance.json",
             provenance_path,
-            expected_sha256=digest(provenance_path, checkpoint=self.heartbeat),
+            expected_sha256=provenance_sha256,
             checkpoint=self.heartbeat,
         )
         dataset = DatasetRecord(
