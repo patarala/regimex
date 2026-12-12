@@ -231,8 +231,10 @@ def test_offline_download_preserves_original_export(
     try:
         page.goto(report.as_uri())
         with page.expect_download() as download:
-            page.get_by_role("button", name="Download JSON").click()
+            page.get_by_role("button", name="Download report data").click()
+        assert download.value.suggested_filename == f"regimex-report-data-{result.analysis_id}.json"
         saved = json.loads(download.value.path().read_bytes())
+        assert saved.keys() == {"export", "result", "report"}
         assert ExportV2.model_validate_json(json.dumps(saved["export"])) == export
         validate_analysis_result(
             export, json_bytes(saved["result"]), result_sha256=saved["report"]["result_sha256"]
@@ -373,7 +375,7 @@ def test_saved_report_download_preserves_digest_bound_json_numbers(
     try:
         page.goto(path.as_uri())
         with page.expect_download() as downloaded:
-            page.get_by_role("button", name="Download JSON").click()
+            page.get_by_role("button", name="Download report data").click()
         saved = json.loads(downloaded.value.path().read_bytes())
         assert saved["report"]["result_sha256"] == digest
         assert json_bytes(saved["result"]) == json_bytes(original)
@@ -1443,7 +1445,9 @@ def test_analysis_preview_keeps_units_intervals_and_download_without_runtime(
         page.locator("#trend-pauses").click()
         with page.expect_download() as downloaded:
             page.locator("#download").click()
-        assert downloaded.value.suggested_filename == f"regimex-analysis-{result.analysis_id}.json"
+        assert (
+            downloaded.value.suggested_filename == f"regimex-report-data-{result.analysis_id}.json"
+        )
         assert not errors
     finally:
         page.close()

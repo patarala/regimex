@@ -388,7 +388,7 @@
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "regimex-analysis-" + result.analysis_id + ".json";
+    link.download = "regimex-report-data-" + result.analysis_id + ".json";
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
