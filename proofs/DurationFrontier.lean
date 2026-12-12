@@ -5,6 +5,22 @@ import Lean
    after conversion. They make no assumption about how log is rounded. -/
 namespace Regimex.DurationFrontier
 
+-- coverage_balance uses one fraction for every positive length on a finite
+-- grid. Acceptance need only be monotone in the ratio. This includes a
+-- comparison after rounding the ratio, provided need gives the first
+-- accepted count at each length and argmin selects a least fraction.
+theorem tightestFraction {L : Type} (length need : L → Nat)
+    (accepts : L → Nat → Prop)
+    (first : ∀ i count, accepts i count ↔ need i ≤ count)
+    (monotone : ∀ i j x y, accepts i x → x * length j ≤ y * length i → accepts j y)
+    (q : L) (least : ∀ i, need q * length i ≤ need i * length q)
+    (i : L) (count : Nat) :
+    accepts i count ↔ need q * length i ≤ count * length q := by
+  constructor
+  · intro accepted
+    exact Nat.le_trans (least i) (Nat.mul_le_mul_right _ ((first i count).mp accepted))
+  · exact monotone q i (need q) count ((first q (need q)).mpr (Nat.le_refl _))
+
 -- Coverage balance is observed count times the denominator of the least
 -- acceptable fraction minus elapsed time times its numerator. A difference
 -- of balances compares the corresponding span against the same fraction.

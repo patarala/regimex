@@ -1,10 +1,12 @@
 """Verify duration costs and tie breaking independently of the dynamic program."""
 
 import math
+from bisect import bisect_left
 from fractions import Fraction
 
 import pytest
 
+from regimex.contracts import MAX_STEPS
 from regimex.directions import DIRECTION_NAMES, AnalysisConfig
 
 np = pytest.importorskip("numpy")
@@ -102,6 +104,23 @@ def test_one_ulp_below_a_tied_switch_fee_preserves_a_real_improvement() -> None:
         )
         spans = decoder.decode_block(scores, None, profile)
         assert [start for start, _, _ in spans] == expected
+
+
+def test_coverage_balance_preserves_both_sides_of_every_grid_length() -> None:
+    # Multiplication and division can round in opposite directions. Search
+    # the public count / length comparison independently of the integer weights.
+    def first_accepted(size: int, threshold: float) -> int:
+        return bisect_left(range(size + 1), threshold, key=lambda count: count / size)
+
+    for threshold in (math.ulp(0.0), 1 / 3, 7 / 25, 0.8, math.nextafter(0.8, 1.0), 1.0):
+        first = np.zeros(MAX_STEPS + 1, dtype=np.int64)
+        for size in range(1, MAX_STEPS + 1):
+            first[size] = first_accepted(size, threshold)
+        # Both curves are realizable prefix counts. One has exactly enough
+        # known prices at every length and the other always lacks a single price.
+        assert np.all(decoder.coverage_balance(first, threshold)[1:] >= 0)
+        first[1:] -= 1
+        assert np.all(decoder.coverage_balance(first, threshold)[1:] < 0)
 
 
 def test_exact_costs_and_coverage_match_all_paths_on_short_grids() -> None:
