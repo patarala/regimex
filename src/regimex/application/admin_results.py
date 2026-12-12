@@ -432,9 +432,14 @@ class AdminResultCommitter:
         evidence = IntervalEvidence.model_validate(metrics)
         if (
             evidence.segment_macro_f1 is None
-            or (evidence.mixed_interval_scores is not None) != mixed
-            or ("equal_source_macro_f1" in metrics) != mixed
+            or evidence.segment_metrics.macro_f1 is None
+            or evidence.segment_metrics.per_class is None
+            or any(row.segment_macro_f1 is None for row in evidence.experiment_statistics)
         ):
+            raise ValueError("Evaluation report is missing interval scores.")
+        if (evidence.mixed_interval_scores is not None) != mixed or (
+            "equal_source_macro_f1" in metrics
+        ) != mixed:
             raise ValueError("Evaluation scores differ from the requested protocol.")
         rows = {row.experiment_id: row for row in evidence.experiment_statistics}
         paths = dict(self.input_files)

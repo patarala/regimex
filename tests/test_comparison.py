@@ -958,6 +958,35 @@ def test_paired_comparison_checks_scores_against_their_population() -> None:
         assert compare_interval_scores(left, right).status == "insufficient_evidence"
 
 
+@pytest.mark.parametrize("damage", ["summary", "experiment", "class_counts"])
+def test_paired_comparison_checks_reported_interval_scores_against_counts(damage: str) -> None:
+    from regimex.paired_scores import compare_interval_scores
+
+    left, right = evaluation("baseline"), evaluation("tcn")
+    metrics = cast(dict[str, JsonValue], right["segment_metrics"])
+    if damage == "summary":
+        metrics["macro_f1"] = 0.0
+    elif damage == "experiment":
+        rows = cast(list[dict[str, JsonValue]], right["experiment_statistics"])
+        rows[0]["segment_macro_f1"] = 0.0
+    else:
+        # A second perfect match preserves all ratios but contradicts the experiment counts.
+        directions = cast(dict[str, dict[str, JsonValue]], metrics["per_class"])
+        directions["growth"].update(support=2, predicted=2, matched=2)
+    assert compare_interval_scores(left, right).status == "insufficient_evidence"
+
+
+def test_paired_comparison_allows_rounding_in_saved_interval_scores() -> None:
+    from regimex.paired_scores import compare_interval_scores
+
+    left, right = evaluation("baseline"), evaluation("tcn")
+    metrics = cast(dict[str, JsonValue], right["segment_metrics"])
+    rows = cast(list[dict[str, JsonValue]], right["experiment_statistics"])
+    metrics["macro_f1"] = rows[0]["segment_macro_f1"] = 1 - 5e-13
+    pair = compare_interval_scores(left, right)
+    assert pair.status == "available" and pair.scores == (1.0, 1.0)
+
+
 def test_one_model_manifest_cannot_identify_two_versions_in_a_comparison(tmp_path: Path) -> None:
     left, right = evaluation("baseline"), evaluation("tcn")
     right["bundle_sha256"] = left["bundle_sha256"]

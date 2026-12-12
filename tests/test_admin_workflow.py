@@ -485,6 +485,9 @@ def test_evaluation_checks_child_provenance_before_upload(
         "reference_grid_sha256": "7" * 64,
         "reference_support": 2,
         "segment_macro_f1": 0.123456,
+        "summary_f1": 0.123456,
+        "experiment_f1": 0.123456,
+        "missing_class_scores": None,
     }
     returned: set[str] = set()
 
@@ -494,6 +497,12 @@ def test_evaluation_checks_child_provenance_before_upload(
         report = json.loads(path.read_bytes())
         if field in {"experiment_id", "reference_source", "reference_grid_sha256"}:
             report["experiment_statistics"][0][field] = substitutions[field]
+        elif field == "summary_f1":
+            report["segment_metrics"]["macro_f1"] = substitutions[field]
+        elif field == "experiment_f1":
+            report["experiment_statistics"][0]["segment_macro_f1"] = substitutions[field]
+        elif field == "missing_class_scores":
+            del report["segment_metrics"]["per_class"]
         elif field == "reference_support":
             # Doubling all counts preserves every F1 score but invents reference intervals.
             counts = report["experiment_statistics"][0]["segment_counts"]
