@@ -777,18 +777,35 @@ def test_unconfirmed_preparation_reuses_its_request_after_reload(
         page.goto(ORIGIN + "/training/new")
         page.get_by_text("Prepare training data", exact=True).click()
         field = page.get_by_label("Development experiments")
+        generate = page.get_by_role("button", name="Generate datasets")
+        retry = page.get_by_role("button", name="Retry request")
         field.fill("37")
-        page.get_by_role("button", name="Generate datasets").click()
-        expect(page.get_by_role("button", name="Retry request")).to_be_visible()
+        generate.click()
+        expect(retry).to_be_visible()
         if storage:
             page.reload()
         else:
             page.get_by_role("link", name="Analyses", exact=True).click()
             page.go_back()
         expect(field).to_have_value("37")
-        page.get_by_role("button", name="Retry request").click()
+        expect(retry).to_be_enabled()
+        field.fill("38")
+        expect(generate).to_be_enabled()
+        field.fill("37")
+        expect(retry).to_be_enabled()
+        population = page.get_by_label("Simulation data", exact=True)
+        population.select_option("exchange_and_drift")
+        expect(generate).to_be_enabled()
+        population.select_option("exchange")
+        retry.click()
         expect(page.locator("#preparation-status")).to_contain_text("Could not connect")
         assert len(attempts) == 2 and attempts[0] == attempts[1]
+        page.get_by_label("Steps per experiment").fill("128")
+        generate.click()
+        expect(retry).to_be_enabled()
+        assert len(attempts) == 3
+        assert attempts[2][0] != attempts[0][0]
+        assert attempts[2][1] == {**attempts[0][1], "steps": 128}
     finally:
         page.close()
 
