@@ -85,8 +85,11 @@ def _pause(
                 or count < len(side) * config.minimum_price_coverage
             ):
                 break
-            slope, fit = _fit(side, PREVIOUS_DIRECTION_POLICY)
-            if fit < config.minimum_directional_fit or sign * slope * (len(side) - 1) < threshold:
+            fit = _fit(side, PREVIOUS_DIRECTION_POLICY)
+            if (
+                fit.explained < config.minimum_directional_fit
+                or sign * fit.slope * (len(side) - 1) < threshold
+            ):
                 break
         else:
             return start, stop

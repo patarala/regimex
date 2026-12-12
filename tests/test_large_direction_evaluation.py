@@ -6,6 +6,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from regimex.directions import PREVIOUS_DIRECTION_POLICY
 from regimex.storage import digest, write_json
 
 
@@ -267,7 +268,11 @@ def test_baseline_common_point_f1_requires_a_classifiable_step(
     model = SimpleNamespace(
         predict=lambda inputs, runtime: np.tile([1.0, 0.0, 0.0], (inputs.row_count, 1))
     )
-    score = baseline.compare([(source, baseline.masked_export(source, baseline.GAP))], model)
+    score = baseline.compare(
+        [(source, baseline.masked_export(source, baseline.GAP))],
+        model,
+        policy=PREVIOUS_DIRECTION_POLICY,
+    )
     assert score["common_steps"] == 0
     assert score["pristine_common_point_f1"] is score["gap_common_point_f1"] is None
 
