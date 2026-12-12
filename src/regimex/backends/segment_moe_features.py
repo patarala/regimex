@@ -89,7 +89,7 @@ def segment_features(
     rows: tuple[Observation, ...],
     config: AnalysisConfig,
     *,
-    version: SegmentFeatureVersion = SegmentFeatureVersion.BLOCK_GRID,
+    version: SegmentFeatureVersion | str = SegmentFeatureVersion.BLOCK_GRID,
 ) -> tuple[NDArray[np.int64], Float32Array, Float32Array]:
     """Return original-grid spans, adjacent-piece evidence and block evidence per span."""
     legacy_prices = version not in (
@@ -104,8 +104,9 @@ def segment_features_from_blocks(
     price_series: Iterable[PriceBlock],
     config: AnalysisConfig,
     *,
-    version: SegmentFeatureVersion = SegmentFeatureVersion.BLOCK_GRID,
+    version: SegmentFeatureVersion | str = SegmentFeatureVersion.BLOCK_GRID,
 ) -> tuple[NDArray[np.int64], Float32Array, Float32Array]:
+    version = SegmentFeatureVersion(version)
     spans = []
     contexts = []
     blocks = []

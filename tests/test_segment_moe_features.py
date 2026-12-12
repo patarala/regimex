@@ -40,6 +40,27 @@ def test_slope_survives_an_intercept_change_and_missing_observations() -> None:
     assert piece_evidence(np.array([np.nan, 0.0])) == (0, 0, 0, 0)
 
 
+def test_serialized_and_typed_feature_versions_select_the_same_layout() -> None:
+    from test_segmentation import experiment
+
+    from regimex.backends.segment_moe_features import (
+        SegmentFeatureVersion,
+        segment_features,
+        segment_features_from_blocks,
+    )
+    from regimex.directions import AnalysisConfig
+
+    rows = experiment([100.0] * 40 + [101.0] * 40).observations
+    config = AnalysisConfig()
+    for version in SegmentFeatureVersion:
+        expected = segment_features(rows, config, version=version)
+        actual = segment_features(rows, config, version=version.value)
+        for before, after in zip(expected, actual, strict=True):
+            np.testing.assert_array_equal(before, after)
+    with pytest.raises(ValueError, match="unknown"):
+        segment_features_from_blocks((), config, version="unknown")
+
+
 def test_geometry_preserves_original_steps_and_resets_at_unavailable_blocks() -> None:
     from test_segmentation import experiment
 
