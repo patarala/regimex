@@ -143,3 +143,19 @@ def test_label_audit_rejects_comparing_current_with_its_version(
         audit.main()
     assert exc.value.code == 2
     assert not (tmp_path / "result.json").exists()
+
+
+def test_offline_labeler_keeps_the_previous_exchange_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("numpy")
+    from test_segmentation import experiment
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    audit = importlib.import_module("check_execution_labels")
+    rows = experiment([100.0, 100.0, 100.0, 101.0]).observations
+    assert audit.label_sequence(rows, "current") == audit.label_sequence(
+        rows, "retrospective-directions/4.3"
+    )
+    assert audit.label_sequence(rows, "current")[0].direction == "sideways"
+    assert audit.label_sequence(rows, "retrospective-directions/4.2")[0].direction == "growth"

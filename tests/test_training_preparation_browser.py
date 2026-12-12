@@ -580,17 +580,18 @@ def test_adopt_started_browser_preparation_reuses_its_jobs(
     ("previous_browser_datasets", "policy", "conflict"),
     [
         (False, "retrospective-directions/4.1", None),
+        (False, "retrospective-directions/4.2", None),
         (True, None, None),
         (False, "retrospective-directions/4.1", "policy"),
         (False, "retrospective-directions/4.1", "dataset"),
     ],
     indirect=["previous_browser_datasets"],
-    ids=["pinned", "unversioned", "different-policy", "different-dataset"],
+    ids=["pinned-4-1", "pinned-4-2", "unversioned", "different-policy", "different-dataset"],
 )
 def test_adopt_previous_browser_reference_policy(
     administrative_api: AdministrativeAPI,
     previous_browser_datasets: tuple[UUID, dict[str, Any], list[str]],
-    policy: Literal["retrospective-directions/4.1"] | None,
+    policy: Literal["retrospective-directions/4.1", "retrospective-directions/4.2"] | None,
     conflict: str | None,
 ) -> None:
     ctx = administrative_api

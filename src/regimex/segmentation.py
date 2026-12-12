@@ -19,6 +19,7 @@ from regimex.directions import (
     DIRECTION_POLICY,
     DIRECTION_POLICY_4_0,
     DIRECTION_POLICY_4_1,
+    DIRECTION_POLICY_4_2,
     PREVIOUS_DIRECTION_POLICY,
     AnalysisConfig,
     AnnotationGrid,
@@ -96,12 +97,20 @@ def _fit(
     errors = np.maximum(0.0, yy - xy * xy / xx)
     # Prefer the simpler line when improvement is only numerical roundoff.
     best = int(np.flatnonzero(errors <= errors.min() + tolerance)[0])
-    if best and policy == DIRECTION_POLICY:
+    if best and policy in (DIRECTION_POLICY_4_2, DIRECTION_POLICY):
         # A second intercept can fit ordinary noise, especially when its location
         # is chosen using the same prices. Require a gain above residual noise.
         threshold = 3 * math.log(len(y)) * errors[best] / len(y)
         if errors[0] - errors[best] <= threshold:
             best = 0
+    if best and policy == DIRECTION_POLICY:
+        # A large level shift can bury the much smaller within-level variance
+        # in the prefix-sum differences. Recenter only the chosen fit directly.
+        cut = best + 1  # Candidate 1 has two independent prices on the left.
+        for side in (slice(None, cut), slice(cut, None)):
+            x[side] -= x[side].mean()
+            y[side] -= y[side].mean()
+        xx[best], yy[best], xy[best] = x @ x, y @ y, x @ y
     slope = float(xy[best] / xx[best])
     variance_floor = 1e-18 if legacy else tolerance
     r_squared = (
@@ -359,10 +368,15 @@ def _directions(
     price_coverage: NDArray[np.bool_] | None = None,
 ) -> list[tuple[int, int, Direction]]:
     groups: list[_FittedRun] = []
+    minimum_fit = config.minimum_directional_fit
+    if policy == DIRECTION_POLICY:
+        # Rounding a price ratio near one can cost hundreds of ulps in R²
+        # at the default 0.5% movement threshold. Cap the allowance for tiny cutoffs.
+        minimum_fit -= min(1024 * float_info.epsilon, minimum_fit * 1e-10)
     for start, stop in _pieces(values, config, price_coverage=price_coverage):
         piece = values[start:stop]
         slope, fit = _fit(piece, policy)
-        sign = int(np.sign(slope)) if fit >= config.minimum_directional_fit else 0
+        sign = int(np.sign(slope)) if fit >= minimum_fit else 0
         span = stop - start - 1
         if price_coverage is not None and sign:
             support = np.flatnonzero(np.isfinite(piece))
@@ -517,6 +531,19 @@ def retrospective_intervals(
     return _label_blocks(rows, config, policy, observation_availability(rows, config))
 
 
+def _has_two_price_changes(rows: tuple[Observation, ...], measured: NDArray[np.bool_]) -> bool:
+    # Check the whole block before a split can leave one print on a new level.
+    # Comparing the original prices avoids rounding a small tick away in the log.
+    prices = (row.last_price for row, known in zip(rows, measured, strict=True) if known)
+    changed = False
+    for previous, current in pairwise(prices):
+        if previous != current:
+            if changed:
+                return True
+            changed = True
+    return False
+
+
 def _label_blocks(
     rows: tuple[Observation, ...],
     config: AnalysisConfig,
@@ -526,7 +553,12 @@ def _label_blocks(
     if not is_exchange_direction_policy(policy):
         raise ValueError("Choose a supported retrospective direction policy")
     intervals = []
-    execution_aware = policy in (DIRECTION_POLICY_4_0, DIRECTION_POLICY_4_1, DIRECTION_POLICY)
+    execution_aware = policy in (
+        DIRECTION_POLICY_4_0,
+        DIRECTION_POLICY_4_1,
+        DIRECTION_POLICY_4_2,
+        DIRECTION_POLICY,
+    )
     no_executions = (
         np.frombuffer(availability.no_executions, dtype=np.bool_)
         if availability.no_executions is not None
@@ -558,12 +590,15 @@ def _label_blocks(
                 values[[known_no_executions(row) for row in block]] = np.nan
             else:
                 values[no_executions[start:stop]] = np.nan
-            if np.isfinite(values).sum() < config.minimum_observations:
+            measured = np.isfinite(values)
+            if np.count_nonzero(measured) < config.minimum_observations or (
+                policy == DIRECTION_POLICY and not _has_two_price_changes(block, measured)
+            ):
                 intervals.append(
                     _interval(rows, start, stop, Direction.SIDEWAYS, status, policy=policy)
                 )
                 continue
-            if policy in (DIRECTION_POLICY_4_1, DIRECTION_POLICY):
+            if policy in (DIRECTION_POLICY_4_1, DIRECTION_POLICY_4_2, DIRECTION_POLICY):
                 values = _fit_prices_without_isolated_prints(values, config)
         for left, right, direction in _directions(values, config, policy, price_coverage=coverage):
             intervals.append(

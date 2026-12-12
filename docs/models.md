@@ -58,7 +58,8 @@ first and last execution prices in the pause. [Reading the report](usage.md#read
 
 Saved models use the profile in their bundle. Profile `direction-32/2.0`
 recognizes pauses from trade counts alone and gives missing prices precedence.
-Both 2.0 and 2.1 fit absolute log prices and use an exact threshold comparison.
+Both 2.0 and 2.1 fit absolute log prices and compare the fitted movement
+with its threshold exactly.
 To use the current rules for a published model, train and publish a new version.
 
 ## Synthetic market
@@ -100,13 +101,17 @@ These paths expose prices and execution counts. They have no order book.
 
 ## Automatic reference labels
 
-The exchange policy `retrospective-directions/4.2` fits straight lines to log
+The exchange policy `retrospective-directions/4.3` fits straight lines to log
 prices on each available block. The price and activity columns serve different
 purposes. A carried close counts toward price coverage, but contributes no
 additional price measurement to the fit. When activity is unknown, the
 annotator can still use the published price. A block with fewer than four
 independent price measurements cannot establish a trend under the default
 profile and receives sideways if its prices otherwise meet the availability rule.
+Before fitting any pieces, policy 4.3 also checks for at least two changes
+between consecutive independent prices in the available block. One change
+of level by itself gives sideways, even when it occurs near the first or
+last execution. A sustained pause or price gap starts a new block.
 
 An isolated price can obscure a trend when the next independent price returns
 to the earlier level. For fitting, the annotator interpolates the middle
@@ -120,12 +125,17 @@ excursion seen in just one price may also satisfy this rule.
 The policy penalizes each additional split according to local noise. Within a
 piece it compares a straight line with a trend that allows one abrupt change in
 price level. The second fit has an extra parameter and can choose where the
-level changes. Policy 4.2 uses it only if the reduction in squared error
+level changes. Policies 4.2 and 4.3 use it only if the reduction in squared error
 exceeds `3 × log(n) × SSE / n`, where `n` is the number of fitted prices and
 `SSE` is the residual sum of squares of the second fit. This helps keep a
 noisy trend intact while allowing a one-off move followed by flat prices to
 receive sideways. Under the default profile a slope must explain at least half
-the price variation.
+the price variation. If the second fit wins, policy 4.3 recomputes its slope
+and explained fraction from deviations about the mean on each side of the
+level change. This preserves small price differences within each level.
+The comparison allows for floating-point roundoff at the threshold so that
+quoting the same prices in different units keeps an exact tie inclusive.
+
 Neighboring slopes of the same sign contribute their movement over the distance
 between their first and last supporting observations. A cumulative absolute
 log movement of at least `log1p(0.005)` establishes growth or decline.
@@ -139,15 +149,17 @@ estimated noise and a middle slope smaller than one quarter of the weaker
 flank. Boundaries remain on the original time grid. Interval statistics use the
 original rows, including carried prices.
 
-New mixed preparations use `exchange-and-drift/2.2`. Exchange snapshots use
-policy 4.2. For a controlled-drift snapshot the service reproduces its latent
+New mixed preparations use `exchange-and-drift/2.3`. Exchange snapshots use
+policy 4.3. For a controlled-drift snapshot the service reproduces its latent
 path from the seed, checks the export digest and projects the known directions
 onto the available grid. The projection preserves duration and price-coverage
 constraints and has zero switch penalty. Exchange scores measure agreement
 with retrospective labels. Controlled-drift scores measure recovery of a
 known synthetic direction.
 
-Saved references retain their policy. Mixed policy 2.1 uses exchange policy
+Saved references retain their policy. Mixed policy 2.2 uses exchange policy
+4.2, which compares the explained fraction exactly and can fit a trend
+across a single price change. Mixed policy 2.1 uses exchange policy
 4.1, which accepts a level change on any fit improvement above numerical
 roundoff. Mixed policy 2.0 keeps exchange policy
 4.0, which fits the original independent prices. Exchange policies 3.0 and 3.1 count

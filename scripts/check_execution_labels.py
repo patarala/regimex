@@ -14,6 +14,7 @@ from regimex.directions import (
     DIRECTION_POLICY_3_1,
     DIRECTION_POLICY_4_0,
     DIRECTION_POLICY_4_1,
+    DIRECTION_POLICY_4_2,
     AnalysisConfig,
     AutomaticPolicy,
     DirectionInterval,
@@ -32,6 +33,7 @@ _VERSIONED_METHODS = (
     DIRECTION_POLICY_3_1,
     DIRECTION_POLICY_4_0,
     DIRECTION_POLICY_4_1,
+    DIRECTION_POLICY_4_2,
     DIRECTION_POLICY,
 )
 METHODS = (
@@ -137,7 +139,7 @@ def main() -> None:
     args = cli.parse_args()
     export = load_export_v2(args.export)
     grid = SnapshotGrid.from_export(export)
-    intervals = []
+    intervals: list[DirectionInterval] = []
     for rows in instrument_observations(grid).values():
         intervals.extend(label_sequence(tuple(rows), args.method))
     report = {

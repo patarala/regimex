@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from regimex.contracts import Instrument, Observation
 from regimex.directions import (
+    DIRECTION_POLICY_4_2,
     AnalysisConfig,
     Direction,
     DirectionAnnotations,
@@ -19,6 +20,7 @@ from regimex.directions import (
     observation_blocks,
     summarize_interval,
 )
+from regimex.storage import content_hash
 
 np = pytest.importorskip("numpy")
 segmentation = pytest.importorskip("regimex.segmentation")
@@ -169,6 +171,7 @@ def test_small_oscillations_do_not_imply_a_change_of_price_level(
     (previous,) = segmentation.annotate(data, policy="retrospective-directions/4.1").intervals
     (current,) = segmentation.annotate(data).intervals
     assert previous.direction == Direction.SIDEWAYS
+    assert segmentation.annotate(data, policy=DIRECTION_POLICY_4_2).intervals == (current,)
     assert (current.start, current.stop, current.direction) == (0, 32, direction)
     assert current.statistics == previous.statistics
 
@@ -181,6 +184,7 @@ def test_isolated_execution_affects_observed_statistics_but_not_the_fitted_trend
     (current,) = segmentation.annotate(data).intervals
     (previous,) = segmentation.annotate(data, policy="retrospective-directions/4.0").intervals
     assert previous.direction == Direction.SIDEWAYS
+    assert segmentation.annotate(data, policy=DIRECTION_POLICY_4_2).intervals == (current,)
     assert (current.start, current.stop, current.direction) == (0, 64, Direction.GROWTH)
     assert current.statistics == previous.statistics == summarize_interval(data.observations, 0, 64)
     assert current.statistics != summarize_interval(clean.observations, 0, 64)
@@ -277,6 +281,46 @@ def test_fitted_movement_at_threshold_is_independent_of_price_units(
         assert [(i.start, i.stop, i.direction) for i in intervals] == [(0, 32, direction)]
 
 
+@pytest.mark.parametrize(("sign", "direction"), [(1, Direction.GROWTH), (-1, Direction.DECLINE)])
+def test_half_explained_variance_is_inclusive_across_price_units(
+    sign: int, direction: Direction
+) -> None:
+    # Equal log increments give R² = 1/2 after fitting the change in level.
+    # The unrounded fit is the same in dollars and cents.
+    levels = ([0] * 4 + [1, 2] + [3] * 4)[::sign]
+    counts = [int(i % 4 == 0) for i in range(40)]
+    stricter = AnalysisConfig(minimum_directional_fit=0.500000000001)
+    for scale in (Decimal("0.01"), Decimal(100), Decimal(10000)):
+        prices = [float(scale * Decimal("1.01") ** level) for level in levels for _ in range(4)]
+        data = experiment(prices, counts)
+        (at_threshold,) = segmentation.annotate(data).intervals
+        (below_threshold,) = segmentation.annotate(data, stricter).intervals
+        assert (at_threshold.start, at_threshold.stop, at_threshold.direction) == (0, 40, direction)
+        assert below_threshold.direction == Direction.SIDEWAYS
+
+
+@pytest.mark.parametrize(("sign", "direction"), [(1, Direction.GROWTH), (-1, Direction.DECLINE)])
+def test_large_level_change_preserves_the_fit_of_irregular_executions(
+    sign: int, direction: Direction
+) -> None:
+    # Within each level the time differences are (3, 9) and the log changes
+    # are proportional to (2, 1). R² = (3*2 + 9*1)² / ((3² + 9²) * (2² + 1²)) = 1/2.
+    ratio = Decimal("1.0036")
+    shift = Decimal("1.5")
+    levels = [Decimal(1), ratio**2, shift, shift * ratio][::sign]
+    widths = (3, 4, 9, 16) if sign > 0 else (9, 4, 3, 16)
+    counts = [int(i == 0) for width in widths for i in range(width)]
+    for scale in (Decimal(1), Decimal(100), Decimal(10000)):
+        prices = [
+            float(scale * price)
+            for price, width in zip(levels, widths, strict=True)
+            for _ in range(width)
+        ]
+        data = experiment(prices, counts)
+        (interval,) = segmentation.annotate(data).intervals
+        assert (interval.start, interval.stop, interval.direction) == (0, 32, direction)
+
+
 @pytest.mark.parametrize("noisy", [False, True])
 def test_flat_and_oscillating_flat_prices_have_one_sideways_interval(noisy: bool) -> None:
     data = experiment(
@@ -317,6 +361,58 @@ def test_isolated_level_change_does_not_create_a_one_step_direction() -> None:
     assert len(annotations.intervals) == 1
     assert annotations.intervals[0].direction == Direction.SIDEWAYS
     assert annotations.intervals[0].statistics.price_change_percent == pytest.approx(20)
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+@pytest.mark.parametrize(
+    ("length", "spacing", "change"), [(4, 1, 1), (32, 8, 24), (192, 8, 24), (4096, 8, 4088)]
+)
+def test_one_price_change_cannot_establish_a_trend(
+    length: int, spacing: int, change: int, sign: int
+) -> None:
+    prices = [100.0] * change + [100.0 + sign] * (length - change)
+    data = experiment(prices, [int(i % spacing == 0) for i in range(length)])
+    (interval,) = segmentation.annotate(data).intervals
+    assert (interval.start, interval.stop, interval.direction) == (0, length, Direction.SIDEWAYS)
+    assert interval.statistics == summarize_interval(data.observations, 0, length)
+
+
+def test_saved_policy_replays_the_trend_it_fitted_across_a_single_level_change() -> None:
+    data = experiment([100.0] * 24 + [101.0] * 168, [int(i % 8 == 0) for i in range(192)])
+    previous = segmentation.annotate(data, policy=DIRECTION_POLICY_4_2)
+    assert [(s.start, s.stop, s.direction) for s in previous.intervals] == [
+        (0, 32, Direction.GROWTH),
+        (32, 192, Direction.SIDEWAYS),
+    ]
+    assert content_hash(previous.model_dump(mode="json")) == (
+        "fa962bbd103f46126b10d7245132b031be914f45f4169be450de0dbd27d14850"
+    )
+
+
+@pytest.mark.parametrize(("sign", "direction"), [(1, Direction.GROWTH), (-1, Direction.DECLINE)])
+@pytest.mark.parametrize("gap", ["insufficient_data", "no_trades"])
+def test_price_changes_use_independent_measurements_in_each_available_block(
+    sign: int, direction: Direction, gap: str
+) -> None:
+    # The initial carried close and the short gap give no independent prices.
+    prices: list[float | None] = [100.0] * 3
+    prices.extend([101.0] * 28 + [102.0])
+    counts: list[int | None] = [int(i in (3, 11, 19, 31)) for i in range(32)]
+    prices[12] = counts[12] = None
+    prices.extend([None if gap == "insufficient_data" else 102.0] * 32)
+    counts.extend([None if gap == "insufficient_data" else 0] * 32)
+    # The second block has exactly two independent price changes and a measurable trend.
+    prices.extend([100.0] * 16 + [100.0 + sign] * 8 + [100.0 + 2 * sign] * 8)
+    counts.extend(int(i % 8 == 0) for i in range(32))
+    data = experiment(prices, counts)
+    labels = segmentation.annotate(data)
+    labels.validate_for(data)
+    assert [(s.start, s.stop, s.direction) for s in labels.intervals] == [
+        (0, 32, Direction.SIDEWAYS),
+        (32, 64, None),
+        (64, 96, direction),
+    ]
+    assert labels.intervals[1].status == gap
 
 
 @pytest.mark.parametrize("length", [16, 32, 48, 63, 64, 96])
@@ -550,7 +646,7 @@ def test_previous_annotation_shape_is_rejected(change: str) -> None:
 @pytest.mark.parametrize("previous", ["1.0", "2.0"])
 def test_previous_automatic_policy_is_not_silently_reinterpreted(previous: str) -> None:
     payload = segmentation.annotate(experiment([100.0] * 32)).model_dump(mode="json")
-    assert payload["policy"] == "retrospective-directions/4.2"
+    assert payload["policy"] == "retrospective-directions/4.3"
     payload["policy"] = f"retrospective-directions/{previous}"
     with pytest.raises(ValidationError, match="automatic policy"):
         DirectionAnnotations.model_validate_json(json.dumps(payload))

@@ -30,6 +30,7 @@ from regimex.directions import (
     MIXED_DIRECTION_POLICY,
     MIXED_DIRECTION_POLICY_1_1,
     MIXED_DIRECTION_POLICY_2_1,
+    MIXED_DIRECTION_POLICY_2_2,
     PREVIOUS_MIXED_DIRECTION_POLICY,
     AnalysisConfig,
     DirectionAnnotations,
@@ -86,6 +87,11 @@ def test_prediction_switch_penalty_preserves_observable_oracle_boundaries() -> N
     references.validate_for(SnapshotGrid.from_export(export))
     assert references.policy_config == config.model_dump(mode="json")
     assert references.intervals == drift_annotations(export, AnalysisConfig()).intervals
+    version_2_2 = drift_annotations(export, config, policy=MIXED_DIRECTION_POLICY_2_2)
+    assert version_2_2.intervals == references.intervals
+    assert content_hash(version_2_2.model_dump(mode="json")) == (
+        "b15d165dcee4644816d9592b48bf96cfde0355afe47840661900d9b4b7c39829"
+    )
     previous = drift_annotations(export, config, policy=MIXED_DIRECTION_POLICY_2_1)
     assert previous.intervals == references.intervals
     assert content_hash(previous.model_dump(mode="json")) == (
@@ -175,13 +181,14 @@ def test_mixed_preparation_seals_balanced_populations_and_reproducible_reference
     assert isinstance(job, GenerationSpec)
     assert job.plan.population == "exchange_and_drift"
     assert job.drift_generator_version == "1.0"
-    assert plan.policy == MIXED_DIRECTION_POLICY
-    old_plan = PreparationPlan.model_validate_json(
-        json_bytes({**plan.model_dump(mode="json"), "policy": PREVIOUS_MIXED_DIRECTION_POLICY})
-    )
-    pending = old_plan.next_job("validation", {"development": "development"})
-    assert isinstance(pending, ReferenceGenerationSpec)
-    assert pending.saved_policy == PREVIOUS_MIXED_DIRECTION_POLICY
+    assert plan.policy == MIXED_DIRECTION_POLICY == "exchange-and-drift/2.3"
+    for policy in (PREVIOUS_MIXED_DIRECTION_POLICY, MIXED_DIRECTION_POLICY_2_2):
+        old_plan = PreparationPlan.model_validate_json(
+            json_bytes({**plan.model_dump(mode="json"), "policy": policy})
+        )
+        pending = old_plan.next_job("validation", {"development": "development"})
+        assert isinstance(pending, ReferenceGenerationSpec)
+        assert pending.saved_policy == policy
     final = plan.next_job("test", {"final": "final"})
     assert isinstance(final, ReferenceGenerationSpec) and final.policy == MIXED_DIRECTION_POLICY
     legacy = PreparationRequest(development=12, final=12, steps=96, population="exchange")
@@ -283,6 +290,7 @@ def test_each_saved_mixed_reference_replays_its_exchange_rule() -> None:
         "exchange-and-drift/2.0": "retrospective-directions/4.0",
         "exchange-and-drift/2.1": "retrospective-directions/4.1",
         "exchange-and-drift/2.2": "retrospective-directions/4.2",
+        "exchange-and-drift/2.3": "retrospective-directions/4.3",
     }
     assert {p for p in SAVED_DIRECTION_POLICIES if is_mixed_direction_policy(p)} == expected.keys()
     for policy, exchange in expected.items():
