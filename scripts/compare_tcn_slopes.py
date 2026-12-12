@@ -204,6 +204,8 @@ def protocol(corpus: Corpus) -> ComparisonPlan:
         "src/regimex/directions.py",
         "src/regimex/evaluation.py",
         "src/regimex/segmentation.py",
+        "src/regimex/duration_decoder.py",
+        "src/regimex/probabilities.py",
         "src/regimex/features.py",
         "scripts/compare_tcn_slopes.py",
         "scripts/compare_profile_21.py",

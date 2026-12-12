@@ -152,6 +152,8 @@ def protocol(corpus_path, corpus):
             "backends/baseline.py",
             "features.py",
             "segmentation.py",
+            "duration_decoder.py",
+            "probabilities.py",
             "model_registry.py",
             "export_robustness.py",
             "evaluation.py",

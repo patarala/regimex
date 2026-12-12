@@ -1,6 +1,6 @@
 import Lean
 
-/- In segmentation._decode_block, can_split checks whether a block can contain
+/- In duration_decoder.decode_block, can_split checks whether a block can contain
 two adjacent intervals of the minimum duration and observation count. known t
 is the number of observed prices in [0, t). -/
 namespace Regimex.DecoderSplit

@@ -24,6 +24,7 @@ from regimex.storage import content_hash
 
 np = pytest.importorskip("numpy")
 segmentation = pytest.importorskip("regimex.segmentation")
+decoder = pytest.importorskip("regimex.duration_decoder")
 
 
 @dataclass(frozen=True)
@@ -874,7 +875,7 @@ def test_distant_switch_costs_preserve_tied_boundary_choices(gap_at_boundary: bo
     losses = -np.log(scores)
     changes = np.flatnonzero(np.diff(scores.argmax(axis=1))) + 1
     known = np.r_[0, np.cumsum([p is not None for p in prices])]
-    possible = segmentation._possible_switches(losses, known, changes, config, 5, 1e-8)
+    possible = decoder._possible_switches(losses, known, changes, config, 5, 1e-8)
     assert {20, 39, 40, 60, 80, 100}.issubset(possible)
     assert 10 not in possible  # Local flanks alone cannot rule out this switch.
     cumulative = np.vstack((np.zeros(3), np.cumsum(losses, axis=0)))
@@ -894,11 +895,11 @@ def test_competitive_starts_on_a_compressed_grid_use_original_price_counts() -> 
     known = np.r_[0, np.cumsum([price is not None for price in prices])]
     losses = -np.log(scores)
     changes = np.flatnonzero(labels[1:] != labels[:-1]) + 1
-    possible = segmentation._possible_switches(losses, known, changes, config, 8, 1e-8)
+    possible = decoder._possible_switches(losses, known, changes, config, 8, 1e-8)
     assert 256 <= len(possible) < len(steps) // 2
     prefix = np.vstack((np.zeros(3), np.cumsum(losses, axis=0)))
     expected = reference_duration_path(prefix.tolist(), prices, config)
-    assert tuple(segmentation._decode_block(scores, known, config)) == expected
+    assert tuple(decoder.decode_block(scores, known, config)) == expected
 
 
 def test_observation_count_can_set_a_longer_minimum_than_duration() -> None:
@@ -908,7 +909,7 @@ def test_observation_count_can_set_a_longer_minimum_than_duration() -> None:
     config = AnalysisConfig(min_duration=2, minimum_observations=36)
     prefix = np.vstack((np.zeros(3), np.cumsum(-np.log(scores), axis=0)))
     expected = reference_duration_path(prefix.tolist(), [100.0] * len(scores), config)
-    assert tuple(segmentation._decode_block(scores, None, config)) == expected
+    assert tuple(decoder.decode_block(scores, None, config)) == expected
 
 
 @pytest.mark.parametrize("middle_gain,kept", [(5.0, False), (7.0, True)])
@@ -950,7 +951,7 @@ def test_permanent_split_eligibility_at_four_prices_in_five_steps(
     # Both the five-step and ten-step prefixes have exactly 80% coverage.
     known = np.r_[0, np.cumsum([1, 1, 1, 1, 0, 1, 1, 1, 1, 0, 1])]
     config = AnalysisConfig(min_duration=2, minimum_observations=2, minimum_price_coverage=coverage)
-    after = segmentation._always_eligible_after(known, config.min_duration, config)
+    after = decoder._always_eligible_after(known, config.min_duration, config)
     assert tuple(after[:2]) == expected
 
 
@@ -963,7 +964,7 @@ def test_decoder_workspace_size_keeps_the_same_splits(monkeypatch: pytest.Monkey
     decoded = segmentation.decode(scores, rows, config)
     assert len(decoded) > 2
     for elements in (1000, 1):
-        monkeypatch.setattr(segmentation, "_DECODER_COST_BUFFER_ELEMENTS", elements)
+        monkeypatch.setattr(decoder, "_DECODER_COST_BUFFER_ELEMENTS", elements)
         assert segmentation.decode(scores, rows, config) == decoded
 
 
@@ -1194,7 +1195,7 @@ def test_permanent_full_coverage_begins_after_last_missing_price(gap: int) -> No
     mask[gap] = False
     known = np.r_[0, np.cumsum(mask)]
     profile = AnalysisConfig(min_duration=3, minimum_observations=7, minimum_price_coverage=1.0)
-    guaranteed = segmentation._always_eligible_after(known, 3, profile)
+    guaranteed = decoder._always_eligible_after(known, 3, profile)
     for start in range(len(known)):
         for end in range(start + 1, len(known)):
             future_ok = all(

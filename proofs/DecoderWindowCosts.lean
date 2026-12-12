@@ -1,6 +1,6 @@
 import Lean
 
-/- segmentation._possible_switches lower-bounds the cost of a candidate switch
+/- duration_decoder._possible_switches lower-bounds the cost of a candidate switch
 by charging the two forced flanks and the disjoint windows outside them. Costs
 are nonnegative dyadics, representable as naturals in common units. The Python
 decoder separately allows for rounding of prefix differences and additions. -/

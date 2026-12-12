@@ -9,6 +9,7 @@ from regimex.directions import DIRECTION_NAMES, AnalysisConfig
 
 np = pytest.importorskip("numpy")
 segmentation = pytest.importorskip("regimex.segmentation")
+decoder = pytest.importorskip("regimex.duration_decoder")
 
 type Path = tuple[tuple[int, int, int], ...]
 
@@ -99,7 +100,7 @@ def test_one_ulp_below_a_tied_switch_fee_preserves_a_real_improvement() -> None:
             minimum_observations=2,
             decoder_switch_penalty=penalty,
         )
-        spans = segmentation._decode_block(scores, None, profile)
+        spans = decoder.decode_block(scores, None, profile)
         assert [start for start, _, _ in spans] == expected
 
 
@@ -124,7 +125,7 @@ def test_exact_costs_and_coverage_match_all_paths_on_short_grids() -> None:
         losses = -np.log(np.maximum(scores, 1e-12))
         exact = [[Fraction(float(v)) for v in row] for row in losses]
         expected = _enumerate_paths(exact, known.tolist(), config)
-        actual = segmentation._decode_block(scores, None if known[-1] == size else known, config)
+        actual = decoder.decode_block(scores, None if known[-1] == size else known, config)
         assert tuple((a, b, DIRECTION_NAMES.index(d)) for a, b, d in actual) == expected
 
 
@@ -146,14 +147,14 @@ def test_switch_screen_preserves_tied_cuts_and_original_steps(gap: str) -> None:
     known = np.r_[0, measured.cumsum()]
     losses = -np.log(scores)
     changes = np.flatnonzero(np.diff(scores.argmax(axis=1))) + 1
-    possible = segmentation._possible_switches(
+    possible = decoder._possible_switches(
         losses, known, changes, profile, profile.min_duration, 0.0
     )
     expected = minimum_cost_path(losses, known, profile.min_duration, profile)
     assert 0 < len(possible) < len(scores) // 2
     assert len(expected) == 6
     assert all(cut in possible for cut, _, _ in expected[1:])
-    actual = segmentation._decode_block(scores, None if gap == "none" else known, profile)
+    actual = decoder.decode_block(scores, None if gap == "none" else known, profile)
     assert actual == expected
 
 
