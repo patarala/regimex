@@ -420,6 +420,14 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     return result;
   }
 
+  function updateSubmissionControls() {
+    // Navigation resets the page lock, but the same draft can still be awaiting a response.
+    const locked = busy || submittingDraft === draftRevision;
+    form.setBusy(locked);
+    for (const button of $("training-unconfirmed").querySelectorAll("button"))
+      button.disabled = locked;
+  }
+
   function showUnconfirmed() {
     const container = $("training-unconfirmed");
     container.replaceChildren();
@@ -437,7 +445,6 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     for (const {record, label} of rows) {
       const button = element("button", "Resume submission · " + label, "quiet");
       button.type = "button";
-      button.disabled = busy;
       button.addEventListener("click", () => submitDraft(record));
       container.append(button);
       if (rows.length > 1) {
@@ -449,6 +456,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
         container.append(review);
       }
     }
+    updateSubmissionControls();
   }
 
   async function eachPage(path, isCurrent, onFirstPage) {
@@ -808,7 +816,6 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     }
     if (id === "new") {
       if (submittingDraft === draftRevision) submissionStatus(submittingMessage);
-      showUnconfirmed();
       void form.open(preparationId);
       $("training-config-title").focus();
       return;
@@ -862,8 +869,8 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       $(id).disabled = locked;
     $("training-evaluate").disabled = $("training-publish").disabled =
       $("training-final-next").disabled = $("training-delete-weights").disabled = locked || pendingDownstream;
-    form.setBusy(locked || submittingDraft === draftRevision);
     if (opened && target === "new") showUnconfirmed();
+    else updateSubmissionControls();
   }
 
   async function action(work, onError) {
@@ -911,7 +918,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       discardDraft();
       if (target === "new") {
         $("training-new").hidden = !preparationId;
-        form.setBusy(false);
+        updateSubmissionControls();
         void form.open();
       }
     }
@@ -935,12 +942,13 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     draftRevision++;
     if (target === "new" && !preparationId) $("training-new").hidden = true;
     editedDraft = true;
-    form.setBusy(busy);
+    updateSubmissionControls();
   }
   $("training-form").addEventListener("input", draftEdited);
   $("training-form").addEventListener("change", draftEdited);
   function submitDraft(saved) {
     const revision = draftRevision;
+    if (submittingDraft === revision) return;
     const draftIsOpen = () => opened && target === "new" && draftRevision === revision;
     return action(async () => {
       const account = session.value, owner = account.principal.owner_id;
@@ -971,7 +979,6 @@ export function createTraining({session, navigate, deletion, onPublication}) {
         if (draftIsOpen()) submissionStatus();
         if (submittingDraft === revision) {
           submittingDraft = null;
-          form.setBusy(busy);
           if (target === "new" && !preparationId) $("training-new").hidden = true;
         }
         if (opened && target === "new" && session.value === account) showUnconfirmed();

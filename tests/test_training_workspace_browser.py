@@ -615,6 +615,7 @@ def test_epoch_policy_uses_catalog_defaults_and_focuses_the_invalid_field(browse
         policy.press("Enter")
         expect(batch_size).to_be_hidden()
         start = page.get_by_role("button", name="Start training")
+        expect(start).to_be_enabled()
         start.press("Enter")
         expect(batch_size).to_be_focused()
         assert batch_size.evaluate("field => field.validity.rangeUnderflow")
@@ -858,6 +859,7 @@ def test_update_budget_submits_only_update_settings(browser: Any, custom: bool) 
         page.get_by_label("Updates per seed").fill("3")
         checkpoints = page.get_by_label("Validation checkpoints")
         start = page.get_by_role("button", name="Start training")
+        expect(start).to_be_enabled()
         if custom:
             checkpoints.fill("1, 2")
             start.press("Enter")
@@ -1414,7 +1416,10 @@ def test_training_retries_respect_the_server_delay_across_reload(browser: Any, s
         page.locator("#training-name").fill("Deferred fit")
         start = page.get_by_role("button", name="Start training")
         feedback = page.locator("#training-submit-status")
-        start.press("Enter")
+        # Enter can reach the name field while the benchmark and labels are still loading.
+        expect(start).to_be_enabled()
+        with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/training-runs")):
+            start.press("Enter")
         expect(feedback).to_contain_text("Retry in 120 seconds")
         page.clock.set_fixed_time("2027-01-01T12:01:00Z")
         start.press("Enter")
@@ -1455,9 +1460,11 @@ def test_unconfirmed_training_requests_with_the_same_name_replay_the_selected_se
         page.goto(ORIGIN + "/training/new")
         page.locator("#training-name").fill("Morning fit")
         page.locator("#training-advanced-settings > summary").press("Enter")
+        start = page.get_by_role("button", name="Start training")
         for value in ("1.00", "2.00"):
             page.locator("#training-parameters").fill('{"coefficient":' + value + "}")
-            page.get_by_role("button", name="Start training").press("Enter")
+            expect(start).to_be_enabled()
+            start.press("Enter")
             expect(page.locator("#training-submit-status")).to_contain_text("Could not connect")
         page.reload()
         resume = page.get_by_role("button", name="Resume submission · Morning fit")
@@ -1513,6 +1520,46 @@ def test_sign_in_can_resume_training_before_the_old_request_finishes(browser: An
         expect(page.locator("#training-submit-status")).to_have_text("Submitting training run…")
         api.post(retry, "training-runs")
         expect(page).to_have_url(ORIGIN + "/training/" + RUN_ID)
+    finally:
+        page.close()
+
+
+def test_back_to_a_pending_draft_locks_start_and_resume_together(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.drop_first_training_response = True
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    held: list[Any] = []
+    try:
+        page.goto(ORIGIN + "/training/new")
+        name = page.locator("#training-name")
+        start = page.get_by_role("button", name="Start training")
+        name.fill("Unconfirmed")
+        start.click()
+        resume = page.get_by_role("button", name="Resume submission · Unconfirmed")
+        expect(resume).to_be_enabled()
+
+        page.route(ORIGIN + "/api/v1/training-runs", lambda r: held.append(r), times=1)
+        name.fill("Pending")
+        with page.expect_request(lambda r: r.method == "POST"):
+            start.click()
+        page.locator("#open-analyses").click()
+        expect(page).to_have_url(ORIGIN + "/")
+        page.go_back()
+        expect(name).to_have_value("Pending")
+        expect(start).to_be_disabled()
+        expect(resume).to_be_disabled()
+
+        name.fill("Separate draft")
+        expect(start).to_be_enabled()
+        expect(resume).to_be_enabled()
+        held.pop().abort("connectionreset")
+        expect(page.get_by_role("button", name="Resume submission · Pending")).to_be_enabled()
+        expect(name).to_have_value("Separate draft")
+        resume.click()
+        expect(page).to_have_url(ORIGIN + "/training/" + RUN_ID)
+        assert len(api.posts) == 2 and api.posts[0] == api.posts[1]
     finally:
         page.close()
 
