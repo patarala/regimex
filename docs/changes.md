@@ -6,22 +6,34 @@ and the API contract version in `info.version`.
 Follow the [deployment procedure](deployment.md#upgrade-an-existing-deployment)
 for backups, migrations and worker restarts.
 
-## Unreleased
+## From 0.5.0 to 0.6.0
 
-For installations running 0.5.0, plan a
-[coordinated upgrade](deployment.md#upgrade-an-existing-deployment).
-Block public traffic and drain pending preparations and jobs. Replace every
-API listener and worker, update the operator image and verify an analysis
-before reopening intake. A browser loading the new workspace can request a
-module that a 0.5.0 listener cannot serve. Reload open tabs after the upgrade.
+Use a [coordinated upgrade](deployment.md#upgrade-an-existing-deployment).
+Block public traffic, drain pending jobs and complete pending deletions
+before taking a backup. Keep the [local storage volume](storage.md#local-storage)
+at the same path and preserve its extended attributes. The database stays
+at revision `0020_benchmark_checkpoint`.
 
-Administrative workers on 0.5.0 reject new reference jobs using
-`retrospective-directions/4.3` or `exchange-and-drift/2.3`. Analysis workers
-on 0.5.0 cannot load bundles that use the new [adaptive forest, Segment MoE
-or routed model features](models.md#learned-backends) or the
-`duration-viterbi/1.1` decoder.
-Existing bundles and reference sets retain their settings. The database
-stays at revision `0020_benchmark_checkpoint`.
+Replace every API listener and worker, update the operator image and verify
+an analysis before reopening intake. Reload open tabs. Older listeners lack
+modules the new workspace needs. Workers on 0.5.0 cannot process the new
+reference policies or load bundles with the updated [segment features](models.md#learned-backends)
+or the `duration-viterbi/1.1` decoder.
+
+Existing models and reference sets retain their settings. To train with the
+[updated labels](models.md#automatic-reference-labels), create new training
+and validation reference sets. Automatic sets use `retrospective-directions/4.3`
+for exchange data or `exchange-and-drift/2.3` for mixed data.
+
+If your integration produces result JSON, include `"result_version": "2.0"`
+explicitly. Regimex 0.5.0 already wrote this field. Update client validators
+to the [result schema](../schemas/analysis-result.schema.json) before using
+analysis profile `2.3`, which requires `duration-viterbi/1.1`.
+
+The workspace can run analyses with imported profile `2.3` models. It still
+creates references and trains with profile `2.2` and `duration-viterbi/1.0`.
+For a `2.3` model, [evaluate offline](cli.md#compare-training-and-independent-scores)
+with matching references. The evaluation worker rejects mismatched profiles.
 
 ## From 0.4.1 to 0.5.0
 
