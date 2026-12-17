@@ -153,9 +153,10 @@ automatic labels on simulator observations. **Known direction** compares them
 with the drift specified when generating controlled prices. Read across one
 row to compare training, validation and fresh groups using the same kind of reference.
 
-For a saved model with its original automatic reference sets, the following
-command scores the validation split offline. Set the paths to the files from
-the fit. In the locations JSON, group exports by `source_namespace` and use
+The offline command below scores the validation split of a saved model.
+It requires the original automatic references for exchange data only.
+Mixed and human reference sets are unsupported. Set the paths to the files
+from the fit. In the locations JSON, group exports by `source_namespace` and use
 each manifest member's `snapshot_id` as the key. Paths are relative to the
 locations file. A source with one snapshot in the measured split can also
 point directly to its file.

@@ -32,8 +32,9 @@ analysis profile `2.3`, which requires `duration-viterbi/1.1`.
 
 The workspace can run analyses with imported profile `2.3` models. It still
 creates references and trains with profile `2.2` and `duration-viterbi/1.0`.
-For a `2.3` model, [evaluate offline](cli.md#compare-training-and-independent-scores)
-with matching references. The evaluation worker rejects mismatched profiles.
+For a `2.3` model trained on exchange data with automatic labels,
+[evaluate offline](cli.md#compare-training-and-independent-scores) with the
+original references. The evaluation worker rejects mismatched profiles.
 
 ## From 0.4.1 to 0.5.0
 
