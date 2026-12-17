@@ -977,9 +977,12 @@ def test_ca_file_is_applied_to_the_service_connection(
 ) -> None:
     import ssl
 
-    ca = Path(ssl.get_default_verify_paths().cafile or "")
+    # The HTTPS storage fixture supplies a real certificate even on runners without a CA file.
+    ca = Path(
+        os.environ.get("REGIMEX_TEST_S3_CA_BUNDLE") or ssl.get_default_verify_paths().cafile or ""
+    )
     if not ca.is_file():
-        pytest.skip("No system CA bundle in this environment")
+        pytest.skip("No test or system CA bundle in this environment")
     contexts: list[Path | None] = []
     create = ssl.create_default_context
 
