@@ -1323,6 +1323,7 @@ def test_long_difference_list_keeps_page_size_and_inspection_in_sync(
 def test_cli_report_without_plotly_retains_tables_and_provenance(
     browser: Any, tmp_path: Path, failure: str
 ) -> None:
+    from playwright.sync_api import expect
     from test_inspection import predictions, source
 
     from regimex.visualization import render_snapshot_report
@@ -1338,19 +1339,17 @@ def test_cli_report_without_plotly_retains_tables_and_provenance(
     page = browser.new_page(offline=True)
     try:
         page.goto((output / "index.html").as_uri())
-        assert page.locator("#render-error").is_visible()
-        assert page.locator("#intervals tr").count() > 0
+        expect(page.locator("#render-error")).to_be_visible()
+        expect(page.locator("#intervals tr").first).to_be_visible()
         if failure == "missing":
             assert not page.get_by_role("button", name="Reset zoom").is_visible()
         page.locator("#intervals button").first.click()
-        assert page.get_by_text("Observed prices by step").evaluate(
-            "node => node === document.activeElement"
-        )
+        expect(page.get_by_text("Observed prices by step")).to_be_focused()
         selector = page.get_by_label("Experiment", exact=True)
         for sample in sources:
             selector.select_option(sample.export.source.snapshot_id)
-            assert sample.export.content_sha256 in page.locator("#provenance").inner_text()
-            assert page.locator("#price-rows tr").count() == sample.export.time_grid.step_count
+            expect(page.locator("#provenance")).to_contain_text(sample.export.content_sha256)
+            expect(page.locator("#price-rows tr")).to_have_count(sample.export.time_grid.step_count)
     finally:
         page.close()
 
@@ -1385,6 +1384,8 @@ def test_blind_report_pages_original_observations_without_plotly(
 def test_offline_price_table_distinguishes_empty_and_unknown_quotes(
     browser: Any, tmp_path: Path
 ) -> None:
+    from playwright.sync_api import expect
+
     from regimex.visualization import review_reference
 
     raw = _export(steps=4).model_dump(mode="json", exclude={"content_sha256"})
@@ -1403,9 +1404,10 @@ def test_offline_price_table_distinguishes_empty_and_unknown_quotes(
         page.goto((output / "index.html").as_uri())
         page.get_by_text("Observed prices by step").click()
         rows = page.locator("#price-rows tr")
-        assert rows.nth(0).locator("td").all_inner_texts()[-2:] == ["empty", "unknown"]
-        assert rows.nth(1).locator("td").all_inner_texts()[-2:] == ["unknown", "empty"]
-        assert rows.nth(2).locator("td").all_inner_texts()[-2:] == ["99", "101"]
+        expect(rows.locator("td:nth-last-child(2)")).to_have_text(
+            ["empty", "unknown", "99", "unknown"]
+        )
+        expect(rows.locator("td:last-child")).to_have_text(["unknown", "empty", "101", "unknown"])
     finally:
         page.close()
 
@@ -1413,6 +1415,7 @@ def test_offline_price_table_distinguishes_empty_and_unknown_quotes(
 def test_analysis_preview_keeps_units_intervals_and_download_without_runtime(
     browser: Any, tmp_path: Path
 ) -> None:
+    from playwright.sync_api import expect
     from test_analysis_report import digest, report_inputs
 
     from regimex.application.report import render_analysis_report
@@ -1428,10 +1431,10 @@ def test_analysis_preview_keeps_units_intervals_and_download_without_runtime(
     page.on("pageerror", lambda error: errors.append(str(error)))
     try:
         page.goto(target.as_uri())
-        assert page.locator("#plot-error").is_visible()
+        expect(page.locator("#plot-error")).to_be_visible()
         page.get_by_role("button", name="Inspect B/Q steps [2, 4)", exact=True).click()
         rows = page.locator("#values-body tr")
-        assert rows.count() == export.time_grid.step_count
+        expect(rows).to_have_count(export.time_grid.step_count)
         assert rows.nth(2).locator("th").inner_text() == "2"
         assert rows.nth(2).get_by_role("cell").last.inner_text() == str(
             result.sequences[1].probabilities[2][-1]
