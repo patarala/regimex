@@ -56,8 +56,16 @@ function showReport(content, report) {
   const intervalLabel = threshold => "Interval macro-F1 · " + percent.format(threshold) + " overlap";
   const mixed = report.mixed_interval_scores;
   if (mixed) {
-    scores.append(scoreEntry("Equal-source interval macro-F1", mixed.equal_source_macro_f1,
-      null, null, "Requires labeled intervals from both sources"));
+    const equal = scoreEntry("Equal-source interval macro-F1", mixed.equal_source_macro_f1,
+      uncertainty?.equal_source_macro_f1_percentile_interval, uncertainty?.confidence_level,
+      "Requires labeled intervals from both sources");
+    if (Number.isFinite(mixed.equal_source_macro_f1) && uncertainty?.equal_source_macro_f1_percentile_interval === null) {
+      const sparse = [mixed.simulator, mixed.known_direction].some(item => item?.group_count < 2);
+      equal.lastElementChild.append(element("small", sparse
+        ? "A confidence interval needs two experiments per source."
+        : "Some samples lacked labeled intervals from one source.", "evaluation-score-interval"));
+    }
+    scores.append(equal);
     for (const [source, label] of [["simulator", "Exchange"], ["known_direction", "Controlled drift"]]) {
       const sample = mixed[source];
       if (!sample) continue;

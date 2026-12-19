@@ -616,7 +616,11 @@ render_model_comparison(evaluations, Path("var/comparison"))
 The output directory must be absent or empty. Open `var/comparison/index.html`.
 The first model is the reference. Paired differences use the same whole-experiment
 bootstrap samples for both models. One experiment can supply a score or paired
-difference. Sampling intervals require at least two independent experiments.
+difference. For mixed reports, `confidence_intervals` can include both
+`segment_macro_f1_percentile_interval` for pooled counts and
+`equal_source_macro_f1_percentile_interval` for the equal-source mean.
+The [sampling rules](quality.md#read-the-metrics) explain when either
+interval is unavailable.
 
 Boundary F1 is undefined when the reference and the prediction both have zero
 transitions. Evaluation version 2.4 records how many bootstrap draws have

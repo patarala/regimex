@@ -1156,14 +1156,17 @@ def test_routed_experts_exposes_router_settings_alongside_epoch_training(browser
         page.close()
 
 
-def test_mixed_fit_shows_selection_and_fixed_weight_scores_by_source(browser: Any) -> None:
+@pytest.mark.parametrize("interval", ["available", "small", "unlabeled", "legacy"])
+def test_mixed_fit_shows_selection_and_fixed_weight_scores_by_source(
+    browser: Any, interval: str
+) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
     mixed = {
         "protocol": "equal-source-interval-f1/1.0",
         "equal_source_macro_f1": 0.6,
         "pooled_macro_f1": 0.72,
-        "simulator": {"group_count": 4, "interval_macro_f1": 0.8},
+        "simulator": {"group_count": 1 if interval == "small" else 4, "interval_macro_f1": 0.8},
         "known_direction": {"group_count": 4, "interval_macro_f1": 0.4},
     }
     api.run["training"]["selection_protocol"] = "equal-source-interval-f1/1.0"
@@ -1171,8 +1174,20 @@ def test_mixed_fit_shows_selection_and_fixed_weight_scores_by_source(browser: An
     api.actions.append(completed_run(EVALUATION_ID, "evaluation"))
     report = evaluation_report()
     report.update(
-        primary_metric="equal_source_macro_f1", segment_macro_f1=0.72, mixed_interval_scores=mixed
+        primary_metric="equal_source_macro_f1",
+        segment_macro_f1=0.72,
+        mixed_interval_scores=mixed,
+        experiment_count=5 if interval == "small" else 8,
+        confidence_intervals={
+            "confidence_level": 0.95,
+            "equal_source_macro_f1_percentile_interval": [0.46, 0.81],
+            "segment_macro_f1_percentile_interval": [0.58, 0.93],
+        },
     )
+    if interval == "legacy":
+        del report["confidence_intervals"]["equal_source_macro_f1_percentile_interval"]
+    elif interval != "available":
+        report["confidence_intervals"]["equal_source_macro_f1_percentile_interval"] = None
     page = browser.new_page()
     page.route(ORIGIN + "/**", api.dispatch)
     page.route(f"**/evaluations/{EVALUATION_ID}/result", lambda route: route.fulfill(json=report))
@@ -1203,6 +1218,18 @@ def test_mixed_fit_shows_selection_and_fixed_weight_scores_by_source(browser: An
         ):
             value = summary.get_by_text(label + " interval macro-F1", exact=True).locator("+ dd")
             expect(value).to_contain_text(score)
+            if label == "Equal-source":
+                if interval == "legacy":
+                    expect(value.locator("small")).to_have_count(0)
+                else:
+                    message = {
+                        "available": "95% CI · 0.46\u20130.81",
+                        "small": "two experiments per source",
+                        "unlabeled": "lacked labeled intervals",
+                    }[interval]
+                    expect(value.locator("small")).to_contain_text(message)
+            elif label == "Pooled":
+                expect(value.locator("small")).to_have_text("95% CI · 0.58\u20130.93")
     finally:
         page.close()
 

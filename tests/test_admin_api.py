@@ -1634,6 +1634,14 @@ def test_mixed_preparation_trains_and_publishes_routed_experts(
     assert metrics["primary_metric"] == "equal_source_macro_f1"
     assert metrics["segment_macro_f1"] == summary["pooled_macro_f1"]
     assert metrics["confidence_intervals"]["experiment_count"] == 6
+    # One exchange experiment is entirely unavailable. Some draws contain
+    # only that experiment for the source, so its score has no sampling range.
+    assert any(
+        row["reference_source"] == "simulator"
+        and not any(tp + fn for tp, _, fn in row["segment_counts"])
+        for row in metrics["experiment_statistics"]
+    )
+    assert metrics["confidence_intervals"]["equal_source_macro_f1_percentile_interval"] is None
     assert 0.0 <= metrics["segment_macro_f1"] <= 1.0
     publication = api.client.post(
         f"/api/v1/models/{model_id}/publish",

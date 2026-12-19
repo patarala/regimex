@@ -1,17 +1,25 @@
 """Paired interval F1 from saved validation counts, with no model runtime dependency."""
 
 from collections.abc import Iterator, Sequence
-from math import ceil, isclose
-from operator import itemgetter
+from math import isclose
 from random import Random
 from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from regimex.contracts import Identifier, StrictModel
+from regimex.interval_sampling import (
+    Groups,
+    check_equal_source_interval,
+    pack_counts,
+    percentile_interval,
+    pool,
+    sample_interval,
+    source_groups,
+    unpack_score,
+)
 from regimex.mixed_scores import (
     MIXED_SELECTION_PROTOCOL,
-    REFERENCE_SOURCES,
     MixedIntervalScores,
     MixedSelectionProtocol,
     interval_macro_f1,
@@ -72,6 +80,7 @@ class _Sampling(_Recorded):
     confidence_level: Annotated[float, Field(ge=0.95, le=0.95, strict=True)]
     segment_draws_pcg64: tuple[Score, ...] | None = None
     segment_macro_f1_percentile_interval: tuple[Score, Score] | None = None
+    equal_source_macro_f1_percentile_interval: tuple[Score, Score] | None = None
 
     @model_validator(mode="after")
     def complete_draws(self) -> Self:
@@ -81,7 +90,7 @@ class _Sampling(_Recorded):
         if self.segment_draws_pcg64 and interval is None:
             raise ValueError("Cached draws require their reported percentile interval")
         if self.segment_draws_pcg64 and interval is not None:
-            measured = _percentile_interval(sorted(self.segment_draws_pcg64))
+            measured = percentile_interval(sorted(self.segment_draws_pcg64))
             if any(
                 not isclose(saved, calculated, rel_tol=0, abs_tol=1e-12)
                 for saved, calculated in zip(interval, measured, strict=True)
@@ -159,6 +168,16 @@ class IntervalEvidence(_Recorded):
             self.primary_metric == "equal_source_macro_f1" or self.equal_source_macro_f1 is not None
         ):
             raise ValueError("Equal-source scores require their source evidence")
+        sampling = self.confidence_intervals
+        if sampling.equal_source_macro_f1_percentile_interval is not None:
+            if summary is None:
+                raise ValueError("Equal-source interval requires source scores")
+            check_equal_source_interval(
+                ((row.experiment_id, row.reference_source, row.segment_counts) for row in rows),
+                sampling.equal_source_macro_f1_percentile_interval,
+                seed=sampling.seed,
+                repetitions=sampling.repetitions,
+            )
         return self
 
 
@@ -175,48 +194,15 @@ class PairedValidationScore(StrictModel):
     percentile_interval: tuple[float, float] | None = None
 
 
-def _percentile_interval(ordered: Sequence[float]) -> tuple[float, float]:
-    # Interpolate both tails at the same distance from their nearest endpoint.
-    position = (len(ordered) - 1) * 0.025
-    low, high = int(position), ceil(position)
-    fraction = position - low
-    return (
-        ordered[low] + fraction * (ordered[high] - ordered[low]),
-        ordered[-low - 1] + fraction * (ordered[-high - 1] - ordered[-low - 1]),
+def _packed_pairs(left: list[_Experiment], right: list[_Experiment]) -> tuple[list[int], int]:
+    return pack_counts(
+        a.segment_counts + b.segment_counts for a, b in zip(left, right, strict=True)
     )
 
 
-def _packed_pairs(left: list[_Experiment], right: list[_Experiment]) -> tuple[list[int], int]:
-    """Pack both models' (hits, denominator) pairs so one integer sum pools a draw."""
-    rows = [
-        tuple(
-            value
-            for model in pair
-            for tp, fp, fn in model.segment_counts
-            for value in (tp, 2 * tp + fp + fn)
-        )
-        for pair in zip(left, right, strict=True)
-    ]
-    # A draw can repeat the largest lane once per experiment. No carry
-    # crosses its boundary, even when counts exceed a native integer.
-    bits = max(1, (len(rows) * max(map(max, rows))).bit_length())
-    return [sum(x << (i * bits) for i, x in enumerate(row)) for row in rows], bits
-
-
 def _unpack_scores(pooled: int, bits: int) -> tuple[float, float]:
-    mask = (1 << bits) - 1
-    scores = []
-    for _model in range(2):
-        directions = []
-        for _name in range(3):
-            hits = pooled & mask
-            pooled >>= bits
-            total = pooled & mask
-            pooled >>= bits
-            if total:
-                directions.append(2 * hits / total)
-        scores.append(sum(directions) / 3)
-    return scores[0], scores[1]
+    # The first model occupies two lanes per direction.
+    return unpack_score(pooled, bits), unpack_score(pooled >> (6 * bits), bits)
 
 
 def compare_interval_scores(
@@ -275,45 +261,42 @@ def _paired_estimate(
     groups: list[Sequence[int]] = [range(size)]
     has_labels = [any(row.reference_support) for row in left] if equal_source else []
     if equal_source:
-        groups = [
-            [i for i, row in enumerate(left) if row.reference_source == source]
-            for source in REFERENCE_SOURCES
-        ]
+        groups = source_groups([row.reference_source for row in left])
         if sum(map(len, groups)) != size or any(not any(has_labels[i] for i in g) for g in groups):
             return PairedValidationScore(status="insufficient_evidence")
 
     packed, bits = _packed_pairs(left, right)
 
-    def scores_for(samples: Sequence[Sequence[int]]) -> tuple[float, float]:
+    def scores_for(samples: Groups) -> tuple[float, float]:
         first = second = 0.0
         for indices in samples:
-            pooled = sum(itemgetter(*indices)(packed)) if len(indices) > 1 else packed[indices[0]]
+            pooled = pool(packed, indices)
             left_score, right_score = _unpack_scores(pooled, bits)
             first += left_score
             second += right_score
         return first / len(samples), second / len(samples)
 
+    def difference(samples: Groups) -> float:
+        first_score, second_score = scores_for(samples)
+        return second_score - first_score
+
     scores = scores_for(groups)
-    interval = None
-    if all(len(group) > 1 for group in groups):
-        if (not equal_source or all(has_labels)) and all(
-            a.segment_counts == b.segment_counts for a, b in zip(left, right, strict=True)
-        ):
-            # Every possible paired draw has a defined score and the same counts on both sides.
-            interval = (0.0, 0.0)
-        else:
-            rng = Random(sampling.seed)
-            deltas = []
-            for _ in range(sampling.repetitions):
-                samples = [rng.choices(group, k=len(group)) for group in groups]
-                if equal_source and any(
-                    not any(has_labels[i] for i in sample) for sample in samples
-                ):
-                    break
-                first_score, second_score = scores_for(samples)
-                deltas.append(second_score - first_score)
-            else:
-                interval = _percentile_interval(sorted(deltas))
+    interval: tuple[float, float] | None
+    if (
+        all(len(group) > 1 for group in groups)
+        and (not equal_source or all(has_labels))
+        and all(a.segment_counts == b.segment_counts for a, b in zip(left, right, strict=True))
+    ):
+        # Every possible draw has a defined score and identical counts on both sides.
+        interval = (0.0, 0.0)
+    else:
+        interval = sample_interval(
+            groups,
+            difference,
+            has_labels=has_labels if equal_source else None,
+            seed=sampling.seed,
+            repetitions=sampling.repetitions,
+        )
 
     return PairedValidationScore(
         status="available",

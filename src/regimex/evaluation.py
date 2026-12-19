@@ -14,6 +14,7 @@ from regimex.directions import DIRECTION_NAMES, DirectionSpan
 from regimex.features import DoubleArray, IntArray
 from regimex.interval_agreement import interval_iou as interval_iou
 from regimex.interval_agreement import matched_iou_sum
+from regimex.interval_sampling import equal_source_interval
 from regimex.mixed_scores import (
     REFERENCE_SOURCES,
     MixedIntervalScores,
@@ -1200,6 +1201,19 @@ def report(
         summary = mixed.summarize(counts)
         result["mixed_interval_scores"] = summary.model_dump(mode="json")
         result["equal_source_macro_f1"] = summary.equal_source_macro_f1
+        confidence = result["confidence_intervals"]
+        if isinstance(confidence, dict):
+            limits = equal_source_interval(
+                (
+                    (identifier, mixed.source_by_group[identifier], counts[0].tolist())
+                    for identifier, counts in grouped.items()
+                ),
+                seed=BOOTSTRAP_SEED,
+                repetitions=bootstrap_repetitions,
+            )
+            confidence["equal_source_macro_f1_percentile_interval"] = (
+                list(limits) if limits is not None else None
+            )
         if equal_source_primary:
             result["primary_metric"] = "equal_source_macro_f1"
         result["reference_limitation"] = (

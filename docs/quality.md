@@ -92,8 +92,7 @@ measures agreement with the simulated direction schedule.
 The run records the selected checkpoint’s two source scores, experiment counts
 and pooled macro-F1. **Model evaluation** shows them again for the evaluated
 weights and partition. The pooled score weights intervals by their frequency
-and can rank models differently. Its confidence interval applies only to that
-pooled score. In the evaluation JSON, `primary_metric` identifies the result
+and can rank models differently. In the evaluation JSON, `primary_metric` identifies the result
 used by the protocol. If a source has no reference intervals, its score and
 the equal-source mean are unavailable. Single-source and earlier fits retain their original
 selection rule.
@@ -110,9 +109,15 @@ Evaluation reports from version 2.5 omit the per-step confidence interval
 in that case and record how many draws lacked labels. Predictions that miss
 every labeled step still score zero.
 
-When both validation evaluations use equal-source scoring, the browser pairs
-experiments within each source and averages the two scores in every bootstrap
-draw. Estimating a paired interval requires at least two experiments per source.
+For equal-source F1, each draw resamples experiments separately within each
+source, preserving the number of experiments from each. The two F1 scores
+receive equal weight. The 95% range appears under
+`confidence_intervals.equal_source_macro_f1_percentile_interval`.
+The pooled range uses a single draw across all experiments.
+When both validation evaluations use equal-source scoring, comparisons pair
+the same experiments within each source. Both the individual and paired
+equal-source ranges require at least two experiments per source and labeled
+intervals from both sources in every draw.
 Offline comparison reports present the same equal-source difference by default
 when both evaluations use it. Choose **Pooled interval macro-F1** to compare
 the scores obtained from all interval counts together. Other pairs use the

@@ -184,6 +184,43 @@ def test_model_comparison_tables_follow_system_theme_offline(browser: Any, tmp_p
         page.close()
 
 
+def test_offline_mixed_overview_distinguishes_stratified_and_pooled_ranges(
+    browser: Any, tmp_path: Path
+) -> None:
+    from test_comparison import evaluation
+    from test_evaluation import intervals, rows, sequences
+
+    from regimex.comparison import render_model_comparison
+    from regimex.directions import Direction
+    from regimex.evaluation import MixedIntervalEvaluator, report
+
+    prices = rows(96)
+    reference = intervals(
+        prices,
+        [(0, 32, Direction.SIDEWAYS), (32, 64, Direction.GROWTH), (64, 96, Direction.DECLINE)],
+    )
+    wrong = intervals(prices, [(0, 96, Direction.SIDEWAYS)])
+    data = sequences((reference,) * 4)
+    mixed = MixedIntervalEvaluator(
+        ("simulator", "simulator", "known_direction", "known_direction"),
+        tuple(i.experiment_id for i in data.info),
+    )
+    first, second = evaluation("baseline"), evaluation("tcn")
+    first.update(report(data, (reference, reference, wrong, wrong), mixed=mixed))
+    second.update(report(data, data.references, mixed=mixed))
+    target = tmp_path / "models"
+    render_model_comparison((first, second), target)
+    page = browser.new_page(offline=True)
+    try:
+        page.goto((target / "index.html").as_uri())
+        overview = page.locator("#overview tbody tr").first
+        ranges = overview.locator(".range")
+        assert ranges.first.inner_text() == "[0.500, 0.500]"
+        assert ranges.nth(1).inner_text() != ranges.first.inner_text()
+    finally:
+        page.close()
+
+
 def test_analysis_keeps_long_units_exact_counts_and_instrument_links(
     browser: Any, tmp_path: Path
 ) -> None:

@@ -9,6 +9,7 @@ from pydantic import Field, JsonValue, model_validator
 
 from regimex.contracts import MAX_STEPS, Identifier
 from regimex.directions import DIRECTION_NAMES
+from regimex.interval_sampling import check_equal_source_interval
 from regimex.mixed_scores import (
     MixedIntervalScores,
     ReferenceSource,
@@ -306,6 +307,7 @@ class _Confidence(MetricRecord):
     confidence_level: Score
     experiment_count: Annotated[int, Field(gt=0)]
     segment_macro_f1_percentile_interval: list[Score] | None
+    equal_source_macro_f1_percentile_interval: list[Score] | None = None
     point_macro_f1_percentile_interval: list[Score] | None
     point_macro_f1_undefined_draws: Count | None = None
     boundary_f1_percentile_interval: list[Score] | None
@@ -633,6 +635,19 @@ class _Evaluation(MetricRecord):
             ]:
                 raise ValueError("experiment boundary counts disagree with evaluation totals")
         self.confidence_intervals.check_population(self.experiment_statistics)
+        confidence = self.confidence_intervals
+        if confidence.equal_source_macro_f1_percentile_interval is not None:
+            if self.mixed_interval_scores is None:
+                raise ValueError("Equal-source interval requires source scores")
+            check_equal_source_interval(
+                (
+                    (row.experiment_id, row.reference_source, row.segment_counts)
+                    for row in self.experiment_statistics
+                ),
+                confidence.equal_source_macro_f1_percentile_interval,
+                seed=confidence.seed,
+                repetitions=confidence.repetitions,
+            )
         from regimex.evaluation import lag_summary
 
         lags = [lag for item in self.experiment_statistics for lag in item.typed_boundary_lags]

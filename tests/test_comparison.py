@@ -522,9 +522,17 @@ def test_equal_source_validation_uses_same_score_for_checkpoint_report_and_paire
 
     first, second = summaries
     assert first.pooled_macro_f1 > second.pooled_macro_f1
+    bounds = "equal_source_macro_f1_percentile_interval"
+    first_sampling = cast(dict[str, JsonValue], results[0]["confidence_intervals"])
+    # This model always gets the exchange right and the controlled drift wrong.
+    # Only the pooled estimate can vary when resampling the experiments.
+    assert first_sampling[bounds] == [0.5, 0.5]
+    assert first_sampling["segment_macro_f1_percentile_interval"] != first_sampling[bounds]
     assert first.equal_source_macro_f1 is not None and second.equal_source_macro_f1 is not None
     assert first.equal_source_macro_f1 < second.equal_source_macro_f1
-    legacy = {key: value for key, value in results[0].items() if key != "equal_source_macro_f1"}
+    legacy = copy.deepcopy(results[0])
+    del legacy["equal_source_macro_f1"]
+    del cast(dict[str, JsonValue], legacy["confidence_intervals"])[bounds]
     render_model_comparison((legacy, results[1]), tmp_path / "offline")
     html = (tmp_path / "offline/index.html").read_text()
     embedded = html.split('<script id="comparison-data" type="application/json">', 1)[1]
@@ -547,6 +555,15 @@ def test_equal_source_validation_uses_same_score_for_checkpoint_report_and_paire
     assert offline["equal_source_difference"] == paired.model_dump(mode="json")
     assert offline["metrics"]["segment_macro_f1"]["delta"] < 0
     assert paired.percentile_interval is not None and paired.delta is not None
+    # The first model has a constant stratified score across all draws.
+    second_sampling = cast(dict[str, JsonValue], results[1]["confidence_intervals"])
+    assert second_sampling[bounds] == pytest.approx([0.5 + x for x in paired.percentile_interval])
+    assert saved[1]["confidence_intervals"][bounds] == second_sampling[bounds]
+    changed_bounds = copy.deepcopy(results[1])
+    cast(dict[str, JsonValue], changed_bounds["confidence_intervals"])[bounds] = [0.1, 0.2]
+    with pytest.raises(ValueError, match="Equal-source interval"):
+        render_model_comparison((legacy, changed_bounds), tmp_path / "altered")
+    assert compare_interval_scores(legacy, changed_bounds).status == "insufficient_evidence"
     backward = compare_interval_scores(*reversed(results))
     assert backward.delta == -paired.delta
     assert backward.percentile_interval == (
@@ -561,6 +578,9 @@ def test_equal_source_validation_uses_same_score_for_checkpoint_report_and_paire
         rows_by_group[-1]["reference_source"],
         rows_by_group[0]["reference_source"],
     )
+    # Moving an experiment changes its position in the stratified draws. Replay
+    # the older format without saved source bounds to isolate the population check.
+    del cast(dict[str, JsonValue], changed["confidence_intervals"])[bounds]
     assert compare_interval_scores(results[0], changed).status == "different_population"
     with pytest.raises(ValueError, match="different reference sources"):
         render_model_comparison((results[0], changed), tmp_path / "misaligned")
@@ -584,6 +604,8 @@ def test_paired_equal_source_ci_requires_labeled_intervals_in_every_source_draw(
         )
         result = evaluation("baseline")
         result.update(report(data, (reference,) * 4, bootstrap_repetitions=41, mixed=mixed))
+        confidence = cast(dict[str, JsonValue], result["confidence_intervals"])
+        assert confidence["equal_source_macro_f1_percentile_interval"] is None
         pair = compare_interval_scores(result, result)
         assert pair.percentile_interval is None
         if first_source[1] == gaps:

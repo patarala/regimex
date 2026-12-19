@@ -78,7 +78,8 @@
   const agreementHeading = showAgreement ? ["Interval agreement ↑"] : [];
   table("overview", ["Model", ...sourceHeadings, showSources ? "Pooled interval macro-F1 ↑" : "Interval macro-F1 ↑", ...strictHeading, ...agreementHeading, "Step macro-F1 ↑", "Boundary timing F1 ↑", "Typed boundary F1 ↑", "Median typed lag, steps"], evaluations.map(item => [
     item.model_version_id,
-    ...(showSources ? [number(item.mixed_interval_scores?.equal_source_macro_f1 ?? null),
+    ...(showSources ? [score(item.mixed_interval_scores?.equal_source_macro_f1 ?? null,
+      item.confidence_intervals.equal_source_macro_f1_percentile_interval),
       number(item.mixed_interval_scores?.simulator?.interval_macro_f1 ?? null),
       number(item.mixed_interval_scores?.known_direction?.interval_macro_f1 ?? null)] : []),
     score(item.segment_macro_f1, item.confidence_intervals.segment_macro_f1_percentile_interval),

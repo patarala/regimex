@@ -121,7 +121,10 @@ the score of the saved models and the paired difference. To calculate the 95%
 interval, each bootstrap draw uses the same whole experiments for both models.
 An interval spanning zero means
 the observed advantage could change sign with a different sample of experiments.
-At least two experiments with matching reference grids are required for a range.
+The pooled range requires at least two experiments with matching reference grids.
+For equal-source scores, each source needs at least two experiments. The
+[sampling rules](quality.md#read-the-metrics) apply to individual scores and
+paired differences.
 
 ## Evaluate and publish
 

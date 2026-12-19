@@ -1,9 +1,42 @@
-"""Verify pooled interval F1 from the counts delivered for a paired comparison."""
+"""Verify pooled and equal-source interval F1 from per-experiment counts."""
+
+from random import Random
 
 import pytest
 
-from regimex.mixed_scores import MixedIntervalScores, SourceIntervalScore
+from regimex.interval_sampling import SourceCounts, equal_source_interval
+from regimex.mixed_scores import MixedIntervalScores, SourceIntervalScore, interval_macro_f1
 from regimex.paired_scores import compare_interval_scores
+
+
+def test_source_interval_preserves_group_sizes_and_uses_whole_experiments() -> None:
+    rows: list[SourceCounts] = [
+        ("d", "known_direction", [(3, 0, 0), (0, 0, 0), (0, 2, 1)]),
+        ("c", "simulator", [(3, 0, 1), (2, 1, 0), (0, 1, 1)]),
+        ("b", "simulator", [(2**80, 2**81, 1), (0, 1, 1), (0, 0, 0)]),
+        ("a", "simulator", [(0, 0, 1), (1, 0, 1), (0, 0, 0)]),
+        ("e", "known_direction", [(0, 0, 1), (0, 0, 0), (2, 1, 1)]),
+    ]
+    assert equal_source_interval(rows[:-1], seed=729, repetitions=41) is None
+    rng = Random(729)
+    expected = []
+    for _ in range(41):
+        scores = []
+        for group in ((3, 2, 1), (0, 4)):
+            sample = rng.choices(group, k=len(group))
+            counts = [
+                [sum(rows[i][2][direction][j] for i in sample) for j in range(3)]
+                for direction in range(3)
+            ]
+            scores.append(interval_macro_f1(counts))
+        expected.append(sum(scores) / 2)
+    expected.sort()
+    # 41 samples put both 2.5% tails exactly one entry from each end.
+    for order in (rows, rows[::-1]):
+        assert equal_source_interval(order, seed=729, repetitions=41) == (
+            expected[1],
+            expected[-2],
+        )
 
 
 def _evidence(rows: list[dict[str, object]]) -> dict[str, object]:
