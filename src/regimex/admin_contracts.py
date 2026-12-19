@@ -15,7 +15,14 @@ from pydantic import (
 )
 
 from regimex.contracts import MAX_STEPS, Identifier, Seed, StrictModel
-from regimex.data_catalog import DatasetManifest, Partition, ReferenceSet, SplitGroup, content_hash
+from regimex.data_catalog import (
+    DatasetManifest,
+    Partition,
+    ReferenceSet,
+    SnapshotMember,
+    SplitGroup,
+    content_hash,
+)
 from regimex.direction_quality import DirectionQualityEvidence
 from regimex.directions import (
     DEFAULT_ANALYSIS_PROFILE,
@@ -24,6 +31,7 @@ from regimex.directions import (
     DirectionAnnotations,
     ReferencePolicy,
 )
+from regimex.exports import ExportV2
 from regimex.external_evaluations import ExternalEvaluation
 from regimex.external_latency import ExternalLatencyEvidence
 from regimex.history_contracts import DisplayName
@@ -150,6 +158,14 @@ class CatalogBinding(StrictModel):
     snapshot_id: UUID
     source_namespace: Identifier
     split_group: SplitGroup
+
+    def member_for_validated_export(self, export: ExportV2, partition: Partition) -> SnapshotMember:
+        return SnapshotMember.from_validated_export(
+            export,
+            source_namespace=self.source_namespace,
+            split_group=self.split_group,
+            partition=partition,
+        )
 
 
 class DatasetSelection(StrictModel):

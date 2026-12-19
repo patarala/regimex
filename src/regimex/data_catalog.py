@@ -131,6 +131,31 @@ class SnapshotMember(CatalogRecord):
     split_group: SplitGroup
     partition: Partition
 
+    @classmethod
+    def from_validated_export(
+        cls,
+        export: ExportV2,
+        *,
+        source_namespace: str,
+        split_group: SplitGroup,
+        partition: Partition,
+        require_seed: bool = False,
+    ) -> Self:
+        """Reuse grid and digest checks from a freshly sealed or parsed export."""
+        imported_seed_group(export, split_group, require_seed=require_seed)
+        return cls(
+            source_namespace=source_namespace,
+            snapshot_id=export.source.snapshot_id,
+            source_id=export.source.source_id,
+            run_id=export.source.run_id,
+            export_sha256=export.content_sha256,
+            observation_hashes=observation_hashes(export),
+            instrument_ids=tuple(item.instrument_id for item in export.instruments),
+            step_count=export.time_grid.step_count,
+            split_group=split_group,
+            partition=partition,
+        )
+
     def bind_export(self, export: ExportV2) -> SourceSnapshot:
         """Recover a local snapshot only if its export reproduces the reserved membership."""
         snapshot = SourceSnapshot(
@@ -166,19 +191,12 @@ def member_from_validated_snapshot(
     snapshot: SourceSnapshot, partition: Partition, *, require_seed: bool = False
 ) -> SnapshotMember:
     """Derive membership after the caller has validated the full snapshot and export digest."""
-    export = snapshot.export
-    imported_seed_group(export, snapshot.split_group, require_seed=require_seed)
-    return SnapshotMember(
+    return SnapshotMember.from_validated_export(
+        snapshot.export,
         source_namespace=snapshot.source_namespace,
-        snapshot_id=export.source.snapshot_id,
-        source_id=export.source.source_id,
-        run_id=export.source.run_id,
-        export_sha256=export.content_sha256,
-        observation_hashes=observation_hashes(export),
-        instrument_ids=tuple(item.instrument_id for item in export.instruments),
-        step_count=export.time_grid.step_count,
         split_group=snapshot.split_group,
         partition=partition,
+        require_seed=require_seed,
     )
 
 

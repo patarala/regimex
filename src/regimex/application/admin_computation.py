@@ -53,14 +53,13 @@ from regimex.data_catalog import (
     analysis_profile_hash,
     content_hash,
     create_reference_member,
-    create_snapshot_member,
     seal_dataset,
     seal_reference_set,
     validate_evaluation_inputs,
     validate_reference_membership,
 )
 from regimex.directions import DirectionAnnotations, exchange_policy, is_mixed_direction_policy
-from regimex.exports import load_export_v2
+from regimex.exports import ExportV2, load_export_v2
 from regimex.json_input import decode_json
 from regimex.market_export import simulate_export
 from regimex.market_identity import (
@@ -100,9 +99,9 @@ def _path(root: Path, value: JsonValue) -> Path:
     return private_computation_file(root, value, directory="input")
 
 
-def _snapshot_reader(
+def _export_reader(
     dataset: DatasetRecord, context: dict[str, JsonValue], root: Path
-) -> Callable[[SnapshotMember], SourceSnapshot]:
+) -> Callable[[SnapshotMember], ExportV2]:
     # References can be generated one snapshot at a time even for the largest datasets.
     members = dict(zip(dataset.snapshot_ids, dataset.manifest.members, strict=True))
     files: dict[tuple[str, str], Path] = {}
@@ -120,16 +119,14 @@ def _snapshot_reader(
             raise ValueError("Duplicate materialized dataset snapshot.")
         files[key] = _path(root, item["path"])
 
-    def read(member: SnapshotMember) -> SourceSnapshot:
+    def read(member: SnapshotMember) -> ExportV2:
         path = files.get((member.source_namespace, member.snapshot_id))
         if path is None:
             raise ValueError("The materialized input is missing a dataset snapshot.")
         export = load_export_v2(path)
         if export.content_sha256 != member.export_sha256:
             raise ValueError("Materialized export differs from the sealed dataset member.")
-        return SourceSnapshot(
-            source_namespace=member.source_namespace, split_group=member.split_group, export=export
-        )
+        return export
 
     return read
 
@@ -216,10 +213,7 @@ def _generation(spec: GenerationSpec, root: Path, owner: str) -> dict[str, JsonV
             source_namespace=namespace,
             split_group=group,
         )
-        source = SourceSnapshot(
-            source_namespace=namespace, split_group=binding.split_group, export=export
-        )
-        sources.append(create_snapshot_member(source, partition))
+        sources.append(binding.member_for_validated_export(export, partition))
         name = f"output/snapshot-{snapshot_id}.json"
         (root / name).write_bytes(json_bytes(export.model_dump(mode="json")))
         records.append(
@@ -282,19 +276,19 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
         dataset = _parse(context["dataset"], DatasetRecord)
         if dataset.owner_id != owner or dataset.dataset_id != spec.dataset_id:
             raise ValueError("Reference generation requires the selected dataset.")
-        snapshot_reader = _snapshot_reader(dataset, context, root)
+        read_export = _export_reader(dataset, context, root)
         members = []
         documents: list[JsonValue] = []
         (root / "output").mkdir()
         for member in dataset.manifest.members:
             if member.partition != spec.partition:
                 continue
-            source = snapshot_reader(member)
+            export = read_export(member)
             policy = spec.saved_policy
-            grid = SnapshotGrid.from_export(source.export)
+            grid = SnapshotGrid.from_export(export)
             if is_mixed_direction_policy(policy):
-                if source.export.source.source_id == DRIFT_SOURCE_ID:
-                    annotations = drift_annotations(source.export, spec.analysis, policy=policy)
+                if export.source.source_id == DRIFT_SOURCE_ID:
+                    annotations = drift_annotations(export, spec.analysis, policy=policy)
                     annotations.validate_for(grid)
                 else:
                     annotations = annotate(
@@ -330,9 +324,17 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
         return {"references": references.model_dump(mode="json"), "annotations": documents}
     if isinstance(spec, (TrainingSpec, EvaluationSpec)):
         dataset = _parse(context["dataset"], DatasetRecord)
-        snapshot_reader = _snapshot_reader(dataset, context, root)
         if dataset.owner_id != owner or dataset.dataset_id != spec.dataset_id:
             raise ValueError("The materialized dataset differs from the requested dataset.")
+        read_export = _export_reader(dataset, context, root)
+
+        def snapshot_reader(member: SnapshotMember) -> SourceSnapshot:
+            return SourceSnapshot(
+                source_namespace=member.source_namespace,
+                split_group=member.split_group,
+                export=read_export(member),
+            )
+
         sets = [_parse(item, ReferenceSetRecord) for item in _items(context["reference_sets"])]
         annotation_paths: dict[tuple[str, str], Path] = {}
         for raw in _items(context["annotations"]):

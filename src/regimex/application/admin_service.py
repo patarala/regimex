@@ -61,12 +61,10 @@ from regimex.computation_worker import (
 from regimex.contracts import MAX_INPUT_BYTES, StrictModel
 from regimex.data_catalog import (
     ReferencePayload,
-    SourceSnapshot,
     SplitGroup,
     analysis_profile_hash,
     content_hash,
     create_reference_member,
-    create_snapshot_member,
     seal_dataset,
     seal_reference_set,
     validate_evaluation_inputs,
@@ -862,16 +860,7 @@ class AdminService:
         for selection, (snapshot, existing) in zip(spec.members, inputs, strict=True):
             export = self.analysis_service.read_snapshot_export(snapshot)
             binding = self._import_binding(snapshot, export, selection.split_group, existing)
-            members.append(
-                create_snapshot_member(
-                    SourceSnapshot(
-                        source_namespace=binding.source_namespace,
-                        split_group=binding.split_group,
-                        export=export,
-                    ),
-                    selection.partition,
-                )
-            )
+            members.append(binding.member_for_validated_export(export, selection.partition))
             bindings.append(binding)
         record = DatasetRecord(
             dataset_id=spec.dataset_id,

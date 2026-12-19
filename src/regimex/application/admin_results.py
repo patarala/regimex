@@ -36,9 +36,7 @@ from regimex.contracts import MAX_INPUT_BYTES, StrictModel
 from regimex.data_catalog import (
     ReferenceMember,
     SnapshotMember,
-    SourceSnapshot,
     content_hash,
-    member_from_validated_snapshot,
     validate_reference_membership,
 )
 from regimex.directions import (
@@ -189,17 +187,7 @@ class AdminResultCommitter:
         ):
             raise ValueError("generated snapshot differs from its pinned generator version")
         source.check_export(export)
-        if (
-            member_from_validated_snapshot(
-                SourceSnapshot(
-                    source_namespace=binding.source_namespace,
-                    split_group=binding.split_group,
-                    export=export,
-                ),
-                member.partition,
-            )
-            != member
-        ):
+        if binding.member_for_validated_export(export, member.partition) != member:
             raise ValueError("generated snapshot differs from sealed dataset membership")
         return _VerifiedSnapshot(binding, path, object_sha256, size_bytes)
 

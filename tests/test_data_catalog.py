@@ -88,6 +88,53 @@ def snapshot(index: int, *, instrument_count: int = 1) -> SourceSnapshot:
     )
 
 
+def test_snapshot_membership_revalidates_copied_observations() -> None:
+    original = snapshot(1)
+    first, *others = original.export.observations
+    copied = original.export.model_copy(
+        update={"observations": (first.model_copy(update={"best_bid": -1.0}), *others)}
+    )
+    with pytest.raises(ValidationError):
+        create_snapshot_member(original.model_copy(update={"export": copied}), "train")
+
+
+def test_generation_reuses_verified_exports_for_membership(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    pytest.importorskip("numpy")
+    from regimex import exports
+    from regimex.admin_contracts import CatalogBinding, GenerationSpec, RawGenerationPlan
+    from regimex.application.admin_computation import compute
+    from regimex.market_identity import DRIFT_VERSION, MIXED_RECIPE_VERSION
+
+    spec = GenerationSpec(
+        dataset_id="mixed",
+        drift_generator_version=DRIFT_VERSION,
+        mixed_recipe_version=MIXED_RECIPE_VERSION,
+        plan=RawGenerationPlan(
+            seed=19, experiment_count=6, step_count=64, population="exchange_and_drift"
+        ),
+    )
+    with patch.object(
+        exports, "export_content_sha256", wraps=exports.export_content_sha256
+    ) as hash_export:
+        result = compute({"owner_id": "admin", "spec": spec.model_dump(mode="json")}, tmp_path)
+    # Sealing computes and checks a digest. Catalog membership needs neither pass again.
+    assert hash_export.call_count <= 2 * spec.plan.experiment_count
+    manifest = DatasetManifest.model_validate_json(json.dumps(result["manifest"]))
+    records = result["snapshots"]
+    assert isinstance(records, list)
+    for member, record in zip(manifest.members, records, strict=True):
+        assert isinstance(record, dict)
+        binding = CatalogBinding.model_validate_json(json.dumps(record["binding"]))
+        snapshot = SourceSnapshot(
+            source_namespace=binding.source_namespace,
+            split_group=binding.split_group,
+            export=exports.load_export_v2(tmp_path / str(record["path"])),
+        )
+        assert create_snapshot_member(snapshot, member.partition) == member
+
+
 def annotations(
     source: SourceSnapshot, *, human: bool = False, direction: Direction = Direction.GROWTH
 ) -> DirectionAnnotations:
