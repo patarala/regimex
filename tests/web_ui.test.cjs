@@ -237,7 +237,8 @@ test("closing selection in another tab retires the reviewed inventory", async ()
   assert.equal(get("preparation-attest").checked, false);
 });
 
-async function workspace(count = 45, {href = "http://localhost/", holdHistory = false, sessionStorage, abortSignal = AbortSignal} = {}) {
+async function workspace(count = 45, {href = "http://localhost/", holdHistory = false, holdWorkspace = false,
+  sessionStorage, abortSignal = AbortSignal} = {}) {
   const elements = new Map();
   for (const tag of markup.matchAll(/<[^>]+\bid="([^"]+)"[^>]*>/g)) {
     const node = new Element();
@@ -298,6 +299,13 @@ async function workspace(count = 45, {href = "http://localhost/", holdHistory = 
     }
     return [...grouped.values()];
   }
+  const usage = {used_bytes: 1024, reserved_bytes: 0, limit_bytes: 1024 ** 3, available_bytes: 1024 ** 3 - 1024};
+  const firstPage = () => ({
+    experiments: {items: groups().slice(0, 21), offset: 0},
+    models: {items: models.slice(0, 51), active_model_version_id: state.activeModelId, offset: 0},
+    storage: usage,
+    deletions: {items: [], offset: 0},
+  });
   let timerId = 0;
   const context = {
     document: Object.assign(new Element(), {getElementById: get, createElement: () => new Element()}),
@@ -316,10 +324,12 @@ async function workspace(count = 45, {href = "http://localhost/", holdHistory = 
       }};
       calls.push(call);
       if (url === "/api/v1/session" && !state.holdSession) call.reply(session);
+      else if (url === "/api/v1/workspace" && !holdWorkspace) {
+        if (holdHistory) call.reply({error: {message: "Older service."}}, 404);
+        else call.reply(firstPage());
+      }
       else if (url.startsWith("/api/v1/deletions?") && !state.holdDeletions) call.reply({items: []});
-      else if (url === "/api/v1/storage" && !state.holdStorage) call.reply({
-        used_bytes: 1024, reserved_bytes: 0, limit_bytes: 1024 ** 3, available_bytes: 1024 ** 3 - 1024,
-      });
+      else if (url === "/api/v1/storage" && !state.holdStorage) call.reply(usage);
       else if (url.startsWith("/api/v1/models?") && !state.holdModels) {
         const query = new URL(url, location.href).searchParams;
         assert.equal(query.get("published_only"), "true");
@@ -344,7 +354,7 @@ async function workspace(count = 45, {href = "http://localhost/", holdHistory = 
   };
   await loadWorkspace(context);
   return {
-    get, calls, state, location, window, document: context.document, timers, items, models, groups,
+    get, calls, state, location, window, document: context.document, timers, items, models, groups, firstPage,
     select: (index) => get("history-list").children[index].children[0].click(),
     pending: (url) => {
       const call = calls.find((item) => item.url === url && !item.settled);
@@ -1215,7 +1225,49 @@ test("a history outage leaves the saved analysis open and refresh recovers the l
   assert.equal(ui.get("history-list").children.length, 1);
 });
 
-test("cold navigation loads panels one at a time and an unavailable panel does not block the rest", async () => {
+test("the first visit checks all four panels in one request and subsequent pages use the list API", async () => {
+  const ui = await workspace(32);
+  await flush();
+  assert.deepEqual(ui.calls.map(call => call.url), ["/api/v1/session", "/api/v1/workspace"]);
+  assert.equal(ui.rows().length, 20);
+  assert.ok(ui.get("upload-model").children.length > 1);
+  assert.match(ui.get("storage-usage").textContent, /1 KiB/);
+  assert.equal(ui.get("pending-deletions-next").disabled, true);
+  await ui.get("history-next").click();
+  await flush();
+  assert.equal(ui.calls.at(-1).url, "/api/v1/experiments?limit=21&offset=20");
+  assert.equal(ui.rows().length, 12);
+});
+
+test("a late first page cannot displace fresher history or storage values", async () => {
+  const ui = await workspace(1, {holdWorkspace: true});
+  await flush();
+  const snapshot = ui.pending("/api/v1/workspace");
+  const older = ui.firstPage();
+  older.storage = {...older.storage, used_bytes: 0, available_bytes: older.storage.limit_bytes};
+  older.experiments.items = [];
+  await ui.get("refresh-analyses").click();
+  await flush();
+  snapshot.reply(older);
+  await flush();
+  assert.equal(ui.rows().length, 1);
+  assert.match(ui.get("storage-usage").textContent, /1 KiB/);
+  assert.ok(ui.get("upload-model").children.length > 1);
+});
+
+test("a capacity rejection does not start four more panel reads", async () => {
+  const ui = await workspace(1, {holdWorkspace: true});
+  await flush();
+  ui.pending("/api/v1/workspace").reply({error: {message: "Try later.", code: "capacity_limit"}}, 503);
+  await flush();
+  assert.deepEqual(ui.calls.map(call => call.url), ["/api/v1/session", "/api/v1/workspace"]);
+  assert.equal(ui.get("history-error").hidden, false);
+  await ui.get("refresh-analyses").click();
+  await flush();
+  assert.equal(ui.rows().length, 1);
+});
+
+test("an older service loads panels in order and an unavailable panel does not block the rest", async () => {
   const ui = await workspace(1, {holdHistory: true});
   await flush();
   ui.state.holdModels = ui.state.holdStorage = ui.state.holdDeletions = true;
@@ -1223,7 +1275,8 @@ test("cold navigation loads panels one at a time and an unavailable panel does n
   const models = "/api/v1/models?published_only=true&limit=51&offset=0";
   const storage = "/api/v1/storage";
   const deletions = "/api/v1/deletions?limit=21&offset=0";
-  const calls = () => ui.calls.map(call => call.url).filter(url => url !== "/api/v1/session");
+  assert.deepEqual(ui.calls.slice(0, 2).map(call => call.url), ["/api/v1/session", "/api/v1/workspace"]);
+  const calls = () => ui.calls.slice(2).map(call => call.url);
   assert.deepEqual(calls(), [history]);
   await ui.window.emit("focus");
   [...ui.timers.values()].find(callback => callback.delay === 80)();
@@ -3338,23 +3391,27 @@ test("returning to Analyses reuses recent data and refreshes the catalog after p
   let active = "old";
   const session = {value: {principal: {owner_id: "owner", role: "admin"}}, epoch: 1, json: async path => {
     calls.push(path);
-    if (path.includes("/models?")) return {items: [{model_version_id: active}], active_model_version_id: active};
-    if (path.endsWith("/storage")) return {used_bytes: 0, reserved_bytes: 0, limit_bytes: 100, available_bytes: 100};
+    const models = {items: [{model_version_id: active}], active_model_version_id: active};
+    const storage = {used_bytes: 0, reserved_bytes: 0, limit_bytes: 100, available_bytes: 100};
+    if (path.endsWith("/workspace")) return {experiments: {items: []}, models, storage, deletions: {items: []}};
+    if (path.includes("/models?")) return models;
+    if (path.endsWith("/storage")) return storage;
     return {items: []};
   }};
-  const deletion = {load() {}, close() {}};
+  const deletion = {loadFirst() {}, load() {}, close() {}};
   const analysis = createAnalysisWorkspace({session, deletion, isOpen: () => true, uuid: /./});
   await analysis.show(url);
   await flush();
   analysis.close();
   await analysis.show(url);
-  assert.equal(calls.filter(path => path.includes("/models?")).length, 1);
+  assert.deepEqual(calls, ["/api/v1/workspace"]);
+  assert.ok(get("upload-model").children.some(option => String(option.textContent).includes("Default · old")));
   analysis.close();
   active = "new";
   now += 6000;
   await analysis.show(url);
   await flush();
-  assert.equal(calls.filter(path => path.includes("/models?")).length, 2);
+  assert.equal(calls.filter(path => path.includes("/models?")).length, 1);
   assert.ok(get("upload-model").children.some(option => String(option.textContent).includes("Default · new")));
   active = "published";
   await analysis.refreshModels();

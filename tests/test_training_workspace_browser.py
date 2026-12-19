@@ -129,6 +129,10 @@ class TrainingAPI:
             return
         path = url.path.removeprefix("/api/v1/")
         self.pages.append(path)
+        if path == "workspace":
+            # Individual panel routes can be stubbed independently on this API version.
+            route.fulfill(status=404, json={"error": {"message": "Unknown route."}})
+            return
         if route.request.method == "POST":
             self.post(route, path)
             return

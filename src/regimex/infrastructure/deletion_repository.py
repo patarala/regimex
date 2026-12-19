@@ -669,24 +669,30 @@ class DeletionRepository:
         )
         with source() as connection:
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            self.authorize(connection, principal)
             yield connection
 
     def receipt(self, principal: Principal, plan_id: UUID) -> DeletionReceipt:
         with self._receipt_transaction(principal) as connection:
+            self.authorize(connection, principal)
             return self._receipt(connection, principal, plan_id)
 
     def list_pending(
         self, principal: Principal, *, limit: int = 50, offset: int = 0
     ) -> tuple[DeletionReceipt, ...]:
-        self.database._page(limit, offset)
         with self._receipt_transaction(principal) as connection:
-            clause, parameters = self._scope(principal)
-            rows = connection.execute(
-                "SELECT plan_id FROM regimex_deletion_plans WHERE applied_at IS NOT NULL "
-                "AND completed_at IS NULL AND "
-                + clause
-                + " ORDER BY created_at DESC,plan_id DESC LIMIT %s OFFSET %s",
-                [*parameters, limit, offset],
-            ).fetchall()
-            return tuple(self._receipt(connection, principal, cast(UUID, row[0])) for row in rows)
+            return self.pending_page(connection, principal, limit=limit, offset=offset)
+
+    def pending_page(
+        self, connection: Connection, principal: Principal, *, limit: int, offset: int
+    ) -> tuple[DeletionReceipt, ...]:
+        self.database._page(limit, offset)
+        self.authorize(connection, principal)
+        clause, parameters = self._scope(principal)
+        rows = connection.execute(
+            "SELECT plan_id FROM regimex_deletion_plans WHERE applied_at IS NOT NULL "
+            "AND completed_at IS NULL AND "
+            + clause
+            + " ORDER BY created_at DESC,plan_id DESC LIMIT %s OFFSET %s",
+            [*parameters, limit, offset],
+        ).fetchall()
+        return tuple(self._receipt(connection, principal, cast(UUID, row[0])) for row in rows)

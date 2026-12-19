@@ -31,6 +31,8 @@ from regimex.history_contracts import (
     ExperimentName,
     ExperimentNameUpdate,
     ExperimentSummary,
+    WorkspaceLimits,
+    WorkspaceSummary,
     validate_display_name,
 )
 from regimex.infrastructure.history_repository import HistoryRepository
@@ -294,6 +296,9 @@ class AnalysisService:
 
     def storage_usage(self, principal: Principal) -> StorageUsage:
         return self.storage_quotas.owner_usage(principal)
+
+    def workspace(self, principal: Principal, limits: WorkspaceLimits) -> WorkspaceSummary:
+        return HistoryRepository(self.repository).workspace(principal, limits, self.storage_quotas)
 
     def integration_storage_usage(self, principal: Principal, integration_id: UUID) -> StorageUsage:
         return self.storage_quotas.integration_usage(principal, integration_id)

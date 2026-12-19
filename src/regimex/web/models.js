@@ -74,7 +74,7 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
     }
   }
 
-  async function loadModels(offset = 0, background = false) {
+  async function loadModels(offset = 0, background = false, read = session.json) {
     const workspace = session.epoch;
     const generation = ++modelGeneration;
     modelsLoading = true;
@@ -84,7 +84,7 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
       updateActions();
     }
     try {
-      const data = await session.json(`/api/v1/models?published_only=true&limit=${MODEL_PAGE_SIZE + 1}&offset=${offset}`);
+      const data = await read(`/api/v1/models?published_only=true&limit=${MODEL_PAGE_SIZE + 1}&offset=${offset}`);
       if (workspace !== session.epoch || generation !== modelGeneration || !session.value) return;
       const ids = data?.items?.map(model => model?.model_version_id);
       if (!Array.isArray(ids) || ids.length > MODEL_PAGE_SIZE + 1 ||
@@ -140,6 +140,7 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
   function refresh(background = false) {
     if (!modelsLoading) return loadModels(modelOffset, background);
   }
-  return {reset, load: loadModels, refresh, fillSelect: fillModelSelect, updateActions,
+  return {reset, load: loadModels, loadFirst: read => loadModels(0, false, read),
+    refresh, fillSelect: fillModelSelect, updateActions,
     selected: selectedModel, get ready() { return modelsReady; }};
 }

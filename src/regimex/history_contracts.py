@@ -1,13 +1,16 @@
 """Editable display names and grouped experiment history."""
 
 import unicodedata
+from dataclasses import dataclass
 from typing import Annotated
 from uuid import UUID
 
 from pydantic import AfterValidator, AwareDatetime, Field, TypeAdapter
 
 from regimex.contracts import MAX_STEPS, Identifier, StrictModel
-from regimex.service_contracts import AnalysisSummary
+from regimex.deletion_contracts import DeletionReceipt
+from regimex.service_contracts import AnalysisSummary, ModelRecord
+from regimex.storage_contracts import StorageUsage
 
 
 def _readable_name(value: str) -> str:
@@ -58,3 +61,21 @@ class ExperimentMetadata(StrictModel):
 
 class ExperimentSummary(ExperimentMetadata):
     latest_analysis: AnalysisSummary | None
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceLimits:
+    """Include one extra item per page so the browser can offer Next."""
+
+    experiments: int = 21
+    models: int = 51
+    deletions: int = 21
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceSummary:
+    experiments: tuple[ExperimentSummary, ...]
+    models: tuple[ModelRecord, ...]
+    active_model_version_id: str | None
+    storage: StorageUsage
+    deletions: tuple[DeletionReceipt, ...]

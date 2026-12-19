@@ -8,6 +8,54 @@ from test_offline_report_browser import browser as browser
 from test_training_workspace_browser import ORIGIN, PREVIOUS, RUN_ID, TrainingAPI
 
 
+def test_workspace_opens_from_one_snapshot_and_refreshes_panels_independently(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page()
+    api = TrainingAPI(role="user")
+    page.route(ORIGIN + "/**", api.dispatch)
+    experiment = {
+        "snapshot_id": str(UUID(int=81)),
+        "run_id": "morning",
+        "display_name": "Morning session",
+        "instrument_ids": ["BTC/USD"],
+        "created_at": "2026-03-03T08:13:27Z",
+        "analysis_count": 0,
+        "matching_analysis_count": 0,
+    }
+    summary = {
+        "experiments": {"items": [experiment], "offset": 0},
+        "models": {
+            "items": [{"model_version_id": "new-model"}],
+            "active_model_version_id": "new-model",
+        },
+        "storage": {
+            "used_bytes": 2048,
+            "limit_bytes": 4096,
+            "available_bytes": 2048,
+            "reserved_bytes": 0,
+        },
+        "deletions": {"items": []},
+    }
+    page.route("**/api/v1/workspace", lambda r: r.fulfill(json=summary))
+    try:
+        page.goto(ORIGIN)
+        expect(page.locator("#history-list")).to_contain_text("Morning session")
+        expect(page.locator("#upload-model")).to_contain_text("new-model")
+        expect(page.locator("#storage-usage")).to_contain_text("2 KiB")
+        panels = {"experiments", "models", "storage", "deletions"}
+        assert panels.isdisjoint(api.pages)
+        with (
+            page.expect_response("**/api/v1/deletions?*"),
+            page.expect_response("**/api/v1/models?*"),
+        ):
+            page.get_by_role("button", name="Refresh", exact=True).click()
+        expect(page.locator("#history-empty")).to_be_visible()
+        expect(page.locator("#storage-usage")).not_to_contain_text("2 KiB")
+        assert panels.issubset(api.pages)
+    finally:
+        page.close()
+
+
 def test_tab_order_follows_the_analysis_layout_after_resize(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     page = browser.new_page(viewport={"width": 1280, "height": 720})
@@ -323,7 +371,9 @@ def test_unconfirmed_analyses_stay_identifiable_on_a_phone(browser: Any) -> None
     try:
         for analysis in (first, second):
             page.goto(f"{ORIGIN}/?analysis={analysis}")
-            page.get_by_role("button", name="Run again").press("Enter")
+            rerun = page.get_by_role("button", name="Run again")
+            expect(rerun).to_be_enabled()
+            rerun.press("Enter")
             expect(page.locator("#job-guidance")).to_contain_text("Could not connect")
         page.goto(ORIGIN)
         resume = page.get_by_role("button", name="Resume analysis")
@@ -462,8 +512,10 @@ def test_rerun_survives_a_visit_to_training_during_submission(
     page.route("**/weights/deletion-preview", lambda r: r.fulfill(status=409, json={}))
     try:
         page.goto(f"{ORIGIN}/?analysis={first}")
+        rerun = page.get_by_role("button", name="Run again")
+        expect(rerun).to_be_enabled()
         with page.expect_request(ORIGIN + "/api/v1/analyses"):
-            page.get_by_role("button", name="Run again").press("Enter")
+            rerun.press("Enter")
         page.get_by_role("link", name="Training", exact=True).press("Enter")
         expect(page).to_have_url(f"{ORIGIN}/training/{RUN_ID}")
         if return_before_ack:

@@ -824,17 +824,30 @@ class DatabaseRepository:
     def model_catalog(
         self, principal: Principal, *, limit: int, offset: int, published_only: bool
     ) -> tuple[tuple[ModelRecord, ...], str | None]:
+        with self.read_connection(single_statement=True) as connection:
+            return self.model_catalog_page(
+                connection, principal, limit=limit, offset=offset, published_only=published_only
+            )
+
+    def model_catalog_page(
+        self,
+        connection: read_sessions.Connection,
+        principal: Principal,
+        *,
+        limit: int,
+        offset: int,
+        published_only: bool,
+    ) -> tuple[tuple[ModelRecord, ...], str | None]:
         self._page(limit, offset)
         page = _visible_models(published_only=published_only or principal.role != "admin")
         active = _visible_models(published_only=principal.role != "admin", active_only=True)
-        with self.read_connection(single_statement=True) as connection:
-            rows = connection.execute(
-                f"SELECT false AS active, page.* FROM ({page} ORDER BY model_version_id "
-                f"LIMIT %s OFFSET %s) page UNION ALL "
-                f"SELECT true, current.* FROM ({active}) current "
-                "ORDER BY active, model_version_id",
-                (limit, offset),
-            ).fetchall()
+        rows = connection.execute(
+            f"SELECT false AS active, page.* FROM ({page} ORDER BY model_version_id "
+            f"LIMIT %s OFFSET %s) page UNION ALL "
+            f"SELECT true, current.* FROM ({active}) current "
+            "ORDER BY active, model_version_id",
+            (limit, offset),
+        ).fetchall()
         items = []
         active_version = None
         for row in rows:

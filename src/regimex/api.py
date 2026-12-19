@@ -32,6 +32,7 @@ from regimex.application.service import snapshot_bytes
 from regimex.application.snapshot_upload import SnapshotUpload
 from regimex.auth_contracts import MAX_LOGIN_BYTES, ExternalIdentifier
 from regimex.contracts import MAX_INPUT_BYTES, Identifier, StrictModel
+from regimex.deletion_api import DeletionAPIService, DeletionPage, install_deletion_routes
 from regimex.diagnostic_contracts import QueueStatus
 from regimex.exports import ExportV2
 from regimex.history_contracts import (
@@ -39,6 +40,8 @@ from regimex.history_contracts import (
     ExperimentName,
     ExperimentNameUpdate,
     ExperimentSummary,
+    WorkspaceLimits,
+    WorkspaceSummary,
 )
 from regimex.http_json import json_body, json_body_schema, parsed_json_body
 from regimex.infrastructure.object_store import ObjectIntegrityError
@@ -70,7 +73,6 @@ if TYPE_CHECKING:
     from regimex.admin_api import AdminAPIService
     from regimex.application.auth import AuthService
     from regimex.benchmark_api import BenchmarkAPIService
-    from regimex.deletion_api import DeletionAPIService
 
 
 class AnalysisAPIService(Protocol):
@@ -83,6 +85,8 @@ class AnalysisAPIService(Protocol):
     def get_service_status(self, principal: Principal) -> QueueStatus: ...
 
     def storage_usage(self, principal: Principal) -> StorageUsage: ...
+
+    def workspace(self, principal: Principal, limits: WorkspaceLimits) -> WorkspaceSummary: ...
 
     def integration_storage_usage(
         self, principal: Principal, integration_id: UUID
@@ -237,6 +241,13 @@ class ModelPage(StrictModel):
     limit: int
     offset: int
     active_model_version_id: str | None = None
+
+
+class WorkspaceView(StrictModel):
+    experiments: ExperimentPage
+    models: ModelPage
+    storage: StorageUsage
+    deletions: DeletionPage
 
 
 class ArchitecturePage(StrictModel):
@@ -528,6 +539,17 @@ def _analysis(record: AnalysisSummary, *, prefix: str = "/api/v1") -> AnalysisVi
     )
 
 
+def _experiment(item: ExperimentSummary, *, prefix: str) -> ExperimentView:
+    return ExperimentView.model_validate(
+        {
+            **item.model_dump(exclude={"latest_analysis"}),
+            "latest_analysis": (
+                _analysis(item.latest_analysis, prefix=prefix) if item.latest_analysis else None
+            ),
+        }
+    )
+
+
 def _model(record: ModelRecord) -> ModelView:
     return ModelView(
         model_version_id=record.model_version_id,
@@ -609,7 +631,7 @@ def create_app(
     """Create an app over configured persistence; startup never auto-migrates."""
     app = _API(
         title="Regimex analysis API",
-        version="1.0",
+        version="1.1",
         lifespan=lifespan,
         description=(
             "Upload a completed schema-2.1 snapshot, submit a saved-model analysis with an "
@@ -877,19 +899,7 @@ def create_app(
     ) -> ExperimentPage:
         items = service.list_experiments(identity, limit=limit, offset=offset, q=q, state=state)
         return ExperimentPage(
-            items=tuple(
-                ExperimentView.model_validate(
-                    {
-                        **item.model_dump(exclude={"latest_analysis"}),
-                        "latest_analysis": (
-                            None
-                            if item.latest_analysis is None
-                            else _analysis(item.latest_analysis, prefix=_prefix(identity))
-                        ),
-                    }
-                )
-                for item in items
-            ),
+            items=tuple(_experiment(item, prefix=_prefix(identity)) for item in items),
             limit=limit,
             offset=offset,
         )
@@ -1004,9 +1014,31 @@ def create_app(
         raise NotFound
 
     if deletion_service is not None:
-        from regimex.deletion_api import install_deletion_routes
-
         install_deletion_routes(app, deletion_service, authenticate=principal)
+
+        @app.get("/api/v1/workspace")
+        def workspace(identity: Identity) -> WorkspaceView:
+            """Load the first Analyses pages together for a user or an administrator."""
+            limits = WorkspaceLimits()
+            summary = service.workspace(identity, limits)
+            return WorkspaceView(
+                experiments=ExperimentPage(
+                    items=tuple(
+                        _experiment(item, prefix=_prefix(identity)) for item in summary.experiments
+                    ),
+                    limit=limits.experiments,
+                    offset=0,
+                ),
+                models=ModelPage(
+                    items=tuple(_model(item) for item in summary.models),
+                    active_model_version_id=summary.active_model_version_id,
+                    limit=limits.models,
+                    offset=0,
+                ),
+                storage=summary.storage,
+                deletions=DeletionPage(items=summary.deletions, limit=limits.deletions, offset=0),
+            )
+
     if admin_service is not None:
         from regimex.admin_api import install_admin_routes
 

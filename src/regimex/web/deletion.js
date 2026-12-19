@@ -303,14 +303,14 @@ export function createDeletion({session, onApplied}) {
     return check(value);
   }
 
-  async function load(page = offset, fallback = Math.max(0, page - PAGE_SIZE)) {
+  async function load(page = offset, fallback = Math.max(0, page - PAGE_SIZE), read = session.json) {
     if (!session.value) return;
     const epoch = session.epoch;
     const request = ++listRequest;
     const active = () => session.value && epoch === session.epoch && request === listRequest;
     $("pending-deletions-previous").disabled = $("pending-deletions-next").disabled = true;
     try {
-      const data = await session.json(`${ROOT}?limit=${PAGE_SIZE + 1}&offset=${page}`);
+      const data = await read(`${ROOT}?limit=${PAGE_SIZE + 1}&offset=${page}`);
       if (!active()) return;
       if (!Array.isArray(data?.items) || data.items.length > PAGE_SIZE + 1 ||
           (data.offset != null && data.offset !== page) ||
@@ -381,5 +381,5 @@ export function createDeletion({session, onApplied}) {
   $("pending-deletions-refresh").addEventListener("click", () => { void load(); });
   $("pending-deletions-previous").addEventListener("click", () => { void load(Math.max(0, offset - PAGE_SIZE)); });
   $("pending-deletions-next").addEventListener("click", () => { void load(offset + PAGE_SIZE); });
-  return {open, showReceipt, close, reset, load};
+  return {open, showReceipt, close, reset, load, loadFirst: read => load(0, 0, read)};
 }

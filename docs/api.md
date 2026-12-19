@@ -109,11 +109,19 @@ acceptance.
 | `GET /analyses/{id}/comparison?other=ANALYSIS_UUID` | Offline HTML comparison of two successful analyses |
 | `GET /analyses` | Owned history, newest first, with `limit`/`offset` |
 | `GET /experiments` | Owned history grouped by saved snapshot, with `limit`/`offset` |
+| `GET /workspace` | The first Analyses page for a signed-in user |
 | `PATCH /experiments/{snapshot_id}/name` | Rename an experiment with a revision check |
 | `GET /service-status` | Current analysis-queue availability for signed-in users |
 | `GET /storage` | The authenticated owner's storage usage and limit |
 
 ### Storage and history
+
+`GET /workspace` reads four panels from one database snapshot. The response
+contains `experiments` (up to 21), `models` (up to 51 published versions plus
+the active version ID), `storage` and `deletions` (up to 21 pending receipts).
+Each field has the same shape as its individual endpoint. The extra item on
+each list tells the browser whether another page exists. Use the individual
+endpoints for filters and later pages. Integration keys cannot read this view.
 
 `GET /storage` returns `used_bytes`, `reserved_bytes`, `limit_bytes` and
 `available_bytes`. The last value is the owner's remaining object quota.

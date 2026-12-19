@@ -119,7 +119,12 @@ class StorageQuotaRepository:
 
     def owner_usage(self, principal: Principal) -> StorageUsage:
         with self.database.read_connection(single_statement=True) as connection:
-            return self._usage(connection, principal.owner_id, self.max_owner_storage_bytes)
+            return self.owner_usage_in(connection, principal)
+
+    def owner_usage_in(
+        self, connection: psycopg.Connection[tuple[object, ...]], principal: Principal
+    ) -> StorageUsage:
+        return self._usage(connection, principal.owner_id, self.max_owner_storage_bytes)
 
     def integration_usage(self, principal: Principal, integration_id: UUID) -> StorageUsage:
         self.database._admin(principal)

@@ -44,7 +44,7 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
     $("history-list").replaceChildren();
   }
 
-  async function history(offset = historyPendingOffset ?? historyOffset,
+  async function history(offset = historyPendingOffset ?? historyOffset, read = session.json,
     fallback = Math.max(0, offset - HISTORY_PAGE_SIZE)) {
     pageRequest?.abort();
     const request = new AbortController();
@@ -61,7 +61,7 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
       const query = new URLSearchParams({limit: HISTORY_PAGE_SIZE + 1, offset});
       if (historyQuery) query.set("q", historyQuery);
       if (historyState) query.set("state", historyState);
-      const data = await session.json(`/api/v1/experiments?${query}`, {signal: request.signal});
+      const data = await read(`/api/v1/experiments?${query}`, {signal: request.signal});
       if (!current()) return;
       if (!Array.isArray(data?.items) || data.items.length > HISTORY_PAGE_SIZE + 1 ||
           (data.offset != null && data.offset !== offset) || !data.items.every(validExperiment) ||
@@ -69,7 +69,7 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
         throw new Error("The service returned an inconsistent experiment list. Refresh to try again.");
       const items = data.items.slice(0, HISTORY_PAGE_SIZE);
       // Removing the final item can empty a page. Try its neighbor, then the first page.
-      if (!items.length && offset > 0) return history(fallback, 0);
+      if (!items.length && offset > 0) return history(fallback, session.json, 0);
       if (offset !== historyOffset) $("history-list").scrollTop = 0;
       historyOffset = offset;
       historyHasMore = data.items.length > HISTORY_PAGE_SIZE;
@@ -108,8 +108,8 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
 
   // Renaming needs to detect a failed refresh before accepting another edit.
   // Other callers display the error in this panel and keep the analysis open.
-  function load(offset) {
-    return history(offset).catch(() => {});
+  function load(offset, read) {
+    return history(offset, read).catch(() => {});
   }
 
   function labelExperiments() {
@@ -196,6 +196,6 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
   $("history-next").addEventListener("click", () =>
     load(historyOffset + HISTORY_PAGE_SIZE),
   );
-  return {reset, load, refresh, update: updateHistory, markSelected: markSelectedHistory,
-    refreshAfterDeletion};
+  return {reset, load, loadFirst: read => load(0, read), refresh, update: updateHistory,
+    markSelected: markSelectedHistory, refreshAfterDeletion};
 }

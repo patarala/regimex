@@ -32,6 +32,8 @@ DELEGATED_OPERATIONS: dict[tuple[str, str], IntegrationScope] = {
 
 def required_scopes(method: str, route: str) -> tuple[IntegrationScope, ...]:
     """Resolve capabilities for a matched public or delegated route."""
+    if route == "/api/v1/workspace":
+        raise Forbidden("The workspace is unavailable to integration credentials.")
     if method == "POST" and route == "/api/v1/integration/analysis-intake":
         return ("upload", "analyze")
     if method == "HEAD":

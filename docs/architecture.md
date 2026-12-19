@@ -152,6 +152,9 @@ while running the model. It closes the connection when the attempt ends.
 The API bounds its active requests, waiting requests and open connections. It
 keeps separate capacity for readiness checks and reuses PostgreSQL connections
 for reads. Each request still checks ownership and session revocation.
+The first Analyses visit loads history, published models, storage and pending
+deletions in one read-only, repeatable-read transaction. Subsequent requests
+can update each panel independently.
 At HTTP capacity it can return `503` with `Retry-After`. A `429` on job
 submission can mean the owner or integration has filled its queue quota. An
 owner with a free slot may still wait behind other owners’ jobs. [Request and queue limits](access.md#request-and-queue-limits)

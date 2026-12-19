@@ -44,6 +44,7 @@ export const options = {
     workspace_previews_verified: [`count==${owners + writers}`],
     workspace_read_ms: ["p(95)<1000"],
     workspace_cold_open_ms: ["p(95)<5000"],
+    "workspace_read_ms{name:workspace}": ["p(95)<1000"],
     "workspace_read_ms{name:experiments}": ["p(95)<1000"],
     "workspace_read_ms{name:history}": ["p(95)<1000"],
     "workspace_read_ms{name:status}": ["p(95)<1000"],
@@ -135,8 +136,8 @@ function readResult(user, job, reference, fetchPlotly = false) {
   previews.add(1);
 }
 
-function experiments(user, latest, count) {
-  const entries = request(user, "experiments", "/experiments?limit=21&offset=0").json().items;
+function checkExperiments(page, user, latest, count) {
+  const entries = page?.items;
   const item = entries?.[0];
   if (!Array.isArray(entries) || entries.length !== 1 || item.snapshot_id !== user.snapshot ||
       item.source_id !== input.source.source_id || item.run_id !== input.source.run_id ||
@@ -153,14 +154,10 @@ function openWorkspace(user, anchor) {
     if (session.principal?.owner_id !== user.owner || session.principal.role !== "user" ||
         session.csrf_token !== user.csrf) fail("The browser session belongs to a different owner");
   });
-  // The home screen loads history first. Its secondary panels share a single
-  // request lane so a wave of arriving users cannot fan out four API calls each.
-  experiments(user, anchor, 1);
-  const models = request(user, "models", "/models?published_only=true&limit=51&offset=0").json();
-  const storage = request(user, "storage", "/storage").json();
-  const deletions = request(user, "deletions", "/deletions?limit=21&offset=0").json();
-  if (!(storage.used_bytes > 0) || !Array.isArray(deletions.items) || deletions.items.length ||
-      models.active_model_version_id !== model || !models.items?.some(item => item.model_version_id === model &&
+  const { experiments, models, storage, deletions } = request(user, "workspace", "/workspace").json();
+  checkExperiments(experiments, user, anchor, 1);
+  if (!(storage?.used_bytes > 0) || !Array.isArray(deletions?.items) || deletions.items.length ||
+      models?.active_model_version_id !== model || !models.items?.some(item => item.model_version_id === model &&
         item.bundle_sha256 === expectedBundle && item.inference_policy_sha256 === expectedPolicy)) {
     fail("Cold workspace panels differ from the prepared data");
   }
@@ -175,7 +172,8 @@ function analysisRows(user, jobs) {
 
 function history(user, anchor, current) {
   const jobs = current ? [current, anchor] : [anchor];
-  experiments(user, jobs[0], jobs.length);
+  const page = request(user, "experiments", "/experiments?limit=21&offset=0").json();
+  checkExperiments(page, user, jobs[0], jobs.length);
   analysisRows(user, jobs);
 }
 

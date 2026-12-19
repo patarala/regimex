@@ -73,17 +73,37 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
   async function loadInitialPanels() {
     const epoch = session.epoch;
     initialRead = epoch;
-    try {
-      // Each panel displays its own errors. Keep the two actions users need first:
-      // opening a saved experiment and starting an analysis with a published model.
-      for (const load of [history.load, models.load, storage.load, deletion.load]) {
-        if (initialRead !== epoch) return;
-        if (!isOpen()) {
-          opened = false;
-          return;
-        }
-        await load();
+    const snapshot = session.json("/api/v1/workspace");
+    let fallback = Promise.resolve();
+
+    // Start each panel's own request guard before waiting for the shared read.
+    // A refresh, a submission or a sign-out can supersede individual panels.
+    const panel = name => async (path, options) => {
+      try {
+        return (await snapshot)?.[name];
+      } catch (error) {
+        // A rolling upgrade can still route a request to an older API. Read
+        // panels in order there, and never multiply a capacity or auth error.
+        if (error.status !== 404 && error.status !== 500) throw error;
+        const next = fallback.then(() => {
+          if (initialRead !== epoch) throw error;
+          if (!isOpen()) {
+            opened = false;
+            throw error;
+          }
+          return session.json(path, options);
+        });
+        fallback = next.catch(() => {});
+        return next;
       }
+    };
+    try {
+      await Promise.all([
+        history.loadFirst(panel("experiments")),
+        models.loadFirst(panel("models")),
+        storage.load(panel("storage")),
+        deletion.loadFirst(panel("deletions")),
+      ]);
     } finally {
       if (initialRead === epoch) initialRead = null;
     }

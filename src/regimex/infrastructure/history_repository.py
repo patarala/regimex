@@ -4,16 +4,25 @@ import unicodedata
 from typing import TYPE_CHECKING, cast
 from uuid import UUID
 
-from regimex.history_contracts import ExperimentName, ExperimentNameUpdate, ExperimentSummary
+from regimex.history_contracts import (
+    ExperimentName,
+    ExperimentNameUpdate,
+    ExperimentSummary,
+    WorkspaceLimits,
+    WorkspaceSummary,
+)
 from regimex.service_contracts import (
     AnalysisHistoryFilter,
     Conflict,
+    Forbidden,
     HistoryState,
     Principal,
 )
 
 if TYPE_CHECKING:
     from regimex.infrastructure.database import DatabaseRepository
+    from regimex.infrastructure.read_sessions import Connection
+    from regimex.infrastructure.storage_quotas import StorageQuotaRepository
 
 
 def search_text(*parts: str) -> str:
@@ -57,11 +66,50 @@ class HistoryRepository:
     def __init__(self, database: DatabaseRepository) -> None:
         self.database = database
 
+    def workspace(
+        self, principal: Principal, limits: WorkspaceLimits, quotas: StorageQuotaRepository
+    ) -> WorkspaceSummary:
+        """Read all panels at one point in time, before returning the connection."""
+        from regimex.infrastructure.deletion_repository import DeletionRepository
+
+        if principal.role == "integration":
+            raise Forbidden("The workspace is available to user and administrator accounts.")
+        with self.database.read_connection() as connection:
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            experiments = self._experiments(connection, principal, limit=limits.experiments)
+            models, active = self.database.model_catalog_page(
+                connection, principal, limit=limits.models, offset=0, published_only=True
+            )
+            return WorkspaceSummary(
+                experiments=experiments,
+                models=models,
+                active_model_version_id=active,
+                storage=quotas.owner_usage_in(connection, principal),
+                deletions=DeletionRepository(self.database).pending_page(
+                    connection, principal, limit=limits.deletions, offset=0
+                ),
+            )
+
     def list_experiments(
         self,
         principal: Principal,
         *,
         limit: int = 100,
+        offset: int = 0,
+        q: str = "",
+        state: HistoryState | None = None,
+    ) -> tuple[ExperimentSummary, ...]:
+        with self.database.read_connection(single_statement=True) as connection:
+            return self._experiments(
+                connection, principal, limit=limit, offset=offset, q=q, state=state
+            )
+
+    def _experiments(
+        self,
+        connection: Connection,
+        principal: Principal,
+        *,
+        limit: int,
         offset: int = 0,
         q: str = "",
         state: HistoryState | None = None,
@@ -114,10 +162,9 @@ class HistoryRepository:
             LEFT JOIN regimex_operations o ON o.operation_id=a.operation_id
             ORDER BY p.created_at DESC, p.analysis_id DESC NULLS LAST, p.snapshot_id DESC
         """
-        with self.database.read_connection(single_statement=True) as connection:
-            rows = connection.execute(
-                query, [*filter_parameters, *scope_parameters, limit, offset]
-            ).fetchall()
+        rows = connection.execute(
+            query, [*filter_parameters, *scope_parameters, limit, offset]
+        ).fetchall()
         summaries = []
         for row in rows:
             name, revision, count, successful, matching, *summary_row = row

@@ -51,13 +51,13 @@ export function createStorage({session}) {
     clearStorage("storage");
   }
 
-  async function load() {
+  async function load(read = session.json) {
     if (!session.value) return;
     const epoch = session.epoch;
     const serial = ++request;
     const current = () => session.value && epoch === session.epoch && serial === request;
     try {
-      const usage = await session.json("/api/v1/storage");
+      const usage = await read("/api/v1/storage");
       if (current()) renderStorage("storage", usage);
     } catch {
       if (current()) storageError("storage");
