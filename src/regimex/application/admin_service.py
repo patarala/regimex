@@ -46,7 +46,6 @@ from regimex.application.service import (
     AnalysisService,
     inspect_bundle,
     materialize_bundle,
-    materialize_object,
     read_bundle_manifest,
 )
 from regimex.application.training_metrics import build_training_metrics
@@ -90,6 +89,7 @@ from regimex.infrastructure.object_store import (
     ObjectCapacityError,
     ObjectInfo,
     ObjectIntegrityError,
+    materialize_object,
 )
 from regimex.infrastructure.preparation_repository import PreparationRepository
 from regimex.json_input import decode_json

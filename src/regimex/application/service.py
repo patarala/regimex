@@ -41,6 +41,7 @@ from regimex.infrastructure.object_store import (
     ObjectInfo,
     ObjectIntegrityError,
     ObjectStore,
+    materialize_object,
 )
 from regimex.infrastructure.resource_lifecycle import (
     owner_payload_lock,
@@ -100,26 +101,6 @@ def snapshot_bytes(export: ExportV2 | SnapshotUpload) -> bytes:
 def _snapshot_key(owner_id: str, data_sha256: str) -> str:
     owner_key = hashlib.sha256(json_bytes(owner_id)).hexdigest()
     return f"snapshots/{owner_key}/{data_sha256}.json"
-
-
-def materialize_object(
-    store: ObjectStore,
-    info: ObjectInfo,
-    destination: Path,
-    *,
-    checkpoint: Callable[[], None] | None = None,
-) -> None:
-    """Verify committed generation as well as bytes before exposing stored input."""
-    actual = store.materialize(
-        info.key,
-        destination,
-        expected_sha256=info.sha256,
-        expected_size_bytes=info.size_bytes,
-        expected_version_id=info.version_id,
-        checkpoint=checkpoint,
-    )
-    if actual != info:
-        raise ObjectIntegrityError("object generation differs from its committed metadata")
 
 
 def read_bundle_manifest(

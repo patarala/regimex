@@ -150,6 +150,26 @@ class ObjectStore(Protocol):
     def assert_empty_store(self) -> None: ...
 
 
+def materialize_object(
+    store: ObjectStore,
+    info: ObjectInfo,
+    destination: Path,
+    *,
+    checkpoint: Callable[[], None] | None = None,
+) -> None:
+    """Verify the committed generation as well as the bytes of a stored input."""
+    actual = store.materialize(
+        info.key,
+        destination,
+        expected_sha256=info.sha256,
+        expected_size_bytes=info.size_bytes,
+        expected_version_id=info.version_id,
+        checkpoint=checkpoint,
+    )
+    if actual != info:
+        raise ObjectIntegrityError("object generation differs from its committed metadata")
+
+
 def _absolute_parts(path: Path) -> tuple[str, ...]:
     parts = path.absolute().parts
     if parts[0] != "/" or any(part == ".." for part in parts):

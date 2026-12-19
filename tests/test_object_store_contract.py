@@ -2,6 +2,8 @@
 
 import hashlib
 import os
+import subprocess
+import sys
 import uuid
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -19,9 +21,21 @@ from regimex.infrastructure.object_store import (
     ObjectInfo,
     ObjectIntegrityError,
     ObjectStore,
+    materialize_object,
 )
 from regimex.infrastructure.s3_config import S3Config
 from regimex.infrastructure.s3_object_store import S3ObjectStore, _Client, _rows
+
+
+def test_recovery_transfer_does_not_initialize_analysis_or_database_clients() -> None:
+    # Each offline S3 transfer has its own process and shares the recovery deadline.
+    script = """
+import sys
+import regimex.application.recovery_objects
+unexpected = {"regimex.application.service", "regimex.model_registry", "psycopg", "numpy"}
+assert not unexpected.intersection(sys.modules), unexpected.intersection(sys.modules)
+"""
+    subprocess.run([sys.executable, "-P", "-c", script], check=True)
 
 
 class RawClient(_Client, Protocol):
@@ -341,8 +355,6 @@ def test_deleted_and_recreated_generation_rejects_stale_delete(
     objects.delete(original)
     recreated = objects.put(original.key, upload, expected_sha256=original.sha256)
     assert recreated.version_id != original.version_id
-    from regimex.application.service import materialize_object
-
     destination = tmp_path / "restored-payload"
     with pytest.raises(ObjectIntegrityError, match="generation"):
         materialize_object(objects, original, destination)

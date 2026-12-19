@@ -6,12 +6,13 @@ from pathlib import Path
 from pydantic import JsonValue, RootModel
 
 from regimex.admin_contracts import ForestValidationCurve, ImportedTrainingSpec
-from regimex.application.service import AnalysisService, materialize_object
+from regimex.application.service import AnalysisService
 from regimex.application.training_metrics import build_training_metrics
 from regimex.direction_quality import DirectionQualityEvidence
 from regimex.external_evaluations import ExternalEvaluation
 from regimex.external_latency import ExternalLatencyEvidence
 from regimex.infrastructure.admin_repository import AdminRepository
+from regimex.infrastructure.object_store import materialize_object
 from regimex.model_bundles import BundleMember, ModelBundle
 from regimex.operations import LaunchSource
 from regimex.service_contracts import ModelRecord, Principal

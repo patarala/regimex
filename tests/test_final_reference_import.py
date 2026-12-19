@@ -28,7 +28,7 @@ from regimex.admin_contracts import (
 )
 from regimex.application.admin_service import AdminService
 from regimex.application.benchmark_service import BenchmarkService
-from regimex.application.service import AnalysisService, materialize_object
+from regimex.application.service import AnalysisService
 from regimex.directions import (
     AnalysisConfig,
     Direction,
@@ -39,7 +39,7 @@ from regimex.directions import (
 from regimex.exports import ExportPayloadV2, seal_export
 from regimex.infrastructure.admin_repository import AdminRepository
 from regimex.infrastructure.database import DatabaseRepository
-from regimex.infrastructure.object_store import LocalObjectStore
+from regimex.infrastructure.object_store import LocalObjectStore, materialize_object
 from regimex.model_registry import ArchitectureRegistry
 from regimex.service_contracts import Forbidden, NotFound, Principal, ServiceError
 from regimex.service_settings import ServiceSettings

@@ -14,7 +14,6 @@ from typing import Annotated, Literal
 
 from pydantic import Field, TypeAdapter
 
-from regimex.application.service import materialize_object
 from regimex.contracts import StrictModel
 from regimex.infrastructure.object_store import (
     ObjectCapacityError,
@@ -22,6 +21,7 @@ from regimex.infrastructure.object_store import (
     ObjectInfo,
     ObjectIntegrityError,
     ObjectStore,
+    materialize_object,
 )
 from regimex.infrastructure.s3_config import S3Config
 from regimex.infrastructure.s3_object_store import S3ObjectStore
