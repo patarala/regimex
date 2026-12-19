@@ -5,12 +5,13 @@ import logging
 import math
 import os
 import re
+import sys
 import time
 import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TextIO
 from urllib.parse import unquote, urlsplit
 from uuid import UUID, uuid4
 
@@ -20,16 +21,29 @@ if TYPE_CHECKING:
 
     from regimex.service_settings import ServiceSettings
 
-_URL_CREDENTIALS = re.compile(r"(?i)([a-z][a-z0-9+.-]*://)[^\s/@]+@")
+# Start at the fixed delimiter. Searching for the scheme first repeatedly
+# scans the suffix of a long identifier, even on lines without a URL.
+_URL_CREDENTIALS = re.compile(r"://([^\s/]+)@")
+_REGIMEX_CREDENTIAL = re.compile(r"rgxs?_[A-Za-z0-9_-]+")
 _QUOTED_VALUE = r"(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')"
 _AUTHORIZATION = re.compile(
     r"(?i)(\bauthorization[\"']?\s*[:=]\s*)(" + _QUOTED_VALUE + r"|[^\r\n,;]+)"
 )
 _ASSIGNED_SECRET = re.compile(
     r"(?i)(\b(?:password|(?:aws_)?secret_access_key|(?:aws_)?access_key_id|"
-    r"(?:aws_)?session_token|token)[\"']?\s*[:=]\s*)(" + _QUOTED_VALUE + r"|[^\s,;]+)"
+    r"(?:aws_)?session_token|(?:access|refresh|csrf|id)[_-]token|token|"
+    r"api[_-]key|client[_-]secret|regimex_session)[\"']?\s*[:=]\s*)("
+    + _QUOTED_VALUE
+    + r"|[\"'][^\r\n]*|[^\s,;]+)"
 )
-_BEARER = re.compile(r"(?i)(\b(?:bearer|basic)\s+)[^\s,;'\"]+")
+_BEARER = re.compile(r"(?i)\b(?:bearer|basic)\s+([^\s,;'\"]+)")
+
+
+class _ServiceLogHandler(logging.StreamHandler[TextIO]):
+    def handleError(self, record: logging.LogRecord) -> None:
+        # The default stderr diagnostic includes the original, unredacted args.
+        with suppress(Exception):
+            sys.stderr.write('{"level":"ERROR","message":"Could not write a log record."}\n')
 
 
 class RedactingJSONFormatter(logging.Formatter):
@@ -50,25 +64,49 @@ class RedactingJSONFormatter(logging.Formatter):
                 if len(assigned) > 1 and assigned[0] in {"'", '"'}:
                     assigned = re.sub(r"\\(.)", r"\1", assigned[1:-1])
                 variants.add(assigned)
-        self.secrets = tuple(
-            sorted((value for value in variants if len(value) >= 4), key=len, reverse=True)
-        )
+        self.secrets = tuple(value for value in variants if len(value) >= 4)
 
     def _redact(self, value: str) -> str:
+        # Match against the original text. Replacing a token first can leave
+        # a fragment of a longer, overlapping password visible.
+        spans: list[tuple[int, int]] = []
         for secret in self.secrets:
-            value = value.replace(secret, "[redacted]")
-        value = _URL_CREDENTIALS.sub(r"\1[redacted]@", value)
-        value = _AUTHORIZATION.sub(r"\1[redacted]", value)
-        value = _ASSIGNED_SECRET.sub(r"\1[redacted]", value)
-        return _BEARER.sub(r"\1[redacted]", value)
+            start = value.find(secret)
+            while start >= 0:
+                spans.append((start, start + len(secret)))
+                start = value.find(secret, start + 1)
+        if "rgx" in value:
+            spans.extend(m.span() for m in _REGIMEX_CREDENTIAL.finditer(value))
+        if "://" in value:
+            spans.extend(m.span(1) for m in _URL_CREDENTIALS.finditer(value))
+        if ":" in value or "=" in value:
+            spans.extend(m.span(2) for m in _AUTHORIZATION.finditer(value))
+            spans.extend(m.span(2) for m in _ASSIGNED_SECRET.finditer(value))
+        if "b" in value or "B" in value:
+            spans.extend(m.span(1) for m in _BEARER.finditer(value))
+        if not spans:
+            return value
+        parts: list[str] = []
+        cursor = 0
+        for start, end in sorted(spans):
+            if start >= cursor:
+                parts.extend((value[cursor:start], "[redacted]"))
+            cursor = max(cursor, end)
+        parts.append(value[cursor:])
+        return "".join(parts)
 
     def format(self, record: logging.LogRecord) -> str:
-        message = self._redact(record.getMessage())
+        try:
+            message = record.getMessage()
+        except Exception:
+            # A formatting error otherwise makes logging print the original
+            # message and unredacted arguments directly to stderr.
+            message = "Could not format the log message."
         item: dict[str, object] = {
             "time": datetime.fromtimestamp(record.created, UTC).isoformat(),
-            "level": record.levelname,
+            "level": self._redact(record.levelname)[:128],
             "logger": self._redact(record.name)[:128],
-            "message": message[:4096],
+            "message": self._redact(message)[:4096],
         }
         if type(record.process) is int:
             item["process_id"] = record.process
@@ -104,7 +142,7 @@ class RedactingJSONFormatter(logging.Formatter):
             if isinstance(value, (str, int, float, bool)):
                 item[name] = self._redact(value)[:1024] if isinstance(value, str) else value
         if record.exc_info and record.exc_info[0] is not None:
-            item["exception_type"] = record.exc_info[0].__name__
+            item["exception_type"] = self._redact(record.exc_info[0].__name__)[:128]
         return json.dumps(item, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
 
 
@@ -116,7 +154,7 @@ def service_logging(settings: ServiceSettings) -> Iterator[None]:
         value = os.environ.get(name)
         if value:
             secrets.append(value)
-    handler = logging.StreamHandler()
+    handler = _ServiceLogHandler()
     handler.setFormatter(RedactingJSONFormatter(tuple(secrets)))
     root = logging.getLogger()
     handlers, level = root.handlers[:], root.level
