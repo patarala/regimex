@@ -122,6 +122,11 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 python_version = "3.14"
 strict = true
 warn_unreachable = true
+mypy_path = ["scripts"]
+files = [
+  "src", "tests", "scripts/ci", "scripts/build_release.py",
+  "scripts/release_*.py", "scripts/load_*.py",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -14,6 +13,17 @@ from zipfile import ZipFile
 import pytest
 
 BUILDER = Path(__file__).resolve().parents[1] / "scripts" / "build_release.py"
+
+
+@pytest.fixture(autouse=True)
+def release_scripts(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(BUILDER.parent))
+
+
+def captured_files(root: Path) -> dict[str, bytes]:
+    from release_files import source_snapshot
+
+    return source_snapshot(root, "HEAD", allow_dirty=False)[0]
 
 
 def run(*arguments: str, cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -126,7 +136,18 @@ def test_release_builds_installable_packages_with_stable_hashes(
     environment = tmp_path / "installed"
     run(sys.executable, "-m", "venv", "--without-pip", str(environment), cwd=tmp_path)
     python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    run("uv", "pip", "install", "--python", str(python), "--no-deps", str(wheel), cwd=tmp_path)
+    run(
+        "uv",
+        "pip",
+        "install",
+        "--offline",
+        "--no-cache",
+        "--python",
+        str(python),
+        "--no-deps",
+        str(wheel),
+        cwd=tmp_path,
+    )
     assert run(str(python), "-m", "regimex", cwd=tmp_path).stdout.strip() == "installed-release-ok"
     scratch = tmp_path / "scratch"
     scratch.mkdir()
@@ -137,6 +158,49 @@ def test_release_builds_installable_packages_with_stable_hashes(
     repeated = build(source, output)
     assert repeated.returncode == 0, repeated.stderr
     assert archive_path.read_bytes() == original
+
+
+@pytest.mark.parametrize("modified", ["src/regimex/__main__.py", "README.md"])
+def test_staging_changes_cannot_redefine_the_captured_source(
+    source: Path, tmp_path: Path, modified: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import build_release
+
+    stage = build_release.write_snapshot
+
+    def change(root: Path, files: dict[str, bytes], modes: dict[str, int]) -> None:
+        stage(root, files, modes)
+        (root / modified).write_bytes(b"# Different from the captured commit\n")
+
+    monkeypatch.setattr(build_release, "write_snapshot", change)
+    output = tmp_path / "output"
+    with pytest.raises(ValueError, match=r"differs from source|changed source distribution"):
+        build_release.build_release(source, output, None, allow_dirty=False)
+    assert not list(output.glob("*.zip*"))
+
+
+def test_returned_distributions_are_the_exact_bytes_that_passed_verification(
+    source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import release_packages
+
+    verify = release_packages.verify_wheel
+    checked: dict[str, bytes] = {}
+
+    def replace_after_verification(
+        wheel: ZipFile,
+        distribution: str,
+        project: release_packages.Project,
+        inputs: release_packages.Source,
+    ) -> None:
+        verify(wheel, distribution, project, inputs)
+        for path in (source / "dist").iterdir():
+            checked["dist/" + path.name] = path.read_bytes()
+            path.write_bytes(b"later build")
+
+    monkeypatch.setattr(release_packages, "verify_wheel", replace_after_verification)
+    result = release_packages.build_distributions(source, 1700000000, captured_files(source))
+    assert len(checked) == 2 and result == checked
 
 
 def test_dirty_source_requires_explicit_preview(source: Path, tmp_path: Path) -> None:
@@ -192,7 +256,8 @@ def test_checksum_staging_failure_preserves_published_pair(tmp_path: Path) -> No
     expected = f"{hashlib.sha256(b'previous').hexdigest()}  release.zip\n"
     checksum.write_text(expected)
 
-    publish = runpy.run_path(str(BUILDER))["publish_archive"]
+    from build_release import publish_archive as publish
+
     with pytest.raises(OSError):
         publish(archive, target)
     assert target.read_bytes() == b"previous"
@@ -210,11 +275,12 @@ def test_concurrent_publication_recovers_after_an_interrupted_replacement(tmp_pa
         (stage / target.name).write_bytes(name.encode())
 
     worker = """
-import os, runpy, sys
+import os, sys
 from pathlib import Path
 builder, target, name = sys.argv[1:]
 target = Path(target)
-publish = runpy.run_path(builder)["publish_archive"]
+sys.path.insert(0, str(Path(builder).parent))
+from build_release import publish_archive as publish
 if name == "first":
     replace = Path.replace
     def pause_after_zip(path, destination):
@@ -280,7 +346,8 @@ def test_release_rejects_checkout_changed_since_commit_capture(source: Path, cha
         change,
         cwd=source,
     )
-    snapshot = runpy.run_path(str(BUILDER))["source_snapshot"]
+    from release_files import source_snapshot as snapshot
+
     with pytest.raises(ValueError, match="Source changed"):
         snapshot(source, commit, allow_dirty=False)
 
@@ -383,7 +450,8 @@ def test_working_tree_preview_captures_deletions_and_executable_changes(source: 
     (source / "src/regimex/__main__.py").unlink()
     module = source / "src/regimex/__init__.py"
     module.chmod(0o755)
-    capture = runpy.run_path(str(BUILDER))["source_snapshot"]
+    from release_files import source_snapshot as capture
+
     files, modes = capture(source, "HEAD", allow_dirty=True)
     assert "src/regimex/__main__.py" not in files
     assert modes["src/regimex/__init__.py"] == 0o755
@@ -393,7 +461,8 @@ def test_working_tree_preview_captures_deletions_and_executable_changes(source: 
 
 
 def test_release_paths_extract_consistently_across_platforms(tmp_path: Path) -> None:
-    build_archive = runpy.run_path(str(BUILDER))["write_archive"]
+    from build_release import write_archive as build_archive
+
     target = tmp_path / "archive.zip"
     for names in (
         ["docs/CON.json"],
@@ -429,12 +498,27 @@ def test_sdist_skips_runtime_data_during_file_discovery(tmp_path: Path) -> None:
     assert "var/snapshot.json" not in members
 
 
+def test_sdist_verification_honors_directory_boundaries_and_patterns() -> None:
+    from release_packages import _configured_sources
+
+    required = {"src/regimex/cli.py", "docs/api/intro.md", "examples/a/run/config.json", "LICENSE"}
+    files = required | {"src2/module.py", "docs/intro.md", "examples/ab/run/draft", "LICENSE.txt"}
+    assert (
+        _configured_sources(
+            dict.fromkeys(files, b""), ["/src", "/docs/*/*.md", "/examples/?/run", "/LICENSE"]
+        )
+        == required
+    )
+
+
 def test_release_checks_sdist_contents_independently_of_wheel(
     source: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import tarfile
 
-    builder = runpy.run_path(str(BUILDER))
+    from release_packages import build_distributions
+
+    files = captured_files(source)
     dist = source / "dist"
     dist.mkdir()
     with ZipFile(dist / "regimex-1.2.3-py3-none-any.whl", "w") as archive:
@@ -446,7 +530,7 @@ def test_release_checks_sdist_contents_independently_of_wheel(
         pass
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
     with pytest.raises(ValueError, match="Missing source distribution resource"):
-        builder["build_distributions"](source, 1700000000)
+        build_distributions(source, 1700000000, files)
 
 
 @pytest.mark.parametrize(
@@ -500,10 +584,12 @@ def test_release_distributions_verify_identity_and_exclusive_package_contents(
             entry = tarfile.TarInfo("different-root")
             entry.type = tarfile.DIRTYPE
             archive.addfile(entry)
-    builder = runpy.run_path(str(BUILDER))
+    from release_packages import build_distributions
+
+    files = captured_files(source)
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
     with pytest.raises(ValueError, match=message):
-        builder["build_distributions"](source, 1700000000)
+        build_distributions(source, 1700000000, files)
 
 
 def test_release_assets_require_the_weights_declared_in_the_model(tmp_path: Path) -> None:
@@ -517,7 +603,8 @@ def test_release_assets_require_the_weights_declared_in_the_model(tmp_path: Path
         if member["role"] != "weights":
             files["models/test/" + member["path"]] = original.read_bytes()
     files["models/test/manifest.json"] = json.dumps(model).encode()
-    snapshot = runpy.run_path(str(BUILDER))["asset_snapshot"]
+    from release_files import asset_snapshot as snapshot
+
     with pytest.raises(ValueError, match="missing a release manifest entry"):
         snapshot(asset_pack(tmp_path / "orphan", {"models/test/weights.pt": b"real"}))
     for index, content in enumerate(({}, {"models/test/weights.pt": b"else"})):
@@ -531,12 +618,20 @@ def test_wheel_checks_installer_records_plugins_and_licenses(source: Path) -> No
     import csv
     import io
 
-    verify = runpy.run_path(str(BUILDER))["verify_wheel"]
+    from release_packages import Project
+    from release_packages import verify_wheel as verify
+
     name = "regimex-1.2.3"
     wheel_path = source / f"{name}-py3-none-any.whl"
     prefix = f"{name}.dist-info/"
     (source / "LICENSE").write_text("intended license")
-    project = {"scripts": {"regimex": "regimex.cli:app"}, "license-files": ["LICENSE"]}
+    project: Project = {
+        "name": "regimex",
+        "version": "1.2.3",
+        "requires-python": ">=3.14",
+        "scripts": {"regimex": "regimex.cli:app"},
+        "license-files": ["LICENSE"],
+    }
     contents = {
         prefix + "WHEEL": b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
         prefix + "licenses/LICENSE": b"intended license",
@@ -572,15 +667,19 @@ def test_wheel_checks_installer_records_plugins_and_licenses(source: Path) -> No
                 archive.writestr(key, data)
         with ZipFile(wheel_path) as archive:
             if fault == "valid":
-                verify(archive, name, project, source)
+                verify(archive, name, project, {"LICENSE": (source / "LICENSE").read_bytes()})
             else:
                 with pytest.raises(ValueError):
-                    verify(archive, name, project, source)
+                    verify(archive, name, project, {"LICENSE": (source / "LICENSE").read_bytes()})
 
 
 def test_distributions_install_the_configured_python_and_optional_dependencies() -> None:
-    verify = runpy.run_path(str(BUILDER))["verify_install_metadata"]
-    project = {
+    from release_packages import Project
+    from release_packages import verify_install_metadata as verify
+
+    project: Project = {
+        "name": "regimex",
+        "version": "1.2.3",
         "requires-python": ">=3.14,<3.15",
         "dependencies": ["example<2,>=1"],
         "optional-dependencies": {"ml": ["torch>=2; sys_platform == 'linux'"]},
@@ -601,29 +700,42 @@ def test_distributions_install_the_configured_python_and_optional_dependencies()
 
 
 def test_large_assets_verify_the_bytes_actually_archived(tmp_path: Path) -> None:
-    builder = runpy.run_path(str(BUILDER))
+    from build_release import write_archive
+    from release_files import asset_snapshot
+
     root = asset_pack(tmp_path / "assets", {"evaluation/scores.npy": b"old"})
-    files = builder["asset_snapshot"](root)
+    files = asset_snapshot(root)
     (root / "evaluation/scores.npy").write_bytes(b"new")
     with pytest.raises(ValueError, match="changed during release assembly"):
-        builder["write_archive"](tmp_path / "release.zip", "product", files, {}, 0)
+        write_archive(tmp_path / "release.zip", "product", files, {}, 0)
 
 
 def test_release_pack_cannot_advertise_models_it_omits(tmp_path: Path) -> None:
-    builder = runpy.run_path(str(BUILDER))
+    from release_files import asset_snapshot
+
     root = asset_pack(
         tmp_path / "assets",
         {"models/index.json": b'{"version":"release-model-index/1.0","models":{"ghost":{}}}'},
     )
     with pytest.raises(ValueError, match="model index"):
-        builder["asset_snapshot"](root)
+        asset_snapshot(root)
 
 
 def test_package_page_and_license_match_the_project(source: Path) -> None:
-    verify = runpy.run_path(str(BUILDER))["verify_project_page"]
-    project = {"license": "MIT", "description": "Fixture", "readme": "README.md"}
+    from release_packages import Project
+    from release_packages import verify_project_page as verify
+
+    project: Project = {
+        "name": "regimex",
+        "version": "1.2.3",
+        "requires-python": ">=3.14",
+        "license": "MIT",
+        "description": "Fixture",
+        "readme": "README.md",
+    }
     original = b"Summary: Fixture\nLicense-Expression: MIT\n\n# Release test\n"
-    verify(original, project, source)
+    files = captured_files(source)
+    verify(original, project, files)
     for before, after in ((b"MIT", b"GPL-3.0-only"), (b"# Release test", b"stale release")):
         with pytest.raises(ValueError):
-            verify(original.replace(before, after), project, source)
+            verify(original.replace(before, after), project, files)
