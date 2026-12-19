@@ -1010,6 +1010,8 @@ def test_workspace_requires_distinct_completed_users_and_fresh_jobs(tmp_path: Pa
         "workspace_users_completed": {"count": 101},
         "workspace_new_results_verified": {"count": 11},
         "workspace_previews_verified": {"count": 112},
+        "workspace_plotly_downloads": {"count": 101},
+        "workspace_first_preview_ms": {"count": 101},
         "workspace_visits_completed": {"count": 1111},
         "workspace_asset_bytes": {"count": 27524},
         "http_req_failed": {"passes": 0},
@@ -1034,6 +1036,8 @@ def test_workspace_requires_distinct_completed_users_and_fresh_jobs(tmp_path: Pa
     write(records)
     for metric, change, error in (
         ("workspace_previews_verified", {"count": 111}, "workspace_previews_verified"),
+        ("workspace_plotly_downloads", {"count": 1}, "workspace_plotly_downloads"),
+        ("workspace_first_preview_ms", {"count": 102}, "workspace_first_preview_ms"),
         ("workspace_visits_completed", {"count": 1112}, "workspace_visits_completed"),
         ("workspace_asset_bytes", {"count": 0}, "asset transfer size"),
         ("http_req_failed", {"passes": 1}, "HTTP failure count"),

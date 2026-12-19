@@ -192,6 +192,8 @@ def verify_completions(out: Path, sessions: Path, duration: int) -> None:
         "workspace_users_completed": len(users),
         "workspace_new_results_verified": writers,
         "workspace_previews_verified": len(users) + writers,
+        "workspace_plotly_downloads": len(users),
+        "workspace_first_preview_ms": len(users),
         "workspace_visits_completed": visits,
     }
     for metric, count in expected.items():

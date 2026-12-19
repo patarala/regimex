@@ -26,6 +26,7 @@ const visits = new Counter("workspace_visits_completed");
 const completedJobs = new Counter("workspace_new_results_verified");
 const previews = new Counter("workspace_previews_verified");
 const openLatency = new Trend("workspace_cold_open_ms", true);
+const firstPreview = new Trend("workspace_first_preview_ms", true);
 const readLatency = new Trend("workspace_read_ms", true);
 const submitToResult = new Trend("workspace_submit_to_result_ms", true);
 const drainSeconds = 180;
@@ -42,6 +43,7 @@ export const options = {
     workspace_users_completed: [`count==${owners}`],
     workspace_new_results_verified: [`count==${writers}`],
     workspace_previews_verified: [`count==${owners + writers}`],
+    workspace_plotly_downloads: [`count==${owners}`],
     workspace_read_ms: ["p(95)<1000"],
     workspace_cold_open_ms: ["p(95)<5000"],
     "workspace_read_ms{name:workspace}": ["p(95)<1000"],
@@ -121,7 +123,7 @@ export function setup() {
   return prediction(download(user, job), job).digest;
 }
 
-function readResult(user, job, reference, fetchPlotly = false) {
+function readResult(user, job, reference) {
   const body = download(user, job);
   const digest = crypto.sha256(body, "hex");
   if (job.resultDigest) {
@@ -130,8 +132,13 @@ function readResult(user, job, reference, fetchPlotly = false) {
   }
   const checked = prediction(body, job);
   if (checked.digest !== reference) fail("Prediction differs from the prepared reference");
+  const start = Date.now();
   const preview = request(user, "preview", `/analyses/${job.id}/report/preview`);
-  checkPreview(preview, checked.result, digest, input, origin, fetchPlotly);
+  checkPreview(preview, checked.result, digest, input, origin, !user.hasPlotly);
+  if (!user.hasPlotly) {
+    user.hasPlotly = true;
+    firstPreview.add(Date.now() - start);
+  }
   job.resultDigest = digest;
   previews.add(1);
 }
@@ -180,7 +187,7 @@ function history(user, anchor, current) {
 export default function (reference) {
   const index = exec.vu.idInTest - 1;
   const start = exec.scenario.startTime + 1500 + Math.floor(1500 * index / owners);
-  const user = { ...users[index], readUntil: start + duration * 1000 };
+  const user = { ...users[index], readUntil: start + duration * 1000, hasPlotly: false };
   sleep(Math.max(0, start - Date.now()) / 1000);
 
   const anchor = jobFor(user, user.analysis, user.operation);
@@ -222,7 +229,7 @@ export default function (reference) {
     }
     const turn = (index + reads) % 12;
     // Spread first previews across six visits, even when a writer is polling.
-    if (!anchor.resultDigest && turn % 6 === 0) readResult(user, anchor, reference, index === 0);
+    if (!anchor.resultDigest && turn % 6 === 0) readResult(user, anchor, reference);
     else if (current && !current.resultDigest) verifyNewResult();
     else if (turn === 0) readResult(user, current || anchor, reference);
     else if (turn % 3 === 0) history(user, anchor, current);

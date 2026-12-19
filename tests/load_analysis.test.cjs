@@ -494,7 +494,8 @@ async function workspaceFixture(duration = 45) {
     "app.css": "body {}",
     "ui.js": 'export {\n  $, view\n} from "./views.js";\nexport * from "./colors.js";',
     "views.js": "export const $ = 1, view = 2;", "colors.js": "export const accent = 3;",
-    "analysis-workspace.js": 'import { view } from "./ui.js";',
+    "analysis-workspace.js": 'import { view } from "./ui.js";\nimport "./plotly-cache.js";',
+    "plotly-cache.js": 'export const cache = true;',
     "plotly.min.js": "plotly",
   };
   const digests = Object.fromEntries(Object.entries(assets).map(([name, text]) => [name, sha256(text)]));
@@ -536,7 +537,7 @@ async function workspaceFixture(duration = 45) {
     const policy = [integrity, sri(payload), sri(script)].map(value => `&#x27;${value}&#x27;`).join(" ");
     return `<!doctype html><html><title>Regimex analysis ${analysis}</title>` +
       `<meta http-equiv="Content-Security-Policy" content="script-src ${policy}">` +
-      `<script src="${runtime}" integrity="${integrity}" crossorigin="anonymous"></script>` +
+      `<template id="plotly-runtime"><script src="${runtime}" integrity="${integrity}" crossorigin="anonymous"></script></template>` +
       `<script id="analysis-data" type="application/json">${payload}</script><script>${script}</script></html>`;
   }
   function file(name) {
@@ -552,6 +553,7 @@ async function workspaceFixture(duration = 45) {
     assert.equal(options.headers["Accept-Encoding"], "gzip");
     if (url.endsWith(runtime)) {
       assert.equal(options.responseType, "binary");
+      assert.equal(options.headers.Cookie, undefined);
       return file("plotly.min.js");
     }
     assert.equal(url, "http://127.0.0.1:8001/");
@@ -625,18 +627,20 @@ async function workspaceFixture(duration = 45) {
   return { client, clock, metrics, files, run, logs };
 }
 
-test("100 browser sessions each verify a prepared result and preview, sharing only the Plotly cache", async () => {
+test("100 browser sessions each have an independent Plotly cache for their reports", async () => {
   const { client, metrics, files, run, logs } = await workspaceFixture();
   assert.equal(client.options.scenarios.workspace.vus, 100);
   assert.deepEqual(Array.from(client.options.thresholds.workspace_new_results_verified), ["count==10"]);
   assert.deepEqual(Array.from(client.options.thresholds["workspace_read_ms{name:preview}"]), ["p(95)<1000"]);
   assert.deepEqual(Array.from(client.options.thresholds["workspace_read_ms{name:workspace}"]), ["p(95)<1000"]);
   for (let i = 0; i < 100; i++) assert.equal(run(i), 45_000);
-  assert.deepEqual(files.slice(0, 8), [
-    "index.html", "app.js", "app.css", "ui.js", "views.js", "colors.js", "analysis-workspace.js", "plotly.min.js",
+  assert.deepEqual(files.slice(0, 9), [
+    "index.html", "app.js", "app.css", "ui.js", "views.js", "colors.js", "analysis-workspace.js", "plotly-cache.js", "plotly.min.js",
   ]);
   assert.equal(files.filter(name => name === "index.html").length, 100);
-  assert.equal(files.filter(name => name === "plotly.min.js").length, 1);
+  assert.equal(files.filter(name => name === "plotly.min.js").length, 100);
+  assert.equal(metrics.get("workspace_first_preview_ms").length, 100);
+  assert.equal(metrics.get("workspace_plotly_downloads").length, 100);
   assert.equal(metrics.get("workspace_asset_bytes").reduce((a, b) => a + b), 37 * files.length);
   for (const [metric, count] of [["users_completed", 100], ["new_results_verified", 10], ["previews_verified", 110],
       ["visits_completed", 3000]]) {
@@ -676,6 +680,7 @@ test("inconsistent status, history, result and preview responses cannot complete
     ["preview", (_, response) => { response.status = 404; }, /HTTP 404/],
     ["html", response => { response.body = response.body.replace("render();", "broken();"); }, /preview policy/],
     ["html", response => { response.body = response.body.replace("integrity=", "missing="); }, /unexpected report preview/],
+    ["html", response => { response.body = response.body.replace('id="plotly-runtime"', ""); }, /unexpected report preview/],
     ["chart", data => { data.result.snapshot_id = "other"; }, /Preview data/],
     ["chart", data => { data.report.result_sha256 = "stale"; }, /Preview data/],
     ["chart", data => { data.sequences[0].probabilities[0] = [0, 1, 0]; }, /Preview data/],

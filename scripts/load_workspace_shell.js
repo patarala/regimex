@@ -7,6 +7,7 @@ import { sameMetadata } from "./load_checks.js";
 
 const [digests] = new SharedArray("installed shell digests", () => [JSON.parse(open(__ENV.REGIMEX_LOAD_ASSETS))]);
 const assetBytes = new Counter("workspace_asset_bytes");
+const plotlyDownloads = new Counter("workspace_plotly_downloads");
 const encodings = { "Accept-Encoding": "gzip" };
 const staticDependencies = /^\s*(?:import\s*|(?:import|export)\b[\w$\s{},*]+\bfrom\s*)["']\.\/([\w-]+\.js)["']/gm;
 
@@ -84,7 +85,8 @@ export function packedObservationDigest({ instruments, observations }) {
 export function checkPreview(response, result, digest, input, origin, fetchPlotly) {
   const body = response.body;
   const path = `/assets/plotly/${digests["plotly.min.js"]}.js`;
-  const runtime = `<script src="${path}" integrity="${__ENV.REGIMEX_LOAD_PLOTLY_INTEGRITY}" crossorigin="anonymous"></script>`;
+  const tag = `<script src="${path}" integrity="${__ENV.REGIMEX_LOAD_PLOTLY_INTEGRITY}" crossorigin="anonymous"></script>`;
+  const runtime = `<template id="plotly-runtime">${tag}</template>`;
   const marker = '<script id="analysis-data" type="application/json">';
   const start = body.indexOf(marker);
   const end = body.indexOf("</script>", start + marker.length);
@@ -110,13 +112,13 @@ export function checkPreview(response, result, digest, input, origin, fetchPlotl
       !sameMetadata(data.result, header) || !sameMetadata(data.sequences, compact)) {
     fail("Preview data differs from the submitted export or the downloaded result");
   }
-  // Simulate one shared cache for the immutable runtime. Every preview must
-  // reference the installed bytes with their actual subresource integrity value.
+  // A workspace shares one verified library across its sandboxed reports.
   if (fetchPlotly) {
     const asset = http.get(origin + path, {
       headers: encodings, tags: { name: "plotly" }, timeout: "10s", responseType: "binary",
     });
     checked(asset, "plotly.min.js", "text/javascript");
     if (asset.headers["Access-Control-Allow-Origin"] !== "*") fail("Plotly cannot load in the sandboxed preview");
+    plotlyDownloads.add(1);
   }
 }

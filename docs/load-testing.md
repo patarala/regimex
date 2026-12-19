@@ -38,15 +38,18 @@ Every user downloads the prepared result and opens its HTML preview during
 the window. k6 checks the prediction grid and compares the saved result bytes
 with the reference after masking only the analysis and snapshot UUIDs. The
 preview must contain the same observations, predictions and result digest.
-The workload models a shared cache for the immutable Plotly library. One user
-downloads and verifies it, and every preview must reference its installed
-digest and integrity attribute. Each new job has three minutes from submission
-through verification of its result and preview, including any time after the
-visit window. Final histories must agree with the completed jobs.
+Each user downloads and verifies the Plotly library on their first preview.
+Further previews in that workspace reuse the same library. Each new job has
+three minutes from submission through verification of its result and preview,
+including any time after the visit window. Final histories must agree with
+the completed jobs.
 
-`workspace_asset_bytes` sums the encoded body lengths of the HTML, CSS,
-JavaScript and the shared Plotly download. Compare runs with the same user
-count. The metric excludes HTTP headers, API results and report previews.
+`workspace_plotly_downloads` must match the user count.
+`workspace_first_preview_ms` measures the time from the first preview request
+through verification of its HTML, data and library. It excludes browser
+rendering. `workspace_asset_bytes` sums the encoded body lengths of the
+workspace HTML, CSS, JavaScript and one Plotly download per user. It excludes
+HTTP headers, API results and report previews.
 
 A pass requires all users to finish, distinct analysis and operation IDs, zero
 failed HTTP requests and p95 below five seconds for the cold open. The
