@@ -6,11 +6,11 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 
 import pytest
+from support.browser import browser as browser
+from support.tcp_server import tcp_server
+from support.workspace import ORIGIN, TrainingAPI
 from test_admin_api import AdministrativeAPI
 from test_admin_api import administrative_api as administrative_api
-from test_offline_report_browser import browser as browser
-from test_simulator_gateway_integration import tcp_server
-from test_training_workspace_browser import ORIGIN, TrainingAPI
 
 from regimex.admin_contracts import GenerationSpec, ReferenceGenerationSpec
 from regimex.api import create_app

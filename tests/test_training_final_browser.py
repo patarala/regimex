@@ -5,8 +5,8 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
 import pytest
-from test_offline_report_browser import browser as browser
-from test_training_workspace_browser import (
+from support.browser import browser as browser
+from support.workspace import (
     CANDIDATE,
     EVALUATION_ID,
     ORIGIN,

@@ -4,11 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
-import socket
-import threading
-import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -18,60 +14,15 @@ import pytest
 from pydantic import SecretBytes, SecretStr
 from support.simulator_gateway.client import GatewayError, GatewaySettings, RegimexClient
 from support.simulator_gateway.jwt import SimulatorJWT, json_bytes
+from support.tcp_server import tcp_server
 
 from regimex.exports import ExportPayloadV2, ExportV2, seal_export
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
-    from uvicorn import Server
 
     from regimex.application.service import AnalysisService
     from regimex.infrastructure.auth_repository import AuthRepository
-
-
-@dataclass
-class RunningServer:
-    origin: str
-    server: Server
-    thread: threading.Thread
-
-    def stop(self) -> None:
-        self.server.should_exit = True
-        self.thread.join(timeout=10)
-        assert not self.thread.is_alive()
-
-
-@contextmanager
-def tcp_server(factory: Callable[[str], FastAPI]) -> Iterator[RunningServer]:
-    import uvicorn
-
-    listener = socket.socket()
-    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    listener.bind(("127.0.0.1", 0))
-    listener.listen(128)
-    origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
-    server = uvicorn.Server(
-        uvicorn.Config(
-            factory(origin),
-            host="127.0.0.1",
-            log_level="warning",
-            access_log=False,
-            lifespan="on",
-            timeout_graceful_shutdown=2,
-        )
-    )
-    thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
-    thread.start()
-    running = RunningServer(origin, server, thread)
-    try:
-        deadline = time.monotonic() + 10
-        while not server.started and thread.is_alive() and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert server.started and thread.is_alive()
-        yield running
-    finally:
-        running.stop()
-        listener.close()
 
 
 @dataclass

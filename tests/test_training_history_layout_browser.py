@@ -4,8 +4,8 @@ import re
 from typing import Any
 
 import pytest
-from test_offline_report_browser import browser as browser
-from test_training_workspace_browser import ORIGIN, RUN_ID, TrainingAPI, completed_run
+from support.browser import browser as browser
+from support.workspace import ORIGIN, RUN_ID, TrainingAPI, completed_run
 
 
 @pytest.mark.parametrize("width", [821, 320])

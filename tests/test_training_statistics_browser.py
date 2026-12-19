@@ -3,8 +3,8 @@
 from typing import Any
 
 import pytest
-from test_offline_report_browser import browser as browser
-from test_training_workspace_browser import ORIGIN, RUN_ID, TrainingAPI
+from support.browser import browser as browser
+from support.workspace import ORIGIN, RUN_ID, TrainingAPI
 
 
 def test_timing_updates_preserve_selected_settings_and_freeze_at_completion(browser: Any) -> None:

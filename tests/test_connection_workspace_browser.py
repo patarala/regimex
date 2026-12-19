@@ -5,8 +5,9 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 import pytest
-from test_offline_report_browser import browser as browser
-from test_training_workspace_browser import ORIGIN, TrainingAPI
+from support.browser import browser as browser
+from support.workspace import ORIGIN, LiveWorkspace, TrainingAPI
+from support.workspace import live_workspace as live_workspace
 
 
 def market_connection(connection_id: str) -> dict[str, Any]:
@@ -154,8 +155,11 @@ def test_connection_source_id_preserves_unicode_at_the_api_limit(browser: Any) -
 
 
 @pytest.mark.parametrize("width", [320, 1280])
-def test_keyboard_key_handoff_and_backend_setup(browser: Any, width: int) -> None:
+def test_keyboard_key_handoff_and_backend_setup(
+    browser: Any, width: int, live_workspace: LiveWorkspace
+) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
+    origin = live_workspace.origin
     connection_id, key_id = (str(UUID(int=i)) for i in (100, 101))
     connection = {
         "integration_id": connection_id,
@@ -185,6 +189,7 @@ def test_keyboard_key_handoff_and_backend_setup(browser: Any, width: int) -> Non
         if path == detail + "/keys" and route.request.method == "POST":
             assert route.request.headers["x-csrf-token"] == "test"
             issued.append(route.request.post_data_json)
+            live_workspace.responses[path] = {"items": [key]}
             route.fulfill(status=201, json={"key": key, "token": token})
             return
         if path == f"{detail}/keys/{key_id}/revoke":
@@ -193,10 +198,13 @@ def test_keyboard_key_handoff_and_backend_setup(browser: Any, width: int) -> Non
             key["revoked_at"] = "2026-03-01T00:00:00Z"
             route.fulfill(status=204)
             return
-        responses = {
+        route.continue_()
+
+    live_workspace.responses.update(
+        {
             api: {"items": [connection]},
             detail: connection,
-            detail + "/keys": {"items": [key] if issued else []},
+            detail + "/keys": {"items": []},
             detail + "/events": {"items": []},
             detail + "/storage": {
                 "used_bytes": 0,
@@ -205,34 +213,35 @@ def test_keyboard_key_handoff_and_backend_setup(browser: Any, width: int) -> Non
                 "available_bytes": 1024,
             },
         }
-        route.fulfill(json=responses[path])
+    )
 
     page = browser.new_page(viewport={"width": width, "height": 720})
-    page.context.route(ORIGIN + "/**", TrainingAPI().dispatch)
-    page.context.route(ORIGIN + api + "**", dispatch)
+    page.route(origin + detail + "/keys**", dispatch)
     page.add_init_script("Object.defineProperty(navigator, 'clipboard', {value: undefined});")
     try:
-        page.goto(ORIGIN + "/connections")
+        page.goto(origin + "/connections")
         link = page.get_by_role("link", name="Market simulator")
         expect(link).to_have_attribute("href", f"/connections/{connection_id}")
         with page.context.expect_page() as opened:
             link.click(modifiers=["ControlOrMeta"])
         popup = opened.value
+        popup.bring_to_front()
+        expect(popup).to_have_url(origin + "/connections/" + connection_id)
         expect(popup.get_by_role("heading", name="Market simulator")).to_be_visible()
         popup.close()
-        expect(page).to_have_url(ORIGIN + "/connections")
+        expect(page).to_have_url(origin + "/connections")
         link.press("Enter")
-        expect(page).to_have_url(f"{ORIGIN}/connections/{connection_id}")
+        expect(page).to_have_url(f"{origin}/connections/{connection_id}")
         if width == 320:
             expect(link).to_be_hidden()
             page.get_by_role("link", name="All connections").press("Enter")
-            expect(page).to_have_url(ORIGIN + "/connections")
+            expect(page).to_have_url(origin + "/connections")
             expect(link).to_be_focused()
             link.press("Enter")
         else:
             expect(link).to_have_attribute("aria-current", "page")
         page.get_by_text("Backend setup", exact=True).press("Enter")
-        expect(page.locator("#connection-verify-url")).to_have_text(ORIGIN + "/api/v1/connection")
+        expect(page.locator("#connection-verify-url")).to_have_text(origin + "/api/v1/connection")
         expect(page.locator("#connection-id")).to_have_text(connection_id)
         if width == 320:
             for value in ("#connection-id", "#connection-verify-url"):
@@ -279,7 +288,7 @@ def test_keyboard_key_handoff_and_backend_setup(browser: Any, width: int) -> Non
         revoke = page.get_by_role("button", name=f"Revoke {key['name']} ({key_id})", exact=True)
         revoke.focus()
         with page.expect_response(
-            lambda response: response.url.startswith(ORIGIN + detail + "/keys?")
+            lambda response: response.url.startswith(origin + detail + "/keys?")
         ):
             page.evaluate("window.dispatchEvent(new Event('focus'))")
         expect(page.locator("#connection-keys")).to_have_attribute("aria-busy", "false")
@@ -290,7 +299,7 @@ def test_keyboard_key_handoff_and_backend_setup(browser: Any, width: int) -> Non
         assert len(dialogs) == 1 and key_id in dialogs[0]
         page.go_back()
         expect(link).to_be_focused()
-        with page.expect_response(lambda response: response.url.startswith(ORIGIN + api + "?")):
+        with page.expect_response(lambda response: response.url.startswith(origin + api + "?")):
             page.evaluate("window.dispatchEvent(new Event('focus'))")
         expect(page.locator("#connection-list")).to_have_attribute("aria-busy", "false")
         expect(link).to_be_focused()

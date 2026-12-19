@@ -4,8 +4,8 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from test_offline_report_browser import browser as browser
-from test_training_workspace_browser import ORIGIN, TrainingAPI, completed_run
+from support.browser import browser as browser
+from support.workspace import ORIGIN, TrainingAPI, completed_run
 
 
 def toolbar_layout(page: Any) -> list[list[float]]:

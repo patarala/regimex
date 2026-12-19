@@ -3,8 +3,8 @@
 from typing import Any
 
 import pytest
-from test_offline_report_browser import browser as browser
-from test_training_workspace_browser import ORIGIN, TrainingAPI
+from support.browser import browser as browser
+from support.workspace import ORIGIN, TrainingAPI
 
 
 @pytest.mark.parametrize(("width", "theme"), [(320, "dark"), (1280, "light")])
@@ -182,7 +182,7 @@ def test_skip_navigation_preserves_a_connection_draft(browser: Any) -> None:
 def test_switching_sections_remembers_the_open_training_run_and_clears_it_on_logout(
     browser: Any,
 ) -> None:
-    from test_training_workspace_browser import RUN_ID
+    from support.workspace import RUN_ID
 
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()

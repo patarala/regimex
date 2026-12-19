@@ -4,8 +4,8 @@ import json
 from typing import Any
 
 import pytest
-from test_offline_report_browser import browser as browser
-from test_training_workspace_browser import ORIGIN, RUN_ID, TrainingAPI
+from support.browser import browser as browser
+from support.workspace import ORIGIN, RUN_ID, TrainingAPI
 
 
 def luminance(rgb: list[int]) -> float:

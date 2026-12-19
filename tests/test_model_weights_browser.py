@@ -4,8 +4,8 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from test_offline_report_browser import browser as browser
-from test_training_workspace_browser import (
+from support.browser import browser as browser
+from support.workspace import (
     EVALUATION_ID,
     ORIGIN,
     PUBLICATION_ID,

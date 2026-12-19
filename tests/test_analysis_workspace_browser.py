@@ -4,8 +4,8 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from test_offline_report_browser import browser as browser
-from test_training_workspace_browser import ORIGIN, PREVIOUS, RUN_ID, TrainingAPI
+from support.browser import browser as browser
+from support.workspace import ORIGIN, PREVIOUS, RUN_ID, TrainingAPI
 
 
 def test_phone_model_choices_identify_architecture_and_reveal_the_pinned_version(

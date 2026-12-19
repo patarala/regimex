@@ -1,313 +1,37 @@
 """Exercise the administrator's model lifecycle through the shipped browser assets."""
 
 import json
-import mimetypes
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
 import pytest
-from test_offline_report_browser import browser as browser
+from support.browser import browser as browser
+from support.workspace import (
+    ASSETS,
+    BASELINE,
+    CANDIDATE,
+    EVALUATION_ID,
+    ORIGIN,
+    POLICY,
+    PREVIOUS,
+    RUN_ID,
+    SPEC,
+    TCN,
+    LiveWorkspace,
+    TrainingAPI,
+    completed_run,
+    evaluation_report,
+)
+from support.workspace import live_workspace as live_workspace
 
-import regimex
 from regimex.model_registry import (
     FixedUpdatePolicy,
     adaptive_descriptor,
-    baseline_descriptor,
     segment_moe_descriptor,
     tcn_descriptor,
 )
-
-ASSETS = Path(regimex.__file__).parent / "web"
-ORIGIN = "https://regimex.test"
-RUN_ID = str(UUID(int=1))
-EVALUATION_ID = str(UUID(int=2))
-PUBLICATION_ID = str(UUID(int=3))
-CANDIDATE = "desk/../tcn+v1"
-PREVIOUS = "model-already-active"
-TCN = tcn_descriptor().describe().model_dump(mode="json")
-BASELINE = baseline_descriptor().describe().model_dump(mode="json")
-POLICY = {**TCN["default_training_policy"], "epochs": 2, "seeds": [11, 23]}
-SPEC = {
-    "dataset_id": "development",
-    "architecture_id": "tcn",
-    "labels_reference_set_id": "training-labels",
-    "validation_reference_set_id": "validation-labels",
-    "benchmark_selection_id": "selection-v1",
-    "parameters": {},
-    "policy": POLICY,
-}
-
-
-def completed_run(run_id: str, kind: str) -> dict[str, Any]:
-    return {
-        "run_id": run_id,
-        "display_name": None,
-        "name_revision": 0,
-        "job": {"created_at": "2026-01-01T12:00:00Z", "kind": kind, "state": "succeeded"},
-        "training": {**SPEC, "model_version_id": CANDIDATE} if kind == "training" else None,
-    }
-
-
-def evaluation_report() -> dict[str, Any]:
-    return {
-        "evaluation_version": "2.4",
-        "scope": "fixed_model_validation",
-        "segment_macro_f1": 0.6,
-        "point_macro_f1": 0.8,
-        "experiment_count": 3,
-        "instrument_sequence_count": 5,
-        "reference_kind": "automatic",
-        "point_metrics": {"defined": True},
-        "segment_metrics": {
-            "iou_threshold": 0.5,
-            "class_names": ["sideways", "growth", "decline"],
-            "per_class": {
-                "sideways": {"support": 3, "predicted": 2, "matched": 2, "f1": 0.8},
-                "growth": {"support": 1, "predicted": 1, "matched": 1, "f1": 1.0},
-                "decline": {"support": 1, "predicted": 0, "matched": 0, "f1": 0.0},
-            },
-        },
-    }
-
-
-class TrainingAPI:
-    def __init__(self, role: str = "admin") -> None:
-        self.run = completed_run(RUN_ID, "training")
-        self.runs: list[dict[str, Any]] = []
-        self.actions: list[dict[str, Any]] = []
-        self.posts: list[tuple[str, dict[str, Any], str]] = []
-        self.archive_requests: list[dict[str, Any]] = []
-        self.drop_first_training_response = False
-        self.cancellations: list[str] = []
-        self.publications = [PREVIOUS]
-        self.pages: list[str] = []
-        self.attempts: list[dict[str, Any]] = []
-        self.progress_rows: list[dict[str, Any]] = []
-        self.progress_kind = "epochs"
-        self.progress_page_size = 512
-        self.role = role
-        self.benchmarks = {"development": ["selection-v1"]}
-        self.metrics: dict[str, Any] = {
-            "selected_seed": 23,
-            "validation_segment_macro_f1": 0.72,
-            "history": {
-                "epochs": [
-                    {
-                        "seed": 11,
-                        "epoch": 1,
-                        "training_loss": 0.91,
-                        "validation_segment_macro_f1": 0.65,
-                    },
-                    {
-                        "seed": 23,
-                        "epoch": 1,
-                        "training_loss": 0.56,
-                        "validation_segment_macro_f1": 0.72,
-                    },
-                ]
-            },
-        }
-
-    @property
-    def active_model(self) -> str:
-        return self.publications[-1]
-
-    @active_model.setter
-    def active_model(self, version: str) -> None:
-        self.publications.append(version)
-
-    def dispatch(self, route: Any) -> None:
-        url = urlsplit(route.request.url)
-        if url.path.split("/", 2)[1] in {"", "training", "connections"}:
-            route.fulfill(path=ASSETS / "index.html", content_type="text/html")
-            return
-        if url.path.startswith("/assets/"):
-            asset = ASSETS / Path(url.path).name
-            route.fulfill(path=asset, content_type=mimetypes.guess_type(asset)[0])
-            return
-        path = url.path.removeprefix("/api/v1/")
-        self.pages.append(path)
-        if path == "workspace":
-            # Individual panel routes can be stubbed independently on this API version.
-            route.fulfill(status=404, json={"error": {"message": "Unknown route."}})
-            return
-        if route.request.method == "POST":
-            self.post(route, path)
-            return
-        if path == "training-runs/archive" and route.request.method == "PATCH":
-            assert route.request.headers["x-csrf-token"] == "test"
-            body = route.request.post_data_json
-            self.archive_requests.append(body)
-            for row in self.runs:
-                if row["run_id"] in body["run_ids"]:
-                    assert row["job"]["state"] in {"succeeded", "failed", "cancelled"}
-                    row["archived_at"] = "2026-02-01T12:00:00Z" if body["archived"] else None
-            route.fulfill(status=204)
-            return
-        if path == "training-runs":
-            params = parse_qs(url.query)
-            start = int(params["offset"][0])
-            limit = int(params["limit"][0])
-            view = params["archive"][0]
-            rows = [
-                row
-                for row in self.runs
-                if view == "all" or bool(row.get("archived_at")) == (view == "archived")
-            ]
-            route.fulfill(json={"items": rows[start : start + limit]})
-            return
-        if path.startswith("training-runs/") and path.count("/") == 1:
-            run_id = path.split("/")[1]
-            row = (
-                self.run
-                if run_id == RUN_ID
-                else next(r for r in self.runs if r["run_id"] == run_id)
-            )
-            route.fulfill(json=row)
-            return
-        if path == f"training-runs/{RUN_ID}/attempts":
-            route.fulfill(json=self.attempts)
-            return
-        if path == f"training-runs/{RUN_ID}/progress":
-            params = parse_qs(url.query)
-            attempt = self.run["job"]["attempt"]
-            start = int(params["after"][0]) if int(params["attempt"][0]) == attempt else 0
-            end = min(start + self.progress_page_size, len(self.progress_rows))
-            rows = self.progress_rows[start:end]
-            route.fulfill(
-                json={
-                    "attempt": attempt,
-                    "cursor": end,
-                    "has_more": end < len(self.progress_rows),
-                    "history": {self.progress_kind: rows} if rows else {},
-                }
-            )
-            return
-        if path.endswith("/validation-comparison"):
-            route.fulfill(json={"status": "missing_evaluation"})
-            return
-        if path.endswith("/actions") and any(
-            path == f"training-runs/{row['run_id']}/actions" and row["run_id"] != RUN_ID
-            for row in self.runs
-        ):
-            route.fulfill(json={"items": []})
-            return
-        if path == "training-options/benchmarks":
-            dataset = parse_qs(url.query)["dataset_id"][0]
-            route.fulfill(json={"benchmark_ids": self.benchmarks[dataset]})
-            return
-        train_ref, validation_ref = "training-labels", "validation-labels"
-        if path == "reference-sets":
-            dataset = parse_qs(url.query)["dataset_id"][0]
-            assert dataset in self.benchmarks
-            if dataset != "development":
-                train_ref, validation_ref = f"{dataset}-train", f"{dataset}-validation"
-        if path == "datasets":
-            assert parse_qs(url.query)["development_only"] == ["true"]
-        resources = {
-            "session": {
-                "principal": {"owner_id": "operator", "role": self.role},
-                "csrf_token": "test",
-            },
-            "models": {
-                "active_model_version_id": self.active_model,
-                "items": [
-                    {"model_version_id": version} for version in sorted(set(self.publications))
-                ],
-            },
-            "benchmarks": {
-                "binding": {
-                    "benchmark_id": parse_qs(url.query).get("benchmark_id", ["selection-v1"])[0],
-                    "owner_id": "operator",
-                    "partition": "test",
-                },
-                "reservation": {
-                    "benchmark_id": parse_qs(url.query).get("benchmark_id", ["selection-v1"])[0],
-                    "selection_started_at": "2026-01-01",
-                    "opened_at": None,
-                },
-                "frozen_choice": None,
-            },
-            "storage": {
-                "used_bytes": 0,
-                "reserved_bytes": 0,
-                "available_bytes": 1024,
-                "limit_bytes": 1024,
-            },
-            "deletions": {"items": []},
-            "experiments": {"items": []},
-            "datasets": {
-                "items": [
-                    {"dataset_id": dataset, "partitions": {"train": 4, "validation": 2}}
-                    for dataset in self.benchmarks
-                ]
-            },
-            "architectures": {
-                "items": [
-                    {**TCN, "architecture_id": "metadata-only", "executable": False},
-                    {**TCN, "default_training_policy": POLICY},
-                    BASELINE,
-                    segment_moe_descriptor().describe().model_dump(mode="json"),
-                    {**TCN, "architecture_id": "worker-verified", "executable": True},
-                ]
-            },
-            "reference-sets": {
-                "items": [
-                    {
-                        "reference_set_id": name,
-                        "partition": partition,
-                        "kind": "automatic",
-                        "current_training_profile": compatible,
-                    }
-                    for name, partition, compatible in (
-                        ("other-profile", "train", False),
-                        (train_ref, "train", True),
-                        (validation_ref, "validation", True),
-                        ("final-labels", "test", True),
-                    )
-                ]
-            },
-            f"training-runs/{RUN_ID}/actions": {"items": self.actions},
-            f"training-runs/{RUN_ID}/metrics": self.metrics,
-            f"evaluations/{EVALUATION_ID}/result": evaluation_report(),
-        }
-        route.fulfill(json=resources[path])
-
-    def post(self, route: Any, path: str) -> None:
-        request = route.request
-        assert request.headers["x-csrf-token"] == "test"
-        if path == f"jobs/{RUN_ID}/cancel":
-            self.cancellations.append(path)
-            self.run["job"]["state"] = "cancelled"
-            route.fulfill(json=self.run["job"])
-            return
-        key = request.headers["idempotency-key"]
-        assert UUID(key).version == 4
-        self.posts.append((path, request.post_data_json, key))
-        if path == "training-runs":
-            if len(self.posts) == 1:
-                training = request.post_data_json.copy()
-                self.run["job"]["launch_source"] = {"channel": "web"}
-                self.run["display_name"] = training.pop("display_name", None)
-                self.run["training"].update(training)
-                self.runs.append(self.run)
-                if self.drop_first_training_response:
-                    # The server accepted the run, but the response never reached the browser.
-                    route.abort("connectionreset")
-                    return
-            result = self.run
-        elif path == "evaluations":
-            result = completed_run(EVALUATION_ID, "evaluation")
-            self.actions.append(result)
-        else:
-            assert path == "models/publish"
-            assert parse_qs(urlsplit(request.url).query) == {"model_version_id": [CANDIDATE]}
-            result = completed_run(PUBLICATION_ID, "publication")
-            self.actions.append(result)
-            self.active_model = CANDIDATE
-        route.fulfill(status=202, json=result)
 
 
 @pytest.mark.parametrize("width", [320, 1280], ids=["phone", "desktop"])
@@ -1648,37 +1372,45 @@ def test_training_entry_uses_newest_list_record_and_rechecks_later_selections(br
         page.close()
 
 
-def test_history_links_keep_the_filter_and_support_native_browser_navigation(browser: Any) -> None:
+def test_history_links_keep_the_filter_and_support_native_browser_navigation(
+    browser: Any, live_workspace: LiveWorkspace
+) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
-    api = TrainingAPI()
+    origin = live_workspace.origin
+    api = live_workspace.api
     api.run["display_name"] = "Evening fit"
     api.runs = [api.run]
     context = browser.new_context()
-    context.route(ORIGIN + "/**", api.dispatch)
+    writes: list[str] = []
+    context.on("request", lambda r: writes.append(r.url) if r.method != "GET" else None)
     page = context.new_page()
     try:
-        page.goto(ORIGIN + "/training/new")
+        page.goto(origin + "/training/new")
         link = page.get_by_role("link", name="Evening fit")
         expect(link).to_have_attribute("href", f"/training/{RUN_ID}")
         page.get_by_role("combobox", name="Run history view").select_option("all")
         path = f"/training/{RUN_ID}?view=all"
         expect(link).to_have_attribute("href", path)
-        form_url = ORIGIN + "/training/new?view=all"
+        form_url = origin + "/training/new?view=all"
 
         with context.expect_page() as tab:
             link.click(modifiers=["ControlOrMeta"])
-        expect(tab.value).to_have_url(ORIGIN + path)
+        expect(tab.value).to_have_url(origin + path)
+        tab.value.bring_to_front()
+        expect(tab.value.locator("#training-detail-title")).to_have_text("Evening fit")
         tab.value.close()
         expect(page).to_have_url(form_url)
 
         page.evaluate("window.originalWorkspace = true")
         link.press("Enter")
-        expect(page).to_have_url(ORIGIN + path)
+        expect(page).to_have_url(origin + path)
         expect(link).to_have_attribute("aria-current", "page")
         expect(page.locator("#training-detail-title")).to_have_text("Evening fit")
         with context.expect_page() as tab:
             link.click(button="middle")
-        expect(tab.value).to_have_url(ORIGIN + path)
+        expect(tab.value).to_have_url(origin + path)
+        tab.value.bring_to_front()
+        expect(tab.value.locator("#training-detail-title")).to_have_text("Evening fit")
         tab.value.close()
 
         page.go_back()
@@ -1686,7 +1418,7 @@ def test_history_links_keep_the_filter_and_support_native_browser_navigation(bro
         page.go_forward()
         expect(page.locator("#training-detail-title")).to_have_text("Evening fit")
         assert page.evaluate("window.originalWorkspace")
-        assert not api.posts
+        assert not writes
     finally:
         context.close()
 

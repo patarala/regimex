@@ -1,41 +1,18 @@
 """Exercise the saved HTML controls when Playwright and Chromium are installed."""
 
-import importlib
 import json
 import math
-import os
-import shutil
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
+from support.browser import browser as browser
 from support.report_fixtures import prediction_for
 from test_analysis_comparison import _export, _render, _with_intervals
 
 from regimex.directions import Direction
 from regimex.exports import ExportPayloadV2, ExportV2, seal_export
-
-
-@pytest.fixture(scope="module")
-def browser() -> Iterator[Any]:
-    required = os.environ.get("REGIMEX_REQUIRE_BROWSER_TESTS") == "1"
-    playwright = (
-        importlib.import_module("playwright.sync_api")
-        if required
-        else pytest.importorskip("playwright.sync_api")
-    )
-    with playwright.sync_playwright() as driver:
-        executable = os.environ.get("REGIMEX_TEST_CHROMIUM")
-        if not required and executable is None:
-            executable = shutil.which("chromium") or driver.chromium.executable_path
-        if not required and executable is not None and not Path(executable).is_file():
-            pytest.skip("Install Chromium to exercise offline reports")
-        instance = driver.chromium.launch(executable_path=executable)
-        try:
-            yield instance
-        finally:
-            instance.close()
 
 
 def click_visible_lane(page: Any, selector: str, lane: int) -> None:
@@ -60,8 +37,8 @@ def test_two_sandboxed_previews_share_one_plotting_runtime(browser: Any) -> None
     pytest.importorskip("uvicorn")
     from fastapi import FastAPI, Request, Response
     from fastapi.responses import HTMLResponse
+    from support.tcp_server import tcp_server
     from test_analysis_report import digest, report_inputs
-    from test_simulator_gateway_integration import tcp_server
 
     from regimex.api import _html_report
     from regimex.application.report import render_analysis_report

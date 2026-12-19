@@ -5,8 +5,8 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from test_offline_report_browser import browser as browser
-from test_training_workspace_browser import ORIGIN, RUN_ID, TrainingAPI
+from support.browser import browser as browser
+from support.workspace import ORIGIN, RUN_ID, TrainingAPI
 
 from regimex.directions import DEFAULT_ANALYSIS_PROFILE
 

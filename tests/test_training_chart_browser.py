@@ -6,9 +6,9 @@ from contextlib import contextmanager
 from typing import Any
 
 import pytest
-from test_offline_report_browser import browser as browser
+from support.browser import browser as browser
+from support.workspace import ORIGIN, RUN_ID, TrainingAPI
 from test_theme_browser import assert_contrast, rendered_colors
-from test_training_workspace_browser import ORIGIN, RUN_ID, TrainingAPI
 
 
 @contextmanager

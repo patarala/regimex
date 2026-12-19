@@ -41,11 +41,12 @@ to deploy the corresponding image.
 | Container startup or deployment | Follow the [container smoke test](deployment.md#verify-a-container-installation) to run an analysis and restore it into a fresh deployment. |
 | Documentation | Follow the changed links from the README and run the examples with their stated prerequisites. Check model parameters against the backend and scores against the named evaluation. |
 
-For a browser test, install Chromium once in the Playwright environment.
+For browser tests, install the full Chromium build in the Playwright environment.
+The tests run headlessly and exercise native navigation between tabs.
 On Linux with the browser's system libraries installed, run e.g.
 
 ```sh
-uv run --locked --group browser-test playwright install --only-shell chromium
+uv run --locked --group browser-test playwright install --no-shell chromium
 REGIMEX_REQUIRE_BROWSER_TESTS=1 uv run --locked --all-extras --group browser-test \
   pytest tests/test_web_startup_browser.py
 ```
@@ -131,7 +132,7 @@ and install the Chromium runtime. With `REGIMEX_TEST_DATABASE_DSN` pointing
 at that database, run:
 
 ```sh
-uv run --locked --group browser-test playwright install --with-deps --only-shell chromium
+uv run --locked --group browser-test playwright install --with-deps --no-shell chromium
 sh scripts/ci/check.sh integration
 ```
 

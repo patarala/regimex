@@ -119,7 +119,7 @@ jobs:
           fi
           dpkg-query -L postgresql-client-16 | sed -n 's|^\(.*\)/pg_dump$|\1|p' >> "$GITHUB_PATH"
       - name: Install Chromium and its system libraries
-        run: uv run --locked --group browser-test playwright install --with-deps --only-shell chromium
+        run: uv run --locked --group browser-test playwright install --with-deps --no-shell chromium
       - name: Run type, PostgreSQL, HTTPS S3 and browser checks
         env:
           REGIMEX_TEST_DATABASE_DSN: postgresql://regimex:regimex-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/regimex_test
