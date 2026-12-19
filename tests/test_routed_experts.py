@@ -430,12 +430,13 @@ def test_constant_router_summary_describes_selected_repeat(monkeypatch: pytest.M
     fit_forest = UtilityForest.fit
 
     def fixed_utilities(
-        x: DoubleArray,
+        x: DoubleArray | None,
         y: DoubleArray,
         weights: DoubleArray,
         parameters: RoutedExpertsParameters,
         seed: int,
     ) -> UtilityForest:
+        assert x is None
         utilities = np.zeros_like(y)
         utilities[:, 1 if seed == 11 else 3] = 1.0
         return fit_forest(x, utilities, weights, parameters, seed)
@@ -582,6 +583,13 @@ def test_utility_forest_requires_finite_features_and_positive_group_weights() ->
     y = np.zeros((2, len(MIXTURE_WEIGHTS)))
     with pytest.raises(ValueError, match="positive group weights"):
         UtilityForest.fit(x, y, np.array([1.0, -0.5]), parameters, 1)
+    roots = RoutedExpertsParameters(trees=3, min_samples_leaf=2)
+    with pytest.raises(ValueError, match="finite"):
+        UtilityForest.fit(None, y, np.array([0.0, 1.0]), roots, 1)
+    with pytest.raises(ValueError, match="finite"):
+        UtilityForest.fit(np.full_like(x, 1e299), y, np.ones(2), roots, 1)
+    with pytest.raises(ValueError, match="finite"):
+        UtilityForest.fit(None, y, np.full(2, np.finfo(np.float64).max), roots, 1)
     model = UtilityForest.fit(x, y, np.ones(2), parameters, 1)
     for invalid in [
         np.full(FEATURE_COUNT, np.inf),

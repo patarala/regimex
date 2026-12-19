@@ -166,22 +166,25 @@ def _router(
 ) -> UtilityForest:
     x, y, weights = [], [], []
     group_counts = Counter(item.group for item in calibration)
+    can_split = UtilityForest.can_split(len(calibration), parameters)
     for item in calibration:
         check_budget()
         segment = item.instrument.segment_probabilities(segment_model, 128)
         temporal = item.instrument.temporal_probabilities(temporal_model)
-        x.append(
-            router_features(
-                item.instrument.rows,
-                segment,
-                temporal,
-                version=item.instrument.preprocessing.feature_version,
+        if can_split:
+            x.append(
+                router_features(
+                    item.instrument.rows,
+                    segment,
+                    temporal,
+                    version=item.instrument.preprocessing.feature_version,
+                )
             )
-        )
         y.append(action_utilities(item.reference, item.grid, segment, temporal))
         weights.append(1 / group_counts[item.group])
     check_budget()
-    return UtilityForest.fit(np.stack(x), np.stack(y), np.array(weights), parameters, seed)
+    features = np.stack(x) if can_split else None
+    return UtilityForest.fit(features, np.stack(y), np.array(weights), parameters, seed)
 
 
 @torch.random.fork_rng(devices=[])

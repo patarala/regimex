@@ -196,6 +196,19 @@ class RouterCalibration(StrictModel):
         return self
 
 
+def _weighted_root_value(utilities: DoubleArray, weights: DoubleArray) -> DoubleArray:
+    # Keep the estimator's row order. Reassociating the sum can break ties.
+    totals = np.zeros((len(utilities) + 1, len(MIXTURE_WEIGHTS)), dtype=np.float64)
+    try:
+        with np.errstate(over="raise", invalid="raise", divide="raise"):
+            np.multiply(utilities, weights[:, None], dtype=np.float64, out=totals[1:])
+            np.add.accumulate(totals, axis=0, out=totals)
+            weight = np.add.accumulate(weights, dtype=np.float64)[-1]
+            return np.asarray(totals[-1] / weight, dtype=np.float64)
+    except FloatingPointError as exc:
+        raise ValueError("Weighted router utility must be finite") from exc
+
+
 @dataclass(frozen=True)
 class UtilityForest:
     offsets: IntArray
@@ -312,47 +325,63 @@ class UtilityForest:
             constant_temporal_weight=self.constant_weight(),
         )
 
+    @staticmethod
+    def can_split(instruments: int, parameters: RoutedExpertsParameters) -> bool:
+        return instruments >= 2 * parameters.min_samples_leaf
+
+    @classmethod
+    def _single_leaf(cls, trees: int, value: DoubleArray) -> Self:
+        return cls(
+            np.arange(trees + 1, dtype=np.int64),
+            np.full(trees, -1, dtype=np.int64),
+            np.full(trees, -1, dtype=np.int64),
+            np.full(trees, -2, dtype=np.int64),
+            np.full(trees, -2.0),
+            np.repeat(value[None, :], trees, axis=0),
+        )
+
     @classmethod
     def fit(
         cls,
-        x: DoubleArray,
+        x: DoubleArray | None,
         y: DoubleArray,
         weights: DoubleArray,
         parameters: RoutedExpertsParameters,
         seed: int,
     ) -> Self:
         if (
-            not len(x)
-            or x.shape != (len(x), FEATURE_COUNT)
-            or y.shape != (len(x), len(MIXTURE_WEIGHTS))
-            or weights.shape != (len(x),)
+            y.ndim != 2
+            or not len(y)
+            or y.shape[1] != len(MIXTURE_WEIGHTS)
+            or weights.shape != (len(y),)
+            or (x is not None and x.shape != (len(y), FEATURE_COUNT))
         ):
             raise ValueError(
                 "Router training arrays must align on instruments, features and actions"
             )
+        features = None
+        if x is not None:
+            if x.dtype.kind not in "fiu":
+                raise ValueError("Router features must be real numbers")
+            with np.errstate(over="ignore"):
+                features = x.astype(np.float32, copy=False)
+            if not np.isfinite(features).all():
+                raise ValueError("Router features must be finite in tree precision")
         if (
-            any(a.dtype.kind not in "fiu" or not np.isfinite(a).all() for a in (x, y, weights))
+            any(a.dtype.kind not in "fiu" or not np.isfinite(a).all() for a in (y, weights))
             or not (weights > 0).all()
         ):
             raise ValueError(
                 "Router training requires finite observations and positive group weights"
             )
-        if (
-            not np.any(y)
-            and weights.max() <= 1
-            and x.min() >= -np.finfo(np.float32).max
-            and x.max() <= np.finfo(np.float32).max
-        ):
+        if not cls.can_split(len(y), parameters):
+            # With bootstrap disabled every root sees the same ordered rows.
+            return cls._single_leaf(parameters.trees, _weighted_root_value(y, weights))
+        if features is None:
+            raise ValueError("A router with enough instruments to split requires features")
+        if not np.any(y) and weights.max() <= 1:
             # With zero utility for every action each root has zero impurity.
-            trees = parameters.trees
-            return cls(
-                np.arange(trees + 1, dtype=np.int64),
-                np.full(trees, -1, dtype=np.int64),
-                np.full(trees, -1, dtype=np.int64),
-                np.full(trees, -2, dtype=np.int64),
-                np.full(trees, -2.0),
-                np.zeros((trees, len(MIXTURE_WEIGHTS))),
-            )
+            return cls._single_leaf(parameters.trees, np.zeros(len(MIXTURE_WEIGHTS)))
         from sklearn.ensemble import ExtraTreesRegressor  # type: ignore[import-untyped]
 
         model = ExtraTreesRegressor(
@@ -360,9 +389,10 @@ class UtilityForest:
             max_depth=parameters.max_depth,
             min_samples_leaf=parameters.min_samples_leaf,
             max_features=1.0,
+            bootstrap=False,
             random_state=seed % 2**32,
             n_jobs=1,
-        ).fit(x, y, sample_weight=weights)
+        ).fit(features, y, sample_weight=weights)
         offsets = [0]
         left: list[IntArray] = []
         right: list[IntArray] = []

@@ -91,7 +91,13 @@ def test_constant_forest_reads_no_feature_and_keeps_each_prefix() -> None:
         result[:] = -1  # Prefix results are independent writable arrays.
 
 
-def test_routed_zero_utilities_match_fitted_tree_roots() -> None:
+@pytest.mark.parametrize(
+    ("count", "minimum", "zero_utility"),
+    [(11, 2, True), (1, 1, False), (15, 8, False), (511, 256, False)],
+)
+def test_routed_single_leaves_match_fitted_trees(
+    count: int, minimum: int, zero_utility: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     pytest.importorskip("sklearn")
     from sklearn.ensemble import ExtraTreesRegressor  # type: ignore[import-untyped]
 
@@ -99,18 +105,24 @@ def test_routed_zero_utilities_match_fitted_tree_roots() -> None:
     from regimex.model_registry import RoutedExpertsParameters
 
     rng = np.random.default_rng(8151)
-    x = rng.normal(size=(11, FEATURE_COUNT))
-    y = np.zeros((11, 5))
-    weights = rng.uniform(0.25, 1.0, size=11)
-    params = RoutedExpertsParameters(trees=4)
-    forest = UtilityForest.fit(x, y, weights, params, 11)
-    forest.validate(params)
+    x = rng.normal(size=(count, FEATURE_COUNT))
+    y = np.zeros((count, 5)) if zero_utility else rng.uniform(-1, 1, size=(count, 5))
+    y[:, 3] = y[:, 2]
+    weights = 1.0 / rng.integers(1, 11, size=count)
+    params = RoutedExpertsParameters(trees=4, min_samples_leaf=minimum)
     expected = ExtraTreesRegressor(
         n_estimators=params.trees,
         max_depth=params.max_depth,
         min_samples_leaf=params.min_samples_leaf,
         random_state=11,
     ).fit(x, y, sample_weight=weights)
+
+    def unexpected_fit(*args: object, **kwargs: object) -> None:
+        pytest.fail("A single-leaf router does not need a tree search")
+
+    monkeypatch.setattr(ExtraTreesRegressor, "fit", unexpected_fit)
+    forest = UtilityForest.fit(x, y, weights, params, 11)
+    forest.validate(params)
     for i, estimator in enumerate(expected.estimators_):
         tree = estimator.tree_
         assert tree.node_count == 1
@@ -121,6 +133,23 @@ def test_routed_zero_utilities_match_fitted_tree_roots() -> None:
             tree.threshold[0],
         )
         np.testing.assert_array_equal(forest.value[i], tree.value[0, :, 0])
+
+
+def test_routed_minimum_split_population_still_uses_features() -> None:
+    pytest.importorskip("sklearn")
+    from regimex.backends.routed_forest import FEATURE_COUNT, UtilityForest
+    from regimex.model_registry import RoutedExpertsParameters
+
+    params = RoutedExpertsParameters(trees=3, min_samples_leaf=8)
+    group = np.repeat([0, 1], 8)
+    x = np.repeat(group[:, None], FEATURE_COUNT, axis=1).astype(np.float64)
+    y = np.eye(5)[group]
+    forest = UtilityForest.fit(x, y, np.ones(16), params, 73)
+    assert forest.constant_weight() is None
+    assert forest.weight(x[0]) == 0.0
+    assert forest.weight(x[-1]) == 0.25
+    with pytest.raises(ValueError, match="features"):
+        UtilityForest.fit(None, y, np.ones(16), params, 73)
 
 
 def test_root_only_router_rejects_wrapping_tree_offsets() -> None:

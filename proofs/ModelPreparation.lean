@@ -155,6 +155,30 @@ theorem calibrationPopulation (nodes branches minimum : Nat) (sizes : List Nat)
   rw [count]
   exact supportedLengths sizes minimum support
 
+-- An unsplit root may be smaller than the minimum leaf size. A split tree
+-- must support every child, so a small population rules out all branches.
+theorem smallRouterHasNoBranches (nodes branches minimum : Nat) (sizes : List Nat)
+    (kinds : nodes = branches + sizes.length) (edges : nodes = 2 * branches + 1)
+    (support : 0 < branches → ∀ n ∈ sizes, minimum ≤ n)
+    (small : total sizes < 2 * minimum) : nodes = 1 ∧ branches = 0 := by
+  by_cases split : 0 < branches
+  · have limit := calibrationPopulation nodes branches minimum sizes kinds edges (support split)
+    have bound := Nat.mul_le_mul_right minimum (show 2 ≤ (nodes + 1) / 2 by omega)
+    omega
+  · omega
+
+-- Without bootstrap sampling all unsplit trees use the same ordered rows.
+-- Leave the reduction opaque so no floating-point reassociation is assumed.
+theorem sharedRootValues (trees : List α) (samples : α → List β) (rows : List β)
+    (same : ∀ t ∈ trees, samples t = rows) (weightedMean : List β → γ) :
+    trees.map (fun t => weightedMean (samples t)) =
+      List.replicate trees.length (weightedMean rows) := by
+  induction trees with
+  | nil => rfl
+  | cons tree rest ih =>
+    have tail := ih (fun t ht => same t (by simp [ht]))
+    simp [same tree (by simp), tail, List.replicate]
+
 -- Utility-forest targets all zero have zero weighted sum and zero squared
 -- error in every child. No split strictly lowers squared error.
 theorem zeroWeightedTargets (weights : List Nat) :
