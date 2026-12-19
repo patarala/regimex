@@ -45,6 +45,16 @@ assert np.arange(3).sum() == 3
 print(f"NumPy {np.__version__}, scikit-learn {sklearn.__version__}, PyTorch {torch.__version__}")
 PYTHON
         uv run --no-sync mypy src tests
+        # Exercise the production modules in the complete browser suite. A
+        # targeted test can use the editable sources without running npm.
+        if [ "$#" -eq 0 ]; then
+            work=$(mktemp -d)
+            trap 'rm -rf -- "$work"' EXIT
+            cp deploy/web/build.mjs deploy/web/package*.json "$work/"
+            npm ci --prefix "$work" --include=dev --omit=optional --ignore-scripts --no-audit --no-fund
+            node "$work/build.mjs" src/regimex/web "$work/bundle"
+            export REGIMEX_TEST_WEB_BUNDLE="$work/bundle"
+        fi
         # The provider validates a supplied binary. Otherwise it downloads the pinned fixture.
         if [ -n "${REGIMEX_TEST_SEAWEEDFS_BIN:-}" ]; then
             set -- --binary "$REGIMEX_TEST_SEAWEEDFS_BIN" --tls -- python -m pytest "$@"

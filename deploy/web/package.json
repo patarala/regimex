@@ -1,0 +1,10 @@
+{
+  "name": "regimex-web-build",
+  "private": true,
+  "engines": {
+    "node": ">=24"
+  },
+  "devDependencies": {
+    "@rollup/wasm-node": "4.60.0"
+  }
+}

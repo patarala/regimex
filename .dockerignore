@@ -9,5 +9,8 @@
 !src/regimex/**
 !deploy/pg_dump
 !deploy/pg_restore
+!deploy/web/build.mjs
+!deploy/web/package.json
+!deploy/web/package-lock.json
 src/**/__pycache__/
 src/**/*.pyc

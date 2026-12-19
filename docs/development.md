@@ -22,9 +22,13 @@ JavaScript or CSS under `src/regimex/web/` and reload the browser. The API
 reads these files on request, including newly added top-level modules. The
 browser loads each workspace section on its first visit. On reload it rechecks
 cached JavaScript and CSS with the server and downloads changed files. Changes
-to Python handlers take effect when you restart the API process. In a packaged
-Compose deployment, use the [component update procedure](deployment.md#update-individual-components)
-to deploy the corresponding image.
+to Python handlers take effect when you restart the API process.
+
+The API image [bundles the workspace](../deploy/web/build.mjs) with Rollup.
+It keeps a separate entry point for each section and shares `ui.js` across
+them. Node.js runs only during the build. The source checkout and the
+standalone Python wheel serve individual modules. For Compose, follow the
+[component update procedure](deployment.md#update-individual-components).
 
 ## Checks by change
 
@@ -123,7 +127,13 @@ uv run --locked --only-group docs-test python scripts/ci/check_docs.py
 sh proofs/check.sh
 ```
 
-The fast suite needs Node.js 24 and uv. The two suites keep separate environments in
+The fast and full integration suites need Node.js 24, npm and uv. The full
+integration run builds the workspace with the locked dependencies in
+`deploy/web/` and tests the bundled sections in Chromium. A targeted test
+uses the source modules unless `REGIMEX_TEST_WEB_BUNDLE` points to a directory
+made by `build.mjs`.
+
+The two suites keep separate environments in
 `var/ci/`, so installing ML dependencies for development leaves the fast test
 selection reproducible. Set `UV_PROJECT_ENVIRONMENT` to choose another check
 environment. For the integration suite, prepare a

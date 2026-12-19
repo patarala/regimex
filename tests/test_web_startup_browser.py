@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 from support.browser import browser as browser
-from support.workspace import ORIGIN, TrainingAPI
+from support.workspace import BUNDLE, ORIGIN, TrainingAPI
 
 
 @pytest.mark.parametrize(("width", "theme"), [(320, "dark"), (1280, "light")])
@@ -87,12 +87,12 @@ def test_workspace_loads_only_the_section_being_used(browser: Any) -> None:
     try:
         page.goto(ORIGIN + "/connections")
         expect(page.get_by_text("No connections yet.")).to_be_visible()
-        assert ORIGIN + "/assets/analysis.js" not in requests
+        assert ORIGIN + "/assets/analysis-workspace.js" not in requests
         assert ORIGIN + "/assets/training.js" not in requests
 
         page.get_by_role("link", name="Analyses", exact=True).click()
         expect(page.locator("#upload-model")).to_be_enabled()
-        assert ORIGIN + "/assets/analysis.js" in requests
+        assert ORIGIN + "/assets/analysis-workspace.js" in requests
         assert ORIGIN + "/assets/training.js" not in requests
 
         page.get_by_role("link", name="Training", exact=True).click()
@@ -100,7 +100,17 @@ def test_workspace_loads_only_the_section_being_used(browser: Any) -> None:
         assert requests.count(ORIGIN + "/assets/training.js") == 1
         page.go_back()
         expect(page.locator("#upload-model")).to_be_enabled()
-        assert requests.count(ORIGIN + "/assets/analysis.js") == 1
+        assert requests.count(ORIGIN + "/assets/analysis-workspace.js") == 1
+        if BUNDLE is not None:
+            scripts = [url.rsplit("/", 1)[1] for url in requests if url.endswith(".js")]
+            assert sorted(scripts) == [
+                "analysis-workspace.js",
+                "app.js",
+                "integrations.js",
+                "theme.js",
+                "training.js",
+                "ui.js",
+            ]
     finally:
         page.close()
 

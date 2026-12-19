@@ -6,6 +6,7 @@
 /.aws/
 /inputs/
 /var/
+/deploy/web/node_modules/
 
 # Python environments and caches.
 .venv/

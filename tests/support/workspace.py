@@ -1,6 +1,7 @@
 """Shared API responses for workspace browser tests."""
 
 import mimetypes
+import os
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,6 +20,9 @@ from regimex.model_registry import (
 from support.tcp_server import tcp_server
 
 ASSETS = Path(regimex.__file__).parent / "web"
+BUNDLE = (
+    Path(os.environ["REGIMEX_TEST_WEB_BUNDLE"]) if "REGIMEX_TEST_WEB_BUNDLE" in os.environ else None
+)
 ORIGIN = "https://regimex.test"
 RUN_ID = str(UUID(int=1))
 EVALUATION_ID = str(UUID(int=2))
@@ -124,6 +128,8 @@ class TrainingAPI:
             return
         if url.path.startswith("/assets/"):
             asset = ASSETS / Path(url.path).name
+            if BUNDLE is not None and (BUNDLE / asset.name).is_file():
+                asset = BUNDLE / asset.name
             route.fulfill(path=asset, content_type=mimetypes.guess_type(asset)[0])
             return
         path = url.path.removeprefix("/api/v1/")
