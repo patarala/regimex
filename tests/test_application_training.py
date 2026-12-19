@@ -505,6 +505,7 @@ def evaluation_input(tmp_path: Path) -> EvaluationInput:
     )
     member = dataset.manifest.members[1]
     source = catalog.snapshot_reader(member)
+    assert isinstance(source, SourceSnapshot)
     (tmp_path / "snapshot.json").write_text(source.export.model_dump_json())
     binding = CatalogBinding(
         snapshot_id=ids[1], source_namespace=member.source_namespace, split_group=member.split_group

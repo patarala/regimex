@@ -41,6 +41,19 @@ theorem reuseValidation (check : α → Except ε α) (read : α → Except ε �
   | error e => rfl
   | ok x => simp [Except.bind, stable input x h]
 
+-- A verified member supplies the exact fingerprint sequence for the loaded rows.
+-- The fold can track overlap, calibration groups or the first rejected sample.
+theorem verifiedFingerprintFold (samples : List α) (compute cached : α → List β)
+    (record : σ → α → List β → σ) (initial : σ)
+    (matched : ∀ sample ∈ samples, cached sample = compute sample) :
+    samples.foldl (fun state item => record state item (cached item)) initial =
+    samples.foldl (fun state item => record state item (compute item)) initial := by
+  induction samples generalizing initial with
+  | nil => rfl
+  | cons item rest ih =>
+    simp only [List.foldl_cons, matched item (by simp)]
+    exact ih _ (fun sample present => matched sample (by simp [present]))
+
 def overlay (original updates : κ → Option α) (key : κ) :=
   match updates key with
   | some value => some value

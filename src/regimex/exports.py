@@ -225,6 +225,26 @@ class _InstrumentCursor:
     next_step: int = 0
 
 
+@dataclass(slots=True)
+class SnapshotValidation:
+    """Remember immutable exports parsed within one nested validation."""
+
+    _parsed: dict[int, ExportV2] = field(default_factory=dict, init=False, repr=False)
+
+    def parse(self, data: bytes) -> ExportV2:
+        export = parse_export_v2(data)
+        self._parsed[id(export)] = export
+        return export
+
+
+def _already_verified(export: ExportPayloadV2, info: ValidationInfo) -> bool:
+    context = info.context
+    if context is _SUPERVISOR_VERIFIED:
+        return True
+    # A copied model can retain the original digest while changing individual rows.
+    return isinstance(context, SnapshotValidation) and context._parsed.get(id(export)) is export
+
+
 class ExportPayloadV2(StrictModel):
     schema_version: Literal["2.1"]
     source: SourceIdentity
@@ -238,7 +258,7 @@ class ExportPayloadV2(StrictModel):
 
     @model_validator(mode="after")
     def complete_observation_grid(self, info: ValidationInfo) -> Self:
-        if info.context is _SUPERVISOR_VERIFIED:
+        if _already_verified(self, info):
             return self
         cursors = {
             instrument.instrument_id: _InstrumentCursor(
@@ -371,11 +391,13 @@ class ExportV2(ExportPayloadV2):
 
     @model_validator(mode="after")
     def immutable_content(self, info: ValidationInfo) -> Self:
-        if info.context is _SUPERVISOR_VERIFIED:
+        if _already_verified(self, info):
             return self
         encoding = info.context if isinstance(info.context, SnapshotEncoding) else None
         if self.content_sha256 != export_content_sha256(self, encoding=encoding):
             raise ValueError("export content SHA-256 mismatch")
+        if info.mode == "json" and isinstance(info.context, SnapshotValidation):
+            info.context._parsed[id(self)] = self
         return self
 
 

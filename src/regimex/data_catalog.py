@@ -9,12 +9,12 @@ a separate, authorized path. Content hashes establish identity, not authenticity
 import hashlib
 import json
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from operator import attrgetter
 from types import MappingProxyType
 from typing import Annotated, Literal, Self
 
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, ValidationInfo, model_validator
 
 from regimex.benchmarks import DirectionSemantics, check_reference_review
 from regimex.contracts import MAX_STEPS, Identifier, Observation, StrictModel
@@ -26,7 +26,7 @@ from regimex.directions import (
     DirectionAnnotations,
     DirectionInterval,
 )
-from regimex.exports import SHA256, ExportV2
+from regimex.exports import SHA256, ExportV2, SnapshotValidation
 from regimex.exports import SnapshotGrid as SnapshotGrid
 from regimex.market_identity import (
     DRIFT_SOURCE_ID,
@@ -408,6 +408,28 @@ class LabeledSnapshot(CatalogRecord):
     annotations: ValidatedAnnotations
 
 
+@dataclass(slots=True)
+class _CheckedPartitions(SnapshotValidation):
+    """Keep evidence local to the load that checked each member and label."""
+
+    samples: dict[tuple[str, str], tuple[SnapshotMember, LabeledSnapshot]] = field(
+        default_factory=dict, init=False
+    )
+
+    def fingerprints(self, sample: LabeledSnapshot, partition: str) -> tuple[str, ...]:
+        checked = self.samples.get((sample.source_namespace, sample.snapshot_id))
+        if checked is None:
+            raise ValueError("training sample is absent from the verified catalog")
+        member, original = checked
+        if (
+            member.partition != partition
+            or original.export is not sample.export
+            or original.annotations != sample.annotations
+        ):
+            raise ValueError("training sample differs from its verified catalog entry")
+        return member.observation_hashes
+
+
 class RawTrainingData(CatalogRecord):
     """Checked train/validation values, without proof of their original allocation.
 
@@ -427,7 +449,8 @@ class RawTrainingData(CatalogRecord):
     training_groups: tuple[SHA256, ...] | None = Field(default=None, exclude_if=lambda g: g is None)
 
     @model_validator(mode="after")
-    def consistent_supervision_and_isolation(self) -> Self:
+    def consistent_supervision_and_isolation(self, info: ValidationInfo) -> Self:
+        checks = info.context if isinstance(info.context, _CheckedPartitions) else None
         if self.training_groups is not None and len(self.training_groups) != len(self.train):
             raise ValueError("training groups must align with training snapshots")
         profile = AnalysisConfig.model_validate_json(self.analysis_profile.model_dump_json())
@@ -447,25 +470,33 @@ class RawTrainingData(CatalogRecord):
             if identity.direction_semantics_sha256 != semantics_sha256:
                 raise ValueError("training reference identity has incompatible direction semantics")
             for index, sample in enumerate(samples):
-                export = ExportV2.model_validate_json(sample.export.model_dump_json())
-                annotation_data = sample.annotations.model_dump(mode="json")
-                annotation_data["policy_config"] = annotation_data.pop("analysis_profile")
-                annotation = DirectionAnnotations.model_validate_json(json_bytes(annotation_data))
+                export = sample.export
+                if checks is None and info.mode != "json":
+                    # Python inputs may contain unchecked model_copy() updates.
+                    export = ExportV2.model_validate_json(export.model_dump_json())
                 if sample.snapshot_id != export.source.snapshot_id:
                     raise ValueError("training snapshot and export identities differ")
                 if (
-                    annotation.reference_kind != identity.kind
-                    or annotation.policy != identity.policy
+                    sample.annotations.reference_kind != identity.kind
+                    or sample.annotations.policy != identity.policy
                     or sample.annotations.analysis_profile != profile
                 ):
                     raise ValueError(
                         "training annotations differ from reference provenance or profile"
                     )
-                annotation.validate_for(
-                    SnapshotGrid.from_export(export),
-                    export_sha256=export.content_sha256,
-                )
                 snapshot_identity = (sample.source_namespace, sample.snapshot_id)
+                if checks is None:
+                    annotation_data = sample.annotations.model_dump(mode="json")
+                    annotation_data["policy_config"] = annotation_data.pop("analysis_profile")
+                    annotation = DirectionAnnotations.model_validate_json(
+                        json_bytes(annotation_data)
+                    )
+                    annotation.validate_for(
+                        SnapshotGrid.from_export(export), export_sha256=export.content_sha256
+                    )
+                    observations = observation_hashes(export)
+                else:
+                    observations = checks.fingerprints(sample, partition)
                 if snapshot_identity in identities:
                     raise ValueError("training values contain duplicate snapshot identities")
                 identities.add(snapshot_identity)
@@ -486,7 +517,6 @@ class RawTrainingData(CatalogRecord):
                             "Validation requires one snapshot per independent run and seed group."
                         )
                     partition_by_key[key] = partition
-                observations = observation_hashes(export)
                 _record_observations(partition_by_digest, partition, observations)
                 if partition == "train" and self.training_groups is not None:
                     group = self.training_groups[index]
@@ -552,21 +582,44 @@ def _check_reference_partition(dataset: DatasetManifest, references: ReferenceSe
         raise ValueError("reference set must cover its complete ordered dataset partition")
 
 
+type SnapshotLoader = Callable[[SnapshotMember], SourceSnapshot | bytes]
+
+
+def _checked_export(
+    member: SnapshotMember, source: SourceSnapshot | bytes, checks: SnapshotValidation
+) -> ExportV2:
+    if isinstance(source, bytes):
+        # The worker has the original export. Verify it directly against the catalog
+        # without wrapping the rows in a snapshot just to serialize and parse it again.
+        export = checks.parse(source)
+        observed = SnapshotMember.from_validated_export(
+            export,
+            source_namespace=member.source_namespace,
+            split_group=member.split_group,
+            partition=member.partition,
+        )
+    else:
+        snapshot = SourceSnapshot.model_validate_json(source.model_dump_json(), context=checks)
+        export = snapshot.export
+        observed = member_from_validated_snapshot(snapshot, member.partition)
+    if observed != member:
+        raise ValueError("loaded snapshot differs from its dataset identity")
+    return export
+
+
 def _load_partition(
     dataset: DatasetManifest,
     references: ReferenceSet,
     *,
-    snapshot_reader: Callable[[SnapshotMember], SourceSnapshot],
+    snapshot_reader: SnapshotLoader,
     reference_reader: Callable[[ReferenceSet, ReferenceMember], DirectionAnnotations],
+    checks: _CheckedPartitions | None = None,
 ) -> tuple[LabeledSnapshot, ...]:
+    verified = SnapshotValidation() if checks is None else checks
     result = []
     members = tuple(m for m in dataset.members if m.partition == references.partition)
     for member, reference_member in zip(members, references.members, strict=True):
-        snapshot = SourceSnapshot.model_validate_json(snapshot_reader(member).model_dump_json())
-        if member_from_validated_snapshot(snapshot, references.partition) != member:
-            raise ValueError("loaded snapshot differs from its dataset identity")
-        # Keep no group/seed metadata in the value passed on to model backends.
-        export = snapshot.export
+        export = _checked_export(member, snapshot_reader(member), verified)
         annotations = reference_reader(references, reference_member)
         annotations = DirectionAnnotations.model_validate_json(annotations.model_dump_json())
         if content_hash(annotations.model_dump(mode="json")) != reference_member.annotations_sha256:
@@ -583,12 +636,13 @@ def _load_partition(
             SnapshotGrid.from_export(export),
             export_sha256=export.content_sha256,
         )
-        result.append(
-            LabeledSnapshot(
-                source_namespace=member.source_namespace,
-                snapshot_id=member.snapshot_id,
-                export=export,
-                annotations=ValidatedAnnotations(
+        # Keep split metadata out of the public record passed to the backends.
+        sample = LabeledSnapshot.model_validate(
+            {
+                "source_namespace": member.source_namespace,
+                "snapshot_id": member.snapshot_id,
+                "export": export,
+                "annotations": ValidatedAnnotations(
                     experiment_id=annotations.experiment_id,
                     policy=annotations.policy,
                     analysis_profile=profile,
@@ -596,8 +650,12 @@ def _load_partition(
                     reviewer=annotations.reviewer,
                     intervals=annotations.intervals,
                 ),
-            )
+            },
+            context=verified,
         )
+        result.append(sample)
+        if checks is not None:
+            checks.samples[member.source_namespace, member.snapshot_id] = member, sample
     return tuple(result)
 
 
@@ -608,7 +666,7 @@ class TrainingCatalog:
     dataset: DatasetManifest
     labels: ReferenceSet
     validation_references: ReferenceSet
-    snapshot_reader: Callable[[SnapshotMember], SourceSnapshot]
+    snapshot_reader: SnapshotLoader
     reference_reader: Callable[[ReferenceSet, ReferenceMember], DirectionAnnotations]
 
     def load(self) -> RawTrainingData:
@@ -653,7 +711,7 @@ def load_training_data(
     labels: ReferenceSet,
     validation_references: ReferenceSet,
     *,
-    snapshot_reader: Callable[[SnapshotMember], SourceSnapshot],
+    snapshot_reader: SnapshotLoader,
     reference_reader: Callable[[ReferenceSet, ReferenceMember], DirectionAnnotations],
 ) -> RawTrainingData:
     """Load raw train/validation data only, before backend-specific feature creation.
@@ -673,21 +731,33 @@ def load_training_data(
         _check_reference_partition(dataset, references)
     if labels.semantics != validation_references.semantics:
         raise ValueError("training labels and validation references have incompatible semantics")
-    return RawTrainingData(
-        training_groups=_training_groups(dataset),
-        dataset_sha256=dataset.content_sha256,
-        split_manifest_sha256=dataset.split_manifest_sha256,
-        labels=labels.identity(),
-        validation_references=validation_references.identity(),
-        semantics=labels.semantics,
-        analysis_profile=labels.analysis_profile,
-        train=_load_partition(
-            dataset, labels, snapshot_reader=snapshot_reader, reference_reader=reference_reader
-        ),
-        validation=_load_partition(
-            dataset,
-            validation_references,
-            snapshot_reader=snapshot_reader,
-            reference_reader=reference_reader,
-        ),
+    training_groups = _training_groups(dataset)
+    checks = _CheckedPartitions()
+    train = _load_partition(
+        dataset,
+        labels,
+        snapshot_reader=snapshot_reader,
+        reference_reader=reference_reader,
+        checks=checks,
+    )
+    validation = _load_partition(
+        dataset,
+        validation_references,
+        snapshot_reader=snapshot_reader,
+        reference_reader=reference_reader,
+        checks=checks,
+    )
+    return RawTrainingData.model_validate(
+        {
+            "training_groups": training_groups,
+            "dataset_sha256": dataset.content_sha256,
+            "split_manifest_sha256": dataset.split_manifest_sha256,
+            "labels": labels.identity(),
+            "validation_references": validation_references.identity(),
+            "semantics": labels.semantics,
+            "analysis_profile": labels.analysis_profile,
+            "train": train,
+            "validation": validation,
+        },
+        context=checks,
     )

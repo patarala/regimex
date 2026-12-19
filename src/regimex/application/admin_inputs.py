@@ -23,11 +23,10 @@ from regimex.data_catalog import (
     ReferenceMember,
     ReferenceSet,
     SnapshotMember,
-    SourceSnapshot,
     validate_reference_membership,
 )
 from regimex.directions import DirectionAnnotations
-from regimex.exports import ExportV2, load_export_v2
+from regimex.exports import ExportV2, parse_export_v2
 from regimex.json_input import check_json
 from regimex.operations import ResolvedModel
 from regimex.service_contracts import ModelRecord
@@ -53,21 +52,17 @@ class AnnotationFile(StrictModel):
 class SnapshotReader:
     paths: dict[SnapshotKey, Path]
 
-    def export(self, member: SnapshotMember) -> ExportV2:
+    def snapshot(self, member: SnapshotMember) -> bytes:
         path = self.paths.get((member.source_namespace, member.snapshot_id))
         if path is None:
             raise ValueError("The materialized input is missing a dataset snapshot.")
-        export = load_export_v2(path)
+        return read_file(path, MAX_INPUT_BYTES)
+
+    def export(self, member: SnapshotMember) -> ExportV2:
+        export = parse_export_v2(self.snapshot(member))
         if export.content_sha256 != member.export_sha256:
             raise ValueError("Materialized export differs from the sealed dataset member.")
         return export
-
-    def snapshot(self, member: SnapshotMember) -> SourceSnapshot:
-        return SourceSnapshot(
-            source_namespace=member.source_namespace,
-            split_group=member.split_group,
-            export=self.export(member),
-        )
 
 
 class DatasetFiles(StrictModel):

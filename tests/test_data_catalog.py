@@ -37,7 +37,7 @@ from regimex.directions import (
     DirectionInterval,
     summarize_interval,
 )
-from regimex.exports import ExportPayloadV2, seal_export
+from regimex.exports import ExportPayloadV2, ExportV2, SnapshotValidation, seal_export
 
 PROFILE = AnalysisConfig(min_duration=2, minimum_observations=2, minimum_price_coverage=0.5)
 SEMANTICS = DirectionSemantics(
@@ -86,6 +86,21 @@ def snapshot(index: int, *, instrument_count: int = 1) -> SourceSnapshot:
         split_group=SplitGroup(namespace="generator-v1", group_id=f"seed-{index}", seed=index),
         export=seal_export(ExportPayloadV2.model_validate_json(json.dumps(value))),
     )
+
+
+@pytest.mark.parametrize("reader", ["export", "wrapped"])
+def test_snapshot_validation_never_trusts_a_copy_with_the_same_identity(reader: str) -> None:
+    source = snapshot(1)
+    checks = SnapshotValidation()
+    if reader == "export":
+        export = checks.parse(source.export.model_dump_json().encode())
+    else:
+        export = SourceSnapshot.model_validate_json(source.model_dump_json(), context=checks).export
+    assert ExportV2.model_validate(export, context=checks) is export
+    version = export.producer.model_copy(update={"version": "another-version"})
+    changed = export.model_copy(update={"producer": version})
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        ExportV2.model_validate(changed, context=checks)
 
 
 def test_snapshot_membership_revalidates_copied_observations() -> None:
@@ -757,6 +772,81 @@ def raw_training_data() -> RawTrainingData:
     )
 
 
+def test_catalog_load_reuses_checked_annotations_and_fingerprints() -> None:
+    from unittest.mock import patch
+
+    from regimex import data_catalog, exports
+
+    manifest, sources = dataset()
+    labels = reference_set(manifest, sources, "train")
+    validation = reference_set(manifest, sources, "validation", human=True)
+    by_id = {s.export.source.snapshot_id: s for s in sources}
+    documents = {
+        s.export.source.snapshot_id: annotations(s, human=s is sources[1]) for s in sources[:2]
+    }
+    with (
+        patch.object(
+            exports, "export_content_sha256", wraps=exports.export_content_sha256
+        ) as export_digests,
+        patch.object(
+            data_catalog, "observation_hashes", wraps=data_catalog.observation_hashes
+        ) as fingerprints,
+        patch.object(
+            DirectionAnnotations,
+            "validate_for",
+            autospec=True,
+            side_effect=DirectionAnnotations.validate_for,
+        ) as check_annotations,
+    ):
+        result = load_training_data(
+            manifest,
+            labels,
+            validation,
+            snapshot_reader=lambda member: by_id[member.snapshot_id],
+            reference_reader=lambda reference, member: documents[member.snapshot_id],
+        )
+    assert export_digests.call_count == fingerprints.call_count == check_annotations.call_count == 2
+    assert RawTrainingData.model_validate_json(result.model_dump_json()) == result
+
+
+@pytest.mark.parametrize("damage", ["none", "wrong_member", "duplicate_key", "stale_digest"])
+def test_worker_catalog_reads_export_bytes_before_opening_labels(damage: str) -> None:
+    manifest, sources = dataset()
+    labels = reference_set(manifest, sources, "train")
+    validation = reference_set(manifest, sources, "validation", human=True)
+    reads: list[str] = []
+    by_id = {s.export.source.snapshot_id: s for s in sources}
+
+    def read(member: SnapshotMember) -> bytes:
+        assert member.partition != "test"
+        export = by_id[member.snapshot_id].export
+        if member.partition == "train":
+            if damage == "wrong_member":
+                export = sources[1].export
+            elif damage == "duplicate_key":
+                return b'{"source":null,' + export.model_dump_json().encode()[1:]
+            elif damage == "stale_digest":
+                export = export.model_copy(update={"content_sha256": "0" * 64})
+        return export.model_dump_json().encode()
+
+    def annotate(reference: ReferenceSet, member: ReferenceMember) -> DirectionAnnotations:
+        reads.append(member.snapshot_id)
+        return annotations(by_id[member.snapshot_id], human=reference.kind == "human")
+
+    def load() -> RawTrainingData:
+        return load_training_data(
+            manifest, labels, validation, snapshot_reader=read, reference_reader=annotate
+        )
+
+    if damage == "none":
+        assert load() == raw_training_data()
+        assert reads == [s.export.source.snapshot_id for s in sources[:2]]
+    else:
+        with pytest.raises(ValueError):
+            load()
+        assert not reads
+
+
 def test_raw_validation_rejects_repeated_observations_with_new_identities() -> None:
     original = raw_training_data()
     sample = original.validation[0]
@@ -778,7 +868,7 @@ def test_raw_validation_rejects_repeated_observations_with_new_identities() -> N
         )
 
 
-@pytest.mark.parametrize("boundary", ["constructor", "instance", "json"])
+@pytest.mark.parametrize("boundary", ["constructor", "instance", "json", "untrusted_context"])
 @pytest.mark.parametrize(
     "corruption",
     [
@@ -910,6 +1000,8 @@ def test_raw_training_intake_rejects_constructed_or_copied_mistakes(
             RawTrainingData(**changed.model_dump())
         elif boundary == "instance":
             RawTrainingData.model_validate(changed)
+        elif boundary == "untrusted_context":
+            RawTrainingData.model_validate(changed, context={"verified": True})
         else:
             RawTrainingData.model_validate_json(changed.model_dump_json())
 
