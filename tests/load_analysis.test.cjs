@@ -542,11 +542,14 @@ async function workspaceFixture(duration = 45) {
   function file(name) {
     files.push(name);
     const mime = name.endsWith(".html") ? "text/html" : name.endsWith(".css") ? "text/css" : "text/javascript";
-    const response = { status: 200, headers: { "Content-Type": mime, "Access-Control-Allow-Origin": "*" }, body: assets[name] };
+    const response = { status: 200, headers: {
+      "Content-Type": mime, "Access-Control-Allow-Origin": "*", "Content-Encoding": "gzip", "Content-Length": "37",
+    }, body: assets[name] };
     mutate(name, response);
     return response;
   }
   http.get = (url, options) => {
+    assert.equal(options.headers["Accept-Encoding"], "gzip");
     if (url.endsWith(runtime)) {
       assert.equal(options.responseType, "binary");
       return file("plotly.min.js");
@@ -559,7 +562,10 @@ async function workspaceFixture(duration = 45) {
       }) }) }),
     };
   };
-  http.batch = requests => requests.map(({ url }) => file(url.split("/").pop()));
+  http.batch = requests => requests.map(({ url, params }) => {
+    assert.equal(params.headers["Accept-Encoding"], "gzip");
+    return file(url.split("/").pop());
+  });
   http.request = (method, url, body, options) => {
     assert.equal(options.headers.Cookie, user.cookie);
     const name = options.tags.name;
@@ -626,6 +632,7 @@ test("100 browser sessions each verify a prepared result and preview, sharing on
   ]);
   assert.equal(files.filter(name => name === "index.html").length, 100);
   assert.equal(files.filter(name => name === "plotly.min.js").length, 1);
+  assert.equal(metrics.get("workspace_asset_bytes").reduce((a, b) => a + b), 37 * files.length);
   for (const [metric, count] of [["users_completed", 100], ["new_results_verified", 10], ["previews_verified", 110],
       ["visits_completed", 3000]]) {
     assert.equal(metrics.get("workspace_" + metric).reduce((a, b) => a + b), count);
@@ -644,6 +651,8 @@ test("inconsistent status, history, result and preview responses cannot complete
   const { run, logs } = await workspaceFixture();
   for (const [target, change, reason] of [
     ["ui.js", file => { file.body = "wrong bytes"; }, /unexpected ui.js/],
+    ["app.js", file => { delete file.headers["Content-Encoding"]; }, /Expected gzip/],
+    ["ui.js", file => { file.headers["Content-Length"] = "0"; }, /transfer size/],
     ["submit", (_, response) => { response.status = 503; }, /HTTP 503/],
     ["status", value => { value.report_available = false; }, /outputs disagree/],
     ["history", value => { value.items[0].analysis_id = "another-owner"; }, /Status differs/],

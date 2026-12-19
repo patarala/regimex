@@ -2,9 +2,12 @@ import { fail } from "k6";
 import http from "k6/http";
 import crypto from "k6/crypto";
 import { SharedArray } from "k6/data";
+import { Counter } from "k6/metrics";
 import { sameMetadata } from "./load_checks.js";
 
 const [digests] = new SharedArray("installed shell digests", () => [JSON.parse(open(__ENV.REGIMEX_LOAD_ASSETS))]);
+const assetBytes = new Counter("workspace_asset_bytes");
+const encodings = { "Accept-Encoding": "gzip" };
 const staticDependencies = /^\s*(?:import\s*|(?:import|export)\b[\w$\s{},*]+\bfrom\s*)["']\.\/([\w-]+\.js)["']/gm;
 
 function checked(response, name, mime) {
@@ -12,6 +15,12 @@ function checked(response, name, mime) {
       !Object.hasOwn(digests, name) || crypto.sha256(response.body, "hex") !== digests[name]) {
     fail(`Cold open received an unexpected ${name} (HTTP ${response.status})`);
   }
+  // k6 decodes the body for the digest. Content-Length measures the encoded bytes.
+  const length = Number(response.headers["Content-Length"]);
+  if (!Number.isSafeInteger(length) || length < 1) fail(`Missing transfer size for ${name}`);
+  if (["index.html", "app.js", "app.css", "plotly.min.js"].includes(name) &&
+      response.headers["Content-Encoding"] !== "gzip") fail(`Expected gzip for ${name}`);
+  assetBytes.add(length);
 }
 
 // Load static imports by dependency level. A real navigation loads the Analyses
@@ -23,7 +32,7 @@ function fetchGraph(origin, user, roots, loaded) {
     if (!names.length) break;
     const responses = http.batch(names.map(name => ({
       method: "GET", url: `${origin}/assets/${name}`,
-      params: { headers: { Cookie: user.cookie }, tags: { name: "shell asset" }, timeout: "10s" },
+      params: { headers: { ...encodings, Cookie: user.cookie }, tags: { name: "shell asset" }, timeout: "10s" },
     })));
     pending = [];
     responses.forEach((response, i) => {
@@ -40,7 +49,7 @@ function fetchGraph(origin, user, roots, loaded) {
 
 export function openShell(origin, user, restoreSession) {
   const page = http.get(origin + "/", {
-    headers: { Cookie: user.cookie }, tags: { name: "workspace HTML" }, timeout: "10s",
+    headers: { ...encodings, Cookie: user.cookie }, tags: { name: "workspace HTML" }, timeout: "10s",
   });
   checked(page, "index.html", "text/html");
   const document = page.html();
@@ -104,7 +113,9 @@ export function checkPreview(response, result, digest, input, origin, fetchPlotl
   // Simulate one shared cache for the immutable runtime. Every preview must
   // reference the installed bytes with their actual subresource integrity value.
   if (fetchPlotly) {
-    const asset = http.get(origin + path, { tags: { name: "plotly" }, timeout: "10s", responseType: "binary" });
+    const asset = http.get(origin + path, {
+      headers: encodings, tags: { name: "plotly" }, timeout: "10s", responseType: "binary",
+    });
     checked(asset, "plotly.min.js", "text/javascript");
     if (asset.headers["Access-Control-Allow-Origin"] !== "*") fail("Plotly cannot load in the sandboxed preview");
   }

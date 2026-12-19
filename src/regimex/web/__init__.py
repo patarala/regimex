@@ -2,13 +2,13 @@
 
 import asyncio
 import errno
-import hashlib
 import os
 import re
 import stat
 from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
+from threading import Lock
 
 from anyio import CapacityLimiter, to_thread
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -17,6 +17,7 @@ from starlette.routing import Route, compile_path
 from starlette.types import Receive, Scope, Send
 
 from regimex.storage import open_binary_input
+from regimex.web.browser_asset import BrowserAsset
 from regimex.web.report_runtime import plot_runtime
 
 _CSP = (
@@ -35,6 +36,7 @@ _HEADERS = {
 _ASSET_NAME = re.compile(r"[a-z][a-z0-9_-]*\.(js|css)")
 _MEDIA_TYPES = {"js": "text/javascript", "css": "text/css"}
 _ASSET_CACHE_SIZE = 64
+_PLOT_LOCK = Lock()
 _WORKSPACE_ROUTES = (
     "/",
     "/training",
@@ -69,7 +71,7 @@ def _identity(info: os.stat_result) -> tuple[int, ...]:
 
 
 @lru_cache(maxsize=_ASSET_CACHE_SIZE)
-def _installed_asset(path: Path, identity: tuple[int, ...]) -> tuple[bytes, str]:
+def _installed_asset(path: Path, identity: tuple[int, ...]) -> BrowserAsset:
     with open_binary_input(path) as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or _identity(info) != identity:
@@ -77,26 +79,15 @@ def _installed_asset(path: Path, identity: tuple[int, ...]) -> tuple[bytes, str]
         body = stream.read()
         if _identity(os.fstat(stream.fileno())) != identity:
             raise OSError(errno.ESTALE, "Browser resource changed during read")
-    return body, f'"{hashlib.sha256(body).hexdigest()}"'
+    return BrowserAsset.prepare(body)
 
 
-def _asset_response(
-    request: Request, body: bytes, media_type: str, headers: dict[str, str]
-) -> Response:
-    etag = headers["ETag"]
-    for field in request.headers.getlist("if-none-match"):
-        if field.strip() == "*" or any(
-            tag.strip() in {etag, f"W/{etag}"} for tag in field.split(",")
-        ):
-            return Response(status_code=304, headers=headers)
-    if request.method == "HEAD":
-        return Response(
-            media_type=media_type, headers={**headers, "Content-Length": str(len(body))}
-        )
-    return Response(body, media_type=media_type, headers=headers)
+@lru_cache(maxsize=1)
+def _plot_asset(script: bytes) -> BrowserAsset:
+    return BrowserAsset.prepare(script)
 
 
-def _read_browser_resource(name: str) -> tuple[bytes, str]:
+def _read_browser_resource(name: str) -> BrowserAsset:
     resource = files("regimex.web").joinpath(name)
     try:
         if isinstance(resource, Path):
@@ -105,14 +96,11 @@ def _read_browser_resource(name: str) -> tuple[bytes, str]:
                 if not stat.S_ISREG(info.st_mode):
                     raise FileNotFoundError(name)
                 try:
-                    body, etag = _installed_asset(resource, _identity(info))
-                    break
+                    return _installed_asset(resource, _identity(info))
                 except OSError as error:
                     if error.errno != errno.ESTALE or attempt:
                         raise
-        else:
-            body = resource.read_bytes()
-            etag = f'"{hashlib.sha256(body).hexdigest()}"'
+        return BrowserAsset.prepare(resource.read_bytes())
     except OSError as error:
         if error.errno == errno.ESTALE:
             raise HTTPException(
@@ -121,7 +109,6 @@ def _read_browser_resource(name: str) -> tuple[bytes, str]:
         if error.errno not in (None, errno.ENOENT, errno.EISDIR, errno.ELOOP, errno.ENAMETOOLONG):
             raise
         raise HTTPException(404, "Asset was not found.") from None
-    return body, etag
 
 
 class _PublicFileRoute(Route):
@@ -136,7 +123,7 @@ class _PublicFileRoute(Route):
 def install_web_routes(app: FastAPI) -> None:
     # Concurrent cold starts request the same modules. Share only the in-flight
     # lookup. A later request still sees a file replaced during deployment.
-    pending: dict[str, asyncio.Task[tuple[bytes, str]]] = {}
+    pending: dict[str, asyncio.Task[BrowserAsset]] = {}
     file_workers = CapacityLimiter(4)
 
     async def resource(
@@ -157,16 +144,15 @@ def install_web_routes(app: FastAPI) -> None:
             )
             pending[name] = task
 
-            def finished(done: asyncio.Task[tuple[bytes, str]]) -> None:
+            def finished(done: asyncio.Task[BrowserAsset]) -> None:
                 pending.pop(name, None)
                 # The last client may already have disconnected when a lookup fails.
                 if not done.cancelled():
                     done.exception()
 
             task.add_done_callback(finished)
-        body, etag = await asyncio.shield(task)
-        headers = {**_HEADERS, "Cache-Control": cache_control, "ETag": etag}
-        return _asset_response(request, body, media_type, headers)
+        asset = await asyncio.shield(task)
+        return asset.response(request, media_type, {**_HEADERS, "Cache-Control": cache_control})
 
     async def asset(request: Request) -> Response:
         name = request.path_params["name"]
@@ -182,16 +168,17 @@ def install_web_routes(app: FastAPI) -> None:
         digest = request.path_params["digest"]
         if not re.fullmatch(r"[a-f0-9]{64}", digest):
             raise HTTPException(404, "Plotting runtime was not found.")
-        runtime = plot_runtime()
-        if runtime is None or digest != runtime.digest:
-            raise HTTPException(404, "Plotting runtime was not found.")
-        return _asset_response(
+        # A concurrent cold open should compress the multi-megabyte script once.
+        with _PLOT_LOCK:
+            runtime = plot_runtime()
+            if runtime is None or digest != runtime.digest:
+                raise HTTPException(404, "Plotting runtime was not found.")
+            asset = _plot_asset(runtime.script)
+        return asset.response(
             request,
-            runtime.script,
             media_type="text/javascript",
             headers={
                 "Cache-Control": "public, max-age=31536000, immutable",
-                "ETag": f'"{runtime.digest}"',
                 "X-Content-Type-Options": "nosniff",
                 # The sandboxed preview has an opaque origin. This public file
                 # contains only installed JavaScript and needs CORS for SRI.

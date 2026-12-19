@@ -895,6 +895,7 @@ def test_workspace_requires_distinct_completed_users_and_fresh_jobs(tmp_path: Pa
         "workspace_new_results_verified": {"count": 11},
         "workspace_previews_verified": {"count": 112},
         "workspace_visits_completed": {"count": 1111},
+        "workspace_asset_bytes": {"count": 27524},
         "http_req_failed": {"passes": 0},
     }
     summary = tmp_path / "summary.json"
@@ -918,6 +919,7 @@ def test_workspace_requires_distinct_completed_users_and_fresh_jobs(tmp_path: Pa
     for metric, change, error in (
         ("workspace_previews_verified", {"count": 111}, "workspace_previews_verified"),
         ("workspace_visits_completed", {"count": 1112}, "workspace_visits_completed"),
+        ("workspace_asset_bytes", {"count": 0}, "asset transfer size"),
         ("http_req_failed", {"passes": 1}, "HTTP failure count"),
     ):
         summary.write_text(json.dumps({"metrics": {**metrics, metric: change}}))

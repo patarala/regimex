@@ -24,7 +24,8 @@ For model accuracy see the [evaluation protocol](quality.md).
 The first visits arrive over 1.5 seconds. Each user's window starts at their
 scheduled arrival and includes a cold open of the Analyses page. k6 fetches
 the HTML, CSS and JavaScript dependency graph with up to six simultaneous
-connections per user. It checks their SHA-256 digests, restores the session
+connections per user. It requests gzip, checks the SHA-256 digests after
+decompression, restores the session
 and loads experiments, models, storage usage and pending deletions in that
 order. Users then read history and status, download results and wait 1.5
 seconds between visits. One in ten also submits a job using a session cookie
@@ -39,6 +40,10 @@ downloads and verifies it, and every preview must reference its installed
 digest and integrity attribute. Each new job has three minutes from submission
 through verification of its result and preview, including any time after the
 visit window. Final histories must agree with the completed jobs.
+
+`workspace_asset_bytes` sums the encoded body lengths of the HTML, CSS,
+JavaScript and the shared Plotly download. Compare runs with the same user
+count. The metric excludes HTTP headers, API results and report previews.
 
 A pass requires all users to finish, distinct analysis and operation IDs, zero
 failed HTTP requests and p95 below five seconds for the cold open. Experiments,

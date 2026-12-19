@@ -1,6 +1,7 @@
 """The browser can fetch every packaged module through the real asset routes."""
 
 import asyncio
+import gzip
 import hashlib
 import logging
 import threading
@@ -19,6 +20,7 @@ from fastapi.testclient import TestClient
 from regimex.service_logging import install_http_logging
 from regimex.storage import open_binary_input
 from regimex.web import install_web_routes, report_runtime
+from regimex.web.browser_asset import BrowserAsset
 
 
 def test_public_files_use_route_templates_even_on_errors(caplog: pytest.LogCaptureFixture) -> None:
@@ -77,7 +79,7 @@ def test_mixed_market_example_is_a_valid_snapshot() -> None:
         response.raise_for_status()
         head = client.head("/examples/mixed-market.json")
         assert head.status_code == 200 and head.content == b""
-        assert head.headers["content-length"] == str(len(response.content))
+        assert head.headers["content-length"] == response.headers["content-length"]
         unchanged = client.get(
             "/examples/mixed-market.json", headers={"If-None-Match": head.headers["etag"]}
         )
@@ -86,6 +88,97 @@ def test_mixed_market_example_is_a_valid_snapshot() -> None:
         snapshot = parse_export_v2(response.content)
         assert snapshot.time_grid.step_count == 256
         assert [item.instrument_id for item in snapshot.instruments] == ["ADA/USD"]
+
+
+@pytest.mark.parametrize(
+    "path", ["/", "/training", "/assets/app.js", "/assets/app.css", "/examples/mixed-market.json"]
+)
+def test_compressed_assets_have_distinct_validators_and_lengths(path: str) -> None:
+    app = FastAPI()
+    install_web_routes(app)
+    with TestClient(app) as client:
+        raw = client.get(path, headers={"Accept-Encoding": "identity"})
+        assert "content-encoding" not in raw.headers
+        assert raw.headers["vary"] == "Accept-Encoding"
+        assert raw.headers["etag"] == f'"{hashlib.sha256(raw.content).hexdigest()}"'
+        assert raw.headers["content-length"] == str(len(raw.content))
+
+        headers = {"Accept-Encoding": "gzip", "If-None-Match": raw.headers["etag"]}
+        with client.stream("GET", path, headers=headers) as response:
+            assert response.status_code == 200
+            assert response.headers["content-encoding"] == "gzip"
+            body = b"".join(response.iter_raw())
+        assert gzip.decompress(body) == raw.content
+        assert len(body) < len(raw.content)
+        assert response.headers["content-length"] == str(len(body))
+        etag = response.headers["etag"]
+        assert etag == f'"{hashlib.sha256(body).hexdigest()}"'
+        head = client.head(path, headers=headers)
+        assert head.status_code == 200 and not head.content
+        for name in ("content-length", "content-encoding", "etag", "vary", "cache-control"):
+            assert head.headers[name] == response.headers[name]
+
+        headers["If-None-Match"] = f"W/{etag}"
+        fresh = client.get(path, headers=headers)
+        assert fresh.status_code == 304 and not fresh.content
+        for name in ("etag", "vary", "cache-control"):
+            assert fresh.headers[name] == response.headers[name]
+        headers["Accept-Encoding"] = "identity"
+        changed = client.get(path, headers=headers)
+        assert changed.status_code == 200 and changed.content == raw.content
+
+
+@pytest.mark.parametrize(
+    "accept,expected",
+    [
+        ("", "identity"),
+        ("br, deflate", "identity"),
+        ("br, GZIP", "gzip"),
+        ("identity;q=0.5, gzip;q=1.0", "gzip"),
+        ("identity, gzip;q=0.8", "identity"),
+        ("gzip;q=0, *", "identity"),
+        ("gzip; q=0.001, *;q=0", "gzip"),
+        ("identity;q=0, *", "gzip"),
+        ("br, *;q=0", None),
+        ("gzip;q=0, identity;q=0", None),
+        ("gzip;q=NaN", "identity"),
+        ("gzip;q=0.0001", "identity"),
+    ],
+)
+def test_asset_coding_respects_acceptable_encodings(accept: str, expected: str | None) -> None:
+    app = FastAPI()
+    install_web_routes(app)
+    with TestClient(app) as client:
+        response = client.get("/assets/app.js", headers={"Accept-Encoding": accept})
+    if expected is None:
+        assert response.status_code == 406 and not response.content
+        assert response.headers["cache-control"] == "no-store"
+    else:
+        assert response.status_code == 200
+        assert response.headers.get("content-encoding", "identity") == expected
+
+
+def test_compressed_modules_follow_replacements_and_repeated_encoding_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("regimex.web.files", lambda package: tmp_path)
+    app = FastAPI()
+    install_web_routes(app)
+    module = tmp_path / "panel.js"
+    module.write_bytes(b"// previous\n" * 50)
+    headers = [("Accept-Encoding", "br"), ("Accept-Encoding", "gzip")]
+    with TestClient(app) as client:
+        previous = client.get("/assets/panel.js", headers=headers)
+        assert previous.headers["content-encoding"] == "gzip"
+        assert previous.content == module.read_bytes()
+        replacement = tmp_path / "replacement"
+        replacement.write_bytes(b"// released\n" * 50)
+        replacement.replace(module)
+        headers.append(("If-None-Match", previous.headers["etag"]))
+        current = client.get("/assets/panel.js", headers=headers)
+        assert current.status_code == 200 and current.content == module.read_bytes()
+        assert current.headers["content-encoding"] == "gzip"
+        assert current.headers["etag"] != previous.headers["etag"]
 
 
 def test_concurrent_asset_requests_share_io_and_keep_their_own_response_headers(
@@ -98,12 +191,14 @@ def test_concurrent_asset_requests_share_io_and_keep_their_own_response_headers(
     entered, finish = threading.Event(), threading.Event()
     reads: list[str] = []
 
-    def read(name: str) -> tuple[bytes, str]:
+    content = BrowserAsset.prepare(b"content")
+
+    def read(name: str) -> BrowserAsset:
         reads.append(name)
         if name == "theme.js":
             entered.set()
             assert finish.wait(3)
-        return b"content", '"current"'
+        return content
 
     monkeypatch.setattr(web, "_read_browser_resource", read)
     monkeypatch.setattr(web, "_ASSET_CACHE_SIZE", 1)
@@ -117,7 +212,7 @@ def test_concurrent_asset_requests_share_io_and_keep_their_own_response_headers(
             path = "/assets/theme.js"
             cancelled = asyncio.create_task(client.get(path))
             fresh = asyncio.create_task(client.get(path))
-            cached = asyncio.create_task(client.get(path, headers={"If-None-Match": '"current"'}))
+            cached = asyncio.create_task(client.get(path, headers={"If-None-Match": content.etag}))
             try:
                 assert await asyncio.to_thread(entered.wait, 2)
                 cancelled.cancel()
@@ -209,7 +304,7 @@ def test_workspace_deep_links_serve_the_app_shell_only_on_known_routes() -> None
             assert page.content == home.content
             head = client.head(path)
             assert head.status_code == 200 and head.content == b""
-            assert head.headers["content-length"] == str(len(home.content))
+            assert head.headers["content-length"] == home.headers["content-length"]
             assert head.headers["etag"] == home.headers["etag"]
             assert page.headers["content-security-policy"] == policy
         for path in (
@@ -234,12 +329,18 @@ def test_plotting_asset_only_serves_an_installed_digest() -> None:
         runtime = report_runtime.plot_runtime()
         if runtime is not None:
             route = f"/assets/plotly/{runtime.digest}.js"
-            response = client.get(route, headers={"If-None-Match": '"older"'})
+            response = client.get(
+                route, headers={"If-None-Match": '"older"', "Accept-Encoding": "gzip"}
+            )
             assert response.status_code == 200 and response.content == runtime.script
+            assert response.headers["content-encoding"] == "gzip"
+            assert response.headers["vary"] == "Accept-Encoding"
             assert "immutable" in response.headers["cache-control"]
             assert response.headers["access-control-allow-origin"] == "*"
             etag = response.headers["etag"]
-            unchanged = client.get(route, headers={"If-None-Match": f"W/{etag}"})
+            unchanged = client.get(
+                route, headers={"If-None-Match": f"W/{etag}", "Accept-Encoding": "gzip"}
+            )
             assert unchanged.status_code == 304 and unchanged.content == b""
             for name in ("etag", "cache-control", "access-control-allow-origin"):
                 assert unchanged.headers[name] == response.headers[name]

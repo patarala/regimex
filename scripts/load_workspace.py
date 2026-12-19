@@ -199,6 +199,9 @@ def verify_completions(out: Path, sessions: Path, duration: int) -> None:
         actual = metrics.get(metric, {}).get("count")
         if type(actual) is not int or actual != count:
             raise ValueError(f"Workspace evidence disagrees with {metric}")
+    asset_bytes = metrics.get("workspace_asset_bytes", {}).get("count")
+    if type(asset_bytes) is not int or asset_bytes <= 0:
+        raise ValueError("Missing workspace asset transfer size")
     failures = metrics.get("http_req_failed", {}).get("passes")
     if type(failures) is not int or failures != 0:
         raise ValueError("Workspace requires a recorded zero HTTP failure count")
