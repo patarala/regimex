@@ -147,8 +147,10 @@ def imported_dataset(
     principal: Principal,
     *,
     dataset_id: str = "fixture-dataset",
-    indices: tuple[int, int, int] = (0, 1, 2),
+    indices: tuple[int, ...] = (0, 1, 2),
 ) -> DatasetRecord:
+    partitions: list[Partition] = ["train" for _ in indices[:-2]]
+    partitions.extend(("validation", "test"))
     snapshots = [
         admin.analysis_service.create_snapshot(principal, source(index).export) for index in indices
     ]
@@ -157,12 +159,8 @@ def imported_dataset(
         DatasetSpec(
             dataset_id=dataset_id,
             members=tuple(
-                DatasetSelection(
-                    snapshot_id=snapshot.snapshot_id, partition=cast(Partition, partition)
-                )
-                for snapshot, partition in zip(
-                    snapshots, ("train", "validation", "test"), strict=True
-                )
+                DatasetSelection(snapshot_id=snapshot.snapshot_id, partition=partition)
+                for snapshot, partition in zip(snapshots, partitions, strict=True)
             ),
         ),
     )
@@ -1040,7 +1038,15 @@ def test_wall_budget_kills_generation_before_any_dataset_is_committed(
 
 
 @pytest.mark.parametrize(
-    "damage", ["decoder", "annotation_bytes", "input_replaced", "coverage", "statistics"]
+    "damage",
+    [
+        "decoder",
+        "annotation_bytes",
+        "last_annotation_bytes",
+        "input_replaced",
+        "coverage",
+        "statistics",
+    ],
 )
 def test_generated_references_reject_inconsistent_child_output_before_upload(
     admin: tuple[AdminService, Principal], monkeypatch: pytest.MonkeyPatch, damage: str
@@ -1049,7 +1055,8 @@ def test_generated_references_reject_inconsistent_child_output_before_upload(
     from regimex.storage import digest, write_json
 
     service, principal = admin
-    dataset = imported_dataset(service, principal)
+    indices = (0, 1, 2, 3) if damage == "last_annotation_bytes" else (0, 1, 2)
+    dataset = imported_dataset(service, principal, indices=indices)
     spec = ReferenceGenerationSpec(
         dataset_id=dataset.dataset_id, reference_set_id="fixture-labels", partition="train"
     )
@@ -1060,8 +1067,9 @@ def test_generated_references_reject_inconsistent_child_output_before_upload(
     def incorrect_child(payload: dict[str, Any], root: Path, **kwargs: object) -> dict[str, Any]:
         nonlocal returned
         result = admin_computation.compute(payload, root)
-        path = root / "output/annotation-0.json"
-        if damage == "annotation_bytes":
+        index = 1 if damage == "last_annotation_bytes" else 0
+        path = root / f"output/annotation-{index}.json"
+        if damage in {"annotation_bytes", "last_annotation_bytes"}:
             path.write_bytes(path.read_bytes() + b" ")
         elif damage == "input_replaced":
             snapshot = root / payload["inputs"]["snapshots"][0]["path"]

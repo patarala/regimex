@@ -33,6 +33,7 @@ from regimex.application.service import AnalysisService
 from regimex.application.training_metrics import build_training_metrics
 from regimex.contracts import MAX_INPUT_BYTES, StrictModel
 from regimex.data_catalog import (
+    ReferenceMember,
     SnapshotMember,
     SourceSnapshot,
     content_hash,
@@ -276,6 +277,35 @@ class AdminResultCommitter:
             bindings=tuple(bindings),
         )
 
+    def _verify_annotation(
+        self,
+        spec: ReferenceGenerationSpec,
+        raw: JsonValue,
+        member: ReferenceMember,
+        snapshot: tuple[ObjectInfo, Path],
+    ) -> Path:
+        item = _dict(raw)
+        path = _result_path(self.root, item["path"])
+        data = read_file(path, MAX_INPUT_BYTES)
+        annotations = DirectionAnnotations.model_validate_json(data)
+        if (
+            item.get("source_namespace") != member.source_namespace
+            or item.get("snapshot_id") != member.snapshot_id
+            or not annotations.matches_snapshot(member.snapshot_id, member.export_sha256)
+            or AnalysisConfig.model_validate(annotations.policy_config) != spec.analysis
+            or annotations.policy != spec.saved_policy
+            or data != json_bytes(annotations.model_dump(mode="json"))
+            or hashlib.sha256(data).hexdigest() != member.annotations_sha256
+        ):
+            raise ValueError("generated annotation differs from its sealed reference identity")
+        del data
+        export = parse_export_v2(self._read_input(*snapshot))
+        if export.content_sha256 != member.export_sha256:
+            raise ValueError("Reference snapshot differs from its dataset member.")
+        annotations.validate_for(SnapshotGrid.from_export(export))
+        self.heartbeat()
+        return path
+
     def _references(
         self, spec: ReferenceGenerationSpec, result: dict[str, JsonValue]
     ) -> AdminRunRecord:
@@ -296,33 +326,17 @@ class AdminResultCommitter:
         documents = _list(result["annotations"])
         if len(documents) != len(references.members) or len(documents) != len(self.input_files):
             raise ValueError("generated references do not cover their complete partition")
+        # Validate the entire partition before reserving quota for its first object.
+        paths = [
+            self._verify_annotation(spec, raw, member, snapshot)
+            for raw, member, snapshot in zip(
+                documents, references.members, self.input_files, strict=True
+            )
+        ]
         objects = []
-        for index, (raw, reference_member, snapshot) in enumerate(
-            zip(documents, references.members, self.input_files, strict=True)
+        for index, (path, reference_member) in enumerate(
+            zip(paths, references.members, strict=True)
         ):
-            item = _dict(raw)
-            path = _result_path(self.root, item["path"])
-            data = read_file(path, MAX_INPUT_BYTES)
-            annotations = DirectionAnnotations.model_validate_json(data)
-            if (
-                item.get("source_namespace") != reference_member.source_namespace
-                or item.get("snapshot_id") != reference_member.snapshot_id
-                or not annotations.matches_snapshot(
-                    reference_member.snapshot_id, reference_member.export_sha256
-                )
-                or AnalysisConfig.model_validate(annotations.policy_config) != spec.analysis
-                or annotations.policy != references.policy
-                or data != json_bytes(annotations.model_dump(mode="json"))
-                or hashlib.sha256(data).hexdigest() != reference_member.annotations_sha256
-            ):
-                raise ValueError("generated annotation differs from its sealed reference identity")
-            del data
-            export = parse_export_v2(self._read_input(*snapshot))
-            if export.content_sha256 != reference_member.export_sha256:
-                raise ValueError("Reference snapshot differs from its dataset member.")
-            annotations.validate_for(SnapshotGrid.from_export(export))
-            del export
-            self.heartbeat()
             info = self.analysis_service.store.put(
                 f"{self._prefix}/annotation-{index}.json",
                 path,
