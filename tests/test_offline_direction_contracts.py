@@ -136,7 +136,7 @@ def test_controlled_batch_cannot_reshape_transposed_scores(monkeypatch: pytest.M
 
 def test_overlapping_decoded_intervals_cannot_pass_as_fully_covered() -> None:
     pytest.importorskip("torch")
-    from test_evaluation import intervals, rows
+    from support.evaluation import intervals, rows
 
     from regimex.directions import Direction
 

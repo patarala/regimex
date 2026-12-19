@@ -186,7 +186,7 @@ def test_preview_can_load_verified_plots_without_a_working_parent_cache(
 
 
 def test_model_comparison_tables_follow_system_theme_offline(browser: Any, tmp_path: Path) -> None:
-    from test_comparison import evaluation
+    from support.evaluation import evaluation
 
     from regimex.comparison import render_model_comparison
 
@@ -231,8 +231,8 @@ def test_model_comparison_tables_follow_system_theme_offline(browser: Any, tmp_p
 def test_offline_mixed_overview_distinguishes_stratified_and_pooled_ranges(
     browser: Any, tmp_path: Path
 ) -> None:
-    from test_comparison import evaluation
-    from test_evaluation import intervals, rows, sequences
+    pytest.importorskip("numpy")
+    from support.evaluation import evaluation, intervals, rows, sequences
 
     from regimex.comparison import render_model_comparison
     from regimex.directions import Direction
@@ -596,6 +596,7 @@ def test_high_resolution_report_preserves_each_bin(
 def test_blind_review_shares_observations_under_an_opaque_id(
     browser: Any, tmp_path: Path, width: int
 ) -> None:
+    pytest.importorskip("plotly")
     from regimex.market_export import sample_snapshot
     from regimex.visualization import review_reference
 
@@ -627,6 +628,7 @@ def test_blind_review_shares_observations_under_an_opaque_id(
 
 
 def test_report_files_are_accessible_before_javascript_runs(browser: Any, tmp_path: Path) -> None:
+    pytest.importorskip("plotly")
     from test_inspection import predictions, source
 
     from regimex.visualization import render_snapshot_report
@@ -649,6 +651,7 @@ def test_report_files_are_accessible_before_javascript_runs(browser: Any, tmp_pa
 
 
 def test_single_bin_probabilities_and_submicrosecond_grid(browser: Any, tmp_path: Path) -> None:
+    pytest.importorskip("plotly")
     from test_analysis_report import digest
     from test_inspection import source
 
@@ -747,6 +750,7 @@ def test_saved_chart_hovers_retain_small_ticks_counts_and_probabilities(
 
 
 def test_extreme_observations_stay_inside_plot_scales(browser: Any, tmp_path: Path) -> None:
+    pytest.importorskip("plotly")
     from test_analysis_report import digest
     from test_inspection import source
 
@@ -831,6 +835,7 @@ def test_comparison_distinguishes_no_execution_from_unknown_prices(
 
 
 def test_cli_pause_selection_keeps_zoom_on_instrument_change(browser: Any, tmp_path: Path) -> None:
+    pytest.importorskip("plotly")
     from test_analysis_report import pause_report_inputs
     from test_inspection import source
 
@@ -876,6 +881,7 @@ def test_cli_pause_selection_keeps_zoom_on_instrument_change(browser: Any, tmp_p
 def test_single_instrument_timeline_tracks_plot_after_zoom_pan_and_resize(
     browser: Any, tmp_path: Path
 ) -> None:
+    pytest.importorskip("plotly")
     from test_inspection import source
 
     from regimex.visualization import render_snapshot_report
@@ -927,6 +933,7 @@ def test_single_instrument_timeline_tracks_plot_after_zoom_pan_and_resize(
 def test_cli_report_switches_lanes_within_the_zoomed_experiment(
     browser: Any, tmp_path: Path, width: int
 ) -> None:
+    pytest.importorskip("plotly")
     from test_inspection import predictions, source
 
     from regimex.visualization import render_snapshot_report
@@ -975,6 +982,7 @@ def test_cli_report_switches_lanes_within_the_zoomed_experiment(
 def test_cli_report_draws_isolated_observations_without_connecting_gaps(
     browser: Any, tmp_path: Path, width: int
 ) -> None:
+    pytest.importorskip("plotly")
     from test_inspection import predictions, source
 
     from regimex.visualization import render_snapshot_report
@@ -1055,6 +1063,7 @@ def test_cli_report_draws_isolated_observations_without_connecting_gaps(
 def test_report_switches_between_sources_with_the_same_snapshot_id(
     browser: Any, tmp_path: Path
 ) -> None:
+    pytest.importorskip("plotly")
     from test_inspection import predictions, source
 
     from regimex.visualization import render_snapshot_report
@@ -1404,6 +1413,7 @@ def test_long_difference_list_keeps_page_size_and_inspection_in_sync(
 def test_cli_report_without_plotly_retains_tables_and_provenance(
     browser: Any, tmp_path: Path, failure: str
 ) -> None:
+    pytest.importorskip("plotly")
     from playwright.sync_api import expect
     from test_inspection import predictions, source
 
@@ -1438,6 +1448,7 @@ def test_cli_report_without_plotly_retains_tables_and_provenance(
 def test_blind_report_pages_original_observations_without_plotly(
     browser: Any, tmp_path: Path
 ) -> None:
+    pytest.importorskip("plotly")
     from playwright.sync_api import expect
 
     from regimex.market_export import sample_snapshot
@@ -1465,6 +1476,7 @@ def test_blind_report_pages_original_observations_without_plotly(
 def test_offline_price_table_distinguishes_empty_and_unknown_quotes(
     browser: Any, tmp_path: Path
 ) -> None:
+    pytest.importorskip("plotly")
     from playwright.sync_api import expect
 
     from regimex.visualization import review_reference

@@ -4,7 +4,7 @@ import math
 from bisect import bisect_left
 from collections.abc import Iterator, Sequence
 from itertools import pairwise
-from typing import Literal, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -31,11 +31,14 @@ from regimex.score_contracts import (
     BOUNDARY_TOLERANCE,
     IOU_THRESHOLD,
     STRICT_IOU_THRESHOLD,
+    PairedBootstrap,
+    PairedMetric,
     reference_grid_sha256,
 )
 
 ExperimentCounts = tuple[IntArray, IntArray, IntArray, IntArray]
 type _CountTable = IntArray | NDArray[np.object_]
+type _DirectionIndices = NDArray[np.integer[Any]]
 _POINT_TABLE_INDEX = {name: index for index, name in enumerate((None, *DIRECTION_NAMES))}
 
 
@@ -112,7 +115,7 @@ def _metrics(counts: IntArray) -> dict[str, JsonValue]:
     }
 
 
-def _point_table(labels: IntArray, predicted: IntArray) -> IntArray:
+def _point_table(labels: _DirectionIndices, predicted: _DirectionIndices) -> IntArray:
     """Count (reference, prediction) pairs. Row and column zero represent unavailable steps."""
     if (
         labels.shape != predicted.shape
@@ -167,7 +170,7 @@ def _point_metrics(table: IntArray) -> dict[str, JsonValue]:
     return result
 
 
-def scores(labels: IntArray, predicted: IntArray) -> dict[str, JsonValue]:
+def scores(labels: _DirectionIndices, predicted: _DirectionIndices) -> dict[str, JsonValue]:
     """Point diagnostics exclude unavailable references and penalize abstention."""
     return _point_metrics(_point_table(labels, predicted))
 
@@ -877,7 +880,7 @@ def paired_bootstrap(
     repetitions: int,
     seed: int = BOOTSTRAP_SEED,
     index_samples: Iterator[list[int]] | None = None,
-) -> dict[str, JsonValue]:
+) -> PairedBootstrap:
     """Compare aggregate-count scores using identical resampled experiments."""
     if (
         not reference
@@ -928,7 +931,7 @@ def paired_bootstrap(
     else:
         samples = np.empty((0, 4))
     pooled = differences(counts.sum(axis=0, keepdims=True))[0]
-    metrics: dict[str, JsonValue] = {}
+    metrics: dict[str, PairedMetric] = {}
     for index, name in enumerate(
         ("segment_macro_f1", "point_macro_f1", "boundary_f1", "typed_boundary_f1")
     ):
@@ -945,7 +948,7 @@ def paired_bootstrap(
             "delta": delta if math.isfinite(delta) else None,
             "undefined_draws": int(np.isnan(values).sum()),
             "undefined_experiments": int(np.isnan(changes).sum()),
-            "percentile_interval": cast(JsonValue, interval),
+            "percentile_interval": interval,
             "improved_experiments": int(np.count_nonzero(changes > 0)),
             "tied_experiments": int(np.count_nonzero(changes == 0)),
             "worse_experiments": int(np.count_nonzero(changes < 0)),

@@ -1,92 +1,22 @@
 """Interval matching cannot be replaced by high per-step agreement."""
 
-from dataclasses import dataclass
 from itertools import combinations
 from typing import Literal
 
 import pytest
+from support.evaluation import intervals, rows, sequences
 
-from regimex.contracts import Observation
-from regimex.directions import Direction, DirectionInterval, summarize_interval
+from regimex.directions import Direction, DirectionInterval
 
-np = pytest.importorskip("numpy")
+pytest.importorskip("numpy")
+
+import numpy as np
+
+from regimex import evaluation
 from regimex.evaluation import ExperimentCounts, dense_labels, interval_iou
-from regimex.features import IntArray
-from regimex.prediction_inputs import PredictionSequenceInfo
+from regimex.evaluation_contracts import EvaluationMetrics, PointScores
+from regimex.mixed_scores import ReferenceSource
 from regimex.score_contracts import BOOTSTRAP_SEED
-
-evaluation = pytest.importorskip("regimex.evaluation")
-
-
-def rows(length: int, instrument_id: str = "A/Q") -> tuple[Observation, ...]:
-    return tuple(
-        Observation(
-            instrument_id=instrument_id,
-            step=step,
-            last_price=100.0,
-            trade_count=1,
-            trade_volume=1.0,
-            buy_order_count=None,
-            buy_order_volume=None,
-            sell_order_count=None,
-            sell_order_volume=None,
-            best_bid=None,
-            best_ask=None,
-        )
-        for step in range(length)
-    )
-
-
-def intervals(
-    observations: tuple[Observation, ...], pieces: list[tuple[int, int, Direction | None]]
-) -> tuple[DirectionInterval, ...]:
-    return tuple(
-        DirectionInterval(
-            instrument_id=observations[0].instrument_id,
-            start=start,
-            stop=stop,
-            direction=direction,
-            status="observed" if direction is not None else "insufficient_data",
-            statistics=summarize_interval(observations, start, stop),
-        )
-        for start, stop, direction in pieces
-    )
-
-
-@dataclass(frozen=True)
-class EvaluationData:
-    labels: IntArray
-    offsets: IntArray
-    info: tuple[PredictionSequenceInfo, ...]
-    references: tuple[tuple[DirectionInterval, ...], ...]
-
-
-def sequences(
-    references: tuple[tuple[DirectionInterval, ...], ...],
-    experiment_ids: tuple[str, ...] | None = None,
-) -> EvaluationData:
-    ids = experiment_ids or tuple(f"experiment-{i}" for i in range(len(references)))
-    lengths = [items[-1].stop for items in references]
-    offsets = np.concatenate(([0], np.cumsum(lengths))).astype(np.int64)
-    labels = np.concatenate(
-        [dense_labels(items, length) for items, length in zip(references, lengths, strict=True)]
-    )
-    result = EvaluationData(
-        labels=labels,
-        offsets=offsets,
-        info=tuple(
-            PredictionSequenceInfo(
-                experiment_id=identifier,
-                instrument_id=items[0].instrument_id,
-                step_count=length,
-            )
-            for index, (identifier, items, length) in enumerate(
-                zip(ids, references, lengths, strict=True)
-            )
-        ),
-        references=references,
-    )
-    return result
 
 
 def test_reference_grid_digest_preserves_paired_evaluation_across_input_order() -> None:
@@ -96,10 +26,11 @@ def test_reference_grid_digest_preserves_paired_evaluation_across_input_order() 
         intervals(rows(4, "A/Q"), [(0, 2, Direction.SIDEWAYS), (2, 4, None)]),
     )
     data = sequences(references, ("first", "second", "first"))
-    result = evaluation.report(data, references, bootstrap_repetitions=0)
+    result = EvaluationMetrics.model_validate(
+        evaluation.report(data, references, bootstrap_repetitions=0)
+    )
     assert {
-        row["experiment_id"]: row["reference_grid_sha256"]
-        for row in result["experiment_statistics"]
+        row.experiment_id: row.reference_grid_sha256 for row in result.experiment_statistics
     } == {
         "first": "ae47f133dd2aec5e35ae8afdd4a529f6bc8deffd3f0d7f186e2424d7892ea204",
         "second": "b636042f679df45f23fafe0d91da4ca806f05e6d6a822d4b96e3e50951be145c",
@@ -114,20 +45,21 @@ def test_perfect_three_direction_intervals_have_both_metrics_one(
         rows(96),
         [(0, 32, Direction.SIDEWAYS), (32, 64, Direction.GROWTH), (64, 96, Direction.DECLINE)],
     )
-    result = evaluation.report(
+    document = evaluation.report(
         sequences((reference,)),
         (reference,),
         reference_kind=reference_kind,
         bootstrap_repetitions=0,
     )
-    assert result["segment_macro_f1"] == 1
-    assert result["point_macro_f1"] == 1
-    assert result["boundary_metrics"]["f1"] == 1
-    assert result["primary_metric"] == "segment_macro_f1"
-    assert result["reference_kind"] == reference_kind
-    assert result["evaluation_version"] == "2.5"
-    assert not any("acceptance" in key for key in result)
-    assert result["confidence_intervals"] is None
+    result = EvaluationMetrics.model_validate(document)
+    assert result.segment_macro_f1 == 1
+    assert result.point_macro_f1 == 1
+    assert result.boundary_metrics.f1 == 1
+    assert result.primary_metric == "segment_macro_f1"
+    assert result.reference_kind == reference_kind
+    assert result.evaluation_version == "2.5"
+    assert not any("acceptance" in key for key in document)
+    assert result.confidence_intervals is None
 
 
 def test_oversegmentation_is_penalized_despite_perfect_point_agreement() -> None:
@@ -148,28 +80,33 @@ def test_oversegmentation_is_penalized_despite_perfect_point_agreement() -> None
             for start in range(left, left + 96, 32)
         ],
     )
-    result = evaluation.report(sequences((reference,)), (predicted,), bootstrap_repetitions=0)
-    assert result["point_macro_f1"] == 1
-    assert result["segment_macro_f1"] == 0
-    assert result["fragmentation"]["predicted_to_reference_interval_ratio"] == 3
-    assert result["boundary_metrics"]["reference_count"] == 2
-    assert result["boundary_metrics"]["predicted_count"] == 8
+    result = EvaluationMetrics.model_validate(
+        evaluation.report(sequences((reference,)), (predicted,), bootstrap_repetitions=0)
+    )
+    assert result.point_macro_f1 == 1
+    assert result.segment_macro_f1 == 0
+    assert result.fragmentation.predicted_to_reference_interval_ratio == 3
+    assert result.boundary_metrics.reference_count == 2
+    assert result.boundary_metrics.predicted_count == 8
 
 
 def test_one_reference_cannot_match_two_predicted_halves() -> None:
     observations = rows(64)
     reference = intervals(observations, [(0, 64, Direction.GROWTH)])
     predicted = intervals(observations, [(0, 32, Direction.GROWTH), (32, 64, Direction.GROWTH)])
-    result = evaluation.report(sequences((reference,)), (predicted,), bootstrap_repetitions=0)
-    metrics = result["segment_metrics"]["per_class"]["growth"]
-    assert metrics["matched"] == 1
-    assert metrics["precision"] == 0.5
-    assert metrics["recall"] == 1
-    assert metrics["f1"] == pytest.approx(2 / 3)
-    assert result["segment_macro_f1"] == pytest.approx(2 / 9)
-    agreement = result["interval_agreement"]
-    assert agreement["per_class"]["growth"] == pytest.approx(1 / 3)
-    assert agreement["macro"] == pytest.approx(1 / 9)
+    result = EvaluationMetrics.model_validate(
+        evaluation.report(sequences((reference,)), (predicted,), bootstrap_repetitions=0)
+    )
+    metrics = result.segment_metrics.per_class["growth"]
+    assert metrics.matched == 1
+    assert metrics.precision == 0.5
+    assert metrics.recall == 1
+    assert metrics.f1 == pytest.approx(2 / 3)
+    assert result.segment_macro_f1 == pytest.approx(2 / 9)
+    agreement = result.interval_agreement
+    assert agreement is not None
+    assert agreement.per_class["growth"] == pytest.approx(1 / 3)
+    assert agreement.macro == pytest.approx(1 / 9)
 
 
 def test_single_interval_uses_its_best_overlap_in_either_matching_direction() -> None:
@@ -180,10 +117,14 @@ def test_single_interval_uses_its_best_overlap_in_either_matching_direction() ->
         [(0, 1, Direction.GROWTH), (1, 4, Direction.GROWTH), (4, 12, Direction.GROWTH)],
     )
     refs, preds = (whole, pieces), (pieces, whole)
-    result = evaluation.report(sequences(refs), preds, bootstrap_repetitions=0)
-    assert result["segment_metrics"]["per_class"]["growth"]["matched"] == 2
-    assert result["strict_segment_metrics"]["per_class"]["growth"]["matched"] == 0
-    assert result["interval_agreement"]["per_class"]["growth"] == pytest.approx(1 / 3)
+    result = EvaluationMetrics.model_validate(
+        evaluation.report(sequences(refs), preds, bootstrap_repetitions=0)
+    )
+    assert result.segment_metrics.per_class["growth"].matched == 2
+    assert result.strict_segment_metrics is not None
+    assert result.strict_segment_metrics.per_class["growth"].matched == 0
+    assert result.interval_agreement is not None
+    assert result.interval_agreement.per_class["growth"] == pytest.approx(1 / 3)
     assert evaluation.segment_macro_f1(refs, preds, iou_threshold=2 / 3) == 1 / 6
     assert evaluation.segment_macro_f1(refs, preds, iou_threshold=0.67) == 0
     with pytest.raises(ValueError, match="IoU threshold"):
@@ -203,24 +144,26 @@ def test_strict_interval_score_uses_the_same_predictions_and_includes_exact_thre
         observations,
         [(0, 12, Direction.GROWTH), (12, 22, Direction.SIDEWAYS), (22, 32, Direction.DECLINE)],
     )
-    result = evaluation.report(sequences((ref,)), (pred,), bootstrap_repetitions=0)
-    standard = result["segment_metrics"]
-    strict = result["strict_segment_metrics"]
-    assert standard["iou_threshold"] == 0.50
-    assert strict["iou_threshold"] == 0.75
-    assert strict["per_class"]["growth"]["matched"] == 1  # 12/16
-    assert strict["per_class"]["decline"]["matched"] == 0  # 10/16
-    assert standard["per_class"]["decline"]["matched"] == 1
-    assert result["interval_agreement"] == {
+    result = EvaluationMetrics.model_validate(
+        evaluation.report(sequences((ref,)), (pred,), bootstrap_repetitions=0)
+    )
+    standard = result.segment_metrics
+    strict = result.strict_segment_metrics
+    assert strict is not None
+    assert standard.iou_threshold == 0.50
+    assert strict.iou_threshold == 0.75
+    assert strict.per_class["growth"].matched == 1  # 12/16
+    assert strict.per_class["decline"].matched == 0  # 10/16
+    assert standard.per_class["decline"].matched == 1
+    assert result.interval_agreement is not None
+    assert result.interval_agreement.model_dump() == {
         "macro": pytest.approx((12 / 16 + 10 / 16) / 3),
         "defined": True,
         "per_class": {"growth": 12 / 16, "decline": 10 / 16, "sideways": 0},
     }
-    assert result["segment_macro_f1"] == evaluation.segment_macro_f1((ref,), (pred,)) == 2 / 3
+    assert result.segment_macro_f1 == evaluation.segment_macro_f1((ref,), (pred,)) == 2 / 3
     assert (
-        strict["macro_f1"]
-        == evaluation.segment_macro_f1((ref,), (pred,), iou_threshold=0.75)
-        == 1 / 3
+        strict.macro_f1 == evaluation.segment_macro_f1((ref,), (pred,), iou_threshold=0.75) == 1 / 3
     )
 
 
@@ -266,34 +209,42 @@ def test_boundary_tolerance_is_inclusive_and_matching_one_to_one() -> None:
     outside = intervals(observations, [(0, 69, Direction.GROWTH), (69, 128, Direction.DECLINE)])
     data = sequences((reference,))
     assert (
-        evaluation.report(data, (within,), bootstrap_repetitions=0)["boundary_metrics"]["matched"]
+        EvaluationMetrics.model_validate(
+            evaluation.report(data, (within,), bootstrap_repetitions=0)
+        ).boundary_metrics.matched
         == 1
     )
     assert (
-        evaluation.report(data, (outside,), bootstrap_repetitions=0)["boundary_metrics"]["matched"]
+        EvaluationMetrics.model_validate(
+            evaluation.report(data, (outside,), bootstrap_repetitions=0)
+        ).boundary_metrics.matched
         == 0
     )
 
 
 def test_unavailable_references_are_excluded_but_eligible_abstention_is_false_negative() -> None:
-    result = evaluation.scores(np.array([-1, 0, 1, 2]), np.array([0, 0, -1, 2]))
-    assert result["sample_count"] == 3
-    assert result["unavailable_reference_count"] == 1
-    assert result["macro_f1"] == pytest.approx(2 / 3)
-    assert result["per_class"]["growth"]["support"] == 1
-    assert result["abstentions_by_class"] == [0, 1, 0]
+    result = PointScores.model_validate(
+        evaluation.scores(np.array([-1, 0, 1, 2]), np.array([0, 0, -1, 2]))
+    )
+    assert result.sample_count == 3
+    assert result.unavailable_reference_count == 1
+    assert result.macro_f1 == pytest.approx(2 / 3)
+    assert result.per_class["growth"].support == 1
+    assert result.abstentions_by_class == [0, 1, 0]
 
 
 def test_all_unavailable_is_explicitly_undefined() -> None:
     reference = intervals(rows(64), [(0, 64, None)])
-    result = evaluation.report(
-        sequences((reference,)), (reference,), reference_kind="human", bootstrap_repetitions=0
+    result = EvaluationMetrics.model_validate(
+        evaluation.report(
+            sequences((reference,)), (reference,), reference_kind="human", bootstrap_repetitions=0
+        )
     )
-    assert result["point_metrics"]["defined"] is False
-    assert result["coverage"]["reference_classified_fraction"] == 0
-    assert result["coverage"]["eligible_prediction_coverage"] is None
-    assert result["reference_kind"] == "human"
-    assert result["boundary_metrics"]["defined"] is False
+    assert result.point_metrics.defined is False
+    assert result.coverage.reference_classified_fraction == 0
+    assert result.coverage.eligible_prediction_coverage is None
+    assert result.reference_kind == "human"
+    assert result.boundary_metrics.defined is False
 
 
 def test_matching_is_isolated_by_experiment_and_instrument() -> None:
@@ -302,11 +253,14 @@ def test_matching_is_isolated_by_experiment_and_instrument() -> None:
     first_wrong = intervals(rows(64), [(0, 64, Direction.DECLINE)])
     second_wrong = intervals(rows(64, "B/Q"), [(0, 64, Direction.GROWTH)])
     data = sequences((first, second), ("same-experiment", "same-experiment"))
-    result = evaluation.report(data, (first_wrong, second_wrong), bootstrap_repetitions=10)
-    assert result["segment_macro_f1"] == 0
-    assert result["experiment_count"] == 1
-    assert result["instrument_sequence_count"] == 2
-    assert result["confidence_intervals"]["experiment_count"] == 1
+    result = EvaluationMetrics.model_validate(
+        evaluation.report(data, (first_wrong, second_wrong), bootstrap_repetitions=10)
+    )
+    assert result.segment_macro_f1 == 0
+    assert result.experiment_count == 1
+    assert result.instrument_sequence_count == 2
+    assert result.confidence_intervals is not None
+    assert result.confidence_intervals.experiment_count == 1
 
 
 def test_experiment_bootstrap_is_reproducible_and_does_not_reorder_arrays() -> None:
@@ -318,10 +272,13 @@ def test_experiment_bootstrap_is_reproducible_and_does_not_reorder_arrays() -> N
     one = evaluation.report(data, (first, wrong), bootstrap_repetitions=40)
     two = evaluation.report(data, (first, wrong), bootstrap_repetitions=40)
     assert one == two
+    one_metrics = EvaluationMetrics.model_validate(one)
     assert np.array_equal(data.labels, original)
-    limits = one["confidence_intervals"]["segment_macro_f1_percentile_interval"]
-    assert limits[0] <= one["segment_macro_f1"] <= limits[1]
-    assert one["confidence_intervals"]["experiment_count"] == 2
+    assert one_metrics.confidence_intervals is not None
+    limits = one_metrics.confidence_intervals.segment_macro_f1_percentile_interval
+    assert limits is not None
+    assert limits[0] <= one_metrics.segment_macro_f1 <= limits[1]
+    assert one_metrics.confidence_intervals.experiment_count == 2
 
 
 def test_pooled_coverage_counts_predictions_on_unlabeled_steps() -> None:
@@ -346,12 +303,14 @@ def test_pooled_coverage_counts_predictions_on_unlabeled_steps() -> None:
         ),
     )
     data = sequences(reference, ("shared", "shared"))
-    result = evaluation.report(data, predicted, bootstrap_repetitions=0)
-    metrics = result["point_metrics"]
-    assert metrics["confusion_matrix"] == [[1, 0, 1], [0, 1, 0], [1, 0, 0]]
-    assert metrics["abstentions_by_class"] == [0, 1, 1]
-    assert metrics["unavailable_reference_count"] == 4
-    assert result["coverage"] == {
+    result = EvaluationMetrics.model_validate(
+        evaluation.report(data, predicted, bootstrap_repetitions=0)
+    )
+    metrics = result.point_metrics
+    assert metrics.confusion_matrix == [[1, 0, 1], [0, 1, 0], [1, 0, 0]]
+    assert metrics.abstentions_by_class == [0, 1, 1]
+    assert metrics.unavailable_reference_count == 4
+    assert result.coverage.model_dump() == {
         "observed_step_count": 10,
         "reference_classified_step_count": 6,
         "predicted_classified_step_count": 7,
@@ -359,7 +318,7 @@ def test_pooled_coverage_counts_predictions_on_unlabeled_steps() -> None:
         "predicted_classified_fraction": 0.7,
         "eligible_prediction_coverage": 4 / 6,
     }
-    assert result["experiment_statistics"][0]["point_counts"] == [[1, 1, 1], [1, 0, 1], [0, 1, 2]]
+    assert result.experiment_statistics[0].point_counts == [[1, 1, 1], [1, 0, 1], [0, 1, 2]]
 
 
 def test_inconsistent_evaluation_grids_and_targets_fail_explicitly() -> None:
@@ -395,11 +354,15 @@ def test_boundary_uncertainty_keeps_instruments_of_one_experiment_together() -> 
     )
     missed = intervals(rows(96, "B/Q"), [(0, 96, Direction.SIDEWAYS)])
     data = sequences((first, second), ("shared-experiment", "shared-experiment"))
-    result = evaluation.report(data, (first, missed), bootstrap_repetitions=100)
-    assert result["boundary_metrics"]["f1"] == pytest.approx(2 / 3)
-    assert result["confidence_intervals"]["boundary_f1_percentile_interval"] is None
-    assert "two independent experiments" in result["confidence_intervals"]["limitation"]
-    assert result["experiment_statistics"][0]["boundary_counts"] == [2, 0, 2]
+    result = EvaluationMetrics.model_validate(
+        evaluation.report(data, (first, missed), bootstrap_repetitions=100)
+    )
+    assert result.boundary_metrics.f1 == pytest.approx(2 / 3)
+    assert result.confidence_intervals is not None
+    assert result.confidence_intervals.boundary_f1_percentile_interval is None
+    assert result.confidence_intervals.limitation is not None
+    assert "two independent experiments" in result.confidence_intervals.limitation
+    assert result.experiment_statistics[0].boundary_counts == [2, 0, 2]
 
 
 def test_undefined_boundary_draws_do_not_become_zero_scores() -> None:
@@ -412,18 +375,33 @@ def test_undefined_boundary_draws_do_not_become_zero_scores() -> None:
         ((flat, flat), (split, split), (False, True)),
         ((flat, flat), (flat, flat), (True, True)),
     ):
-        report = evaluation.report(sequences(reference), predicted, bootstrap_repetitions=100)
-        confidence = report["confidence_intervals"]
-        for metric, empty in zip(("boundary_f1", "typed_boundary_f1"), expected_empty, strict=True):
-            draws = confidence[f"{metric}_undefined_draws"]
+        report = EvaluationMetrics.model_validate(
+            evaluation.report(sequences(reference), predicted, bootstrap_repetitions=100)
+        )
+        confidence = report.confidence_intervals
+        assert confidence is not None
+        for draws, bounds, empty in (
+            (
+                confidence.boundary_f1_undefined_draws,
+                confidence.boundary_f1_percentile_interval,
+                expected_empty[0],
+            ),
+            (
+                confidence.typed_boundary_f1_undefined_draws,
+                confidence.typed_boundary_f1_percentile_interval,
+                expected_empty[1],
+            ),
+        ):
+            assert draws is not None
             if empty:
                 assert draws > 0
-                assert confidence[f"{metric}_percentile_interval"] is None
+                assert bounds is None
             else:
                 assert draws == 0
                 # Predicted boundaries with no reference matches have a defined zero F1.
-                assert confidence[f"{metric}_percentile_interval"] == [0.0, 0.0]
-    assert report["confidence_intervals"]["typed_boundary_f1_undefined_draws"] == 100
+                assert bounds == [0.0, 0.0]
+        if reference == (flat, flat):
+            assert confidence.typed_boundary_f1_undefined_draws == 100
 
 
 def test_point_uncertainty_distinguishes_no_labels_from_no_correct_predictions() -> None:
@@ -435,17 +413,22 @@ def test_point_uncertainty_distinguishes_no_labels_from_no_correct_predictions()
         ((labeled, labeled), 0),
         ((labeled, empty), None),
     ):
-        report = evaluation.report(sequences(references), (empty, empty), bootstrap_repetitions=100)
-        confidence = report["confidence_intervals"]
-        missing = confidence["point_macro_f1_undefined_draws"]
+        report = EvaluationMetrics.model_validate(
+            evaluation.report(sequences(references), (empty, empty), bootstrap_repetitions=100)
+        )
+        confidence = report.confidence_intervals
+        assert confidence is not None
+        missing = confidence.point_macro_f1_undefined_draws
+        assert missing is not None
         if expected_undefined is None:
             assert 0 < missing < 100
         else:
             assert missing == expected_undefined
-        assert confidence["point_macro_f1_percentile_interval"] == (None if missing else [0, 0])
-        assert report["point_metrics"]["defined"] is (expected_undefined != 100)
-        assert report["interval_agreement"]["defined"] is (expected_undefined != 100)
-        assert report["interval_agreement"]["macro"] == 0
+        assert confidence.point_macro_f1_percentile_interval == (None if missing else [0, 0])
+        assert report.point_metrics.defined is (expected_undefined != 100)
+        assert report.interval_agreement is not None
+        assert report.interval_agreement.defined is (expected_undefined != 100)
+        assert report.interval_agreement.macro == 0
         checkpoint = evaluation.segment_checkpoint_scores(references, (empty, empty))
         assert checkpoint.validation_interval_agreement == (
             None if expected_undefined == 100 else 0
@@ -463,27 +446,31 @@ def test_typed_boundaries_require_both_directions_and_preserve_official_score() 
     observations = rows(40)
     reference = intervals(observations, [(0, 20, Direction.SIDEWAYS), (20, 40, Direction.GROWTH)])
     wrong = intervals(observations, [(0, 20, Direction.DECLINE), (20, 40, Direction.GROWTH)])
-    result = evaluation.report(sequences((reference,)), (wrong,), bootstrap_repetitions=0)
-    assert result["boundary_metrics"]["f1"] == 1
-    typed = result["typed_boundary_metrics"]
-    assert typed["matched"] == 0 and typed["f1"] == 0
-    assert typed["alignment"]["unmatched_reference_count"] == 1
-    assert typed["alignment"]["signed_lag_steps"]["mean_steps"] is None
+    result = EvaluationMetrics.model_validate(
+        evaluation.report(sequences((reference,)), (wrong,), bootstrap_repetitions=0)
+    )
+    assert result.boundary_metrics.f1 == 1
+    typed = result.typed_boundary_metrics
+    assert typed.matched == 0 and typed.f1 == 0
+    assert typed.alignment.unmatched_reference_count == 1
+    assert typed.alignment.signed_lag_steps.mean_steps is None
 
 
 def test_typed_alignment_distinguishes_displacement_from_omitted_transitions() -> None:
     observations = rows(80)
     reference = intervals(observations, [(0, 20, Direction.SIDEWAYS), (20, 80, Direction.GROWTH)])
     later = intervals(observations, [(0, 30, Direction.SIDEWAYS), (30, 80, Direction.GROWTH)])
-    result = evaluation.report(sequences((reference,)), (later,), bootstrap_repetitions=20)
-    typed = result["typed_boundary_metrics"]
-    assert typed["matched"] == 0
-    alignment = typed["alignment"]
-    assert alignment["matched"] == 1 and alignment["unmatched_reference_count"] == 0
-    assert alignment["signed_lag_steps"]["mean_steps"] == 10
-    assert alignment["signed_lag_steps"]["mean_absolute_steps"] == 10
-    assert alignment["signed_lag_steps"]["late_count"] == 1
-    assert result["experiment_statistics"][0]["typed_boundary_lags"] == [10]
+    result = EvaluationMetrics.model_validate(
+        evaluation.report(sequences((reference,)), (later,), bootstrap_repetitions=20)
+    )
+    typed = result.typed_boundary_metrics
+    assert typed.matched == 0
+    alignment = typed.alignment
+    assert alignment.matched == 1 and alignment.unmatched_reference_count == 0
+    assert alignment.signed_lag_steps.mean_steps == 10
+    assert alignment.signed_lag_steps.mean_absolute_steps == 10
+    assert alignment.signed_lag_steps.late_count == 1
+    assert result.experiment_statistics[0].typed_boundary_lags == [10]
 
 
 def test_typed_boundary_matching_cannot_cross_reference_or_prediction_gaps() -> None:
@@ -507,10 +494,12 @@ def test_typed_boundary_matching_cannot_cross_reference_or_prediction_gaps() -> 
         ],
     )
     for expected, actual in ((reference, predicted), (predicted, reference)):
-        result = evaluation.report(sequences((expected,)), (actual,), bootstrap_repetitions=0)
-        assert result["boundary_metrics"]["matched"] == 1
-        assert result["typed_boundary_metrics"]["matched"] == 0
-        assert result["typed_boundary_metrics"]["alignment"]["matched"] == 0
+        result = EvaluationMetrics.model_validate(
+            evaluation.report(sequences((expected,)), (actual,), bootstrap_repetitions=0)
+        )
+        assert result.boundary_metrics.matched == 1
+        assert result.typed_boundary_metrics.matched == 0
+        assert result.typed_boundary_metrics.alignment.matched == 0
 
 
 def test_interval_point_table_counts_every_step_including_overlapping_gaps() -> None:
@@ -596,10 +585,12 @@ def test_redundant_same_direction_intervals_are_not_typed_transitions() -> None:
     observations = rows(40)
     reference = intervals(observations, [(0, 40, Direction.GROWTH)])
     predicted = intervals(observations, [(0, 20, Direction.GROWTH), (20, 40, Direction.GROWTH)])
-    result = evaluation.report(sequences((reference,)), (predicted,), bootstrap_repetitions=0)
-    assert result["boundary_metrics"]["predicted_count"] == 1
-    assert result["typed_boundary_metrics"]["predicted_count"] == 0
-    assert not result["typed_boundary_metrics"]["defined"]
+    result = EvaluationMetrics.model_validate(
+        evaluation.report(sequences((reference,)), (predicted,), bootstrap_repetitions=0)
+    )
+    assert result.boundary_metrics.predicted_count == 1
+    assert result.typed_boundary_metrics.predicted_count == 0
+    assert not result.typed_boundary_metrics.defined
 
 
 def test_paired_bootstrap_identity_sign_swap_and_group_order() -> None:
@@ -620,13 +611,16 @@ def test_paired_bootstrap_identity_sign_swap_and_group_order() -> None:
         same = identity["metrics"][name]
         assert same["delta"] == 0 and same["percentile_interval"] == [0, 0]
         swapped = backward["metrics"][name]
+        assert item["delta"] is not None and item["percentile_interval"] is not None
         assert swapped["delta"] == -item["delta"]
         assert swapped["percentile_interval"] == [
             -item["percentile_interval"][1],
             -item["percentile_interval"][0],
         ]
         assert [
-            item[key] for key in ("improved_experiments", "tied_experiments", "worse_experiments")
+            item["improved_experiments"],
+            item["tied_experiments"],
+            item["worse_experiments"],
         ] == [1, 1, 1]
         assert item["delta"] == 0  # Equal pooled counts despite different experiment scores.
     with pytest.raises(ValueError, match="aligned"):
@@ -733,10 +727,11 @@ def test_unlabeled_source_keeps_its_group_count_without_scoring(both_unlabeled: 
 def test_mixed_report_cannot_count_unmeasured_groups_or_reassign_sources() -> None:
     reference = intervals(rows(4), [(0, 4, Direction.GROWTH)])
     data = sequences((reference, reference), ("a", "b"))
-    for groups, sources in (
+    cases: tuple[tuple[tuple[str, ...], tuple[ReferenceSource, ...]], ...] = (
         (("a", "b", "c"), ("simulator", "known_direction", "known_direction")),
         (("b", "a"), ("simulator", "known_direction")),
-    ):
+    )
+    for groups, sources in cases:
         mixed = evaluation.MixedIntervalEvaluator(sources, groups)
         with pytest.raises(ValueError, match="source assignments"):
             evaluation.report(data, data.references, mixed=mixed)
@@ -781,6 +776,7 @@ def test_pooled_bootstrap_counts_can_exceed_int64_without_changing_f1() -> None:
         assert metric["worse_experiments"] == 2
 
     single = evaluation._bootstrap(reference, 2, keep_segment_draws=True)
+    assert single is not None
     assert single["segment_draws_pcg64"] == pytest.approx([0.8, 0.8])
     assert single["boundary_f1_percentile_interval"] == pytest.approx([0.8, 0.8])
 

@@ -10,39 +10,15 @@ from typing import cast
 
 import pytest
 from pydantic import JsonValue
+from support.evaluation import evaluation, intervals, rows, sequences
 
 from regimex.comparison import render_model_comparison
 from regimex.directions import Direction
 from regimex.storage import digest
 
+pytest.importorskip("numpy")
 
-def evaluation(model: str) -> dict[str, JsonValue]:
-    pytest.importorskip("numpy")
-    from test_evaluation import intervals, rows, sequences
-
-    from regimex.evaluation import report
-
-    reference = intervals(
-        rows(96),
-        [(0, 32, Direction.SIDEWAYS), (32, 64, Direction.GROWTH), (64, 96, Direction.DECLINE)],
-    )
-    value = report(sequences((reference,)), (reference,), bootstrap_repetitions=20)
-    value.update(
-        scope="fixed_model_validation",
-        model_version_id=model,
-        bundle_sha256="1" * 64 if model == "baseline" else "2" * 64,
-        dataset_sha256="3" * 64,
-        reference_sha256="4" * 64,
-        reference_policy="fixture-directions/1.0",
-        training_reference_kind="automatic",
-        training_reference_policy="fixture-directions/1.0",
-        training_reference_sha256="7" * 64,
-        validation_selection_reference_sha256="4" * 64,
-        analysis_profile_sha256="5" * 64,
-        decoder_version="duration-viterbi/1.0",
-        inference_runtime={"device": "cpu", "threads": 1},
-    )
-    return value
+from regimex.evaluation import MixedIntervalEvaluator, report
 
 
 def test_comparison_preserves_downloads_and_escapes_embedded_script(tmp_path: Path) -> None:
@@ -122,9 +98,6 @@ def _check_growth_agreement(
 def test_interval_agreement_respects_both_iou_thresholds(
     tmp_path: Path, ends: tuple[int, ...], fabricated: float, strict: bool
 ) -> None:
-    from test_evaluation import intervals, rows, sequences
-
-    from regimex.evaluation import report
 
     observations = rows(12)
     reference = intervals(observations, [(0, 12, Direction.GROWTH)])
@@ -138,9 +111,6 @@ def test_interval_agreement_respects_both_iou_thresholds(
 
 
 def test_interval_agreement_cannot_pair_intervals_without_a_matching_step(tmp_path: Path) -> None:
-    from test_evaluation import intervals, rows, sequences
-
-    from regimex.evaluation import report
 
     observations = rows(12)
     growth, decline = Direction.GROWTH, Direction.DECLINE
@@ -151,9 +121,6 @@ def test_interval_agreement_cannot_pair_intervals_without_a_matching_step(tmp_pa
 
 
 def test_interval_agreement_cannot_exchange_partners_across_experiments(tmp_path: Path) -> None:
-    from test_evaluation import intervals, rows, sequences
-
-    from regimex.evaluation import report
 
     observations = rows(12)
     growth, decline = Direction.GROWTH, Direction.DECLINE
@@ -329,9 +296,6 @@ def test_comparison_rejects_inconsistent_metrics(
 
 
 def test_predictions_outside_reference_must_fit_the_unlabeled_steps(tmp_path: Path) -> None:
-    from test_evaluation import intervals, rows, sequences
-
-    from regimex.evaluation import report
 
     observations = rows(12)
     references = (intervals(observations, [(0, 9, Direction.GROWTH), (9, 12, None)]),)
@@ -356,10 +320,6 @@ def test_experiment_scores_cannot_disagree_with_saved_counts(tmp_path: Path) -> 
 
 
 def test_reference_support_cannot_be_swapped_between_experiment_ids(tmp_path: Path) -> None:
-    pytest.importorskip("numpy")
-    from test_evaluation import intervals, rows, sequences
-
-    from regimex.evaluation import report
 
     mixed = intervals(
         rows(96),
@@ -404,10 +364,6 @@ def test_paired_download_is_invariant_to_experiment_order_and_negates_on_swap(
     tmp_path: Path,
     saved_draws: bool,
 ) -> None:
-    pytest.importorskip("numpy")
-    from test_evaluation import intervals, rows, sequences
-
-    from regimex.evaluation import report
 
     observations = rows(96)
     reference = intervals(
@@ -478,10 +434,7 @@ def test_paired_download_is_invariant_to_experiment_order_and_negates_on_swap(
 def test_equal_source_validation_uses_same_score_for_checkpoint_report_and_paired_delta(
     tmp_path: Path,
 ) -> None:
-    pytest.importorskip("numpy")
-    from test_evaluation import intervals, rows, sequences
 
-    from regimex.evaluation import MixedIntervalEvaluator, report
     from regimex.paired_scores import compare_interval_scores
 
     observations = rows(96)
@@ -587,10 +540,7 @@ def test_equal_source_validation_uses_same_score_for_checkpoint_report_and_paire
 
 
 def test_paired_equal_source_ci_requires_labeled_intervals_in_every_source_draw() -> None:
-    pytest.importorskip("numpy")
-    from test_evaluation import intervals, rows, sequences
 
-    from regimex.evaluation import MixedIntervalEvaluator, report
     from regimex.paired_scores import compare_interval_scores
 
     observations = rows(96)
@@ -615,10 +565,6 @@ def test_paired_equal_source_ci_requires_labeled_intervals_in_every_source_draw(
 
 
 def test_comparison_distinguishes_undefined_boundary_deltas_from_ties(tmp_path: Path) -> None:
-    pytest.importorskip("numpy")
-    from test_evaluation import intervals, rows, sequences
-
-    from regimex.evaluation import report
 
     observations = rows(96)
     flat = intervals(observations, [(0, 96, Direction.GROWTH)])
@@ -654,9 +600,6 @@ def test_comparison_distinguishes_undefined_boundary_deltas_from_ties(tmp_path: 
 
 
 def test_paired_per_step_f1_omits_unlabeled_experiments_from_ties(tmp_path: Path) -> None:
-    from test_evaluation import intervals, rows, sequences
-
-    from regimex.evaluation import report
 
     observations = rows(12)
     labeled = intervals(observations, [(0, 12, Direction.GROWTH)])
@@ -681,9 +624,7 @@ def test_paired_per_step_f1_omits_unlabeled_experiments_from_ties(tmp_path: Path
 def test_bootstrap_scores_must_be_possible_for_the_experiment_counts(
     tmp_path: Path, metric: str
 ) -> None:
-    from test_evaluation import intervals, rows, sequences
 
-    from regimex.evaluation import report
     from regimex.paired_scores import compare_interval_scores
 
     reference = intervals(
@@ -724,9 +665,7 @@ def test_bootstrap_scores_must_be_possible_for_the_experiment_counts(
 
 
 def test_pooled_bootstrap_can_exceed_every_experiment_macro_score(tmp_path: Path) -> None:
-    from test_evaluation import intervals, rows, sequences
 
-    from regimex.evaluation import report
     from regimex.paired_scores import compare_interval_scores
 
     targets = tuple(
@@ -748,9 +687,7 @@ def test_pooled_bootstrap_can_exceed_every_experiment_macro_score(tmp_path: Path
 def test_bootstrap_respects_classes_present_in_a_whole_experiment(
     tmp_path: Path, score: float, cached: bool
 ) -> None:
-    from test_evaluation import intervals, rows, sequences
 
-    from regimex.evaluation import report
     from regimex.paired_scores import compare_interval_scores
 
     targets = tuple(
@@ -789,9 +726,6 @@ def test_bootstrap_respects_classes_present_in_a_whole_experiment(
 def test_undefined_draws_must_agree_with_experiment_support(
     tmp_path: Path, population: str, metric: str
 ) -> None:
-    from test_evaluation import intervals, rows, sequences
-
-    from regimex.evaluation import report
 
     observations = rows(12)
     labeled = intervals(observations, [(0, 6, Direction.GROWTH), (6, 12, Direction.DECLINE)])
@@ -859,9 +793,6 @@ def test_comparison_supports_saved_evaluations(tmp_path: Path, version: str) -> 
 def test_saved_comparison_requires_possible_measurements(
     tmp_path: Path, issue: str, error: str
 ) -> None:
-    from test_evaluation import intervals, rows, sequences
-
-    from regimex.evaluation import report
 
     first, second = evaluation("baseline"), evaluation("tcn")
     reference = intervals(
@@ -914,25 +845,6 @@ def test_comparison_rejects_conflicting_step_evidence(
         render_model_comparison((first, second), tmp_path / "report")
 
 
-def test_saved_duration_summary_requires_attainable_median_and_total() -> None:
-    from regimex.evaluation_contracts import LengthSummary
-
-    def summary(count: int, median: float) -> LengthSummary:
-        return LengthSummary(
-            interval_count=count,
-            minimum_steps=3,
-            maximum_steps=9,
-            median_steps=median,
-            one_or_two_step_fraction=0.0,
-        )
-
-    for count, median in [(1, 3.0), (2, 4.0), (3, 4.5), (4, 3.25)]:
-        with pytest.raises(ValueError, match="median duration"):
-            summary(count, median)
-    assert summary(3, 4).covers_steps(16) and not summary(3, 4).covers_steps(18)
-    assert summary(4, 4.5).covers_steps(21) and not summary(4, 4.5).covers_steps(23)
-
-
 def test_browser_comparison_rejects_mislabeled_sampling_population() -> None:
     from regimex.paired_scores import compare_interval_scores
 
@@ -958,44 +870,6 @@ def test_browser_comparison_rejects_conflicting_reference_provenance() -> None:
         assert (
             compare_interval_scores(first, {**second, **changed}).status == "different_population"
         )
-
-
-def test_browser_comparison_checks_saved_draws_against_reported_bounds() -> None:
-    from regimex.paired_scores import _Sampling
-
-    sample = dict(
-        seed=3,
-        experiment_count=2,
-        repetitions=3,
-        confidence_level=0.95,
-        segment_draws_pcg64=[0.0, 0.5, 1.0],
-        segment_macro_f1_percentile_interval=[0, 0],
-    )
-    with pytest.raises(ValueError, match="percentiles of the saved"):
-        _Sampling.model_validate(sample)
-    with pytest.raises(ValueError):
-        _Sampling.model_validate({**sample, "segment_draws_pcg64": [False, 0.5, 1.0]})
-
-
-def test_fragmentation_median_agrees_with_short_interval_majority() -> None:
-    from regimex.evaluation_contracts import LengthSummary
-
-    # Lengths 1, 1, 2, 8.
-    values = {
-        "interval_count": 4,
-        "minimum_steps": 1,
-        "median_steps": 1.5,
-        "maximum_steps": 8,
-        "one_or_two_step_fraction": 0.75,
-    }
-    assert LengthSummary.model_validate(values).covers_steps(12)
-    with pytest.raises(ValueError, match="short interval fraction"):
-        LengthSummary.model_validate({**values, "median_steps": 6})
-    # Lengths 1, 2, 3, 10.
-    tied = {**values, "median_steps": 2.5, "maximum_steps": 10, "one_or_two_step_fraction": 0.5}
-    assert LengthSummary.model_validate(tied).covers_steps(16)
-    with pytest.raises(ValueError, match="short interval fraction"):
-        LengthSummary.model_validate({**tied, "median_steps": 9})
 
 
 def test_paired_comparison_checks_scores_against_their_population() -> None:
@@ -1050,10 +924,7 @@ def test_one_model_manifest_cannot_identify_two_versions_in_a_comparison(tmp_pat
 
 @pytest.mark.parametrize("stratified", [False, True])
 def test_equal_population_scores_can_have_an_uncertain_paired_difference(stratified: bool) -> None:
-    pytest.importorskip("numpy")
-    from test_evaluation import intervals, rows, sequences
 
-    from regimex.evaluation import MixedIntervalEvaluator, report
     from regimex.paired_scores import compare_interval_scores
 
     observations = rows(12)

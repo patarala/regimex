@@ -24,7 +24,7 @@ def validated_scores(
     return values
 
 
-def probabilities_valid(probabilities: NDArray[np.float64], rows: int) -> None:
+def probabilities_valid(probabilities: object, rows: int) -> None:
     """Check a backend output without changing its values or dtype."""
     if not isinstance(probabilities, np.ndarray):
         raise ValueError("invalid class scores")

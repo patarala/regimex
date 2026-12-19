@@ -99,7 +99,6 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 # Optional dependency guards must execute before scientific imports.
 "tests/test_science.py" = ["E402"]
 "tests/test_prediction_inputs.py" = ["E402"]
-"tests/test_evaluation.py" = ["E402"]
 "tests/test_market.py" = ["E402"]
 "tests/test_temporal.py" = ["E402"]
 "tests/test_baseline_backend.py" = ["E402"]

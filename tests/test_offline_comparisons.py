@@ -121,7 +121,7 @@ def test_earlier_sideways_interval_precedes_later_overlay_in_joint_score(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import numpy as np
-    from test_evaluation import intervals, rows
+    from support.evaluation import intervals, rows
 
     from regimex.directions import Direction
 
@@ -716,7 +716,7 @@ def test_resuming_training_population_checks_the_completed_candidate(
 
 def test_experiment_length_strata_do_not_depend_on_instrument_order() -> None:
     import numpy as np
-    from test_evaluation import intervals, rows
+    from support.evaluation import intervals, rows
 
     from regimex.directions import Direction
 

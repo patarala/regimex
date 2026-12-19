@@ -12,7 +12,7 @@ def test_short_reference_must_be_new_to_count_in_primary_metric(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pytest.importorskip("torch")
-    from test_evaluation import intervals, rows
+    from support.evaluation import intervals, rows
 
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
     comparison = importlib.import_module("confirm_pause_targets")
@@ -35,7 +35,7 @@ def test_short_reference_must_be_new_to_count_in_primary_metric(
 
 def test_no_new_reference_leaves_primary_recall_undefined(monkeypatch: pytest.MonkeyPatch) -> None:
     pytest.importorskip("torch")
-    from test_evaluation import intervals, rows
+    from support.evaluation import intervals, rows
 
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
     comparison = importlib.import_module("confirm_pause_targets")

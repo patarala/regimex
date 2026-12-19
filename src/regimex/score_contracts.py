@@ -3,7 +3,7 @@
 import math
 from collections.abc import Iterable, Sequence
 from operator import itemgetter
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -151,3 +151,23 @@ class DirectionScores(MetricRecord):
         if not scores_agree(self.macro_f1, sum(item.f1 for item in self.per_class.values()) / 3):
             raise ValueError("macro-F1 disagrees with the three class scores")
         return self
+
+
+class PairedMetric(TypedDict):
+    delta: float | None
+    percentile_interval: list[float] | None
+    undefined_draws: int
+    undefined_experiments: int
+    improved_experiments: int
+    tied_experiments: int
+    worse_experiments: int
+
+
+class PairedBootstrap(TypedDict):
+    method: str
+    seed: int
+    repetitions: int
+    confidence_level: float
+    experiment_count: int
+    metrics: dict[str, PairedMetric]
+    limitation: str

@@ -11,14 +11,22 @@ from regimex.mixed_scores import ReferenceSource
 from regimex.paired_scores import compare_interval_scores, paired_draws
 from regimex.report_assets import report_assets
 from regimex.report_licenses import license_notices
+from regimex.score_contracts import PairedBootstrap
 from regimex.storage import content_hash, digest, output_directory, write_json
 
 COMPARISON_VERSION = "model-comparison/2.7"
 
 
-def _paired_comparison(
-    reference: SavedEvaluation, candidate: SavedEvaluation
-) -> dict[str, JsonValue]:
+class _PairedComparison(PairedBootstrap):
+    reference_model_version_id: str
+    candidate_model_version_id: str
+
+
+class _EqualSourceComparison(_PairedComparison):
+    equal_source_difference: dict[str, JsonValue]
+
+
+def _paired_comparison(reference: SavedEvaluation, candidate: SavedEvaluation) -> _PairedComparison:
     import numpy as np
 
     from regimex.evaluation import ExperimentCounts, paired_bootstrap
@@ -34,7 +42,7 @@ def _paired_comparison(
             for item in value.experiment_statistics
         }
 
-    result: dict[str, JsonValue] = {
+    result: _PairedComparison = {
         "reference_model_version_id": reference.model_version_id,
         "candidate_model_version_id": candidate.model_version_id,
         **paired_bootstrap(
@@ -55,7 +63,9 @@ def _paired_comparison(
             candidate.model_dump(mode="json"),
             scope=reference.scope,
         )
-        result["equal_source_difference"] = paired.model_dump(mode="json")
+        return _EqualSourceComparison(
+            **result, equal_source_difference=paired.model_dump(mode="json")
+        )
     return result
 
 
