@@ -106,6 +106,45 @@ def test_one_ulp_below_a_tied_switch_fee_preserves_a_real_improvement() -> None:
         assert [start for start, _, _ in spans] == expected
 
 
+@pytest.mark.parametrize("penalty", [0.0, math.ulp(0.0)])
+def test_smallest_loss_improvement_beats_a_long_chain_of_switches(penalty: float) -> None:
+    config = AnalysisConfig(
+        version="2.3", min_duration=2, minimum_observations=2, decoder_switch_penalty=penalty
+    )
+    labels = np.arange(MAX_STEPS) // 2 % len(DIRECTION_NAMES)
+    losses = np.ones((MAX_STEPS, len(DIRECTION_NAMES)))
+    losses[np.arange(MAX_STEPS), labels] = math.nextafter(1.0, 0.0)
+    path = decoder.minimum_cost_path(losses, None, 2, config)
+    assert path == [(i, i + 2, DIRECTION_NAMES[labels[i]]) for i in range(0, MAX_STEPS, 2)]
+
+
+def test_no_cut_compares_exact_totals_when_coarse_costs_tie() -> None:
+    losses = np.ones((32, len(DIRECTION_NAMES)))
+    losses[0, 0] = math.nextafter(1.0, 2.0)
+    losses[-1, 2] = math.nextafter(1.0, 2.0)
+    # Even summing in binary64 loses the advantage of the second class.
+    assert losses.sum(axis=0).tolist() == [32.0] * 3
+    path = decoder.minimum_cost_path(losses, None, 32, AnalysisConfig(version="2.3"))
+    assert path == [(0, 32, "growth")]
+
+
+def test_fully_covered_cost_search_needs_no_rank_tree(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unexpected(*args: object) -> None:
+        pytest.fail("A single coverage rank requires no Fenwick tree")
+
+    monkeypatch.setattr(decoder, "_PrefixMinima", unexpected)
+    config = AnalysisConfig(version="2.3")
+    losses = np.ones((128, len(DIRECTION_NAMES)))
+    losses[:50, 0] = 0.5
+    losses[50:, 1] = 0.5
+    known = np.r_[0, np.cumsum(np.arange(128) != 67)]
+    for counts in (None, known):
+        assert decoder.minimum_cost_path(losses, counts, 32, config) == [
+            (0, 50, "sideways"),
+            (50, 128, "growth"),
+        ]
+
+
 def test_coverage_balance_preserves_both_sides_of_every_grid_length() -> None:
     # Multiplication and division can round in opposite directions. Search
     # the public count / length comparison independently of the integer weights.

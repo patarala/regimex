@@ -59,6 +59,55 @@ def prefers (costA costB : Int) (switchesA switchesB : Nat) (tie : Prop) : Prop 
   costA < costB ∨ (costA = costB ∧
     (switchesA < switchesB ∨ (switchesA = switchesB ∧ tie)))
 
+-- A path on n steps can have at most n switches, including the pending
+-- switch to its next class. Python chooses stride = 2 ^ n.bit_length().
+-- Costs below may be negative because the search compares prefix offsets.
+private theorem lossDominates (a b stride : Int) (u v : Nat)
+    (less : a < b) (fits : (u : Int) < stride) :
+    a * stride + u < b * stride + v := by
+  have h := Int.mul_le_mul_of_nonneg_right (show a + 1 ≤ b by omega)
+    (show 0 ≤ stride by omega)
+  rw [Int.add_mul, Int.one_mul] at h
+  omega
+
+theorem packedOrder (a b stride : Int) (u v : Nat) (tie : Prop)
+    (fitsU : (u : Int) < stride) (fitsV : (v : Int) < stride) :
+    prefers a b u v tie ↔
+      a * stride + u < b * stride + v ∨
+      (a * stride + u = b * stride + v ∧ tie) := by
+  unfold prefers
+  by_cases lt : a < b
+  · exact iff_of_true (Or.inl lt) (Or.inl (lossDominates a b stride u v lt fitsU))
+  by_cases gt : b < a
+  · have h := lossDominates b a stride v u gt fitsV
+    simp [lt, show a ≠ b by omega, show ¬a * stride + u < b * stride + v by omega,
+      show a * stride + u ≠ b * stride + v by omega]
+  have eq : a = b := by omega
+  subst b
+  have ltCount : a * stride + u < a * stride + v ↔ u < v := by omega
+  have eqCount : a * stride + u = a * stride + v ↔ u = v := by omega
+  rw [ltCount, eqCount]
+  simp [lt]
+
+theorem packedUpdate (cost fee left right stride : Int) (count : Nat) :
+    cost * stride + count + (fee * stride + 1) - left * stride + right * stride =
+    (cost + fee + (right - left)) * stride + (↑(count + 1) : Int) := by
+  rw [Int.add_mul, Int.add_mul, Int.sub_mul]
+  omega
+
+-- A Fenwick ancestor stores a minimum over a superset. Once no class
+-- improves in a node, no class can improve higher in the same update.
+theorem stopUpdate (ancestor node offered : Int) (a n i : Nat)
+    (covers : ancestor < node ∨ (ancestor = node ∧ a ≤ n))
+    (unchanged : node < offered ∨ (node = offered ∧ n ≤ i)) :
+    ancestor < offered ∨ (ancestor = offered ∧ a ≤ i) := by omega
+
+-- With no eligible cut, each class has just one path. Rounding down
+-- each step understates its cost by strictly less than n coarse units.
+theorem clearUnsplitWinner (a b floorA floorB n unit : Int)
+    (roundA : a < floorA + n * unit) (roundB : floorB ≤ b)
+    (margin : floorA + n * unit ≤ floorB) : a < b := by omega
+
 -- A prefix minimum in offset order is a minimum in final score order at
 -- every eligible endpoint. CostA and costB already include any switch fee.
 theorem offsetOrder (costA costB prefixA prefixB finish : Int)

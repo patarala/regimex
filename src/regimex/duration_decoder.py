@@ -8,7 +8,6 @@ losses exactly and breaks ties by minimizing switches.
 import math
 from itertools import accumulate, pairwise, permutations
 from sys import float_info
-from typing import NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -18,6 +17,8 @@ from regimex.directions import DIRECTION_NAMES, EXACT_DECODER_VERSION, AnalysisC
 # Keep a batch's candidate scores under 512 KiB unless one endpoint alone needs more.
 _DECODER_COST_BUFFER_ELEMENTS = 65_536
 _MIN_DECODER_PROBABILITY = 1e-12
+# A block of at most 4,096 losses below 28 fits in 53 bits at this scale.
+_SCREEN_UNIT = 2.0**-32
 
 type _Path = list[tuple[int, int, Direction]]
 type _Counts = NDArray[np.int64]
@@ -43,10 +44,15 @@ def _integer_costs(losses: _Losses, penalty: float) -> tuple[list[list[int]], in
     # their significands to integers cannot overflow. A subnormal penalty
     # may need more bits, so apply any further shift to Python integers.
     _, exponents = np.frexp(losses)
-    bits = 53 - int(exponents.min(initial=0))
+    # Leave enough low bits for the switch count. Every interval consumes
+    # at least one step, so even one extra pending switch cannot carry into
+    # the exact loss. Subtracting a prefix keeps the low bits unchanged.
+    switch_bits = len(losses).bit_length()
+    loss_bits = 53 - int(exponents.min(initial=0))
     numerator, denominator = penalty.as_integer_ratio()
     penalty_bits = denominator.bit_length() - 1
-    extra = max(0, penalty_bits - bits)
+    extra = max(0, penalty_bits - loss_bits)
+    bits = loss_bits + switch_bits
     columns = np.ldexp(losses.T, bits).tolist()
     prefix = [list(accumulate(map(int, column), initial=0)) for column in columns]
     if extra:
@@ -54,16 +60,12 @@ def _integer_costs(losses: _Losses, penalty: float) -> tuple[list[list[int]], in
     return prefix, numerator << (bits + extra - penalty_bits)
 
 
-class _Start(NamedTuple):
-    # Adding the end's prefix loss is common to all starts for the same class.
-    # There is only one possible parent for a given step.
-    offset: int
-    switches: int
-    step: int
-
-
-_UNSPLIT = _Start(0, 0, 0)
+# For a fixed class, compare the cost offset (including the switch count)
+# and then the start step. Adding the end's prefix is common to all starts.
+type _Start = tuple[int, int]
+_UNSPLIT: _Start = (0, 0)
 _LABELS = range(len(DIRECTION_NAMES))
+_OTHER_LABELS = _LABELS[1:]
 
 
 class _PrefixMinima:
@@ -72,14 +74,17 @@ class _PrefixMinima:
     def __init__(self, ranks: int) -> None:
         self._nodes = [[_UNSPLIT] * len(_LABELS) for _ in range(ranks + 1)]
 
-    def add(self, rank: int, step: int, offsets: list[int], switches: int) -> None:
+    def add(self, rank: int, starts: list[_Start]) -> None:
         while rank < len(self._nodes):
             node = self._nodes[rank]
-            for label, offset in enumerate(offsets):
-                old = node[label]
-                # Starts arrive in step order, so a tie retains the earlier step.
-                if offset < old.offset or (offset == old.offset and switches < old.switches):
-                    node[label] = _Start(offset, switches, step)
+            changed = False
+            for label in _LABELS:
+                if starts[label] < node[label]:
+                    node[label] = starts[label]
+                    changed = True
+            # Every ancestor already covers this node's entire range.
+            if not changed:
+                break
             rank += rank & -rank
 
     def through(self, rank: int) -> list[_Start]:
@@ -133,33 +138,52 @@ def minimum_cost_path(
     """Minimize loss, then the number of switches, retaining the original time grid."""
     size = len(losses)
     ends, prices, ranks = _cuts(size, known, minimum, config, possible)
+    if len(ends) == 1:
+        # Rounding down costs less than one unit per step. Only a clear
+        # winner can bypass exact addition, including the class tie rule.
+        totals = np.floor(losses / _SCREEN_UNIT).sum(axis=0).tolist()
+        winner = min(_LABELS, key=totals.__getitem__)
+        if all(i == winner or total >= totals[winner] + size for i, total in enumerate(totals)):
+            return [(0, size, Direction(DIRECTION_NAMES[winner]))]
     prefix, penalty = _integer_costs(losses, config.decoder_switch_penalty)
-    frontier = _PrefixMinima(max(ranks))
+    switch_cost = penalty + 1
+    rank_count = max(ranks)
+    frontier = _PrefixMinima(rank_count) if rank_count > 1 else None
+    best = [_UNSPLIT] * len(_LABELS)
     first = 0
-    best_path: dict[int, tuple[int, int]] = {}
-    next_cost = [(0, 0)] * (size + 1)
+    best_path = [(0, 0)] * (size + 1)
+    next_cost = [0] * (size + 1)
     for stop in ends:
         # Duration and minimum count are monotone in stop. Coverage is not,
         # hence the prefix minimum over balances instead of a single best start.
         latest = stop - minimum
         price_limit = prices[stop] - config.minimum_observations
         while (step := ends[first]) <= latest and prices[step] <= price_limit:
-            cost, switches = next_cost[step]
-            offsets = [cost - column[step] for column in prefix]
-            frontier.add(ranks[step], step, offsets, switches)
+            cost = next_cost[step]
+            if frontier is None:
+                # With a single rank, an eligible start stays eligible.
+                # On ties, retain the earlier start already in the list.
+                for label in _LABELS:
+                    offset = cost - prefix[label][step]
+                    if offset < best[label][0]:
+                        best[label] = (offset, step)
+            else:
+                frontier.add(ranks[step], [(cost - column[step], step) for column in prefix])
             first += 1
 
-        chosen = frontier.through(ranks[stop])
-        scores = [
-            (prefix[label][stop] + item.offset, item.switches, label)
-            for label, item in enumerate(chosen)
-        ]
-        loss, count, winner = min(scores)
-        best_path[stop] = (chosen[winner].step, winner)
+        if frontier is not None:
+            best = frontier.through(ranks[stop])
+        winner = 0
+        score = prefix[0][stop] + best[0][0]
+        for label in _OTHER_LABELS:
+            candidate = prefix[label][stop] + best[label][0]
+            if candidate < score:
+                score, winner = candidate, label
+        best_path[stop] = (best[winner][1], winner)
         # One parent suffices. For another class the cheapest prefix is legal.
         # For the same class extending its existing run always beats paying
         # an extra switch, even at zero penalty, and preserves coverage.
-        next_cost[stop] = loss + penalty, count + 1
+        next_cost[stop] = score + switch_cost
 
     result = []
     stop = size
@@ -256,7 +280,7 @@ def _possible_switches(
         # step costs less than 2 * size units, even for an optimal path.
         if penalty >= math.ceil(-math.log(_MIN_DECODER_PROBABILITY)) * size:
             return np.empty(0, dtype=np.int64)
-        unit = 2.0**-32
+        unit = _SCREEN_UNIT
         losses = np.floor(losses / unit) * unit
         penalty = math.floor(penalty / unit) * unit
         tolerance = 2 * size * unit
@@ -270,6 +294,8 @@ def _possible_switches(
         )
     )
     bound = regret[-1].min()
+    if (bound - penalty) + tolerance < 0:
+        return np.empty(0, dtype=np.int64)
     cuts = [0]
     for boundary in changes:
         if boundary - cuts[-1] >= width and size - boundary >= width:
