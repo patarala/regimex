@@ -1,4 +1,4 @@
-"""Trend support is distinct from price availability on a carried close."""
+"""Shared price features for adaptive, segment and routed models."""
 
 import pytest
 
@@ -6,6 +6,21 @@ from regimex.directions import AnalysisConfig
 from regimex.exports import ExportObservation
 
 np = pytest.importorskip("numpy")
+
+
+def test_return_quantiles_preserve_numpy_interpolation_and_chronological_order() -> None:
+    from regimex.backends.price_segments import magnitude_quantiles
+    from regimex.contracts import MAX_STEPS
+
+    levels = (0.0, 0.25, 0.5, 0.9, 0.99, 1.0)
+    rng = np.random.default_rng(42)
+    for count in (*range(1, 101), 127, 512, MAX_STEPS):
+        values = np.exp(rng.uniform(-500, 7, count))
+        values[::4] = 0.0
+        original = values.copy()
+        expected = np.quantile(values, levels)
+        np.testing.assert_array_equal(magnitude_quantiles(values, levels), expected)
+        np.testing.assert_array_equal(values, original)
 
 
 def _series(prints: set[int], *, counts: bool) -> tuple[ExportObservation, ...]:

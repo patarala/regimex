@@ -98,6 +98,26 @@ def block_noise(changes: Floats, floor: float) -> float:
     return max(floor, 1.4826 * float(np.median(np.abs(finite - np.median(finite)))))
 
 
+def magnitude_quantiles(magnitudes: Floats, levels: tuple[float, ...]) -> Floats:
+    """Linear quantiles of a nonempty finite vector of absolute log returns."""
+    # Each vector fits one instrument grid. Sorting once avoids the setup
+    # cost of a general quantile reduction for each of the four return lags.
+    ordered = np.sort(magnitudes)
+    result = np.empty(len(levels))
+    for index, level in enumerate(levels):
+        rank = (len(ordered) - 1) * level
+        left = int(rank)
+        fraction = rank - left
+        lo = float(ordered[left])
+        hi = float(ordered[math.ceil(rank)])
+        # Match NumPy's rounding from the nearer endpoint for stored models.
+        if fraction < 0.5:
+            result[index] = lo + fraction * (hi - lo)
+        else:
+            result[index] = hi - (1 - fraction) * (hi - lo)
+    return result
+
+
 def line_residuals(prefix: Floats, start: int | Ints, stop: int | Ints) -> Floats:
     """Residual sum of squares for separate intercepts and slopes on each span."""
     return line_residuals_from_moments((prefix[stop] - prefix[start]).T)

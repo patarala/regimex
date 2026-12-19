@@ -12,6 +12,7 @@ from regimex.backends.multiscale_segments import PartitionPolicy, profile_partit
 from regimex.backends.price_segments import (
     Floats,
     PriceBlock,
+    magnitude_quantiles,
     observed_prices,
     piece_evidence,
     profile_blocks,
@@ -79,7 +80,7 @@ def _block_evidence(values: Floats, version: SegmentFeatureVersion) -> Float32Ar
         magnitudes = np.abs(changes)
         nonzero = changes[magnitudes > 1e-12]
         rms = np.sqrt(np.mean(changes * changes))
-        median, upper = np.log1p(1000 * np.quantile(magnitudes, [0.5, 0.9]))
+        median, upper = np.log1p(1000 * magnitude_quantiles(magnitudes, (0.5, 0.9)))
         signs = np.sign(nonzero)
         features.extend(
             [

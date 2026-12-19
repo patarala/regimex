@@ -9,6 +9,7 @@ from typing import Self
 import numpy as np
 from pydantic import Field, model_validator
 
+from regimex.backends.price_segments import magnitude_quantiles
 from regimex.backends.segment_moe_features import SegmentFeatureVersion
 from regimex.contracts import StrictModel
 from regimex.directions import DIRECTION_NAMES, DirectionSpan
@@ -75,7 +76,8 @@ def router_features(
         moving = magnitude > _ZERO_MOVE
         signs = np.sign(changes[moving])
         values.append(float(moving.mean()))
-        values.extend(np.log1p(1000 * np.quantile(magnitude, [0.25, 0.5, 0.9, 0.99])).tolist())
+        quantiles = magnitude_quantiles(magnitude, (0.25, 0.5, 0.9, 0.99))
+        values.extend(np.log1p(1000 * quantiles).tolist())
         values.extend(
             (
                 float(abs(changes.sum()) / (magnitude.sum() + _ZERO_MOVE)),

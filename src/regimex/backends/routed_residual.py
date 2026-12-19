@@ -12,7 +12,13 @@ from numpy.typing import NDArray
 from torch import Tensor, nn
 
 from regimex.backends.multiscale_segments import PartitionPolicy, profile_partition
-from regimex.backends.price_segments import PriceBlock, block_noise, observed_prices, piece_evidence
+from regimex.backends.price_segments import (
+    PriceBlock,
+    block_noise,
+    magnitude_quantiles,
+    observed_prices,
+    piece_evidence,
+)
 from regimex.contracts import Observation
 from regimex.directions import DIRECTION_NAMES, AnalysisConfig
 from regimex.features import DoubleArray, FloatArray
@@ -191,7 +197,8 @@ def _block_features(
     nonzero = np.abs(moves[np.isfinite(moves) & (moves != 0)])
     if len(nonzero):
         block[:, _WINDOWS_END + 3] = np.log1p(1000 * np.median(nonzero))
-        block[:, _WINDOWS_END + 4] = np.log1p(1000 * np.quantile(nonzero, 0.9))
+        upper = magnitude_quantiles(nonzero, (0.9,))[0]
+        block[:, _WINDOWS_END + 4] = np.log1p(1000 * upper)
 
 
 def residual_features(
