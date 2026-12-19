@@ -132,6 +132,9 @@ class AnalysisProcess:
             if len(command) > _MAX_CONTROL_BYTES:
                 raise OSError("the analysis work directory path exceeds the control message limit")
             session.channel.sendall(command)
+            # A long-lived worker can receive a socket outside select()'s descriptor range.
+            replies = select.poll()
+            replies.register(session.channel, select.POLLIN)
             while True:
                 heartbeat()
                 check_child_limits(root, limits, time.monotonic() - started)
@@ -141,8 +144,7 @@ class AnalysisProcess:
                     if session.process.returncode == 0:
                         raise OSError("analysis process exited without acknowledging the job")
                     return read_child_result(root, session.process.returncode)
-                ready, _, _ = select.select([session.channel], [], [], 0.1)
-                if ready:
+                if replies.poll(100):
                     reply = session.channel.recv(_MAX_CONTROL_BYTES)
                     if reply == token.encode():
                         break
