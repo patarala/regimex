@@ -947,7 +947,7 @@ def test_run_json_returns_to_the_form_with_the_selected_dataset_and_references(
             "architecture_id": "baseline",
             "dataset_id": "prices",
             "display_name": "Price sensitivity",
-            "analysis_profile_id": "prices-v2",
+            "analysis_profile_id": "direction-32/2.2",
             "benchmark_selection_id": "prices-selection",
             "labels_reference_set_id": "prices-train",
             "validation_reference_set_id": "prices-validation",
@@ -957,6 +957,10 @@ def test_run_json_returns_to_the_form_with_the_selected_dataset_and_references(
             "inference_runtime": {"max_batch_size": 32},
         }
         use_form = page.get_by_role("button", name="Use form")
+        editor.fill(json.dumps({**request, "analysis_profile_id": "direction-32/2.3"}))
+        use_form.click()
+        expect(page.locator("#training-prerequisite")).to_contain_text("decoder is unavailable")
+        expect(editor).to_be_focused()
         invalid = json.dumps({**request, "validation_reference_set_id": "unknown-reference"})
         editor.fill(invalid)
         use_form.click()

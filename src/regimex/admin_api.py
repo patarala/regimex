@@ -61,10 +61,12 @@ from regimex.data_catalog import (
     DatasetManifest,
     ReferenceSet,
     content_hash,
+    training_profile_id,
 )
 from regimex.deletion_contracts import DeletionPreview
 from regimex.directions import (
     DEFAULT_ANALYSIS_PROFILE,
+    TRAINING_PROFILES,
     AnalysisConfig,
     DirectionAnnotations,
 )
@@ -323,20 +325,26 @@ class DatasetRequest(
     model_config = ConfigDict(frozen=True, strict=True, allow_inf_nan=False)
 
 
-class AutomaticReferenceRequest(StrictModel):
+class ReferenceProfileRequest(StrictModel):
+    analysis_profile_id: Identifier = DEFAULT_ANALYSIS_PROFILE
+    # Keep explicit settings intact for idempotent retries of historical requests.
+    analysis: AnalysisConfig = Field(
+        default_factory=lambda fields: TRAINING_PROFILES.get(
+            fields["analysis_profile_id"], TRAINING_PROFILES[DEFAULT_ANALYSIS_PROFILE]
+        )
+    )
+
+
+class AutomaticReferenceRequest(ReferenceProfileRequest):
     mode: Literal["automatic"]
     dataset_id: RegistryIdentifier
     partition: Literal["train", "validation", "test"]
-    analysis: AnalysisConfig = Field(default_factory=AnalysisConfig)
-    analysis_profile_id: Identifier = DEFAULT_ANALYSIS_PROFILE
 
 
-class HumanReferenceRequest(StrictModel):
+class HumanReferenceRequest(ReferenceProfileRequest):
     mode: Literal["human_import"]
     dataset_id: RegistryIdentifier
     partition: Literal["train", "validation"]
-    analysis: AnalysisConfig = Field(default_factory=AnalysisConfig)
-    analysis_profile_id: Identifier = DEFAULT_ANALYSIS_PROFILE
     reviewer: Identifier
     blind_review: bool
     independent: bool
@@ -524,6 +532,7 @@ class ReferenceView(StrictModel):
     created_at: AwareDatetime
     annotations_sealed: bool
     current_training_profile: bool
+    analysis_profile_id: Identifier | None
     manifest_url: str | None
 
 
@@ -636,6 +645,7 @@ def _reference(record: ReferenceSetRecord) -> ReferenceView:
         created_at=record.created_at,
         annotations_sealed=references.partition == "test",
         current_training_profile=references.semantics == CURRENT_TRAINING_SEMANTICS,
+        analysis_profile_id=training_profile_id(references.semantics),
         manifest_url=_catalog_manifest(
             "reference-sets", "reference_set_id", references.reference_set_id
         )

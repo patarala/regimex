@@ -5,7 +5,8 @@ from collections.abc import Sequence
 from enum import StrEnum
 from itertools import pairwise
 from statistics import pstdev
-from typing import Annotated, Literal, NamedTuple, Protocol, Self, TypeIs, assert_never
+from types import MappingProxyType
+from typing import Annotated, Final, Literal, NamedTuple, Protocol, Self, TypeIs, assert_never
 
 from pydantic import Field, JsonValue, model_validator
 
@@ -58,7 +59,8 @@ _MIXED_POLICIES = (
     MIXED_DIRECTION_POLICY,
 )
 SAVED_DIRECTION_POLICIES = (*_EXCHANGE_POLICIES, *_MIXED_POLICIES)
-DEFAULT_ANALYSIS_PROFILE = "direction-32/2.2"
+type TrainingProfileId = Literal["direction-32/2.2", "direction-32/2.3"]
+DEFAULT_ANALYSIS_PROFILE: Final = "direction-32/2.2"
 DECODER_VERSION = "duration-viterbi/1.0"
 EXACT_DECODER_VERSION = "duration-viterbi/1.1"
 
@@ -154,6 +156,16 @@ class AnalysisConfig(StrictModel):
     def decoder_version(self) -> str:
         """A saved profile determines both the loss arithmetic and tie order."""
         return EXACT_DECODER_VERSION if self.version == "2.3" else DECODER_VERSION
+
+
+# A training profile pins every threshold as well as the decoder. Older and
+# custom settings remain readable for replay but cannot start new service fits.
+TRAINING_PROFILES = MappingProxyType(
+    {
+        DEFAULT_ANALYSIS_PROFILE: AnalysisConfig(),
+        "direction-32/2.3": AnalysisConfig(version="2.3"),
+    }
+)
 
 
 class IntervalStatistics(StrictModel):

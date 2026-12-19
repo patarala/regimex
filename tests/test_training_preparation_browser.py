@@ -361,6 +361,56 @@ def test_legacy_preparation_cannot_unlock_a_later_selection_from_history(browser
         page.close()
 
 
+def test_decoder_change_keeps_references_benchmark_and_saved_draft_together(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page(viewport={"width": 320, "height": 720})
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    standard, exact = "direction-32/2.2", "direction-32/2.3"
+    references = [
+        {
+            "reference_set_id": f"{profile}-{partition}",
+            "analysis_profile_id": profile,
+            "current_training_profile": profile == standard,
+            "kind": "automatic",
+            "partition": partition,
+        }
+        for profile in (exact, standard)
+        for partition in ("train", "validation")
+    ]
+    page.route("**/reference-sets?*", lambda r: r.fulfill(json={"items": references}))
+
+    def benchmarks(route: Any) -> None:
+        params = parse_qs(urlsplit(route.request.url).query)
+        profile = params.get("analysis_profile_id", [standard])[0]
+        route.fulfill(json={"analysis_profile_id": profile, "benchmark_ids": [profile + "-test"]})
+
+    page.route("**/training-options/benchmarks?*", benchmarks)
+    try:
+        page.goto(ORIGIN + "/training/new")
+        choice = page.locator("#training-profile")
+        start = page.get_by_role("button", name="Start training")
+        expect(start).to_be_enabled()
+        expect(choice).to_have_value(standard)
+        for profile in (exact, standard, exact):
+            choice.select_option(profile)
+            expect(page.locator("#training-labels")).to_have_value(profile + "-train")
+            expect(page.locator("#training-validation")).to_have_value(profile + "-validation")
+            expect(page.locator("#training-benchmark")).to_have_value(profile + "-test")
+            expect(page.locator("#training-labels option")).to_have_count(1)
+            expect(start).to_be_enabled()
+        page.get_by_role("link", name="Analyses", exact=True).click()
+        page.go_back()
+        expect(choice).to_have_value(exact)
+        expect(start).to_be_enabled()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.get_by_role("button", name="Edit JSON").click()
+        request = page.locator("#training-json").evaluate("el => JSON.parse(el.value)")
+        assert request["analysis_profile_id"] == exact
+        assert request["benchmark_selection_id"] == exact + "-test"
+    finally:
+        page.close()
+
+
 def test_choose_saved_preparation_by_population_and_size_with_keyboard(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     page = browser.new_page(viewport={"width": 320, "height": 720})
@@ -460,8 +510,9 @@ def test_saved_preparations_clear_between_admin_sessions(browser: Any) -> None:
         page.close()
 
 
+@pytest.mark.parametrize("profile", ["direction-32/2.2", "direction-32/2.3"])
 def test_resumable_preparation_generates_and_reserves_data_without_starting_training(
-    administrative_api: AdministrativeAPI, browser: Any
+    administrative_api: AdministrativeAPI, browser: Any, profile: str
 ) -> None:
     pytest.importorskip("numpy")
     expect = pytest.importorskip("playwright.sync_api").expect
@@ -494,6 +545,7 @@ def test_resumable_preparation_generates_and_reserves_data_without_starting_trai
             page.get_by_text("Prepare training data", exact=True).click()
             expect(page.get_by_label("Development experiments")).to_have_attribute("max", "12")
             page.get_by_label("Simulation data", exact=True).select_option("exchange_and_drift")
+            page.locator("#preparation-profile").select_option(profile)
             page.get_by_label("Development experiments").fill("9")
             page.get_by_label("Final dataset experiments").fill("5")
             page.get_by_label("Steps per experiment").fill("128")
@@ -526,6 +578,7 @@ def test_resumable_preparation_generates_and_reserves_data_without_starting_trai
             page.get_by_text("Saved preparations", exact=True).click()
             page.get_by_role("link", name=re.compile("Ready for review")).click()
             expect(page).to_have_url(permalink)
+            expect(page.locator("#preparation-profile")).to_have_value(profile)
             expect(page.get_by_label("Simulation data", exact=True)).to_have_value(
                 "exchange_and_drift"
             )
@@ -553,6 +606,12 @@ def test_resumable_preparation_generates_and_reserves_data_without_starting_trai
             benchmark = ctx.client.get(url, headers=ctx.headers).json()["benchmark_id"]
             expect(page.get_by_label("Reserved benchmark")).to_have_value(benchmark)
             expect(page.get_by_role("button", name="Start training")).to_be_enabled()
+            page.get_by_role("button", name="Edit JSON").click()
+            request = page.locator("#training-json").evaluate("el => JSON.parse(el.value)")
+            assert request.get("analysis_profile_id", "direction-32/2.2") == profile
+            assert request["labels_reference_set_id"] == ready["outputs"]["train"]
+            page.get_by_role("button", name="Use form").click()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             page.go_back()
             expect(page).to_have_url(permalink)
             expect(page.get_by_role("button", name="Use prepared data")).to_be_visible()
@@ -844,6 +903,8 @@ def test_unconfirmed_preparation_reuses_its_request_after_reload(
         generate = page.get_by_role("button", name="Generate datasets")
         retry = page.get_by_role("button", name="Retry request")
         field.fill("37")
+        decoder = page.locator("#preparation-profile")
+        decoder.select_option("direction-32/2.3")
         generate.click()
         expect(retry).to_be_visible()
         if storage:
@@ -852,6 +913,10 @@ def test_unconfirmed_preparation_reuses_its_request_after_reload(
             page.get_by_role("link", name="Analyses", exact=True).click()
             page.go_back()
         expect(field).to_have_value("37")
+        expect(decoder).to_have_value("direction-32/2.3")
+        decoder.select_option("direction-32/2.2")
+        expect(generate).to_be_enabled()
+        decoder.select_option("direction-32/2.3")
         expect(retry).to_be_enabled()
         field.fill("38")
         expect(generate).to_be_enabled()

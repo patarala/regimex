@@ -1,5 +1,6 @@
 import {$, element, isPlainLinkClick, shortDate} from "./ui.js";
 import {automaticRetryMessage, isTransientRequestError} from "./request-retry.js";
+import {defaultProfile, trainingProfiles} from "./training-data.js";
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
@@ -19,6 +20,7 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
   const recent = $("preparation-recent");
   const legacy = $("preparation-resume");
   const population = $("preparation-population");
+  const profile = $("preparation-profile");
   const sizes = [$("preparation-development"), $("preparation-final")];
   const defaults = sizes.map(input => input.valueAsNumber);
   const schemaLimit = Number(sizes[0].max);
@@ -53,7 +55,14 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     const request = Object.fromEntries(["development", "final", "steps"].map(name =>
       [name, $("preparation-" + name).valueAsNumber]));
     if (population.value === "exchange_and_drift") request.population = population.value;
+    if (profile.value && profile.value !== defaultProfile) request.analysis_profile_id = profile.value;
     return request;
+  }
+  function restoreFields(request) {
+    population.value = request.population ?? "exchange";
+    profile.value = request.analysis_profile_id ?? defaultProfile;
+    updateDevelopmentDefault();
+    for (const field of ["development", "final", "steps"]) $("preparation-" + field).value = request[field];
   }
   function matchesPending(request) {
     return pending && JSON.stringify(pending.request) === JSON.stringify(request);
@@ -127,9 +136,7 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
         return;
       }
       record = next;
-      population.value = record.request.population ?? "exchange";
-      updateDevelopmentDefault();
-      for (const field of ["development", "final", "steps"]) $("preparation-" + field).value = record.request[field];
+      restoreFields(record.request);
       counts();
       if (record.outputs.test && !record.benchmark_id) {
         const query = new URLSearchParams({dataset_id: record.outputs.development, final_dataset_id: record.outputs.final});
@@ -191,9 +198,7 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
         const previous = pendingByOwner.get(pendingKey()) ?? JSON.parse(window.sessionStorage.getItem(pendingKey()));
         if (uuid.test(previous?.id) && ["development", "final", "steps"].every(k => Number.isSafeInteger(previous.request?.[k]))) {
           pending = previous;
-          population.value = pending.request.population ?? "exchange";
-          updateDevelopmentDefault();
-          for (const field of ["development", "final", "steps"]) $("preparation-" + field).value = pending.request[field];
+          restoreFields(pending.request);
           panel.open = true;
         }
       } catch { /* Ignore incomplete local entries. */ }
@@ -253,7 +258,7 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
         }
       } else if (record?.benchmark_id && !record.selection_closed) {
         show("Loading the prepared dataset, labels and benchmark…");
-        const used = await onUse(record.outputs, record.benchmark_id, () => active(stamp));
+        const used = await onUse(record, () => active(stamp));
         if (!active(stamp)) return;
         if (used) {
           await navigate(preparationPath("/training/new"));
@@ -304,7 +309,9 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
           const source = row.request.population ?? "exchange";
           const name = Array.from(population.options).find(option => option.value === source)?.label ?? source;
           const {development, final, steps} = row.request;
-          link.append(`${name} · ${development} development · ${final} final · ${steps} steps`, element("br"));
+          const decoder = trainingProfiles.get(row.request.analysis_profile_id);
+          link.append(`${name} · ${development} development · ${final} final · ${steps} steps` +
+            (decoder ? " · " + decoder : ""), element("br"));
         }
         link.append(element("small", `${stageLabel(row)} · ${shortDate(row.created_at)} · #${target.slice(-8)}`));
         link.href = preparationPath(row.workspace_url);

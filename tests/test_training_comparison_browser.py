@@ -44,6 +44,7 @@ def test_copy_training_into_an_editable_draft(browser: Any, closed: bool) -> Non
     try:
         page.goto(f"{ORIGIN}/training/{RUN_ID}")
         page.get_by_text("Run details and settings", exact=True).click()
+        expect(page.locator("#training-facts")).to_contain_text(source["analysis_profile_id"])
         settings = page.locator("#training-settings")
         expect(settings).to_contain_text("9007199254740993")
         expect(settings).to_contain_text('"architecture_id": "tcn"')
@@ -145,6 +146,10 @@ def test_compare_two_finished_runs_from_history_and_bookmark(browser: Any, match
         expect(page).to_have_url(url)
         expect(page.get_by_role("heading", name="Compare runs")).to_be_focused()
         results = page.get_by_role("table", name="Run results")
+        profiles = results.get_by_role("row", name="Analysis profile").get_by_role("cell")
+        expect(profiles).to_have_text(
+            [DEFAULT_ANALYSIS_PROFILE, DEFAULT_ANALYSIS_PROFILE if matched else "direction-32/2.1"]
+        )
         expect(results.get_by_role("row", name="Architecture").get_by_role("cell")).to_have_text(
             ["Segment MoE", "Segment MoE"]
         )

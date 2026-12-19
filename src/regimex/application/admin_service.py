@@ -73,9 +73,9 @@ from regimex.data_catalog import (
 )
 from regimex.deletion_contracts import DeletionPreview
 from regimex.directions import (
-    DEFAULT_ANALYSIS_PROFILE,
     DIRECTION_POLICY,
     MIXED_DIRECTION_POLICY,
+    TRAINING_PROFILES,
     AnalysisConfig,
     DirectionAnnotations,
     is_mixed_direction_policy,
@@ -189,10 +189,10 @@ class AdminService:
 
     @staticmethod
     def _profile(analysis: AnalysisConfig, profile_id: str) -> None:
-        if profile_id != DEFAULT_ANALYSIS_PROFILE or analysis != AnalysisConfig():
+        if TRAINING_PROFILES.get(profile_id) != analysis:
             raise ServiceError(
                 "unsupported_configuration",
-                f"New references and training require the {DEFAULT_ANALYSIS_PROFILE} profile.",
+                "Use the same supported analysis profile and settings for all reference sets.",
                 422,
             )
 
@@ -288,7 +288,7 @@ class AdminService:
             != labels.references.analysis_profile.decoder_version
         ):
             raise ServiceError(
-                "unsupported_configuration", "Training references require the current decoder.", 422
+                "unsupported_configuration", "The decoder must match the training profile.", 422
             )
         descriptor = _validate_request(
             lambda: self.analysis_service.registry.get(spec.architecture_id)

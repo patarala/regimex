@@ -19,8 +19,10 @@ from regimex.directions import (
     DEFAULT_ANALYSIS_PROFILE,
     DIRECTION_POLICY,
     MIXED_DIRECTION_POLICY,
+    TRAINING_PROFILES,
     AnalysisConfig,
     ReferencePolicy,
+    TrainingProfileId,
 )
 from regimex.market_config import GENERATOR_VERSION, GeneratorVersion
 from regimex.market_identity import (
@@ -50,6 +52,9 @@ class PreparationRequest(StrictModel):
     development: Annotated[int, Field(ge=3, le=1000)]
     final: Annotated[int, Field(ge=3, le=1000)]
     steps: Annotated[int, Field(ge=64, le=MAX_STEPS)]
+    analysis_profile_id: TrainingProfileId = Field(
+        default=DEFAULT_ANALYSIS_PROFILE, exclude_if=lambda value: value == DEFAULT_ANALYSIS_PROFILE
+    )
     population: GenerationPopulation = Field(
         default="exchange", exclude_if=lambda value: value == "exchange"
     )
@@ -69,8 +74,12 @@ class PreparationPlan(StrictModel):
     development_seed: Seed
     final_seed: Seed
     generator_version: GeneratorVersion = GENERATOR_VERSION
-    analysis: AnalysisConfig = Field(default_factory=AnalysisConfig)
-    analysis_profile_id: Identifier = DEFAULT_ANALYSIS_PROFILE
+    analysis: AnalysisConfig = Field(
+        default_factory=lambda fields: TRAINING_PROFILES[fields["request"].analysis_profile_id]
+    )
+    analysis_profile_id: Identifier = Field(
+        default_factory=lambda fields: fields["request"].analysis_profile_id
+    )
     policy: ReferencePolicy = Field(
         default_factory=lambda fields: (
             MIXED_DIRECTION_POLICY if _mixed_request(fields) else DIRECTION_POLICY
@@ -89,6 +98,21 @@ class PreparationPlan(StrictModel):
     final_split: SplitPolicy = Field(
         default_factory=lambda: SplitPolicy(train_fraction=0.001, validation_fraction=0.001)
     )
+
+    @model_validator(mode="after")
+    def check_requested_profile(self) -> Self:
+        # Plans written before profile selection pinned the version only on the plan.
+        if (
+            self.analysis.version in ("2.0", "2.1")
+            and "analysis_profile_id" not in self.request.model_fields_set
+            and self.analysis_profile_id == f"direction-32/{self.analysis.version}"
+            and self.analysis == AnalysisConfig(version=self.analysis.version)
+        ):
+            return self
+        requested = self.request.analysis_profile_id
+        if self.analysis_profile_id != requested or self.analysis != TRAINING_PROFILES[requested]:
+            raise ValueError("the preparation profile differs from its request")
+        return self
 
     @classmethod
     def create(cls, request: PreparationRequest) -> PreparationPlan:

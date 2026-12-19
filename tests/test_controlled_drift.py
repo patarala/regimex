@@ -7,7 +7,7 @@ from typing import cast
 from uuid import UUID
 
 import pytest
-from pydantic import JsonValue
+from pydantic import JsonValue, ValidationError
 
 pytest.importorskip("numpy")
 
@@ -163,6 +163,42 @@ def test_mixed_recipe_keeps_snapshots_when_only_the_split_changes(tmp_path: Path
         for partition in ("train", "validation", "test"):
             counts = Counter(m.source_id for m in manifest.members if m.partition == partition)
             assert abs(counts["regimex-exchange"] - counts[DRIFT_SOURCE_ID]) <= 1
+
+
+@pytest.mark.parametrize("use_browser_seeds", [True, False])
+def test_preparation_keeps_the_selected_decoder_on_every_partition(
+    use_browser_seeds: bool,
+) -> None:
+    fields = {"development": 12, "final": 8, "steps": 96, "analysis_profile_id": "direction-32/2.3"}
+    seeds = {"browser_seeds": {"development": 43, "final": 79}} if use_browser_seeds else {}
+    request = PreparationRequest.model_validate({**fields, **seeds})
+    plan = PreparationPlan.create(request)
+    saved = PreparationPlan.model_validate_json(plan.model_dump_json())
+    assert saved.request == request
+    for stage in ("train", "validation", "test"):
+        job = saved.next_job(stage, {"development": "dev", "final": "final"})
+        assert isinstance(job, ReferenceGenerationSpec)
+        assert job.analysis_profile_id == "direction-32/2.3"
+        assert job.analysis == AnalysisConfig(version="2.3")
+        assert job.analysis.decoder_version == "duration-viterbi/1.1"
+    with pytest.raises(ValidationError):
+        PreparationPlan.model_validate({**plan.model_dump(), "analysis": AnalysisConfig()})
+    with pytest.raises(ValidationError):
+        PreparationRequest.model_validate({**fields, "analysis_profile_id": "direction-32/2.1"})
+
+
+@pytest.mark.parametrize("version", ["2.0", "2.1"])
+def test_preparation_preserves_the_pinned_profile_on_old_plans_only(version: str) -> None:
+    request = PreparationRequest(development=3, final=3, steps=96)
+    plan = PreparationPlan.create(request).model_dump(mode="json")
+    assert "analysis_profile_id" not in plan["request"]
+    plan["analysis"]["version"] = version
+    plan["analysis_profile_id"] = f"direction-32/{version}"
+    saved = PreparationPlan.model_validate_json(json_bytes(plan))
+    assert saved.analysis.version == version
+    plan["request"]["analysis_profile_id"] = "direction-32/2.3"
+    with pytest.raises(ValidationError, match="differs from its request"):
+        PreparationPlan.model_validate_json(json_bytes(plan))
 
 
 def test_mixed_preparation_seals_balanced_populations_and_reproducible_references(

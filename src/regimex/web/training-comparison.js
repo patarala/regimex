@@ -125,6 +125,7 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
       row(runs.some(isImported) ? "Recorded" : "Created", r => shortDate(r.job.created_at)),
       row("Dataset", r => isImported(r) ? r.training.evidence.dataset_sha256 : r.training.dataset_id),
       row("Architecture", r => architectureName(r.training.architecture_id, true)),
+      row("Analysis profile", r => r.training.analysis_profile_id),
       row("Trainable parameters", r => r.trainable_parameters?.toLocaleString()),
       ...[["Elapsed", "elapsed_seconds"], ["In queue", "queued_seconds"],
         ["With worker", "running_seconds"], ["Model fit time", "fit_seconds"]].map(([name, key]) =>

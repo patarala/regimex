@@ -83,6 +83,10 @@ def test_reference_retries_preserve_published_hashes_and_explicit_profile_fields
     )
     changed = fingerprint(analysis={"min_duration": 64})
     assert previous not in (changed.sha256, *changed.previous_hashes)
+    exact = fingerprint(analysis_profile_id="direction-32/2.3")
+    assert exact == fingerprint(analysis_profile_id="direction-32/2.3", analysis={"version": "2.3"})
+    assert exact.sha256 != current
+    assert exact.previous_hashes == ()
 
 
 def test_training_replay_fills_only_an_omitted_profile() -> None:
@@ -1505,6 +1509,7 @@ def test_mixed_preparation_trains_and_publishes_routed_experts(
         pytest.skip("routed expert training requires the ML extra")
     api = administrative_api
     preparation_path = f"/api/v1/training-preparations/{uuid4()}"
+    profile = "direction-32/2.3"
     queued = api.client.put(
         preparation_path,
         headers=api.headers,
@@ -1513,6 +1518,7 @@ def test_mixed_preparation_trains_and_publishes_routed_experts(
             "final": 8,
             "steps": 128,
             "population": "exchange_and_drift",
+            "analysis_profile_id": profile,
             "browser_seeds": {"development": 42, "final": 85},
         },
     )
@@ -1525,6 +1531,7 @@ def test_mixed_preparation_trains_and_publishes_routed_experts(
 
     for stage in ("development", "final", "train", "validation", "test"):
         job = api.client.get(preparation_path, headers=api.headers).json()
+        assert job["request"]["analysis_profile_id"] == profile
         assert job["stage"] == stage and job["state"] == "queued"
         finish(job["operation_id"])
     outputs = api.client.get(preparation_path, headers=api.headers).json()["outputs"]
@@ -1544,11 +1551,27 @@ def test_mixed_preparation_trains_and_publishes_routed_experts(
         },
     )
     assert selection.status_code == 200, selection.text
+    dataset_query = {"dataset_id": outputs["development"]}
+    choices = "/api/v1/training-options/benchmarks"
+    default = api.client.get(choices, headers=api.headers, params=dataset_query)
+    assert default.json()["benchmark_ids"] == []
+    exact = api.client.get(
+        choices, headers=api.headers, params={**dataset_query, "analysis_profile_id": profile}
+    )
+    assert exact.json() == {
+        "analysis_profile_id": profile,
+        "benchmark_ids": [selection.json()["benchmark_id"]],
+    }
+    refs = api.client.get("/api/v1/reference-sets", headers=api.headers, params=dataset_query)
+    assert {row["partition"] for row in refs.json()["items"]} == {"train", "validation"}
+    for row in refs.json()["items"]:
+        assert not row["current_training_profile"] and row["analysis_profile_id"] == profile
     training = api.client.post(
         "/api/v1/training-runs",
         headers=api.headers,
         json={
             "architecture_id": "routed-experts",
+            "analysis_profile_id": profile,
             "dataset_id": outputs["development"],
             "labels_reference_set_id": outputs["train"],
             "validation_reference_set_id": outputs["validation"],
@@ -1571,6 +1594,7 @@ def test_mixed_preparation_trains_and_publishes_routed_experts(
     assert training.status_code == 202, training.text
     candidate = AdminRunView.model_validate_json(training.content)
     assert isinstance(candidate.training, TrainingSpec)
+    assert candidate.training.analysis_profile_id == profile
     assert candidate.training.selection_protocol == "equal-source-interval-f1/1.0"
     finish(str(candidate.run_id))
     result = api.client.get(
@@ -1604,6 +1628,7 @@ def test_mixed_preparation_trains_and_publishes_routed_experts(
     report = api.client.get(f"/api/v1/evaluations/{evaluation_id}/result", headers=api.headers)
     assert report.status_code == 200, report.text
     metrics = report.json()
+    assert metrics["decoder_version"] == "duration-viterbi/1.1"
     assert metrics["reference_policy"] == "exchange-and-drift/2.3"
     assert metrics["mixed_interval_scores"] == summary
     assert metrics["primary_metric"] == "equal_source_macro_f1"

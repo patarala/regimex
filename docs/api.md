@@ -234,6 +234,11 @@ The admin worker submits each next stage when it commits the previous result.
 preparation is ready for inventory review. Confirm the reservation separately
 using `/training-options/selection` as described below.
 
+Preparations default to `direction-32/2.2`. To use the [exact interval
+decoder](models.md), add `"analysis_profile_id":"direction-32/2.3"` to
+the request. All three reference sets inherit this choice. Keep the same
+profile ID when submitting the training run.
+
 The default simulation population is `exchange`. Add
 `"population":"exchange_and_drift"` to the preparation request to mix
 exchange experiments with controlled-drift paths in each partition.
@@ -287,8 +292,11 @@ Create separate training and validation references with `POST /reference-sets`:
 {"mode":"automatic","dataset_id":"DATASET_ID","partition":"train"}
 ```
 
-Repeat with `partition: "validation"`. New reference sets use the current
-`direction-32/2.2` profile. The automatic policy for exchange-only data is
+Repeat with `partition: "validation"`. To use profile 2.3, pass
+`"analysis_profile_id":"direction-32/2.3"` on each reference request,
+including the sealed test partition. The server supplies the profile settings.
+If you also supply `analysis`, its settings must match the selected profile.
+The automatic policy for exchange-only data is
 `retrospective-directions/4.3`. When the dataset includes controlled-drift
 experiments, `exchange-and-drift/2.3` uses known directions for verified
 drift paths and retrospective labels for the other experiments. Queued jobs
@@ -363,9 +371,11 @@ in this baseline request with your own:
 }
 ```
 
-Both reference sets must belong to the dataset and use the current training
-profile, `direction-32/2.2`. The service fills in this profile when you omit
-`analysis_profile_id`. Validation needs at least one interval with a known
+Both reference sets must belong to the dataset. The run, references and
+reserved benchmark must all use the same `analysis_profile_id`, either
+`direction-32/2.2` (default) or `direction-32/2.3`. A null profile ID
+in the reference list means those settings cannot start a new fit.
+Validation needs at least one interval with a known
 direction. The built-in architectures run on CPU. Set `training_runtime` and
 `inference_runtime` to override their default thread counts or budgets.
 Read `GET /architectures` for parameter schemas, default policies and
@@ -415,7 +425,7 @@ administrator:
 | Request | Result |
 | --- | --- |
 | `GET /datasets?development_only=true&limit=100&offset=0` | Registered development datasets owned by this account and `max_generation_experiments`, the server limit for each generated dataset |
-| `GET /training-options/benchmarks?dataset_id=ID` | Eligible open reservations in `benchmark_ids` and the `analysis_profile_id` accepted for new training |
+| `GET /training-options/benchmarks?dataset_id=ID` | Eligible open reservations in `benchmark_ids` for the returned `analysis_profile_id`. Append `&analysis_profile_id=direction-32%2F2.3` for the exact decoder. |
 | `GET /training-runs?archive=active&limit=20&offset=0` | Newest training runs first. Choose `active` for unarchived runs, `archived` for the archive, or `all` (the API default). |
 | `PATCH /training-runs/archive` | Archive or restore up to 100 completed runs in one request. |
 | `GET /training-runs/{id}` | Run name and revision, submitted settings, model version ID, job stage, attempts, timing, input row counts and failure reason |

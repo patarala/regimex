@@ -11,6 +11,7 @@ import json
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from operator import attrgetter
+from types import MappingProxyType
 from typing import Annotated, Literal, Self
 
 from pydantic import ConfigDict, Field, model_validator
@@ -18,8 +19,9 @@ from pydantic import ConfigDict, Field, model_validator
 from regimex.benchmarks import DirectionSemantics, check_reference_review
 from regimex.contracts import MAX_STEPS, Identifier, Observation, StrictModel
 from regimex.directions import (
-    DECODER_VERSION,
+    DEFAULT_ANALYSIS_PROFILE,
     SAVED_DIRECTION_POLICIES,
+    TRAINING_PROFILES,
     AnalysisConfig,
     DirectionAnnotations,
     DirectionInterval,
@@ -46,9 +48,21 @@ class CatalogRecord(StrictModel):
     model_config = ConfigDict(revalidate_instances="always")
 
 
-CURRENT_TRAINING_SEMANTICS = DirectionSemantics(
-    profile_sha256=analysis_profile_hash(AnalysisConfig()), decoder_version=DECODER_VERSION
+TRAINING_SEMANTICS = MappingProxyType(
+    {
+        name: DirectionSemantics(
+            profile_sha256=analysis_profile_hash(profile), decoder_version=profile.decoder_version
+        )
+        for name, profile in TRAINING_PROFILES.items()
+    }
 )
+CURRENT_TRAINING_SEMANTICS = TRAINING_SEMANTICS[DEFAULT_ANALYSIS_PROFILE]
+
+
+def training_profile_id(semantics: DirectionSemantics) -> str | None:
+    return next(
+        (name for name, profile in TRAINING_SEMANTICS.items() if profile == semantics), None
+    )
 
 
 class SourceSnapshot(CatalogRecord):

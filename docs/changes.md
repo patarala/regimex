@@ -30,8 +30,8 @@ explicitly. Regimex 0.5.0 already wrote this field. Update client validators
 to the [result schema](../schemas/analysis-result.schema.json) before using
 analysis profile `2.3`, which requires `duration-viterbi/1.1`.
 
-The workspace can run analyses with imported profile `2.3` models. It still
-creates references and trains with profile `2.2` and `duration-viterbi/1.0`.
+The 0.6.0 workspace can run analyses with imported profile `2.3` models.
+It creates references and trains with profile `2.2` and `duration-viterbi/1.0`.
 For a `2.3` model trained on exchange data with automatic labels,
 [evaluate offline](cli.md#compare-training-and-independent-scores) with the
 original references. The evaluation worker rejects mismatched profiles.

@@ -40,10 +40,11 @@ from regimex.benchmarks import (
     reserve_benchmark,
 )
 from regimex.data_catalog import (
-    CURRENT_TRAINING_SEMANTICS,
     content_hash,
+    training_profile_id,
     validate_reference_membership,
 )
+from regimex.directions import DEFAULT_ANALYSIS_PROFILE, TrainingProfileId
 from regimex.infrastructure.admin_repository import AdminRepository
 from regimex.infrastructure.benchmark_repository import BenchmarkRepository, Connection, Transition
 from regimex.infrastructure.database import DatabaseRepository
@@ -113,8 +114,13 @@ class BenchmarkService:
     def get_benchmark(self, principal: Principal, benchmark_id: str) -> BenchmarkView:
         return self.repository.get_benchmark(principal, benchmark_id)
 
-    def selection_benchmarks(self, principal: Principal, dataset_id: str) -> tuple[str, ...]:
-        return self.repository.selection_benchmarks(principal, dataset_id)
+    def selection_benchmarks(
+        self,
+        principal: Principal,
+        dataset_id: str,
+        analysis_profile_id: TrainingProfileId = DEFAULT_ANALYSIS_PROFILE,
+    ) -> tuple[str, ...]:
+        return self.repository.selection_benchmarks(principal, dataset_id, analysis_profile_id)
 
     def _record_dataset_history(
         self,
@@ -388,8 +394,8 @@ class BenchmarkService:
                     raise Conflict("This benchmark has completed model selection.")
                 self.repository.require_inventory_scope(state, view)
                 self.repository.require_reserved_seed_groups(connection, view)
-                if prior.reference.semantics != CURRENT_TRAINING_SEMANTICS:
-                    raise Conflict("This benchmark uses an earlier training profile.")
+                if training_profile_id(prior.reference.semantics) is None:
+                    raise Conflict("This benchmark uses an unsupported training profile.")
                 return view
             if state.revision != request.expected_registry_revision:
                 raise Conflict(
@@ -421,8 +427,8 @@ class BenchmarkService:
                     final,
                     request.final_reference_set_id,
                 )
-                if reserved.benchmarks[-1].reference.semantics != CURRENT_TRAINING_SEMANTICS:
-                    raise Conflict("Final references must use the current training profile.")
+                if training_profile_id(reserved.benchmarks[-1].reference.semantics) is None:
+                    raise Conflict("Final references must use a supported training profile.")
                 state = self.repository.append(connection, state, reserved)
                 started = record_selection_started(reserved, benchmark_id, at=_event_time(reserved))
                 state = self.repository.append(connection, state, started)

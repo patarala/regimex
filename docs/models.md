@@ -17,8 +17,9 @@ step exactly once.
 | `no_trades` | The observations establish a sustained pause in executions. Direction is null. |
 | `insufficient_data` | Too few prices are available to classify this part of the experiment. Direction is null. |
 
-The service requires `direction-32/2.2` for new reference sets and training
-in the workspace. With this profile, a zero trade count, zero volume or a
+The workspace supports two profiles for new references and training.
+`direction-32/2.2` (Standard) and `direction-32/2.3` (Exact) share the same
+labeling and coverage rules. A zero trade count, zero volume or a
 price state of `carried` or `no_execution` establishes that a step had no
 executions. A stretch of 32 or more inactive steps forms a pause even when
 prices are missing. A stretch of 32 or more missing prices otherwise marks a
@@ -31,10 +32,9 @@ intervals with the same direction merge.
 
 Each analysis uses the profile saved in the selected model's bundle.
 Check `analysis.version` and `decoder_version` in the result JSON.
-Profile versions 2.0 through 2.2 use `duration-viterbi/1.0`.
-In offline Python experiments, `AnalysisConfig(version="2.3")` selects
-`duration-viterbi/1.1`. An imported model with that profile also uses
-this decoder in the workspace.
+Standard is the default and uses `duration-viterbi/1.0`, as do older
+profiles 2.0 and 2.1. Exact uses `duration-viterbi/1.1`. In Python, select
+it with `AnalysisConfig(version="2.3")`.
 
 Decoder 1.1 computes `-log(max(p, 1e-12))` on every step of an observed block,
 including short gaps, then sums the rounded losses and switch penalties

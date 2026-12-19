@@ -15,6 +15,10 @@ link printed by the command. [Terminal workflows](cli.md#find-a-run-started-in-t
    underlying direction is known. Selecting it sets the suggested development
    count to 128, capped by the server, because routed models reserve part of
    training for calibration. The form keeps any count you have entered.
+   Keep **Interval decoder** on **Standard (2.2)** to repeat an existing
+   2.2 run. **Exact (2.3)** [sums interval costs exactly](models.md) and
+   prefers fewer changes when costs tie. This can change validation scores
+   and which checkpoint wins. Both profiles use the same labeling rules.
    Select **Generate datasets**. You can close the tab and
    open its URL on another device, or find it under **Saved preparations**.
    If the connection drops before you receive confirmation, **Retry request**
@@ -32,6 +36,8 @@ link printed by the command. [Terminal workflows](cli.md#find-a-run-started-in-t
    prepared data**. Final test labels stay sealed during model selection.
 3. For another run on the same development data, select its dataset,
    compatible training and validation references, and existing reservation.
+   If the dataset has references for both decoders, choose one under
+   **Dataset and labels**. The form filters the labels and reservation together.
    For imported observations, follow the [API preparation steps](api.md#1-create-observations-and-references).
 
 ## Start training

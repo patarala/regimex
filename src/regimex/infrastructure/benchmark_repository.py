@@ -25,7 +25,8 @@ from regimex.benchmarks import (
     _member_keys,
     exposure_keys_overlap,
 )
-from regimex.data_catalog import CURRENT_TRAINING_SEMANTICS
+from regimex.data_catalog import TRAINING_SEMANTICS
+from regimex.directions import TrainingProfileId
 from regimex.infrastructure.admin_repository import (
     _DATASET_COLUMNS,
     AdminRepository,
@@ -234,7 +235,9 @@ class BenchmarkRepository:
             )
         )
 
-    def selection_benchmarks(self, principal: Principal, dataset_id: str) -> tuple[str, ...]:
+    def selection_benchmarks(
+        self, principal: Principal, dataset_id: str, analysis_profile_id: TrainingProfileId
+    ) -> tuple[str, ...]:
         self.database._admin(principal)
         with self.database.connection() as connection:
             # A consistent snapshot keeps browsing from blocking a freeze. Submission
@@ -251,7 +254,7 @@ class BenchmarkRepository:
                 for reservation in state.registry.benchmarks
                 if self._selection_is_open(reservation)
                 and self._has_inventory_scope(state, reservation)
-                and reservation.reference.semantics == CURRENT_TRAINING_SEMANTICS
+                and reservation.reference.semantics == TRAINING_SEMANTICS[analysis_profile_id]
             ]
             if not candidates:
                 return ()
@@ -284,7 +287,7 @@ class BenchmarkRepository:
         spec: TrainingSpec,
         dataset: DatasetRecord,
         *,
-        training_semantics: DirectionSemantics = CURRENT_TRAINING_SEMANTICS,
+        training_semantics: DirectionSemantics | None = None,
     ) -> None:
         cls.lock(connection)
         if spec.benchmark_selection_id is None:
@@ -296,9 +299,11 @@ class BenchmarkRepository:
         cls.require_reserved_seed_groups(connection, view)
         if not cls._selection_is_open(view.reservation):
             raise Forbidden("Selection requires a current attestation and an open selection phase.")
+        expected = TRAINING_SEMANTICS.get(spec.analysis_profile_id)
         if (
-            training_semantics != CURRENT_TRAINING_SEMANTICS
-            or view.reservation.reference.semantics != training_semantics
+            expected is None
+            or view.reservation.reference.semantics != expected
+            or (training_semantics is not None and training_semantics != expected)
         ):
             raise Conflict("The reserved benchmark uses incompatible direction semantics.")
         if spec.dataset_id != dataset.dataset_id or not cls._has_development_history(

@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 from fastapi import Depends, FastAPI, Header, Request, Response
 from pydantic import Field
 
-from regimex.admin_api import AdminRunView, ReferenceView, _reference, _run
+from regimex.admin_api import AdminRunView, ReferenceProfileRequest, ReferenceView, _reference, _run
 from regimex.admin_contracts import (
     AdminRunRecord,
     FinalReferenceImportSpec,
@@ -27,7 +27,7 @@ from regimex.benchmark_contracts import (
 )
 from regimex.benchmarks import DatasetHistory
 from regimex.contracts import Identifier, StrictModel
-from regimex.directions import DEFAULT_ANALYSIS_PROFILE, AnalysisConfig
+from regimex.directions import DEFAULT_ANALYSIS_PROFILE, TrainingProfileId
 from regimex.http_json import json_body, json_body_schema
 from regimex.operations import LaunchSource
 from regimex.service_contracts import Principal, RegistryIdentifier
@@ -37,7 +37,9 @@ from regimex.storage import json_bytes
 class BenchmarkAPIService(Protocol):
     def get_registry(self, principal: Principal) -> RegistryState: ...
 
-    def selection_benchmarks(self, principal: Principal, dataset_id: str) -> tuple[str, ...]: ...
+    def selection_benchmarks(
+        self, principal: Principal, dataset_id: str, analysis_profile_id: TrainingProfileId
+    ) -> tuple[str, ...]: ...
 
     def preparation_inventory(
         self, principal: Principal, dataset_id: str, final_dataset_id: str
@@ -108,13 +110,11 @@ class PreparedSelection(StrictModel):
     benchmark_id: Identifier
 
 
-class FinalReferenceRequest(StrictModel):
+class FinalReferenceRequest(ReferenceProfileRequest):
     """Human final annotations enter through a separate sealed access boundary."""
 
     dataset_id: RegistryIdentifier
     partition: Literal["test"] = "test"
-    analysis: AnalysisConfig = Field(default_factory=AnalysisConfig)
-    analysis_profile_id: Identifier = DEFAULT_ANALYSIS_PROFILE
     reviewer: Identifier
     blind_review: bool
     independent: bool
@@ -168,9 +168,14 @@ def install_benchmark_routes(
 
     @app.get("/api/v1/training-options/benchmarks")
     def selection_benchmarks(
-        identity: Identity, dataset_id: RegistryIdentifier
+        identity: Identity,
+        dataset_id: RegistryIdentifier,
+        analysis_profile_id: TrainingProfileId = DEFAULT_ANALYSIS_PROFILE,
     ) -> SelectionBenchmarks:
-        return SelectionBenchmarks(benchmark_ids=service.selection_benchmarks(identity, dataset_id))
+        return SelectionBenchmarks(
+            benchmark_ids=service.selection_benchmarks(identity, dataset_id, analysis_profile_id),
+            analysis_profile_id=analysis_profile_id,
+        )
 
     @app.get("/api/v1/training-options/inventory")
     def inventory_summary(

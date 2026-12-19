@@ -8,7 +8,8 @@ import {checkSubmissionReady, labelSubmissions, recordSubmissionError} from "./s
 import {createTrainingProgress} from "./training-progress.js";
 import {createRunArchive, finished} from "./training-archive.js";
 import {architectureName} from "./training-architectures.js";
-import {createTrainingForm, datasetName, shortId} from "./training-form.js";
+import {createTrainingForm} from "./training-form.js";
+import {datasetName, shortId} from "./training-data.js";
 import {readTrainingRuns, renamedConfiguration, trainingRequestKey} from "./training-json.js";
 import {createTrainingComparison} from "./training-comparison.js";
 import {createRunNameEditor} from "./training-name.js";
@@ -582,6 +583,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     setText($("training-details-label"), imported ? "Bundle, weights and settings" : "Run details and settings");
     showTiming(imported ? null : stats);
     const entries = imported ? importedFacts(run) : [["Run", run.run_id], ["Dataset", spec.dataset_id],
+      ["Analysis profile", spec.analysis_profile_id],
       ["Selection benchmark", spec.benchmark_selection_id], ["Model version", spec.model_version_id]];
     entries.unshift([imported ? "Imported via" : "Started via", launchSourceLabel(run.job.launch_source)]);
     if (!imported && run.job.attempt > 0) entries.push(["Attempts", String(run.job.attempt)]);

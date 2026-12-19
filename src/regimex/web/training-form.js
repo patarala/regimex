@@ -4,6 +4,7 @@ import {parseTrainingJSON, readTrainingRequest, trainingFieldsBody, trainingRequ
 import {createTrainingPolicy, policyDraft, validateTrainingLimits} from "./training-policy.js";
 import {createSizePicker, validateModelFields} from "./training-size.js";
 import {createDataPreparation} from "./training-preparation.js";
+import {datasetName, datasetOptions, defaultProfile, trainingProfiles} from "./training-data.js";
 import {architectureName, availableArchitectures, canonicalArchitectureId} from "./training-architectures.js";
 
 const selectionFields = {
@@ -14,16 +15,6 @@ const selectionFields = {
 const selectors = Object.keys(selectionFields);
 const runtimes = ["training-runtime", "training-inference"];
 const api = "/api/v1/";
-
-export function shortId(id) {
-  const hex = /^(?:dataset|reference)-([0-9a-f]+)$/.exec(id)?.[1];
-  return hex && (hex.length === 32 || hex.length === 40) ? hex.slice(0, 8) : id;
-}
-
-export function datasetName(id) {
-  const key = shortId(id);
-  return key === id ? id : "Dataset\u00a0" + key;
-}
 
 function choices(id, items, empty) {
   const select = $(id);
@@ -71,6 +62,8 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
   const architectureDrafts = new Map();
   const policy = createTrainingPolicy($("training-policy"));
   const sizePicker = createSizePicker();
+  const catalog = {session, eachPage};
+  choices("preparation-profile", Array.from(trainingProfiles));
   const preparation = createDataPreparation({session, navigate, preparationPath, onUse: usePreparedData});
   const hint = $("training-prerequisite");
   const firstDataset = $("training-prepare-first");
@@ -134,23 +127,16 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
   function restoreChoice(id, saved) {
     if (saved != null) $(id).value = saved;
   }
-  async function datasetOptions(id, valid) {
-    const query = "?dataset_id=" + encodeURIComponent(id);
-    const [references, benchmarks] = await Promise.all([
-      eachPage(api + "reference-sets" + query, valid), session.json(api + "training-options/benchmarks" + query),
-    ]);
-    const referencesFor = partition => references
-      .filter(row => row.partition === partition && row.current_training_profile)
-      .map(row => [row.reference_set_id, [
-        row.kind === "automatic" ? "Automatic" : "Human", row.policy, row.reviewer, shortId(row.reference_set_id),
-      ].filter(Boolean).join(" · ")]);
-    return {
-      profile: benchmarks.analysis_profile_id,
-      "training-labels": referencesFor("train"), "training-validation": referencesFor("validation"),
-      "training-benchmark": benchmarks.benchmark_ids.map(id => [id, id]),
-    };
+  function showProfiles({profiles = [], profile} = {}) {
+    const show = profiles.length > 1 || (profile && profile !== defaultProfile);
+    $("training-profile-field").hidden = !show;
+    $("training-dataset-field").classList.toggle("training-wide", !show);
+    choices("training-profile", profiles, "");
+    $("training-profile").value = profile ?? "";
+    $("training-profile").disabled = profiles.length < 2;
   }
   function setDatasetOptions(options) {
+    showProfiles(options);
     for (const id of dependent)
       choices(id, options[id], id === "training-benchmark" ? "No eligible benchmarks" : "No matching references");
   }
@@ -168,10 +154,11 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
       return;
     }
     try {
-      const options = await datasetOptions(id, valid);
+      const options = await datasetOptions(catalog, id, valid, analysisProfile);
       if (!valid()) return;
       setDatasetOptions(options);
-      if (draft?.["training-dataset"] === id)
+      if (options.profile !== (analysisProfile ?? defaultProfile)) analysisProfile = options.profile;
+      if (draft?.["training-dataset"] === id && (draft.analysisProfile ?? defaultProfile) === options.profile)
         for (const field of dependent) restoreChoice(field, draft[field]);
       if (!options["training-labels"].length || !options["training-validation"].length)
         feedback("This dataset needs compatible references for both training and validation.",
@@ -189,14 +176,14 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     }
     if (valid()) { loading = false; updateSubmit(); }
   }
-  async function usePreparedData(outputs, benchmark, preparationCurrent) {
+  async function usePreparedData(record, preparationCurrent) {
     if (jsonBase) throw new Error("Switch to the form to select the prepared data.");
     // Keep the old selection visible, but do not submit or copy it while its replacement loads.
     const valid = () => pendingPreparation === valid && preparationCurrent();
     pendingPreparation = valid;
     updateSubmit();
     try {
-      return await applyPreparedData(outputs, benchmark, valid);
+      return await applyPreparedData(record, valid);
     } catch (error) {
       if (valid()) throw error;
       return false;
@@ -207,17 +194,18 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
       }
     }
   }
-  async function applyPreparedData(outputs, benchmark, valid) {
+  async function applyPreparedData({outputs, benchmark_id, request}, valid) {
     const [dataset, options] = await Promise.all([
       session.json(api + "datasets/" + encodeURIComponent(outputs.development)),
-      datasetOptions(outputs.development, valid),
+      datasetOptions(catalog, outputs.development, valid, request.analysis_profile_id ?? defaultProfile),
     ]);
     if (!valid() || jsonBase) return false;
     if (dataset.dataset_id !== outputs.development)
       throw new Error("The returned dataset does not match the prepared training data. Reload the preparation.");
     const selected = {"training-labels": outputs.train, "training-validation": outputs.validation,
-      "training-benchmark": benchmark};
-    if (dependent.some(id => !options[id].some(([value]) => value === selected[id])))
+      "training-benchmark": benchmark_id};
+    if (options.profile !== (request.analysis_profile_id ?? defaultProfile) ||
+        dependent.some(id => !options[id].some(([value]) => value === selected[id])))
       throw new Error("The prepared references or benchmark are no longer available for training.");
     const picker = $("training-dataset");
     if (!Array.from(picker.options).some(row => row.value === dataset.dataset_id)) {
@@ -226,7 +214,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
         dataset.partitions.train + " training · " + dataset.partitions.validation + " validation"));
     }
     picker.disabled = false;
-    if (picker.value !== dataset.dataset_id) analysisProfile = undefined;
+    analysisProfile = request.analysis_profile_id;
     picker.value = dataset.dataset_id;
     firstDataset.hidden = true;
     setDatasetOptions(options);
@@ -237,7 +225,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     return true;
   }
   async function open(preparationId = null) {
-    for (const label of $("training-fields").querySelectorAll("label[data-help]")) {
+    for (const label of $("training-config").querySelectorAll("label[data-help]")) {
       addFieldHelp(label, label.control, label.dataset.help);
       delete label.dataset.help;
     }
@@ -260,6 +248,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     catalogReady = false;
     loading = true;
     feedback();
+    showProfiles();
     for (const id of selectors) choices(id, [], "Loading…");
     updateSubmit();
     try {
@@ -324,7 +313,8 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
       draft = {...draft};
       if (catalogReady) {
         const dataset = $("training-dataset").value;
-        const sameDataset = draft["training-dataset"] === dataset;
+        const sameDataset = draft["training-dataset"] === dataset &&
+          (draft.analysisProfile ?? defaultProfile) === (analysisProfile ?? defaultProfile);
         if (!$("training-dataset").disabled) draft["training-dataset"] = dataset;
         if (!$("training-architecture").disabled) draft["training-architecture"] = $("training-architecture").value;
         for (const id of dependent) {
@@ -362,6 +352,11 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
   }
   $("training-dataset").addEventListener("change", () => {
     analysisProfile = undefined;
+    showProfiles();
+    return loadDataset();
+  });
+  $("training-profile").addEventListener("change", () => {
+    analysisProfile = $("training-profile").value;
     return loadDataset();
   });
   $("training-architecture").addEventListener("change", () => {
@@ -440,17 +435,19 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     converting = true;
     updateSubmit();
     try {
-      const options = datasetReady ? await datasetOptions(request.dataset_id, valid)
+      const requested = request.analysis_profile_id ?? defaultProfile;
+      const options = datasetReady ? await datasetOptions(catalog, request.dataset_id, valid, requested)
         : Object.fromEntries(dependent.map(id => [id, []]));
       if (!valid()) return;
+      if (!fromRun && requested !== options.profile)
+        throw new Error("The requested interval decoder is unavailable for this dataset.");
       const selections = {dataset_id: datasetReady ? request.dataset_id : "", architecture_id: request.architecture_id};
       for (const id of dependent) {
         const key = selectionFields[id];
         selections[key] = options[id].some(([value]) => value === request[key]) ? request[key] : "";
         if (!fromRun && !selections[key]) throw new Error(key + " is unavailable for this dataset.");
       }
-      const changedProfile = fromRun && options.profile && request.analysis_profile_id &&
-        request.analysis_profile_id !== options.profile;
+      const changedProfile = fromRun && options.profile && requested !== options.profile;
       const profile = fromRun && !datasetReady ? undefined :
         changedProfile ? options.profile : request.analysis_profile_id;
       const missing = Object.values(selections).some(value => !value);
@@ -472,7 +469,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
       importedBody = nextBody;
       // An unavailable reference or closed reservation must be chosen again before submission.
       if (missing || changedProfile) {
-        feedback([changedProfile && `New runs use ${options.profile} instead of ${request.analysis_profile_id}.`,
+        feedback([changedProfile && `The decoder changed from ${requested} to ${options.profile}.`,
           missing && "Choose the missing dataset, labels or benchmark to continue."].filter(Boolean).join(" "));
       }
       showEditor(null);

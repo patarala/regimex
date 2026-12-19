@@ -553,13 +553,17 @@ def test_selection_options_offer_only_benchmarks_compatible_with_current_trainin
     service.start_selection(owner, "earlier-profile")
     service.start_selection(owner, "fresh")
     assert service.selection_benchmarks(owner, development.dataset_id) == ("fresh",)
+    assert service.selection_benchmarks(owner, development.dataset_id, "direction-32/2.3") == ()
     references(service, tmp_path, development, "train")
     references(service, tmp_path, development, "validation")
-    incompatible = training(development, benchmark_id="earlier-profile")
-    with pytest.raises(Conflict, match="incompatible direction semantics"):
-        service.authorize_selection(owner, incompatible, development)
-    with pytest.raises(Conflict, match="incompatible direction semantics"):
-        service.admin_repository.submit(owner, incompatible, idempotency_key="wrong-profile")
+    for incompatible in (
+        training(development, benchmark_id="earlier-profile"),
+        training(development).model_copy(update={"analysis_profile_id": "direction-32/2.3"}),
+    ):
+        with pytest.raises(Conflict, match="incompatible direction semantics"):
+            service.authorize_selection(owner, incompatible, development)
+        with pytest.raises(Conflict, match="incompatible direction semantics"):
+            service.admin_repository.submit(owner, incompatible, idempotency_key="wrong-profile")
     assert service.admin_repository.list_runs(owner, kind="training") == ()
 
 
