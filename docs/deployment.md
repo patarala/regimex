@@ -214,6 +214,25 @@ services:
     mem_limit: 2g
 ```
 
+The API starts one process per container or `service serve` command. If one
+process saturates a CPU while other cores have capacity, try
+`REGIMEX_API_PROCESSES=2` and [repeat the workspace load test](load-testing.md#can-100-people-use-the-workspace-at-once).
+Processes share one listener and use PostgreSQL for browser sessions and jobs.
+Each process has its own memory, HTTP request limits and PostgreSQL read pool.
+For example, two processes with `REGIMEX_DATABASE_READ_POOL_SIZE=8` can hold
+16 read connections. Allow additional connections for writes, workers and
+any standby API. Each standby uses the same process count. Keep the default
+when scaling by adding API replicas unless you have budgeted for both.
+
+| Per-process setting | Default | What it bounds |
+| --- | ---: | --- |
+| `REGIMEX_HTTP_CONCURRENCY_LIMIT` | 8 | Active API requests |
+| `REGIMEX_HTTP_QUEUE_LIMIT` | 128 | Requests waiting up to two seconds for admission |
+| `REGIMEX_HTTP_CONNECTION_LIMIT` | Automatic | Open connections, including idle browsers. The automatic limit is at least 800 |
+| `REGIMEX_DATABASE_READ_POOL_SIZE` | 8 | Open PostgreSQL read connections |
+| `REGIMEX_HTTP_HEADER_TIMEOUT_SECONDS` | 10 | Time to receive request headers |
+| `REGIMEX_HTTP_BODY_TIMEOUT_SECONDS` | 30 | Time to receive the request body |
+
 The API still enforces admission, request deadlines and per-owner quotas.
 Analysis and training each have budgets for time, memory and scratch space.
 Configure the `REGIMEX_ANALYSIS_*_BUDGET_*` and `REGIMEX_ADMIN_*_BUDGET_*`

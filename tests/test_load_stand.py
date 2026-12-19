@@ -798,6 +798,46 @@ def test_invalid_worker_plans_fail_before_allocating_a_stand(
     assert exit.value.code == 2 and message in capsys.readouterr().err
 
 
+def test_workspace_accounts_for_each_configured_api_process(tmp_path: Path) -> None:
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    counts = runpy.run_path(str(scripts / "load_workspace.py"))["api_process_counts"]
+    log = tmp_path / "api.log"
+    entries = [{"action": "api_started", "process_id": pid} for pid in (96, 97)]
+    request = {
+        "action": "request",
+        "route": "/api/v1/workspace",
+        "status": 200,
+        "response_complete": True,
+    }
+
+    def write(*pids: int) -> None:
+        rows = [*entries, *({**request, "process_id": pid} for pid in pids)]
+        log.write_text("".join(json.dumps(item) + "\n" for item in rows))
+
+    write(96, 97, 96)
+    assert counts(log, 2, 3) == {96: 2, 97: 1}
+    for pids in [(96, 96, 96), (96, 97, 98), (96, 97)]:
+        write(*pids)
+        with pytest.raises(ValueError, match="API process"):
+            counts(log, 2, 3)
+    entries.append({"action": "api_started", "process_id": 98})
+    write(96, 97, 98)
+    with pytest.raises(ValueError, match="API process"):
+        counts(log, 2, 3)
+
+
+@pytest.mark.parametrize("processes", [0, 9])
+def test_workspace_rejects_an_invalid_api_process_count(
+    processes: int, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    main = runpy.run_path(str(scripts / "load_workspace.py"))["main"]
+    monkeypatch.setattr(sys, "argv", ["load_workspace.py", "--api-processes", str(processes)])
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 2 and "Use 1-8 API processes" in capsys.readouterr().err
+
+
 def test_workspace_uses_the_effective_client_affinity_and_restores_the_server_affinity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

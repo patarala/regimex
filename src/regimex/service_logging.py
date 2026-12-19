@@ -70,6 +70,8 @@ class RedactingJSONFormatter(logging.Formatter):
             "logger": self._redact(record.name)[:128],
             "message": message[:4096],
         }
+        if type(record.process) is int:
+            item["process_id"] = record.process
         # Arbitrary LogRecord extras and tracebacks can contain connection
         # arguments or request payloads. Preserve only implemented public fields.
         for name in (

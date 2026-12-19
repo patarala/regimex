@@ -125,6 +125,7 @@ services:
     build: {context: ., target: api}
     environment:
       <<: *service-environment
+      REGIMEX_API_PROCESSES:
       REGIMEX_HTTP_HEADER_TIMEOUT_SECONDS:
       REGIMEX_HTTP_BODY_TIMEOUT_SECONDS:
       REGIMEX_HTTP_CONCURRENCY_LIMIT:

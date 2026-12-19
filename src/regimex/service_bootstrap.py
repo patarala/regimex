@@ -1,7 +1,8 @@
 """Construct explicitly configured service components without changing the schema."""
 
+import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from typing import TYPE_CHECKING
 
 from regimex.service_settings import ServiceSettings
@@ -111,17 +112,29 @@ def create_app() -> FastAPI:
     from regimex.api import create_app as api_factory
     from regimex.application.auth import AuthService
     from regimex.application.deletion import DeletionService
+    from regimex.http_protocol import http_lifespan_state
     from regimex.infrastructure.auth_repository import AuthRepository
     from regimex.infrastructure.deletion_repository import DeletionRepository
+    from regimex.service_logging import install_http_logging, service_logging
 
     settings = ServiceSettings.from_env()
     analysis = create_service(settings)
     administration = create_admin_service(settings, analysis)
 
     @asynccontextmanager
-    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        with analysis.repository.serve_reads(max_size=settings.database_read_pool_size):
-            yield
+    async def lifespan(_: FastAPI) -> AsyncIterator[dict[str, object]]:
+        # Spawned processes have their own Python logging state and database pools.
+        with (
+            service_logging(settings) if settings.api_processes > 1 else nullcontext(),
+            analysis.repository.serve_reads(max_size=settings.database_read_pool_size),
+        ):
+            logging.getLogger("regimex.http").info(
+                "API process started", extra={"action": "api_started"}
+            )
+            yield http_lifespan_state(
+                header_timeout_seconds=settings.http_header_timeout_seconds,
+                body_timeout_seconds=settings.http_body_timeout_seconds,
+            )
 
     app = api_factory(
         analysis,
@@ -134,8 +147,6 @@ def create_app() -> FastAPI:
         auth_service=AuthService(AuthRepository(analysis.repository), settings.auth_policy),
         deletion_service=DeletionService(DeletionRepository(analysis.repository), analysis.store),
     )
-
-    from regimex.service_logging import install_http_logging
 
     install_http_logging(app)
     return app

@@ -324,8 +324,8 @@ def serve(
     def action() -> None:
         import uvicorn
 
-        from regimex.http_protocol import bounded_http_protocol
-        from regimex.service_bootstrap import create_app
+        from regimex.http_protocol import BoundedHTTPProtocol
+        from regimex.service_bootstrap import create_app, create_service
 
         settings = ServiceSettings.from_env()
         if (tls_cert_file is None) != (tls_key_file is None):
@@ -359,14 +359,21 @@ def serve(
                     )
             finally:
                 os.close(descriptor)
+        # A spawned process must create its own application after binding.
+        # Pass workers explicitly so WEB_CONCURRENCY cannot override our pool budget.
+        multiple = settings.api_processes > 1
+        if multiple:
+            # Reject unusable object and scratch directories before a supervisor
+            # can enter a loop restarting children with the same configuration.
+            create_service(settings)
         uvicorn.run(
-            create_app(),
+            "regimex.service_bootstrap:create_app" if multiple else create_app(),
+            factory=multiple,
+            workers=settings.api_processes,
             host=host,
             port=port,
-            http=bounded_http_protocol(
-                header_timeout_seconds=settings.http_header_timeout_seconds,
-                body_timeout_seconds=settings.http_body_timeout_seconds,
-            ),
+            http=BoundedHTTPProtocol,
+            lifespan="on",
             ws="none",
             proxy_headers=False,
             access_log=False,

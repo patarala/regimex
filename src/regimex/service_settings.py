@@ -21,6 +21,7 @@ class ServiceSettings(StrictModel):
     database_dsn: SecretStr
     database_schema: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,62}$")] = "public"
     database_read_pool_size: Annotated[int, Field(ge=1)] = 8
+    api_processes: Annotated[int, Field(ge=1)] = 1
     object_root: Path = Path("var/objects")
     object_backend: Literal["local", "s3"] = "local"
     s3: S3Config | None = None
@@ -171,6 +172,7 @@ class ServiceSettings(StrictModel):
         for name in (
             "max_object_bytes",
             "database_read_pool_size",
+            "api_processes",
             "http_concurrency_limit",
             "http_queue_limit",
             "http_connection_limit",

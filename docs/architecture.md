@@ -152,6 +152,9 @@ while running the model. It closes the connection when the attempt ends.
 The API bounds its active requests, waiting requests and open connections. It
 keeps separate capacity for readiness checks and reuses PostgreSQL connections
 for reads. Each request still checks ownership and session revocation.
+On a host with spare cores, [multiple API processes](deployment.md#configuration-and-capacity)
+can share the listener. Sessions, permissions and quotas live in PostgreSQL.
+Each process enforces its own HTTP limits and opens its own read pool.
 The first Analyses visit loads history, published models, storage and pending
 deletions in one read-only, repeatable-read transaction. Subsequent requests
 can update each panel independently.

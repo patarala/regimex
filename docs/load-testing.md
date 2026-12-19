@@ -58,7 +58,14 @@ this requires at least 1,500 visits, 10 new results and 110 verified previews.
 `summary.json` records latency distributions and counts. `console.log` records
 each user index, visit count and any new analysis and operation IDs. The runner
 checks those records against the summary and the prepared IDs. `run.json`
-records versions, bundle, CPU affinity, worker count and duration.
+records versions, bundle, CPU affinity, worker count, API process count and duration.
+To compare API capacity on the same host, run the same command with
+`--api-processes 1` and `--api-processes 2` in different output directories.
+Keep `--workers` fixed so analysis capacity stays the same. The runner
+checks that every configured API process handled a workspace request and
+writes counts by process ID to `api-processes.json`. A process restart or a
+missing response invalidates the run.
+
 By default the service and k6 share the caller's CPU allocation. To
 isolate the load generator, start the stand under `taskset` and give k6 its own
 logical CPU IDs via `--client-cpus`. The following command assumes logical CPUs

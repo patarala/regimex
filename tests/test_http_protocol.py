@@ -17,7 +17,7 @@ async def server(*, timeout: float = 0.2) -> AsyncIterator[int]:
     uvicorn = pytest.importorskip("uvicorn")
     from uvicorn.server import ServerState
 
-    from regimex.http_protocol import bounded_http_protocol
+    from regimex.http_protocol import BoundedHTTPProtocol, http_lifespan_state
 
     async def application(scope: Scope, receive: Receive, send: Send) -> None:
         if scope["path"] in {"/early-response", "/stream-response"}:
@@ -63,9 +63,9 @@ async def server(*, timeout: float = 0.2) -> AsyncIterator[int]:
     )
     config.load()
     state = ServerState()
-    protocol = bounded_http_protocol(header_timeout_seconds=timeout, body_timeout_seconds=timeout)
+    intake = http_lifespan_state(header_timeout_seconds=timeout, body_timeout_seconds=timeout)
     listener = await asyncio.get_running_loop().create_server(
-        lambda: protocol(config, state, {}), "127.0.0.1", 0
+        lambda: BoundedHTTPProtocol(config, state, intake), "127.0.0.1", 0
     )
     try:
         yield listener.sockets[0].getsockname()[1]
@@ -96,13 +96,13 @@ def test_native_stream_transports_receive_the_same_intake_deadline() -> None:
     uvicorn = pytest.importorskip("uvicorn")
     from uvicorn.server import ServerState
 
-    from regimex.http_protocol import bounded_http_protocol
+    from regimex.http_protocol import BoundedHTTPProtocol, http_lifespan_state
 
     async def exercise() -> None:
         config = uvicorn.Config("regimex.api:create_app", ws="none", log_config=None)
         config.load()
-        factory = bounded_http_protocol(header_timeout_seconds=0.01, body_timeout_seconds=1)
-        protocol = factory(config, ServerState(), {})
+        intake = http_lifespan_state(header_timeout_seconds=0.01, body_timeout_seconds=1)
+        protocol = BoundedHTTPProtocol(config, ServerState(), intake)
         closed = asyncio.Event()
         stream = Mock(spec_set=["get_extra_info", "write", "close", "is_closing"])
         stream.get_extra_info.return_value = None

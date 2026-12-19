@@ -13,6 +13,7 @@ import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from http.client import HTTPConnection
 from pathlib import Path
 from urllib.request import Request, urlopen
 from uuid import uuid4
@@ -491,14 +492,24 @@ def test_ready_probe_reaches_ipv6_loopback_listener(
         assert not api_healthy(value, component="ready", port=port, connect_host="127.0.0.1")
 
 
+def started_api_processes(root: Path) -> set[int]:
+    # Ignore a final record still being written by a starting child.
+    lines = (root / "service.log").read_bytes().split(b"\n")[:-1]
+    events = (json.loads(line) for line in lines)
+    return {event["process_id"] for event in events if event.get("action") == "api_started"}
+
+
+@pytest.mark.parametrize("processes", [1, 2])
 def test_direct_tls_readiness_sni_ca_origin_and_redacted_request_logs(
-    database: DatabaseRepository, tmp_path: Path
+    database: DatabaseRepository, tmp_path: Path, processes: int
 ) -> None:
     with socket.socket() as selected:
         selected.bind(("127.0.0.1", 0))
         port = selected.getsockname()[1]
     value = settings(database, tmp_path, origin=f"https://localhost:{port}")
     env = environment(value, tmp_path)
+    env["REGIMEX_API_PROCESSES"] = str(processes)
+    env["REGIMEX_HTTP_HEADER_TIMEOUT_SECONDS"] = "1"
     cert, key = certificate(tmp_path, "service")
     wrong, _ = certificate(tmp_path, "wrong")
     rejected = CliRunner().invoke(app, ["service", "serve"], env=env)
@@ -515,7 +526,9 @@ def test_direct_tls_readiness_sni_ca_origin_and_redacted_request_logs(
         str(key),
     ) as child:
         deadline = time.monotonic() + 15
-        while not api_healthy(value, component="ready", port=port, ca_file=cert):
+        while len(started_api_processes(tmp_path)) < processes or not api_healthy(
+            value, component="ready", port=port, ca_file=cert
+        ):
             assert child.poll() is None and time.monotonic() < deadline
             time.sleep(0.05)
         assert not api_healthy(value, component="models", port=port, ca_file=cert)
@@ -550,11 +563,78 @@ def test_direct_tls_readiness_sni_ca_origin_and_redacted_request_logs(
             request, context=ssl.create_default_context(cafile=str(cert)), timeout=5
         ) as response:
             assert response.status == 200
+        tls = ssl.create_default_context(cafile=str(cert))
+        with (
+            socket.create_connection(("127.0.0.1", port), timeout=5) as raw,
+            tls.wrap_socket(raw, server_hostname="localhost") as stream,
+        ):
+            stream.sendall(b"GET /health/live HTTP/1.1\r\nHost: local")
+            assert stream.recv(256).startswith(b"HTTP/1.1 408 ")
     log = (tmp_path / "service.log").read_text()
     assert "private-query-marker" not in log and "private-header-marker" not in log
     assert value.database_dsn.get_secret_value() not in log
     lines = [json.loads(line) for line in log.splitlines()]
+    server_pids = {item["process_id"] for item in lines if item.get("action") == "api_started"}
+    assert len(server_pids) == processes
+    assert all(
+        item["process_id"] in server_pids for item in lines if item.get("action") == "request"
+    )
     assert any(item.get("route") == "/health/live" and item.get("status") == 200 for item in lines)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Uvicorn rolling restart uses SIGHUP")
+def test_api_process_replacement_preserves_an_active_browser_session(
+    database: DatabaseRepository, tmp_path: Path
+) -> None:
+    with socket.socket() as selected:
+        selected.bind(("127.0.0.1", 0))
+        port = selected.getsockname()[1]
+    origin = f"http://127.0.0.1:{port}"
+    env = environment(settings(database, tmp_path), tmp_path)
+    env.update(
+        REGIMEX_API_PROCESSES="2", REGIMEX_PUBLIC_ORIGIN=origin, REGIMEX_ALLOW_LOOPBACK_HTTP="true"
+    )
+    token = database.create_token("browser", "user")
+
+    def restore(cookie: str) -> str:
+        connection = HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            connection.request("GET", "/api/v1/session", headers={"Cookie": cookie})
+            response = connection.getresponse()
+            assert response.status == 200
+            data = json.loads(response.read())
+            assert data["principal"] == {"owner_id": "browser", "role": "user"}
+            return str(data["csrf_token"])
+        finally:
+            connection.close()
+
+    with running(tmp_path, env, "serve", "--port", str(port)) as child:
+        deadline = time.monotonic() + 30
+        while len(started_api_processes(tmp_path)) < 2:
+            assert child.poll() is None and time.monotonic() < deadline
+            time.sleep(0.05)
+        connection = HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            connection.request(
+                "POST",
+                "/api/v1/session",
+                body=json.dumps({"token": token}),
+                headers={"Origin": origin, "Content-Type": "application/json"},
+            )
+            response = connection.getresponse()
+            assert response.status == 200
+            cookie = response.headers["Set-Cookie"].split(";", 1)[0]
+            csrf = json.loads(response.read())["csrf_token"]
+        finally:
+            connection.close()
+        child.send_signal(signal.SIGHUP)
+        while len(started_api_processes(tmp_path)) < 4:
+            assert child.poll() is None and time.monotonic() < deadline
+            assert restore(cookie) == csrf
+            time.sleep(0.1)
+        assert restore(cookie) == csrf
+    log = (tmp_path / "service.log").read_text()
+    assert token not in log and cookie not in log and csrf not in log
 
 
 def test_structured_log_redacts_credentials_without_hiding_scientific_warning() -> None:

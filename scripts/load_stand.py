@@ -17,7 +17,7 @@ import time
 import tomllib
 from collections import Counter
 from collections.abc import Callable
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 from urllib.error import HTTPError
@@ -99,20 +99,29 @@ def once(command, env, log, timeout=120):
         raise RuntimeError(f"{Path(command[0]).name} exited {result.returncode}. See {log}")
 
 
-def stop(process):
+def stop(process, *, supervisor=False):
     if process.poll() is None:
         process.terminate()
         try:
-            process.wait(8)
+            process.wait(35 if supervisor else 8)
         except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(5)
+            if not supervisor:
+                process.kill()
+                process.wait(5)
+    if supervisor and process.returncode != 0:
+        # If the supervisor exited unexpectedly, its children may still be
+        # listening while the test directory is about to be removed.
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait(5)
 
 
-def launch(stack, command, env, log):
+def launch(stack, command, env, log, *, supervisor=False):
     with log.open("ab") as output:
-        process = subprocess.Popen(command, env=env, stdout=output, stderr=output)
-    stack.callback(stop, process)
+        process = subprocess.Popen(
+            command, env=env, stdout=output, stderr=output, start_new_session=supervisor
+        )
+    stack.callback(stop, process, supervisor=supervisor)
     return process
 
 
@@ -582,11 +591,19 @@ def disposable_services(config, scratch, cell, workers, *, users=()):
             setup_log,
         )
         api_env = dict(env)
+        api_processes = config.get("api_processes", 1)
+        api_env["REGIMEX_API_PROCESSES"] = str(api_processes)
         if config.get("http_concurrency_limit") is not None:
             api_env["REGIMEX_HTTP_CONCURRENCY_LIMIT"] = str(config["http_concurrency_limit"])
         services = [
             pg,
-            launch(stack, [*service, "serve", "--port", str(api_port)], api_env, cell / "api.log"),
+            launch(
+                stack,
+                [*service, "serve", "--port", str(api_port)],
+                api_env,
+                cell / "api.log",
+                supervisor=api_processes > 1,
+            ),
         ]
         logs = []
         for index in range(1, workers + 1):

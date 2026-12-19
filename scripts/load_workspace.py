@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.request import Request
@@ -207,11 +208,40 @@ def verify_completions(out: Path, sessions: Path, duration: int) -> None:
         raise ValueError("Workspace requires a recorded zero HTTP failure count")
 
 
+def api_process_counts(log: Path, expected: int, users: int) -> dict[int, int]:
+    """Verify which API processes answered the timed workspace requests."""
+    starts: set[int] = set()
+    visits: Counter[int] = Counter()
+    with log.open(encoding="utf-8") as stream:
+        for line in stream:
+            record = json.loads(line)
+            action = record.get("action")
+            if action == "api_started":
+                pid = record.get("process_id")
+                if type(pid) is not int or pid <= 0 or pid in starts:
+                    raise ValueError("Invalid API process start record")
+                starts.add(pid)
+            elif (
+                action == "request"
+                and record.get("route") == "/api/v1/workspace"
+                and record.get("status") == 200
+                and record.get("response_complete") is True
+            ):
+                pid = record.get("process_id")
+                if type(pid) is not int or pid not in starts:
+                    raise ValueError("Unknown API process for a workspace request")
+                visits[pid] += 1
+    if len(starts) != expected or visits.keys() != starts or visits.total() != users:
+        raise ValueError("API process logs disagree with the configured processes or users")
+    return dict(sorted(visits.items()))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--users", type=int, default=100)
     parser.add_argument("--duration-seconds", type=int, default=120)
     parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--api-processes", type=int, default=1, help="API processes on one port")
     parser.add_argument(
         "--client-cpus",
         type=cpu_ids,
@@ -226,6 +256,8 @@ def main():
         parser.error("Use 100-250 users and a 30-600 second measurement window")
     if not 1 <= args.workers <= 8:
         parser.error("Use 1-8 analysis workers")
+    if not 1 <= args.api_processes <= 8:
+        parser.error("Use 1-8 API processes")
     from load_stand import clean_env, disposable_services, installation_config, save, versions
 
     from regimex.web.report_runtime import plot_runtime
@@ -243,6 +275,7 @@ def main():
         "users": args.users,
         "duration_seconds": args.duration_seconds,
         "workers": args.workers,
+        "api_processes": args.api_processes,
         "cpu_ids": sorted(os.sched_getaffinity(0)),
         "client_cpu_ids": client_cpus,
     }
@@ -306,6 +339,10 @@ def main():
         if result.returncode:
             raise RuntimeError(f"k6 exited {result.returncode}. See {out / 'k6.log'}")
         verify_completions(out, sessions, args.duration_seconds)
+    save(
+        out / "api-processes.json",
+        api_process_counts(out / "api.log", args.api_processes, args.users),
+    )
     print(
         f"Passed. Open {out / 'summary.json'} for per-route latency and request counts.", flush=True
     )

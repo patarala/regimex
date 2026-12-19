@@ -318,6 +318,8 @@ def test_server_installs_intake_deadlines_without_automatic_protocol_selection(
 
     monkeypatch.setattr(service_bootstrap, "create_app", lambda: application)
     monkeypatch.setattr(uvicorn, "run", run)
+    monkeypatch.delenv("REGIMEX_API_PROCESSES", raising=False)
+    monkeypatch.setenv("WEB_CONCURRENCY", "7")
     for variable, value in (
         ("REGIMEX_HTTP_CONCURRENCY_LIMIT", active_limit),
         ("REGIMEX_HTTP_QUEUE_LIMIT", queue_limit),
@@ -338,9 +340,37 @@ def test_server_installs_intake_deadlines_without_automatic_protocol_selection(
     )
     assert result.exit_code == 0, result.output
     assert isinstance(captured["http"], type)
+    assert captured["workers"] == 1
+    assert captured["factory"] is False
+    assert captured["lifespan"] == "on"
     assert captured["ws"] == "none"
     assert captured["limit_concurrency"] == expected
     assert captured["proxy_headers"] is False
+
+
+def test_unusable_scratch_directory_fails_before_spawning_api_processes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uvicorn = pytest.importorskip("uvicorn")
+    pytest.importorskip("psycopg")
+    run = Mock()
+    monkeypatch.setattr(uvicorn, "run", run)
+    work = tmp_path / "work"
+    work.write_text("occupied")
+    result = CliRunner().invoke(
+        app,
+        ["service", "serve"],
+        env={
+            "REGIMEX_DATABASE_DSN": "dbname=not_connected",
+            "REGIMEX_PUBLIC_ORIGIN": "http://127.0.0.1:8000",
+            "REGIMEX_ALLOW_LOOPBACK_HTTP": "true",
+            "REGIMEX_WORK_ROOT": str(work),
+            "REGIMEX_OBJECT_ROOT": str(tmp_path / "objects"),
+            "REGIMEX_API_PROCESSES": "2",
+        },
+    )
+    assert result.exit_code == 1 and str(work) in result.output
+    run.assert_not_called()
 
 
 def test_local_storage_check_reads_inventory_without_contacting_the_database(
