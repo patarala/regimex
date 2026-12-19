@@ -8,6 +8,49 @@ from test_offline_report_browser import browser as browser
 from test_training_workspace_browser import ORIGIN, PREVIOUS, RUN_ID, TrainingAPI
 
 
+def test_phone_model_choices_identify_architecture_and_reveal_the_pinned_version(
+    browser: Any,
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page(viewport={"width": 320, "height": 780}, has_touch=True)
+    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
+    first, second = ("model-" + "a" * 31 + digit for digit in "12")
+    models = {
+        "active_model_version_id": first,
+        "items": [
+            {"model_version_id": version, "architecture_id": "segment-moe"}
+            for version in (first, second)
+        ],
+    }
+    page.route("**/api/v1/models?*", lambda r: r.fulfill(json=models))
+    try:
+        page.goto(ORIGIN)
+        picker = page.locator("#upload-model")
+        expect(picker).to_have_value("active")
+        labels = picker.locator("option").all_text_contents()[1:]
+        assert len({name[:12] for name in labels}) == 3
+        assert all("Segment MoE" in name for name in labels)
+        picker.select_option(second)
+        page.get_by_role("button", name="Help for Model", exact=True).tap()
+        note = page.locator("#upload-model-help")
+        expect(note).to_be_visible()
+        expect(note).to_contain_text(second)
+        expect(note).not_to_contain_text(first)
+        assert note.evaluate("el => el.scrollWidth <= el.clientWidth")
+        page.keyboard.press("Escape")
+        expect(note).to_be_hidden()
+        expect(picker).to_have_value(second)
+        picker.select_option("active")
+        picker.press("Shift+Tab")
+        expect(page.get_by_role("button", name="Help for Model", exact=True)).to_be_focused()
+        expect(note).to_be_visible()
+        expect(note).to_contain_text(first)
+        expect(note).not_to_contain_text(second)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    finally:
+        page.close()
+
+
 def test_workspace_opens_from_one_snapshot_and_refreshes_panels_independently(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     page = browser.new_page()

@@ -36,6 +36,8 @@ link printed by the command. [Terminal workflows](cli.md#find-a-run-started-in-t
    prepared data**. Final test labels stay sealed during model selection.
 3. For another run on the same development data, select its dataset,
    compatible training and validation references, and existing reservation.
+   Use **?** beside a field to see the full ID of the selected record.
+   For labels, the same control shows the labeling policy or reviewer.
    If both decoders have labels, a new form prefers one with an open
    reservation. You can switch under **Dataset and labels**. Reopening a draft
    keeps your decoder even if its labels or reservation are no longer available.

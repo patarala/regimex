@@ -20,6 +20,58 @@ from regimex.infrastructure.auth_repository import AuthRepository
 from regimex.model_registry import RoutedExpertsParameters
 
 
+def test_training_selectors_keep_full_ids_available_on_a_small_screen(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page(viewport={"width": 320, "height": 840})
+    api = TrainingAPI()
+    dataset = "dataset-" + "1" * 32
+    selection = "selection-" + "2" * 32
+    api.benchmarks = {dataset: [selection]}
+    page.route(ORIGIN + "/**", api.dispatch)
+    refs = ["reference-" + digit * 40 for digit in "345"]
+    references = [
+        {
+            "reference_set_id": ref,
+            "partition": "validation" if index == 2 else "train",
+            "current_training_profile": True,
+            "kind": "automatic",
+            "policy": "exchange-and-drift/2.3",
+        }
+        for index, ref in enumerate(refs)
+    ]
+    page.route("**/api/v1/reference-sets?*", lambda r: r.fulfill(json={"items": references}))
+    try:
+        page.goto(ORIGIN + "/training/new")
+        expect(page.locator("#training-benchmark")).to_have_value(selection)
+        labels = page.locator("#training-labels")
+        names = labels.locator("option").all_text_contents()
+        assert len(names) == 2 and names[0][:12] != names[1][:12]
+        labels.select_option(refs[1])
+        for field, value in (
+            ("dataset", dataset),
+            ("labels", refs[1]),
+            ("validation", refs[2]),
+            ("benchmark", selection),
+        ):
+            picker = page.locator(f"#training-{field}")
+            expect(picker).to_have_value(value)
+            button = page.locator(f'[aria-controls="training-{field}-help"]')
+            button.focus()
+            note = page.locator(f"#training-{field}-help")
+            expect(note).to_be_visible()
+            expect(note).to_contain_text(value)
+            if field in ("labels", "validation"):
+                expect(note).to_contain_text("exchange-and-drift/2.3")
+            assert note.evaluate("el => el.scrollWidth <= el.clientWidth")
+            page.keyboard.press("Escape")
+        page.get_by_role("button", name="Edit JSON").click()
+        config = page.locator("#training-json").input_value()
+        for value in (dataset, refs[1], refs[2], selection):
+            assert value in config
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize(
     ("limit", "draft", "expected", "mixed"),
     [

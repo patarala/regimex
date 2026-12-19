@@ -10,7 +10,9 @@ export](../src/regimex/web/mixed-market.json) or
 ## Analyze an experiment
 
 1. Open **Analyses → New analysis**, then drop the export or select **Choose JSON files**.
-2. Check the run and instrument names, choose a published model and select **Analyze**.
+2. Check the run and instrument names. **Default** follows the active model
+   until submission. Choose a specific version to pin it. Use **?** beside
+   **Model** to check the full version ID, then select **Analyze**.
 3. When the job finishes, the preview appears on the result page. **Download
    report** saves an interactive HTML file. **Download JSON** saves intervals,
    probabilities and statistics. Inside the report, **Download report data**

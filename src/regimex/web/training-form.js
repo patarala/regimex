@@ -1,10 +1,10 @@
-import {$, addFieldHelp, option} from "./ui.js";
+import {$, choiceOptions, installFieldHelp, option} from "./ui.js";
 import {displayName} from "./display-name.js";
 import {parseTrainingJSON, readTrainingRequest, trainingFieldsBody, trainingRequestKey} from "./training-json.js";
 import {createTrainingPolicy, policyDraft, validateTrainingLimits} from "./training-policy.js";
 import {createSizePicker, validateModelFields} from "./training-size.js";
 import {createDataPreparation} from "./training-preparation.js";
-import {datasetName, datasetOptions, defaultProfile, trainingProfiles} from "./training-data.js";
+import {datasetChoice, datasetOptions, defaultProfile, trainingProfiles} from "./training-data.js";
 import {architectureName, availableArchitectures, canonicalArchitectureId} from "./training-architectures.js";
 
 const selectionFields = {
@@ -18,16 +18,7 @@ const api = "/api/v1/";
 
 function choices(id, items, empty) {
   const select = $(id);
-  const labels = new Set(), ambiguous = new Set();
-  for (const [, label] of items) {
-    if (labels.has(label)) ambiguous.add(label);
-    labels.add(label);
-  }
-  select.replaceChildren(...(items.length ? items.map(([value, label]) => {
-    const item = option(value, ambiguous.has(label) ? label + " · " + value : label);
-    item.title = value;
-    return item;
-  }) : [option("", empty)]));
+  select.replaceChildren(...(items.length ? choiceOptions(items) : [option("", empty)]));
   select.disabled = !items.length;
 }
 
@@ -60,6 +51,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
   let pendingPreparation = null;
   const jsonField = $("training-json");
   const architectureDrafts = new Map();
+  const datasetsById = new Map();
   const policy = createTrainingPolicy($("training-policy"));
   const sizePicker = createSizePicker();
   const catalog = {session, eachPage};
@@ -124,6 +116,9 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     updateSubmit();
   }
   const dependent = ["training-labels", "training-validation", "training-benchmark"];
+  function showDatasets() {
+    choices("training-dataset", Array.from(datasetsById.values()), "No development datasets");
+  }
   function restoreChoice(id, saved) {
     if (saved != null) $(id).value = saved;
   }
@@ -214,14 +209,10 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     if (options.profile !== (request.analysis_profile_id ?? defaultProfile) ||
         dependent.some(id => !options[id].some(([value]) => value === selected[id])))
       throw new Error("The prepared references or benchmark are no longer available for training.");
-    const picker = $("training-dataset");
-    if (!Array.from(picker.options).some(row => row.value === dataset.dataset_id)) {
-      if (picker.disabled) picker.replaceChildren();
-      picker.add(option(dataset.dataset_id, datasetName(dataset.dataset_id) + " · " +
-        dataset.partitions.train + " training · " + dataset.partitions.validation + " validation"));
-    }
-    picker.disabled = false;
+    datasetsById.set(dataset.dataset_id, datasetChoice(dataset));
+    showDatasets();
     analysisProfile = request.analysis_profile_id;
+    const picker = $("training-dataset");
     picker.value = dataset.dataset_id;
     firstDataset.hidden = true;
     setDatasetOptions(options);
@@ -232,10 +223,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     return true;
   }
   async function open(preparationId = null) {
-    for (const label of $("training-config").querySelectorAll("label[data-help]")) {
-      addFieldHelp(label, label.control, label.dataset.help);
-      delete label.dataset.help;
-    }
+    installFieldHelp($("training-config"));
     if ($("training-config").hidden) {
       $("training-name").value = draft?.["training-name"] || "";
       for (const id of runtimes) $(id).value = draft?.[id] ?? "";
@@ -266,9 +254,12 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
       ]);
       if (!valid()) return;
       catalogReady = true;
-      choices("training-dataset", datasets.filter(row => row.partitions.train && row.partitions.validation)
-        .map(row => [row.dataset_id, datasetName(row.dataset_id) + " · " + row.partitions.train +
-          " training · " + row.partitions.validation + " validation"]), "No development datasets");
+      datasetsById.clear();
+      for (const row of datasets) {
+        if (row.partitions.train && row.partitions.validation)
+          datasetsById.set(row.dataset_id, datasetChoice(row));
+      }
+      showDatasets();
       architectures = availableArchitectures(backends);
       choices("training-architecture", Array.from(architectures.values(),
         row => [row.architecture_id, architectureName(row.architecture_id)]), "No training backends");
@@ -354,6 +345,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
       $(id).value = "";
       $(id).removeAttribute("aria-invalid");
     }
+    datasetsById.clear();
     for (const id of selectors) $(id).replaceChildren();
     feedback();
   }

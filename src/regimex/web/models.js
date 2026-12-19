@@ -1,8 +1,18 @@
-import {$, option} from "./ui.js";
+import {$, choiceOptions, installFieldHelp, option, shortDate} from "./ui.js";
+import {shortId} from "./record-id.js";
+import {architectureName} from "./training-architectures.js";
 
 const MODEL_PAGE_SIZE = 50;
 
+function modelChoice({model_version_id: id, architecture_id, created_at}, useDefault = false) {
+  const label = [shortId(id), architectureName(architecture_id, true)].filter(Boolean).join(" · ");
+  const info = [architectureName(architecture_id), created_at && shortDate(created_at)].filter(Boolean);
+  return [useDefault ? "active" : id, (useDefault ? "Default · " : "") + label, [...info, id].join("\n")];
+}
+
 export function createModels({session, getSelection, getBusy, getUploadReady, getBatchLocked}) {
+  installFieldHelp($("workspace"));
+  const knownModels = new Map();
   let models = [];
   let activeModelId = null;
   let modelOffset = 0;
@@ -14,6 +24,7 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
   function reset() {
     modelGeneration++;
     models = [];
+    knownModels.clear();
     activeModelId = null;
     modelOffset = 0;
     modelHasMore = modelsReady = modelsLoading = changingPage = false;
@@ -27,15 +38,17 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
     const select = $(name);
     const selected = preferred ?? select.value;
     const useDefault = preferred != null || (!selected && select.children.length < 2);
-    const choices = models.map((model) => [model.model_version_id, model.model_version_id]);
+    const choices = models.map(model => modelChoice(model));
     // A previously selected published version remains selectable while browsing another page.
     if ((modelOffset || modelHasMore) && selected && selected !== "active" && !choices.some(([id]) => id === selected))
-      choices.unshift([selected, selected]);
-    if (activeModelId) choices.unshift(["active", "Default · " + activeModelId]);
+      choices.unshift(modelChoice(knownModels.get(selected) ?? {model_version_id: selected}));
+    if (activeModelId) {
+      const active = knownModels.get(activeModelId);
+      choices.unshift(modelChoice(active ?? {model_version_id: activeModelId}, true));
+    }
     const placeholder = choices.length ? "Choose a published model"
       : modelOffset ? "No models on this page" : "No published models";
-    select.replaceChildren(option("", placeholder));
-    choices.forEach(([id, label]) => select.append(option(id, label)));
+    select.replaceChildren(option("", placeholder), ...choiceOptions(choices));
     select.value = choices.some(([id]) => id === selected)
       ? selected : useDefault && activeModelId ? "active" : "";
   }
@@ -100,6 +113,10 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
       const sameChoices = modelsReady && activeModelId === data.active_model_version_id &&
         modelOffset === offset && modelHasMore === hasMore && models.length === page.length &&
         models.every((model, index) => model.model_version_id === page[index].model_version_id);
+      // Retain descriptors only for this page and the versions still on screen.
+      const keep = new Set([data.active_model_version_id, $("upload-model").value, $("rerun-model").value]);
+      for (const id of knownModels.keys()) if (!keep.has(id)) knownModels.delete(id);
+      for (const model of page) knownModels.set(model.model_version_id, model);
       models = page;
       activeModelId = data.active_model_version_id;
       modelOffset = offset;

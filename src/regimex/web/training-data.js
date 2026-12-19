@@ -1,17 +1,18 @@
+import {shortId} from "./record-id.js";
+
 export const defaultProfile = "direction-32/2.2";
 export const trainingProfiles = new Map([
   [defaultProfile, "Standard (2.2)"],
   ["direction-32/2.3", "Exact (2.3)"],
 ]);
 
-export function shortId(id) {
-  const hex = /^(?:dataset|reference)-([0-9a-f]+)$/.exec(id)?.[1];
-  return hex && (hex.length === 32 || hex.length === 40) ? hex.slice(0, 8) : id;
-}
-
 export function datasetName(id) {
   const key = shortId(id);
   return key === id ? id : "Dataset\u00a0" + key;
+}
+
+export function datasetChoice({dataset_id: id, partitions}) {
+  return [id, shortId(id) + " · " + partitions.train + " train · " + partitions.validation + " validation", id];
 }
 
 function referenceProfile(row) {
@@ -20,9 +21,12 @@ function referenceProfile(row) {
 
 function referenceChoices(rows, partition, profile) {
   return rows.filter(row => row.partition === partition && referenceProfile(row) === profile)
-    .map(row => [row.reference_set_id, [
-      row.kind === "automatic" ? "Automatic" : "Human", row.policy, row.reviewer, shortId(row.reference_set_id),
-    ].filter(Boolean).join(" · ")]);
+    .map(row => {
+      const kind = row.kind === "automatic" ? "Automatic" : "Human";
+      const source = [kind, row.policy, row.reviewer].filter(Boolean).join(" · ");
+      return [row.reference_set_id, shortId(row.reference_set_id) + " · " + kind,
+        source + "\n" + row.reference_set_id];
+    });
 }
 
 function decoderChoices(references, selected) {
@@ -72,6 +76,6 @@ export async function datasetOptions({session, eachPage}, dataset, valid, prefer
     profile, profiles,
     "training-labels": referenceChoices(references, "train", profile),
     "training-validation": referenceChoices(references, "validation", profile),
-    "training-benchmark": ids.map(id => [id, id]),
+    "training-benchmark": ids.map(id => [id, shortId(id)]),
   };
 }

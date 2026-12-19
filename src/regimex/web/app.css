@@ -1481,6 +1481,9 @@ iframe {
   margin-bottom: 14px;
   overflow-wrap: anywhere;
 }
+#preparation-recent, #training-prepare-first {
+  margin-top: 12px;
+}
 #preparation-sources {
   max-height: 12rem;
   overflow: auto;
@@ -1584,6 +1587,12 @@ iframe {
   box-shadow: 0 2px 8px light-dark(rgb(0 0 0 / 10%), rgb(0 0 0 / 36%));
   color: var(--ink);
   font-size: 13px;
+}
+.choice-details {
+  display: block;
+  margin-top: 8px;
+  white-space: pre-line;
+  user-select: text;
 }
 .visually-hidden {
   position: absolute;

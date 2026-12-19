@@ -132,8 +132,8 @@
               <button id="cancel" type="button" class="quiet" hidden>Cancel</button>
             </div>
             <div id="rerun-controls" class="model-picker rerun-controls" hidden>
-              <label for="rerun-model">Analyze this experiment again</label>
-              <select id="rerun-model" disabled></select>
+              <label for="rerun-model" data-help="Default uses the model active when you submit. Choose a specific version to repeat an analysis with the same model.">Analyze this experiment again</label>
+              <select id="rerun-model" data-choice-details disabled></select>
               <div class="actions">
                 <button id="rerun" type="button" disabled>Run again</button>
                 <button id="rerun-models-previous" type="button" class="quiet" hidden>Previous models</button>
@@ -200,8 +200,8 @@
             </div>
             <button id="retry-validation" class="quiet" type="button" hidden>Retry validation</button>
             <div class="model-picker">
-              <label for="upload-model">Model</label>
-              <select id="upload-model" aria-describedby="model-status" disabled></select>
+              <label for="upload-model" data-help="Default uses the model active when you submit. Choose a specific version to keep using it if the default changes.">Model</label>
+              <select id="upload-model" data-choice-details aria-describedby="model-status" disabled></select>
               <div class="picker-pages">
                 <button id="models-previous" type="button" class="quiet" hidden>Previous models</button>
                 <button id="models-next" type="button" class="quiet" hidden>More models</button>
@@ -352,8 +352,8 @@
                   <legend>Dataset and labels</legend>
                   <div class="training-form-grid">
                     <div class="training-wide" id="training-dataset-field">
-                      <label for="training-dataset">Development dataset</label>
-                      <select id="training-dataset" required></select>
+                      <label for="training-dataset" data-help="The counts show how many experiments are available for training and validation.">Development dataset</label>
+                      <select id="training-dataset" data-choice-details required></select>
                       <button id="training-prepare-first" type="button" class="quiet" hidden>Create a dataset</button>
                     </div>
                     <div id="training-profile-field" hidden>
@@ -362,15 +362,15 @@
                     </div>
                     <div>
                       <label for="training-labels" data-help="The model learns from these direction labels on the training partition.">Training labels</label>
-                      <select id="training-labels" required></select>
+                      <select id="training-labels" data-choice-details required></select>
                     </div>
                     <div>
                       <label for="training-validation" data-help="The trainer compares predicted intervals with these labels to select the best model settings.">Validation labels</label>
-                      <select id="training-validation" required></select>
+                      <select id="training-validation" data-choice-details required></select>
                     </div>
                     <div class="training-wide">
                       <label for="training-benchmark" data-help="Links this run to a separate dataset reserved for the final evaluation. Its test labels stay sealed during model selection.">Reserved benchmark</label>
-                      <select id="training-benchmark" required></select>
+                      <select id="training-benchmark" data-choice-details required></select>
                     </div>
                   </div>
                 </fieldset>

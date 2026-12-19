@@ -87,6 +87,21 @@ async function loadWorkspace(context, entryFile = "app.js") {
   return entry.namespace;
 }
 
+test("short labels with the same prefix and suffix still submit the exact choice", async () => {
+  const document = {createElement: () => new Element()};
+  const {choiceOptions} = await loadWorkspace({document}, "ui.js");
+  const {datasetChoice} = await loadWorkspace({}, "training-data.js");
+  const ids = ["1", "2"].map(n => "dataset-" + "0".repeat(12) + n.repeat(8) + "f".repeat(12));
+  const options = choiceOptions(ids.map(dataset_id => datasetChoice({
+    dataset_id, partitions: {train: 64, validation: 24},
+  })));
+  assert.notEqual(options[0].textContent.slice(0, 10), options[1].textContent.slice(0, 10));
+  for (const [index, item] of options.entries()) {
+    assert.equal(item.value, ids[index]);
+    assert.equal(item.title, ids[index]);
+  }
+});
+
 test("training checks another reservation only when the current dataset can use it", async () => {
   const {datasetOptions, defaultProfile} = await loadWorkspace({}, "training-data.js");
   const exact = "direction-32/2.3";
@@ -1649,6 +1664,7 @@ test("model paging is bounded and preserves a version selected on another page",
   const ui = await workspace();
   await flush();
   ui.models.splice(0, ui.models.length, ...Array.from({length: 100}, (_, index) => ({model_version_id: `model-${index}`})));
+  ui.models[9].architecture_id = "segment-moe";
   ui.state.activeModelId = null;
   await ui.get("refresh-analyses").click();
   assert.equal(ui.get("upload-model").value, "");
@@ -1663,6 +1679,9 @@ test("model paging is bounded and preserves a version selected on another page",
   await ui.get("upload-model").emit("change");
   await ui.get("models-next").click();
   assert.equal(ui.get("upload-model").value, "model-9");
+  const pinned = ui.get("upload-model").children.find(item => item.value === "model-9");
+  assert.match(pinned.textContent, /Segment MoE/);
+  assert.ok(pinned.title.includes("model-9"));
   assert.equal(ui.get("rerun-model").value, "model-88");
   assert.equal(ui.get("upload-model").children.length, 52);
   assert.equal(ui.get("upload-model").children.at(-1).value, "model-99");

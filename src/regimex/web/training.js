@@ -9,7 +9,7 @@ import {createTrainingProgress} from "./training-progress.js";
 import {createRunArchive, finished} from "./training-archive.js";
 import {architectureName} from "./training-architectures.js";
 import {createTrainingForm} from "./training-form.js";
-import {datasetName, shortId} from "./training-data.js";
+import {datasetName} from "./training-data.js";
 import {readTrainingRuns, renamedConfiguration, trainingRequestKey} from "./training-json.js";
 import {createTrainingComparison} from "./training-comparison.js";
 import {createRunNameEditor} from "./training-name.js";
@@ -17,7 +17,7 @@ import {parameterCountLabel} from "./training-size.js";
 import {queuedStageLabel} from "./queue-status.js";
 import {automaticRetryMessage, isTransientRequestError} from "./request-retry.js";
 import {importedFacts, isImported, showImportedResults} from "./training-import.js";
-import {shortRecordId} from "./record-id.js";
+import {shortId, shortRecordId} from "./record-id.js";
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
