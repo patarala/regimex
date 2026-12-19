@@ -36,8 +36,9 @@ link printed by the command. [Terminal workflows](cli.md#find-a-run-started-in-t
    prepared data**. Final test labels stay sealed during model selection.
 3. For another run on the same development data, select its dataset,
    compatible training and validation references, and existing reservation.
-   If the dataset has references for both decoders, choose one under
-   **Dataset and labels**. The form filters the labels and reservation together.
+   If both decoders have labels, a new form prefers one with an open
+   reservation. You can switch under **Dataset and labels**. Reopening a draft
+   keeps your decoder even if its labels or reservation are no longer available.
    For imported observations, follow the [API preparation steps](api.md#1-create-observations-and-references).
 
 ## Start training

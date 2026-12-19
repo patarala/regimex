@@ -154,17 +154,24 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
       return;
     }
     try {
-      const options = await datasetOptions(catalog, id, valid, analysisProfile);
+      const saved = draft?.["training-dataset"] === id && dependent.some(field => draft[field] != null);
+      const savedProfile = saved ? draft.analysisProfile ?? defaultProfile : undefined;
+      const selected = analysisProfile ?? savedProfile;
+      const options = await datasetOptions(catalog, id, valid, selected);
       if (!valid()) return;
       setDatasetOptions(options);
       if (options.profile !== (analysisProfile ?? defaultProfile)) analysisProfile = options.profile;
-      if (draft?.["training-dataset"] === id && (draft.analysisProfile ?? defaultProfile) === options.profile)
+      if (savedProfile === options.profile)
         for (const field of dependent) restoreChoice(field, draft[field]);
       if (!options["training-labels"].length || !options["training-validation"].length)
-        feedback("This dataset needs compatible references for both training and validation.",
+        feedback(options.profiles.length > 1 ?
+          "Choose another decoder or add matching references for training and validation." :
+          "This dataset needs compatible references for both training and validation.",
           ["Create references", "create_references_api_v1_reference_sets_post"]);
       else if (!options["training-benchmark"].length)
-        feedback("This dataset has no benchmark open for model selection.",
+        feedback(options.profiles.length > 1 ?
+          "No benchmark is open for this decoder. Choose another decoder or reserve a benchmark." :
+          "This dataset has no benchmark open for model selection.",
           ["Reserve a benchmark", "reserve_api_v1_benchmarks_post"],
           ["Start benchmark selection", "selection_start_api_v1_benchmarks_selection_start_post"]);
       else if (!architectures.size) feedback("Install a training backend to start a run.");
@@ -439,7 +446,8 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
       const options = datasetReady ? await datasetOptions(catalog, request.dataset_id, valid, requested)
         : Object.fromEntries(dependent.map(id => [id, []]));
       if (!valid()) return;
-      if (!fromRun && requested !== options.profile)
+      if (!fromRun && (requested !== options.profile ||
+          !options["training-labels"].length || !options["training-validation"].length))
         throw new Error("The requested interval decoder is unavailable for this dataset.");
       const selections = {dataset_id: datasetReady ? request.dataset_id : "", architecture_id: request.architecture_id};
       for (const id of dependent) {

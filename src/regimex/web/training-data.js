@@ -25,19 +25,7 @@ function referenceChoices(rows, partition, profile) {
     ].filter(Boolean).join(" · ")]);
 }
 
-export async function datasetOptions({session, eachPage}, dataset, valid, preferred) {
-  const query = "?dataset_id=" + encodeURIComponent(dataset);
-  function benchmarks(profile) {
-    const filter = profile === defaultProfile ? "" : "&analysis_profile_id=" + encodeURIComponent(profile);
-    return session.json("/api/v1/training-options/benchmarks" + query + filter);
-  }
-  // Start the usual pair of reads together. A newly selected dataset can
-  // require a different decoder than the one the user was working with.
-  const initial = trainingProfiles.has(preferred) ? preferred : defaultProfile;
-  const [references, first] = await Promise.all([
-    eachPage("/api/v1/reference-sets" + query, valid), benchmarks(initial),
-  ]);
-  if (!valid()) return;
+function decoderChoices(references, selected) {
   const partitions = new Map();
   for (const row of references) {
     const profile = referenceProfile(row);
@@ -45,16 +33,45 @@ export async function datasetOptions({session, eachPage}, dataset, valid, prefer
     if (!partitions.has(profile)) partitions.set(profile, new Set());
     partitions.get(profile).add(row.partition);
   }
-  const profiles = Array.from(trainingProfiles).filter(([id]) => partitions.has(id));
-  const complete = profiles.find(([id]) => partitions.get(id).size === 2);
-  const profile = partitions.has(preferred) ? preferred : complete?.[0] ?? profiles[0]?.[0] ?? defaultProfile;
-  const result = profile === initial ? first : await benchmarks(profile);
-  if ((result.analysis_profile_id ?? defaultProfile) !== profile)
-    throw new Error("The reserved benchmarks use a different interval decoder. Refresh the training options.");
+  const profiles = Array.from(trainingProfiles).filter(([id]) => id === selected || partitions.has(id));
+  // Keep the user's choice even if a reference disappeared while the form was closed.
+  if (selected) return {profiles, candidates: [selected]};
+  const complete = profiles.map(([id]) => id).filter(id => partitions.get(id).size === 2);
+  return {profiles, candidates: complete.length ? complete : [profiles[0]?.[0] ?? defaultProfile]};
+}
+
+export async function datasetOptions({session, eachPage}, dataset, valid, preferred) {
+  const query = "?dataset_id=" + encodeURIComponent(dataset);
+  async function benchmarks(profile) {
+    const filter = profile === defaultProfile ? "" : "&analysis_profile_id=" + encodeURIComponent(profile);
+    const result = await session.json("/api/v1/training-options/benchmarks" + query + filter);
+    if (result.analysis_profile_id == null && profile !== defaultProfile)
+      throw new Error("The requested interval decoder is unavailable on this server.");
+    if ((result.analysis_profile_id ?? defaultProfile) !== profile)
+      throw new Error("The reserved benchmarks use a different interval decoder. Refresh the training options.");
+    return result.benchmark_ids;
+  }
+  const selected = trainingProfiles.has(preferred) ? preferred : undefined;
+  const initial = selected ?? defaultProfile;
+  const [references, first] = await Promise.all([
+    eachPage("/api/v1/reference-sets" + query, valid), benchmarks(initial),
+  ]);
+  if (!valid()) return;
+  const {profiles, candidates} = decoderChoices(references, selected);
+  // Query another compatible decoder only if the first has no open reservation.
+  let profile = candidates[0], ids = [];
+  for (const id of candidates) {
+    ids = id === initial ? first : await benchmarks(id);
+    if (!valid()) return;
+    if (ids.length) {
+      profile = id;
+      break;
+    }
+  }
   return {
     profile, profiles,
     "training-labels": referenceChoices(references, "train", profile),
     "training-validation": referenceChoices(references, "validation", profile),
-    "training-benchmark": result.benchmark_ids.map(id => [id, id]),
+    "training-benchmark": ids.map(id => [id, id]),
   };
 }

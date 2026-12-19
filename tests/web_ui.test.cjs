@@ -87,6 +87,34 @@ async function loadWorkspace(context, entryFile = "app.js") {
   return entry.namespace;
 }
 
+test("training checks another reservation only when the current dataset can use it", async () => {
+  const {datasetOptions, defaultProfile} = await loadWorkspace({}, "training-data.js");
+  const exact = "direction-32/2.3";
+  const rows = [defaultProfile, exact].flatMap(analysis_profile_id =>
+    ["train", "validation"].map(partition => ({partition, analysis_profile_id, reference_set_id: partition})));
+  const calls = [];
+  let valid = true, available = true;
+  const catalog = {
+    eachPage: async () => rows,
+    session: {async json(path) {
+      const id = new URL(path, "https://example.test").searchParams.get("analysis_profile_id") ?? defaultProfile;
+      calls.push(id);
+      return {analysis_profile_id: id, benchmark_ids: available ? ["open"] : []};
+    }},
+  };
+  const lookup = () => datasetOptions(catalog, "prices", () => valid);
+  assert.equal((await lookup()).profile, defaultProfile);
+  assert.deepEqual(calls.splice(0), [defaultProfile]);
+  available = false;
+  valid = false;
+  assert.equal(await lookup(), undefined);
+  assert.deepEqual(calls.splice(0), [defaultProfile]);
+  valid = true;
+  rows.pop(); // The second decoder now lacks validation labels.
+  assert.equal((await lookup()).profile, defaultProfile);
+  assert.deepEqual(calls, [defaultProfile]);
+});
+
 test("training retries keep the original deadline, owner and exact body after reload", async () => {
   const values = new Map(), sessionStorage = {
     getItem: key => values.get(key) ?? null,

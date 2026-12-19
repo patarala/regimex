@@ -361,12 +361,11 @@ def test_legacy_preparation_cannot_unlock_a_later_selection_from_history(browser
         page.close()
 
 
-def test_decoder_change_keeps_references_benchmark_and_saved_draft_together(browser: Any) -> None:
-    expect = pytest.importorskip("playwright.sync_api").expect
-    page = browser.new_page(viewport={"width": 320, "height": 720})
+def _decoder_catalog(page: Any) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
     page.route(ORIGIN + "/**", TrainingAPI().dispatch)
     standard, exact = "direction-32/2.2", "direction-32/2.3"
-    references = [
+    available = {profile: [profile + "-test"] for profile in (standard, exact)}
+    references: list[dict[str, Any]] = [
         {
             "reference_set_id": f"{profile}-{partition}",
             "analysis_profile_id": profile,
@@ -382,9 +381,72 @@ def test_decoder_change_keeps_references_benchmark_and_saved_draft_together(brow
     def benchmarks(route: Any) -> None:
         params = parse_qs(urlsplit(route.request.url).query)
         profile = params.get("analysis_profile_id", [standard])[0]
-        route.fulfill(json={"analysis_profile_id": profile, "benchmark_ids": [profile + "-test"]})
+        route.fulfill(json={"analysis_profile_id": profile, "benchmark_ids": available[profile]})
 
     page.route("**/training-options/benchmarks?*", benchmarks)
+    return references, available
+
+
+def test_new_run_prefers_a_usable_decoder_but_respects_an_explicit_choice(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page()
+    _, available = _decoder_catalog(page)
+    standard, exact = "direction-32/2.2", "direction-32/2.3"
+    available[standard] = []
+    try:
+        page.goto(ORIGIN + "/training/new")
+        choice = page.locator("#training-profile")
+        start = page.get_by_role("button", name="Start training")
+        expect(choice).to_have_value(exact)
+        expect(page.locator("#training-benchmark")).to_have_value(exact + "-test")
+        expect(start).to_be_enabled()
+        choice.select_option(standard)
+        expect(page.locator("#training-labels")).to_have_value(standard + "-train")
+        expect(start).to_be_disabled()
+        expect(page.locator("#training-prerequisite")).to_contain_text("this decoder")
+        page.get_by_role("link", name="Analyses", exact=True).click()
+        page.go_back()
+        expect(page.locator("#training-validation")).to_have_value(standard + "-validation")
+        expect(choice).to_have_value(standard)
+        expect(start).to_be_disabled()
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("saved", ["direction-32/2.2", "direction-32/2.3"])
+def test_reopening_a_draft_never_silently_substitutes_another_decoder(
+    browser: Any, saved: str
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page()
+    rows, available = _decoder_catalog(page)
+    other = next(key for key in available if key != saved)
+    try:
+        page.goto(ORIGIN + "/training/new")
+        choice = page.locator("#training-profile")
+        start = page.get_by_role("button", name="Start training")
+        expect(start).to_be_enabled()
+        if saved != "direction-32/2.2":
+            choice.select_option(saved)
+        expect(page.locator("#training-labels")).to_have_value(saved + "-train")
+        page.get_by_role("link", name="Analyses", exact=True).click()
+        rows[:] = [row for row in rows if row["analysis_profile_id"] != saved]
+        page.go_back()
+        expect(page.locator("#training-prerequisite")).to_contain_text("references")
+        expect(choice).to_have_value(saved)
+        expect(start).to_be_disabled()
+        choice.select_option(other)
+        expect(page.locator("#training-benchmark")).to_have_value(other + "-test")
+        expect(start).to_be_enabled()
+    finally:
+        page.close()
+
+
+def test_decoder_change_keeps_references_benchmark_and_saved_draft_together(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page(viewport={"width": 320, "height": 720})
+    _decoder_catalog(page)
+    standard, exact = "direction-32/2.2", "direction-32/2.3"
     try:
         page.goto(ORIGIN + "/training/new")
         choice = page.locator("#training-profile")
