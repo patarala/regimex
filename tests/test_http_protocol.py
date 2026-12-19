@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import pytest
 
@@ -91,6 +92,30 @@ async def response(reader: asyncio.StreamReader) -> tuple[int, bytes]:
     return int(header.split()[1]), body
 
 
+def test_native_stream_transports_receive_the_same_intake_deadline() -> None:
+    uvicorn = pytest.importorskip("uvicorn")
+    from uvicorn.server import ServerState
+
+    from regimex.http_protocol import bounded_http_protocol
+
+    async def exercise() -> None:
+        config = uvicorn.Config("regimex.api:create_app", ws="none", log_config=None)
+        config.load()
+        factory = bounded_http_protocol(header_timeout_seconds=0.01, body_timeout_seconds=1)
+        protocol = factory(config, ServerState(), {})
+        closed = asyncio.Event()
+        stream = Mock(spec_set=["get_extra_info", "write", "close", "is_closing"])
+        stream.get_extra_info.return_value = None
+        stream.is_closing.return_value = False
+        stream.close.side_effect = closed.set
+        protocol.connection_made(stream)
+        await asyncio.wait_for(closed.wait(), timeout=1)
+        assert stream.write.call_args.args[0].startswith(b"HTTP/1.1 408 ")
+        protocol.connection_lost(None)
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize(
     "partial",
     [
@@ -159,6 +184,8 @@ def test_dripped_bytes_do_not_restart_deadline(body: bool) -> None:
 
 
 def test_complete_requests_can_have_long_responses_and_pipelined_successors() -> None:
+    uvicorn = pytest.importorskip("uvicorn")
+
     async def exercise() -> None:
         async with server() as port:
             reader, writer = await asyncio.open_connection("127.0.0.1", port)
@@ -176,7 +203,9 @@ def test_complete_requests_can_have_long_responses_and_pipelined_successors() ->
                 writer.close()
                 await writer.wait_closed()
 
-    asyncio.run(exercise())
+    # Match the serving process, including uvloop's native transport when installed.
+    loop_factory = uvicorn.Config("regimex").get_loop_factory()
+    asyncio.run(exercise(), loop_factory=loop_factory)
 
 
 @pytest.mark.parametrize("path", ["/early-response", "/stream-response"])

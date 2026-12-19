@@ -6,7 +6,7 @@ individual bytes. Response generation has its own application limits.
 """
 
 import asyncio
-from typing import Literal
+from typing import Literal, cast
 
 import h11
 from uvicorn.protocols.http.h11_impl import H11Protocol
@@ -28,9 +28,9 @@ def bounded_http_protocol(
         _intake_phase: Literal["headers", "body"] | None = None
 
         def connection_made(self, transport: asyncio.BaseTransport) -> None:
-            if not isinstance(transport, asyncio.Transport):
-                raise TypeError("HTTP requires a stream transport")
-            super().connection_made(transport)
+            # Uvicorn installs this protocol on a stream listener. uvloop
+            # implements the stream interface without subclassing asyncio.Transport.
+            super().connection_made(cast(asyncio.Transport, transport))
             self._arm_intake("headers")
 
         def connection_lost(self, exc: Exception | None) -> None:
