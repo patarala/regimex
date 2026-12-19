@@ -1216,6 +1216,10 @@ def test_preparation_recovery_checks_the_plan_and_completed_stages(
             (Jsonb(plan), stage, Jsonb(outputs), skipped.operation_id),
         ).fetchone()
         assert original is not None
+    if damage in {"plan", "outputs"}:
+        with pytest.raises(Conflict) as error:
+            preparations.get(owner, skipped.preparation_id)
+        assert "private-" not in str(error.value)
     assert preparations.recover(1, limit=1) == 1
     assert preparations.get(principal("current"), current.preparation_id).stage == "final"
     assert any(

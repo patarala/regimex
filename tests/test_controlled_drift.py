@@ -165,6 +165,52 @@ def test_mixed_recipe_keeps_snapshots_when_only_the_split_changes(tmp_path: Path
             assert abs(counts["regimex-exchange"] - counts[DRIFT_SOURCE_ID]) <= 1
 
 
+@pytest.mark.parametrize(
+    "pinned",
+    [{}, {"analysis": {"version": "2.3"}}, {"analysis_profile_id": "direction-32/2.3"}],
+)
+def test_stored_plan_with_no_request_reports_a_validation_error(pinned: dict[str, object]) -> None:
+    raw = json_bytes({"development_seed": 11, "final_seed": 43, **pinned})
+    with pytest.raises(ValidationError) as error:
+        PreparationPlan.model_validate_json(raw)
+    assert any(
+        item["loc"] == ("request",) and item["type"] == "missing" for item in error.value.errors()
+    )
+
+
+@pytest.mark.parametrize(
+    ("mixed", "override"),
+    [
+        (True, {"drift_generator_version": None}),
+        (False, {"drift_generator_version": "1.0"}),
+        (False, {"mixed_recipe_version": "2.0"}),
+        (True, {"policy": DIRECTION_POLICY}),
+        (False, {"policy": MIXED_DIRECTION_POLICY}),
+        (True, {"development_seed": 13}),
+        (False, {"final_seed": 31}),
+    ],
+)
+def test_stored_plan_agrees_with_its_sources_and_requested_seeds(
+    mixed: bool, override: dict[str, object]
+) -> None:
+    request = PreparationRequest(
+        development=12,
+        final=8,
+        steps=96,
+        population="exchange_and_drift" if mixed else "exchange",
+        browser_seeds=PreparationSeeds(development=11, final=43),
+    )
+    saved = PreparationPlan.create(request).model_dump(mode="json")
+    with pytest.raises(ValidationError):
+        PreparationPlan.model_validate_json(json_bytes({**saved, **override}))
+
+
+def test_stored_plan_rejects_reuse_of_the_development_seed_in_the_final_dataset() -> None:
+    request = PreparationRequest(development=12, final=8, steps=96)
+    with pytest.raises(ValidationError, match="seeds must differ"):
+        PreparationPlan(request=request, development_seed=11, final_seed=11)
+
+
 @pytest.mark.parametrize("use_browser_seeds", [True, False])
 def test_preparation_keeps_the_selected_decoder_on_every_partition(
     use_browser_seeds: bool,

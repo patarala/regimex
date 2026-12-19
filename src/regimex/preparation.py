@@ -23,6 +23,7 @@ from regimex.directions import (
     AnalysisConfig,
     ReferencePolicy,
     TrainingProfileId,
+    is_mixed_direction_policy,
 )
 from regimex.market_config import GENERATOR_VERSION, GeneratorVersion
 from regimex.market_identity import (
@@ -63,8 +64,18 @@ class PreparationRequest(StrictModel):
     )
 
 
+def _request_profile(fields: dict[str, object]) -> TrainingProfileId:
+    # JSON validation can run default factories before reporting a missing
+    # request. Let the required field produce the error that recovery handles.
+    request = fields.get("request")
+    return (
+        request.analysis_profile_id
+        if isinstance(request, PreparationRequest)
+        else DEFAULT_ANALYSIS_PROFILE
+    )
+
+
 def _mixed_request(fields: dict[str, object]) -> bool:
-    # A missing or invalid request is reported by the model after defaults are resolved.
     request = fields.get("request")
     return isinstance(request, PreparationRequest) and request.population == "exchange_and_drift"
 
@@ -75,11 +86,9 @@ class PreparationPlan(StrictModel):
     final_seed: Seed
     generator_version: GeneratorVersion = GENERATOR_VERSION
     analysis: AnalysisConfig = Field(
-        default_factory=lambda fields: TRAINING_PROFILES[fields["request"].analysis_profile_id]
+        default_factory=lambda fields: TRAINING_PROFILES[_request_profile(fields)]
     )
-    analysis_profile_id: Identifier = Field(
-        default_factory=lambda fields: fields["request"].analysis_profile_id
-    )
+    analysis_profile_id: Identifier = Field(default_factory=_request_profile)
     policy: ReferencePolicy = Field(
         default_factory=lambda fields: (
             MIXED_DIRECTION_POLICY if _mixed_request(fields) else DIRECTION_POLICY
@@ -98,6 +107,24 @@ class PreparationPlan(StrictModel):
     final_split: SplitPolicy = Field(
         default_factory=lambda: SplitPolicy(train_fraction=0.001, validation_fraction=0.001)
     )
+
+    @model_validator(mode="after")
+    def check_generation_settings(self) -> Self:
+        if self.development_seed == self.final_seed:
+            raise ValueError("development and final generation seeds must differ")
+        requested = self.request.browser_seeds
+        if requested and (
+            self.development_seed != requested.development or self.final_seed != requested.final
+        ):
+            raise ValueError("the preparation seeds differ from the requested seeds")
+        mixed = self.request.population == "exchange_and_drift"
+        if is_mixed_direction_policy(self.policy) != mixed:
+            raise ValueError("the reference policy differs from the requested population")
+        if (self.drift_generator_version is not None) != mixed:
+            raise ValueError("only a mixed preparation requires a controlled-drift generator")
+        if not mixed and self.mixed_recipe_version is not None:
+            raise ValueError("a mixed recipe requires a mixed preparation")
+        return self
 
     @model_validator(mode="after")
     def check_requested_profile(self) -> Self:

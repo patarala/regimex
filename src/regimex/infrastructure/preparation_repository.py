@@ -47,12 +47,22 @@ def _stage_kind(stage: object) -> str:
     return "generation" if stage in ("development", "final") else "reference"
 
 
+def _stored_plan(raw: object) -> PreparationPlan:
+    try:
+        return PreparationPlan.model_validate(raw)
+    except ValidationError:
+        raise Conflict("The saved preparation settings are inconsistent.") from None
+
+
 def _completed_outputs(
     stage: Stage, outputs: object, *, allow_finished: bool = False
 ) -> dict[Stage, str]:
     if stage not in STAGES:
         raise Conflict("The preparation has an unknown stage.")
-    saved = _OUTPUTS.validate_python(outputs)
+    try:
+        saved = _OUTPUTS.validate_python(outputs)
+    except ValidationError:
+        raise Conflict("The saved preparation outputs are invalid.") from None
     completed = set(STAGES[: STAGES.index(stage)])
     if allow_finished and stage == "test" and stage in saved:
         completed.add("test")
@@ -126,7 +136,7 @@ def _next_stage(row: tuple[object, ...], run: AdminRunRecord) -> _Advance:
     if owner != run.operation.owner_id or run.operation.state != "succeeded":
         raise Conflict("Only the owner's completed job can advance its preparation.")
     stage = cast(Stage, raw_stage)
-    plan = PreparationPlan.model_validate_json(json_bytes(raw_plan))
+    plan = _stored_plan(raw_plan)
     outputs = _completed_outputs(stage, raw_outputs)
     jobs = _JOBS.validate_json(json_bytes(raw_jobs)) if raw_jobs is not None else {}
     if jobs.keys() != outputs.keys() or any(
@@ -184,7 +194,7 @@ class PreparationRepository:
             {
                 "preparation_id": preparation_id,
                 "created_at": created,
-                "request": PreparationPlan.model_validate_json(json_bytes(plan)).request,
+                "request": _stored_plan(plan).request,
                 "stage": stage,
                 "operation_id": operation.operation_id,
                 "state": operation.state,
@@ -448,7 +458,7 @@ class PreparationRepository:
             if current.state not in {"failed", "cancelled"}:
                 raise Conflict("Only a failed or cancelled preparation stage can be retried.")
             self.admin._check_capacity(connection, owner, max_pending)
-            plan = PreparationPlan.model_validate_json(json_bytes(row[2]))
+            plan = _stored_plan(row[2])
             previous = _checked_operation((row[5], *row[9:]))
             key = None
             if plan.request.browser_seeds:
