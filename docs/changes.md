@@ -6,6 +6,26 @@ and the API contract version in `info.version`.
 Follow the [deployment procedure](deployment.md#upgrade-an-existing-deployment)
 for backups, migrations and worker restarts.
 
+## From 0.6.0 to 0.7.0
+
+Use a [coordinated upgrade](deployment.md#upgrade-an-existing-deployment).
+Drain jobs and pending deletions, back up the installation and replace the
+API, workers and operator together. Verify an analysis and reload open tabs.
+The database stays at `0020_benchmark_checkpoint`. Older workers cannot load
+new standalone [Segment MoE](models.md#learned-backends) bundles with feature
+layout `segment-moe/1.6`. Existing bundles retain their original features.
+
+The [training form](training.md#prepare-the-data) now supports **Exact (2.3)**.
+**Standard (2.2)** remains the default. Keep the same decoder across references,
+training and evaluation. The API rejects incompatible validation inputs before
+queueing work. Older mixed evaluations still open without a confidence interval
+for the equal-source score.
+
+API contract 1.1 adds `GET /api/v1/workspace` for the first page of Analyses.
+Existing clients can keep using the individual endpoints. The API still starts
+one process by default. Check the [database connection budget](deployment.md#configuration-and-capacity)
+before increasing `REGIMEX_API_PROCESSES`.
+
 ## From 0.5.0 to 0.6.0
 
 Use a [coordinated upgrade](deployment.md#upgrade-an-existing-deployment).
