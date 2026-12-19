@@ -62,12 +62,7 @@ def _sequences(training: TrainingInputs, indices: list[int]) -> TrainingInputs:
     inputs = training.observations
     offsets = np.r_[0, np.cumsum([info.step_count for info in inputs.info])]
     return TrainingInputs(
-        ObservationInputs(
-            tuple(inputs.info[i] for i in indices),
-            tuple(inputs.observations[i] for i in indices),
-            tuple(inputs.time_grids[i] for i in indices),
-            tuple(inputs.instruments[i] for i in indices),
-        ),
+        inputs.select_sequences(indices),
         np.concatenate([training.targets[offsets[i] : offsets[i + 1]] for i in indices]),
         group_ids=tuple(training.group_ids[i] for i in indices)
         if training.group_ids is not None

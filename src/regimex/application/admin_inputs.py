@@ -21,6 +21,7 @@ from regimex.benchmark_contracts import FinalEvaluationGrant
 from regimex.contracts import MAX_INPUT_BYTES, Identifier, StrictModel
 from regimex.data_catalog import (
     ReferenceMember,
+    ReferencePartition,
     ReferenceSet,
     SnapshotMember,
     validate_reference_membership,
@@ -164,14 +165,14 @@ class EvaluationFiles(SupervisedFiles):
     model: ModelRecord
     final_grant: FinalEvaluationGrant | None = None
 
-    def checked_reference(self, spec: EvaluationSpec) -> ReferenceSet:
+    def checked_partition(self, spec: EvaluationSpec) -> ReferencePartition:
         reference = self.selected_references(spec)[spec.reference_set_id]
-        validate_reference_membership(self.dataset.manifest, reference)
+        partition = validate_reference_membership(self.dataset.manifest, reference)
         grant = self.final_grant
         if spec.partition != "test":
             if grant is not None:
                 raise ValueError("Validation cannot use a final evaluation grant.")
-            return reference
+            return partition
         if (
             grant is None
             or grant.owner_id != self.dataset.owner_id
@@ -183,7 +184,7 @@ class EvaluationFiles(SupervisedFiles):
             or ResolvedModel.from_record(grant) != ResolvedModel.from_record(self.model)
         ):
             raise ValueError("Final evaluation differs from the frozen authorization grant.")
-        return reference
+        return partition
 
 
 class PublicationFiles(StrictModel):

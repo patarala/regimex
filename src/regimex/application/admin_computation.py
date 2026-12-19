@@ -24,9 +24,9 @@ from regimex.application.admin_inputs import (
 from regimex.application.model_storage import validate_registered_model
 from regimex.data_catalog import (
     TrainingCatalog,
-    _load_partition,
     validate_evaluation_inputs,
 )
+from regimex.exports import SnapshotValidation
 from regimex.model_registry import ArchitectureRegistry
 from regimex.report_contracts import MAX_REPORT_BYTES
 from regimex.service_contracts import ModelRecord
@@ -93,10 +93,12 @@ def _evaluate(
         SharedSelectionEvaluator,
         mixed_interval_evaluator,
         observation_inputs,
+        reference_intervals,
     )
 
     dataset = files.dataset
-    reference_set = files.checked_reference(spec)
+    partition = files.checked_partition(spec)
+    reference_set = partition.references
     model = _requested_model(spec, files.model)
     reference_reader = files.reference_reader(root)
     registry = ArchitectureRegistry.discover()
@@ -109,28 +111,19 @@ def _evaluate(
     validate_evaluation_inputs(manifest, dataset.manifest, reference_set)
     if predictor.analysis != reference_set.analysis_profile:
         raise ValueError("Restored predictor settings differ from the reference profile.")
-    samples = _load_partition(
-        dataset.manifest,
-        reference_set,
+    checks = SnapshotValidation()
+    samples = partition.load(
         snapshot_reader=snapshots.snapshot,
         reference_reader=reference_reader,
+        checks=checks,
     )
     descriptor = registry.get(model.architecture_id)
     for sample in samples:
         descriptor.validate_observation_fields(sample.export.capabilities.observation_fields())
-    inputs = observation_inputs(samples)
-    evaluation_references = tuple(
-        tuple(
-            interval
-            for interval in sample.annotations.intervals
-            if interval.instrument_id == instrument.instrument_id
-        )
-        for sample in samples
-        for instrument in sample.export.instruments
-    )
+    inputs = observation_inputs(samples, validation=checks)
     evaluator = SharedSelectionEvaluator(
         inputs,
-        evaluation_references,
+        reference_intervals(samples),
         predictor.analysis,
         reference_set.kind,
         mixed_interval_evaluator(samples, inputs) if spec.mixed_protocol else None,

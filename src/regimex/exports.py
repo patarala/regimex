@@ -236,13 +236,16 @@ class SnapshotValidation:
         self._parsed[id(export)] = export
         return export
 
+    def contains(self, export: ExportPayloadV2) -> bool:
+        # A copied model can retain the original digest while changing individual rows.
+        return self._parsed.get(id(export)) is export
+
 
 def _already_verified(export: ExportPayloadV2, info: ValidationInfo) -> bool:
     context = info.context
     if context is _SUPERVISOR_VERIFIED:
         return True
-    # A copied model can retain the original digest while changing individual rows.
-    return isinstance(context, SnapshotValidation) and context._parsed.get(id(export)) is export
+    return isinstance(context, SnapshotValidation) and context.contains(export)
 
 
 class ExportPayloadV2(StrictModel):

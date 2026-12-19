@@ -16,6 +16,7 @@ from regimex.exports import (
     ExportV2,
     InstrumentUnits,
     ModelTimeGrid,
+    SnapshotValidation,
     _reopen_verified_snapshot,
 )
 from regimex.features import DoubleArray, IntArray
@@ -46,7 +47,7 @@ def score_checkpoint(evaluator: SelectionEvaluator, probabilities: DoubleArray) 
     return CheckpointScores(validation_segment_macro_f1=score)
 
 
-_WORKER_SNAPSHOT_ROWS = object()
+_VALIDATED_ROWS = object()
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,12 +70,21 @@ class ObservationInputs:
     ) -> tuple[ExportV2, ObservationInputs]:
         """Group the exact bytes that the analysis supervisor already verified."""
         export = _reopen_verified_snapshot(data, size_bytes=size_bytes, object_sha256=object_sha256)
-        inputs = cls._group_exports(((export.content_sha256, export),), _WORKER_SNAPSHOT_ROWS)
+        inputs = cls._group_exports(((export.content_sha256, export),), _VALIDATED_ROWS)
         return export, inputs
 
     @classmethod
-    def from_exports(cls, exports: Iterable[tuple[str, ExportV2]]) -> ObservationInputs:
+    def from_exports(
+        cls,
+        exports: Iterable[tuple[str, ExportV2]],
+        *,
+        validation: SnapshotValidation | None = None,
+    ) -> ObservationInputs:
         """Build the same instrument-major input grid for training and serving."""
+        if validation is not None:
+            exports = tuple(exports)
+            if all(validation.contains(export) for _, export in exports):
+                return cls._group_exports(exports, _VALIDATED_ROWS)
         return cls._group_exports(exports, None)
 
     @classmethod
@@ -89,8 +99,11 @@ class ObservationInputs:
             by_instrument: dict[str, list[ExportObservation]] = {
                 instrument.instrument_id: [] for instrument in export.instruments
             }
-            for row in export.observations:
-                by_instrument[row.instrument_id].append(row)
+            try:
+                for row in export.observations:
+                    by_instrument[row.instrument_id].append(row)
+            except KeyError as exc:
+                raise ValueError("An observation names an undeclared instrument") from exc
             for instrument in export.instruments:
                 info.append(
                     PredictionSequenceInfo(
@@ -108,6 +121,19 @@ class ObservationInputs:
             tuple(grids),
             tuple(instruments),
             _row_origin=row_origin,
+        )
+
+    def select_sequences(self, indices: Iterable[int]) -> ObservationInputs:
+        """Select whole immutable sequences in the requested order."""
+        order = tuple(indices)
+        if any(type(i) is not int or not 0 <= i < len(self.info) for i in order):
+            raise ValueError("Sequence indices must belong to the observation inputs")
+        return ObservationInputs(
+            tuple(self.info[i] for i in order),
+            tuple(self.observations[i] for i in order),
+            tuple(self.time_grids[i] for i in order),
+            tuple(self.instruments[i] for i in order),
+            _row_origin=_VALIDATED_ROWS,
         )
 
     def __post_init__(self, _row_origin: object | None) -> None:
@@ -172,9 +198,8 @@ class ObservationInputs:
                     raise ValueError(
                         "observations must preserve every original contiguous timestamp"
                     )
-                # JSON decoding checked the fields on the worker's rows. In-process
-                # callers can also pass models with unchecked model_copy() updates.
-                if _row_origin is not _WORKER_SNAPSHOT_ROWS:
+                # Direct callers and dataclasses.replace can supply unchecked model copies.
+                if _row_origin is not _VALIDATED_ROWS:
                     ExportObservation.model_validate(row.__dict__)
 
     @property

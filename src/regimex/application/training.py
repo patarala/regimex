@@ -38,6 +38,7 @@ from regimex.evaluation import (
     segment_macro_f1,
     validate_interval_grid,
 )
+from regimex.exports import SnapshotValidation
 from regimex.features import DoubleArray, IntArray
 from regimex.market_identity import DRIFT_SOURCE_ID
 from regimex.mixed_scores import MixedIntervalScores, MixedSelectionProtocol, ReferenceSource
@@ -103,9 +104,13 @@ def _experiment_id(snapshot: LabeledSnapshot) -> str:
     return content_hash([snapshot.source_namespace, snapshot.snapshot_id])
 
 
-def observation_inputs(snapshots: tuple[LabeledSnapshot, ...]) -> ObservationInputs:
+def observation_inputs(
+    snapshots: tuple[LabeledSnapshot, ...], *, validation: SnapshotValidation | None = None
+) -> ObservationInputs:
     """Keep original observations, timing and units; backends construct their features."""
-    return ObservationInputs.from_exports((_experiment_id(item), item.export) for item in snapshots)
+    return ObservationInputs.from_exports(
+        ((_experiment_id(item), item.export) for item in snapshots), validation=validation
+    )
 
 
 def mixed_interval_evaluator(
@@ -129,7 +134,7 @@ def mixed_interval_evaluator(
     return MixedIntervalEvaluator(tuple(sources), tuple(info.experiment_id for info in inputs.info))
 
 
-def _references(
+def reference_intervals(
     snapshots: tuple[LabeledSnapshot, ...],
 ) -> tuple[tuple[DirectionInterval, ...], ...]:
     return tuple(
@@ -287,9 +292,10 @@ def train_candidate(
     # The loader validates and owns its snapshot. Standalone values can come from
     # model_copy() or model_construct(), which bypass Pydantic's validators.
     if isinstance(data, TrainingCatalog):
-        data = data.load()
+        data, checks = data.load_checked()
     else:
-        data = RawTrainingData.model_validate_json(data.model_dump_json())
+        checks = SnapshotValidation()
+        data = RawTrainingData.model_validate_json(data.model_dump_json(), context=checks)
     request = TrainingRequest.model_validate_json(request.model_dump_json())
     if data.semantics.decoder_version != data.analysis_profile.decoder_version:
         raise ValueError("training references require an unsupported shared decoder")
@@ -298,7 +304,7 @@ def train_candidate(
     descriptor.validate_training_policy(request.policy)
     for item in (*data.train, *data.validation):
         descriptor.validate_observation_fields(item.export.capabilities.observation_fields())
-    validation_references = _references(data.validation)
+    validation_references = reference_intervals(data.validation)
     if not any(
         interval.direction is not None
         for reference in validation_references
@@ -318,12 +324,12 @@ def train_candidate(
         descriptor.implementation_version,
     ):
         raise RegistryError("backend identity differs from its installed descriptor")
-    training = observation_inputs(data.train)
-    validation = observation_inputs(data.validation)
+    training = observation_inputs(data.train, validation=checks)
+    validation = observation_inputs(data.validation, validation=checks)
     targets = np.concatenate(
         [
             dense_labels(intervals, item.step_count)
-            for intervals, item in zip(_references(data.train), training.info, strict=True)
+            for intervals, item in zip(reference_intervals(data.train), training.info, strict=True)
         ]
     )
     mixed = None

@@ -9,7 +9,7 @@ a separate, authorized path. Content hashes establish identity, not authenticity
 import hashlib
 import json
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from operator import attrgetter
 from types import MappingProxyType
 from typing import Annotated, Literal, Self
@@ -539,11 +539,13 @@ def _require_independent_evaluation_members(members: tuple[SnapshotMember, ...])
         seen.update(keys)
 
 
-def validate_reference_membership(dataset: DatasetManifest, references: ReferenceSet) -> None:
+def validate_reference_membership(
+    dataset: DatasetManifest, references: ReferenceSet
+) -> ReferencePartition:
     """Validate reference metadata without reading labels, including final references."""
     dataset = DatasetManifest.model_validate_json(dataset.model_dump_json())
     references = ReferenceSet.model_validate_json(references.model_dump_json())
-    _check_reference_partition(dataset, references)
+    return ReferencePartition(dataset, references)
 
 
 def validate_evaluation_inputs(
@@ -562,24 +564,6 @@ def validate_evaluation_inputs(
         raise ValueError(
             "Choose references with the same analysis profile and decoder as the model."
         )
-
-
-def _check_reference_partition(dataset: DatasetManifest, references: ReferenceSet) -> None:
-    if references.dataset_sha256 != dataset.content_sha256:
-        raise ValueError("reference set belongs to a different dataset identity")
-    members = tuple(
-        member for member in dataset.members if member.partition == references.partition
-    )
-    _require_independent_evaluation_members(members)
-    expected = tuple(
-        (member.source_namespace, member.snapshot_id, member.export_sha256) for member in members
-    )
-    actual = tuple(
-        (member.source_namespace, member.snapshot_id, member.export_sha256)
-        for member in references.members
-    )
-    if actual != expected:
-        raise ValueError("reference set must cover its complete ordered dataset partition")
 
 
 type SnapshotLoader = Callable[[SnapshotMember], SourceSnapshot | bytes]
@@ -607,56 +591,87 @@ def _checked_export(
     return export
 
 
-def _load_partition(
-    dataset: DatasetManifest,
-    references: ReferenceSet,
-    *,
-    snapshot_reader: SnapshotLoader,
-    reference_reader: Callable[[ReferenceSet, ReferenceMember], DirectionAnnotations],
-    checks: _CheckedPartitions | None = None,
-) -> tuple[LabeledSnapshot, ...]:
-    verified = SnapshotValidation() if checks is None else checks
-    result = []
-    members = tuple(m for m in dataset.members if m.partition == references.partition)
-    for member, reference_member in zip(members, references.members, strict=True):
-        export = _checked_export(member, snapshot_reader(member), verified)
-        annotations = reference_reader(references, reference_member)
-        annotations = DirectionAnnotations.model_validate_json(annotations.model_dump_json())
-        if content_hash(annotations.model_dump(mode="json")) != reference_member.annotations_sha256:
-            raise ValueError("loaded annotations content SHA-256 mismatch")
-        profile = AnalysisConfig.model_validate(annotations.policy_config)
-        if (
-            annotations.reference_kind != references.kind
-            or annotations.policy != references.policy
-            or annotations.reviewer != references.reviewer
-            or profile != references.analysis_profile
-        ):
-            raise ValueError("loaded annotations differ from their reference provenance or profile")
-        annotations.validate_for(
-            SnapshotGrid.from_export(export),
-            export_sha256=export.content_sha256,
+@dataclass(frozen=True, slots=True)
+class ReferencePartition:
+    """An ordered set of snapshots paired with its checked reference metadata."""
+
+    dataset: InitVar[DatasetManifest]
+    references: ReferenceSet
+    members: tuple[SnapshotMember, ...] = field(init=False)
+
+    def __post_init__(self, dataset: DatasetManifest) -> None:
+        references = self.references
+        if references.dataset_sha256 != dataset.content_sha256:
+            raise ValueError("reference set belongs to a different dataset identity")
+        members = tuple(
+            member for member in dataset.members if member.partition == references.partition
         )
-        # Keep split metadata out of the public record passed to the backends.
-        sample = LabeledSnapshot.model_validate(
-            {
-                "source_namespace": member.source_namespace,
-                "snapshot_id": member.snapshot_id,
-                "export": export,
-                "annotations": ValidatedAnnotations(
-                    experiment_id=annotations.experiment_id,
-                    policy=annotations.policy,
-                    analysis_profile=profile,
-                    reference_kind=annotations.reference_kind,
-                    reviewer=annotations.reviewer,
-                    intervals=annotations.intervals,
-                ),
-            },
-            context=verified,
+        _require_independent_evaluation_members(members)
+        expected = tuple(
+            (member.source_namespace, member.snapshot_id, member.export_sha256)
+            for member in members
         )
-        result.append(sample)
-        if checks is not None:
-            checks.samples[member.source_namespace, member.snapshot_id] = member, sample
-    return tuple(result)
+        actual = tuple(
+            (member.source_namespace, member.snapshot_id, member.export_sha256)
+            for member in references.members
+        )
+        if actual != expected:
+            raise ValueError("reference set must cover its complete ordered dataset partition")
+        object.__setattr__(self, "members", members)
+
+    def load(
+        self,
+        *,
+        snapshot_reader: SnapshotLoader,
+        reference_reader: Callable[[ReferenceSet, ReferenceMember], DirectionAnnotations],
+        checks: SnapshotValidation,
+    ) -> tuple[LabeledSnapshot, ...]:
+        result = []
+        references = self.references
+        for member, reference_member in zip(self.members, references.members, strict=True):
+            export = _checked_export(member, snapshot_reader(member), checks)
+            annotations = reference_reader(references, reference_member)
+            annotations = DirectionAnnotations.model_validate_json(annotations.model_dump_json())
+            if (
+                content_hash(annotations.model_dump(mode="json"))
+                != reference_member.annotations_sha256
+            ):
+                raise ValueError("loaded annotations content SHA-256 mismatch")
+            profile = AnalysisConfig.model_validate(annotations.policy_config)
+            if (
+                annotations.reference_kind != references.kind
+                or annotations.policy != references.policy
+                or annotations.reviewer != references.reviewer
+                or profile != references.analysis_profile
+            ):
+                raise ValueError(
+                    "loaded annotations differ from their reference provenance or profile"
+                )
+            annotations.validate_for(
+                SnapshotGrid.from_export(export),
+                export_sha256=export.content_sha256,
+            )
+            # Keep split metadata out of the public record passed to the backends.
+            sample = LabeledSnapshot.model_validate(
+                {
+                    "source_namespace": member.source_namespace,
+                    "snapshot_id": member.snapshot_id,
+                    "export": export,
+                    "annotations": ValidatedAnnotations(
+                        experiment_id=annotations.experiment_id,
+                        policy=annotations.policy,
+                        analysis_profile=profile,
+                        reference_kind=annotations.reference_kind,
+                        reviewer=annotations.reviewer,
+                        intervals=annotations.intervals,
+                    ),
+                },
+                context=checks,
+            )
+            result.append(sample)
+            if isinstance(checks, _CheckedPartitions):
+                checks.samples[member.source_namespace, member.snapshot_id] = member, sample
+        return tuple(result)
 
 
 @dataclass(frozen=True, slots=True)
@@ -670,13 +685,50 @@ class TrainingCatalog:
     reference_reader: Callable[[ReferenceSet, ReferenceMember], DirectionAnnotations]
 
     def load(self) -> RawTrainingData:
-        return load_training_data(
-            self.dataset,
-            self.labels,
-            self.validation_references,
+        return self.load_checked()[0]
+
+    def load_checked(self) -> tuple[RawTrainingData, SnapshotValidation]:
+        """Retain the parsed export identities until the model inputs have been grouped."""
+        dataset = DatasetManifest.for_modeling(self.dataset.model_dump_json())
+        labels = ReferenceSet.model_validate_json(self.labels.model_dump_json())
+        validation_references = ReferenceSet.model_validate_json(
+            self.validation_references.model_dump_json()
+        )
+        if labels.partition != "train" or validation_references.partition != "validation":
+            raise ValueError("training may read only train labels and validation references")
+        train_partition = ReferencePartition(dataset, labels)
+        validation_partition = ReferencePartition(dataset, validation_references)
+        if labels.semantics != validation_references.semantics:
+            raise ValueError(
+                "training labels and validation references have incompatible semantics"
+            )
+        training_groups = _training_groups(dataset)
+        checks = _CheckedPartitions()
+        train = train_partition.load(
             snapshot_reader=self.snapshot_reader,
             reference_reader=self.reference_reader,
+            checks=checks,
         )
+        validation = validation_partition.load(
+            snapshot_reader=self.snapshot_reader,
+            reference_reader=self.reference_reader,
+            checks=checks,
+        )
+        data = RawTrainingData.model_validate(
+            {
+                "training_groups": training_groups,
+                "dataset_sha256": dataset.content_sha256,
+                "split_manifest_sha256": dataset.split_manifest_sha256,
+                "labels": labels.identity(),
+                "validation_references": validation_references.identity(),
+                "semantics": labels.semantics,
+                "analysis_profile": labels.analysis_profile,
+                "train": train,
+                "validation": validation,
+            },
+            context=checks,
+        )
+        return data, checks
 
 
 def _training_groups(dataset: DatasetManifest) -> tuple[str, ...]:
@@ -720,44 +772,6 @@ def load_training_data(
     application dependencies; this function does not grant final-reference access
     or claim to sandbox a callback with broader external permissions.
     """
-    dataset = DatasetManifest.for_modeling(dataset.model_dump_json())
-    labels = ReferenceSet.model_validate_json(labels.model_dump_json())
-    validation_references = ReferenceSet.model_validate_json(
-        validation_references.model_dump_json()
-    )
-    if labels.partition != "train" or validation_references.partition != "validation":
-        raise ValueError("training may read only train labels and validation references")
-    for references in (labels, validation_references):
-        _check_reference_partition(dataset, references)
-    if labels.semantics != validation_references.semantics:
-        raise ValueError("training labels and validation references have incompatible semantics")
-    training_groups = _training_groups(dataset)
-    checks = _CheckedPartitions()
-    train = _load_partition(
-        dataset,
-        labels,
-        snapshot_reader=snapshot_reader,
-        reference_reader=reference_reader,
-        checks=checks,
-    )
-    validation = _load_partition(
-        dataset,
-        validation_references,
-        snapshot_reader=snapshot_reader,
-        reference_reader=reference_reader,
-        checks=checks,
-    )
-    return RawTrainingData.model_validate(
-        {
-            "training_groups": training_groups,
-            "dataset_sha256": dataset.content_sha256,
-            "split_manifest_sha256": dataset.split_manifest_sha256,
-            "labels": labels.identity(),
-            "validation_references": validation_references.identity(),
-            "semantics": labels.semantics,
-            "analysis_profile": labels.analysis_profile,
-            "train": train,
-            "validation": validation,
-        },
-        context=checks,
-    )
+    return TrainingCatalog(
+        dataset, labels, validation_references, snapshot_reader, reference_reader
+    ).load()

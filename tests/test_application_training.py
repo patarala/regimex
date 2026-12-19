@@ -197,14 +197,22 @@ def request() -> TrainingRequest:
 
 
 def test_training_from_catalog_verifies_the_same_bundle_as_standalone_data(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    from regimex.exports import ExportObservation
+
     catalog = training_catalog()
     registry = ArchitectureRegistry((baseline_descriptor(),))
-    digests = [
-        train_candidate(
-            data, request(), tmp_path / name, registry=registry, worker_id="fixture-worker"
-        ).manifest_sha256
-        for name, data in (("catalog", catalog), ("standalone", catalog.load()))
-    ]
+    with patch.object(
+        ExportObservation, "model_validate", wraps=ExportObservation.model_validate
+    ) as parse:
+        digests = [
+            train_candidate(
+                data, request(), tmp_path / name, registry=registry, worker_id="fixture-worker"
+            ).manifest_sha256
+            for name, data in (("catalog", catalog), ("standalone", catalog.load()))
+        ]
+        assert parse.call_count == 0
     assert digests[0] == digests[1]
 
 

@@ -11,7 +11,7 @@ import pytest
 np = pytest.importorskip("numpy")
 
 from regimex.contracts import Observation
-from regimex.exports import load_export_v2
+from regimex.exports import ExportObservation, SnapshotValidation, load_export_v2
 from regimex.features import FEATURE_NAMES, NUMERIC_NAMES, compute_features
 from regimex.model_contracts import (
     ObservationInputs,
@@ -102,6 +102,42 @@ def test_reopened_worker_rows_match_and_copies_still_validate_every_field() -> N
     invalid = rows[0].model_copy(update={"trade_count": -1})
     with pytest.raises(ValueError, match="trade_count"):
         replace(inputs, observations=((invalid, *rows[1:]),))
+
+
+def test_grouping_reuses_only_the_checked_export_and_preserves_selection_order() -> None:
+    from unittest.mock import patch
+
+    checks = SnapshotValidation()
+    export = checks.parse((Path(__file__).parent / "fixtures" / "experiment-v2.json").read_bytes())
+    items = (("first", export), ("second", export))
+    expected = ObservationInputs.from_exports(items[::-1])
+    with patch.object(
+        ExportObservation, "model_validate", wraps=ExportObservation.model_validate
+    ) as parse:
+        inputs = ObservationInputs.from_exports(iter(items), validation=checks)
+        assert inputs.select_sequences([1, 0]) == expected
+        assert parse.call_count == 0
+        ObservationInputs.from_exports(items[:1], validation=SnapshotValidation())
+        assert parse.call_count == len(export.observations)
+
+    invalid = export.observations[0].model_copy(update={"trade_count": -1})
+    rows = (invalid, *export.observations[1:])
+    copy = export.model_copy(update={"observations": rows})
+    with pytest.raises(ValueError, match="trade_count"):
+        ObservationInputs.from_exports((items[0], ("wrong", copy)), validation=checks)
+    with pytest.raises(ValueError, match="trade_count"):
+        replace(inputs.select_sequences([0]), observations=(rows,))
+    for selection in ([], [0, 0], [-1], [2]):
+        with pytest.raises(ValueError):
+            inputs.select_sequences(selection)
+
+
+def test_undeclared_row_instrument_is_an_input_error() -> None:
+    export = load_export_v2(Path(__file__).parent / "fixtures" / "experiment-v2.json")
+    invalid = export.observations[0].model_copy(update={"instrument_id": "unregistered"})
+    copy = export.model_copy(update={"observations": (invalid, *export.observations[1:])})
+    with pytest.raises(ValueError, match="instrument"):
+        ObservationInputs.from_exports((("first", copy),))
 
 
 def test_numeric_inputs_copy_mutable_arrays_before_freezing_them() -> None:
