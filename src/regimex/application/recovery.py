@@ -39,7 +39,7 @@ from regimex.infrastructure.maintenance import (
 from regimex.infrastructure.object_store import LocalObjectStore, ObjectInfo, ObjectStore
 from regimex.infrastructure.s3_object_store import S3ObjectStore
 from regimex.json_input import decode_json
-from regimex.process_lifetime import child_finished, stop_child_group
+from regimex.process_lifetime import child_exit_waiter, child_finished, stop_child_group
 from regimex.recovery_contracts import (
     RECOVERY_REVISION,
     BackupManifest,
@@ -272,10 +272,11 @@ def _run_tool(
                 raise ValueError("A PostgreSQL recovery output exceeds its byte limit.")
 
         try:
-            while not child_finished(process):
-                check_deadline(deadline)
-                within_output_limit()
-                time.sleep(max(0, min(0.05, deadline - time.monotonic())))
+            with child_exit_waiter(process) as wait:
+                while not child_finished(process):
+                    check_deadline(deadline)
+                    within_output_limit()
+                    wait(max(0, min(0.05, deadline - time.monotonic())))
         finally:
             # A tool wrapper can exit before a child that still owns archive files.
             stop_child_group(process)

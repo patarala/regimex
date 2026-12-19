@@ -1,12 +1,15 @@
 """Lifetime of child processes supervised by the service."""
 
 import ctypes
+import math
 import os
+import select
 import signal
 import subprocess
 import sys
 import time
-from contextlib import suppress
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 
 
 def bind_to_parent(parent: int) -> bool:
@@ -23,6 +26,27 @@ def child_finished(child: subprocess.Popen[bytes]) -> bool:
     # Keep the leader waitable until all group signals have been sent. Reaping
     # it here would allow its numeric PID/PGID to be reused by another process.
     return os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+
+
+@contextmanager
+def child_exit_waiter(child: subprocess.Popen[bytes]) -> Iterator[Callable[[float], None]]:
+    """Wake at exit or the next budget check, leaving the group leader waitable."""
+    try:
+        fd = os.pidfd_open(child.pid)
+    except (AttributeError, OSError):
+        # Older kernels and restricted containers can still use waitid polling.
+        yield time.sleep
+        return
+    try:
+        events = select.poll()
+        events.register(fd, select.POLLIN)
+
+        def wait(seconds: float) -> None:
+            events.poll(math.ceil(seconds * 1000))
+
+        yield wait
+    finally:
+        os.close(fd)
 
 
 def stop_child_group(child: subprocess.Popen[bytes]) -> None:

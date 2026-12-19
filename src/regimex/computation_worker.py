@@ -23,7 +23,12 @@ from regimex.infrastructure.object_store import ObjectCapacityError
 from regimex.json_input import decode_json
 from regimex.model_registry import RegistryError
 from regimex.operations import OperationFailure
-from regimex.process_lifetime import bind_to_parent, child_finished, stop_child_group
+from regimex.process_lifetime import (
+    bind_to_parent,
+    child_exit_waiter,
+    child_finished,
+    stop_child_group,
+)
 from regimex.resource_limits import (
     ResourceBudgetExceeded,
     ThreadBudgetExceeded,
@@ -390,11 +395,13 @@ def supervise_child(
             start_new_session=True,
         )
         try:
-            while not child_finished(child):
-                heartbeat()
-                check_child_limits(root, limits, time.monotonic() - started)
-                time.sleep(0.1)
-            finished = time.monotonic()
+            with child_exit_waiter(child) as wait:
+                while not child_finished(child):
+                    heartbeat()
+                    elapsed = time.monotonic() - started
+                    check_child_limits(root, limits, elapsed)
+                    wait(min(0.1, limits.seconds - elapsed))
+                finished = time.monotonic()
         finally:
             stop_child_group(child)
         heartbeat()

@@ -9,7 +9,7 @@ import signal
 import subprocess
 import sys
 import time
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from os import stat_result
 from pathlib import Path
 from subprocess import Popen
@@ -19,6 +19,7 @@ from typing import Any, cast
 import pytest
 
 import regimex.computation_worker as computation_worker
+from regimex import process_lifetime
 from regimex.computation_worker import (
     ChildLimits,
     ComputationCancelled,
@@ -26,7 +27,7 @@ from regimex.computation_worker import (
     supervise_child,
 )
 from regimex.data_catalog import NoValidationDirections
-from regimex.process_lifetime import child_finished, stop_child_group
+from regimex.process_lifetime import child_exit_waiter, child_finished, stop_child_group
 from regimex.resource_limits import ResourceBudgetExceeded, ThreadBudgetExceeded, TimeBudgetExceeded
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux child supervision")
@@ -96,6 +97,42 @@ def test_finished_leader_stays_waitable_until_group_cleanup(
     finally:
         # Only reap our known child; never signal a PGID after it has been reaped.
         child.wait(timeout=5)
+
+
+def test_exit_notification_does_not_reap_the_leader(monkeypatch: pytest.MonkeyPatch) -> None:
+    try:
+        os.close(os.pidfd_open(os.getpid()))
+    except AttributeError, OSError:
+        pytest.skip("pidfd_open is unavailable")
+
+    def unexpected_sleep(seconds: float) -> None:
+        pytest.fail(f"worker slept for a full {seconds}s polling interval")
+
+    with Popen([sys.executable, "-c", "pass"]) as child:
+        monkeypatch.setattr(process_lifetime, "time", SimpleNamespace(sleep=unexpected_sleep))
+        with child_exit_waiter(child) as wait:
+            wait(5)
+        assert child_finished(child)
+        assert child.returncode is None
+        assert child.wait(timeout=5) == 0
+
+
+@pytest.mark.parametrize("unsupported", [False, True])
+def test_exit_checks_still_run_without_pidfd(
+    monkeypatch: pytest.MonkeyPatch, unsupported: bool
+) -> None:
+    def denied(pid: int) -> int:
+        raise PermissionError
+
+    if unsupported:
+        monkeypatch.delattr(os, "pidfd_open", raising=False)
+    else:
+        monkeypatch.setattr(os, "pidfd_open", denied, raising=False)
+    delays: list[float] = []
+    monkeypatch.setattr(process_lifetime, "time", SimpleNamespace(sleep=delays.append))
+    with Popen([sys.executable, "-c", "pass"]) as child, child_exit_waiter(child) as wait:
+        wait(0.05)
+    assert delays == [0.05]
 
 
 def test_fast_child_completes_with_one_second_budget(
@@ -524,12 +561,12 @@ for index in range(2):
 
     monkeypatch.setattr(subprocess, "Popen", launch)
     monkeypatch.setattr(
+        computation_worker, "child_exit_waiter", lambda _: nullcontext(finish_between_polls)
+    )
+    monkeypatch.setattr(
         computation_worker,
         "time",
-        SimpleNamespace(
-            sleep=finish_between_polls,
-            monotonic=lambda: original_monotonic() + elapsed,
-        ),
+        SimpleNamespace(monotonic=lambda: original_monotonic() + elapsed),
     )
     limits = ChildLimits(5, 1024**3, 4096, 1)
     if limit == "within_budget":
