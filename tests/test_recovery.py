@@ -1314,7 +1314,8 @@ def scientific_backup(
     pytest.importorskip("sklearn")
     pytest.importorskip("torch")
     pytest.importorskip("plotly")
-    from test_admin_workflow import benchmarks, completed, make_admin, prepared_references
+    from support.admin_service import make_admin
+    from test_admin_workflow import benchmarks, completed, prepared_references
     from test_application_training import source
 
     from regimex.admin_contracts import (

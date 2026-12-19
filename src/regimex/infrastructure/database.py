@@ -1121,11 +1121,7 @@ class DatabaseRepository:
                 resource_id=str(operation_id),
                 request_sha256=request_sha256,
                 idempotency_key=idempotency_key,
-                model=ResolvedModel(
-                    model_version_id=model.model_version_id,
-                    bundle_sha256=model.bundle_sha256,
-                    inference_policy_sha256=model.inference_policy_sha256,
-                ),
+                model=ResolvedModel.from_record(model),
                 created_at=now,
                 updated_at=now,
             )

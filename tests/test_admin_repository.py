@@ -1854,6 +1854,37 @@ def test_evaluation_cannot_commit_different_immutable_inputs(
         repository.get_evaluation(principal(), run.run_id)
 
 
+def test_changed_admin_model_pin_stops_before_materializing_inputs(
+    repository: AdminRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from support.admin_service import make_admin
+
+    dataset, model = trained(repository)
+    spec = EvaluationSpec(
+        model_version_id=model.model_version_id,
+        dataset_id=dataset.dataset_id,
+        reference_set_id="references-validation",
+    )
+    run = repository.submit(principal(), spec, idempotency_key="changed-input")
+    with repository.database.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_operations SET document=jsonb_set(document,"
+            "'{model,bundle_sha256}',to_jsonb(%s::text)) WHERE operation_id=%s",
+            ("f" * 64, run.run_id),
+        )
+    service = make_admin(repository.database, tmp_path)
+
+    def unexpected_copy(*args: object, **kwargs: object) -> Never:
+        pytest.fail("A changed model pin reached the object store.")
+
+    monkeypatch.setattr(service, "_materialize_inputs", unexpected_copy)
+    failed = service.run_admin(run.run_id)
+    assert failed is not None and failed.operation.state == "failed"
+    failure = failed.operation.failure
+    assert failure is not None and failure.code == "incompatible_artifact"
+    assert not failure.retryable
+
+
 @pytest.mark.parametrize("kind", ["evaluation", "publication"])
 @pytest.mark.parametrize("damage", ["pin", "runtime"])
 def test_admin_completion_rechecks_the_model_pinned_at_intake(

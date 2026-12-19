@@ -46,6 +46,7 @@ from regimex.application.model_storage import (
     inspect_bundle,
     materialize_bundle,
     read_bundle_manifest,
+    validate_registered_model,
 )
 from regimex.application.service import AnalysisService
 from regimex.application.training_metrics import build_training_metrics
@@ -110,7 +111,7 @@ from regimex.model_registry import (
     TrainingPolicy,
     canonical_architecture_id,
 )
-from regimex.operations import LaunchSource, OperationFailure
+from regimex.operations import LaunchSource, OperationFailure, ResolvedModel
 from regimex.paired_scores import PairedValidationScore, compare_interval_scores
 from regimex.preparation import PreparationPage, PreparationRequest, PreparationView
 from regimex.report_contracts import MAX_REPORT_BYTES
@@ -392,11 +393,7 @@ class AdminService:
             return
         assert spec.evaluation_run_id is not None
         evaluation = self.repository.get_evaluation(principal, spec.evaluation_run_id)
-        if (model.model_version_id, model.bundle_sha256, model.inference_policy_sha256) != (
-            evaluation.model_version_id,
-            evaluation.bundle_sha256,
-            evaluation.inference_policy_sha256,
-        ):
+        if ResolvedModel.from_record(model) != ResolvedModel.from_record(evaluation):
             raise ServiceError(
                 "invalid_data",
                 "Publication evaluation differs from the immutable model or policy.",
@@ -1303,6 +1300,9 @@ class AdminService:
                 beat = heartbeat.poll
                 inputs = self._inputs(principal, run.spec, root, beat)
                 if inputs.model is not None:
+                    if operation.model != ResolvedModel.from_record(inputs.model):
+                        raise ObjectIntegrityError("The administrative job's pinned model changed.")
+                    validate_registered_model(inputs.model)
                     threads = inputs.model.inference_runtime.threads
                 require_thread_budget(threads)
                 payload: dict[str, JsonValue] = {

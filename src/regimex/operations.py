@@ -1,7 +1,7 @@
 """Operation state transitions; persistence must serialize them with a row lock or CAS."""
 
 from datetime import datetime, timedelta
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Protocol, Self
 from uuid import UUID
 
 from pydantic import AwareDatetime, Field, model_validator
@@ -19,12 +19,32 @@ OperationState = Literal[
 TERMINAL_STATES = frozenset({"cancelled", "succeeded", "failed"})
 
 
+class _ModelIdentity(Protocol):
+    @property
+    def model_version_id(self) -> str: ...
+
+    @property
+    def bundle_sha256(self) -> str: ...
+
+    @property
+    def inference_policy_sha256(self) -> str: ...
+
+
 class ResolvedModel(StrictModel):
     """Capture the concrete deployment at intake, before publication can change it."""
 
     model_version_id: Identifier
     bundle_sha256: Sha256
     inference_policy_sha256: Sha256
+
+    @classmethod
+    def from_record(cls, record: _ModelIdentity) -> Self:
+        """Use the same identity for a registered model and its evaluation evidence."""
+        return cls(
+            model_version_id=record.model_version_id,
+            bundle_sha256=record.bundle_sha256,
+            inference_policy_sha256=record.inference_policy_sha256,
+        )
 
 
 class OperationFailure(StrictModel):

@@ -31,7 +31,7 @@ from regimex.infrastructure.computed_result import ComputedResultDocument
 from regimex.infrastructure.object_store import ObjectIntegrityError
 from regimex.model_bundles import ModelBundle, verify_bundle_manifest
 from regimex.model_registry import RegistryError, canonical_architecture_id
-from regimex.operations import Operation, OperationFailure, Sha256
+from regimex.operations import Operation, OperationFailure, ResolvedModel, Sha256
 from regimex.report_contracts import MAX_REPORT_BYTES, AnalysisReportRecord
 from regimex.resource_limits import require_thread_budget
 from regimex.service_contracts import ModelRecord, StaleAttempt
@@ -138,12 +138,9 @@ def run_analysis(
                         message="The snapshot exceeds the worker's scratch budget.",
                     )
                 )
-            if (
-                operation.model.model_version_id,
-                operation.model.bundle_sha256,
-                operation.model.inference_policy_sha256,
-            ) != (model.model_version_id, model.bundle_sha256, model.inference_policy_sha256):
+            if operation.model != ResolvedModel.from_record(model):
                 raise ObjectIntegrityError("operation immutable model differs from its registry")
+            validate_registered_model(model)
             require_thread_budget(model.inference_runtime.threads)
             with (
                 tempfile.TemporaryDirectory(
@@ -155,7 +152,6 @@ def run_analysis(
                 export = service._materialize_snapshot(
                     snapshot, root / "export.json", checkpoint=heartbeat.poll
                 )
-                validate_registered_model(model)
                 descriptor = service.registry.get(model.architecture_id)
                 if descriptor.backend_factory is None or descriptor.worker_probe is None:
                     raise RegistryError("the configured backend is unavailable on this worker")

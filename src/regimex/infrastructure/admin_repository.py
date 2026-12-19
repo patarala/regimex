@@ -1158,17 +1158,9 @@ class AdminRepository:
             evaluation = self._evaluation(connection, owner_id, spec.evaluation_run_id)
             if evaluation.partition != "validation":
                 raise Conflict("Publication requires validation evidence, never final-test tuning.")
-            if (
-                evaluation.model_version_id,
-                evaluation.bundle_sha256,
-                evaluation.inference_policy_sha256,
-            ) != (model.model_version_id, model.bundle_sha256, model.inference_policy_sha256):
+            if ResolvedModel.from_record(evaluation) != ResolvedModel.from_record(model):
                 raise Conflict("Publication evaluation must match the immutable model and policy.")
-        return ResolvedModel(
-            model_version_id=model.model_version_id,
-            bundle_sha256=model.bundle_sha256,
-            inference_policy_sha256=model.inference_policy_sha256,
-        )
+        return ResolvedModel.from_record(model)
 
     def submit(
         self,

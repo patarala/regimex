@@ -16,6 +16,7 @@ from regimex.admin_contracts import (
     DatasetRecord,
     EvaluationSpec,
     GenerationSpec,
+    PublicationSpec,
     ReferenceGenerationSpec,
     ReferenceSetRecord,
     TrainingSpec,
@@ -28,6 +29,7 @@ from regimex.application.generation import (
     generation_recipe,
     partition_layout,
 )
+from regimex.application.model_storage import validate_registered_model
 from regimex.application.scratch import private_computation_file
 from regimex.application.training import (
     SharedSelectionEvaluator,
@@ -68,8 +70,6 @@ from regimex.market_identity import (
     market_seed_group,
 )
 from regimex.market_sampling import sample_market
-from regimex.model_bundles import ModelBundle
-from regimex.model_contracts import LoadedPredictor
 from regimex.model_registry import ArchitectureRegistry
 from regimex.report_contracts import MAX_REPORT_BYTES
 from regimex.segmentation import annotate
@@ -251,17 +251,42 @@ def _generation(spec: GenerationSpec, root: Path, owner: str) -> dict[str, JsonV
     }
 
 
-def _predictor(
-    context: dict[str, JsonValue], root: Path
-) -> tuple[LoadedPredictor, ModelBundle, ModelRecord]:
-    model = _parse(context["model"], ModelRecord)
-    predictor, manifest = restore_predictor(
-        root / "input/model",
-        model,
-        ArchitectureRegistry.discover(),
-        worker_id="administrative-child",
+def _requested_model(
+    spec: EvaluationSpec | PublicationSpec, context: dict[str, JsonValue]
+) -> ModelRecord:
+    model = _parse(context.get("model"), ModelRecord)
+    if model.model_version_id != spec.model_version_id:
+        raise ValueError("Materialized weights differ from the requested model version.")
+    validate_registered_model(model)
+    return model
+
+
+def _selected_references(
+    spec: TrainingSpec | EvaluationSpec, dataset: DatasetRecord, context: dict[str, JsonValue]
+) -> dict[str, ReferenceSet]:
+    expected = (
+        {spec.labels_reference_set_id: "train", spec.validation_reference_set_id: "validation"}
+        if isinstance(spec, TrainingSpec)
+        else {spec.reference_set_id: spec.partition}
     )
-    return predictor, manifest, model
+    if isinstance(spec, TrainingSpec) and len(expected) != 2:
+        raise ValueError("Training requires separate label and validation references.")
+    selected: dict[str, ReferenceSet] = {}
+    for raw in _items(context.get("reference_sets")):
+        record = _parse(raw, ReferenceSetRecord)
+        references = record.references
+        identity = references.reference_set_id
+        if (
+            record.owner_id != dataset.owner_id
+            or record.dataset_id != dataset.dataset_id
+            or expected.get(identity) != references.partition
+            or identity in selected
+        ):
+            raise ValueError("Materialized references differ from the requested dataset or split.")
+        selected[identity] = references
+    if selected.keys() != expected.keys():
+        raise ValueError("Materialized input is missing a requested reference set.")
+    return selected
 
 
 def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
@@ -335,7 +360,7 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
                 export=read_export(member),
             )
 
-        sets = [_parse(item, ReferenceSetRecord) for item in _items(context["reference_sets"])]
+        selected = _selected_references(spec, dataset, context)
         annotation_paths: dict[tuple[str, str], Path] = {}
         for raw in _items(context["annotations"]):
             item = _object(raw)
@@ -358,16 +383,10 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
             return DirectionAnnotations.model_validate_json(data)
 
         if isinstance(spec, TrainingSpec):
-            by_id = {item.references.reference_set_id: item.references for item in sets}
-            if len(by_id) != len(sets) or set(by_id) != {
-                spec.labels_reference_set_id,
-                spec.validation_reference_set_id,
-            }:
-                raise ValueError("Training requires the selected pair of reference sets.")
             catalog = TrainingCatalog(
                 dataset.manifest,
-                by_id[spec.labels_reference_set_id],
-                by_id[spec.validation_reference_set_id],
+                selected[spec.labels_reference_set_id],
+                selected[spec.validation_reference_set_id],
                 snapshot_reader=snapshot_reader,
                 reference_reader=reference_reader,
             )
@@ -394,17 +413,9 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
                     on_history=record,
                 )
             return {"candidate": result.model_dump(mode="json"), "bundle_path": "output/bundle"}
-        reference_set = sets[0].references
-        if (
-            reference_set.reference_set_id != spec.reference_set_id
-            or reference_set.partition != spec.partition
-        ):
-            raise ValueError("evaluation references differ from the requested partition")
+        reference_set = selected[spec.reference_set_id]
         validate_reference_membership(dataset.manifest, reference_set)
-        predictor, manifest, model = _predictor(context, root)
-        validate_evaluation_inputs(manifest, dataset.manifest, reference_set)
-        if predictor.analysis != reference_set.analysis_profile:
-            raise ValueError("Restored predictor settings differ from the reference profile.")
+        model = _requested_model(spec, context)
         if spec.partition == "test":
             grant = _parse(context["final_grant"], FinalEvaluationGrant)
             if (
@@ -429,6 +440,15 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
                 model.inference_policy_sha256,
             ):
                 raise ValueError("final evaluation differs from the frozen authorization grant")
+        predictor, manifest = restore_predictor(
+            root / "input/model",
+            model,
+            ArchitectureRegistry.discover(),
+            worker_id="administrative-child",
+        )
+        validate_evaluation_inputs(manifest, dataset.manifest, reference_set)
+        if predictor.analysis != reference_set.analysis_profile:
+            raise ValueError("Restored predictor settings differ from the reference profile.")
         samples = _load_partition(
             dataset.manifest,
             reference_set,
@@ -500,5 +520,11 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
             "report_sha256": hashlib.sha256(encoded).hexdigest(),
             "report_path": "output/evaluation.json",
         }
-    _predictor(context, root)
+    model = _requested_model(spec, context)
+    restore_predictor(
+        root / "input/model",
+        model,
+        ArchitectureRegistry.discover(),
+        worker_id="administrative-child",
+    )
     return {"verified": True}

@@ -4,9 +4,10 @@ import json
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
+from pydantic import JsonValue
 
 np = pytest.importorskip("numpy")
 pytest.importorskip("sklearn")
@@ -46,7 +47,7 @@ from regimex.directions import (
 from regimex.evaluation import segment_macro_f1
 from regimex.exports import ExportPayloadV2, seal_export
 from regimex.features import DoubleArray
-from regimex.model_bundles import verify_model_bundle
+from regimex.model_bundles import ModelBundle, verify_model_bundle
 from regimex.model_contracts import FitResult, LoadedPredictor
 from regimex.model_registry import (
     ArchitectureRegistry,
@@ -56,6 +57,7 @@ from regimex.model_registry import (
     baseline_descriptor,
 )
 from regimex.segmentation import DECODER_VERSION
+from regimex.storage import digest
 
 PROFILE = AnalysisConfig()
 
@@ -472,9 +474,12 @@ def test_checkpoint_score_matches_pooled_report_without_boundary_diagnostics(
         evaluator(flat)
 
 
-def test_worker_evaluates_a_separate_pinned_validation_population(tmp_path: Path) -> None:
+type EvaluationInput = tuple[dict[str, JsonValue], Mock, ModelBundle]
+
+
+@pytest.fixture
+def evaluation_input(tmp_path: Path) -> EvaluationInput:
     from datetime import UTC, datetime
-    from unittest.mock import Mock
     from uuid import uuid4
 
     from test_model_bundles import bundle
@@ -486,9 +491,8 @@ def test_worker_evaluates_a_separate_pinned_validation_population(tmp_path: Path
         EvaluationSpec,
         ReferenceSetRecord,
     )
-    from regimex.application.admin_computation import compute
     from regimex.infrastructure.object_store import ObjectInfo
-    from regimex.storage import digest
+    from regimex.service_contracts import ModelRecord
 
     catalog = training_catalog()
     ids = tuple(uuid4() for _ in catalog.dataset.members)
@@ -537,10 +541,22 @@ def test_worker_evaluates_a_separate_pinned_validation_population(tmp_path: Path
         }
     )
     assert manifest.training.dataset_sha256 != dataset.manifest.content_sha256
-    model = Mock(
+    runtime = InferenceRuntime(threads=1)
+    manifest_path = tmp_path / "model" / "manifest.json"
+    manifest_sha256 = digest(manifest_path)
+    model = ModelRecord(
         model_version_id=manifest.model_version_id,
-        bundle_sha256="a" * 64,
-        inference_runtime=InferenceRuntime(threads=1),
+        bundle_sha256=manifest_sha256,
+        manifest=ObjectInfo(
+            key="model/manifest.json",
+            size_bytes=manifest_path.stat().st_size,
+            sha256=manifest_sha256,
+            version_id="one",
+        ),
+        members={},
+        inference_runtime=runtime,
+        inference_policy_sha256=runtime.policy_sha256,
+        created_at=dataset.created_at,
         architecture_id="baseline",
     )
     predictor = Mock(analysis=references.analysis_profile)
@@ -551,34 +567,84 @@ def test_worker_evaluates_a_separate_pinned_validation_population(tmp_path: Path
         model_version_id=model.model_version_id,
         partition="validation",
     )
+    payload: dict[str, JsonValue] = {
+        "owner_id": "owner",
+        "spec": spec.model_dump(mode="json"),
+        "inputs": {
+            "dataset": dataset.model_dump(mode="json"),
+            "model": model.model_dump(mode="json"),
+            "reference_sets": [registered.model_dump(mode="json")],
+            "snapshots": [{"path": "snapshot.json", "binding": binding.model_dump(mode="json")}],
+            "annotations": [
+                {
+                    "path": "annotation.json",
+                    "snapshot_id": member.snapshot_id,
+                    "source_namespace": member.source_namespace,
+                }
+            ],
+        },
+    }
+    return payload, predictor, manifest
+
+
+def test_worker_evaluates_a_separate_pinned_validation_population(
+    tmp_path: Path, evaluation_input: EvaluationInput
+) -> None:
+    from regimex.application.admin_computation import compute
+
+    payload, predictor, manifest = evaluation_input
     with patch(
-        "regimex.application.admin_computation._predictor",
-        return_value=(predictor, manifest, model),
+        "regimex.application.admin_computation.restore_predictor",
+        return_value=(predictor, manifest),
     ):
-        result = compute(
-            {
-                "owner_id": "owner",
-                "spec": spec.model_dump(mode="json"),
-                "inputs": {
-                    "dataset": dataset.model_dump(mode="json"),
-                    "reference_sets": [registered.model_dump(mode="json")],
-                    "snapshots": [
-                        {"path": "snapshot.json", "binding": binding.model_dump(mode="json")}
-                    ],
-                    "annotations": [
-                        {
-                            "path": "annotation.json",
-                            "snapshot_id": member.snapshot_id,
-                            "source_namespace": member.source_namespace,
-                        }
-                    ],
-                },
-            },
-            tmp_path,
-        )
+        result = compute(payload, tmp_path)
     path = tmp_path / "output/evaluation.json"
     assert result == {"report_path": "output/evaluation.json", "report_sha256": digest(path)}
-    assert json.loads(path.read_bytes())["dataset_sha256"] == dataset.manifest.content_sha256
+    report = json.loads(path.read_bytes())
+    assert report["dataset_sha256"] == manifest.training.validation_population_sha256
+
+
+@pytest.mark.parametrize(
+    "damage", ["owner", "dataset", "duplicate", "missing", "model", "runtime", "publication"]
+)
+def test_worker_rejects_mismatched_inputs_before_loading_weights(
+    tmp_path: Path, evaluation_input: EvaluationInput, damage: str
+) -> None:
+    from uuid import UUID
+
+    from regimex.admin_contracts import PublicationSpec
+    from regimex.application.admin_computation import compute
+
+    payload, predictor, manifest = evaluation_input
+    inputs = payload["inputs"]
+    assert isinstance(inputs, dict)
+    records, model = inputs["reference_sets"], inputs["model"]
+    assert isinstance(records, list) and isinstance(records[0], dict) and isinstance(model, dict)
+    if damage == "owner":
+        records[0]["owner_id"] = "another-owner"
+    elif damage == "dataset":
+        records[0]["dataset_id"] = "another-dataset"
+    elif damage == "duplicate":
+        records.append(records[0])
+    elif damage == "missing":
+        records.clear()
+    elif damage == "runtime":
+        model["inference_policy_sha256"] = "b" * 64
+    else:
+        model["model_version_id"] = "another-version"
+        if damage == "publication":
+            payload["spec"] = PublicationSpec(
+                model_version_id=manifest.model_version_id,
+                evaluation_run_id=UUID(int=42),
+            ).model_dump(mode="json")
+    with patch(
+        "regimex.application.admin_computation.restore_predictor",
+        return_value=(predictor, manifest),
+    ) as restore:
+        with pytest.raises(ValueError):
+            compute(payload, tmp_path)
+        restore.assert_not_called()
+    assert not (tmp_path / "output").exists()
 
 
 def test_mixed_checkpoint_checks_source_alignment_before_selection() -> None:

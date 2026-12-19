@@ -16,7 +16,6 @@ from unittest.mock import DEFAULT, MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
-from pydantic import SecretStr
 
 pytest.importorskip("numpy")
 pytest.importorskip("sklearn")
@@ -24,6 +23,7 @@ psycopg = pytest.importorskip("psycopg")
 pytest.importorskip("procrastinate")
 pytest.importorskip("alembic")
 
+from support.admin_service import make_admin
 from test_application_training import source
 
 from regimex import __version__
@@ -47,7 +47,6 @@ from regimex.admin_contracts import (
 from regimex.application.admin_service import AdminService
 from regimex.application.benchmark_service import BenchmarkService
 from regimex.application.model_storage import materialize_bundle
-from regimex.application.service import AnalysisService
 from regimex.computation_worker import supervise_child
 from regimex.data_catalog import Partition, ReferencePayload, seal_reference_set
 from regimex.directions import (
@@ -60,13 +59,11 @@ from regimex.directions import (
 )
 from regimex.exports import ExportV2
 from regimex.external_evaluations import ExternalEvaluation
-from regimex.infrastructure.admin_repository import AdminRepository
 from regimex.infrastructure.database import DatabaseRepository
-from regimex.infrastructure.object_store import LocalObjectStore, ObjectCapacityError, ObjectInfo
+from regimex.infrastructure.object_store import ObjectCapacityError, ObjectInfo
 from regimex.infrastructure.resource_lifecycle import owner_payload_lock
 from regimex.market import VIRTUAL_BASE_ASSETS
 from regimex.model_registry import (
-    ArchitectureRegistry,
     InferenceRuntime,
     TrainingPolicy,
     TrainingRuntime,
@@ -80,37 +77,6 @@ from regimex.service_contracts import (
     ServiceError,
     SnapshotRecord,
 )
-from regimex.service_settings import ServiceSettings
-
-
-def make_admin(repository: DatabaseRepository, tmp_path: Path) -> AdminService:
-    settings = ServiceSettings(
-        database_dsn=SecretStr(repository._dsn),
-        database_schema=repository.schema,
-        object_root=tmp_path / "objects",
-        work_root=tmp_path / "work",
-        admin_time_budget_seconds=120,
-        admin_memory_budget_bytes=4 * 1024**3,
-        admin_scratch_budget_bytes=64 * 1024**2,
-    )
-    base = AnalysisService(
-        repository,
-        LocalObjectStore(
-            settings.object_root, max_object_bytes=16 * 1024**2, max_total_bytes=128 * 1024**2
-        ),
-        ArchitectureRegistry.discover(),
-        settings.work_root,
-        heartbeat_seconds=0.1,
-    )
-    administrative_repository = AdminRepository(repository)
-    benchmark = BenchmarkService(repository, administrative_repository, base.store, base.work_root)
-    return AdminService(
-        base,
-        administrative_repository,
-        settings,
-        authorize_selection=benchmark.authorize_selection,
-        authorize_final_evaluation=benchmark.authorize_final_evaluation,
-    )
 
 
 def benchmarks(admin: AdminService) -> BenchmarkService:

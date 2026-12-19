@@ -8,12 +8,14 @@ import numpy as np
 from pydantic import JsonValue
 
 from regimex.analysis_result import AnalysisResult, PredictionSequence
+from regimex.application.model_storage import validate_registered_model
 from regimex.contracts import MAX_INPUT_BYTES
 from regimex.directions import DIRECTION_NAMES
 from regimex.exports import ExportV2, export_content_sha256
 from regimex.model_bundles import ModelBundle, verify_model_bundle
 from regimex.model_contracts import LoadedPredictor, ModelBackend, ObservationInputs
 from regimex.model_registry import ArchitectureRegistry, InferenceRuntime, RegistryError
+from regimex.operations import ResolvedModel
 from regimex.probabilities import probabilities_valid
 from regimex.segmentation import DecoderGrid
 from regimex.service_contracts import AnalysisRecord, ModelRecord, SnapshotRecord
@@ -179,12 +181,10 @@ def compute(
         snapshot.snapshot_id != analysis.snapshot_id
         or analysis.operation.owner_id != snapshot.owner_id
         or snapshot.content_sha256 != export.content_sha256
-        or analysis.operation.model is None
-        or analysis.operation.model.model_version_id != model.model_version_id
-        or analysis.operation.model.bundle_sha256 != model.bundle_sha256
-        or analysis.operation.model.inference_policy_sha256 != model.inference_policy_sha256
+        or analysis.operation.model != ResolvedModel.from_record(model)
     ):
         raise ValueError("analysis input identities differ")
+    validate_registered_model(model)
     if resident is None:
         resident = ResidentPredictor()
     descriptor = resident.registry.get(model.architecture_id)
