@@ -22,11 +22,15 @@ from compare_tcn_widths import (
 from evaluation_receipts import open_evaluation, read_inventory
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan, SplitPolicy
-from regimex.application.training import SharedSelectionEvaluator, _references, observation_inputs
+from regimex.application.training import (
+    SharedSelectionEvaluator,
+    observation_inputs,
+    reference_intervals,
+)
 from regimex.backends.baseline import BaselineBackend
 from regimex.backends.tcn import TCNBackend
 from regimex.benchmark_contracts import dataset_identity_keys
-from regimex.data_catalog import DatasetManifest, _load_partition, content_hash
+from regimex.data_catalog import DatasetManifest, ReferencePartition, content_hash
 from regimex.directions import is_exchange_direction_policy
 from regimex.evaluation import paired_bootstrap
 from regimex.json_input import decode_json
@@ -200,9 +204,7 @@ def score_confirmation(output, development, exposure, models, plan):
         raise ValueError("Exposure inventory changed after the confirmation was opened")
     write(output / "independence.json", independence)
     refs, labels = corpus.references("validation", profile=PROFILE, policy=plan["reference_policy"])
-    samples = _load_partition(
-        corpus.dataset,
-        refs,
+    samples = ReferencePartition(corpus.dataset, refs).load(
         snapshot_reader=corpus.snapshot,
         reference_reader=lambda _, member: labels[member.source_namespace, member.snapshot_id],
     )
@@ -210,7 +212,7 @@ def score_confirmation(output, development, exposure, models, plan):
     if len(samples) != 64 or lengths.count(256) != 32 or lengths.count(512) != 32:
         raise ValueError("Unexpected confirmation cohort size or experiment lengths")
     inputs = observation_inputs(samples)
-    evaluator = SharedSelectionEvaluator(inputs, _references(samples), PROFILE, refs.kind)
+    evaluator = SharedSelectionEvaluator(inputs, reference_intervals(samples), PROFILE, refs.kind)
     scores, counts = {}, {}
     for name, model in models.items():
         report = evaluator.evaluate(model.predict(inputs, runtime=RUNTIME))

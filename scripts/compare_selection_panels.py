@@ -31,7 +31,7 @@ from confirm_training_populations import (
 from evaluation_receipts import open_evaluation
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
-from regimex.data_catalog import _load_partition, content_hash
+from regimex.data_catalog import ReferencePartition, content_hash
 from regimex.storage import output_directory
 
 ENSEMBLE = ("short-96", "short-192", "mixed-192")
@@ -184,9 +184,7 @@ def predictions(corpus, models, names):
     for partition in ("train", "validation", "test"):
         refs, labels = corpus.references(partition, profile=PROFILE)
         samples.extend(
-            _load_partition(
-                corpus.dataset,
-                refs,
+            ReferencePartition(corpus.dataset, refs).load(
                 snapshot_reader=corpus.snapshot,
                 reference_reader=lambda _, m, labels=labels: labels[
                     m.source_namespace, m.snapshot_id

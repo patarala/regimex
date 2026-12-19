@@ -15,7 +15,7 @@ from compare_temporal_architectures import evaluator, read
 from compare_training_populations import per_seed_history
 from refine_trend_pauses import PauseAnnotations, annotate_pauses
 
-from regimex.application.training import _references, observation_inputs
+from regimex.application.training import observation_inputs, reference_intervals
 from regimex.backends.tcn import TCNBackend, TCNPredictor, _validate_state
 from regimex.backends.tcn_update_records import UpdateHistoryRecord
 from regimex.data_catalog import DatasetManifest, LabeledSnapshot, SnapshotGrid
@@ -145,7 +145,7 @@ def fit(output: Path, populations: Path) -> None:
     original = np.concatenate(
         [
             dense_labels(intervals, info.step_count)
-            for intervals, info in zip(_references(data.train), training.info, strict=True)
+            for intervals, info in zip(reference_intervals(data.train), training.info, strict=True)
         ]
     )
     refined = refined_targets(corpus.dataset, data.train)

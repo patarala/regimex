@@ -15,7 +15,8 @@ from refine_trend_pauses import annotate_pauses, baseline_annotations
 
 from regimex.data_catalog import SnapshotGrid
 from regimex.directions import DIRECTION_NAMES, DirectionInterval
-from regimex.evaluation import IOU_THRESHOLD, dense_labels, matched_interval_indices
+from regimex.evaluation import dense_labels, matched_interval_indices
+from regimex.score_contracts import IOU_THRESHOLD
 from regimex.storage import digest, json_bytes, write_new_file
 
 MIXED_192 = "4ff45ca06aa65f3a5fddebb4045ecbb69617f286d4702d5ec67106e42c62e8f7"

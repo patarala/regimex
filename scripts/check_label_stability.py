@@ -15,7 +15,8 @@ from compare_tcn_widths import DATASET_SHA256, POPULATIONS, PROFILE, generate
 
 from regimex.data_catalog import SnapshotGrid
 from regimex.directions import DIRECTION_NAMES, DIRECTION_POLICY, DirectionAnnotations
-from regimex.evaluation import IOU_THRESHOLD, dense_labels, matched_interval_indices
+from regimex.evaluation import dense_labels, matched_interval_indices
+from regimex.score_contracts import IOU_THRESHOLD
 from regimex.segmentation import annotate
 
 SHORTER_THAN = 64

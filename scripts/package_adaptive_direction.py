@@ -16,8 +16,8 @@ from fit_pause_targets import DATASET
 
 from regimex.application.analysis_computation import snapshot_inputs
 from regimex.data_catalog import (
+    ReferencePartition,
     ReferencePayload,
-    _load_partition,
     analysis_profile_hash,
     content_hash,
     seal_dataset,
@@ -108,9 +108,7 @@ def references(corpus, parts, target, dataset):
         members.extend(labels.members)
         if target == "validation":
             validation_samples.extend(
-                _load_partition(
-                    corpus.dataset,
-                    labels,
+                ReferencePartition(corpus.dataset, labels).load(
                     snapshot_reader=corpus.snapshot,
                     reference_reader=lambda _, m, table=annotations: table[
                         m.source_namespace, m.snapshot_id

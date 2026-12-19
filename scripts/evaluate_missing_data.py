@@ -10,8 +10,8 @@ from pathlib import Path
 import numpy as np
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
-from regimex.application.admin_computation import _generation
 from regimex.application.analysis_computation import snapshot_inputs
+from regimex.application.dataset_generation import generate_dataset
 from regimex.backends.baseline import BaselineBackend
 from regimex.backends.tcn import TCNBackend
 from regimex.benchmark_contracts import dataset_identity_keys
@@ -124,7 +124,7 @@ def _prepare(output, bundles, history, policy):
         },
     }
     (output / "protocol.json").write_bytes(json_bytes(protocol))
-    generated = _generation(GENERATION, output, "incomplete-exports")
+    generated = generate_dataset(GENERATION, output, "incomplete-exports")
     dataset = DatasetManifest.for_modeling(json_bytes(generated["manifest"]))
     if dataset.content_sha256 != DATASET_SHA256:
         raise ValueError("Generated data differ from the recorded population")

@@ -22,8 +22,8 @@ from compare_profile_21 import (
 from pydantic import JsonValue, TypeAdapter
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
-from regimex.application.admin_computation import _generation
 from regimex.application.analysis_computation import snapshot_inputs
+from regimex.application.dataset_generation import generate_dataset
 from regimex.application.training import TrainingRequest, train_candidate
 from regimex.backends.tcn import TCNBackend, TCNPredictor
 from regimex.benchmark_contracts import dataset_identity_keys
@@ -145,7 +145,7 @@ def reserve(output: Path, history_path: Path | None, corpus: Corpus) -> None:
     for length in LENGTHS:
         dest = folder / str(length)
         dest.mkdir()
-        generated = _generation(
+        generated = generate_dataset(
             GenerationSpec(
                 dataset_id=f"tcn-slopes-{length}",
                 plan=RawGenerationPlan(

@@ -11,7 +11,7 @@ from pydantic import JsonValue
 from snapshot_locations import snapshot_locations
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan, SplitPolicy
-from regimex.application.admin_computation import _generation
+from regimex.application.dataset_generation import generate_dataset
 from regimex.application.training import (
     SharedSelectionEvaluator,
     TrainingRequest,
@@ -24,12 +24,12 @@ from regimex.data_catalog import (
     DatasetManifest,
     Partition,
     RawTrainingData,
+    ReferencePartition,
     ReferencePayload,
     ReferenceSet,
     SnapshotGrid,
     SnapshotMember,
     SourceSnapshot,
-    _load_partition,
     analysis_profile_hash,
     content_hash,
     create_reference_member,
@@ -98,7 +98,7 @@ def prepare(output, history):
                 seed=517031100 + length, train_fraction=0.5, validation_fraction=0.125
             ),
         )
-        result = _generation(spec, folder, "profile21-comparison")
+        result = generate_dataset(spec, folder, "profile21-comparison")
         dataset = DatasetManifest.for_modeling(json_bytes(result["manifest"]))
         datasets.extend(dataset.members)
         for member, snapshot in zip(dataset.members, result["snapshots"], strict=True):
@@ -292,7 +292,7 @@ def fit(output):
 
 
 def score(output):
-    from regimex.application.training import _references
+    from regimex.application.training import reference_intervals
     from regimex.backends.baseline import BaselineBackend
     from regimex.backends.tcn import TCNBackend
     from regimex.evaluation import paired_bootstrap
@@ -320,9 +320,7 @@ def score(output):
     }
     record(output / "opened.json", {"freeze_sha256": sha256(output / "freeze.json")})
     references, annotations = corpus.references("test", policy=plan["reference_policy"])
-    samples = _load_partition(
-        corpus.dataset,
-        references,
+    samples = ReferencePartition(corpus.dataset, references).load(
         snapshot_reader=corpus.snapshot,
         reference_reader=lambda _, m: annotations[m.source_namespace, m.snapshot_id],
     )
@@ -332,7 +330,9 @@ def score(output):
             s for s in samples if length is None or s.export.time_grid.step_count == length
         )
         inputs = observation_inputs(group)
-        evaluator = SharedSelectionEvaluator(inputs, _references(group), PROFILE, "automatic")
+        evaluator = SharedSelectionEvaluator(
+            inputs, reference_intervals(group), PROFILE, "automatic"
+        )
         metrics = {}
         counts = {}
         for name, model in models.items():

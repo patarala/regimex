@@ -25,7 +25,7 @@ from fit_pause_targets import DATASET
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
 from regimex.backends.tcn import TCNBackend
-from regimex.data_catalog import _load_partition, content_hash
+from regimex.data_catalog import ReferencePartition, content_hash
 from regimex.evaluation import dense_labels, probabilities_valid
 from regimex.storage import json_bytes, output_directory, write_new_file
 
@@ -143,9 +143,7 @@ def load_evaluation(corpus, partitions):
     for part in partitions:
         refs, labels = corpus.references(part, profile=PROFILE)
         samples.extend(
-            _load_partition(
-                corpus.dataset,
-                refs,
+            ReferencePartition(corpus.dataset, refs).load(
                 snapshot_reader=corpus.snapshot,
                 reference_reader=lambda _, member, table=labels: table[
                     member.source_namespace, member.snapshot_id

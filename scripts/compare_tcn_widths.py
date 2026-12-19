@@ -7,7 +7,7 @@ from statistics import mean
 from compare_profile_21 import REFERENCE_POLICY, RUNTIME, Corpus, sha256, software, write
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan, SplitPolicy
-from regimex.application.admin_computation import _generation
+from regimex.application.dataset_generation import generate_dataset
 from regimex.application.training import TrainingRequest, train_candidate
 from regimex.backends.baseline import BaselineBackend
 from regimex.backends.tcn import TCNBackend
@@ -76,7 +76,7 @@ def generate(
     for spec in populations:
         directory = output / spec.dataset_id
         directory.mkdir()
-        result = _generation(spec, directory, name)
+        result = generate_dataset(spec, directory, name)
         manifest = DatasetManifest.for_modeling(json_bytes(result["manifest"]))
         members.extend(manifest.members)
         for member, snapshot in zip(manifest.members, result["snapshots"], strict=True):

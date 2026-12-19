@@ -12,9 +12,9 @@ from compare_profile_21 import PROFILE, RUNTIME, Corpus
 from plotly.offline import get_plotlyjs
 from plotly.subplots import make_subplots
 
-from regimex.application.training import _references, observation_inputs
+from regimex.application.training import observation_inputs, reference_intervals
 from regimex.backends.tcn import TCNBackend
-from regimex.data_catalog import _load_partition
+from regimex.data_catalog import ReferencePartition
 from regimex.directions import DIRECTION_NAMES, is_exchange_direction_policy
 from regimex.evaluation import dense_labels
 from regimex.interval_errors import Outcome, sideways_evidence, sideways_intervals
@@ -215,9 +215,7 @@ def diagnose(corpus_path, output):
         or references.content_sha256 != manifest.training.validation_references.content_sha256
     ):
         raise ValueError("The model profile, dataset or validation reference digest differs")
-    samples = _load_partition(
-        corpus.dataset,
-        references,
+    samples = ReferencePartition(corpus.dataset, references).load(
         snapshot_reader=corpus.snapshot,
         reference_reader=lambda _, member: annotations[member.source_namespace, member.snapshot_id],
     )
@@ -228,7 +226,7 @@ def diagnose(corpus_path, output):
     sources = (sample for sample in samples for _ in sample.export.instruments)
     with output_directory(output) as folder:
         for sample, rows, expected in zip(
-            sources, inputs.observations, _references(samples), strict=True
+            sources, inputs.observations, reference_intervals(samples), strict=True
         ):
             scores = probabilities[offset : offset + len(rows)]
             actual = decode(scores, rows, model.analysis)

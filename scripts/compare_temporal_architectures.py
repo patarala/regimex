@@ -23,7 +23,11 @@ from confirm_tcn_widths import audit_population
 from temporal_candidates import CANDIDATES
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
-from regimex.application.training import SharedSelectionEvaluator, _references, observation_inputs
+from regimex.application.training import (
+    SharedSelectionEvaluator,
+    observation_inputs,
+    reference_intervals,
+)
 from regimex.backends.baseline import BaselineBackend
 from regimex.backends.tcn import (
     FEATURE_VERSION,
@@ -32,7 +36,7 @@ from regimex.backends.tcn import (
     fit_preprocessing,
     prepare_observations,
 )
-from regimex.data_catalog import _load_partition, content_hash
+from regimex.data_catalog import ReferencePartition, content_hash
 from regimex.evaluation import (
     _metrics,
     _point_counts,
@@ -127,7 +131,7 @@ def checked_plan(output):
 
 def evaluator(samples):
     return SharedSelectionEvaluator(
-        observation_inputs(samples), _references(samples), PROFILE, "automatic"
+        observation_inputs(samples), reference_intervals(samples), PROFILE, "automatic"
     )
 
 
@@ -280,7 +284,7 @@ def fit(output, development):
     data = training_data(development)
     validation = evaluator(data.validation)
     inputs = observation_inputs(data.train)
-    refs = _references(data.train)
+    refs = reference_intervals(data.train)
     targets = np.concatenate(
         [dense_labels(ref, info.step_count) for ref, info in zip(refs, inputs.info, strict=True)]
     )
@@ -406,9 +410,7 @@ def score(output, development):
     for partition in ("train", "validation", "test"):
         references, labels = holdout.references(partition, profile=PROFILE, policy=REFERENCE_POLICY)
         samples.extend(
-            _load_partition(
-                holdout.dataset,
-                references,
+            ReferencePartition(holdout.dataset, references).load(
                 snapshot_reader=holdout.snapshot,
                 reference_reader=lambda _, m, annotations=labels: annotations[
                     m.source_namespace, m.snapshot_id

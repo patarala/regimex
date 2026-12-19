@@ -20,8 +20,8 @@ from compare_profile_21 import (
 from evaluate_missing_data import dense_states, prepare_masked_members, registered_views
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
-from regimex.application.admin_computation import _generation
 from regimex.application.analysis_computation import snapshot_inputs
+from regimex.application.dataset_generation import generate_dataset
 from regimex.application.training import train_candidate
 from regimex.backends.baseline import BaselineBackend
 from regimex.benchmark_contracts import dataset_identity_keys
@@ -307,7 +307,7 @@ def score(corpus, output, history):
     }
     folder = output / "final"
     folder.mkdir()
-    generated = _generation(GENERATION, folder, "baseline-context")
+    generated = generate_dataset(GENERATION, folder, "baseline-context")
     dataset = DatasetManifest.for_modeling(json_bytes(generated["manifest"]))
     paths = [folder / item["path"] for item in generated["snapshots"]]
     variants = prepare_masked_members(paths, dataset.members, scenarios=(GAP,))

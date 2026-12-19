@@ -31,7 +31,7 @@ from pydantic import TypeAdapter
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
 from regimex.backends.tcn import TCNBackend
-from regimex.data_catalog import DatasetManifest, _load_partition, content_hash
+from regimex.data_catalog import DatasetManifest, ReferencePartition, content_hash
 from regimex.model_registry import TCNParameters
 from regimex.storage import json_bytes, output_directory, write_new_file
 
@@ -240,9 +240,7 @@ def score(output: Path) -> None:
         )
         digests[partition] = references.content_sha256
         samples.extend(
-            _load_partition(
-                holdout.dataset,
-                references,
+            ReferencePartition(holdout.dataset, references).load(
                 snapshot_reader=holdout.snapshot,
                 reference_reader=lambda _, m, annotations=labels: annotations[
                     m.source_namespace, m.snapshot_id

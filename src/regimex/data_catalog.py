@@ -624,8 +624,10 @@ class ReferencePartition:
         *,
         snapshot_reader: SnapshotLoader,
         reference_reader: Callable[[ReferenceSet, ReferenceMember], DirectionAnnotations],
-        checks: SnapshotValidation,
+        checks: SnapshotValidation | None = None,
     ) -> tuple[LabeledSnapshot, ...]:
+        if checks is None:
+            checks = SnapshotValidation()
         result = []
         references = self.references
         for member, reference_member in zip(self.members, references.members, strict=True):
