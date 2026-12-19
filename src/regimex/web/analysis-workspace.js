@@ -1,5 +1,6 @@
 import {createModels} from "./models.js";
 import {createHistory} from "./history.js";
+import "./plotly-cache.js";
 import {createComparison} from "./comparison.js";
 import {createAnalysis} from "./analysis.js";
 import {createStorage} from "./storage.js";

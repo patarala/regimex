@@ -117,9 +117,12 @@ See the [integration contract](integration.md).
 
 **Offline reports.** The browser workspace reads jobs and history from the API.
 A downloaded HTML report carries the observations, predictions and plotting
-code it needs. The in-app preview can reuse a cached copy of Plotly when its
-bytes match the version embedded in the report. The CLI can also build a report
-directory from matching exports and saved results. See [using reports](usage.md#read-a-report).
+code it needs. Each in-app preview runs in a separate sandbox. The workspace
+fetches the matching public Plotly library without credentials and shares it
+with the report over a message channel. The report checks the library against
+its own integrity hash and can load it directly if the workspace is unavailable.
+Reports with a different library keep their embedded copy. The CLI can also
+build a [report directory](usage.md#read-a-report) from matching exports and results.
 
 ## Scaling Regimex
 

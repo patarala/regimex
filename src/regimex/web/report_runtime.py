@@ -40,8 +40,13 @@ def preview_html(document: bytes) -> bytes:
     runtime = plot_runtime()
     if runtime is None:
         return document
-    opening = b"\n<script>"
+    opening = b'\n<script id="plotly-runtime">'
     start = document.find(opening)
+    shared = start >= 0
+    if not shared:
+        # Older reports expect Plotly to be available synchronously.
+        opening = b"\n<script>"
+        start = document.find(opening)
     if start < 0:
         return document
     body = start + len(opening)
@@ -50,8 +55,10 @@ def preview_html(document: bytes) -> bytes:
     if not document.startswith(runtime.script, body) or not document.startswith(b"</script>", end):
         return document
     tag = (
-        f'\n<script src="/assets/plotly/{runtime.digest}.js" '
-        f'integrity="{runtime.integrity}" crossorigin="anonymous">'
+        f'<script src="/assets/plotly/{runtime.digest}.js" '
+        f'integrity="{runtime.integrity}" crossorigin="anonymous"></script>'
     ).encode("ascii")
+    if shared:
+        tag = b'<template id="plotly-runtime">' + tag + b"</template>"
     source = memoryview(document)
-    return b"".join((source[:start], tag, source[end:]))
+    return b"".join((source[:start], b"\n", tag, source[end + len(b"</script>") :]))

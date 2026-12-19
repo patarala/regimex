@@ -52,14 +52,20 @@ def test_two_sandboxed_previews_share_one_plotting_runtime(browser: Any) -> None
     assert runtime is not None and len(saved) - len(preview) > 0.99 * len(runtime.script)
     app = FastAPI()
     install_web_routes(app)
-    transfers: list[str] = []
+    transfers: list[tuple[str, str | None, str | None]] = []
 
     @app.middleware("http")
     async def count_assets(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         if request.url.path.startswith("/assets/plotly/"):
-            transfers.append(request.url.path)
+            transfers.append(
+                (
+                    request.url.path,
+                    request.headers.get("cookie"),
+                    request.headers.get("sec-fetch-dest"),
+                )
+            )
         return await call_next(request)
 
     @app.get("/preview/{analysis}")
@@ -68,11 +74,17 @@ def test_two_sandboxed_previews_share_one_plotting_runtime(browser: Any) -> None
 
     @app.get("/history")
     def history() -> HTMLResponse:
-        return HTMLResponse('<iframe sandbox="allow-scripts allow-downloads"></iframe>')
+        return HTMLResponse(
+            '<script type="module" src="/assets/plotly-cache.js"></script>'
+            '<iframe id="report-preview" sandbox="allow-scripts allow-downloads"></iframe>'
+        )
 
     with tcp_server(lambda origin: app) as server:
         page = browser.new_page()
         try:
+            page.context.add_cookies(
+                [{"name": "session", "value": "private", "url": server.origin}]
+            )
             page.goto(server.origin + "/history")
             for report in ("first", "second"):
                 url = server.origin + "/preview/" + report
@@ -113,7 +125,62 @@ def test_two_sandboxed_previews_share_one_plotting_runtime(browser: Any) -> None
                     101,
                     102,
                 ]
-            assert transfers == [f"/assets/plotly/{runtime.digest}.js"]
+            assert transfers == [(f"/assets/plotly/{runtime.digest}.js", None, "empty")]
+        finally:
+            page.close()
+
+
+@pytest.mark.parametrize("host", ["direct", "older-workspace", "damaged-cache"])
+def test_preview_can_load_verified_plots_without_a_working_parent_cache(
+    browser: Any, host: str
+) -> None:
+    pytest.importorskip("fastapi")
+    pytest.importorskip("uvicorn")
+    from fastapi import FastAPI, Response
+    from fastapi.responses import HTMLResponse
+    from support.tcp_server import tcp_server
+    from test_analysis_report import digest, report_inputs
+
+    from regimex.api import _html_report
+    from regimex.application.report import render_analysis_report
+    from regimex.web import install_web_routes
+    from regimex.web.report_runtime import preview_html
+
+    export, result = report_inputs()
+    report = render_analysis_report(export, result, result_sha256=digest(result))
+    app = FastAPI()
+    install_web_routes(app)
+
+    @app.get("/preview")
+    def serve() -> Response:
+        return _html_report(preview_html(report.html))
+
+    @app.get("/container")
+    def container() -> HTMLResponse:
+        script = ""
+        if host == "damaged-cache":
+            script = """<script>
+              window.addEventListener("message", event => {
+                if (event.data?.type !== "regimex-plotly") return;
+                document.body.dataset.answered = "true";
+                event.ports[0].postMessage(new Blob(
+                  ["window.unverified = true"], {type: "text/javascript"}
+                ));
+              });
+            </script>"""
+        return HTMLResponse(script + '<iframe src="/preview" sandbox="allow-scripts"></iframe>')
+
+    with tcp_server(lambda _: app) as server:
+        page = browser.new_page()
+        try:
+            page.goto(server.origin + ("/preview" if host == "direct" else "/container"))
+            frame = page.frame(url=server.origin + "/preview")
+            assert frame is not None
+            frame.locator("#price .main-svg").first.wait_for()
+            if host == "damaged-cache":
+                assert page.locator("body").get_attribute("data-answered") == "true"
+            assert frame.evaluate("window.unverified") is None
+            assert frame.evaluate("window.origin") == "null"
         finally:
             page.close()
 

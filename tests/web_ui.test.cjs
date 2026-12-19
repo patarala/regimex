@@ -87,6 +87,43 @@ async function loadWorkspace(context, entryFile = "app.js") {
   return entry.namespace;
 }
 
+test("only the current report can request a public library and failed fetches are retried", async () => {
+  const window = new Element();
+  const frame = {contentWindow: {}};
+  const calls = [];
+  const blob = new Blob(["verified"]);
+  const fetch = async (url, options) => {
+    calls.push({url, options});
+    return {ok: calls.length > 1, blob: async () => blob};
+  };
+  await loadWorkspace({window, document: {getElementById: () => frame}, fetch, atob, AbortSignal}, "plotly-cache.js");
+  const integrity = "sha256-" + "A".repeat(43) + "=";
+  const data = {type: "regimex-plotly", integrity};
+  async function ask(changes = {}) {
+    const messages = [];
+    const port = {postMessage: value => messages.push(value), close() {}};
+    await window.emit("message", {origin: "null", source: frame.contentWindow, data, ports: [port], ...changes});
+    return messages;
+  }
+  assert.deepEqual(await ask({origin: "https://regimex.test"}), []);
+  assert.deepEqual(await ask({source: {}}), []);
+  assert.deepEqual(await ask({data: {...data, integrity: "invalid"}}), []);
+  assert.deepEqual(await ask({ports: []}), []);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await ask(), ["loading", null]);
+  const expected = ["loading", blob];
+  assert.deepEqual(await Promise.all([ask(), ask()]), [expected, expected]);
+  assert.deepEqual(await ask(), expected);
+  assert.equal(calls.length, 2);
+  for (const {url, options} of calls) {
+    assert.equal(url, "/assets/plotly/" + "0".repeat(64) + ".js");
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.integrity, integrity);
+    assert.equal(options.mode, "same-origin");
+    assert.equal(options.redirect, "error");
+  }
+});
+
 test("short labels with the same prefix and suffix still submit the exact choice", async () => {
   const document = {createElement: () => new Element()};
   const {choiceOptions} = await loadWorkspace({document}, "choices.js");
@@ -2369,7 +2406,8 @@ test("an earlier session's diagnostics cannot overwrite a new session", async ()
 });
 
 function reportScript(name) {
-  return ["report-theme.js", "plot-colors.js", "instrument-timeline.js", "report-time.js", "trend-pauses.js", name]
+  const plots = name === "analysis-report.js" ? ["preview-plots.js"] : [];
+  return ["report-theme.js", "plot-colors.js", "instrument-timeline.js", "report-time.js", "trend-pauses.js", ...plots, name]
     .map((script) => fs.readFileSync(path.join(root, "src/regimex/templates", script), "utf8"))
     .join("\n");
 }

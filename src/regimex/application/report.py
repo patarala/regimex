@@ -289,6 +289,7 @@ def _render_report(
         "instrument-timeline.js",
         "report-time.js",
         "trend-pauses.js",
+        "preview-plots.js",
         "analysis-report.js",
     )
     # Row order is part of the export digest. Use instrument indexes so long

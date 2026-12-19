@@ -354,9 +354,21 @@ def test_preview_preserves_documents_with_other_or_unavailable_runtimes(
     for document in (b"no chart", b"\n<script>older</script>", b"\n<script>local-extra</script>"):
         assert report_runtime.preview_html(document) is document
     document = b"\n<script>local</script>"
-    assert b"/assets/plotly/digest.js" in report_runtime.preview_html(document)
+    tag = (
+        b'<script src="/assets/plotly/digest.js" integrity="integrity" '
+        b'crossorigin="anonymous"></script>'
+    )
+    assert report_runtime.preview_html(document) == b"\n" + tag
+    shared = b'\n<script id="plotly-runtime">local</script><script>report()</script>'
+    assert report_runtime.preview_html(shared) == (
+        b'\n<template id="plotly-runtime">' + tag + b"</template><script>report()</script>"
+    )
+    for different in (b"other", b"local-extra"):
+        changed = shared.replace(b"local", different)
+        assert report_runtime.preview_html(changed) is changed
     monkeypatch.setattr(report_runtime, "plot_runtime", lambda: None)
     assert report_runtime.preview_html(document) is document
+    assert report_runtime.preview_html(shared) is shared
 
 
 def test_unchanged_browser_module_revalidation_reuses_bytes(

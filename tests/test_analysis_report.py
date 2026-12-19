@@ -282,7 +282,7 @@ def test_report_is_offline_escaped_and_preserves_original_zero_and_missing_value
     rendered = render_analysis_report(export, result, result_sha256=digest(result))
     document = rendered.html.decode()
     assert len(rendered.html) <= MAX_REPORT_BYTES
-    assert rendered.renderer_version == "analysis-html/3.14"
+    assert rendered.renderer_version == "analysis-html/3.15"
     assert '<footer class="provenance"' in document
     assert "Reading the plots" not in document and '<pre id="provenance"' not in document
     assert "whole requested completed snapshot" in document
@@ -295,7 +295,7 @@ def test_report_is_offline_escaped_and_preserves_original_zero_and_missing_value
         license_text = distribution(package).read_text(filename)
         assert license_text and license_text in notices[1]
     plotly_js = Path(str(distribution("plotly").locate_file("plotly/package_data/plotly.min.js")))
-    assert b"<script>" + plotly_js.read_bytes() + b"</script>" in rendered.html
+    assert b'<script id="plotly-runtime">' + plotly_js.read_bytes() + b"</script>" in rendered.html
     payload = embedded_data(rendered.html)
     sequences = payload["sequences"]
     assert isinstance(sequences, list)

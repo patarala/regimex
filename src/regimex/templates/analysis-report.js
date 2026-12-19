@@ -1,6 +1,7 @@
 "use strict";
 (() => {
   const $ = (id) => document.getElementById(id);
+  const plots = loadPreviewPlots();
   const packedJSON = $("analysis-data").textContent;
   const packed = JSON.parse(packedJSON);
   const fields = packed.observation_fields;
@@ -283,9 +284,11 @@
     quotes.disabled = $("reset").disabled = true;
     $("plot-error").textContent = "Charts unavailable. Open Observation values by step to inspect the data.";
   }
-  function refresh() {
+  async function refresh() {
     const current = ++generation;
     $("plot-error").hidden = true;
+    await plots;
+    if (current !== generation) return;
     if (typeof Plotly === "undefined") return failed();
     draw(current).catch(() => { if (current === generation) failed(); });
   }
