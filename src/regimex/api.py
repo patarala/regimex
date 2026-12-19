@@ -7,7 +7,7 @@ backend, probe computation dependencies, fit a model, or accept local file paths
 import asyncio
 from collections.abc import Iterator
 from io import BytesIO
-from typing import TYPE_CHECKING, Annotated, Any, Literal, NotRequired, Protocol, TypedDict
+from typing import TYPE_CHECKING, Annotated, Any, NotRequired, Protocol, TypedDict
 from uuid import UUID
 from zipfile import ZIP_STORED, ZipFile
 
@@ -18,7 +18,7 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from psycopg import Error as DatabaseError
-from pydantic import AwareDatetime, BaseModel, JsonValue, TypeAdapter
+from pydantic import BaseModel, JsonValue, TypeAdapter
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Lifespan, Message, Receive, Scope, Send
 
@@ -27,16 +27,34 @@ from regimex.access_contracts import IntegrationConnectionView
 from regimex.analysis_result import AnalysisResult
 from regimex.api_operations import OperationView as OperationView
 from regimex.api_operations import submission_source
+from regimex.api_workspace import (
+    AnalysisIntakeView,
+    AnalysisPage,
+    ExperimentPage,
+    ModelPage,
+    ModelView,
+    WorkspaceView,
+    analysis_view,
+    experiment_view,
+    model_view,
+    snapshot_view,
+    workspace_view,
+)
+from regimex.api_workspace import (
+    AnalysisView as AnalysisView,
+)
+from regimex.api_workspace import (
+    SnapshotView as SnapshotView,
+)
 from regimex.application.integration_access import authorize_request, required_scopes
 from regimex.application.service import snapshot_bytes
 from regimex.application.snapshot_upload import SnapshotUpload
 from regimex.auth_contracts import MAX_LOGIN_BYTES, ExternalIdentifier
 from regimex.contracts import MAX_INPUT_BYTES, Identifier, StrictModel
-from regimex.deletion_api import DeletionAPIService, DeletionPage, install_deletion_routes
+from regimex.deletion_api import DeletionAPIService, install_deletion_routes
 from regimex.diagnostic_contracts import QueueStatus
 from regimex.exports import ExportV2
 from regimex.history_contracts import (
-    ExperimentMetadata,
     ExperimentName,
     ExperimentNameUpdate,
     ExperimentSummary,
@@ -49,7 +67,6 @@ from regimex.model_registry import ArchitectureInfo, canonical_architecture_id
 from regimex.operations import (
     LaunchSource,
     Operation,
-    Sha256,
 )
 from regimex.service_contracts import (
     AnalysisSummary,
@@ -177,77 +194,6 @@ class ValidationResult(StrictModel):
     source_snapshot_id: str
     step_count: int
     instrument_ids: tuple[str, ...]
-
-
-class SnapshotView(StrictModel):
-    snapshot_id: UUID
-    source_id: str
-    run_id: str
-    source_snapshot_id: str
-    content_sha256: str
-    created_at: AwareDatetime
-    export_url: str
-
-
-class AnalysisView(StrictModel):
-    analysis_id: UUID
-    snapshot_id: UUID
-    snapshot_sha256: Sha256
-    source_id: Identifier
-    run_id: Identifier
-    source_snapshot_id: Identifier
-    instrument_ids: tuple[Identifier, ...] = ()
-    step_count: int | None = None
-    job: OperationView
-    result_url: str
-    result_available: bool
-    report_url: str
-    report_available: bool = False
-    polling_url: str
-
-
-class AnalysisIntakeView(StrictModel):
-    snapshot: SnapshotView
-    analysis: AnalysisView
-
-
-class AnalysisPage(StrictModel):
-    items: tuple[AnalysisView, ...]
-    limit: int
-    offset: int
-
-
-class ExperimentView(ExperimentMetadata):
-    latest_analysis: AnalysisView | None
-
-
-class ExperimentPage(StrictModel):
-    items: tuple[ExperimentView, ...]
-    limit: int
-    offset: int
-
-
-class ModelView(StrictModel):
-    model_version_id: str
-    architecture_id: str
-    bundle_sha256: str
-    inference_policy_sha256: str
-    quality_status: Literal["validation_only"]
-    created_at: AwareDatetime
-
-
-class ModelPage(StrictModel):
-    items: tuple[ModelView, ...]
-    limit: int
-    offset: int
-    active_model_version_id: str | None = None
-
-
-class WorkspaceView(StrictModel):
-    experiments: ExperimentPage
-    models: ModelPage
-    storage: StorageUsage
-    deletions: DeletionPage
 
 
 class ArchitecturePage(StrictModel):
@@ -506,59 +452,6 @@ class BoundedJSONBody:
             return await receive()
 
         await self.app(scope, replay, send)
-
-
-def _snapshot(record: SnapshotRecord, *, prefix: str = "/api/v1") -> SnapshotView:
-    return SnapshotView(
-        snapshot_id=record.snapshot_id,
-        source_id=record.source_id,
-        run_id=record.run_id,
-        source_snapshot_id=record.source_snapshot_id,
-        content_sha256=record.content_sha256,
-        created_at=record.created_at,
-        export_url=f"{prefix}/snapshots/{record.snapshot_id}/export",
-    )
-
-
-def _analysis(record: AnalysisSummary, *, prefix: str = "/api/v1") -> AnalysisView:
-    return AnalysisView(
-        analysis_id=record.analysis_id,
-        snapshot_id=record.snapshot_id,
-        snapshot_sha256=record.snapshot_sha256,
-        source_id=record.source_id,
-        run_id=record.run_id,
-        source_snapshot_id=record.source_snapshot_id,
-        instrument_ids=record.instrument_ids,
-        step_count=record.step_count,
-        job=OperationView.from_operation(record.operation, prefix=prefix),
-        result_url=f"{prefix}/analyses/{record.analysis_id}/result",
-        result_available=record.result_available,
-        report_url=f"{prefix}/analyses/{record.analysis_id}/report",
-        report_available=record.report_available,
-        polling_url=f"{prefix}/analyses/{record.analysis_id}",
-    )
-
-
-def _experiment(item: ExperimentSummary, *, prefix: str) -> ExperimentView:
-    return ExperimentView.model_validate(
-        {
-            **item.model_dump(exclude={"latest_analysis"}),
-            "latest_analysis": (
-                _analysis(item.latest_analysis, prefix=prefix) if item.latest_analysis else None
-            ),
-        }
-    )
-
-
-def _model(record: ModelRecord) -> ModelView:
-    return ModelView(
-        model_version_id=record.model_version_id,
-        architecture_id=canonical_architecture_id(record.architecture_id),
-        bundle_sha256=record.bundle_sha256,
-        inference_policy_sha256=record.inference_policy_sha256,
-        quality_status=record.quality_status,
-        created_at=record.created_at,
-    )
 
 
 def _prefix(identity: Principal) -> str:
@@ -839,11 +732,11 @@ def create_app(
     def create_snapshot(identity: Identity, export: Upload, response: Response) -> SnapshotView:
         record = service.create_snapshot(identity, export)
         response.headers["Location"] = f"{_prefix(identity)}/snapshots/{record.snapshot_id}"
-        return _snapshot(record, prefix=_prefix(identity))
+        return snapshot_view(record, prefix=_prefix(identity))
 
     @app.get("/api/v1/snapshots/{snapshot_id}")
     def get_snapshot(snapshot_id: UUID, identity: Identity) -> SnapshotView:
-        return _snapshot(service.get_snapshot(identity, snapshot_id), prefix=_prefix(identity))
+        return snapshot_view(service.get_snapshot(identity, snapshot_id), prefix=_prefix(identity))
 
     @app.get("/api/v1/snapshots/{snapshot_id}/export")
     def download_snapshot(snapshot_id: UUID, identity: Identity, response: Response) -> ExportV2:
@@ -867,7 +760,7 @@ def create_app(
         )
         request.state.operation_id = record.operation.operation_id
         response.headers["Location"] = f"{_prefix(identity)}/analyses/{record.analysis_id}"
-        return _analysis(record, prefix=_prefix(identity))
+        return analysis_view(record, prefix=_prefix(identity))
 
     @app.get("/api/v1/analyses")
     def list_analyses(
@@ -880,7 +773,7 @@ def create_app(
     ) -> AnalysisPage:
         return AnalysisPage(
             items=tuple(
-                _analysis(item, prefix=_prefix(identity))
+                analysis_view(item, prefix=_prefix(identity))
                 for item in service.list_analysis_summaries(
                     identity, limit=limit, offset=offset, q=q, state=state, snapshot_id=snapshot_id
                 )
@@ -899,7 +792,7 @@ def create_app(
     ) -> ExperimentPage:
         items = service.list_experiments(identity, limit=limit, offset=offset, q=q, state=state)
         return ExperimentPage(
-            items=tuple(_experiment(item, prefix=_prefix(identity)) for item in items),
+            items=tuple(experiment_view(item, prefix=_prefix(identity)) for item in items),
             limit=limit,
             offset=offset,
         )
@@ -915,7 +808,7 @@ def create_app(
 
     @app.get("/api/v1/analyses/{analysis_id}")
     def get_analysis(analysis_id: UUID, identity: Identity) -> AnalysisView:
-        return _analysis(
+        return analysis_view(
             service.get_analysis_summary(identity, analysis_id), prefix=_prefix(identity)
         )
 
@@ -987,7 +880,7 @@ def create_app(
             identity, limit=limit, offset=offset, published_only=published_only
         )
         return ModelPage(
-            items=tuple(_model(item) for item in items),
+            items=tuple(model_view(item) for item in items),
             limit=limit,
             offset=offset,
             active_model_version_id=active,
@@ -996,7 +889,7 @@ def create_app(
     @app.get("/api/v1/model-versions/resolve")
     @app.get("/api/v1/models/{model_version_id}")
     def get_model(model_version_id: RegistryIdentifier, identity: Identity) -> ModelView:
-        return _model(service.get_model(identity, model_version_id))
+        return model_view(service.get_model(identity, model_version_id))
 
     @app.get("/api/v1/architectures")
     def list_architectures(
@@ -1021,23 +914,7 @@ def create_app(
             """Load the first Analyses pages together for a user or an administrator."""
             limits = WorkspaceLimits()
             summary = service.workspace(identity, limits)
-            return WorkspaceView(
-                experiments=ExperimentPage(
-                    items=tuple(
-                        _experiment(item, prefix=_prefix(identity)) for item in summary.experiments
-                    ),
-                    limit=limits.experiments,
-                    offset=0,
-                ),
-                models=ModelPage(
-                    items=tuple(_model(item) for item in summary.models),
-                    active_model_version_id=summary.active_model_version_id,
-                    limit=limits.models,
-                    offset=0,
-                ),
-                storage=summary.storage,
-                deletions=DeletionPage(items=summary.deletions, limit=limits.deletions, offset=0),
-            )
+            return workspace_view(summary, limits, prefix=_prefix(identity))
 
     if admin_service is not None:
         from regimex.admin_api import install_admin_routes
@@ -1077,10 +954,10 @@ def create_app(
             )
             request.state.operation_id = record.operation.operation_id
             prefix = _prefix(identity)
-            analysis = _analysis(record, prefix=prefix)
+            analysis = analysis_view(record, prefix=prefix)
             response.headers["Location"] = analysis.polling_url
             return AnalysisIntakeView(
-                snapshot=_snapshot(snapshot, prefix=prefix), analysis=analysis
+                snapshot=snapshot_view(snapshot, prefix=prefix), analysis=analysis
             )
 
         @app.get(
@@ -1110,7 +987,7 @@ def create_app(
                     404,
                 )
             analysis = json_bytes(
-                _analysis(summary, prefix=_prefix(identity)).model_dump(mode="json")
+                analysis_view(summary, prefix=_prefix(identity)).model_dump(mode="json")
             )
             if len(analysis) > 128 * 1024:
                 raise ObjectIntegrityError("analysis metadata exceeds the delivery limit")
