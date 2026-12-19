@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -25,14 +26,25 @@ pytest.importorskip("procrastinate")
 
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
+from support.recovery_fixture import (
+    DatabaseFactory,
+    RecoveryArchive,
+    RecoverySource,
+    analysis_service,
+    local,
+    make_source,
+    stopped,
+)
+from support.recovery_fixture import databases as databases
+from support.recovery_fixture import minimal as minimal
+from support.recovery_fixture import tools as tools
 from test_object_store_contract import cleanup_owned_test_prefix, s3_configuration
 
 from regimex.application import recovery, recovery_objects
-from regimex.application.service import AnalysisService
 from regimex.directions import DEFAULT_ANALYSIS_PROFILE
 from regimex.exports import ExportPayloadV2, ExportV2, seal_export
 from regimex.infrastructure.database import DatabaseRepository
-from regimex.infrastructure.maintenance import Connection, ServicesStoppedAttestation
+from regimex.infrastructure.maintenance import Connection
 from regimex.infrastructure.object_store import (
     LocalObjectStore,
     ObjectInfo,
@@ -40,120 +52,34 @@ from regimex.infrastructure.object_store import (
     ObjectStore,
 )
 from regimex.infrastructure.s3_object_store import S3ObjectStore
-from regimex.model_registry import ArchitectureRegistry
 from regimex.recovery_contracts import BackupResult, PostgresTools, RecoveryLimits, RestoreReceipt
 from regimex.service_contracts import Conflict, ServiceError
 from regimex.storage import digest, json_bytes
 
-DatabaseFactory = Callable[[str], DatabaseRepository]
-
-
-def stopped() -> ServicesStoppedAttestation:
-    return ServicesStoppedAttestation(
-        stopped_at=datetime.now(UTC),
-        statement="This test owns the disposable database/store; every service process is stopped.",
-        api_stopped=True,
-        analysis_workers_stopped=True,
-        administrative_workers_stopped=True,
-        maintenance_stopped=True,
-        garbage_collection_stopped=True,
-        exclusive_object_access=True,
-    )
-
-
-def local(root: Path) -> LocalObjectStore:
-    return LocalObjectStore(root, max_object_bytes=16 * 1024**2, max_total_bytes=128 * 1024**2)
-
-
-def analysis_service(
-    database: DatabaseRepository, store: ObjectStore, root: Path
-) -> AnalysisService:
-    return AnalysisService(database, store, ArchitectureRegistry.discover(), root)
-
 
 @pytest.fixture(scope="module")
-def tools() -> PostgresTools:
-    try:
-        return PostgresTools.discover()
-    except ValueError, FileNotFoundError:
-        pytest.skip(
-            "offline recovery tests need matching PGDUMP_BIN/PGRESTORE_BIN or tools on PATH"
-        )
-
-
-@pytest.fixture(scope="module")
-def databases() -> Iterator[DatabaseFactory]:
-    maintenance = os.environ.get("REGIMEX_TEST_DATABASE_DSN")
-    if not maintenance:
-        pytest.skip(
-            "set REGIMEX_TEST_DATABASE_DSN to a disposable PostgreSQL cluster with CREATEDB"
-        )
-    created = []
-
-    def create(schema: str = "public") -> DatabaseRepository:
-        name = "regimex_recovery_" + uuid4().hex
-        with psycopg.connect(maintenance, autocommit=True) as connection:
-            try:
-                connection.execute(
-                    sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(name))
-                )
-            except psycopg.errors.InsufficientPrivilege:
-                pytest.skip("offline restore needs CREATEDB on the disposable test cluster")
-        created.append(name)
-        return DatabaseRepository(make_conninfo(maintenance, dbname=name), schema=schema)
-
-    try:
-        yield create
-    finally:
-        with psycopg.connect(maintenance, autocommit=True) as connection:
-            for name in reversed(created):
-                connection.execute(
-                    sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name))
-                )
-
-
-@dataclass
-class MinimalBackup:
-    source: DatabaseRepository
-    service: AnalysisService
-    store: LocalObjectStore
-    directory: Path
-    backup: BackupResult
-    snapshot_id: UUID
-    token: str = field(repr=False)
+def archive_template(
+    databases: DatabaseFactory, tools: PostgresTools, tmp_path_factory: pytest.TempPathFactory
+) -> RecoveryArchive:
+    root = tmp_path_factory.mktemp("recovery-template")
+    return make_source(databases, root).archive(root / "backup", tools)
 
 
 @pytest.fixture
-def minimal(databases: DatabaseFactory, tools: PostgresTools, tmp_path: Path) -> MinimalBackup:
-    database = databases("recovery_scope")
-    database.migrate()
-    store = local(tmp_path / "source-objects")
-    service = analysis_service(database, store, tmp_path / "source-work")
-    token = database.create_token("recovery-user", "user")
-    export = ExportV2.model_validate_json(
-        (Path(__file__).parent / "fixtures/experiment-v2.json").read_bytes()
-    )
-    snapshot = service.create_snapshot(database.authenticate(token), export)
-    directory = tmp_path / "backup"
-    result = recovery.backup_service(
-        SecretStr(database._dsn),
-        database.schema,
-        store,
-        directory,
-        tools=tools,
-        attestation=stopped(),
-    )
-    return MinimalBackup(database, service, store, directory, result, snapshot.snapshot_id, token)
+def archive(archive_template: RecoveryArchive, tmp_path: Path) -> RecoveryArchive:
+    # Corruption tests overwrite individual files, so each restore needs its own copy.
+    directory = shutil.copytree(archive_template.directory, tmp_path / "backup")
+    return RecoveryArchive(directory, archive_template.result)
 
 
 def restore(
-    minimal: MinimalBackup, target: DatabaseRepository, store: ObjectStore, tools: PostgresTools
+    archive: RecoveryArchive, target: DatabaseRepository, store: ObjectStore, tools: PostgresTools
 ) -> RestoreReceipt:
     return recovery.restore_service(
         SecretStr(target._dsn),
         store,
-        minimal.directory,
-        expected_manifest_sha256=minimal.backup.manifest_sha256,
+        archive.directory,
+        expected_manifest_sha256=archive.result.manifest_sha256,
         tools=tools,
         attestation=stopped(),
     )
@@ -269,14 +195,15 @@ def test_recovery_preserves_external_training_provenance_and_metrics(
 
 
 def test_custom_schema_recovery_preserves_identity_and_rotates_storage(
-    minimal: MinimalBackup,
+    minimal: RecoverySource,
     databases: DatabaseFactory,
     tools: PostgresTools,
     tmp_path: Path,
 ) -> None:
+    archive = minimal.archive(tmp_path / "backup", tools)
     target = databases(minimal.source.schema)
     store = local(tmp_path / "target-objects")
-    receipt = restore(minimal, target, store, tools)
+    receipt = restore(archive, target, store, tools)
     assert target.readiness()
     principal = target.authenticate(minimal.token)
     restored = analysis_service(target, store, tmp_path / "target-work")
@@ -285,29 +212,29 @@ def test_custom_schema_recovery_preserves_identity_and_rotates_storage(
     )
     assert receipt.changed_versions == receipt.object_count == 1
     assert receipt.new_registered_claims == 1
-    assert minimal.backup.manifest.source_maintenance_identity is not None
+    assert archive.result.manifest.source_maintenance_identity is not None
     assert (
         receipt.new_installation_id
-        != minimal.backup.manifest.source_maintenance_identity.installation_id
+        != archive.result.manifest.source_maintenance_identity.installation_id
     )
-    assert receipt.table_evidence == minimal.backup.manifest.tables
+    assert receipt.table_evidence == archive.result.manifest.tables
     assert all(
         path.stat().st_mode & 0o777 == 0o600
-        for path in minimal.directory.rglob("*")
+        for path in archive.directory.rglob("*")
         if path.is_file()
     )
-    assert minimal.token.encode() not in (minimal.directory / "manifest.json").read_bytes()
-    assert minimal.source._dsn.encode() not in (minimal.directory / "manifest.json").read_bytes()
+    assert minimal.token.encode() not in (archive.directory / "manifest.json").read_bytes()
+    assert minimal.source._dsn.encode() not in (archive.directory / "manifest.json").read_bytes()
 
 
 def test_cross_timezone_restore_through_a_service_without_object_scratch(
-    minimal: MinimalBackup,
+    archive: RecoveryArchive,
     databases: DatabaseFactory,
     tools: PostgresTools,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    target = databases(minimal.source.schema)
+    target = databases(archive.schema)
     parameters = conninfo_to_dict(target._dsn)
     name = parameters.pop("dbname")
     assert isinstance(name, str)
@@ -331,17 +258,17 @@ def test_cross_timezone_restore_through_a_service_without_object_scratch(
     receipt = recovery.restore_service(
         SecretStr(service_dsn),
         store,
-        minimal.directory,
-        expected_manifest_sha256=minimal.backup.manifest_sha256,
+        archive.directory,
+        expected_manifest_sha256=archive.result.manifest_sha256,
         tools=tools,
         attestation=stopped(),
     )
-    assert receipt.object_count == len(minimal.backup.manifest.objects) == 1
+    assert receipt.object_count == len(archive.result.manifest.objects) == 1
     assert target.readiness()
 
 
 def test_recovery_uses_the_guard_endpoint_from_libpq_defaults(
-    minimal: MinimalBackup,
+    minimal: RecoverySource,
     databases: DatabaseFactory,
     tools: PostgresTools,
     tmp_path: Path,
@@ -377,7 +304,7 @@ def test_recovery_uses_the_guard_endpoint_from_libpq_defaults(
 
 
 def test_restore_object_larger_than_compose_tmpfs(
-    minimal: MinimalBackup,
+    minimal: RecoverySource,
     databases: DatabaseFactory,
     tools: PostgresTools,
     tmp_path: Path,
@@ -437,7 +364,7 @@ def test_restore_object_larger_than_compose_tmpfs(
     ],
 )
 def test_previous_schema_backup_can_be_restored_then_migrated(
-    minimal: MinimalBackup,
+    minimal: RecoverySource,
     databases: DatabaseFactory,
     tools: PostgresTools,
     tmp_path: Path,
@@ -535,7 +462,7 @@ def test_previous_schema_backup_can_be_restored_then_migrated(
 
 
 def test_recovery_preserves_committed_usage_and_uncertain_upload_reservations(
-    minimal: MinimalBackup,
+    minimal: RecoverySource,
     databases: DatabaseFactory,
     tools: PostgresTools,
     tmp_path: Path,
@@ -587,7 +514,7 @@ def test_recovery_preserves_committed_usage_and_uncertain_upload_reservations(
 
 
 def test_recovery_preserves_integration_access_subjects_and_request_budgets(
-    minimal: MinimalBackup,
+    minimal: RecoverySource,
     databases: DatabaseFactory,
     tools: PostgresTools,
     tmp_path: Path,
@@ -695,7 +622,7 @@ def test_recovery_preserves_integration_access_subjects_and_request_budgets(
 
 
 def test_backup_evidence_distinguishes_signed_zero_and_float_integer_types(
-    minimal: MinimalBackup,
+    minimal: RecoverySource,
     databases: DatabaseFactory,
     tools: PostgresTools,
     tmp_path: Path,
@@ -744,7 +671,7 @@ def test_backup_evidence_distinguishes_signed_zero_and_float_integer_types(
 
 
 def test_unrecognized_database_revision_blocks_backup_and_cannot_be_stamped_current(
-    minimal: MinimalBackup, tools: PostgresTools, tmp_path: Path
+    minimal: RecoverySource, tools: PostgresTools, tmp_path: Path
 ) -> None:
     from alembic.util.exc import CommandError
 
@@ -781,7 +708,7 @@ def test_unrecognized_database_revision_blocks_backup_and_cannot_be_stamped_curr
 
 @pytest.mark.parametrize("distributed", [False, True])
 def test_s3_backup_round_trip_into_new_local_storage(
-    minimal: MinimalBackup,
+    minimal: RecoverySource,
     databases: DatabaseFactory,
     tools: PostgresTools,
     tmp_path: Path,
@@ -789,6 +716,7 @@ def test_s3_backup_round_trip_into_new_local_storage(
 ) -> None:
     from regimex.infrastructure.s3_coordination import S3Coordinator
 
+    archive = minimal.archive(tmp_path / "backup", tools)
     middle = databases(minimal.source.schema)
     config = s3_configuration(tmp_path / "s3-coordination")
     if distributed:
@@ -800,7 +728,7 @@ def test_s3_backup_round_trip_into_new_local_storage(
         max_total_bytes=128 * 1024**2,
     )
     try:
-        first = restore(minimal, middle, remote, tools)
+        first = restore(archive, middle, remote, tools)
         if distributed:
             payload = tmp_path / "small-object"
             payload.write_bytes(b"verified")
@@ -844,21 +772,21 @@ def test_s3_backup_round_trip_into_new_local_storage(
 
 @pytest.mark.parametrize("member", ("database.dump", "object"))
 def test_corruption_is_rejected_before_restore_writes(
-    minimal: MinimalBackup,
+    archive: RecoveryArchive,
     databases: DatabaseFactory,
     tools: PostgresTools,
     tmp_path: Path,
     member: str,
 ) -> None:
-    target = databases(minimal.source.schema)
+    target = databases(archive.schema)
     store = local(tmp_path / "target-objects")
-    victim = minimal.directory / (
-        "objects/" + minimal.backup.manifest.objects[0].sha256 if member == "object" else member
+    victim = archive.directory / (
+        "objects/" + archive.result.manifest.objects[0].sha256 if member == "object" else member
     )
     original = victim.read_bytes()
     victim.write_bytes(bytes((original[0] ^ 1,)) + original[1:])
     with pytest.raises(ValueError):
-        restore(minimal, target, store, tools)
+        restore(archive, target, store, tools)
     store.assert_empty_store()
     with psycopg.connect(target._dsn) as connection:
         assert connection.execute(
@@ -868,7 +796,7 @@ def test_corruption_is_rejected_before_restore_writes(
 
 
 def test_restore_table_limit_is_checked_before_creating_the_schema(
-    minimal: MinimalBackup, databases: DatabaseFactory, tools: PostgresTools, tmp_path: Path
+    minimal: RecoverySource, databases: DatabaseFactory, tools: PostgresTools, tmp_path: Path
 ) -> None:
     target = databases(minimal.source.schema)
     minimal.source.create_token("second-user", "user")
@@ -900,27 +828,27 @@ def test_restore_table_limit_is_checked_before_creating_the_schema(
 
 
 def test_restore_refuses_existing_database_or_store(
-    minimal: MinimalBackup,
+    archive: RecoveryArchive,
     databases: DatabaseFactory,
     tools: PostgresTools,
     tmp_path: Path,
 ) -> None:
-    occupied = databases(minimal.source.schema)
+    occupied = databases(archive.schema)
     with psycopg.connect(occupied._dsn) as connection:
         connection.execute("CREATE TABLE public.preserved (value integer)")
         connection.execute("INSERT INTO public.preserved VALUES (17)")
     store = local(tmp_path / "target-objects")
     with pytest.raises(ValueError, match="existing"):
-        restore(minimal, occupied, store, tools)
+        restore(archive, occupied, store, tools)
     store.assert_empty_store()
     with psycopg.connect(occupied._dsn) as connection:
         assert connection.execute("SELECT value FROM public.preserved").fetchone() == (17,)
     existing = tmp_path / "prior"
     existing.write_bytes(b"preexisting target content")
     prior = store.put("preserved", existing, expected_sha256=digest(existing))
-    target = databases(minimal.source.schema)
+    target = databases(archive.schema)
     with pytest.raises(ValueError, match="empty"):
-        restore(minimal, target, store, tools)
+        restore(archive, target, store, tools)
     assert store.stat(prior.key) == prior
     with psycopg.connect(target._dsn) as connection:
         assert connection.execute(
@@ -929,7 +857,7 @@ def test_restore_refuses_existing_database_or_store(
 
 
 def test_restore_commits_readiness_synchronously_even_on_an_async_database(
-    minimal: MinimalBackup, databases: DatabaseFactory, tools: PostgresTools, tmp_path: Path
+    minimal: RecoverySource, databases: DatabaseFactory, tools: PostgresTools, tmp_path: Path
 ) -> None:
     with minimal.source.connection() as connection:
         connection.execute(
@@ -961,13 +889,13 @@ def test_restore_commits_readiness_synchronously_even_on_an_async_database(
 
 
 def test_restore_waits_for_the_closed_guard_to_reach_disk_before_object_writes(
-    minimal: MinimalBackup,
+    archive: RecoveryArchive,
     databases: DatabaseFactory,
     tools: PostgresTools,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    target = databases(minimal.source.schema)
+    target = databases(archive.schema)
     store = local(tmp_path / "target-objects")
     first = recovery._first
     delayed = False
@@ -986,7 +914,7 @@ def test_restore_waits_for_the_closed_guard_to_reach_disk_before_object_writes(
     monkeypatch.setattr(recovery, "_first", delayed_flush)
     monkeypatch.setattr(recovery, "check_deadline", deadline)
     with pytest.raises(TimeoutError, match="wall-time"):
-        restore(minimal, target, store, tools)
+        restore(archive, target, store, tools)
     assert delayed
     store.assert_empty_store()
     target.migrate()
@@ -994,7 +922,7 @@ def test_restore_waits_for_the_closed_guard_to_reach_disk_before_object_writes(
 
 
 def test_partial_object_restore_stays_closed_after_migration_and_restart(
-    minimal: MinimalBackup,
+    minimal: RecoverySource,
     databases: DatabaseFactory,
     tools: PostgresTools,
     tmp_path: Path,
@@ -1057,31 +985,33 @@ def test_partial_object_restore_stays_closed_after_migration_and_restart(
     ['CREATE COLLATION public.saved FROM "C"', "SELECT lo_create(0)"],
 )
 def test_restore_checks_other_database_objects_before_writing(
-    minimal: MinimalBackup,
+    archive: RecoveryArchive,
     databases: DatabaseFactory,
     tools: PostgresTools,
     tmp_path: Path,
     statement: str,
 ) -> None:
-    target = databases(minimal.source.schema)
+    target = databases(archive.schema)
     with psycopg.connect(target._dsn) as connection:
         connection.execute(statement)
     store = local(tmp_path / "target-objects")
     with pytest.raises(ValueError, match="empty database"):
-        restore(minimal, target, store, tools)
+        restore(archive, target, store, tools)
     store.assert_empty_store()
     assert not target.readiness()
 
 
 @pytest.mark.parametrize("stage", ["materialize", "put", "stat"])
 def test_object_transfer_checks_recovery_deadline_before_completion(
-    minimal: MinimalBackup,
+    minimal: RecoverySource,
     databases: DatabaseFactory,
     tools: PostgresTools,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     stage: str,
 ) -> None:
+    if stage != "materialize":
+        archive = minimal.archive(tmp_path / "backup", tools)
     target = databases(minimal.source.schema)
     store = local(tmp_path / "target-objects")
     adapter = minimal.store if stage == "materialize" else store
@@ -1114,7 +1044,7 @@ def test_object_transfer_checks_recovery_deadline_before_completion(
                 attestation=stopped(),
             )
         else:
-            restore(minimal, target, store, tools)
+            restore(archive, target, store, tools)
     assert expired and not finished
     assert not (destination / "manifest.json").exists()
     assert not target.readiness()
@@ -1123,13 +1053,13 @@ def test_object_transfer_checks_recovery_deadline_before_completion(
 
 
 def test_mid_rebind_failure_rolls_back_and_cannot_be_served_or_reseeded(
-    minimal: MinimalBackup,
+    archive: RecoveryArchive,
     databases: DatabaseFactory,
     tools: PostgresTools,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    target = databases(minimal.source.schema)
+    target = databases(archive.schema)
     store = local(tmp_path / "target-objects")
     original = recovery._rewrite_document
 
@@ -1151,13 +1081,13 @@ def test_mid_rebind_failure_rolls_back_and_cannot_be_served_or_reseeded(
 
     monkeypatch.setattr(recovery, "_rewrite_document", fail_after_ledger_change)
     with pytest.raises(ValueError, match="injected"):
-        restore(minimal, target, store, tools)
+        restore(archive, target, store, tools)
     assert not target.readiness()
     with psycopg.connect(target._dsn) as connection:
         connection.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(target.schema)))
         assert connection.execute("SELECT count(*) FROM regimex_restore_state").fetchone() == (0,)
         assert connection.execute("SELECT version_id FROM regimex_objects").fetchone() == (
-            minimal.backup.manifest.objects[0].version_id,
+            archive.result.manifest.objects[0].version_id,
         )
         assert connection.execute(
             "SELECT count(*) FROM regimex_object_version_claims"
@@ -1165,11 +1095,11 @@ def test_mid_rebind_failure_rolls_back_and_cannot_be_served_or_reseeded(
     target.migrate()
     assert not target.readiness()
     with pytest.raises(ValueError, match="empty"):
-        restore(minimal, target, local(tmp_path / "another-store"), tools)
+        restore(archive, target, local(tmp_path / "another-store"), tools)
 
 
 def test_backup_refuses_a_queued_operation(
-    minimal: MinimalBackup,
+    minimal: RecoverySource,
     tools: PostgresTools,
     tmp_path: Path,
 ) -> None:
@@ -1207,16 +1137,17 @@ def test_backup_refuses_a_queued_operation(
 
 
 def test_backup_verifies_each_revision_even_when_objects_share_bytes(
-    minimal: MinimalBackup,
+    minimal: RecoverySource,
     tools: PostgresTools,
     tmp_path: Path,
 ) -> None:
+    archive = minimal.archive(tmp_path / "backup", tools)
     second_token = minimal.source.create_token("another-owner", "user")
     export = minimal.service.read_snapshot(
         minimal.source.authenticate(minimal.token), minimal.snapshot_id
     )
     second = minimal.service.create_snapshot(minimal.source.authenticate(second_token), export)
-    assert second.object.sha256 == minimal.backup.manifest.objects[0].sha256
+    assert second.object.sha256 == archive.result.manifest.objects[0].sha256
     path = minimal.store.root / second.object.key
     path.touch()
     with pytest.raises(ObjectIntegrityError):
@@ -1698,11 +1629,11 @@ def test_full_recovery_reloads_both_models_in_fresh_service_processes(
     ["unrecognized-schema", "9999_future", ""],
 )
 def test_unsupported_backup_revisions_are_rejected_before_target_access(
-    minimal: MinimalBackup, tmp_path: Path, revision: str, monkeypatch: pytest.MonkeyPatch
+    archive: RecoveryArchive, tmp_path: Path, revision: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     backup = tmp_path / "unsupported-archive"
     backup.mkdir()
-    document = minimal.backup.manifest.model_dump(mode="json")
+    document = archive.result.manifest.model_dump(mode="json")
     document["migration_revision"] = revision
     data = json_bytes(document)
     (backup / "manifest.json").write_bytes(data)
@@ -1761,7 +1692,7 @@ def test_backup_cannot_write_archive_into_object_namespace(tmp_path: Path) -> No
 
 
 def test_restore_verifies_shared_archive_member_once_and_restores_both_objects(
-    minimal: MinimalBackup,
+    minimal: RecoverySource,
     databases: DatabaseFactory,
     tools: PostgresTools,
     tmp_path: Path,
@@ -1804,7 +1735,7 @@ def test_restore_verifies_shared_archive_member_once_and_restores_both_objects(
 
 
 def test_dump_sync_failure_does_not_publish_backup_manifest(
-    minimal: MinimalBackup,
+    minimal: RecoverySource,
     tools: PostgresTools,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1887,7 +1818,7 @@ def test_recovery_tool_collects_writers_when_the_leader_exits(tmp_path: Path) ->
 
 
 def test_restore_commands_with_database_connections_are_noninteractive(
-    minimal: MinimalBackup,
+    archive: RecoveryArchive,
     databases: DatabaseFactory,
     tools: PostgresTools,
     tmp_path: Path,
@@ -1905,18 +1836,18 @@ def test_restore_commands_with_database_connections_are_noninteractive(
         real_run(command, *args, **kwargs)
 
     monkeypatch.setattr(recovery, "_run_tool", check_command)
-    target = databases(minimal.source.schema)
-    restore(minimal, target, local(tmp_path / "noninteractive-target"), tools)
+    target = databases(archive.schema)
+    restore(archive, target, local(tmp_path / "noninteractive-target"), tools)
     assert tools_used == {tools.pg_dump.name, tools.pg_restore.name}
 
 
 def test_restore_checks_store_capacity_before_creating_database_tables(
-    minimal: MinimalBackup, databases: DatabaseFactory, tools: PostgresTools, tmp_path: Path
+    archive: RecoveryArchive, databases: DatabaseFactory, tools: PostgresTools, tmp_path: Path
 ) -> None:
-    target = databases(minimal.source.schema)
+    target = databases(archive.schema)
     store = LocalObjectStore(tmp_path / "small-target", max_object_bytes=1, max_total_bytes=2)
     with pytest.raises(ValueError, match="target store"):
-        restore(minimal, target, store, tools)
+        restore(archive, target, store, tools)
     store.assert_empty_store()
     with psycopg.connect(target._dsn) as connection:
         assert connection.execute("SELECT to_regnamespace(%s)", (target.schema,)).fetchone() == (

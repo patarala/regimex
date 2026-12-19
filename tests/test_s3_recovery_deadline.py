@@ -11,10 +11,10 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from pydantic import SecretStr
-from test_recovery import DatabaseFactory, MinimalBackup, stopped
-from test_recovery import databases as databases
-from test_recovery import minimal as minimal
-from test_recovery import tools as tools
+from support.recovery_fixture import DatabaseFactory, RecoverySource, stopped
+from support.recovery_fixture import databases as databases
+from support.recovery_fixture import minimal as minimal
+from support.recovery_fixture import tools as tools
 
 from regimex.application import recovery
 from regimex.application.recovery_objects import Transfer, transfer_objects
@@ -119,7 +119,7 @@ def unresponsive_s3(stage: str, payload: bytes) -> Iterator[tuple[str, StalledRe
 @pytest.mark.parametrize("stage", ["download", "inventory", "upload"])
 def test_offline_deadline_closes_stalled_s3_request(
     stage: str,
-    minimal: MinimalBackup,
+    minimal: RecoverySource,
     databases: DatabaseFactory,
     tools: PostgresTools,
     tmp_path: Path,
@@ -131,8 +131,9 @@ def test_offline_deadline_closes_stalled_s3_request(
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "deadline-test")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "deadline-test")
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-    (info,) = minimal.backup.manifest.objects
-    payload = (minimal.directory / "objects" / info.sha256).read_bytes()
+    backup = minimal.archive(tmp_path / "source-backup", tools)
+    (info,) = backup.result.manifest.objects
+    payload = (backup.directory / "objects" / info.sha256).read_bytes()
     database = minimal.source if stage == "download" else databases(minimal.source.schema)
     destination = tmp_path / "interrupted-backup"
     limits = RecoveryLimits(timeout_seconds=120)
@@ -183,8 +184,8 @@ def test_offline_deadline_closes_stalled_s3_request(
                 recovery.restore_service(
                     SecretStr(database._dsn),
                     store,
-                    minimal.directory,
-                    expected_manifest_sha256=minimal.backup.manifest_sha256,
+                    backup.directory,
+                    expected_manifest_sha256=backup.result.manifest_sha256,
                     tools=tools,
                     attestation=stopped(),
                     limits=limits,

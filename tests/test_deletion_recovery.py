@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 from pydantic import SecretStr
-from test_recovery import DatabaseFactory, analysis_service, local, stopped
-from test_recovery import databases as databases
-from test_recovery import tools as tools
+from support.recovery_fixture import DatabaseFactory, analysis_service, local, stopped
+from support.recovery_fixture import databases as databases
+from support.recovery_fixture import tools as tools
 from test_storage_quotas import export
 
 from regimex.application import recovery
