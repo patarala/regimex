@@ -137,6 +137,22 @@ def test_missing_prices_cannot_eliminate_a_later_winning_start(
     assert segmentation._pieces(values, config) == expected
 
 
+def test_last_cut_can_follow_the_entire_intermediate_search_range() -> None:
+    config = AnalysisConfig(min_duration=2, minimum_observations=2)
+    values = np.minimum(np.abs(np.arange(16) - 5), 4) * 0.01
+    values[8] = np.nan
+    # Starts 8 and later can go directly to the end. Removing them from
+    # the final comparison too would lose the best cut on the plateau.
+    assert segmentation._pieces(values, config) == [(0, 2), (2, 5), (5, 10), (10, 16)]
+
+
+def test_executions_before_the_first_legal_cut_cannot_support_a_second_piece() -> None:
+    values = np.full(64, np.nan)
+    values[:16:2] = [0.0, 0.02] * 4
+    coverage = np.ones(64, dtype=bool)
+    assert segmentation._pieces(values, AnalysisConfig(), price_coverage=coverage) == [(0, 64)]
+
+
 @pytest.mark.parametrize(
     "duration,minimum,spacing",
     [(32, 4, 1), (12, 4, 3), (3, 8, 4), (7, 2, 1)],
@@ -159,6 +175,7 @@ def test_pruned_fit_matches_all_predecessors(
         pruned = segmentation._pieces(values, config, price_coverage=coverage)
         with monkeypatch.context() as context:
             context.setattr(segmentation, "_fit_pruning_slack", lambda *_: math.inf)
+            context.setattr(segmentation, "_apply_partition_bounds", lambda *_: None)
             exhaustive = segmentation._pieces(values, config, price_coverage=coverage)
         assert pruned == exhaustive
 
@@ -180,6 +197,7 @@ def test_sparse_execution_fits_with_missing_prices_match_unpruned_search(
     pruned = segmentation._pieces(values, config, price_coverage=available)
     assert len(pruned) > 2
     monkeypatch.setattr(segmentation, "_fit_pruning_slack", lambda *_: math.inf)
+    monkeypatch.setattr(segmentation, "_apply_partition_bounds", lambda *_: None)
     assert segmentation._pieces(values, config, price_coverage=available) == pruned
 
 

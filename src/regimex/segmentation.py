@@ -179,13 +179,14 @@ def _split_penalty(weight: float, size: int, noise: float) -> float:
         return math.inf
 
 
-def _partition_with_at_most_one_split(
+def _apply_partition_bounds(
     steps: NDArray[np.int64],
     width: int,
     limits: NDArray[np.int64],
     penalty: float,
     fit_errors: Callable[[NDArray[np.int64], NDArray[np.int64]], NDArray[np.float64]],
 ) -> list[tuple[int, int]] | None:
+    """Solve simple paths outright or narrow the intermediate start limits in place."""
     # All piece errors are nonnegative. One split costs at least one penalty,
     # two splits at least two. Keep the original addition order and earliest
     # predecessor on a tie, including ties rounded into equality.
@@ -199,12 +200,19 @@ def _partition_with_at_most_one_split(
     splits = steps[width : limits[-1]]
     splits = splits[limits[splits] > 0]
     if not len(splits):
-        return None
+        return [(0, size)]
     left_cost = (-penalty + fit_errors(zero, splits)) + penalty
-    options = (left_cost + fit_errors(splits, last)) + penalty
+    right_error = fit_errors(splits, last)
+    options = (left_cost + right_error) + penalty
     best = int(options.argmin())
     if min(whole, options[best]) >= penalty + penalty:
-        return None
+        # A suffix that costs at most one penalty never benefits from a
+        # further split. Going straight to the end also wins a rounded tie
+        # by using the earlier last cut. Keep all starts at the final end.
+        expensive = splits[right_error > penalty]
+        if len(expensive):
+            np.minimum(limits[:-1], expensive[-1] + 1, out=limits[:-1])
+            return None
     if whole <= options[best]:
         return [(0, size)]
     cut = int(splits[best])
@@ -294,7 +302,7 @@ def _pieces(
             np.copyto(error, np.inf, where=balance[stops] < balance[starts])
         return error
 
-    simple = _partition_with_at_most_one_split(steps, width, limits, penalty, fit_errors)
+    simple = _apply_partition_bounds(steps, width, limits, penalty, fit_errors)
     if simple is not None:
         return simple
 
@@ -334,8 +342,9 @@ def _pieces(
         if retained is not None:
             earlier = retained[offset:retained_count]
             candidates = starts = earlier[: earlier.searchsorted(limit)]
-        error = fit_errors(candidates, stops[:, None])
-        options = (cost[candidates] + error) + penalty
+        options = fit_errors(candidates, stops[:, None])
+        options += cost[candidates]
+        options += penalty
         np.copyto(options, np.inf, where=starts >= limits[stops, None])
         best = np.argmin(options, axis=1)
         cost[stops] = options[np.arange(len(stops)), best]

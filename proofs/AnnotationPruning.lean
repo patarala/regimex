@@ -22,6 +22,28 @@ import Lean
    both alternatives start at stored prefix costs. -/
 namespace Regimex.AnnotationPruning
 
+-- Nonnegative scores are ordered by their binary64 ranks. Extension uses
+-- rounded addition twice, so ordering alone suffices without reassociation.
+-- The direct suffix wins an equal score because it has the earlier last cut.
+theorem terminalSuffix (add : Nat → Nat → Nat)
+    (monotone : ∀ a b c d, a ≤ c → b ≤ d → add a b ≤ add c d)
+    (nondecreasing : ∀ a b, a ≤ add a b)
+    (initial suffix penalty firstError lastError : Nat) (between : List Nat)
+    (cheap : suffix ≤ penalty)
+    : add (add initial suffix) penalty ≤
+      add (add (between.foldl (fun c e => add (add c e) penalty)
+        (add (add initial firstError) penalty)) lastError) penalty := by
+  have grows (cost : Nat) (errors : List Nat) :
+      cost ≤ errors.foldl (fun c e => add (add c e) penalty) cost := by
+    induction errors generalizing cost with
+    | nil => exact Nat.le_refl _
+    | cons e es ih =>
+      apply Nat.le_trans (nondecreasing cost e)
+      exact Nat.le_trans (nondecreasing _ _) (ih _)
+  have first := monotone _ _ _ _ (nondecreasing initial firstError) cheap
+  have middle := Nat.le_trans first (grows _ between)
+  exact monotone _ _ _ _ (Nat.le_trans middle (nondecreasing _ lastError)) (Nat.le_refl _)
+
 -- A line spanning the cut is an admissible line on each side separately.
 theorem separateFits {Line : Type} (left right : Line → Int)
     (bestLeft bestRight whole : Line)
