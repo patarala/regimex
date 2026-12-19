@@ -44,7 +44,7 @@ assert torch.ones(2, device="cpu").sum().item() == 2
 assert np.arange(3).sum() == 3
 print(f"NumPy {np.__version__}, scikit-learn {sklearn.__version__}, PyTorch {torch.__version__}")
 PYTHON
-        uv run --no-sync mypy src tests
+        uv run --no-sync mypy src tests scripts/load_*.py
         # Exercise the production modules in the complete browser suite. A
         # targeted test can use the editable sources without running npm.
         if [ "$#" -eq 0 ]; then

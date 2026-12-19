@@ -14,6 +14,11 @@ from uuid import UUID
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def load_script_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+
+
 def write_acceptances(path: Path, phase: str, identities: list[int], count: int) -> None:
     records = [{"phase": phase, "analysis_id": str(UUID(int=i))} for i in identities]
     (path / f"{phase}-console.log").write_text(
@@ -88,8 +93,7 @@ def test_bad_acceptance_marker_still_records_later_valid_ids(tmp_path: Path) -> 
 def test_load_summary_uses_arrival_window_and_drain(
     tmp_path: Path, last_accounted: int, window: int
 ) -> None:
-    pytest.importorskip("psycopg")
-    stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_stand.py"))
+    stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_report.py"))
     metrics = {
         "analyses_scheduled": {"count": 3},
         "analyses_started": {"count": 3},
@@ -172,8 +176,7 @@ def test_load_summary_uses_arrival_window_and_drain(
 def test_load_summary_rejects_incomplete_or_unordered_measurements(
     tmp_path: Path, started_count: int, finish_second: int, error: str
 ) -> None:
-    pytest.importorskip("psycopg")
-    stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_stand.py"))
+    stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_report.py"))
     metrics = {"analyses_started": {"count": started_count}, "analyses_verified": {"count": 1}}
     (tmp_path / "parallel.json").write_text(json.dumps({"metrics": metrics}))
     with (tmp_path / "parallel-points.jsonl").open("w") as points:
@@ -186,8 +189,7 @@ def test_load_summary_rejects_incomplete_or_unordered_measurements(
 
 @pytest.mark.parametrize("outcome", ["analyses_verified", "analyses_accounted"])
 def test_two_outcomes_cannot_follow_only_one_start(tmp_path: Path, outcome: str) -> None:
-    pytest.importorskip("psycopg")
-    stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_stand.py"))
+    stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_report.py"))
     metrics = {
         metric: {"count": 2}
         for metric in ("analyses_started", "analyses_verified", "analyses_scheduled")
@@ -213,8 +215,7 @@ def test_two_outcomes_cannot_follow_only_one_start(tmp_path: Path, outcome: str)
 def test_parallel_analysis_must_be_accounted_for_after_verification(
     tmp_path: Path, recorded: list[int], error: str
 ) -> None:
-    pytest.importorskip("psycopg")
-    stand = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_stand.py"))
+    stand = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_report.py"))
     metrics = {name: {"count": 2} for name in ("analyses_started", "analyses_verified")}
     (tmp_path / "parallel.json").write_text(json.dumps({"metrics": metrics}))
     events = {
@@ -232,8 +233,7 @@ def test_parallel_analysis_must_be_accounted_for_after_verification(
 
 
 def test_secondary_evidence_failure_preserves_the_load_error() -> None:
-    pytest.importorskip("psycopg")
-    stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_stand.py"))
+    stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_environment.py"))
 
     def unavailable() -> None:
         raise RuntimeError("queue evidence unavailable")
@@ -250,8 +250,7 @@ def test_stand_freezes_the_normalized_runtime(tmp_path: Path) -> None:
     from regimex.data_catalog import content_hash
     from regimex.model_registry import InferenceRuntime
 
-    pytest.importorskip("psycopg")
-    stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_stand.py"))
+    stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_environment.py"))
     policy = tmp_path / "runtime.json"
     policy.write_text('{"threads":1}')
     frozen = stand["inference_policy"](policy)
@@ -274,7 +273,6 @@ def test_stand_freezes_the_normalized_runtime(tmp_path: Path) -> None:
 def test_stop_failure_preserves_private_data_and_original_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pytest.importorskip("psycopg")
     stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_stand.py"))
 
     (tmp_path / "cell-group").mkdir()
@@ -298,7 +296,6 @@ def test_stop_failure_preserves_private_data_and_original_error(
 def test_stop_confirmation_only_removes_the_original_scratch_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pytest.importorskip("psycopg")
     stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_stand.py"))
     globals_ = stand["private_scratch"].__wrapped__.__globals__
     monkeypatch.setitem(globals_, "stop_group", lambda _group: None)
@@ -326,8 +323,7 @@ def test_stop_confirmation_only_removes_the_original_scratch_directory(
 
 
 def test_failed_cell_reports_partial_k6_outcomes_and_keeps_failure_status(tmp_path: Path) -> None:
-    pytest.importorskip("psycopg")
-    stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_stand.py"))
+    stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_report.py"))
     cell = tmp_path / "sustained-512-2w"
     cell.mkdir()
     metrics = {
@@ -372,8 +368,7 @@ def test_failed_cell_reports_partial_k6_outcomes_and_keeps_failure_status(tmp_pa
 
 
 def test_interrupted_cell_preserves_evidence_from_intact_files(tmp_path: Path) -> None:
-    pytest.importorskip("psycopg")
-    stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_stand.py"))
+    stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_report.py"))
     cell = tmp_path / "sustained-512-2w"
     cell.mkdir()
     (cell / "warmup.json").write_text('{"metrics":{"analyses_verified":{"count":1}}}')
@@ -406,7 +401,6 @@ def test_interrupted_cell_preserves_evidence_from_intact_files(tmp_path: Path) -
 def test_cgroup_parent_requires_delegated_controllers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pytest.importorskip("psycopg")
     stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_stand.py"))
     check = stand["delegated_parent"]
     monkeypatch.setitem(check.__globals__, "CGROUP_ROOT", tmp_path)
@@ -427,7 +421,6 @@ def test_cgroup_parent_requires_delegated_controllers(
 def test_stopping_a_cell_waits_until_descendants_are_gone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pytest.importorskip("psycopg")
     stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_stand.py"))
     events = tmp_path / "cgroup.events"
     events.write_text("populated 1\nfrozen 0\n")
@@ -442,7 +435,6 @@ def test_stopping_a_cell_waits_until_descendants_are_gone(
 
 
 def test_moved_group_keeps_its_identity_during_cleanup(tmp_path: Path) -> None:
-    pytest.importorskip("psycopg")
     stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_stand.py"))
     with (
         pytest.raises(RuntimeError, match=r"directory at .* changed"),
@@ -461,7 +453,6 @@ def test_moved_group_keeps_its_identity_during_cleanup(tmp_path: Path) -> None:
 def test_cell_supervisor_observes_timeout_and_driver_loss(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    pytest.importorskip("psycopg")
     monkeypatch.delattr(os, "pidfd_open", raising=False)
     stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_stand.py"))
     reader, writer = os.pipe()
@@ -485,7 +476,6 @@ def test_cell_supervisor_observes_timeout_and_driver_loss(
 def test_cell_supervisor_reports_exit_without_pidfd(
     monkeypatch: pytest.MonkeyPatch, exit_code: int
 ) -> None:
-    pytest.importorskip("psycopg")
     monkeypatch.delattr(os, "pidfd_open", raising=False)
     stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_stand.py"))
     reader, writer = os.pipe()
@@ -507,7 +497,6 @@ def test_cell_supervisor_reports_exit_without_pidfd(
 def test_driver_cleans_owned_resources_after_supervisor_is_killed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pytest.importorskip("psycopg")
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
     stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_stand.py"))
     script = tmp_path / "killed-supervisor.py"
@@ -547,10 +536,8 @@ def test_driver_cleans_owned_resources_after_supervisor_is_killed(
 def test_failed_journey_preserves_partial_counts_and_http_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pytest.importorskip("psycopg")
     scripts = Path(__file__).resolve().parents[1] / "scripts"
-    monkeypatch.syspath_prepend(str(scripts))
-    stand = runpy.run_path(str(scripts / "load_stand.py"))
+    stand = runpy.run_path(str(scripts / "load_report.py"))
     (tmp_path / "k6.log").touch()
     metrics = {
         "journey_jobs_requested": {"count": 5},
@@ -605,8 +592,9 @@ def test_acceptances_ignore_unrelated_binary_console_output(tmp_path: Path) -> N
 
 
 def test_partially_typed_k6_metrics_leave_other_measurements_available(tmp_path: Path) -> None:
-    pytest.importorskip("psycopg")
-    failed = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_stand.py"))["failed_cell"]
+    failed = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_report.py"))[
+        "failed_cell"
+    ]
     (tmp_path / "sustained.json").write_text(
         '{"metrics":{"http_req_failed":null,"analyses_verified":{"count":4}}}'
     )
@@ -620,10 +608,8 @@ def test_partially_typed_k6_metrics_leave_other_measurements_available(tmp_path:
 def test_failed_cell_reports_the_readable_parts_of_nested_timing_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
 ) -> None:
-    pytest.importorskip("psycopg")
     scripts = Path(__file__).parents[1] / "scripts"
-    monkeypatch.syspath_prepend(str(scripts))
-    stand = runpy.run_path(str(scripts / "load_stand.py"))
+    stand = runpy.run_path(str(scripts / "load_report.py"))
     cell = tmp_path / f"{phase}-512-2w"
     cell.mkdir()
     (cell / ("k6.log" if phase.startswith("journey-") else f"{phase}-k6.log")).touch()
@@ -669,8 +655,7 @@ def test_failed_cell_reports_the_readable_parts_of_nested_timing_evidence(
 def test_live_load_results_stay_readable_until_the_next_complete_publication(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pytest.importorskip("psycopg")
-    publish = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_stand.py"))[
+    publish = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_environment.py"))[
         "publish_text"
     ]
     path = tmp_path / "comparison.json"
@@ -706,9 +691,31 @@ def test_reconciliation_identifies_malformed_prior_job(
         recorded(path)
 
 
+@pytest.mark.parametrize(
+    ("field", "value"), [("steps", 512.0), ("workers", True), ("workers", 1.0)]
+)
+def test_comparison_requires_exact_planned_dimensions(field: str, value: object) -> None:
+    check = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_report.py"))[
+        "checked_cell"
+    ]
+    row: dict[str, object] = {
+        "status": "passed",
+        "phase": "parallel",
+        "steps": 512,
+        "workers": 1,
+        "requested": 4,
+        "completed": 4,
+        "accepted": 4,
+        "http_failures": 0,
+        "cgroup_peak_bytes": 1000,
+    }
+    assert check(row, "parallel", 512, 1) == row
+    with pytest.raises(ValueError, match="planned load cell"):
+        check({**row, field: value}, "parallel", 512, 1)
+
+
 def test_wrong_measured_cell_recovers_from_its_own_raw_evidence(tmp_path: Path) -> None:
-    pytest.importorskip("psycopg")
-    stand = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_stand.py"))
+    stand = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_report.py"))
     cell = tmp_path / "parallel-512-2w"
     cell.mkdir()
     (cell / "parallel-k6.log").touch()
@@ -754,9 +761,7 @@ def test_stand_default_fits_single_cpu_affinity(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    pytest.importorskip("psycopg")
     scripts = Path(__file__).resolve().parents[1] / "scripts"
-    monkeypatch.syspath_prepend(str(scripts))
     stand = runpy.run_path(str(scripts / "load_stand.py"))["main"]
     monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {7})
     monkeypatch.setitem(stand.__globals__, "delegated_parent", lambda _: tmp_path)
@@ -773,9 +778,7 @@ def test_stand_default_fits_single_cpu_affinity(
 def test_sustained_load_freezes_one_cell_per_worker_count(
     arguments: list[str], counts: list[int], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pytest.importorskip("psycopg")
     scripts = Path(__file__).resolve().parents[1] / "scripts"
-    monkeypatch.syspath_prepend(str(scripts))
     main = runpy.run_path(str(scripts / "load_stand.py"))["main"]
     out = tmp_path / "load"
     monkeypatch.setattr(
@@ -819,9 +822,7 @@ def test_invalid_worker_plans_fail_before_allocating_a_stand(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    pytest.importorskip("psycopg")
     scripts = Path(__file__).resolve().parents[1] / "scripts"
-    monkeypatch.syspath_prepend(str(scripts))
     main = runpy.run_path(str(scripts / "load_stand.py"))["main"]
     monkeypatch.setattr(
         sys, "argv", ["load_stand.py", "--profile", profile, "--sustained-workers", *workers]
@@ -908,9 +909,7 @@ def test_workspace_rejects_an_invalid_api_process_count(
 def test_workspace_keeps_verified_counts_on_threshold_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pytest.importorskip("psycopg")
     scripts = Path(__file__).resolve().parents[1] / "scripts"
-    monkeypatch.syspath_prepend(str(scripts))
     finish = runpy.run_path(str(scripts / "load_workspace.py"))["finish_workspace"]
     config = {"users": 2, "duration_seconds": 30, "api_processes": 1}
     sessions = tmp_path / "sessions.json"
@@ -949,7 +948,6 @@ def test_workspace_uses_the_effective_client_affinity_and_restores_the_server_af
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     scripts = Path(__file__).resolve().parents[1] / "scripts"
-    monkeypatch.syspath_prepend(str(scripts))
     workspace = runpy.run_path(str(scripts / "load_workspace.py"))
     affinity = {0, 1}
 
@@ -980,7 +978,6 @@ def test_disposable_http_ignores_proxies_and_rejects_redirects(
     from urllib.error import HTTPError
     from urllib.request import HTTPHandler, Request
 
-    pytest.importorskip("psycopg")
     destinations = []
 
     def redirect(_handler: HTTPHandler, request: Request) -> Mock:
@@ -992,13 +989,12 @@ def test_disposable_http_ignores_proxies_and_rejects_redirects(
         return response
 
     scripts = Path(__file__).resolve().parents[1] / "scripts"
-    monkeypatch.syspath_prepend(str(scripts))
-    monkeypatch.delitem(sys.modules, "load_stand", raising=False)
+    monkeypatch.delitem(sys.modules, "load_environment", raising=False)
     monkeypatch.setattr(HTTPHandler, "http_open", redirect)
     monkeypatch.setenv("http_proxy", "http://proxy.invalid:8080")
     for key in ("NO_PROXY", "no_proxy"):
         monkeypatch.delenv(key, raising=False)
-    stand = import_module("load_stand")
+    stand = import_module("load_environment")
     workspace = runpy.run_path(str(scripts / "load_workspace.py"))
     origin = "http://127.0.0.1:8123"
     with pytest.raises(HTTPError, match="302") as health:
@@ -1058,6 +1054,10 @@ def test_workspace_requires_distinct_completed_users_and_fresh_jobs(tmp_path: Pa
     sessions.write_text(json.dumps([*users[:-1], users[0]]))
     with pytest.raises(ValueError, match="Duplicate prepared"):
         verify(tmp_path, sessions, 31)
+    for bad in (None, {}, {"analysis": 2}, {"analysis": "corrupt"}):
+        sessions.write_text(json.dumps([*users[:-1], bad]))
+        with pytest.raises(ValueError, match="prepared workspace analysis"):
+            verify(tmp_path, sessions, 31)
     sessions.write_text(json.dumps(users))
     for changes, error in (
         ({"index": 1}, "duplicate workspace completion"),

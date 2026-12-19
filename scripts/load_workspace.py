@@ -8,15 +8,41 @@ import subprocess
 import tempfile
 import time
 from collections import Counter
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.request import Request
 from uuid import UUID
 
-ROOT = Path(__file__).resolve().parents[1]
+from load_environment import (
+    ROOT,
+    Environment,
+    Installation,
+    clean_env,
+    disposable_services,
+    finish_with,
+    installation_config,
+    loopback_request,
+    save,
+    versions,
+)
+
+if TYPE_CHECKING:
+    from regimex.web.report_runtime import PlotRuntime
 
 
-def cpu_ids(raw):
+class WorkspacePlan(Installation):
+    users: int
+    workers: int
+    api_processes: int
+    duration_seconds: int
+    cpu_ids: list[int]
+    client_cpu_ids: list[int]
+    versions: dict[str, str | bool]
+
+
+def cpu_ids(raw: str) -> list[int]:
     try:
         values = [int(field) for field in raw.split(",")]
     except ValueError as error:
@@ -27,7 +53,7 @@ def cpu_ids(raw):
 
 
 @contextmanager
-def on_cpus(requested):
+def on_cpus(requested: list[int] | None) -> Iterator[list[int]]:
     original = os.sched_getaffinity(0)
     try:
         if requested is not None:
@@ -41,9 +67,7 @@ def on_cpus(requested):
             os.sched_setaffinity(0, original)
 
 
-def sign_in(origin, owner, token):
-    from load_stand import loopback_request
-
+def sign_in(origin: str, owner: str, token: str) -> dict[str, str]:
     request = Request(
         f"{origin}/api/v1/session",
         data=json.dumps({"token": token}).encode(),
@@ -57,9 +81,8 @@ def sign_in(origin, owner, token):
     return {"cookie": cookie, "csrf": session["csrf_token"]}
 
 
-def prepare_users(count, env, scratch, out):
+def prepare_users(count: int, env: Environment, scratch: Path, out: Path) -> Path:
     """Populate owner-scoped histories before the timed browser workload starts."""
-    from load_stand import loopback_request, save
 
     from regimex.infrastructure.database import DatabaseRepository
     from regimex.market_export import sample_snapshot
@@ -69,7 +92,7 @@ def prepare_users(count, env, scratch, out):
     sample = sample_snapshot(seed=42, steps=256, instruments=2)
     raw = sample.model_dump_json().encode()
     save(out / "input.json", sample.model_dump(mode="json"))
-    users = []
+    users: list[dict[str, str]] = []
     tokens = []
     for index in range(count):
         owner = f"workspace-{index}"
@@ -151,6 +174,17 @@ def prepare_users(count, env, scratch, out):
     return path
 
 
+def workspace_id(record: object, key: str, *, prepared: bool = False) -> UUID:
+    label = "prepared workspace" if prepared else "workspace"
+    value = record.get(key) if isinstance(record, dict) else None
+    if not isinstance(value, str):
+        raise ValueError(f"Missing {label} {key} ID")
+    try:
+        return UUID(value)
+    except ValueError:
+        raise ValueError(f"Invalid {label} {key} ID") from None
+
+
 def verify_completions(out: Path, sessions: Path, duration: int) -> None:
     """Reconcile the per-user k6 evidence before removing the private fixture."""
     from regimex.json_input import decode_json
@@ -159,7 +193,10 @@ def verify_completions(out: Path, sessions: Path, duration: int) -> None:
     if not isinstance(users, list) or not users:
         raise ValueError("Missing prepared workspace sessions")
     missing = set(range(len(users)))
-    identities = {key: {UUID(user[key]) for user in users} for key in ("analysis", "operation")}
+    identities = {
+        key: {workspace_id(user, key, prepared=True) for user in users}
+        for key in ("analysis", "operation")
+    }
     if any(len(values) != len(users) for values in identities.values()):
         raise ValueError("Duplicate prepared workspace identities")
     visits = 0
@@ -181,9 +218,7 @@ def verify_completions(out: Path, sessions: Path, duration: int) -> None:
                     if key in record:
                         raise ValueError("Unexpected submission from a read-only session")
                     continue
-                if not isinstance(record.get(key), str):
-                    raise ValueError(f"Missing workspace {key} ID")
-                identity = UUID(record[key])
+                identity = workspace_id(record, key)
                 if identity in seen:
                     raise ValueError(f"Reused workspace {key} ID")
                 seen.add(identity)
@@ -244,11 +279,13 @@ def api_process_counts(log: Path, expected: int, users: int) -> dict[int, int]:
     return dict(sorted(visits.items()))
 
 
-def run_visits(out, scratch, config, runtime):
-    from load_stand import clean_env, disposable_services, save
-
+def run_visits(
+    out: Path, scratch: Path, config: WorkspacePlan, runtime: PlotRuntime
+) -> tuple[Path, int]:
     users, duration = config["users"], config["duration_seconds"]
-    with disposable_services(config, scratch, out, config["workers"]) as (env, _):
+    with disposable_services(
+        config, scratch, out, config["workers"], api_processes=config["api_processes"]
+    ) as (env, _):
         sessions = prepare_users(users, env, scratch, out)
         assets = ROOT / "src/regimex/web"
         digests = {
@@ -295,9 +332,7 @@ def run_visits(out, scratch, config, runtime):
     return sessions, result.returncode
 
 
-def finish_workspace(out: Path, sessions: Path, config, status: int) -> None:
-    from load_stand import finish_with, save
-
+def finish_workspace(out: Path, sessions: Path, config: WorkspacePlan, status: int) -> None:
     def record_evidence() -> None:
         verify_completions(out, sessions, config["duration_seconds"])
         counts = api_process_counts(out / "api.log", config["api_processes"], config["users"])
@@ -310,7 +345,7 @@ def finish_workspace(out: Path, sessions: Path, config, status: int) -> None:
             raise RuntimeError(f"k6 exited {status}. See {out / 'k6.log'}")
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--users", type=int, default=100)
     parser.add_argument("--duration-seconds", type=int, default=120)
@@ -332,7 +367,6 @@ def main():
         parser.error("Use 1-8 analysis workers")
     if not 1 <= args.api_processes <= 8:
         parser.error("Use 1-8 API processes")
-    from load_stand import installation_config, save, versions
 
     from regimex.web.report_runtime import plot_runtime
 
@@ -344,8 +378,9 @@ def main():
             installation = installation_config(args.bundle, args.runtime_file)
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    config = {
+    config: WorkspacePlan = {
         **installation,
+        "versions": versions(installation),
         "users": args.users,
         "duration_seconds": args.duration_seconds,
         "workers": args.workers,
@@ -353,7 +388,6 @@ def main():
         "cpu_ids": sorted(os.sched_getaffinity(0)),
         "client_cpu_ids": client_cpus,
     }
-    config["versions"] = versions(config)
     if args.output:
         out = args.output.resolve()
         out.mkdir(mode=0o700, parents=True)
