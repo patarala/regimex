@@ -234,6 +234,70 @@ def api_process_counts(log: Path, expected: int, users: int) -> dict[int, int]:
     return dict(sorted(visits.items()))
 
 
+def run_visits(out, scratch, config, runtime):
+    from load_stand import clean_env, disposable_services, save
+
+    users, duration = config["users"], config["duration_seconds"]
+    with disposable_services(config, scratch, out, config["workers"]) as (env, _):
+        sessions = prepare_users(users, env, scratch, out)
+        assets = ROOT / "src/regimex/web"
+        digests = {
+            file.name: hashlib.sha256(file.read_bytes()).hexdigest()
+            for file in assets.iterdir()
+            if file.suffix in (".html", ".js", ".css")
+        }
+        digests["plotly.min.js"] = runtime.digest
+        save(out / "asset-digests.json", digests)
+        print(f"Running {users} browser sessions for {duration} seconds", flush=True)
+        # The load generator needs browser credentials and expected public model metadata.
+        load_env = {key: value for key, value in env.items() if key.startswith("REGIMEX_LOAD_")}
+        run_env = {
+            **clean_env(),
+            **load_env,
+            "REGIMEX_LOAD_SESSIONS": str(sessions),
+            "REGIMEX_LOAD_ASSETS": str(out / "asset-digests.json"),
+            "REGIMEX_LOAD_INPUT": str(out / "input.json"),
+            "REGIMEX_LOAD_DURATION_SECONDS": str(duration),
+            "REGIMEX_LOAD_PLOTLY_INTEGRITY": runtime.integrity,
+        }
+        # The server, PostgreSQL and workers already inherited the original CPU mask.
+        with on_cpus(config["client_cpu_ids"]), (out / "k6.log").open("wb") as log:
+            result = subprocess.run(
+                [
+                    config["k6"],
+                    "run",
+                    "--quiet",
+                    "--no-usage-report",
+                    "--log-format=raw",
+                    "--console-output",
+                    out / "console.log",
+                    "--summary-export",
+                    out / "summary.json",
+                    ROOT / "scripts/load_workspace.js",
+                ],
+                env=run_env,
+                stdout=log,
+                stderr=log,
+                timeout=duration + 230,
+            )
+    return sessions, result.returncode
+
+
+def finish_workspace(out: Path, sessions: Path, config, status: int) -> None:
+    from load_stand import finish_with, save
+
+    def record_evidence() -> None:
+        verify_completions(out, sessions, config["duration_seconds"])
+        counts = api_process_counts(out / "api.log", config["api_processes"], config["users"])
+        save(out / "api-processes.json", counts)
+
+    # A missed latency threshold can leave complete evidence. Reconcile it
+    # after the API closes its log and before the private IDs disappear.
+    with finish_with(record_evidence):
+        if status:
+            raise RuntimeError(f"k6 exited {status}. See {out / 'k6.log'}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--users", type=int, default=100)
@@ -256,7 +320,7 @@ def main():
         parser.error("Use 1-8 analysis workers")
     if not 1 <= args.api_processes <= 8:
         parser.error("Use 1-8 API processes")
-    from load_stand import clean_env, disposable_services, installation_config, save, versions
+    from load_stand import installation_config, save, versions
 
     from regimex.web.report_runtime import plot_runtime
 
@@ -287,60 +351,9 @@ def main():
         out = Path(tempfile.mkdtemp(prefix="workspace-", dir=parent))
     print(f"Load artifacts: {out}", flush=True)
     save(out / "run.json", config)
-    with (
-        tempfile.TemporaryDirectory(prefix="workspace-", dir=out) as directory,
-        disposable_services(config, Path(directory), out, args.workers) as (env, _),
-    ):
-        sessions = prepare_users(args.users, env, Path(directory), out)
-        assets = ROOT / "src/regimex/web"
-        digests = {
-            file.name: hashlib.sha256(file.read_bytes()).hexdigest()
-            for file in assets.iterdir()
-            if file.suffix in (".html", ".js", ".css")
-        }
-        digests["plotly.min.js"] = runtime.digest
-        save(out / "asset-digests.json", digests)
-        print(
-            f"Running {args.users} browser sessions for {args.duration_seconds} seconds", flush=True
-        )
-        # The load generator needs browser credentials and expected public model metadata.
-        load_env = {key: value for key, value in env.items() if key.startswith("REGIMEX_LOAD_")}
-        run_env = {
-            **clean_env(),
-            **load_env,
-            "REGIMEX_LOAD_SESSIONS": str(sessions),
-            "REGIMEX_LOAD_ASSETS": str(out / "asset-digests.json"),
-            "REGIMEX_LOAD_INPUT": str(out / "input.json"),
-            "REGIMEX_LOAD_DURATION_SECONDS": str(args.duration_seconds),
-            "REGIMEX_LOAD_PLOTLY_INTEGRITY": runtime.integrity,
-        }
-        # The server, PostgreSQL and workers already inherited the original CPU mask.
-        with on_cpus(args.client_cpus), (out / "k6.log").open("wb") as log:
-            result = subprocess.run(
-                [
-                    config["k6"],
-                    "run",
-                    "--quiet",
-                    "--no-usage-report",
-                    "--log-format=raw",
-                    "--console-output",
-                    out / "console.log",
-                    "--summary-export",
-                    out / "summary.json",
-                    ROOT / "scripts/load_workspace.js",
-                ],
-                env=run_env,
-                stdout=log,
-                stderr=log,
-                timeout=args.duration_seconds + 230,
-            )
-        if result.returncode:
-            raise RuntimeError(f"k6 exited {result.returncode}. See {out / 'k6.log'}")
-        verify_completions(out, sessions, args.duration_seconds)
-    save(
-        out / "api-processes.json",
-        api_process_counts(out / "api.log", args.api_processes, args.users),
-    )
+    with tempfile.TemporaryDirectory(prefix="workspace-", dir=out) as directory:
+        sessions, status = run_visits(out, Path(directory), config, runtime)
+        finish_workspace(out, sessions, config, status)
     print(
         f"Passed. Open {out / 'summary.json'} for per-route latency and request counts.", flush=True
     )

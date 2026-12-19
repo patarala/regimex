@@ -67,7 +67,9 @@ To compare API capacity on the same host, run the same command with
 Keep `--workers` fixed so analysis capacity stays the same. The runner
 checks that every configured API process handled a workspace request and
 writes counts by process ID to `api-processes.json`. A process restart or a
-missing response invalidates the run.
+missing response invalidates the run. If k6 reports a latency threshold
+failure, the runner still verifies the completed sessions and saves the
+counts when the records agree. The command still exits with an error.
 
 By default the service and k6 share the caller's CPU allocation. To
 isolate the load generator, start the stand under `taskset` and give k6 its own

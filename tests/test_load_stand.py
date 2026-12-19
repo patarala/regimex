@@ -874,6 +874,46 @@ def test_workspace_rejects_an_invalid_api_process_count(
     assert error.value.code == 2 and "Use 1-8 API processes" in capsys.readouterr().err
 
 
+def test_workspace_keeps_verified_counts_on_threshold_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("psycopg")
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    finish = runpy.run_path(str(scripts / "load_workspace.py"))["finish_workspace"]
+    config = {"users": 2, "duration_seconds": 30, "api_processes": 1}
+    sessions = tmp_path / "sessions.json"
+    checked = []
+
+    def verify(out: Path, path: Path, duration: int) -> None:
+        checked.append((out, path, duration))
+
+    monkeypatch.setitem(finish.__globals__, "verify_completions", verify)
+    log = tmp_path / "api.log"
+    request = {
+        "action": "request",
+        "process_id": 41,
+        "route": "/api/v1/workspace",
+        "status": 200,
+        "response_complete": True,
+    }
+    log.write_text('{"action":"api_started","process_id":41}\n' + (json.dumps(request) + "\n") * 2)
+    with pytest.raises(RuntimeError, match="k6 exited 99"):
+        finish(tmp_path, sessions, config, 99)
+    assert checked == [(tmp_path, sessions, 30)]
+    counts = tmp_path / "api-processes.json"
+    assert json.loads(counts.read_bytes()) == {"41": 2}
+
+    counts.unlink()
+    log.write_text("")
+    with pytest.raises(RuntimeError, match="k6 exited 99") as error:
+        finish(tmp_path, sessions, config, 99)
+    assert "API process logs" in error.value.__notes__[0]
+    assert not counts.exists()
+    with pytest.raises(ValueError, match="API process logs"):
+        finish(tmp_path, sessions, config, 0)
+
+
 def test_workspace_uses_the_effective_client_affinity_and_restores_the_server_affinity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
