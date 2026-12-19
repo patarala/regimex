@@ -1,7 +1,7 @@
 import Lean
 
-/- Exact identities used in evaluation.py, interval_agreement.py, interval_errors.py
-   and paired_scores.py. Grids have integer endpoints and disjoint, positive-width
+/- Exact identities used in boundary_statistics.py, evaluation.py, interval_agreement.py,
+   interval_errors.py and paired_scores.py. Grids have integer endpoints and disjoint, positive-width
    spans. The numerical tests separately exercise binary64 rounding and NaNs. -/
 namespace Regimex.EvaluationReductions
 
@@ -81,6 +81,44 @@ theorem pointProjection (xs : List (CellKind × Nat)) :
     rcases pair with ⟨kind,n⟩
     cases kind <;> simp [mass,le,ri] <;> omega
 end DenseGrid
+
+section RankLookup
+
+-- For signed medians and absolute percentiles, boundary_statistics._rank_pair
+-- searches exclusive cumulative counts using bisect_right. This works for
+-- either ordering, including equal magnitudes of opposite signs.
+private def stopsFrom (start : Nat) : List (Nat × α) → List Nat
+  | [] => []
+  | (n, _) :: rest => (start + n) :: stopsFrom (start + n) rest
+
+private theorem getRepeated (value : α) (n i : Nat) (h : i < n) :
+    (List.replicate n value).get? i = some value := by
+  induction n generalizing i with
+  | zero => omega
+  | succ n ih =>
+    cases i with
+    | zero => rfl
+    | succ i => exact ih i (by omega)
+
+theorem rankLookup (runs : List (Nat × α)) (start rank : Nat) :
+    (runs.map Prod.snd).get?
+      (((stopsFrom start runs).takeWhile (fun x => decide (x ≤ start + rank))).length)
+    = (expand runs).get? rank := by
+  induction runs generalizing start rank with
+  | nil => simp [stopsFrom, expand]
+  | cons pair rest ih =>
+    rcases pair with ⟨n, x⟩
+    simp only [stopsFrom, List.map, List.takeWhile, expand]
+    by_cases h : rank < n
+    · have hskip : ¬ (start + n ≤ start + rank) := by omega
+      rw [List.get?_append (by simpa using h)]
+      simp [hskip, getRepeated x n rank h]
+    · have hskip : start + n ≤ start + rank := by omega
+      rw [List.get?_append_right (by rw [List.length_replicate]; omega)]
+      simpa [hskip, show start + n + (rank - n) = start + rank by omega] using
+        ih (start + n) (rank - n)
+
+end RankLookup
 
 section Overlap
 def intersection (a b c d : Nat) := min b d - max a c

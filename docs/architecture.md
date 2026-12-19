@@ -72,6 +72,7 @@ Paths below are relative to `src/regimex/`.
 | Generator | `market.py`, `market_sampling.py`, `market_export.py` | Simulate a sampled market and build the same export format for the CLI and generated datasets |
 | Service reports | `application/report.py`, `application/analysis_comparison.py`, `templates/` | Render a single analysis or compare two completed analyses of the same saved snapshot |
 | Report directories | `visualization.py`, `comparison.py` | Render saved predictions across experiments or compare model evaluations |
+| Model evaluation | `evaluation.py`, `evaluation_contracts.py`, `score_contracts.py` | Calculate metrics and verify reports before publication and comparison |
 
 ## Why the components are separate
 
@@ -108,6 +109,11 @@ cursor. Retrying a fit starts a new curve. On success, the worker commits the
 metrics from the verified bundle in the same transaction as the model and the
 completed run. The browser reads this result from PostgreSQL, so charts remain
 available if the owner later deletes the candidate's weights.
+
+Before storing an evaluation, the worker checks the reported scores against
+the per-experiment counts. It also checks each reference grid, class duration
+and transition count against the sealed annotations. These checks catch
+inconsistent results without running inference a second time.
 
 **Simulator integration.** The simulator backend checks access to the run,
 assembles its observations and holds the integration credential. Regimex checks

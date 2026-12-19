@@ -5,7 +5,6 @@ access. Public authorization, durable operation commits and process resource
 limits belong to the persistent service boundary.
 """
 
-import math
 import time
 from dataclasses import dataclass, field
 from itertools import accumulate, pairwise
@@ -65,6 +64,7 @@ from regimex.operations import Sha256
 from regimex.prediction_inputs import PredictionSequenceInfo
 from regimex.probabilities import probabilities_valid
 from regimex.resource_limits import ResourceBudgetExceeded
+from regimex.score_contracts import scores_agree
 from regimex.segmentation import DecoderGrid
 from regimex.storage import output_directory
 from regimex.training_statistics import TrainingFitStatistics
@@ -387,7 +387,7 @@ def train_candidate(
     # A backend may reuse its output buffer during serialization or restored
     # prediction. Retain independent evidence of the fitted model's probabilities.
     before = before.copy()
-    if not math.isclose(verified_score, fitted.validation_score, rel_tol=0, abs_tol=1e-12):
+    if not scores_agree(verified_score, fitted.validation_score):
         raise ValueError("backend selection score differs from the shared validation evaluator")
     evidence = TrainingEvidence(
         run_id=request.run_id,

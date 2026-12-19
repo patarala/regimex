@@ -1,12 +1,12 @@
 """Interval F1 for the two reference sources in a mixed preparation."""
 
 from collections.abc import Iterable, Sequence
-from math import isclose
 from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
 
 from regimex.contracts import StrictModel
+from regimex.score_contracts import scores_agree
 
 type ReferenceSource = Literal["simulator", "known_direction"]
 REFERENCE_SOURCES: tuple[ReferenceSource, ReferenceSource] = ("simulator", "known_direction")
@@ -25,12 +25,6 @@ def source_macro_f1(counts: Sequence[Sequence[int]]) -> float | None:
     if not any(tp + fn for tp, _, fn in counts):
         return None
     return interval_macro_f1(counts)
-
-
-def _same_f1(recorded: float | None, calculated: float | None) -> bool:
-    if recorded is None or calculated is None:
-        return recorded is calculated
-    return isclose(recorded, calculated, rel_tol=0, abs_tol=1e-12)
 
 
 class SourceIntervalScore(StrictModel):
@@ -52,13 +46,13 @@ class MixedIntervalScores(StrictModel):
         ]
         if not sources:
             raise ValueError("Mixed scores require at least one measured source.")
-        if len(sources) == 1 and not _same_f1(
+        if len(sources) == 1 and not scores_agree(
             self.pooled_macro_f1, sources[0].interval_macro_f1 or 0.0
         ):
             raise ValueError("A single measured source must reproduce the pooled interval F1")
         scores = [s.interval_macro_f1 for s in sources if s.interval_macro_f1 is not None]
         mean = sum(scores) / 2 if len(scores) == 2 else None
-        if not _same_f1(self.equal_source_macro_f1, mean):
+        if not scores_agree(self.equal_source_macro_f1, mean):
             raise ValueError("Equal-source F1 requires the arithmetic mean of both source scores.")
         return self
 
@@ -83,12 +77,12 @@ class MixedIntervalScores(StrictModel):
             if (
                 score is None
                 or sizes[source] != score.group_count
-                or not _same_f1(score.interval_macro_f1, source_macro_f1(totals[source]))
+                or not scores_agree(score.interval_macro_f1, source_macro_f1(totals[source]))
             ):
                 raise ValueError("Source F1 disagrees with its per-experiment interval counts.")
         pooled = [
             [sum(counts[direction][i] for counts in totals.values()) for i in range(3)]
             for direction in range(3)
         ]
-        if not _same_f1(self.pooled_macro_f1, interval_macro_f1(pooled)):
+        if not scores_agree(self.pooled_macro_f1, interval_macro_f1(pooled)):
             raise ValueError("Pooled F1 disagrees with its per-experiment interval counts.")

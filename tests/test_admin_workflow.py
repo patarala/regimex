@@ -488,6 +488,16 @@ def test_evaluation_checks_child_provenance_before_upload(
     )
     original_objects = service.analysis_service.store.inventory()
     substitutions = {
+        "point_macro_f1": 0.123456,
+        "typed_boundary_f1": 0.123456,
+        "classified_step_count": 0,
+        "strict_segment_f1": 0.123456,
+        "observed_coverage": 1,
+        "missing_strict_scores": None,
+        "missing_agreement": None,
+        "missing_confusion": None,
+        "seed": 19,
+        "repetitions": 83,
         "reference_kind": "human",
         "independent": True,
         "blind_review": 0,
@@ -517,6 +527,21 @@ def test_evaluation_checks_child_provenance_before_upload(
             report["segment_metrics"]["macro_f1"] = substitutions[field]
         elif field == "experiment_f1":
             report["experiment_statistics"][0]["segment_macro_f1"] = substitutions[field]
+        elif field == "typed_boundary_f1":
+            report["typed_boundary_metrics"]["f1"] = substitutions[field]
+        elif field == "observed_coverage":
+            report["coverage"]["observed_step_count"] = substitutions[field]
+        elif field == "strict_segment_f1":
+            report["strict_segment_metrics"]["macro_f1"] = substitutions[field]
+        elif field == "missing_strict_scores":
+            del report["strict_segment_metrics"]
+        elif field == "missing_agreement":
+            del report["interval_agreement"]
+        elif field == "missing_confusion":
+            del report["point_metrics"]["confusion_matrix"]
+            del report["point_metrics"]["abstentions_by_class"]
+        elif field in {"seed", "repetitions"}:
+            report["confidence_intervals"][field] = substitutions[field]
         elif field == "missing_class_scores":
             del report["segment_metrics"]["per_class"]
         elif field == "reference_support":

@@ -13,6 +13,27 @@ pytest.importorskip("numpy")
 import numpy as np
 
 from regimex import evaluation, interval_errors
+from regimex.boundary_statistics import lag_summary
+
+
+def test_compressed_lag_quantiles_match_the_expanded_numpy_population() -> None:
+    rng = np.random.default_rng(42)
+    for length in (*range(1, 45), 99, 100, 101, 1024, 4096):
+        for bound in (0, 3, 4094):
+            lags = rng.integers(-bound, bound + 1, size=length)
+            absolute = np.abs(lags)
+            assert lag_summary(lags.tolist()) == {
+                "count": length,
+                "minimum_steps": int(lags.min()),
+                "maximum_steps": int(lags.max()),
+                "mean_steps": float(lags.mean()),
+                "mean_absolute_steps": float(absolute.mean()),
+                "median_steps": float(np.median(lags)),
+                "p90_absolute_steps": float(np.quantile(absolute, 0.9)),
+                "early_count": int((lags < 0).sum()),
+                "on_time_count": int((lags == 0).sum()),
+                "late_count": int((lags > 0).sum()),
+            }
 
 
 def test_ordered_lag_assignment_retains_the_latest_partners_on_ties() -> None:

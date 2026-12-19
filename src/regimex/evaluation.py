@@ -10,6 +10,7 @@ import numpy as np
 from numpy.typing import NDArray
 from pydantic import JsonValue
 
+from regimex.boundary_statistics import lag_summary as lag_summary
 from regimex.directions import DIRECTION_NAMES, DirectionSpan
 from regimex.features import DoubleArray, IntArray
 from regimex.interval_agreement import interval_iou as interval_iou
@@ -25,12 +26,14 @@ from regimex.mixed_scores import (
 )
 from regimex.model_bundles import CheckpointScores
 from regimex.probabilities import probabilities_valid as probabilities_valid
-from regimex.score_contracts import reference_grid_sha256
+from regimex.score_contracts import (
+    BOOTSTRAP_SEED,
+    BOUNDARY_TOLERANCE,
+    IOU_THRESHOLD,
+    STRICT_IOU_THRESHOLD,
+    reference_grid_sha256,
+)
 
-IOU_THRESHOLD = 0.5
-STRICT_IOU_THRESHOLD = 0.75
-BOUNDARY_TOLERANCE = 4
-BOOTSTRAP_SEED = 1729
 ExperimentCounts = tuple[IntArray, IntArray, IntArray, IntArray]
 type _CountTable = IntArray | NDArray[np.object_]
 _POINT_TABLE_INDEX = {name: index for index, name in enumerate((None, *DIRECTION_NAMES))}
@@ -604,34 +607,6 @@ def _interval_diagnostics(
         [matched, predicted_total - matched, reference_total - matched], dtype=np.int64
     )
     return np.asarray(table, dtype=np.int64), typed, lags
-
-
-def lag_summary(lags: list[int]) -> dict[str, JsonValue]:
-    """Positive lag means that the predicted transition occurs later."""
-    low, high = (min(lags), max(lags)) if lags else (None, None)
-    if low == high and (low is None or abs(low) * len(lags) <= 2**53):
-        mean = median = float(low) if low is not None else None
-        absolute_mean = p90 = abs(mean) if mean is not None else None
-        early = len(lags) if low is not None and low < 0 else 0
-        late = len(lags) if low is not None and low > 0 else 0
-    else:
-        values = np.asarray(lags)
-        absolute = np.abs(values)
-        mean, median = float(np.mean(values)), float(np.median(values))
-        absolute_mean, p90 = float(np.mean(absolute)), float(np.quantile(absolute, 0.9))
-        early, late = int(np.count_nonzero(values < 0)), int(np.count_nonzero(values > 0))
-    return {
-        "count": len(lags),
-        "mean_steps": mean,
-        "median_steps": median,
-        "mean_absolute_steps": absolute_mean,
-        "p90_absolute_steps": p90,
-        "minimum_steps": low,
-        "maximum_steps": high,
-        "early_count": early,
-        "on_time_count": len(lags) - early - late,
-        "late_count": late,
-    }
 
 
 def _typed_summary(counts: IntArray, lags: list[int]) -> dict[str, JsonValue]:

@@ -1,7 +1,6 @@
 """Paired interval F1 from saved validation counts, with no model runtime dependency."""
 
 from collections.abc import Iterator, Sequence
-from math import isclose
 from random import Random
 from typing import Annotated, Literal, Self
 
@@ -11,8 +10,8 @@ from regimex.contracts import Identifier, StrictModel
 from regimex.interval_sampling import (
     Groups,
     check_equal_source_interval,
+    check_saved_draws,
     pack_counts,
-    percentile_interval,
     pool,
     sample_interval,
     source_groups,
@@ -25,7 +24,13 @@ from regimex.mixed_scores import (
     interval_macro_f1,
 )
 from regimex.operations import Sha256
-from regimex.score_contracts import ClassScore, DirectionName, check_bootstrap_f1
+from regimex.score_contracts import (
+    ClassScore,
+    DirectionName,
+    SamplingRepetitions,
+    check_bootstrap_f1,
+    scores_agree,
+)
 
 Score = Annotated[float, Field(strict=True, ge=0, le=1)]
 Count = Annotated[int, Field(strict=True, ge=0)]
@@ -54,8 +59,8 @@ class _Experiment(_Recorded):
 
     @model_validator(mode="after")
     def consistent_score(self) -> Self:
-        if self.segment_macro_f1 is not None and not isclose(
-            self.segment_macro_f1, interval_macro_f1(self.segment_counts), rel_tol=0, abs_tol=1e-12
+        if self.segment_macro_f1 is not None and not scores_agree(
+            self.segment_macro_f1, interval_macro_f1(self.segment_counts)
         ):
             raise ValueError("Experiment interval F1 differs from its counts")
         return self
@@ -76,7 +81,7 @@ class _Metric(_Recorded):
 class _Sampling(_Recorded):
     seed: Count
     experiment_count: Annotated[int, Field(gt=0, strict=True)] | None = None
-    repetitions: Annotated[int, Field(ge=1, le=1000, strict=True)]
+    repetitions: SamplingRepetitions
     confidence_level: Annotated[float, Field(ge=0.95, le=0.95, strict=True)]
     segment_draws_pcg64: tuple[Score, ...] | None = None
     segment_macro_f1_percentile_interval: tuple[Score, Score] | None = None
@@ -87,20 +92,13 @@ class _Sampling(_Recorded):
         interval = self.segment_macro_f1_percentile_interval
         if interval is not None and interval[0] > interval[1]:
             raise ValueError("Bootstrap quantiles must be ordered")
-        if self.segment_draws_pcg64 and interval is None:
-            raise ValueError("Cached draws require their reported percentile interval")
-        if self.segment_draws_pcg64 and interval is not None:
-            measured = percentile_interval(sorted(self.segment_draws_pcg64))
-            if any(
-                not isclose(saved, calculated, rel_tol=0, abs_tol=1e-12)
-                for saved, calculated in zip(interval, measured, strict=True)
-            ):
-                raise ValueError("cached draws do not reproduce the reported interval")
+        if self.segment_draws_pcg64:
+            check_saved_draws(self.segment_draws_pcg64, interval)
         return self
 
 
 class IntervalEvidence(_Recorded):
-    """Count-backed evidence shared by report publication and paired comparisons."""
+    """Interval evidence for paired comparisons, including older partial reports."""
 
     scope: EvaluationScope
     primary_metric: Literal["segment_macro_f1", "equal_source_macro_f1"] = "segment_macro_f1"
@@ -142,7 +140,7 @@ class IntervalEvidence(_Recorded):
         ]
         score = interval_macro_f1(pooled)
         for recorded in (self.segment_macro_f1, self.segment_metrics.macro_f1):
-            if recorded is not None and not isclose(recorded, score, rel_tol=0, abs_tol=1e-12):
+            if recorded is not None and not scores_agree(recorded, score):
                 raise ValueError("Recorded overall score differs from the paired experiment counts")
         per_class = self.segment_metrics.per_class
         if per_class is not None:

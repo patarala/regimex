@@ -13,6 +13,19 @@ from regimex.storage import content_hash
 Score = Annotated[float, Field(ge=0, le=1)]
 Count = Annotated[int, Field(ge=0)]
 DirectionName = Literal["sideways", "growth", "decline"]
+IOU_THRESHOLD = 0.5
+STRICT_IOU_THRESHOLD = 0.75
+BOUNDARY_TOLERANCE = 4
+BOOTSTRAP_SEED = 1729
+EVALUATION_REPETITIONS = 1_000
+SamplingRepetitions = Annotated[int, Field(ge=1, le=EVALUATION_REPETITIONS, strict=True)]
+
+
+def scores_agree(recorded: float | None, calculated: float | None) -> bool:
+    """Apply one absolute rounding tolerance to independently computed metrics."""
+    if recorded is None or calculated is None:
+        return recorded is calculated
+    return math.isclose(recorded, calculated, rel_tol=0, abs_tol=1e-12)
 
 
 def reference_grid_sha256(instruments: Iterable[tuple[str, int, Sequence[DirectionSpan]]]) -> str:
@@ -112,7 +125,7 @@ class ClassScore(MetricRecord):
         precision = self.matched / self.predicted if self.predicted else 0.0
         recall = self.matched / self.support if self.support else 0.0
         if not all(
-            math.isclose(actual, wanted, abs_tol=1e-12)
+            scores_agree(actual, wanted)
             for actual, wanted in (
                 (self.f1, expected),
                 (self.precision, precision),
@@ -135,8 +148,6 @@ class DirectionScores(MetricRecord):
             DIRECTION_NAMES
         ):
             raise ValueError("evaluation must contain the declared three direction classes")
-        if not math.isclose(
-            self.macro_f1, sum(item.f1 for item in self.per_class.values()) / 3, abs_tol=1e-12
-        ):
+        if not scores_agree(self.macro_f1, sum(item.f1 for item in self.per_class.values()) / 3):
             raise ValueError("macro-F1 disagrees with the three class scores")
         return self

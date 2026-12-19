@@ -166,13 +166,13 @@ def test_interval_agreement_cannot_exchange_partners_across_experiments(tmp_path
 
 
 def test_each_matched_interval_requires_a_correctly_classified_step() -> None:
-    from regimex.comparison import _Experiment
+    from regimex.evaluation_contracts import ExperimentMetrics
 
     metrics = evaluation("baseline")
     saved = cast(list[dict[str, JsonValue]], metrics["experiment_statistics"])[0]
     saved.update(point_macro_f1=0.0, point_counts=[[0, 32, 32]] * 3)
     with pytest.raises(ValueError, match="matched intervals exceed"):
-        _Experiment.model_validate(saved)
+        ExperimentMetrics.model_validate(saved)
 
 
 @pytest.mark.parametrize("scope", ["fixed_model_validation", "controlled_final_benchmark"])
@@ -915,10 +915,10 @@ def test_comparison_rejects_conflicting_step_evidence(
 
 
 def test_saved_duration_summary_requires_attainable_median_and_total() -> None:
-    from regimex.comparison import _LengthSummary
+    from regimex.evaluation_contracts import LengthSummary
 
-    def summary(count: int, median: float) -> _LengthSummary:
-        return _LengthSummary(
+    def summary(count: int, median: float) -> LengthSummary:
+        return LengthSummary(
             interval_count=count,
             minimum_steps=3,
             maximum_steps=9,
@@ -971,14 +971,14 @@ def test_browser_comparison_checks_saved_draws_against_reported_bounds() -> None
         segment_draws_pcg64=[0.0, 0.5, 1.0],
         segment_macro_f1_percentile_interval=[0, 0],
     )
-    with pytest.raises(ValueError, match="cached draws"):
+    with pytest.raises(ValueError, match="percentiles of the saved"):
         _Sampling.model_validate(sample)
     with pytest.raises(ValueError):
         _Sampling.model_validate({**sample, "segment_draws_pcg64": [False, 0.5, 1.0]})
 
 
 def test_fragmentation_median_agrees_with_short_interval_majority() -> None:
-    from regimex.comparison import _LengthSummary
+    from regimex.evaluation_contracts import LengthSummary
 
     # Lengths 1, 1, 2, 8.
     values = {
@@ -988,14 +988,14 @@ def test_fragmentation_median_agrees_with_short_interval_majority() -> None:
         "maximum_steps": 8,
         "one_or_two_step_fraction": 0.75,
     }
-    assert _LengthSummary.model_validate(values).covers_steps(12)
+    assert LengthSummary.model_validate(values).covers_steps(12)
     with pytest.raises(ValueError, match="short interval fraction"):
-        _LengthSummary.model_validate({**values, "median_steps": 6})
+        LengthSummary.model_validate({**values, "median_steps": 6})
     # Lengths 1, 2, 3, 10.
     tied = {**values, "median_steps": 2.5, "maximum_steps": 10, "one_or_two_step_fraction": 0.5}
-    assert _LengthSummary.model_validate(tied).covers_steps(16)
+    assert LengthSummary.model_validate(tied).covers_steps(16)
     with pytest.raises(ValueError, match="short interval fraction"):
-        _LengthSummary.model_validate({**tied, "median_steps": 9})
+        LengthSummary.model_validate({**tied, "median_steps": 9})
 
 
 def test_paired_comparison_checks_scores_against_their_population() -> None:

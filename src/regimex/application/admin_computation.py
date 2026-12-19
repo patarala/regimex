@@ -29,6 +29,7 @@ from regimex.data_catalog import (
 from regimex.exports import SnapshotValidation
 from regimex.model_registry import ArchitectureRegistry
 from regimex.report_contracts import MAX_REPORT_BYTES
+from regimex.score_contracts import EVALUATION_REPETITIONS
 from regimex.service_contracts import ModelRecord
 from regimex.storage import json_bytes
 
@@ -130,7 +131,7 @@ def _evaluate(
     )
     metrics = evaluator.evaluate(
         predictor.predict(inputs, runtime=model.inference_runtime),
-        bootstrap_repetitions=1000,
+        bootstrap_repetitions=EVALUATION_REPETITIONS,
         include_validation_diagnostics=spec.partition == "validation",
         equal_source_primary=(
             manifest.training.mixed_validation is not None

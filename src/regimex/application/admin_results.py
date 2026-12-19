@@ -1,7 +1,6 @@
 """Validate child artifacts and commit them under the original administrative attempt."""
 
 import hashlib
-from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -39,11 +38,8 @@ from regimex.data_catalog import (
     content_hash,
     validate_reference_membership,
 )
-from regimex.directions import (
-    DIRECTION_NAMES,
-    AnalysisConfig,
-    DirectionAnnotations,
-)
+from regimex.directions import AnalysisConfig, DirectionAnnotations
+from regimex.evaluation_contracts import ComputedEvaluation
 from regimex.exports import SnapshotGrid, parse_export_v2, parse_snapshot_upload
 from regimex.infrastructure.object_store import (
     ObjectInfo,
@@ -54,9 +50,7 @@ from regimex.infrastructure.object_store import (
 from regimex.market_identity import DRIFT_SOURCE_ID
 from regimex.model_bundles import verify_bundle_manifest, verify_model_bundle
 from regimex.model_registry import configured_parameter_count
-from regimex.paired_scores import IntervalEvidence
 from regimex.report_contracts import MAX_REPORT_BYTES
-from regimex.score_contracts import reference_grid_sha256
 from regimex.service_contracts import CapacityExceeded, Principal, SnapshotRecord
 from regimex.storage import json_bytes, read_file
 
@@ -447,15 +441,7 @@ class AdminResultCommitter:
         *,
         mixed: bool,
     ) -> None:
-        # Comparisons pair experiments by these IDs, grids and per-class reference counts.
-        evidence = IntervalEvidence.model_validate(metrics)
-        if (
-            evidence.segment_macro_f1 is None
-            or evidence.segment_metrics.macro_f1 is None
-            or evidence.segment_metrics.per_class is None
-            or any(row.segment_macro_f1 is None for row in evidence.experiment_statistics)
-        ):
-            raise ValueError("Evaluation report is missing interval scores.")
+        evidence = ComputedEvaluation.model_validate(metrics)
         if (evidence.mixed_interval_scores is not None) != mixed or (
             "equal_source_macro_f1" in metrics
         ) != mixed:
@@ -473,15 +459,12 @@ class AdminResultCommitter:
             intervals = DirectionAnnotations.model_validate_json(
                 self._read_input(annotation.object, path)
             ).intervals
-            grid = reference_grid_sha256(
-                (name, member.step_count, [i for i in intervals if i.instrument_id == name])
-                for name in member.instrument_ids
+            row.check_references(
+                [
+                    (name, member.step_count, [i for i in intervals if i.instrument_id == name])
+                    for name in member.instrument_ids
+                ]
             )
-            support = Counter(i.direction.value for i in intervals if i.direction is not None)
-            if row.reference_grid_sha256 != grid or row.reference_support != tuple(
-                support[name] for name in DIRECTION_NAMES
-            ):
-                raise ValueError("Evaluation intervals differ from the sealed reference set.")
 
     def _evaluation(self, spec: EvaluationSpec, result: dict[str, JsonValue]) -> AdminRunRecord:
         model = self.analysis_service.repository.get_model(spec.model_version_id)

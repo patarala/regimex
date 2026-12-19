@@ -13,6 +13,7 @@ np = pytest.importorskip("numpy")
 from regimex.evaluation import ExperimentCounts, dense_labels, interval_iou
 from regimex.features import IntArray
 from regimex.prediction_inputs import PredictionSequenceInfo
+from regimex.score_contracts import BOOTSTRAP_SEED
 
 evaluation = pytest.importorskip("regimex.evaluation")
 
@@ -842,7 +843,7 @@ def test_bootstrap_retains_the_original_experiment_draw_sequence(size: int, draw
     for index in range(size):
         counts = correct if index % 5 == 0 else missed
         groups[f"{index:05}"] = (counts, counts, boundary, boundary)
-    rng = np.random.Generator(np.random.PCG64(evaluation.BOOTSTRAP_SEED))
+    rng = np.random.Generator(np.random.PCG64(BOOTSTRAP_SEED))
     expected = []
     for _ in range(draws):
         chosen = rng.integers(0, size, size=size)

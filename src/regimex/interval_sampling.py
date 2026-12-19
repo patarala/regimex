@@ -1,11 +1,12 @@
 """Whole-experiment resampling for interval scores and paired differences."""
 
 from collections.abc import Callable, Iterable, Sequence
-from math import ceil, isclose
+from math import ceil
 from operator import itemgetter
 from random import Random
 
 from regimex.mixed_scores import REFERENCE_SOURCES, ReferenceSource
+from regimex.score_contracts import scores_agree
 
 type Groups = Sequence[Sequence[int]]
 type Limits = tuple[float, float]
@@ -21,6 +22,21 @@ def percentile_interval(ordered: Sequence[float]) -> Limits:
         ordered[low] + fraction * (ordered[high] - ordered[low]),
         ordered[-low - 1] + fraction * (ordered[-high - 1] - ordered[-low - 1]),
     )
+
+
+def check_saved_draws(draws: Sequence[float], interval: Sequence[float] | None) -> None:
+    if not draws:
+        return
+    if interval is None or len(interval) != 2:
+        raise ValueError("Cached draws require their reported percentile interval")
+    measured = percentile_interval(sorted(draws))
+    if any(
+        not scores_agree(saved, calculated)
+        for saved, calculated in zip(interval, measured, strict=True)
+    ):
+        raise ValueError(
+            "Reported interval differs from the percentiles of the saved bootstrap draws"
+        )
 
 
 def pack_counts(experiments: Iterable[Iterable[Sequence[int]]]) -> tuple[list[int], int]:
@@ -113,7 +129,7 @@ def check_equal_source_interval(
         or len(bounds) != 2
         or bounds[0] > bounds[1]
         or any(
-            not isclose(saved, calculated, rel_tol=0, abs_tol=1e-12)
+            not scores_agree(saved, calculated)
             for saved, calculated in zip(bounds, expected, strict=True)
         )
     ):
