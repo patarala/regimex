@@ -1,6 +1,7 @@
 """Registry promotion checks for the images deployed together by Compose."""
 
 import runpy
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,86 @@ ROLES = ("api", "cpu", "ops")
 AMD64 = dict.fromkeys(ROLES, "sha256:" + "a" * 64)
 ARM64 = dict.fromkeys(ROLES, "sha256:" + "b" * 64)
 INDEX = "sha256:" + "c" * 64
+
+
+@pytest.mark.parametrize(
+    ("failure", "retry"),
+    [
+        ("unknown blob", True),
+        ("blob unknown to registry", True),
+        ("unexpected status: 503 Service Unavailable", True),
+        ("read tcp: connection reset by peer", True),
+        ("denied: permission denied", False),
+        ("unauthorized: authentication required", False),
+        ("manifest invalid", False),
+    ],
+)
+def test_stage_retries_only_the_failed_platform_push(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], failure: str, retry: bool
+) -> None:
+    stage = runpy.run_path(str(SCRIPT))["stage"]
+    pushes: list[str] = []
+    delays: list[float] = []
+    tag = "candidate-45-1-arm64"
+    targets = [f"{PREFIX}-{role}:{tag}" for role in ROLES]
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        target = command[-1]
+        if command[1] == "tag":
+            return subprocess.CompletedProcess(command, 0)
+        assert command[1:4] == ["push", "--platform", "linux/arm64"]
+        pushes.append(target)
+        if len(pushes) == 2:
+            return subprocess.CompletedProcess(command, 1, "layer: Pushed\n", failure)
+        return subprocess.CompletedProcess(command, 0, f"{tag}: digest: {INDEX} size: 2203\n", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("time.sleep", delays.append)
+    monkeypatch.setitem(stage.__globals__, "descriptor", lambda target: {"digest": INDEX})
+    if retry:
+        assert stage(PREFIX, tag, "arm64") == dict.fromkeys(ROLES, INDEX)
+        assert pushes == [targets[0], targets[1], targets[1], targets[2]]
+        assert len(delays) == 1 and delays[0] > 0
+    else:
+        with pytest.raises(subprocess.CalledProcessError):
+            stage(PREFIX, tag, "arm64")
+        assert pushes == targets[:2] and not delays
+    output = capsys.readouterr()
+    assert not output.out and failure in output.err
+
+
+def test_persistent_registry_failure_has_a_bounded_retry_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    descriptor = runpy.run_path(str(SCRIPT))["descriptor"]
+    calls: list[list[str]] = []
+    delays: list[float] = []
+
+    def fail(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 1, "", "error: TLS handshake timeout")
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    monkeypatch.setattr("time.sleep", delays.append)
+    with pytest.raises(subprocess.CalledProcessError):
+        descriptor(f"{PREFIX}-api:v1")
+    assert len(calls) == 3 and calls[0] == calls[1] == calls[2]
+    assert len(delays) == 2 and 0 < delays[0] < delays[1]
+
+
+@pytest.mark.parametrize("receipt", ["", f"tag: digest: {INDEX} size: 123"])
+def test_staging_rejects_missing_or_replaced_push_receipts(
+    monkeypatch: pytest.MonkeyPatch, receipt: str
+) -> None:
+    stage = runpy.run_path(str(SCRIPT))["stage"]
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(command, 0, receipt, "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setitem(stage.__globals__, "descriptor", lambda target: {"digest": AMD64["api"]})
+    with pytest.raises(ValueError, match="digest"):
+        stage(PREFIX, "tag", "amd64")
 
 
 @pytest.mark.parametrize("fault", [None, "missing", "extra", "substituted", "swapped", "retagged"])

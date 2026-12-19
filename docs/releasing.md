@@ -137,6 +137,12 @@ the native image jobs, and package and release write access for the publication
 job. Packages must be readable by the target hosts. Protect the release tags
 with the same maintainer policy as `main`.
 
+The image publisher retries a transient registry failure twice, including
+`unknown blob` after a layer upload. If the registry remains unavailable,
+use **Re-run failed jobs** once it recovers. The workflow retains successful
+platform builds. If the registry returns a different digest from the push
+receipt, investigate the candidate tag before retrying.
+
 Operators choose when each host [pulls the release](deployment.md#choose-the-application-images)
 and updates its roles.
 

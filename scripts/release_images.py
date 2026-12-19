@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from typing import Any
 
 IMAGE_VARIABLES = {
@@ -13,6 +14,32 @@ IMAGE_VARIABLES = {
     "cpu": "REGIMEX_WORKER_IMAGE",
     "ops": "REGIMEX_OPS_IMAGE",
 }
+RETRY_DELAYS = (2, 6)
+TRANSIENT_ERROR = re.compile(
+    r"\b(?:unknown blob|blob unknown|connection reset by peer|unexpected EOF|"
+    r"TLS handshake timeout|i/o timeout|502 Bad Gateway|503 Service Unavailable|"
+    r"504 Gateway Timeout)\b",
+    re.IGNORECASE,
+)
+
+
+def registry(*args: str) -> str:
+    """Retry a single registry operation with the same tested inputs."""
+    delays = iter(RETRY_DELAYS)
+    while True:
+        result = subprocess.run(["docker", *args], capture_output=True, text=True)
+        # stdout is reserved for the JSON or Compose settings consumed by the next job.
+        if result.stderr:
+            print(result.stderr.rstrip(), file=sys.stderr)
+        if result.returncode == 0:
+            return result.stdout
+        if result.stdout:
+            print(result.stdout.rstrip(), file=sys.stderr)
+        delay = next(delays, None)
+        if delay is None or not TRANSIENT_ERROR.search(result.stderr + "\n" + result.stdout):
+            raise subprocess.CalledProcessError(result.returncode, result.args)
+        print(f"Retrying registry operation in {delay}s", file=sys.stderr)
+        time.sleep(delay)
 
 
 def digest(value: str) -> str:
@@ -23,17 +50,7 @@ def digest(value: str) -> str:
 
 def descriptor(reference: str) -> dict[str, Any]:
     manifest: dict[str, Any] = json.loads(
-        subprocess.check_output(
-            [
-                "docker",
-                "buildx",
-                "imagetools",
-                "inspect",
-                "--format",
-                "{{json .Manifest}}",
-                reference,
-            ]
-        )
+        registry("buildx", "imagetools", "inspect", "--format", "{{json .Manifest}}", reference)
     )
     return manifest
 
@@ -43,21 +60,18 @@ def stage(prefix: str, tag: str, architecture: str) -> dict[str, str]:
     for role in IMAGE_VARIABLES:
         target = f"{prefix}-{role}:{tag}"
         subprocess.run(["docker", "tag", f"regimex-{role}:{tag}", target], check=True)
-        subprocess.run(
-            ["docker", "push", "--platform", f"linux/{architecture}", target],
-            check=True,
-            stdout=sys.stderr,
-        )
-        refs[role] = digest(descriptor(target)["digest"])
+        receipt = registry("push", "--platform", f"linux/{architecture}", target)
+        print(receipt.rstrip(), file=sys.stderr)
+        # A tag can move between push and inspect. Only accept the manifest Docker pushed.
+        pushed = re.findall(rf"^{re.escape(tag)}: digest: (sha256:[0-9a-f]{{64}})\b", receipt, re.M)
+        if len(pushed) != 1 or pushed[0] != digest(descriptor(target)["digest"]):
+            raise ValueError(f"{target} does not match the pushed image digest")
+        refs[role] = pushed[0]
     return refs
 
 
 def tag_index(target: str, *references: str) -> None:
-    subprocess.run(
-        ["docker", "buildx", "imagetools", "create", "--tag", target, *references],
-        check=True,
-        stdout=sys.stderr,
-    )
+    registry("buildx", "imagetools", "create", "--tag", target, *references)
 
 
 def publish(prefix: str, tag: str, amd64: dict[str, str], arm64: dict[str, str]) -> dict[str, str]:
