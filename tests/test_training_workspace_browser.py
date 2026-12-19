@@ -3692,6 +3692,7 @@ def test_open_tab_can_enter_lazy_sections_with_previous_module_exports(browser: 
         "instrument_ids": [item["instrument_id"] for item in export["instruments"]],
     }
     exports = {
+        "record-id.js": "shortRecordId",
         "ui.js": "$ isPlainLinkClick analysisStateLabel launchSourceLabel shortDate notice "
         "element option bindTooltip addFieldHelp setPreview",
         "session.js": "createSession isTransientRequestError",
@@ -3738,6 +3739,11 @@ def test_open_tab_can_enter_lazy_sections_with_previous_module_exports(browser: 
         page.evaluate("window.originalDocument = document")
         page.get_by_role("link", name="Training", exact=True).click()
         expect(page.get_by_text("No current runs.")).to_be_visible()
+        page.get_by_role("button", name="New run", exact=True).click()
+        page.get_by_text("Prepare training data", exact=True).click()
+        profile = page.locator("#preparation-profile")
+        expect(profile).to_have_value("direction-32/2.2")
+        profile.select_option("direction-32/2.3")
         page.get_by_role("link", name="Connections", exact=True).click()
         expect(page.locator("#connections-title")).to_be_visible()
         page.get_by_role("link", name="Analyses", exact=True).click()

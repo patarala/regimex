@@ -303,7 +303,7 @@ export function createDeletion({session, onApplied}) {
     return check(value);
   }
 
-  async function load(page = offset, fallback = Math.max(0, page - PAGE_SIZE), read = session.json) {
+  async function load(page = offset, read = session.json, fallback = Math.max(0, page - PAGE_SIZE)) {
     if (!session.value) return;
     const epoch = session.epoch;
     const request = ++listRequest;
@@ -318,7 +318,7 @@ export function createDeletion({session, onApplied}) {
             !uuid.test(item.target_id) || !uuid.test(item.deletion_id) || !count(item.pending_bytes) || item.state !== "pending") ||
           new Set(data.items.map(item => item.deletion_id)).size !== data.items.length)
         throw new Error("The service returned an inconsistent list of pending deletions.");
-      if (page && !data.items.length) return load(fallback, 0);
+      if (page && !data.items.length) return load(fallback, session.json, 0);
       offset = page;
       hasMore = data.items.length > PAGE_SIZE;
       const items = data.items.slice(0, PAGE_SIZE);
@@ -381,5 +381,5 @@ export function createDeletion({session, onApplied}) {
   $("pending-deletions-refresh").addEventListener("click", () => { void load(); });
   $("pending-deletions-previous").addEventListener("click", () => { void load(Math.max(0, offset - PAGE_SIZE)); });
   $("pending-deletions-next").addEventListener("click", () => { void load(offset + PAGE_SIZE); });
-  return {open, showReceipt, close, reset, load, loadFirst: read => load(0, 0, read)};
+  return {open, showReceipt, close, reset, load};
 }

@@ -99,10 +99,10 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
     };
     try {
       await Promise.all([
-        history.loadFirst(panel("experiments")),
-        models.loadFirst(panel("models")),
+        history.load(0, panel("experiments")),
+        models.load(0, panel("models")),
         storage.load(panel("storage")),
-        deletion.loadFirst(panel("deletions")),
+        deletion.load(0, panel("deletions")),
       ]);
     } finally {
       if (initialRead === epoch) initialRead = null;

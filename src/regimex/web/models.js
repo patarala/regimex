@@ -1,5 +1,5 @@
-import {$, choiceOptions, installFieldHelp, option, shortDate} from "./ui.js";
-import {shortId} from "./record-id.js";
+import {$, option, shortDate} from "./ui.js";
+import {choiceOptions, installFieldHelp, shortId} from "./choices.js";
 import {architectureName} from "./training-architectures.js";
 
 const MODEL_PAGE_SIZE = 50;
@@ -87,7 +87,7 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
     }
   }
 
-  async function loadModels(offset = 0, background = false, read = session.json) {
+  async function loadModels(offset = 0, read = session.json, background = false) {
     const workspace = session.epoch;
     const generation = ++modelGeneration;
     modelsLoading = true;
@@ -155,9 +155,9 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
   ["models-next", "rerun-models-next"].forEach((id) =>
     $(id).addEventListener("click", () => loadModels(modelOffset + MODEL_PAGE_SIZE)));
   function refresh(background = false) {
-    if (!modelsLoading) return loadModels(modelOffset, background);
+    if (!modelsLoading) return loadModels(modelOffset, session.json, background);
   }
-  return {reset, load: loadModels, loadFirst: read => loadModels(0, false, read),
+  return {reset, load: loadModels,
     refresh, fillSelect: fillModelSelect, updateActions,
     selected: selectedModel, get ready() { return modelsReady; }};
 }

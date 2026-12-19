@@ -89,7 +89,7 @@ async function loadWorkspace(context, entryFile = "app.js") {
 
 test("short labels with the same prefix and suffix still submit the exact choice", async () => {
   const document = {createElement: () => new Element()};
-  const {choiceOptions} = await loadWorkspace({document}, "ui.js");
+  const {choiceOptions} = await loadWorkspace({document}, "choices.js");
   const {datasetChoice} = await loadWorkspace({}, "training-data.js");
   const ids = ["1", "2"].map(n => "dataset-" + "0".repeat(12) + n.repeat(8) + "f".repeat(12));
   const options = choiceOptions(ids.map(dataset_id => datasetChoice({
@@ -3417,7 +3417,7 @@ test("returning to Analyses reuses recent data and refreshes the catalog after p
     if (path.endsWith("/storage")) return storage;
     return {items: []};
   }};
-  const deletion = {loadFirst() {}, load() {}, close() {}};
+  const deletion = {load() {}, close() {}};
   const analysis = createAnalysisWorkspace({session, deletion, isOpen: () => true, uuid: /./});
   await analysis.show(url);
   await flush();

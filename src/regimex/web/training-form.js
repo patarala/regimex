@@ -1,4 +1,5 @@
-import {$, choiceOptions, installFieldHelp, option} from "./ui.js";
+import {$, element, option} from "./ui.js";
+import {choiceOptions, installFieldHelp} from "./choices.js";
 import {displayName} from "./display-name.js";
 import {parseTrainingJSON, readTrainingRequest, trainingFieldsBody, trainingRequestKey} from "./training-json.js";
 import {createTrainingPolicy, policyDraft, validateTrainingLimits} from "./training-policy.js";
@@ -42,6 +43,19 @@ function formBody(name, selections, profile, {policy, parameters, training_runti
     analysis_profile_id: profile}, {policy, parameters, training_runtime, inference_runtime});
 }
 
+// A tab can open Training for the first time after an upgrade. Install these
+// controls with the module that reads them, even if the page predates them.
+function decoderField(id, help) {
+  const field = element("div");
+  const label = element("label", "Interval decoder");
+  label.htmlFor = id;
+  label.dataset.help = help;
+  const select = element("select");
+  select.id = id;
+  field.append(label, select);
+  return field;
+}
+
 export function createTrainingForm({session, eachPage, navigate, preparationPath}) {
   let generation = 0, busy = false, architectures = new Map(), draft = null;
   let currentArchitecture = null;
@@ -55,6 +69,14 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
   const policy = createTrainingPolicy($("training-policy"));
   const sizePicker = createSizePicker();
   const catalog = {session, eachPage};
+  const datasetField = $("training-dataset").parentElement;
+  const profileField = decoderField("training-profile",
+    "Only labels and benchmarks prepared for this decoder are available. Exact favors fewer interval changes when costs tie.");
+  profileField.hidden = true;
+  datasetField.after(profileField);
+  $("preparation-steps").parentElement.after(decoderField("preparation-profile",
+    "The decoder turns predictions into intervals. Standard reproduces earlier runs. Exact sums costs precisely and favors fewer changes when costs tie. Both use the same labeling rules."));
+  $("preparation-profile").required = true;
   choices("preparation-profile", Array.from(trainingProfiles));
   const preparation = createDataPreparation({session, navigate, preparationPath, onUse: usePreparedData});
   const hint = $("training-prerequisite");
@@ -124,8 +146,8 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
   }
   function showProfiles({profiles = [], profile} = {}) {
     const show = profiles.length > 1 || (profile && profile !== defaultProfile);
-    $("training-profile-field").hidden = !show;
-    $("training-dataset-field").classList.toggle("training-wide", !show);
+    profileField.hidden = !show;
+    datasetField.classList.toggle("training-wide", !show);
     choices("training-profile", profiles, "");
     $("training-profile").value = profile ?? "";
     $("training-profile").disabled = profiles.length < 2;

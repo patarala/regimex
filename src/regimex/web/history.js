@@ -196,6 +196,6 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
   $("history-next").addEventListener("click", () =>
     load(historyOffset + HISTORY_PAGE_SIZE),
   );
-  return {reset, load, loadFirst: read => load(0, read), refresh, update: updateHistory,
+  return {reset, load, refresh, update: updateHistory,
     markSelected: markSelectedHistory, refreshAfterDeletion};
 }

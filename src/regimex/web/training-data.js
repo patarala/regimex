@@ -1,4 +1,4 @@
-import {shortId} from "./record-id.js";
+import {shortId} from "./choices.js";
 
 export const defaultProfile = "direction-32/2.2";
 export const trainingProfiles = new Map([

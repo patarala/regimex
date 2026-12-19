@@ -10,7 +10,8 @@ for backups, migrations and worker restarts.
 
 Use a [coordinated upgrade](deployment.md#upgrade-an-existing-deployment).
 Drain jobs and pending deletions, back up the installation and replace the
-API, workers and operator together. Verify an analysis and reload open tabs.
+API, workers and operator together. Verify an analysis. Reload open tabs to
+pick up the new controls in sections that were already open before the upgrade.
 The database stays at `0020_benchmark_checkpoint`. Older workers cannot load
 new standalone [Segment MoE](models.md#learned-backends) bundles with feature
 layout `segment-moe/1.6`. Existing bundles retain their original features.

@@ -314,10 +314,6 @@
                     <label>Development experiments<input id="preparation-development" type="number" min="3" max="1000" value="48" required></label>
                     <label>Final dataset experiments<input id="preparation-final" type="number" min="3" max="1000" value="24" required></label>
                     <label>Steps per experiment<input id="preparation-steps" type="number" min="64" max="4096" value="256" required></label>
-                    <div>
-                      <label for="preparation-profile" data-help="The decoder turns predictions into intervals. Standard reproduces earlier runs. Exact sums costs precisely and favors fewer changes when costs tie. Both use the same labeling rules.">Interval decoder</label>
-                      <select id="preparation-profile" required></select>
-                    </div>
                   </div>
                   <p class="hint" id="preparation-population-hint" hidden>About half of each partition uses known drift. Exchange paths use retrospective price labels.<span id="preparation-router-capacity"></span></p>
                   <p class="hint" id="preparation-counts"></p>
@@ -351,14 +347,10 @@
                 <fieldset class="form-section">
                   <legend>Dataset and labels</legend>
                   <div class="training-form-grid">
-                    <div class="training-wide" id="training-dataset-field">
+                    <div class="training-wide">
                       <label for="training-dataset" data-help="The counts show how many experiments are available for training and validation.">Development dataset</label>
                       <select id="training-dataset" data-choice-details required></select>
                       <button id="training-prepare-first" type="button" class="quiet" hidden>Create a dataset</button>
-                    </div>
-                    <div id="training-profile-field" hidden>
-                      <label for="training-profile" data-help="Only labels and benchmarks prepared for this decoder are available. Exact favors fewer interval changes when costs tie.">Interval decoder</label>
-                      <select id="training-profile"></select>
                     </div>
                     <div>
                       <label for="training-labels" data-help="The model learns from these direction labels on the training partition.">Training labels</label>

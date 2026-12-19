@@ -17,7 +17,8 @@ import {parameterCountLabel} from "./training-size.js";
 import {queuedStageLabel} from "./queue-status.js";
 import {automaticRetryMessage, isTransientRequestError} from "./request-retry.js";
 import {importedFacts, isImported, showImportedResults} from "./training-import.js";
-import {shortId, shortRecordId} from "./record-id.js";
+import {shortId} from "./choices.js";
+import {shortRecordId} from "./record-id.js";
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
