@@ -53,12 +53,17 @@ from regimex.infrastructure.database import (
     _snapshot_record,
     stream_rows,
 )
+from regimex.infrastructure.evaluation_records import (
+    evaluation_output,
+    published_evaluation,
+    read_evaluation,
+    read_report_object,
+)
 from regimex.infrastructure.intake_repository import IntakeReceipts, IntakeRequest
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.infrastructure.training_metrics import read_training_metrics, store_training_metrics
 from regimex.model_registry import canonical_architecture_id
 from regimex.operations import TERMINAL_STATES, LaunchSource, Operation, ResolvedModel, succeed
-from regimex.report_contracts import MAX_REPORT_BYTES
 from regimex.service_contracts import (
     CapacityExceeded,
     Conflict,
@@ -141,10 +146,6 @@ _DATASET_COLUMNS = (
     "d.document,d.dataset_id,d.owner_id,d.content_sha256,d.split_sha256,d.generation_provenance_key"
 )
 _REFERENCE_COLUMNS = "document,partition,reference_set_id,owner_id,dataset_id,content_sha256"
-_EVALUATION_COLUMNS = (
-    "e.document::text,e.run_id,e.owner_id,e.model_version_id,e.dataset_id,e.reference_set_id,"
-    "e.report_key"
-)
 
 
 def _dataset_record(row: tuple[object, ...]) -> DatasetRecord:
@@ -157,20 +158,6 @@ def _dataset_record(row: tuple[object, ...]) -> DatasetRecord:
         record.generation_provenance.key if record.generation_provenance else None,
     ) != row[1:]:
         raise Conflict("The stored dataset differs from its registered identity.")
-    return record
-
-
-def _evaluation_record(row: tuple[object, ...]) -> EvaluationRecord:
-    record = EvaluationRecord.model_validate_json(cast(str, row[0]))
-    if (
-        record.run_id,
-        record.owner_id,
-        record.model_version_id,
-        record.dataset_id,
-        record.reference_set_id,
-        record.report.key,
-    ) != row[1:]:
-        raise Conflict("The stored evaluation differs from its registered identity.")
     return record
 
 
@@ -1155,7 +1142,7 @@ class AdminRepository:
                 raise NotFound("Verified imported run for this model was not found.")
         else:
             assert spec.evaluation_run_id is not None
-            evaluation = self._evaluation(connection, owner_id, spec.evaluation_run_id)
+            evaluation = read_evaluation(connection, owner_id, spec.evaluation_run_id)
             if evaluation.partition != "validation":
                 raise Conflict("Publication requires validation evidence, never final-test tuning.")
             if ResolvedModel.from_record(evaluation) != ResolvedModel.from_record(model):
@@ -1470,60 +1457,19 @@ class AdminRepository:
                 },
             )
 
-    @staticmethod
-    def _evaluation(connection: Connection, owner_id: str, run_id: UUID) -> EvaluationRecord:
-        row = connection.execute(
-            f"SELECT {_EVALUATION_COLUMNS} FROM regimex_evaluation_records e "
-            "WHERE run_id=%s AND owner_id=%s",
-            (run_id, owner_id),
-        ).fetchone()
-        if row is None:
-            raise NotFound()
-        return _evaluation_record(row)
-
     def get_evaluation(self, principal: Principal, run_id: UUID) -> EvaluationRecord:
         self.database._admin(principal)
         with self.database.connection() as connection:
-            return self._evaluation(connection, principal.owner_id, run_id)
+            return read_evaluation(connection, principal.owner_id, run_id)
 
     def evaluation_report_object(self, principal: Principal, run_id: UUID) -> ObjectInfo:
         self.database._admin(principal)
         with self.database.connection() as connection:
-            row = connection.execute(
-                "SELECT e.document->'report',obj.object_key,obj.sha256,obj.size_bytes,"
-                "obj.version_id,r.output->>'report_sha256',r.output->>'evaluation_run_id' "
-                "FROM regimex_evaluation_records e "
-                "JOIN regimex_objects obj ON obj.object_key=e.report_key "
-                "JOIN regimex_admin_runs r ON r.operation_id=e.run_id AND r.kind='evaluation' "
-                "JOIN regimex_operations o ON o.operation_id=r.operation_id "
-                "WHERE e.run_id=%s AND e.owner_id=%s AND o.owner_id=e.owner_id "
-                "AND o.kind='evaluation' AND o.state='succeeded'",
-                (run_id, principal.owner_id),
-            ).fetchone()
-        if row is None:
-            raise NotFound()
-        report = ObjectInfo.model_validate(row[0])
-        if (report.key, report.sha256, report.size_bytes, report.version_id) != row[1:5] or (
-            report.sha256,
-            str(run_id),
-        ) != row[5:]:
-            raise Conflict("The evaluation report differs from the registered object generation.")
-        return report
+            return read_report_object(connection, principal.owner_id, run_id)
 
     def get_publication_evaluation(self, model_version_id: str) -> EvaluationRecord | None:
-        """Return the evaluation of the latest audited publication, never a best score."""
         with self.database.connection() as connection:
-            row = connection.execute(
-                f"SELECT {_EVALUATION_COLUMNS} FROM (SELECT evaluation_run_id,operation_id,"
-                "model_version_id FROM regimex_publication_audit WHERE model_version_id=%s "
-                "ORDER BY published_at DESC,publication_id DESC LIMIT 1) p "
-                "JOIN regimex_evaluation_records e ON e.run_id=p.evaluation_run_id "
-                "JOIN regimex_operations o ON o.operation_id=p.operation_id "
-                "WHERE o.state='succeeded' AND o.kind='publication' AND o.owner_id=e.owner_id "
-                "AND e.model_version_id=p.model_version_id",
-                (model_version_id,),
-            ).fetchone()
-            return None if row is None else _evaluation_record(row)
+            return published_evaluation(connection, model_version_id)
 
     def saved_validation_identity(
         self, principal: Principal, training: TrainingSpec | ImportedTrainingSpec
@@ -1570,13 +1516,7 @@ class AdminRepository:
         self, run_id: UUID, token: UUID, evaluation: EvaluationRecord
     ) -> AdminRunRecord:
         evaluation = EvaluationRecord.model_validate_json(evaluation.model_dump_json())
-        if evaluation.report.size_bytes > MAX_REPORT_BYTES:
-            raise CapacityExceeded("The evaluation report exceeds its byte limit.")
-        if "validation_examples" in evaluation.metrics:
-            raise Conflict(
-                "Validation examples belong in the private report, outside published metrics."
-            )
-        self._bounded(evaluation.metrics, limit=MAX_REPORT_BYTES, description="Evaluation metrics")
+        output = evaluation_output(evaluation)
         with self._active_run(run_id, token, "evaluation") as (connection, run):
             assert isinstance(run.spec, EvaluationSpec)
             model = self._validate_pinned_model(connection, run)
@@ -1628,16 +1568,7 @@ class AdminRepository:
                     Json(evaluation.model_dump(mode="json")),
                 ),
             )
-            return self._finish(
-                connection,
-                run,
-                token,
-                {
-                    "evaluation_run_id": str(run_id),
-                    "report_sha256": evaluation.report.sha256,
-                    "quality_status": evaluation.quality_status,
-                },
-            )
+            return self._finish(connection, run, token, output)
 
     def complete_publication(self, run_id: UUID, token: UUID) -> AdminRunRecord:
         with self._active_run(run_id, token, "publication") as (connection, run):

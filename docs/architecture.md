@@ -72,7 +72,7 @@ Paths below are relative to `src/regimex/`.
 | Generator | `market.py`, `market_sampling.py`, `market_export.py` | Simulate a sampled market and build the same export format for the CLI and generated datasets |
 | Service reports | `application/report.py`, `application/analysis_comparison.py`, `templates/` | Render a single analysis or compare two completed analyses of the same saved snapshot |
 | Report directories | `visualization.py`, `comparison.py` | Render saved predictions across experiments or compare model evaluations |
-| Model evaluation | `evaluation.py`, `evaluation_contracts.py`, `score_contracts.py` | Calculate metrics and verify reports before publication and comparison |
+| Model evaluation | `evaluation.py`, `evaluation_contracts.py`, `score_contracts.py`, `infrastructure/evaluation_records.py` | Calculate metrics and check the evidence used for publication and comparison |
 
 ## Why the components are separate
 
@@ -114,6 +114,12 @@ Before storing an evaluation, the worker checks the reported scores against
 the per-experiment counts. It also checks each reference grid, class duration
 and transition count against the sealed annotations. These checks catch
 inconsistent results without running inference a second time.
+
+The public metrics endpoint follows the latest publication for the requested
+model. It checks which evaluation the administrator approved and verifies the
+report generation, model, dataset and references. New evaluation receipts also
+bind the public metrics to a separate digest. Examples of missed intervals
+stay in the private report.
 
 **Simulator integration.** The simulator backend checks access to the run,
 assembles its observations and holds the integration credential. Regimex checks

@@ -666,7 +666,7 @@ def test_administrative_intake_is_strict_authenticated_and_bounded(
 def test_publish_an_evaluated_model_with_a_path_like_version(
     administrative_api: AdministrativeAPI,
 ) -> None:
-    from test_admin_repository import candidate, evaluated, principal, ready_training
+    from test_admin_repository import candidate, claim, evaluated, principal, ready_training
 
     repository = administrative_api.service.repository
     dataset, spec = ready_training(repository)
@@ -692,6 +692,18 @@ def test_publish_an_evaluated_model_with_a_path_like_version(
     run = repository.get_run(owner, UUID(response.json()["run_id"]))
     assert isinstance(run.spec, PublicationSpec)
     assert (run.spec.model_version_id, run.spec.evaluation_run_id) == (version, evaluation.run_id)
+    repository.complete_publication(run.run_id, claim(repository, run.run_id))
+    user = {"Authorization": f"Bearer {administrative_api.user_token}"}
+    metrics = administrative_api.client.get("/api/v1/metrics", params=query, headers=user)
+    assert metrics.status_code == 200 and metrics.json()["metrics"] == evaluation.metrics
+    with repository.database.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_evaluation_records SET document=jsonb_set(document::jsonb,"
+            "'{metrics,validation_examples}','[\"private-canary\"]')::json WHERE run_id=%s",
+            (evaluation.run_id,),
+        )
+    corrupted = administrative_api.client.get("/api/v1/metrics", params=query, headers=user)
+    assert corrupted.status_code == 409 and "private-canary" not in corrupted.text
 
 
 def test_generation_queues_once_and_uses_server_identity(
@@ -1391,6 +1403,7 @@ def test_http_lifecycle_trains_evaluates_publishes_and_analyzes(
         repeated.status_code == 202 and repeated.headers["location"] == response.headers["location"]
     )
     assert repeated.json()["job"]["state"] == "succeeded"
+    assert "metrics_sha256" not in repeated.json()["output"]
     conflicting = context.client.post(
         "/api/v1/evaluations",
         json={**validation_request, "reference_set_id": "another-set"},
@@ -1445,6 +1458,8 @@ def test_http_lifecycle_trains_evaluates_publishes_and_analyzes(
         "/api/v1/metrics", headers={"Authorization": f"Bearer {context.user_token}"}
     )
     assert metrics.status_code == 200 and metrics.json()["quality_status"] == "validation_only"
+    assert metrics.json()["evaluation_run_id"] == str(evaluation.run_id)
+    assert "validation_examples" not in metrics.json()["metrics"]
     protected = context.client.post(run_path + "/weights/deletion-preview", headers=headers)
     assert protected.status_code == 200, protected.text
     assert "published_model" in {item["code"] for item in protected.json()["blockers"]}

@@ -2175,6 +2175,135 @@ def test_reference_inventory_checks_sealing_before_returning_documents(
         )
 
 
+def request_publication(repository: AdminRepository, evaluation: EvaluationRecord) -> UUID:
+    spec = PublicationSpec(
+        model_version_id=evaluation.model_version_id, evaluation_run_id=evaluation.run_id
+    )
+    return repository.submit(principal(), spec, idempotency_key="publish").run_id
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "dataset_sha256",
+        "reference_sha256",
+        "partition",
+        "metrics",
+        "object_generation",
+        "receipt",
+        "request",
+        "report",
+    ],
+)
+def test_publication_rechecks_evaluation_before_switching_deployment(
+    repository: AdminRepository, field: str
+) -> None:
+    dataset, model = trained(repository)
+    evaluation = evaluated(repository, dataset, model)
+    publication = request_publication(repository, evaluation)
+    token = claim(repository, publication)
+    with repository.database.connection() as connection:
+        if field == "object_generation":
+            connection.execute(
+                "UPDATE regimex_objects SET version_id='replaced' WHERE object_key=%s",
+                (evaluation.report.key,),
+            )
+        elif field == "receipt":
+            connection.execute(
+                "UPDATE regimex_admin_runs SET output=(output::jsonb - 'metrics_sha256')::json "
+                "WHERE operation_id=%s",
+                (evaluation.run_id,),
+            )
+        elif field == "request":
+            connection.execute(
+                "UPDATE regimex_admin_runs SET request=jsonb_set(request::jsonb,"
+                "'{dataset_id}','\"different\"')::json WHERE operation_id=%s",
+                (evaluation.run_id,),
+            )
+        else:
+            document = evaluation.model_dump(mode="json")
+            document[field] = {
+                "dataset_sha256": "a" * 64,
+                "reference_sha256": "b" * 64,
+                "partition": "test",
+                "metrics": {"segment_macro_f1": 1.0},
+                "report": None,
+            }[field]
+            connection.execute(
+                "UPDATE regimex_evaluation_records SET document=%s::json WHERE run_id=%s",
+                (json.dumps(document), evaluation.run_id),
+            )
+    with pytest.raises(Conflict):
+        repository.get_evaluation(principal(), evaluation.run_id)
+    with pytest.raises(Conflict):
+        repository.complete_publication(publication, token)
+    if field in {"object_generation", "report", "receipt"}:
+        with pytest.raises(Conflict):
+            repository.evaluation_report_object(principal(), evaluation.run_id)
+    assert repository.database.get_active_model() is None
+
+
+def test_publication_cannot_substitute_another_successful_evaluation(
+    repository: AdminRepository,
+) -> None:
+    dataset, model = trained(repository)
+    evaluation = evaluated(repository, dataset, model)
+    publication = request_publication(repository, evaluation)
+    repository.complete_publication(publication, claim(repository, publication))
+    other = reference_record(dataset, "validation", "another-set")
+    repository.add_reference_set(principal(), other)
+    alternate = evaluated(
+        repository,
+        dataset,
+        model,
+        key="another",
+        reference_set_id=other.references.reference_set_id,
+    )
+    with repository.database.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_publication_audit SET evaluation_run_id=%s WHERE operation_id=%s",
+            (alternate.run_id, publication),
+        )
+    with pytest.raises(Conflict):
+        repository.get_publication_evaluation(model.model_version_id)
+
+
+def test_legacy_publication_preserves_numbers_and_rejects_private_examples(
+    repository: AdminRepository,
+) -> None:
+    dataset, model = trained(repository)
+    evaluation = evaluated(
+        repository, dataset, model, metrics={"ratio": 1.0, "offset": -0.0, "count": 2**55 + 1}
+    )
+    output = {
+        "evaluation_run_id": str(evaluation.run_id),
+        "report_sha256": evaluation.report.sha256,
+        "quality_status": evaluation.quality_status,
+    }
+    with repository.database.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_admin_runs SET output=%s::json WHERE operation_id=%s",
+            (json.dumps(output), evaluation.run_id),
+        )
+        connection.execute(
+            "UPDATE regimex_operations SET document=jsonb_set(document,'{result_sha256}',"
+            "to_jsonb(%s::text)) WHERE operation_id=%s",
+            (hashlib.sha256(json_bytes(output)).hexdigest(), evaluation.run_id),
+        )
+    publication = request_publication(repository, evaluation)
+    repository.complete_publication(publication, claim(repository, publication))
+    saved = repository.get_publication_evaluation(model.model_version_id)
+    assert saved is not None and json_bytes(saved.metrics) == json_bytes(evaluation.metrics)
+    with repository.database.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_evaluation_records SET document=jsonb_set(document::jsonb,"
+            "'{metrics,validation_examples}','[{}]')::json WHERE run_id=%s",
+            (evaluation.run_id,),
+        )
+    with pytest.raises(Conflict, match="private"):
+        repository.get_publication_evaluation(model.model_version_id)
+
+
 def test_registered_evaluation_and_report_metadata_are_checked(repository: AdminRepository) -> None:
     dataset, model = trained(repository)
     evaluation = evaluated(repository, dataset, model)
