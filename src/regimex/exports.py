@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import lru_cache
+from itertools import chain
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
@@ -346,31 +347,37 @@ class ExportPayloadV2(StrictModel):
 class SnapshotEncoding:
     """Retain the canonical export members while Pydantic verifies the content digest."""
 
-    _values: dict[str, bytes] = field(default_factory=dict, init=False)
+    _encoded: tuple[str, dict[str, bytes]] | None = field(default=None, init=False, repr=False)
 
-    def _chunks(self) -> Iterator[bytes]:
+    @staticmethod
+    def _chunks(values: dict[str, bytes]) -> Iterator[bytes]:
         yield b"{"
-        for index, key in enumerate(sorted(self._values)):
+        for index, key in enumerate(sorted(values)):
             if index:
                 yield b","
             yield json_fragment(key)
             yield b":"
-            yield self._values[key]
+            yield values[key]
         yield b"}"
 
     def digest(self, content: dict[str, object]) -> str:
         # The stored document inserts one sorted member into the hashed payload.
         # Retain the encoded values so the observations array is serialized once.
-        self._values = {key: json_fragment(value) for key, value in content.items()}
+        self._encoded = None
+        values = {key: json_fragment(value) for key, value in content.items()}
         digest = hashlib.sha256()
-        for chunk in self._chunks():
+        for chunk in self._chunks(values):
             digest.update(chunk)
-        return digest.hexdigest()
+        computed = digest.hexdigest()
+        self._encoded = computed, values
+        return computed
 
     def sealed_chunks(self, verified_digest: str) -> Iterator[bytes]:
-        self._values["content_sha256"] = json_fragment(verified_digest)
-        yield from self._chunks()
-        yield b"\n"
+        encoded = self._encoded
+        if encoded is None or encoded[0] != verified_digest:
+            raise ValueError("Snapshot encoding does not match the verified digest.")
+        sealed = encoded[1] | {"content_sha256": json_fragment(verified_digest)}
+        return chain(self._chunks(sealed), (b"\n",))
 
 
 def export_content_sha256(
@@ -423,11 +430,14 @@ class SnapshotGrid:
         )
 
 
-def seal_export(payload: ExportPayloadV2) -> ExportV2:
-    """Create a checked immutable snapshot; assigning unique identities is external."""
-    return ExportV2(
-        **payload.model_dump(exclude={"content_sha256"}),
-        content_sha256=export_content_sha256(payload),
+def seal_export(payload: ExportPayloadV2, *, encoding: SnapshotEncoding | None = None) -> ExportV2:
+    """Check all supplied fields, including model copies, before deriving the digest."""
+    fields = payload.model_dump(exclude={"content_sha256"})
+    checked = ExportPayloadV2.model_validate(fields)
+    # The digest is the only additional field. It is derived from these exact validated
+    # rows, so there is no second checksum to verify or user-supplied value to trust.
+    return ExportV2.model_construct(
+        **dict(checked), content_sha256=export_content_sha256(checked, encoding=encoding)
     )
 
 
@@ -477,7 +487,18 @@ def parse_export_v2(data: bytes) -> ExportV2:
 def _validate_and_encode_snapshot(data: bytes) -> tuple[ExportV2, bytes]:
     encoding = SnapshotEncoding()
     export = ExportV2.model_validate_json(data, context=encoding)
-    return export, b"".join(encoding.sealed_chunks(export.content_sha256))
+    chunks = tuple(encoding.sealed_chunks(export.content_sha256))
+    # Canonical uploads already contain the bytes that will be stored. Check each
+    # piece in place, including the final newline, before reusing the input buffer.
+    if type(data) is bytes and len(data) == sum(map(len, chunks)):
+        offset = 0
+        for chunk in chunks:
+            if not data.startswith(chunk, offset):
+                break
+            offset += len(chunk)
+        else:
+            return export, data
+    return export, b"".join(chunks)
 
 
 def parse_snapshot_upload(data: bytes) -> tuple[ExportV2, bytes]:

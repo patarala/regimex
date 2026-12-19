@@ -28,6 +28,7 @@ from regimex.data_catalog import (
     seal_reference_set,
 )
 from regimex.directions import exchange_policy, is_mixed_direction_policy
+from regimex.exports import SnapshotEncoding
 from regimex.market_export import simulate_export
 from regimex.market_identity import DRIFT_SOURCE_ID, drift_seed_group, market_seed_group
 from regimex.market_sampling import sample_market
@@ -85,9 +86,10 @@ def generate_dataset(spec: GenerationSpec, root: Path, owner: str) -> dict[str, 
     provenance = []
     (root / "output").mkdir()
     for index, (seed, partition, drift) in enumerate(assignments):
+        encoding = SnapshotEncoding()
         detail: dict[str, JsonValue]
         if drift:
-            export = drift_export(seed, spec.plan.step_count)
+            export = drift_export(seed, spec.plan.step_count, encoding=encoding)
             group = drift_seed_group(seed)
             detail = {
                 "source_id": DRIFT_SOURCE_ID,
@@ -103,6 +105,7 @@ def generate_dataset(spec: GenerationSpec, root: Path, owner: str) -> dict[str, 
                 configuration_id=identity,
                 run_id=external_id,
                 generator_version=version,
+                encoding=encoding,
             )
             group = market_seed_group(seed)
             detail = {
@@ -119,7 +122,8 @@ def generate_dataset(spec: GenerationSpec, root: Path, owner: str) -> dict[str, 
         )
         sources.append(binding.member_for_validated_export(export, partition))
         name = f"output/snapshot-{snapshot_id}.json"
-        (root / name).write_bytes(json_bytes(export.model_dump(mode="json")))
+        with (root / name).open("wb") as stream:
+            stream.writelines(encoding.sealed_chunks(export.content_sha256))
         records.append(
             {
                 "snapshot_id": str(snapshot_id),

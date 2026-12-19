@@ -7,6 +7,7 @@ from regimex.exports import (
     ExportV2,
     HistoricalQuoteCapability,
     ModelTimeGrid,
+    SnapshotEncoding,
     SourceCapabilities,
     SourceIdentity,
     seal_export,
@@ -25,6 +26,7 @@ def simulate_export(
     configuration_id: str,
     run_id: str,
     generator_version: GeneratorVersion = GENERATOR_VERSION,
+    encoding: SnapshotEncoding | None = None,
 ) -> tuple[ExportV2, MarketAudit]:
     seed = market_seed(seed)
     time_grid = ModelTimeGrid(
@@ -79,7 +81,8 @@ def simulate_export(
                 )
                 for row in run.observations
             ),
-        )
+        ),
+        encoding=encoding,
     )
     return export, run.audit
 

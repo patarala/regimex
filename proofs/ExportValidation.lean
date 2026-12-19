@@ -95,4 +95,30 @@ theorem sameResult (scanned : Except ε Unit) (typed : Except ε α)
     | false => simp [validateFirst, h]
     | true => simp [validateFirst, h, sound a rfl h, scanFirst]
 
+-- Checking each prefix advances by exactly the corresponding encoded length.
+-- Requiring an empty remainder rejects an otherwise canonical document with a suffix.
+def matchesChunks : List (List α) → List α → Prop
+  | [], bytes => bytes = []
+  | head :: tail, bytes =>
+    bytes.take head.length = head ∧ matchesChunks tail (bytes.drop head.length)
+
+private theorem splitPrefix (a b : List α) :
+    (a ++ b).take a.length = a ∧ (a ++ b).drop a.length = b := by
+  induction a with
+  | nil => simp
+  | cons x xs ih => simp [List.take, List.drop, ih.left, ih.right]
+
+theorem canonicalChunks (chunks : List (List α)) (bytes : List α) :
+    matchesChunks chunks bytes ↔ bytes = chunks.join := by
+  induction chunks generalizing bytes with
+  | nil => simp [matchesChunks]
+  | cons head tail ih =>
+    simp only [matchesChunks, ih, List.join, List.foldr]
+    constructor
+    · rintro ⟨first, rest⟩
+      exact (List.take_append_drop head.length bytes).symm.trans (by rw [first, rest])
+    · intro equal
+      rw [equal]
+      exact splitPrefix _ _
+
 end Regimex.ExportValidation

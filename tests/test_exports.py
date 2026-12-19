@@ -595,6 +595,64 @@ def test_compact_and_formatted_snapshot_keys_can_be_certified(
         assert parse_snapshot_upload(data) == (snapshot, stored)
 
 
+def test_sealing_checks_copied_observations_and_replaces_the_old_digest() -> None:
+    from regimex.exports import SnapshotEncoding
+
+    snapshot = seal_export(validated(payload()))
+    first, second = snapshot.observations
+    broken = snapshot.model_copy(
+        update={"observations": (first.model_copy(update={"trade_count": -1}), second)}
+    )
+    with pytest.raises(ValidationError, match="trade_count"):
+        seal_export(broken, encoding=SnapshotEncoding())
+    changed = snapshot.model_copy(
+        update={"source": snapshot.source.model_copy(update={"run_id": "new-run"})}
+    )
+    encoding = SnapshotEncoding()
+    sealed = seal_export(changed, encoding=encoding)
+    assert sealed.content_sha256 != snapshot.content_sha256
+    stored = b"".join(encoding.sealed_chunks(sealed.content_sha256))
+    assert parse_export_v2(stored) == sealed
+
+
+def test_snapshot_encoding_only_emits_the_current_verified_digest() -> None:
+    from regimex.canonical_json import json_bytes
+    from regimex.exports import SnapshotEncoding
+
+    encoding = SnapshotEncoding()
+    with pytest.raises(ValueError):
+        list(encoding.sealed_chunks("a" * 64))
+    for seed in (2, 3):
+        digest = encoding.digest({"seed": seed})
+        with pytest.raises(ValueError):
+            list(encoding.sealed_chunks("b" * 64))
+        expected = json_bytes({"content_sha256": digest, "seed": seed})
+        assert b"".join(encoding.sealed_chunks(digest)) == expected
+
+
+def test_snapshot_chunks_survive_buffer_reuse_before_the_writer_finishes() -> None:
+    from regimex.canonical_json import json_bytes
+    from regimex.exports import SnapshotEncoding
+
+    encoding = SnapshotEncoding()
+    digest = encoding.digest({"a": 1, "z": [2, 3]})
+    chunks = encoding.sealed_chunks(digest)
+    prefix = next(chunks)
+    encoding.digest({"a": 4, "z": [5, 6]})
+    assert prefix + b"".join(chunks) == json_bytes({"a": 1, "content_sha256": digest, "z": [2, 3]})
+
+
+def test_upload_reuses_already_canonical_snapshot_bytes() -> None:
+    from regimex.canonical_json import json_bytes
+
+    snapshot = seal_export(validated(payload()))
+    canonical = json_bytes(snapshot.model_dump(mode="json"))
+    restored, stored = parse_snapshot_upload(canonical)
+    assert restored == snapshot and stored is canonical
+    _, normalized = parse_snapshot_upload(canonical[:-1] + b" ")
+    assert normalized == canonical
+
+
 def test_delimiter_in_a_string_falls_back_to_the_strict_scan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

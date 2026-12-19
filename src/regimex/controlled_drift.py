@@ -21,6 +21,7 @@ from regimex.exports import (
     HistoricalQuoteCapability,
     InstrumentUnits,
     ModelTimeGrid,
+    SnapshotEncoding,
     SourceCapabilities,
     SourceIdentity,
     seal_export,
@@ -35,7 +36,9 @@ from regimex.market_identity import (
 from regimex.segmentation import DecoderGrid
 
 
-def _simulate(seed: int, steps: int) -> tuple[ExportV2, NDArray[np.int64]]:
+def _simulate(
+    seed: int, steps: int, *, encoding: SnapshotEncoding | None = None
+) -> tuple[ExportV2, NDArray[np.int64]]:
     if (
         type(seed) is not int
         or type(steps) is not int
@@ -161,13 +164,14 @@ def _simulate(seed: int, steps: int) -> tuple[ExportV2, NDArray[np.int64]]:
                 )
                 for i in range(steps)
             ),
-        )
+        ),
+        encoding=encoding,
     )
     return result, directions
 
 
-def drift_export(seed: int, steps: int) -> ExportV2:
-    return _simulate(seed, steps)[0]
+def drift_export(seed: int, steps: int, *, encoding: SnapshotEncoding | None = None) -> ExportV2:
+    return _simulate(seed, steps, encoding=encoding)[0]
 
 
 def drift_annotations(

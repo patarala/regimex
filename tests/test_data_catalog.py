@@ -9,6 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from regimex.benchmarks import DirectionSemantics
+from regimex.canonical_json import json_bytes
 from regimex.data_catalog import (
     DatasetManifest,
     LabeledSnapshot,
@@ -134,8 +135,7 @@ def test_generation_reuses_verified_exports_for_membership(tmp_path: Path) -> No
         exports, "export_content_sha256", wraps=exports.export_content_sha256
     ) as hash_export:
         result = compute({"owner_id": "admin", "spec": spec.model_dump(mode="json")}, tmp_path)
-    # Sealing computes and checks a digest. Catalog membership needs neither pass again.
-    assert hash_export.call_count <= 2 * spec.plan.experiment_count
+    assert hash_export.call_count == spec.plan.experiment_count
     manifest = DatasetManifest.model_validate_json(json.dumps(result["manifest"]))
     records = result["snapshots"]
     assert isinstance(records, list)
@@ -146,6 +146,9 @@ def test_generation_reuses_verified_exports_for_membership(tmp_path: Path) -> No
             source_namespace=binding.source_namespace,
             split_group=binding.split_group,
             export=exports.load_export_v2(tmp_path / str(record["path"])),
+        )
+        assert (tmp_path / str(record["path"])).read_bytes() == json_bytes(
+            snapshot.export.model_dump(mode="json")
         )
         assert create_snapshot_member(snapshot, member.partition) == member
 
