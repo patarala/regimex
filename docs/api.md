@@ -24,6 +24,12 @@ out. For cookie-authenticated changes, send the session's `csrf_token` in the
 `Sec-Fetch-Site` is present, use `same-origin` or `none`. Use one
 authentication method per request.
 
+On the Analyses page, `GET /session?include=workspace` restores the session
+and returns the four [workspace panels](#storage-and-history) in a `workspace`
+field. The response keeps the original expiry. If that field is absent during
+an upgrade, request `GET /workspace` separately. Use the plain `GET /session`
+when opening Training or Connections.
+
 Sessions expire 30 minutes after sign-in by default, or earlier if the parent
 token expires. Revoking that token ends access on the next request. Simulator backends use a separate
 [integration credential](integration.md).

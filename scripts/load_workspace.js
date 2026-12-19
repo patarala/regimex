@@ -156,12 +156,14 @@ function checkExperiments(page, user, latest, count) {
 
 function openWorkspace(user, anchor) {
   const since = Date.now();
-  openShell(origin, user, () => {
-    const session = request(user, "session", "/session").json();
+  const panels = openShell(origin, user, () => {
+    const session = request(user, "workspace", "/session?include=workspace").json();
     if (session.principal?.owner_id !== user.owner || session.principal.role !== "user" ||
         session.csrf_token !== user.csrf) fail("The browser session belongs to a different owner");
+    if (!session.workspace) fail("Missing workspace in the restored session");
+    return session.workspace;
   });
-  const { experiments, models, storage, deletions } = request(user, "workspace", "/workspace").json();
+  const { experiments, models, storage, deletions } = panels;
   checkExperiments(experiments, user, anchor, 1);
   if (!(storage?.used_bytes > 0) || !Array.isArray(deletions?.items) || deletions.items.length ||
       models?.active_model_version_id !== model || !models.items?.some(item => item.model_version_id === model &&

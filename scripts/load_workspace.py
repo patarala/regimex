@@ -190,6 +190,8 @@ def verify_completions(out: Path, sessions: Path, duration: int) -> None:
     metrics = decode_json((out / "summary.json").read_bytes())["metrics"]
     expected = {
         "workspace_users_completed": len(users),
+        "workspace_cold_open_ms": len(users),
+        "workspace_read_ms{name:workspace}": len(users),
         "workspace_new_results_verified": writers,
         "workspace_previews_verified": len(users) + writers,
         "workspace_plotly_downloads": len(users),
@@ -223,7 +225,8 @@ def api_process_counts(log: Path, expected: int, users: int) -> dict[int, int]:
                 starts.add(pid)
             elif (
                 action == "request"
-                and record.get("route") == "/api/v1/workspace"
+                and record.get("route") == "/api/v1/session"
+                and record.get("method") == "GET"
                 and record.get("status") == 200
                 and record.get("response_complete") is True
             ):

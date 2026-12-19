@@ -71,10 +71,10 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
     return resumed;
   }
 
-  async function loadInitialPanels() {
+  async function loadInitialPanels(initialWorkspace) {
     const epoch = session.epoch;
     initialRead = epoch;
-    const snapshot = session.json("/api/v1/workspace");
+    const snapshot = initialWorkspace ?? session.json("/api/v1/workspace");
     let fallback = Promise.resolve();
 
     // Start each panel's own request guard before waiting for the shared read.
@@ -125,14 +125,14 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
   });
 
   return {
-    async show(url) {
+    async show(url, initialWorkspace) {
       const resumed = setVisible(!document.hidden, url.searchParams.get("analysis"));
       let initialHistory;
       if (!opened) {
         opened = true;
         refreshOnOpen = false;
         lastWorkspaceRead = Date.now();
-        initialHistory = loadInitialPanels();
+        initialHistory = loadInitialPanels(initialWorkspace);
       } else if (refreshOnOpen) {
         if (Date.now() - lastWorkspaceRead >= NAVIGATION_FRESH_MS) initialHistory = refreshWorkspace(true);
         refreshOnOpen = false;

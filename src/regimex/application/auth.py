@@ -213,11 +213,11 @@ class AuthService:
             math.ceil((issued.record.expires_at - issued.record.created_at).total_seconds()),
         )
 
-    def session(self, request: RequestAuth) -> SessionView:
+    def session(self, request: RequestAuth) -> tuple[SessionView, Principal]:
         if request.method.upper() not in {"GET", "HEAD"}:
             raise ServiceError("invalid_request", "Session inspection requires GET.", 405)
         raw_session, record = self._cookie_session(request)
-        return self._view(raw_session, record)
+        return self._view(raw_session, record), record.principal
 
     def logout(self, request: RequestAuth) -> None:
         if request.method.upper() != "DELETE":

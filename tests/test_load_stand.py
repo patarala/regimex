@@ -841,13 +841,18 @@ def test_workspace_accounts_for_each_configured_api_process(tmp_path: Path) -> N
     entries = [{"action": "api_started", "process_id": pid} for pid in (96, 97)]
     request = {
         "action": "request",
-        "route": "/api/v1/workspace",
+        "route": "/api/v1/session",
+        "method": "GET",
         "status": 200,
         "response_complete": True,
     }
 
     def write(*pids: int) -> None:
-        rows = [*entries, *({**request, "process_id": pid} for pid in pids)]
+        rows = [
+            *entries,
+            {**request, "process_id": 96, "method": "POST"},
+            *({**request, "process_id": pid} for pid in pids),
+        ]
         log.write_text("".join(json.dumps(item) + "\n" for item in rows))
 
     write(96, 97, 96)
@@ -893,7 +898,8 @@ def test_workspace_keeps_verified_counts_on_threshold_failure(
     request = {
         "action": "request",
         "process_id": 41,
-        "route": "/api/v1/workspace",
+        "route": "/api/v1/session",
+        "method": "GET",
         "status": 200,
         "response_complete": True,
     }
@@ -1008,6 +1014,8 @@ def test_workspace_requires_distinct_completed_users_and_fresh_jobs(tmp_path: Pa
 
     metrics = {
         "workspace_users_completed": {"count": 101},
+        "workspace_cold_open_ms": {"count": 101},
+        "workspace_read_ms{name:workspace}": {"count": 101},
         "workspace_new_results_verified": {"count": 11},
         "workspace_previews_verified": {"count": 112},
         "workspace_plotly_downloads": {"count": 101},
@@ -1035,6 +1043,8 @@ def test_workspace_requires_distinct_completed_users_and_fresh_jobs(tmp_path: Pa
         verify(tmp_path, sessions, 31)
     write(records)
     for metric, change, error in (
+        ("workspace_cold_open_ms", {"count": 0}, "workspace_cold_open_ms"),
+        ("workspace_read_ms{name:workspace}", {"count": 100}, "workspace_read_ms"),
         ("workspace_previews_verified", {"count": 111}, "workspace_previews_verified"),
         ("workspace_plotly_downloads", {"count": 1}, "workspace_plotly_downloads"),
         ("workspace_first_preview_ms", {"count": 102}, "workspace_first_preview_ms"),

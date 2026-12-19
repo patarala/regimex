@@ -524,7 +524,7 @@ def create_app(
     """Create an app over configured persistence; startup never auto-migrates."""
     app = _API(
         title="Regimex analysis API",
-        version="1.1",
+        version="1.2",
         lifespan=lifespan,
         description=(
             "Upload a completed schema-2.1 snapshot, submit a saved-model analysis with an "
@@ -544,10 +544,18 @@ def create_app(
         AnalysisRequest,
         ExperimentNameUpdate,
     )
+
+    def load_workspace(identity: Principal) -> WorkspaceView:
+        limits = WorkspaceLimits()
+        summary = service.workspace(identity, limits)
+        return workspace_view(summary, limits, prefix=_prefix(identity))
+
     if auth_service is not None:
         from regimex.auth_api import install_session_routes
 
-        install_session_routes(app, auth_service)
+        install_session_routes(
+            app, auth_service, workspace=load_workspace if deletion_service is not None else None
+        )
     bearer = HTTPBearer(auto_error=False)
     integration_limits = None if auth_service is None else auth_service.integration_limits
 
@@ -912,9 +920,7 @@ def create_app(
         @app.get("/api/v1/workspace")
         def workspace(identity: Identity) -> WorkspaceView:
             """Load the first Analyses pages together for a user or an administrator."""
-            limits = WorkspaceLimits()
-            summary = service.workspace(identity, limits)
-            return workspace_view(summary, limits, prefix=_prefix(identity))
+            return load_workspace(identity)
 
     if admin_service is not None:
         from regimex.admin_api import install_admin_routes

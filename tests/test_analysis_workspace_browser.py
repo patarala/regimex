@@ -483,7 +483,7 @@ def test_reload_recovers_only_the_owners_original_analysis(browser: Any) -> None
     page = browser.new_page()
     page.route(ORIGIN + "/**", api.dispatch)
     page.route(
-        "**/api/v1/session",
+        "**/api/v1/session*",
         lambda r: r.fulfill(
             json={"principal": {"owner_id": owner, "role": "user"}, "csrf_token": "test"}
         ),

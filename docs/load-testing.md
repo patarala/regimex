@@ -28,8 +28,9 @@ The first visits arrive over 1.5 seconds. Each user's window starts at their
 scheduled arrival and includes a cold open of the Analyses page. k6 fetches
 the HTML, CSS and JavaScript dependency graph with up to six simultaneous
 connections per user. It requests gzip, checks the SHA-256 digests after
-decompression, restores the session and checks experiments, models, storage
-usage and pending deletions in the `GET /workspace` response. Users then
+decompression and restores the session with `GET /session?include=workspace`.
+The timed workspace read includes session verification and returns experiments,
+models, storage usage and pending deletions for that user. Users then
 read history and status, download results and wait 1.5
 seconds between visits. One in ten also submits a job using a session cookie
 and CSRF token.
@@ -68,7 +69,7 @@ records versions, bundle, CPU affinity, worker count, API process count and dura
 To compare API capacity on the same host, run the same command with
 `--api-processes 1` and `--api-processes 2` in different output directories.
 Keep `--workers` fixed so analysis capacity stays the same. The runner
-checks that every configured API process handled a workspace request and
+checks that every configured API process restored a session during the timed run and
 writes counts by process ID to `api-processes.json`. A process restart or a
 missing response invalidates the run. If k6 reports a latency threshold
 failure, the runner still verifies the completed sessions and saves the

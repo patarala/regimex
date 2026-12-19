@@ -5,6 +5,9 @@ import {automaticRetryMessage, isTransientRequestError, retryWait} from "./reque
 export {automaticRetryMessage, isTransientRequestError, retryWait};
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const sessionPath = "/api/v1/session";
+const workspaceSessionPath = sessionPath + "?include=workspace";
+const isSession = path => path === sessionPath || path === workspaceSessionPath;
 
 function retryError(error, wait) {
   return Object.assign(new Error(`${error.message} Retry in ${retryWait(wait)}.`), {
@@ -34,7 +37,7 @@ function requestError(data, status) {
 }
 
 // The epoch invalidates every request started under an earlier session.
-export function createSession({onActivate, onReset}) {
+export function createSession({onActivate, onReset, includeWorkspace = () => false}) {
   let value = null;
   let epoch = 0;
   let restoreTimer;
@@ -124,7 +127,7 @@ export function createSession({onActivate, onReset}) {
       const data = await response.json().catch(() => ({}));
       if (requestEpoch !== epoch)
         throw new Error("The workspace changed. Refresh the page to continue.");
-      const expired = response.status === 401 && path !== "/api/v1/session";
+      const expired = response.status === 401 && !isSession(path);
       const error = new Error(expired ? "Your session has expired. Sign in to continue." : requestError(data, response.status));
       error.status = response.status;
       error.busy = response.status === 503 && data?.error?.code === "capacity_limit";
@@ -167,7 +170,7 @@ export function createSession({onActivate, onReset}) {
       if (path === "/api/v1/analyses" && !uuid.test(value?.analysis_id))
         throw new Error("The service did not confirm the analysis.");
     }
-    if (path === "/api/v1/session" && (typeof value?.principal?.owner_id !== "string" ||
+    if (isSession(path) && (typeof value?.principal?.owner_id !== "string" ||
         !value.principal.owner_id.trim() || !["admin", "user"].includes(value.principal.role) ||
         typeof value.csrf_token !== "string" || !value.csrf_token.trim())) {
       const error = new Error("The service returned an incomplete session. Sign in again.");
@@ -177,20 +180,20 @@ export function createSession({onActivate, onReset}) {
     return value;
   }
 
-  async function activate(next, signedIn = false) {
+  async function activate({workspace, ...account}, signedIn = false) {
     clearTimeout(restoreTimer);
     delayedReads.clear();
     epoch++;
-    value = next;
+    value = account;
     $("token").value = "";
-    $("owner").textContent = $("owner").title = next.principal.owner_id;
+    $("owner").textContent = $("owner").title = account.principal.owner_id;
     $("login-panel").hidden = true;
     $("workspace").hidden = false;
     $("account").hidden = false;
     $("logout").disabled = false;
     $("logout").hidden = false;
     notice();
-    await onActivate(signedIn);
+    await onActivate(signedIn, workspace);
   }
   $("token").addEventListener("input", clearLoginError);
   $("login-form").addEventListener("submit", async (event) => {
@@ -214,7 +217,7 @@ export function createSession({onActivate, onReset}) {
     }
     let next;
     try {
-      next = await json("/api/v1/session", { method: "POST", body: { token } });
+      next = await json(sessionPath, { method: "POST", body: { token } });
     } catch (error) {
       if (workspace !== epoch || value) return;
       const description = $("login-error");
@@ -242,7 +245,7 @@ export function createSession({onActivate, onReset}) {
     // A second logout response could clear the cookie issued by a subsequent sign-in.
     logout.disabled = true;
     try {
-      await request("/api/v1/session", { method: "DELETE" });
+      await request(sessionPath, { method: "DELETE" });
     } catch (error) {
       if (workspace !== epoch) return;
       if (error.status !== 401) {
@@ -256,12 +259,23 @@ export function createSession({onActivate, onReset}) {
     window.history.replaceState(null, "", new URL("/", location.href));
     notice();
   });
+  async function restore() {
+    if (!includeWorkspace()) return json(sessionPath);
+    const requestEpoch = epoch;
+    try {
+      return await json(workspaceSessionPath);
+    } catch (error) {
+      // An unavailable panel or an older API must not prevent sign-in.
+      if (requestEpoch !== epoch || ![404, 409, 422, 500].includes(error.status)) throw error;
+      return json(sessionPath);
+    }
+  }
   async function start(retryDelay = 1000, retriedSession = false) {
     clearTimeout(restoreTimer);
     const workspace = epoch;
     let next;
     try {
-      next = await json("/api/v1/session");
+      next = await restore();
     } catch (error) {
       if (workspace !== epoch) return;
       if (isTransientRequestError(error) || (error.invalidSession && !retriedSession)) {

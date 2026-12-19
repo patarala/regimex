@@ -77,6 +77,29 @@ def test_reload_recovers_a_deep_link_after_a_module_fails(browser: Any) -> None:
         page.close()
 
 
+def test_opening_analyses_uses_the_panels_from_the_session(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI(role="user")
+    page = browser.new_page()
+    requests: list[str] = []
+    page.on("request", lambda request: requests.append(request.url))
+    page.route(ORIGIN + "/**", api.dispatch)
+    path = ORIGIN + "/api/v1/session?include=workspace"
+    session = api.read("session", "")
+    assert isinstance(session, dict)
+    session["workspace"] = {
+        name: api.read(name, "") for name in ("experiments", "models", "storage", "deletions")
+    }
+    page.route(path, lambda route: route.fulfill(json=session))
+    try:
+        page.goto(ORIGIN)
+        expect(page.locator("#upload-model")).to_be_enabled()
+        expect(page.locator("#history-empty")).to_be_visible()
+        assert [url for url in requests if "/api/v1/" in url] == [path]
+    finally:
+        page.close()
+
+
 def test_workspace_loads_only_the_section_being_used(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     page = browser.new_page()
@@ -87,6 +110,8 @@ def test_workspace_loads_only_the_section_being_used(browser: Any) -> None:
     try:
         page.goto(ORIGIN + "/connections")
         expect(page.get_by_text("No connections yet.")).to_be_visible()
+        assert ORIGIN + "/api/v1/session" in requests
+        assert ORIGIN + "/api/v1/session?include=workspace" not in requests
         assert ORIGIN + "/assets/analysis-workspace.js" not in requests
         assert ORIGIN + "/assets/training.js" not in requests
 
@@ -241,7 +266,7 @@ def test_rejected_token_explains_the_error_at_the_field(browser: Any) -> None:
         else:
             route.fulfill(status=401, json={})
 
-    page.route("**/api/v1/session", session)
+    page.route("**/api/v1/session*", session)
     try:
         page.goto(ORIGIN)
         token = page.get_by_label("Access token")

@@ -580,19 +580,20 @@ async function workspaceFixture(duration = 45) {
       assert.deepEqual(JSON.parse(body), { snapshot_id: user.snapshot, model_version_id: "fixture-model" });
       submitted = true;
       value = view(newlySubmitted.analysis);
-    } else if (url.endsWith("/session")) {
-      value = { principal: { owner_id: user.owner, role: "user" }, csrf_token: user.csrf };
     } else if (url.endsWith("/service-status")) value = { state: "busy" };
-    else if (url.endsWith("/workspace") || url.includes("/experiments?")) {
+    else if (url.endsWith("/session?include=workspace") || url.includes("/experiments?")) {
       const count = submitted ? 2 : 1;
       value = { items: [{ snapshot_id: user.snapshot, source_id: "feed", run_id: "run", step_count: 2, instrument_ids: ["ETH/USD"],
         analysis_count: count, successful_analysis_count: count, matching_analysis_count: count,
         latest_analysis: view(submitted ? newlySubmitted.analysis : user.analysis) }] };
-      if (url.endsWith("/workspace")) {
+      if (url.endsWith("/session?include=workspace")) {
         assert.equal(name, "workspace");
         value = {
-          experiments: value, storage: { used_bytes: 420 }, deletions: { items: [] },
-          models: { active_model_version_id: "fixture-model", items: [model] },
+          principal: { owner_id: user.owner, role: "user" }, csrf_token: user.csrf,
+          workspace: {
+            experiments: value, storage: { used_bytes: 420 }, deletions: { items: [] },
+            models: { active_model_version_id: "fixture-model", items: [model] },
+          },
         };
       }
     } else if (url.includes("/analyses?")) {
@@ -668,10 +669,13 @@ test("inconsistent status, history, result and preview responses cannot complete
     ["history", value => { value.items[0].job.state = "failed"; value.items[0].result_available = value.items[0].report_available = false; }, /state/],
     ["experiments", value => { value.items[0].latest_analysis.job.operation_id = "wrong"; }, /Status differs/],
     ["experiments", value => { value.items[0].successful_analysis_count = 0; }, /experiment list/],
-    ["workspace", value => { value.experiments.items[0].snapshot_id = "another-owner"; }, /experiment list/],
-    ["workspace", value => { value.storage.used_bytes = 0; }, /Cold workspace/],
-    ["workspace", value => { value.deletions.items.push({}); }, /Cold workspace/],
-    ["workspace", value => { value.models.active_model_version_id = "unknown"; }, /Cold workspace/],
+    ["workspace", value => { value.principal.owner_id = "another-owner"; }, /different owner/],
+    ["workspace", value => { value.csrf_token = "unknown"; }, /different owner/],
+    ["workspace", value => { delete value.workspace; }, /Missing workspace/],
+    ["workspace", value => { value.workspace.experiments.items[0].snapshot_id = "another-owner"; }, /experiment list/],
+    ["workspace", value => { value.workspace.storage.used_bytes = 0; }, /Cold workspace/],
+    ["workspace", value => { value.workspace.deletions.items.push({}); }, /Cold workspace/],
+    ["workspace", value => { value.workspace.models.active_model_version_id = "unknown"; }, /Cold workspace/],
     ["result", value => { value.analysis_id = "different"; }, /different submission/],
     ["result", value => { value.sequences[0].probabilities[0] = [0, 0, 1]; }, /prepared reference/],
     ["result", (value, _, current) => {

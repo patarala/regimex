@@ -5,6 +5,7 @@ import {createDeletion} from "./deletion.js";
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 const session = createSession({
+  includeWorkspace: () => new URL(location.href).pathname === "/",
   onActivate: restoreLocation,
   onReset: () => {
     navigationRevision++;
@@ -109,7 +110,7 @@ function canonicalLocation(url) {
   return url;
 }
 
-async function restoreLocation(signedIn = false) {
+async function restoreLocation(signedIn = false, initialWorkspace) {
   let url = canonicalLocation(restoreBookmark(new URL(location.href)));
   if (!session.value || lastLocation === url.href) return;
   const match = /^\/(training|connections)(?:\/([^/]+))?$/.exec(url.pathname);
@@ -199,7 +200,7 @@ async function restoreLocation(signedIn = false) {
   $("workspace").hidden = false;
   if ((previous && previous !== section) || (signedIn === true && document.activeElement === document.body))
     heading.focus();
-  await analyses.show(url);
+  await analyses.show(url, initialWorkspace);
 }
 
 window.addEventListener("click", event => {

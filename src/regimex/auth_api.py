@@ -1,24 +1,31 @@
 """Optional session routes; no global application mutation on import."""
 
 import json
+from collections.abc import Callable
 from datetime import UTC
+from typing import Literal
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import Field, SecretStr, ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from regimex.api_workspace import WorkspaceView
 from regimex.application.auth import AuthService
 from regimex.auth_contracts import MAX_LOGIN_BYTES, RequestAuth, SessionView
 from regimex.contracts import StrictModel
 from regimex.http_json import has_json_content_type
-from regimex.service_contracts import ServiceError, Unauthorized
+from regimex.service_contracts import Principal, ServiceError, Unauthorized
 
 _PRIVATE = {"Cache-Control": "private, no-store", "Pragma": "no-cache"}
 
 
 class TokenExchange(StrictModel):
     token: SecretStr = Field(min_length=47, max_length=47)
+
+
+class SessionWithWorkspace(SessionView):
+    workspace: WorkspaceView
 
 
 def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -59,7 +66,12 @@ def _error(error: ServiceError) -> JSONResponse:
     )
 
 
-def install_session_routes(app: FastAPI, service: AuthService) -> None:
+def install_session_routes(
+    app: FastAPI,
+    service: AuthService,
+    *,
+    workspace: Callable[[Principal], WorkspaceView] | None = None,
+) -> None:
     if hasattr(app.state, "request_models"):
         app.state.request_models += (TokenExchange,)
     request_body = {
@@ -112,15 +124,23 @@ def install_session_routes(app: FastAPI, service: AuthService) -> None:
         )
         return response
 
-    @app.get("/api/v1/session", response_model=SessionView)
-    def session(request: Request) -> Response:
+    @app.get("/api/v1/session", response_model=SessionView | SessionWithWorkspace)
+    def session(request: Request, include: Literal["workspace"] | None = None) -> Response:
+        """Restore a browser session, optionally with its first Analyses page."""
         try:
-            view = service.session(request_auth(request))
+            view, principal = service.session(request_auth(request))
         except ServiceError as error:
             response = _error(error)
             if isinstance(error, Unauthorized):
                 _clear(response, service)
             return response
+        if include == "workspace" and workspace is not None:
+            view = SessionWithWorkspace(
+                principal=view.principal,
+                csrf_token=view.csrf_token,
+                expires_at=view.expires_at,
+                workspace=workspace(principal),
+            )
         return JSONResponse(view.model_dump(mode="json"), headers=_PRIVATE)
 
     @app.delete("/api/v1/session", status_code=204)
