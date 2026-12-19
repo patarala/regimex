@@ -318,7 +318,9 @@ def private_scratch(out, group):
 
 
 def phase_timeout(name, duration_seconds):
-    return (duration_seconds if name == "sustained" else 300) + 300
+    # k6 can spend three minutes on setup and 210 seconds draining accepted jobs.
+    # Also allow a minute for teardown and 30 seconds to flush the evidence.
+    return (duration_seconds + 180 + 210 + 60 + 30) if name == "sustained" else 600
 
 
 def phase(config, cell, env, name):
@@ -398,11 +400,20 @@ def summarize(cell, name, peak_bytes, arrival_seconds):
     seconds = (max(finishes) - starts[0]).total_seconds()
     if seconds <= 0:
         raise ValueError("k6 observation window must have a positive duration")
+    if len(accounted) != len(starts):
+        raise ValueError("Missing completion or quota-refusal samples")
+    check_completions(accounted)
+    # Refusals have no verified result. Even if they account for the earliest
+    # events, each verified result still needs a distinct later accounting event.
+    if any(
+        recorded < finished
+        for recorded, finished in zip(
+            sorted(accounted)[-len(finishes) :], sorted(finishes), strict=True
+        )
+    ):
+        raise ValueError("A k6 outcome was accounted for before its verification")
     throughput_window = seconds
     if name == "sustained":
-        if len(accounted) != metrics["analyses_scheduled"]["count"]:
-            raise ValueError("Missing sustained completion or quota-refusal samples")
-        check_completions(accounted)
         throughput_window = max(
             arrival_seconds, (max(accounted) - starts[0]).total_seconds(), seconds
         )
@@ -434,19 +445,40 @@ def summarize(cell, name, peak_bytes, arrival_seconds):
         raise ValueError("Verified load results require ordered, finite latency quantiles")
     if duration_ms(summary["intake_median_ms"]) is None:
         raise ValueError("Accepted jobs require a valid intake latency")
+    for metric, expected in (
+        ("analysis_to_result", completed),
+        ("analysis_intake", summary["accepted"]),
+    ):
+        count = metrics[metric].get("count")
+        if type(count) is not int or count != expected:
+            raise ValueError(f"{metric} latency samples do not match the job count")
     if summary["dropped"] is not None and (
         type(summary["dropped"]) is not int or summary["dropped"] != 0
     ):
         raise ValueError("k6 dropped scheduled iterations")
     if name == "sustained":
+        errors = metrics.get("analysis_queue_sample_errors", {}).get("count")
+        if type(errors) is not int or errors:
+            raise ValueError("Every queue sample must succeed")
         samples, active = summary["after_drain_samples"], summary["active_after_drain"]
-        if type(samples) is not int or samples != 1 or type(active) is not int or active != 0:
+        recorded = metrics.get("analysis_active_after_drain", {}).get("count")
+        if (
+            type(samples) is not int
+            or samples != 1
+            or type(recorded) is not int
+            or recorded != samples
+            or type(active) is not int
+            or active != 0
+        ):
             raise ValueError("The sustained queue must be sampled and empty after drain")
         for half in ("first", "second"):
             group = summary[f"queued_{half}_half"]
+            recorded = metrics.get(f"analysis_queued_{half}_half", {}).get("count")
             if (
                 type(group["samples"]) is not int
                 or group["samples"] < 1
+                or type(recorded) is not int
+                or recorded != group["samples"]
                 or duration_ms(group["med"]) is None
                 or type(group["max"]) is not int
                 or group["max"] < group["med"]

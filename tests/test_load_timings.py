@@ -61,7 +61,7 @@ def test_retried_and_missing_events_are_reported_separately(
     jobs = tmp_path / "jobs.jsonl"
     jobs.write_text(json.dumps({"analysis_id": str(job), "phase": "serial"}) + "\n")
     monkeypatch.setattr(
-        "regimex.application.load_timings.queue_activity", lambda repo, ids: {job: done}
+        "regimex.infrastructure.analysis_timings.queue_activity", lambda repo, ids: {job: done}
     )
     output = tmp_path / "timings.json"
     assert collect_timings(Mock(spec=DatabaseRepository), jobs, [log], output)
@@ -165,7 +165,7 @@ def test_interrupted_timing_report_preserves_the_previous_result(
         path.write_text("partial")
         raise OSError("interrupted")
 
-    monkeypatch.setattr(load_timings, "queue_activity", lambda *_: {})
+    monkeypatch.setattr("regimex.infrastructure.analysis_timings.queue_activity", lambda *_: {})
     monkeypatch.setattr(load_timings, "write_json", interrupted)
     with pytest.raises(OSError, match="interrupted"):
         load_timings.collect_timings(Mock(spec=DatabaseRepository), jobs, [], output)

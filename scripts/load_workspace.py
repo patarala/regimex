@@ -156,8 +156,12 @@ def verify_completions(out: Path, sessions: Path, duration: int) -> None:
     from regimex.json_input import decode_json
 
     users = decode_json(sessions.read_bytes())
+    if not isinstance(users, list) or not users:
+        raise ValueError("Missing prepared workspace sessions")
     missing = set(range(len(users)))
     identities = {key: {UUID(user[key]) for user in users} for key in ("analysis", "operation")}
+    if any(len(values) != len(users) for values in identities.values()):
+        raise ValueError("Duplicate prepared workspace identities")
     visits = 0
     with (out / "console.log").open("rb") as lines:
         for line in lines:
@@ -190,7 +194,11 @@ def verify_completions(out: Path, sessions: Path, duration: int) -> None:
     metrics = decode_json((out / "summary.json").read_bytes())["metrics"]
     expected = {
         "workspace_users_completed": len(users),
+        "workspace_cold_open_ms": len(users),
+        "workspace_read_ms{name:session}": len(users),
+        "workspace_read_ms{name:workspace}": len(users),
         "workspace_new_results_verified": writers,
+        "workspace_submit_to_result_ms": writers,
         "workspace_previews_verified": len(users) + writers,
         "workspace_plotly_downloads": len(users),
         "workspace_first_preview_ms": len(users),
@@ -280,7 +288,9 @@ def run_visits(out, scratch, config, runtime):
                 env=run_env,
                 stdout=log,
                 stderr=log,
-                timeout=duration + 230,
+                # k6 allows setup, 15 seconds of arrival slack, the result drain,
+                # graceful stop and time to export the summary.
+                timeout=60 + duration + 15 + 180 + 30 + 30,
             )
     return sessions, result.returncode
 

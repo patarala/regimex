@@ -4,6 +4,7 @@ import json
 import runpy
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 from uuid import UUID
 
@@ -212,3 +213,76 @@ def test_partial_fixture_generation_keeps_all_planned_seeds(
     assert len({settings["seed"] for settings in inputs.values()}) == 3
     assert inputs["anchor"]["content_sha256"] == fixture.content_sha256
     assert "content_sha256" not in inputs["long"] and inputs["long"]["steps"] == 4096
+
+
+@pytest.mark.parametrize(
+    ("profile", "phases", "refused"),
+    [
+        ("browse", ["first-anchor"], 0),
+        ("replay", ["first-anchor", "first-anchor"], 0),
+        ("contention", ["first-long"] * 8 + ["second-short"] * 2, 0),
+        ("cancel", ["first-long"], 0),
+        ("uploads", ["first-long", "second-short"], 0),
+        ("burst", ["first-anchor"] * 5 + ["first-recovery", "second-recovery"], 3),
+        ("burst", ["first-anchor"] * 4 + ["second-anchor"] * 4 + ["first-recovery"] * 2, 0),
+    ],
+)
+def test_balanced_counters_cannot_hide_missing_owner_or_input_coverage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: str, phases: list[str], refused: int
+) -> None:
+    pytest.importorskip("numpy")
+    from regimex import market_export
+
+    root = Path(__file__).parents[1]
+    run = runpy.run_path(str(root / "scripts/load_journeys.py"))["run_journey"]
+    snapshot = ExportV2.model_validate_json(
+        (root / "tests/fixtures/experiment-v2.json").read_bytes()
+    )
+    monkeypatch.setattr(market_export, "sample_snapshot", lambda **_: snapshot)
+    cancelled = int(profile == "cancel")
+    metrics = {
+        "journey_jobs_requested": {"count": len(phases) + cancelled + refused},
+        "journey_jobs_accepted": {"count": len(phases) + cancelled},
+        "journey_results_verified": {"count": len(phases)},
+        "journey_jobs_cancelled": {"count": cancelled},
+        "journey_capacity_refusals": {"count": refused},
+        "journeys_verified": {"count": 12 if profile == "browse" else 1},
+        "idle_owners_after_journey": {"count": 2},
+        "http_req_failed": {"passes": 0},
+        "journey_submit_to_result_ms": {"med": 10, "p(95)": 20, "count": len(phases)},
+    }
+    (tmp_path / "summary.json").write_text(json.dumps({"metrics": metrics}))
+    with (tmp_path / "console.log").open("w") as records:
+        for i, phase in enumerate(phases):
+            marker = {"phase": f"{profile}-{phase}", "analysis_id": str(UUID(int=i + 1))}
+            records.write("REGIMEX_VERIFIED " + json.dumps(marker) + "\n")
+    monkeypatch.setattr(
+        subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess([], 0)
+    )
+    with pytest.raises(ValueError, match="coverage"):
+        run(profile, tmp_path, {}, "k6")
+
+
+def test_one_owner_can_be_throttled_during_the_burst_but_must_recover() -> None:
+    check = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_journeys.py"))[
+        "check_journey"
+    ]
+    results = {
+        "requested": 10,
+        "accepted": 6,
+        "completed": 6,
+        "capacity_refusals": 4,
+        "cancelled": 0,
+        "verified_iterations": 1,
+        "idle_owners": 2,
+        "http_failures": 0,
+        "result_samples": 6,
+        "result_median_ms": 100,
+        "result_p95_ms": 250,
+    }
+    coverage = Counter({"first-anchor": 4, "first-recovery": 1, "second-recovery": 1})
+    check("burst", results, coverage, 4)
+    with pytest.raises(ValueError, match="latency sample"):
+        check("burst", {**results, "result_samples": 5}, coverage, 4)
+    with pytest.raises(ValueError, match="coverage"):
+        check("burst", results, coverage, 6)

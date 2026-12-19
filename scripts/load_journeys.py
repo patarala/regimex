@@ -6,18 +6,22 @@ import os
 import secrets
 import shutil
 import subprocess
-import sys
 import tempfile
+from collections import Counter
+from collections.abc import Mapping
 from pathlib import Path
+from typing import NotRequired, TypedDict
 from uuid import UUID
 
+from regimex.application.load_timings import duration_ms
 from regimex.json_input import decode_json
 from regimex.service_client import read_token
 from regimex.storage import write_json
 
 ROOT = Path(__file__).resolve().parents[1]
 JOURNEYS = ("contention", "burst", "replay", "browse", "cancel", "uploads")
-JOURNEY_TIMEOUT_SECONDS = 1000
+# Allow k6 its full setup, iterations, graceful stop and teardown, plus time to export.
+JOURNEY_TIMEOUT_SECONDS = 240 + 720 + 10 + 65 + 30
 INPUT_KINDS = {
     "contention": ("anchor", "short", "long"),
     "burst": ("anchor",),
@@ -28,14 +32,33 @@ INPUT_KINDS = {
 }
 
 
-def publish_json(path, value):
+# Each entry represents a downloaded and verified result. Cancelled work has no result.
+EXPECTED_RESULTS = {
+    "contention": {"first-long": 4, "second-long": 4, "first-short": 1, "second-short": 1},
+    "replay": {"first-anchor": 1, "second-anchor": 1},
+    "browse": {"first-anchor": 1, "second-anchor": 1},
+    "cancel": {"second-anchor": 1},
+    "uploads": {"first-short": 1, "second-long": 1},
+}
+
+type JourneySummary = dict[str, int | float | None]
+
+
+class Fixture(TypedDict):
+    seed: int
+    steps: int
+    instruments: int
+    content_sha256: NotRequired[str]
+
+
+def publish_json(path: Path, value: object) -> None:
     with tempfile.TemporaryDirectory(dir=path.parent) as directory:
         staged = Path(directory) / path.name
         write_json(staged, value)
         staged.replace(path)
 
 
-def journey_summary(metrics):
+def journey_summary(metrics: Mapping[str, object]) -> JourneySummary:
     counts = {
         "requested": "journey_jobs_requested",
         "accepted": "journey_jobs_accepted",
@@ -46,24 +69,31 @@ def journey_summary(metrics):
         "idle_owners": "idle_owners_after_journey",
     }
 
-    def value(metric, field):
+    def value(metric: str, field: str) -> int | float | None:
         record = metrics.get(metric)
-        return record.get(field) if isinstance(record, dict) else None
+        sample = record.get(field) if isinstance(record, dict) else None
+        return sample if isinstance(sample, (int, float)) and not isinstance(sample, bool) else None
 
     result = {key: value(name, "count") for key, name in counts.items()}
     for key, field in (("result_median_ms", "med"), ("result_p95_ms", "p(95)")):
         result[key] = value("journey_submit_to_result_ms", field) if result["completed"] else None
+    result["result_samples"] = value("journey_submit_to_result_ms", "count")
     result["http_failures"] = value("http_req_failed", "passes")
     return result
 
 
-def collect_journey_evidence(out: Path, profile: str, *, interrupted: bool = False):
+def collect_journey_evidence(
+    out: Path, profile: str, *, interrupted: bool = False
+) -> tuple[Counter[str], JourneySummary]:
     phases = {
         f"{profile}-{owner}-{kind}"
         for owner in ("first", "second")
         for kind in INPUT_KINDS[profile]
     }
-    seen = set()
+    if profile == "burst":
+        phases.update({"burst-first-recovery", "burst-second-recovery"})
+    seen: set[UUID] = set()
+    coverage: Counter[str] = Counter()
     console = out / "console.log"
     marker_error = None
     if console.is_file():
@@ -92,6 +122,7 @@ def collect_journey_evidence(out: Path, profile: str, *, interrupted: bool = Fal
                     marker_error = marker_error or f"Duplicate verified analysis on line {number}"
                     continue
                 seen.add(identity)
+                coverage[job["phase"].removeprefix(profile + "-")] += 1
                 stream.write(
                     json.dumps({"analysis_id": str(identity), "phase": job["phase"]}) + "\n"
                 )
@@ -116,19 +147,74 @@ def collect_journey_evidence(out: Path, profile: str, *, interrupted: bool = Fal
         raise ValueError(f"Invalid k6 summary: {summary_error}") from summary_error
     if marker_error:
         raise ValueError(marker_error)
-    return len(seen), results
+    return coverage, results
 
 
-def run_journey(
-    profile: str, out: Path, env: dict[str, str], k6: str
-) -> dict[str, int | float | None]:
+def check_journey(
+    profile: str, results: JourneySummary, coverage: Counter[str], burst_per_owner: int
+) -> None:
+    def counter(key: str) -> int:
+        value = results[key]
+        if type(value) is not int or value < 0:
+            raise ValueError(f"Missing or invalid k6 counter: {key}")
+        return value
+
+    requested = counter("requested")
+    accepted = counter("accepted")
+    completed = counter("completed")
+    cancelled = counter("cancelled")
+    refusals = counter("capacity_refusals")
+    iterations = counter("verified_iterations")
+    if not iterations or not requested:
+        raise ValueError("The journey finished without exercising its workload")
+    if (
+        not completed
+        or coverage.total() != completed
+        or accepted != completed + cancelled
+        or requested != accepted + refusals
+    ):
+        raise ValueError("Submitted jobs do not match verified, cancelled and refused outcomes")
+    if counter("http_failures") != 0:
+        raise ValueError("The journey requires a recorded zero HTTP failure count")
+    expected_iterations = 12 if profile == "browse" else 1
+    if iterations != expected_iterations:
+        raise ValueError(f"{profile} requires {expected_iterations} completed iterations")
+    if counter("idle_owners") != 2:
+        raise ValueError("The journey must finish with two idle owners")
+    if cancelled != int(profile == "cancel") or (refusals and profile != "burst"):
+        raise ValueError("The verified outcomes do not exercise the requested journey")
+    if profile == "burst":
+        # Either owner may be throttled. Both must recover after the queue drains.
+        if (
+            requested != 2 * (burst_per_owner + 1)
+            or completed <= 2
+            or any(
+                coverage[f"{owner}-anchor"] > burst_per_owner or coverage[f"{owner}-recovery"] != 1
+                for owner in ("first", "second")
+            )
+        ):
+            raise ValueError("Burst result coverage disagrees with the per-owner plan")
+    elif coverage != EXPECTED_RESULTS[profile]:
+        raise ValueError(f"Unexpected result coverage for {profile} by owner and input kind")
+    if counter("result_samples") != completed:
+        raise ValueError("Each verified result must have one latency sample")
+    median = duration_ms(results["result_median_ms"])
+    p95 = duration_ms(results["result_p95_ms"])
+    if median is None or p95 is None or median > p95:
+        raise ValueError("Journey latency evidence requires a finite median and p95 in order")
+
+
+def run_journey(profile: str, out: Path, env: dict[str, str], k6: str) -> JourneySummary:
     from regimex.market_export import sample_snapshot
 
+    burst_per_owner = int(env.get("REGIMEX_LOAD_BURST_PER_OWNER") or "4")
+    if not 2 <= burst_per_owner <= 12:
+        raise ValueError("Use 2 to 12 requests per owner in a burst")
     inputs = out / "inputs"
     inputs.mkdir()
     required = INPUT_KINDS[profile]
     unique_seeds = secrets.SystemRandom().sample(range(2**32), len(required))
-    seeds = {
+    seeds: dict[str, Fixture] = {
         kind: {
             "seed": seed,
             "steps": 4096 if kind == "long" else 256,
@@ -138,7 +224,9 @@ def run_journey(
     }
     publish_json(out / "inputs.json", seeds)
     for kind, settings in seeds.items():
-        market = sample_snapshot(**settings)
+        market = sample_snapshot(
+            seed=settings["seed"], steps=settings["steps"], instruments=settings["instruments"]
+        )
         publish_json(inputs / f"{kind}.json", market.model_dump(mode="json"))
         settings["content_sha256"] = market.content_sha256
         publish_json(out / "inputs.json", seeds)
@@ -174,47 +262,13 @@ def run_journey(
         except Exception as error:
             failure.add_note(f"Could not finish collecting k6 evidence: {error}")
         raise
-    verified, results = collect_journey_evidence(out, profile)
-    completed, cancelled = results["completed"], results["cancelled"]
-    accepted, refusals = results["accepted"], results["capacity_refusals"]
-    for key in (
-        "requested",
-        "accepted",
-        "completed",
-        "cancelled",
-        "capacity_refusals",
-        "verified_iterations",
-    ):
-        if type(results[key]) is not int or results[key] < 0:
-            raise ValueError(f"Missing or invalid k6 counter: {key}")
-    if not results["verified_iterations"] or not results["requested"]:
-        raise ValueError("The journey finished without exercising its workload")
-    if (
-        not completed
-        or verified != completed
-        or accepted != completed + cancelled
-        or results["requested"] != accepted + refusals
-    ):
-        raise ValueError("Submitted jobs do not match verified, cancelled and refused outcomes")
-    if type(results["http_failures"]) is not int or results["http_failures"] != 0:
-        raise ValueError("The journey requires a recorded zero HTTP failure count")
-    expected_iterations = 12 if profile == "browse" else 1
-    if results["verified_iterations"] != expected_iterations:
-        raise ValueError(f"{profile} requires {expected_iterations} completed iterations")
-    if type(results["idle_owners"]) is not int or results["idle_owners"] != 2:
-        raise ValueError("The journey must finish with two idle owners")
-    if bool(cancelled) != (profile == "cancel") or (refusals and profile != "burst"):
-        raise ValueError("The verified outcomes do not exercise the requested journey")
-    median, p95 = results["result_median_ms"], results["result_p95_ms"]
-    if (
-        any(
-            type(value) not in (int, float) or not 0 <= value <= sys.float_info.max
-            for value in (median, p95)
-        )
-        or median > p95
-    ):
-        raise ValueError("Journey latency evidence requires a finite median and p95 in order")
-    print(f"{profile}: {completed} verified, {cancelled} cancelled, {refusals} refused", flush=True)
+    coverage, results = collect_journey_evidence(out, profile)
+    check_journey(profile, results, coverage, burst_per_owner)
+    print(
+        f"{profile}: {results['completed']} verified, {results['cancelled']} cancelled, "
+        f"{results['capacity_refusals']} refused",
+        flush=True,
+    )
     return results
 
 

@@ -53,7 +53,7 @@ HTTP headers, API results and report previews.
 
 A pass requires all users to finish, distinct analysis and operation IDs, zero
 failed HTTP requests and p95 below five seconds for the cold open. The
-workspace snapshot, experiments, history, status, result and preview reads
+session, workspace snapshot, experiments, history, status, result and preview reads
 must each have p95 below one second.
 Read latency includes connection waits for requests started in the window.
 Setup and drain reads are excluded. Only fully checked visits completed in
@@ -182,9 +182,10 @@ The runner records the planned seeds, grid sizes and instrument counts in
 `inputs.json` before generating the exports. Each completed input gains its digest
 as soon as it is saved. Before submitting work, k6 checks each file against the
 recorded digest, grid size and instrument count.
-Each verified-job marker identifies the scenario, owner and input kind. The runner
-checks those fields before attributing a completion to the scenario. A passing run
-also requires its planned number of iterations and a final idle check for both owners.
+The runner checks the expected jobs by owner and input kind, one latency
+sample per verified result and an empty queue for each owner after the run.
+In a burst, the two checks after the queue drains appear as `first-recovery`
+and `second-recovery`, separate from the initial requests.
 A burst defaults to four submissions per owner. The stand accepts
 `--burst-per-owner 2` through `12`. If a later request fails, each scenario
 checks the jobs it has already admitted and reports the original failure.

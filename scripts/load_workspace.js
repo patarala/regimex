@@ -46,6 +46,7 @@ export const options = {
     workspace_plotly_downloads: [`count==${owners}`],
     workspace_read_ms: ["p(95)<1000"],
     workspace_cold_open_ms: ["p(95)<5000"],
+    "workspace_read_ms{name:session}": ["p(95)<1000"],
     "workspace_read_ms{name:workspace}": ["p(95)<1000"],
     "workspace_read_ms{name:experiments}": ["p(95)<1000"],
     "workspace_read_ms{name:history}": ["p(95)<1000"],
