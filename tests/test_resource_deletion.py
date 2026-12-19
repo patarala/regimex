@@ -11,6 +11,7 @@ from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
+from support.experiments import export
 
 pytest.importorskip("psycopg")
 pytest.importorskip("alembic")
@@ -23,7 +24,7 @@ from test_s3_object_store import Context
 from test_s3_object_store import actual_s3 as actual_s3
 from test_service_database import _model, _result
 from test_storage_quotas import database as database
-from test_storage_quotas import export, principal, service
+from test_storage_quotas import principal, service
 
 from regimex.application.deletion import DeletionService
 from regimex.application.service import AnalysisService
@@ -33,7 +34,6 @@ from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.deletion_repository import DeletionRepository
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.infrastructure.storage_quotas import release_absent_reservations
-from regimex.market_export import sample_snapshot
 from regimex.model_registry import ArchitectureRegistry
 from regimex.operations import OperationFailure
 from regimex.service_contracts import Conflict, NotFound, SnapshotRecord, StaleAttempt
@@ -529,9 +529,7 @@ def test_pending_page_batches_verified_evidence_without_crossing_owners(
     receipts: list[DeletionReceipt] = []
     for seed in range(7):
         creator = principal("other") if seed == 3 else owner
-        snapshot = value.create_snapshot(
-            creator, sample_snapshot(seed=seed, steps=32, instruments=1)
-        )
+        snapshot = value.create_snapshot(creator, export(run=f"deletion-{seed}"))
         preview = deleter.preview(creator, "experiment", snapshot.snapshot_id)
         receipt = deleter.apply(creator, preview.plan_id, expected_sha256=preview.sha256)
         if creator == owner:

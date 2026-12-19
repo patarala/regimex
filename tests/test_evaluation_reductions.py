@@ -8,9 +8,11 @@ from regimex.directions import Direction, DirectionSpan
 from regimex.mixed_scores import interval_macro_f1
 from regimex.paired_scores import _Experiment, _packed_pairs, _unpack_scores
 
-np = pytest.importorskip("numpy")
-evaluation = pytest.importorskip("regimex.evaluation")
-interval_errors = pytest.importorskip("regimex.interval_errors")
+pytest.importorskip("numpy")
+
+import numpy as np
+
+from regimex import evaluation, interval_errors
 
 
 def test_ordered_lag_assignment_retains_the_latest_partners_on_ties() -> None:

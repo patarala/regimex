@@ -6,8 +6,8 @@ from typing import Any
 import pytest
 
 pytest.importorskip("psycopg", reason="install the service extra")
-pytest.importorskip("httpx2", reason="install the service-test group")
-pytest.importorskip("procrastinate", reason="install the queue-test group")
+pytest.importorskip("fastapi", reason="install the service extra")
+pytest.importorskip("procrastinate", reason="install the service extra")
 
 from fastapi.testclient import TestClient
 from test_integration_admin_api import Context

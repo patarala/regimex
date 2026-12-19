@@ -5,6 +5,7 @@ import threading
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, cast
 
+import httpx2 as httpx
 import pytest
 
 if TYPE_CHECKING:
@@ -12,7 +13,6 @@ if TYPE_CHECKING:
 
 
 def test_overload_precedes_body_reads_and_keeps_static_assets_available() -> None:
-    httpx = pytest.importorskip("httpx2")
     pytest.importorskip("fastapi")
     pytest.importorskip("psycopg")
     from regimex.api import create_app
@@ -82,7 +82,6 @@ def test_overload_precedes_body_reads_and_keeps_static_assets_available() -> Non
 
 
 def test_stream_holds_slot_until_completion_or_cancellation_and_errors_release_it() -> None:
-    httpx = pytest.importorskip("httpx2")
     pytest.importorskip("fastapi")
     pytest.importorskip("psycopg")
     from starlette.types import Receive, Scope, Send
@@ -133,7 +132,6 @@ def test_stream_holds_slot_until_completion_or_cancellation_and_errors_release_i
 
 
 def test_health_probes_remain_available_when_the_sync_request_pool_is_busy() -> None:
-    httpx = pytest.importorskip("httpx2")
     pytest.importorskip("fastapi")
     pytest.importorskip("psycopg")
     from anyio.to_thread import current_default_thread_limiter
@@ -168,7 +166,6 @@ def test_health_probes_remain_available_when_the_sync_request_pool_is_busy() -> 
 
 
 def test_read_queue_bounds_waiters_and_recovers_after_timeout_and_cancellation() -> None:
-    httpx = pytest.importorskip("httpx2")
     pytest.importorskip("fastapi")
     pytest.importorskip("psycopg")
     from starlette.types import Receive, Scope, Send
@@ -223,7 +220,6 @@ def test_read_queue_bounds_waiters_and_recovers_after_timeout_and_cancellation()
 
 
 def test_upload_backlog_leaves_room_for_submissions_and_reads_in_arrival_order() -> None:
-    httpx = pytest.importorskip("httpx2")
     pytest.importorskip("fastapi")
     pytest.importorskip("psycopg")
     from starlette.types import Receive, Scope, Send

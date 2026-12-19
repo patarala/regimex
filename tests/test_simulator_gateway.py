@@ -313,7 +313,6 @@ class GatewayContext:
 @pytest.fixture
 def gateway(jwt: SimulatorJWT) -> Iterator[GatewayContext]:
     pytest.importorskip("fastapi")
-    pytest.importorskip("httpx2")
     from fastapi.testclient import TestClient
     from support.simulator_gateway.app import FixtureCatalog, FixtureRun, create_gateway
 

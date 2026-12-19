@@ -4,13 +4,14 @@ from collections.abc import Iterator
 from uuid import UUID
 
 import pytest
+from support.experiments import export
 
 pytest.importorskip("psycopg", reason="install the service extra")
-pytest.importorskip("httpx2", reason="install the service-test group")
-pytest.importorskip("procrastinate", reason="install the queue-test group")
+pytest.importorskip("fastapi", reason="install the service extra")
+pytest.importorskip("procrastinate", reason="install the service extra")
 
 from fastapi.testclient import TestClient
-from test_integration_scope import ORIGIN, PREFIX, IntegrationContext, export, upload
+from test_integration_scope import ORIGIN, PREFIX, IntegrationContext, upload
 from test_integration_scope import context as context
 from test_integration_security import key
 

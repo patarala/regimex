@@ -345,7 +345,6 @@ def test_service_status_authenticates_and_exposes_only_safe_queue_evidence(
     database: DatabaseRepository, tmp_path: Path
 ) -> None:
     pytest.importorskip("fastapi")
-    pytest.importorskip("httpx2")
     from fastapi.testclient import TestClient
 
     from regimex.api import create_app

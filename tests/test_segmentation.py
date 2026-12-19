@@ -22,9 +22,12 @@ from regimex.directions import (
 )
 from regimex.storage import content_hash
 
-np = pytest.importorskip("numpy")
-segmentation = pytest.importorskip("regimex.segmentation")
-decoder = pytest.importorskip("regimex.duration_decoder")
+pytest.importorskip("numpy")
+
+import numpy as np
+
+from regimex import duration_decoder as decoder
+from regimex import segmentation
 
 
 @dataclass(frozen=True)

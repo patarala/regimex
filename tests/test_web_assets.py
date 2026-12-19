@@ -12,7 +12,6 @@ from typing import BinaryIO
 import pytest
 
 pytest.importorskip("fastapi", reason="install the service extra")
-pytest.importorskip("httpx2", reason="install the service-test group")
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient

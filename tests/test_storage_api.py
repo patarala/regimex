@@ -5,8 +5,8 @@ from uuid import uuid4
 import pytest
 
 pytest.importorskip("psycopg", reason="install the service extra")
-pytest.importorskip("procrastinate", reason="install the queue-test group")
-pytest.importorskip("httpx2", reason="install the service-test group")
+pytest.importorskip("procrastinate", reason="install the service extra")
+pytest.importorskip("fastapi", reason="install the service extra")
 
 from test_integration_scope import PREFIX, IntegrationContext, upload
 from test_integration_scope import context as context

@@ -128,8 +128,10 @@ sh proofs/check.sh
 ```
 
 The fast and full integration suites need Node.js 24, npm and uv. The full
-integration run builds the workspace with the locked dependencies in
-`deploy/web/` and tests the bundled sections in Chromium. A targeted test
+run checks that pytest can collect tests with `queue-test`, `service` and
+`ml` installed separately. It then builds the workspace with the locked
+dependencies in `deploy/web/` and runs the suite once with all extras,
+using Chromium for the bundled sections. A targeted test
 uses the source modules unless `REGIMEX_TEST_WEB_BUNDLE` points to a directory
 made by `build.mjs`.
 

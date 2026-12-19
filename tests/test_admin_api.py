@@ -13,7 +13,6 @@ from uuid import UUID, uuid4
 import pytest
 
 pytest.importorskip("fastapi")
-pytest.importorskip("httpx2")
 psycopg = pytest.importorskip("psycopg")
 pytest.importorskip("alembic")
 pytest.importorskip("procrastinate")
@@ -21,7 +20,7 @@ pytest.importorskip("procrastinate")
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx2 import Response
-from pydantic import SecretStr
+from pydantic import RootModel, SecretStr
 
 from regimex.admin_api import (
     AdminAPIService,
@@ -30,6 +29,7 @@ from regimex.admin_api import (
     TrainingRunRequest,
 )
 from regimex.admin_contracts import (
+    AdminSpec,
     PublicationSpec,
     ReferenceGenerationSpec,
     RequestFingerprint,
@@ -47,11 +47,37 @@ from regimex.infrastructure.admin_repository import AdminRepository
 from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.deletion_repository import DeletionRepository
 from regimex.infrastructure.s3_object_store import S3ObjectStore
-from regimex.model_registry import ArchitectureRegistry
+from regimex.model_registry import ArchitectureRegistry, FixedUpdatePolicy, TrainingPolicy
 from regimex.service_bootstrap import create_object_store
 from regimex.service_contracts import Principal
 from regimex.service_settings import ServiceSettings
 from regimex.storage import json_bytes
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_training_intake_and_queue_roundtrip_keep_budget_type(fixed: bool) -> None:
+    policy = (
+        FixedUpdatePolicy(seeds=(11,), updates=4, validation_updates=(2, 4))
+        if fixed
+        else TrainingPolicy(optimizer="adamw", seeds=(11,))
+    )
+    body = TrainingRunRequest(
+        dataset_id="development",
+        labels_reference_set_id="training-labels",
+        validation_reference_set_id="validation-references",
+        architecture_id="tcn",
+        parameters={},
+        policy=policy,
+        benchmark_selection_id="reserved",
+    )
+    parsed = TrainingRunRequest.model_validate_json(body.model_dump_json())
+    spec = TrainingSpec.model_validate(
+        {**parsed.model_dump(), "model_version_id": "candidate", "build_id": "source-fixture"}
+    )
+    restored = RootModel[AdminSpec].model_validate_json(spec.model_dump_json()).root
+    assert isinstance(restored, TrainingSpec)
+    assert type(restored.policy) is type(policy)
+    assert restored == spec
 
 
 def test_reference_retries_preserve_published_hashes_and_explicit_profile_fields() -> None:

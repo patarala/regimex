@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 from pydantic import SecretStr
+from support.experiments import export
 from support.recovery_fixture import DatabaseFactory, analysis_service, local, stopped
 from support.recovery_fixture import databases as databases
 from support.recovery_fixture import tools as tools
-from test_storage_quotas import export
 
 from regimex.application import recovery
 from regimex.application.deletion import DeletionService

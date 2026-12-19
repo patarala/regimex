@@ -9,9 +9,12 @@ import pytest
 from regimex.contracts import MAX_STEPS
 from regimex.directions import DIRECTION_NAMES, AnalysisConfig
 
-np = pytest.importorskip("numpy")
-segmentation = pytest.importorskip("regimex.segmentation")
-decoder = pytest.importorskip("regimex.duration_decoder")
+pytest.importorskip("numpy")
+
+import numpy as np
+
+from regimex import duration_decoder as decoder
+from regimex import segmentation
 
 type Path = tuple[tuple[int, int, int], ...]
 

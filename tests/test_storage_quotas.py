@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import pytest
+from support.experiments import export
 
 from regimex.data_catalog import SnapshotMember, SourceSnapshot, create_snapshot_member
 from regimex.exports import ExportV2
@@ -80,12 +81,6 @@ def service(database: DatabaseRepository, root: Path, *, maximum: int = 1024**2)
         root / "work",
         max_owner_storage_bytes=maximum,
         max_integration_storage_bytes=maximum * 2,
-    )
-
-
-def export() -> ExportV2:
-    return ExportV2.model_validate_json(
-        (Path(__file__).parent / "fixtures" / "experiment-v2.json").read_bytes()
     )
 
 

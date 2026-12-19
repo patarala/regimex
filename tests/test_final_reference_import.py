@@ -346,7 +346,6 @@ def test_http_final_human_ingress_replays_sealed_metadata_and_rejects_bypasses(
     context: ImportContext,
 ) -> None:
     pytest.importorskip("fastapi", reason="install the service extra")
-    pytest.importorskip("httpx2", reason="install the service-test dependency group")
     from fastapi.testclient import TestClient
 
     from regimex.api import create_app

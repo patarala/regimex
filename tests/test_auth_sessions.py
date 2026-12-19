@@ -12,7 +12,6 @@ import pytest
 pytest.importorskip("psycopg", reason="install the service extra")
 pytest.importorskip("alembic", reason="install the service extra")
 pytest.importorskip("procrastinate", reason="install the service extra")
-pytest.importorskip("httpx2", reason="install the service-test group")
 
 import psycopg
 from fastapi import FastAPI, Request

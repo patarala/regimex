@@ -2,6 +2,15 @@
 set -eu
 cd "$(dirname "$0")/../.."
 
+check_collection() {
+    echo "Collect tests with $*"
+    if ! uv run --isolated --locked "$@" python -m pytest --collect-only -q -rN >"$work/collection.log"; then
+        tail -100 "$work/collection.log"
+        exit 1
+    fi
+    tail -1 "$work/collection.log"
+}
+
 case "${1:-}" in
     fast)
         command -v node >/dev/null || { echo "Install Node.js 24 and put node on PATH." >&2; exit 1; }
@@ -50,10 +59,15 @@ PYTHON
         if [ "$#" -eq 0 ]; then
             work=$(mktemp -d)
             trap 'rm -rf -- "$work"' EXIT
+            # The complete environment hides imports between independent extras.
+            check_collection --group queue-test
+            check_collection --extra service
+            check_collection --extra ml
             cp deploy/web/build.mjs deploy/web/package*.json "$work/"
             npm ci --prefix "$work" --include=dev --omit=optional --ignore-scripts --no-audit --no-fund
             node "$work/build.mjs" src/regimex/web "$work/bundle"
             export REGIMEX_TEST_WEB_BUNDLE="$work/bundle"
+            set -- --durations=15 --durations-min=1
         fi
         # The provider validates a supplied binary. Otherwise it downloads the pinned fixture.
         if [ -n "${REGIMEX_TEST_SEAWEEDFS_BIN:-}" ]; then

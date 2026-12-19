@@ -857,7 +857,6 @@ def test_import_and_job_cannot_both_claim_one_catalog_identity(
 def test_previous_reference_policy_returns_private_conflict_without_rewriting(
     repository: AdminRepository, tmp_path: Path
 ) -> None:
-    pytest.importorskip("httpx2", reason="install the service-test group")
     from fastapi.testclient import TestClient
     from psycopg.types.json import Json
     from pydantic import SecretStr

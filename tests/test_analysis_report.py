@@ -233,7 +233,8 @@ def test_saved_results_render_using_their_recorded_availability_profile(
     analysis: AnalysisConfig, status: str
 ) -> None:
     np = pytest.importorskip("numpy")
-    segmentation = pytest.importorskip("regimex.segmentation")
+    from regimex import segmentation
+
     export, result = report_inputs()
     payload = export.model_dump(mode="json", exclude={"content_sha256"})
     for row in payload["observations"]:

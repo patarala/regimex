@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from pydantic import JsonValue, RootModel
+from pydantic import JsonValue
 
 np = pytest.importorskip("numpy")
 torch = pytest.importorskip("torch")
@@ -14,8 +14,6 @@ from test_application_training import prepared_data
 from test_tcn_application import registry, request
 from test_tcn_backend import inputs, provenance, rehash
 
-from regimex.admin_api import TrainingRunRequest
-from regimex.admin_contracts import AdminSpec, TrainingSpec
 from regimex.application.training import observation_inputs, train_candidate
 from regimex.backends.tcn import (
     FixedUpdateTCNConfiguration,
@@ -367,32 +365,6 @@ def test_service_exposes_an_explicit_update_limit(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("REGIMEX_DATABASE_DSN", "postgresql://fixture")
     monkeypatch.setenv("REGIMEX_MAX_TRAINING_UPDATES", "1200")
     assert ServiceSettings.from_env().max_training_updates == 1200
-
-
-@pytest.mark.parametrize("fixed", [False, True])
-def test_training_intake_and_queue_roundtrip_keep_budget_type(fixed: bool) -> None:
-    policy = (
-        FixedUpdatePolicy(seeds=(11,), updates=4, validation_updates=(2, 4))
-        if fixed
-        else TrainingPolicy(optimizer="adamw", seeds=(11,))
-    )
-    body = TrainingRunRequest(
-        dataset_id="development",
-        labels_reference_set_id="training-labels",
-        validation_reference_set_id="validation-references",
-        architecture_id="tcn",
-        parameters={},
-        policy=policy,
-        benchmark_selection_id="reserved",
-    )
-    parsed = TrainingRunRequest.model_validate_json(body.model_dump_json())
-    spec = TrainingSpec.model_validate(
-        {**parsed.model_dump(), "model_version_id": "candidate", "build_id": "source-fixture"}
-    )
-    restored = RootModel[AdminSpec].model_validate_json(spec.model_dump_json()).root
-    assert isinstance(restored, TrainingSpec)
-    assert type(restored.policy) is type(policy)
-    assert restored == spec
 
 
 @pytest.mark.parametrize("score", [float("nan"), -0.1, 1.1])

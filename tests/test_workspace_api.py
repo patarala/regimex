@@ -6,7 +6,6 @@ from unittest.mock import patch
 import pytest
 
 pytest.importorskip("fastapi", reason="install the service extra")
-pytest.importorskip("httpx2", reason="install the service-test group")
 pytest.importorskip("psycopg", reason="install the service extra")
 
 from fastapi.testclient import TestClient

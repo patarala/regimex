@@ -17,7 +17,6 @@ from uuid import UUID, uuid4
 import pytest
 
 pytest.importorskip("fastapi", reason="install the service extra")
-pytest.importorskip("httpx2", reason="install the service-test dependency group")
 psycopg = pytest.importorskip("psycopg", reason="install the service extra")
 
 from fastapi.testclient import TestClient

@@ -128,7 +128,6 @@ def test_schema_probe_remains_ready_when_active_model_metadata_is_invalid(
     service: AnalysisService, tmp_path: Path
 ) -> None:
     pytest.importorskip("fastapi")
-    pytest.importorskip("httpx2")
     from fastapi.testclient import TestClient
 
     from regimex.api import create_app
@@ -263,7 +262,6 @@ def test_signed_zero_and_exponent_result_report_and_preview_survive_real_worker(
     service: AnalysisService, tmp_path: Path
 ) -> None:
     pytest.importorskip("fastapi")
-    pytest.importorskip("httpx2")
     from fastapi.testclient import TestClient
 
     from regimex.api import create_app
@@ -1414,7 +1412,6 @@ def test_verified_external_fit_is_visible_in_training_and_replays_without_upload
     already_registered: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    pytest.importorskip("httpx2")
     from fastapi.testclient import TestClient
 
     from regimex.api import create_app

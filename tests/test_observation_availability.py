@@ -11,8 +11,11 @@ from regimex.directions import AnalysisConfig, DirectionAnnotations, observation
 from regimex.exports import ExportPayloadV2, ExportV2, parse_export_v2, seal_export
 from regimex.observation_availability import known_no_executions
 
-np = pytest.importorskip("numpy")
-segmentation = pytest.importorskip("regimex.segmentation")
+pytest.importorskip("numpy")
+
+import numpy as np
+
+from regimex import segmentation
 
 
 def inactive_export(

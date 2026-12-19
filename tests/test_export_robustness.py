@@ -2,8 +2,11 @@
 
 import pytest
 
-np = pytest.importorskip("numpy")
-robustness = pytest.importorskip("regimex.export_robustness")
+pytest.importorskip("numpy")
+
+import numpy as np
+
+from regimex import export_robustness as robustness
 
 
 def test_masks_preserve_grid_and_leave_unmasked_fields_alone() -> None:
@@ -57,7 +60,9 @@ def test_flips_and_f1_use_identical_eligible_points_and_count_lost_coverage() ->
     assert result["lost_coverage"] == result["gained_coverage"] == 1
     assert result["pristine_macro_f1"] == pytest.approx(2 / 3)
     assert result["masked_macro_f1"] == pytest.approx(1 / 3)
-    group = result["groups"]["window_original_zero"]
+    groups = result["groups"]
+    assert isinstance(groups, dict)
+    group = groups["window_original_zero"]
     assert group["pristine"] == {"observed": 0, "no_trades": 1, "insufficient_data": 0}
     assert group["masked"] == {"observed": 0, "no_trades": 0, "insufficient_data": 1}
     unavailable = np.full(5, missing)

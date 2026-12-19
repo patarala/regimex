@@ -13,10 +13,11 @@ from uuid import UUID, uuid4
 from zipfile import ZIP_STORED, ZipFile
 
 import pytest
+from support.experiments import export
 
 pytest.importorskip("psycopg", reason="install the service extra")
 pytest.importorskip("procrastinate", reason="install the service extra")
-pytest.importorskip("httpx2", reason="install the service-test group")
+pytest.importorskip("fastapi", reason="install the service extra")
 
 import psycopg
 from fastapi.testclient import TestClient
@@ -28,7 +29,6 @@ from regimex.api import create_app
 from regimex.application.auth import AuthService
 from regimex.application.service import AnalysisService
 from regimex.auth_contracts import AuthPolicy
-from regimex.exports import ExportPayloadV2, ExportV2, seal_export
 from regimex.infrastructure.auth_repository import AuthRepository
 from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.object_store import LocalObjectStore
@@ -103,14 +103,6 @@ def context(tmp_path: Path) -> Iterator[IntegrationContext]:
                     psycopg.sql.Identifier(database.schema)
                 )
             )
-
-
-def export(run: str = "run-1", source: str = "test-simulator") -> ExportV2:
-    value = json.loads((Path(__file__).parent / "fixtures" / "experiment-v2.json").read_bytes())
-    value.pop("content_sha256")
-    value["source"]["run_id"] = run
-    value["source"]["source_id"] = source
-    return seal_export(ExportPayloadV2.model_validate_json(json.dumps(value)))
 
 
 def test_single_request_intake_respects_the_subject_rate_limit(context: IntegrationContext) -> None:
