@@ -38,6 +38,7 @@ from regimex.directions import (
     validate_interval_partition,
 )
 from regimex.duration_decoder import decode_block
+from regimex.interval_coverage import coverage_balance, permanent_coverage
 from regimex.observation_availability import known_no_executions
 from regimex.probabilities import validated_scores
 
@@ -252,7 +253,6 @@ def _pieces(
         np.concatenate((np.zeros(1), np.cumsum(array)))
         for array in (known, x * known, x * x * known, y, y * y, x * y)
     ]
-    coverage = prefix[0] if price_coverage is None else np.r_[0, np.cumsum(covered)]
     returns = np.diff(values)
     returns = returns[np.isfinite(returns)]
     scale = config.noise_floor
@@ -271,7 +271,15 @@ def _pieces(
             steps - width + 1,
             prefix[0].searchsorted(prefix[0] - config.minimum_observations, side="right"),
         )
-    complete_prices = covered_count == size
+    balance = None
+    if covered_count < size:
+        counts = np.r_[0, np.cumsum(covered, dtype=np.int64)]
+        candidate = coverage_balance(counts, config.minimum_price_coverage)
+        # A few missing closes need no mask if every start that meets duration
+        # and execution count already qualifies for price coverage.
+        reachable = limits > 0
+        if np.any(np.maximum.accumulate(candidate)[limits[reachable] - 1] > candidate[reachable]):
+            balance = candidate
 
     def fit_errors(
         starts: slice | NDArray[np.int64], stops: NDArray[np.int64]
@@ -282,11 +290,8 @@ def _pieces(
         xy = sxy - sx * sy / count
         yy = syy - sy**2 / count
         error: NDArray[np.float64] = np.maximum(0.0, yy - xy**2 / np.maximum(xx, 1e-12))
-        if not complete_prices:
-            enough_prices = (coverage[stops] - coverage[starts]) / (
-                stops - steps[starts]
-            ) >= config.minimum_price_coverage
-            np.copyto(error, np.inf, where=~enough_prices)
+        if balance is not None:
+            np.copyto(error, np.inf, where=balance[stops] < balance[starts])
         return error
 
     simple = _partition_with_at_most_one_split(steps, width, limits, penalty, fit_errors)
@@ -302,14 +307,15 @@ def _pieces(
     # With a known carried price, neighboring starts can have identical fit
     # moments. Keep the earliest such start when their prefix costs also match:
     # it qualifies for every duration and wins ties in the original recurrence.
-    sparse_starts = complete_prices and 2 * prefix[0][-1] <= size
+    sparse_starts = balance is None and 2 * prefix[0][-1] <= size
     retained = np.empty(size + 1, dtype=np.int64) if sparse_starts else None
     retained_count = 1
     if retained is not None:
         retained[0] = 0
     earliest = next_earliest = 0
-    # With all prices covered, duration and execution counts can only increase.
-    prune_after = first if complete_prices else size + 1
+    prune_after = first
+    if balance is not None:
+        covered_after = permanent_coverage(balance)
     minimum_count = max(config.minimum_observations, width - (size - len(observed)))
     slack = _fit_pruning_slack(y, minimum_count, penalty)
     while first <= size:
@@ -340,8 +346,16 @@ def _pieces(
             # already behind by more than one extra penalty can never win again.
             # Drop only a contiguous prefix so dense moments remain cheap slices.
             keep = options[0] <= (cost[first] + penalty) + slack
-            next_earliest = int(starts[keep.argmax()])
-            prune_after = int(limits.searchsorted(first, side="right"))
+            after = int(limits.searchsorted(first, side="right"))
+            if balance is not None:
+                # A masked cost proves nothing about a longer span. Retain
+                # such starts and defer pruning until the replacement cut
+                # satisfies coverage at every remaining endpoint.
+                keep |= balance[starts] > balance[first]
+                after = max(after, int(covered_after[first]))
+            if after <= size:
+                next_earliest = int(starts[keep.argmax()])
+                prune_after = after
         if retained is not None:
             distinct = stops[known[stops - 1] | (cost[stops] != cost[stops - 1])]
             retained[retained_count : retained_count + len(distinct)] = distinct

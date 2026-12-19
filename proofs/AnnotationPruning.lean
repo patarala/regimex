@@ -30,12 +30,32 @@ theorem separateFits {Line : Type} (left right : Line → Int)
     left bestLeft + right bestRight ≤ left whole + right whole := by
   exact Int.add_le_add (optimalLeft whole) (optimalRight whole)
 
--- A new cut must meet both constraints before it can replace an old start.
--- With all prices covered, both remain true as the endpoint advances.
+-- Duration and observation count remain valid as the endpoint advances.
 theorem permanentCut (cut first later width m nFirst nLater : Nat)
     (eligible : cut + width ≤ first ∧ m ≤ nFirst)
     (time : first ≤ later) (observations : nFirst ≤ nLater) :
     cut + width ≤ later ∧ m ≤ nLater := by omega
+
+-- For each end, limits[end] is the exclusive bound on starts satisfying
+-- duration and execution count. Passing the test on the largest price
+-- balance below that bound lets _pieces omit its separate coverage mask.
+theorem redundantCoverage (balance : Nat → Int) (limit start finish : Nat)
+    (largest : Int) (bound : ∀ s, s < limit → balance s ≤ largest)
+    (admissible : start < limit) (check : largest ≤ balance finish) :
+    balance start ≤ balance finish :=
+  Int.le_trans (bound start admissible) check
+
+-- With gaps, the right side must be valid at every later end. A suffix
+-- minimum is a lower bound for all those balances. A masked left side
+-- is always retained and cannot provide a pruning certificate.
+theorem coveredReplacement (balance : Nat → Int) (old cut after later : Nat)
+    (floor : Int) (suffix : ∀ t, after ≤ t → floor ≤ balance t)
+    (ready : balance cut ≤ floor) (elapsed : after ≤ later)
+    (score cutoff : Int)
+    (discarded : ¬ (score ≤ cutoff ∨ balance old > balance cut)) :
+    cutoff < score ∧ balance old ≤ balance cut ∧ balance cut ≤ balance later := by
+  have h := suffix later elapsed
+  omega
 
 -- The start with prefix cost old loses to a cut with prefix cost chosen.
 -- Strict separation keeps the earliest candidate on every rounded tie.

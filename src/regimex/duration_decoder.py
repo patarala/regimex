@@ -13,6 +13,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from regimex.directions import DIRECTION_NAMES, EXACT_DECODER_VERSION, AnalysisConfig, Direction
+from regimex.interval_coverage import coverage_balance, permanent_coverage
 
 # Keep a batch's candidate scores under 512 KiB unless one endpoint alone needs more.
 _DECODER_COST_BUFFER_ELEMENTS = 65_536
@@ -23,18 +24,6 @@ _SCREEN_UNIT = 2.0**-32
 type _Path = list[tuple[int, int, Direction]]
 type _Counts = NDArray[np.int64]
 type _Losses = NDArray[np.float64]
-
-
-def coverage_balance(known: _Counts, threshold: float) -> _Counts:
-    """Coverage from s to t qualifies exactly when balance[t] >= balance[s]."""
-    # Use the smallest attainable fraction accepted by the float comparison.
-    # For instance 4/5 qualifies at 0.8 despite its binary representation.
-    steps = np.arange(len(known), dtype=np.int64)
-    lengths = steps[1:]
-    needed = (threshold * lengths).astype(np.int64)
-    needed += needed / lengths < threshold
-    tightest = int(np.argmin(needed / lengths))
-    return known * int(lengths[tightest]) - steps * int(needed[tightest])
 
 
 def _integer_costs(losses: _Losses, penalty: float) -> tuple[list[list[int]], int]:
@@ -211,8 +200,7 @@ def _always_eligible_after(
         return np.maximum(steps + minimum, enough)
     enough_prices = np.searchsorted(known, known + config.minimum_observations)
     balance = coverage_balance(known, config.minimum_price_coverage)
-    suffix_minimum = np.minimum.accumulate(balance[::-1])[::-1]
-    enough_coverage = np.searchsorted(suffix_minimum, balance)
+    enough_coverage = permanent_coverage(balance)
     return np.maximum(np.maximum(steps + minimum, enough_prices), enough_coverage)
 
 

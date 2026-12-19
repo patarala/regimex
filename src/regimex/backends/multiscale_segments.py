@@ -17,6 +17,7 @@ from regimex.backends.price_segments import (
 )
 from regimex.contracts import Observation
 from regimex.directions import AnalysisConfig
+from regimex.interval_coverage import minimum_price_counts
 
 _SCALES = (0.625, 1.0, 1.625)
 _MEASURES = (
@@ -72,14 +73,12 @@ def _required_prices(size: int, config: AnalysisConfig, legacy_coverage: bool) -
     """Minimum observed prices for every possible span length."""
     lengths = np.arange(size + 1)
     threshold = config.minimum_price_coverage
-    product = lengths * threshold
     if legacy_coverage:
-        counts = np.ceil(product).astype(np.int64)
+        counts = np.ceil(lengths * threshold).astype(np.int64)
     else:
-        counts = product.astype(np.int64)
-        # Compare the attainable fraction exactly as the decoder does. Rounding
-        # the product upward would, for example, require 56 prices for 55% of 100.
-        counts[1:] += counts[1:] / lengths[1:] < threshold
+        counts = np.empty_like(lengths, dtype=np.int64)
+        counts[0] = 0
+        counts[1:] = minimum_price_counts(lengths[1:], threshold)
     return np.maximum(counts, config.minimum_observations)
 
 

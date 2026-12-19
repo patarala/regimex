@@ -146,6 +146,8 @@ def test_fully_covered_cost_search_needs_no_rank_tree(monkeypatch: pytest.Monkey
 
 
 def test_coverage_balance_preserves_both_sides_of_every_grid_length() -> None:
+    from regimex.interval_coverage import coverage_balance
+
     # Multiplication and division can round in opposite directions. Search
     # the public count / length comparison independently of the integer weights.
     def first_accepted(size: int, threshold: float) -> int:
@@ -157,9 +159,30 @@ def test_coverage_balance_preserves_both_sides_of_every_grid_length() -> None:
             first[size] = first_accepted(size, threshold)
         # Both curves are realizable prefix counts. One has exactly enough
         # known prices at every length and the other always lacks a single price.
-        assert np.all(decoder.coverage_balance(first, threshold)[1:] >= 0)
+        assert np.all(coverage_balance(first, threshold)[1:] >= 0)
         first[1:] -= 1
-        assert np.all(decoder.coverage_balance(first, threshold)[1:] < 0)
+        assert np.all(coverage_balance(first, threshold)[1:] < 0)
+
+
+def test_permanent_coverage_matches_the_last_shortfall_on_every_small_grid() -> None:
+    from regimex.interval_coverage import coverage_balance, permanent_coverage
+
+    size = 8
+    steps = np.arange(size)
+    for mask in range(1 << size):
+        prefix = np.r_[0, np.cumsum((mask >> steps) & 1)]
+        for threshold in (0.5, 0.8, math.nextafter(0.8, 1.0), 1.0):
+            after = permanent_coverage(coverage_balance(prefix, threshold))
+            for start in range(size):
+                last_failure = max(
+                    (
+                        end
+                        for end in range(start + 1, size + 1)
+                        if (prefix[end] - prefix[start]) / (end - start) < threshold
+                    ),
+                    default=start,
+                )
+                assert max(start + 1, after[start]) == last_failure + 1
 
 
 def test_exact_costs_and_coverage_match_all_paths_on_short_grids() -> None:

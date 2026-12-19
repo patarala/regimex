@@ -114,6 +114,30 @@ def test_piece_search_preserves_earliest_tied_cuts_and_fractional_price_coverage
 
 
 @pytest.mark.parametrize(
+    "duration,threshold,period,missing,expected",
+    [
+        # A proposed replacement cut loses coverage again at later endpoints.
+        (4, 13 / 16, 9, [1, 10, 13], [(0, 16)]),
+        # A masked start can recover when one more price arrives.
+        (2, 0.8, 10, [8, 9], [(0, 4), (4, 9), (9, 16)]),
+    ],
+)
+def test_missing_prices_cannot_eliminate_a_later_winning_start(
+    duration: int,
+    threshold: float,
+    period: int,
+    missing: list[int],
+    expected: list[tuple[int, int]],
+) -> None:
+    config = AnalysisConfig(
+        min_duration=duration, minimum_observations=2, minimum_price_coverage=threshold
+    )
+    values = np.abs(np.arange(16) % period - period // 2) * 0.01
+    values[missing] = np.nan
+    assert segmentation._pieces(values, config) == expected
+
+
+@pytest.mark.parametrize(
     "duration,minimum,spacing",
     [(32, 4, 1), (12, 4, 3), (3, 8, 4), (7, 2, 1)],
 )
@@ -137,6 +161,26 @@ def test_pruned_fit_matches_all_predecessors(
             context.setattr(segmentation, "_fit_pruning_slack", lambda *_: math.inf)
             exhaustive = segmentation._pieces(values, config, price_coverage=coverage)
         assert pruned == exhaustive
+
+
+@pytest.mark.parametrize("gap", ["isolated", "clustered", "scattered"])
+def test_sparse_execution_fits_with_missing_prices_match_unpruned_search(
+    gap: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = AnalysisConfig()
+    rng = np.random.default_rng(90731)
+    steps = np.arange(523)
+    available = {
+        "isolated": steps != 121,
+        "clustered": steps % 125 >= 20,
+        "scattered": rng.random(len(steps)) > 0.14,
+    }[gap]
+    prices = np.sin(steps * 0.029) * 0.024 + rng.normal(0.0, 0.0003, len(steps))
+    values = np.where(available & (steps % 3 == 0), prices, np.nan)
+    pruned = segmentation._pieces(values, config, price_coverage=available)
+    assert len(pruned) > 2
+    monkeypatch.setattr(segmentation, "_fit_pruning_slack", lambda *_: math.inf)
+    assert segmentation._pieces(values, config, price_coverage=available) == pruned
 
 
 def test_generated_annotations_check_the_declared_grid_length() -> None:
