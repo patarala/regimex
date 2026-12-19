@@ -27,17 +27,62 @@ def test_block_return_lags_measure_steps_on_the_bundle_feature_grid() -> None:
     )
 
 
-def test_slope_survives_an_intercept_change_and_missing_observations() -> None:
+@pytest.mark.parametrize("penalize_shift", [True, False])
+def test_slope_survives_an_intercept_change_and_missing_observations(
+    penalize_shift: bool,
+) -> None:
     from regimex.backends.price_segments import piece_evidence
 
     values = np.linspace(0, 0.03, 65)
     values[29:] += 0.4
     values[[4, 11, 48]] = np.nan
-    movement, fit, simple_movement, simple_fit = piece_evidence(values)
+    movement, fit, simple_movement, simple_fit = piece_evidence(
+        values, penalize_shift=penalize_shift
+    )
     assert movement == pytest.approx(3.0)
     assert fit == pytest.approx(1.0)
     assert simple_movement > 3 and simple_fit < fit
-    assert piece_evidence(np.array([np.nan, 0.0])) == (0, 0, 0, 0)
+    assert piece_evidence(np.array([np.nan, 0.0]), penalize_shift=penalize_shift) == (0, 0, 0, 0)
+
+
+def test_weak_evidence_for_a_shift_does_not_reverse_the_slope_in_new_bundles() -> None:
+    from regimex.backends.price_segments import PriceBlock
+    from regimex.backends.segment_moe_features import (
+        SegmentFeatureVersion,
+        segment_features_from_blocks,
+    )
+    from regimex.backends.segment_moe_layout import NEIGHBOR_RADIUS
+    from regimex.directions import AnalysisConfig
+
+    prices = np.array([4, 0, 5, 1, 7, 6]) * 0.001
+    blocks = (PriceBlock(0, prices, np.diff(prices)),)
+    config = AnalysisConfig(min_duration=6)
+    before = prices.copy()
+    old = segment_features_from_blocks(
+        blocks, config, version=SegmentFeatureVersion.EXECUTION_SUPPORT
+    )
+    new = segment_features_from_blocks(blocks, config)
+    np.testing.assert_array_equal(old[0], new[0])
+    np.testing.assert_array_equal(old[2], new[2])
+    legacy = old[1][0, NEIGHBOR_RADIUS]
+    current = new[1][0, NEIGHBOR_RADIUS]
+    assert legacy[0] == pytest.approx(-0.22727272727)
+    assert legacy[2] == pytest.approx(0.38571428571)
+    np.testing.assert_array_equal(current[:2], current[2:])
+    np.testing.assert_array_equal(current[2:], legacy[2:])
+    np.testing.assert_array_equal(prices, before)
+
+
+def test_shift_refit_recovers_a_tiny_trend_on_both_levels() -> None:
+    from regimex.backends.price_segments import piece_evidence
+
+    expected = 31 * 2.0**-33
+    prices = np.arange(32) * 2.0**-33
+    prices[16:] += 40
+    for sign in (-1, 1):
+        movement, fit, *_ = piece_evidence(sign * prices, penalize_shift=True)
+        assert movement == pytest.approx(sign * 100 * expected, rel=1e-12, abs=1e-19)
+        assert fit == pytest.approx(1.0, abs=1e-14)
 
 
 def test_serialized_and_typed_feature_versions_select_the_same_layout() -> None:

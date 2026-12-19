@@ -272,6 +272,16 @@ missing steps. The gate follows the
 mixture-of-experts principle described by [Jacobs et al. (1991)](https://www.cs.toronto.edu/~hinton/absps/jjnh91.html).
 The segment features and the two expert designs are specific to Regimex.
 
+For each segment, the experts get the slope and goodness of fit of a single
+line and a second estimate that allows a change in price level. Starting with
+feature layout `segment-moe/1.6`, the second estimate uses a separate intercept
+only when the reduction in squared error exceeds `3 log(n) × SSE / n`. Here
+`n` counts observed prices and `SSE` is the residual sum of squares with the
+extra intercept. This keeps small fluctuations from reversing the fitted
+trend. After choosing a split, the extractor recenters prices on each side so
+a large level change cannot overwhelm a small slope. Loaded bundles select
+their original layout. Routed features 1.3 still use Segment MoE layout 1.5.
+
 The worker starts both experts and the gate from scratch. It fits the block
 feature scaling on training experiments, then updates all three networks
 together using the cross-entropy of their mixed prediction. A segment’s target

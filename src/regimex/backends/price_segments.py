@@ -10,6 +10,7 @@ from numpy.typing import NDArray
 from regimex.contracts import Observation
 from regimex.directions import AnalysisConfig, observation_availability
 from regimex.features import log_price_changes
+from regimex.level_shift import center_level, supports_level_shift
 from regimex.observation_availability import known_no_executions
 
 Floats = NDArray[np.float64]
@@ -127,19 +128,24 @@ def _describe_fit(spread: float, covariance: float, variation: float) -> tuple[f
     return min(max(movement, -300.0), 300.0), min(max(fit, 0.0), 1.0)
 
 
-def piece_evidence(values: Floats) -> tuple[float, float, float, float]:
+def piece_evidence(
+    values: Floats, *, penalize_shift: bool = False
+) -> tuple[float, float, float, float]:
     """Fit a common slope on either side of a possible price-level change."""
-    finite = np.isfinite(values)
-    x = np.flatnonzero(finite).astype(float)
-    y = values[finite]
+    steps = np.flatnonzero(np.isfinite(values))
+    y = values[steps]
     if len(y) < 2:
         return 0.0, 0.0, 0.0, 0.0
+    x = steps.astype(float)
     x = (x - x.mean()) / (len(values) - 1)
-    y = y - y.mean()
+    if penalize_shift and len(y) >= 4:
+        center_level(y)
+    else:
+        y -= y.mean()
     xx = max(float(x @ x), 1e-24)
     xy, yy = float(x @ y), float(y @ y)
     simple = _describe_fit(xx, xy, yy)
-    tolerance = 32 * np.finfo(float).eps * max(yy, 1e-18)
+    tolerance = 32 * np.finfo(float).eps * (yy if penalize_shift else max(yy, 1e-18))
     error = max(0.0, yy - xy * xy / xx)
     # No split can reduce the error below zero. The unsplit fit wins ties.
     if len(y) < 4 or error <= tolerance:
@@ -155,10 +161,24 @@ def piece_evidence(values: Floats) -> tuple[float, float, float, float]:
     within_yy = np.maximum(yy - sum_y * sum_y * sizes, 0.0)
     errors = np.maximum(within_yy - within_xy * within_xy / within_xx, 0.0)
     threshold = errors.min() + tolerance
-    if error <= threshold:
+    if not penalize_shift and error <= threshold:
         return (*simple, *simple)
-    best = (errors <= threshold).argmax()
-    adjusted = _describe_fit(float(within_xx[best]), float(within_xy[best]), float(within_yy[best]))
+    best = int((errors <= threshold).argmax())
+    if penalize_shift:
+        if not supports_level_shift(error, errors[best], len(y)):
+            return (*simple, *simple)
+        # A large level change can hide a small slope in the differences of
+        # prefix sums. Refit the winning split on the original prices.
+        cut = best + 2
+        y = values[steps]
+        for side in (slice(None, cut), slice(cut, None)):
+            x[side] -= x[side].mean()
+            center_level(y[side])
+        adjusted = _describe_fit(float(x @ x), float(x @ y), float(y @ y))
+    else:
+        adjusted = _describe_fit(
+            float(within_xx[best]), float(within_xy[best]), float(within_yy[best])
+        )
     return (*adjusted, *simple)
 
 

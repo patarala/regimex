@@ -39,6 +39,7 @@ from regimex.directions import (
 )
 from regimex.duration_decoder import decode_block
 from regimex.interval_coverage import coverage_balance, permanent_coverage
+from regimex.level_shift import center_level, supports_level_shift
 from regimex.observation_availability import known_no_executions
 from regimex.probabilities import validated_scores
 
@@ -67,15 +68,15 @@ def _center_level(
 ) -> None:
     """Rebase one level before centering, so a constant price gives exact zeros."""
     if rows is None:
-        values -= values[0]
-    else:
-        # Two logs relative to a distant opening quote can round to the same value.
-        origin = rows[steps[0]].last_price
-        assert origin is not None
-        for i, step in enumerate(steps):
-            price = rows[step].last_price
-            assert price is not None
-            values[i] = log_price_return(origin, price)
+        center_level(values)
+        return
+    # Two logs relative to a distant opening quote can round to the same value.
+    origin = rows[steps[0]].last_price
+    assert origin is not None
+    for i, step in enumerate(steps):
+        price = rows[step].last_price
+        assert price is not None
+        values[i] = log_price_return(origin, price)
     values -= values.mean()
 
 
@@ -127,12 +128,12 @@ def _fit(
     errors = np.maximum(0.0, yy - xy * xy / xx)
     # Prefer the simpler line when improvement is only numerical roundoff.
     best = int(np.flatnonzero(errors <= errors.min() + tolerance)[0])
-    if best and policy in (DIRECTION_POLICY_4_2, DIRECTION_POLICY):
-        # A second intercept can fit ordinary noise, especially when its location
-        # is chosen using the same prices. Require a gain above residual noise.
-        threshold = 3 * math.log(len(y)) * errors[best] / len(y)
-        if errors[0] - errors[best] <= threshold:
-            best = 0
+    if (
+        best
+        and policy in (DIRECTION_POLICY_4_2, DIRECTION_POLICY)
+        and not supports_level_shift(errors[0], errors[best], len(y))
+    ):
+        best = 0
     if best and policy == DIRECTION_POLICY:
         # A large level shift can bury the much smaller within-level variance
         # in the prefix-sum differences. Recenter only the chosen fit directly.

@@ -9,8 +9,13 @@ import numpy as np
 from numpy.typing import NDArray
 
 from regimex.backends.multiscale_segments import PartitionPolicy, profile_partition
-from regimex.backends.price_segments import Floats, PriceBlock, observed_prices, profile_blocks
-from regimex.backends.price_segments import piece_evidence as _piece_evidence
+from regimex.backends.price_segments import (
+    Floats,
+    PriceBlock,
+    observed_prices,
+    piece_evidence,
+    profile_blocks,
+)
 from regimex.backends.segment_moe_layout import (
     BLOCK_FEATURE_COUNT,
     CONTEXT_LENGTH,
@@ -31,6 +36,7 @@ class SegmentFeatureVersion(StrEnum):
     STABLE_LOG_RATIOS = "segment-moe/1.3"
     BLOCK_GRID = "segment-moe/1.4"
     EXECUTION_SUPPORT = "segment-moe/1.5"
+    PENALIZED_SHIFT = "segment-moe/1.6"
 
     @property
     def partition_policy(self) -> PartitionPolicy:
@@ -51,7 +57,7 @@ class SegmentFeatureVersion(StrEnum):
             raise ValueError(f"unsupported Segment MoE feature layout {value!r}") from exc
 
 
-CURRENT_SEGMENT_FEATURES = SegmentFeatureVersion.EXECUTION_SUPPORT
+CURRENT_SEGMENT_FEATURES = SegmentFeatureVersion.PENALIZED_SHIFT
 
 
 def _block_evidence(values: Floats, version: SegmentFeatureVersion) -> Float32Array:
@@ -96,10 +102,10 @@ def segment_features(
     version: SegmentFeatureVersion | str = CURRENT_SEGMENT_FEATURES,
 ) -> tuple[NDArray[np.int64], Float32Array, Float32Array]:
     """Return original-grid spans, adjacent-piece evidence and block evidence per span."""
-    legacy_prices = version not in (
-        SegmentFeatureVersion.STABLE_LOG_RATIOS,
-        SegmentFeatureVersion.BLOCK_GRID,
-        SegmentFeatureVersion.EXECUTION_SUPPORT,
+    legacy_prices = version in (
+        SegmentFeatureVersion.OBSERVED_PRICES,
+        SegmentFeatureVersion.ORIGINAL_STEPS,
+        SegmentFeatureVersion.INCLUSIVE_COVERAGE,
     )
     prices = observed_prices(rows, config, legacy_prices=legacy_prices)
     return segment_features_from_blocks(prices, config, version=version)
@@ -115,9 +121,9 @@ def segment_features_from_blocks(
     spans = []
     contexts = []
     blocks = []
-    profiles = profile_blocks(
-        price_series, config, require_prints=version == SegmentFeatureVersion.EXECUTION_SUPPORT
-    )
+    penalize_shift = version == SegmentFeatureVersion.PENALIZED_SHIFT
+    require_prints = penalize_shift or version == SegmentFeatureVersion.EXECUTION_SUPPORT
+    profiles = profile_blocks(price_series, config, require_prints=require_prints)
     for start, prices, prefix, noise in profiles:
         cuts = profile_partition(
             prefix,
@@ -126,7 +132,10 @@ def segment_features_from_blocks(
             noise,
             policy=version.partition_policy,
         )
-        pieces = np.array([_piece_evidence(prices[a:b]) for a, b in pairwise(cuts)], np.float32)
+        pieces = np.array(
+            [piece_evidence(prices[a:b], penalize_shift=penalize_shift) for a, b in pairwise(cuts)],
+            np.float32,
+        )
         # Reset the window at each availability boundary.
         neighbors = np.pad(pieces, ((NEIGHBOR_RADIUS, NEIGHBOR_RADIUS), (0, 0)))
         block = _block_evidence(prices, version)
