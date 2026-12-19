@@ -42,12 +42,12 @@ from regimex.admin_contracts import (
 )
 from regimex.application.admin_results import AdminResultCommitter
 from regimex.application.attempt_supervision import AttemptSupervisor
-from regimex.application.service import (
-    AnalysisService,
+from regimex.application.model_storage import (
     inspect_bundle,
     materialize_bundle,
     read_bundle_manifest,
 )
+from regimex.application.service import AnalysisService
 from regimex.application.training_metrics import build_training_metrics
 from regimex.application.training_progress import relay_training_progress
 from regimex.benchmark_contracts import FinalEvaluationGrant, require_selection_dataset
@@ -89,7 +89,9 @@ from regimex.infrastructure.object_store import (
     ObjectCapacityError,
     ObjectInfo,
     ObjectIntegrityError,
+    ObjectUpload,
     materialize_object,
+    upload_objects,
 )
 from regimex.infrastructure.preparation_repository import PreparationRepository
 from regimex.json_input import decode_json
@@ -886,19 +888,6 @@ class AdminService:
             request_sha256=None if request is None else request.digest,
         )
 
-    def _store_json(self, path: Path, value: object, key: str, checksum: str) -> ObjectInfo:
-        data = json_bytes(value)
-        if len(data) > MAX_INPUT_BYTES:
-            raise CapacityExceeded("Administrative JSON payload exceeds 16 MiB.")
-        path.write_bytes(data)
-        try:
-            info = self.analysis_service.store.put(key, path, expected_sha256=checksum)
-            if (info.key, info.sha256, info.size_bytes) != (key, checksum, len(data)):
-                raise ObjectIntegrityError("Stored JSON differs from the submitted reference.")
-            return info
-        except ObjectCapacityError as exc:
-            raise CapacityExceeded("Administrative storage capacity is exhausted.") from exc
-
     def import_references(
         self,
         principal: Principal,
@@ -1022,32 +1011,41 @@ class AdminService:
                 )
             )
         )
-        objects = []
         with tempfile.TemporaryDirectory(
             prefix="human-reference-", dir=self.analysis_service.work_root
         ) as temporary:
             reference_key = content_hash([principal.owner_id, spec.reference_set_id])
-            path = Path(temporary) / "annotation.json"
+            files: dict[str, ObjectUpload] = {}
             for reference_member, item in zip(references.members, spec.annotations, strict=True):
                 checksum = reference_member.annotations_sha256
-                info = self._store_json(
-                    path,
-                    item.annotation.model_dump(mode="json"),
-                    f"references/{reference_key}/{checksum}.json",
-                    checksum,
+                if checksum in files:
+                    continue
+                data = json_bytes(item.annotation.model_dump(mode="json"))
+                if len(data) > MAX_INPUT_BYTES:
+                    raise CapacityExceeded("Administrative JSON payload exceeds 16 MiB.")
+                path = Path(temporary) / f"{checksum}.json"
+                path.write_bytes(data)
+                files[checksum] = ObjectUpload(
+                    f"references/{reference_key}/{checksum}.json", path, checksum, len(data)
                 )
-                objects.append(
-                    AnnotationObject(
-                        source_namespace=reference_member.source_namespace,
-                        snapshot_id=reference_member.snapshot_id,
-                        object=info,
-                    )
-                )
+            try:
+                receipts = upload_objects(self.analysis_service.store, tuple(files.values()))
+            except ObjectCapacityError as exc:
+                raise CapacityExceeded("Administrative storage capacity is exhausted.") from exc
+        uploaded = {info.sha256: info for info in receipts}
+        objects = tuple(
+            AnnotationObject(
+                source_namespace=record.source_namespace,
+                snapshot_id=record.snapshot_id,
+                object=uploaded[record.annotations_sha256],
+            )
+            for record in references.members
+        )
         return ReferenceSetRecord(
             dataset_id=dataset.dataset_id,
             owner_id=principal.owner_id,
             references=references,
-            annotations=tuple(objects),
+            annotations=objects,
             created_at=datetime.now(UTC),
         )
 

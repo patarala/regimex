@@ -46,7 +46,8 @@ from regimex.admin_contracts import (
 )
 from regimex.application.admin_service import AdminService
 from regimex.application.benchmark_service import BenchmarkService
-from regimex.application.service import AnalysisService, materialize_bundle
+from regimex.application.model_storage import materialize_bundle
+from regimex.application.service import AnalysisService
 from regimex.computation_worker import supervise_child
 from regimex.data_catalog import Partition, ReferencePayload, seal_reference_set
 from regimex.directions import (
@@ -57,6 +58,7 @@ from regimex.directions import (
     DirectionInterval,
     summarize_interval,
 )
+from regimex.exports import ExportV2
 from regimex.external_evaluations import ExternalEvaluation
 from regimex.infrastructure.admin_repository import AdminRepository
 from regimex.infrastructure.database import DatabaseRepository
@@ -166,20 +168,8 @@ def imported_dataset(
     )
 
 
-def prepared_references(
-    admin: AdminService, principal: Principal
-) -> tuple[DatasetRecord, ReferenceSetRecord]:
-    dataset = imported_dataset(admin, principal)
-    generation = admin.generate_references(
-        principal,
-        ReferenceGenerationSpec(
-            dataset_id=dataset.dataset_id, reference_set_id="fixture-labels", partition="train"
-        ),
-        idempotency_key="labels",
-    )
-    completed(admin, generation.run_id)
-    export = admin.analysis_service.read_snapshot(principal, dataset.snapshot_ids[1])
-    annotations = DirectionAnnotations(
+def human_directions(export: ExportV2) -> DirectionAnnotations:
+    return DirectionAnnotations(
         experiment_id=export.source.snapshot_id,
         policy="human-directions/1.0",
         policy_config=AnalysisConfig().model_dump(mode="json"),
@@ -201,6 +191,55 @@ def prepared_references(
             )
         ),
     )
+
+
+def test_oversized_human_annotation_rejects_the_partition_before_upload(
+    admin: tuple[AdminService, Principal], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from regimex.application import admin_service
+    from regimex.storage import json_bytes
+
+    service, owner = admin
+    dataset = imported_dataset(service, owner, indices=(0, 1, 2, 3))
+    first, second = dataset.snapshot_ids[:2]
+    annotations = human_directions(service.analysis_service.read_snapshot(owner, first))
+    export = service.analysis_service.read_snapshot(owner, second)
+    larger = human_directions(export).model_copy(update={"experiment_id": export.content_sha256})
+    limit = len(json_bytes(annotations.model_dump(mode="json")))
+    assert len(json_bytes(larger.model_dump(mode="json"))) > limit
+    spec = ReferenceImportSpec(
+        dataset_id=dataset.dataset_id,
+        reference_set_id="oversized-human-labels",
+        partition="train",
+        reviewer="independent-fixture-reviewer",
+        blind_review=True,
+        independent=True,
+        annotations=(
+            HumanAnnotation(snapshot_id=first, annotation=annotations),
+            HumanAnnotation(snapshot_id=second, annotation=larger),
+        ),
+    )
+    before = service.analysis_service.store.inventory()
+    monkeypatch.setattr(admin_service, "MAX_INPUT_BYTES", limit)
+    with pytest.raises(CapacityExceeded):
+        service.import_references(owner, spec)
+    assert service.analysis_service.store.inventory() == before
+
+
+def prepared_references(
+    admin: AdminService, principal: Principal
+) -> tuple[DatasetRecord, ReferenceSetRecord]:
+    dataset = imported_dataset(admin, principal)
+    generation = admin.generate_references(
+        principal,
+        ReferenceGenerationSpec(
+            dataset_id=dataset.dataset_id, reference_set_id="fixture-labels", partition="train"
+        ),
+        idempotency_key="labels",
+    )
+    completed(admin, generation.run_id)
+    export = admin.analysis_service.read_snapshot(principal, dataset.snapshot_ids[1])
+    annotations = human_directions(export)
     validation = admin.import_references(
         principal,
         ReferenceImportSpec(
@@ -547,16 +586,49 @@ def test_evaluation_checks_child_provenance_before_upload(
     completed(service, valid.run_id)
 
 
+def test_oversized_snapshot_rejects_the_batch_before_reserving_storage(
+    admin: tuple[AdminService, Principal], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from regimex.application import admin_computation, admin_service
+
+    service, principal = admin
+    store = service.analysis_service.store
+    spec = GenerationSpec(
+        dataset_id="size-limited",
+        plan=RawGenerationPlan(seed=123456, experiment_count=3, step_count=64),
+    )
+    run = service.submit_generation(principal, spec, idempotency_key="size-limited")
+
+    def run_child(payload: dict[str, Any], root: Path, **kwargs: object) -> dict[str, Any]:
+        files = admin_computation.compute(payload, root)
+        snapshots = cast(list[dict[str, str]], files["snapshots"])
+        first, second, _ = [(root / item["path"]).stat().st_size for item in snapshots]
+        receipt = (root / str(files["provenance_path"])).stat().st_size
+        assert max(first, receipt) < second
+        monkeypatch.setattr(store, "max_object_bytes", second - 1)
+        return files
+
+    monkeypatch.setattr(admin_service, "supervise_child", run_child)
+    result = service.run_admin(run.run_id)
+    assert result is not None and result.operation.state == "failed"
+    failure = result.operation.failure
+    assert failure is not None and failure.code == "capacity_limit"
+    assert store.inventory() == ()
+    assert service.analysis_service.storage_usage(principal).reserved_bytes == 0
+
+
+@pytest.mark.parametrize("quota", [1, 32 * 1024], ids=["first_snapshot", "later_snapshot"])
 def test_generation_cannot_bypass_snapshot_storage_admission(
     admin: tuple[AdminService, Principal],
+    quota: int,
 ) -> None:
     from regimex.infrastructure.storage_quotas import StorageQuotaRepository
 
     service, principal = admin
     service.analysis_service.storage_quotas = StorageQuotaRepository(
         service.analysis_service.repository,
-        max_owner_storage_bytes=1,
-        max_integration_storage_bytes=1,
+        max_owner_storage_bytes=quota,
+        max_integration_storage_bytes=quota,
     )
     run = service.submit_generation(
         principal,

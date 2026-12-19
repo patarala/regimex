@@ -15,6 +15,11 @@ The owner limit must not exceed the connection limit. The overall object-store
 capacity remains a separate hard limit shared with administrator-managed models,
 reference sets and other artifacts.
 
+Regimex checks the file sizes of a generated dataset, a reference set or a
+model bundle before uploading its first file. Generation also checks whether
+the owner's remaining quota covers the new snapshots. These checks do not
+reserve space. Other jobs can consume space while a batch is uploading.
+
 PostgreSQL reserves an immutable object's bytes before an upload. Datasets owned
 by the same user share identical generated snapshots. If a worker retries an
 analysis, identical HTML for that analysis also reuses its reservation.
@@ -27,7 +32,9 @@ In PostgreSQL-coordinated S3 mode, an unresolved provider write keeps the key
 and its owner reservation protected until reconciliation settles the write.
 
 Open the workspace to see the current owner's usage. Administrators can see a
-connection's total in **Connections**. A quota refusal returns `storage_quota_exceeded`.
+connection's total in **Connections**. A quota refusal during a direct upload
+returns `storage_quota_exceeded`. A queued generation reports `capacity_limit`
+with the reason in the job details.
 If a quota is lowered below current usage, existing files can still be read.
 Delete saved resources to release their bytes. For a failed upload, use the
 offline [orphan cleanup procedure](#orphan-cleanup).

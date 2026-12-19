@@ -28,6 +28,7 @@ from regimex.application.generation import (
     generated_snapshot_id,
     verify_generation_provenance,
 )
+from regimex.application.model_storage import store_verified_bundle
 from regimex.application.scratch import private_computation_file
 from regimex.application.service import AnalysisService
 from regimex.application.training_metrics import build_training_metrics
@@ -46,14 +47,19 @@ from regimex.directions import (
     DirectionAnnotations,
 )
 from regimex.exports import SnapshotGrid, parse_export_v2, parse_snapshot_upload
-from regimex.infrastructure.object_store import ObjectInfo
+from regimex.infrastructure.object_store import (
+    ObjectInfo,
+    ObjectUpload,
+    check_batch_capacity,
+    upload_objects,
+)
 from regimex.market_identity import DRIFT_SOURCE_ID
 from regimex.model_bundles import verify_bundle_manifest, verify_model_bundle
 from regimex.model_registry import configured_parameter_count
 from regimex.paired_scores import IntervalEvidence
 from regimex.report_contracts import MAX_REPORT_BYTES
 from regimex.score_contracts import reference_grid_sha256
-from regimex.service_contracts import CapacityExceeded, ModelRecord, Principal, SnapshotRecord
+from regimex.service_contracts import CapacityExceeded, Principal, SnapshotRecord
 from regimex.storage import json_bytes, read_file
 
 _METRICS = TypeAdapter(dict[str, JsonValue])
@@ -87,6 +93,7 @@ class _VerifiedSnapshot:
     binding: CatalogBinding
     path: Path
     sha256: str
+    size_bytes: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,6 +163,7 @@ class AdminResultCommitter:
             raise ValueError("Generated snapshots require canonical export bytes.")
         # Bind the upload to the bytes just validated, even if the file changes.
         object_sha256 = hashlib.sha256(data).hexdigest()
+        size_bytes = len(data)
         del data, canonical
         if (
             item.get("snapshot_id") != str(binding.snapshot_id)
@@ -193,7 +201,7 @@ class AdminResultCommitter:
             != member
         ):
             raise ValueError("generated snapshot differs from sealed dataset membership")
-        return _VerifiedSnapshot(binding, path, object_sha256)
+        return _VerifiedSnapshot(binding, path, object_sha256, size_bytes)
 
     def _generation(self, spec: GenerationSpec, result: dict[str, JsonValue]) -> AdminRunRecord:
         from regimex.data_catalog import DatasetManifest
@@ -224,6 +232,12 @@ class AdminResultCommitter:
             self._verify_snapshot(spec, raw, member, source)
             for raw, member, source in zip(entries, manifest.members, sources, strict=True)
         ]
+        check_batch_capacity(
+            self.analysis_service.store, [size, *(file.size_bytes for file in files)]
+        )
+        self.analysis_service.storage_quotas.check_generated_snapshots(
+            owner, {file.sha256: file.size_bytes for file in files}
+        )
         snapshots = []
         bindings = []
         for upload, member in zip(files, manifest.members, strict=True):
@@ -283,7 +297,8 @@ class AdminResultCommitter:
         raw: JsonValue,
         member: ReferenceMember,
         snapshot: tuple[ObjectInfo, Path],
-    ) -> Path:
+        index: int,
+    ) -> ObjectUpload:
         item = _dict(raw)
         path = _result_path(self.root, item["path"])
         data = read_file(path, MAX_INPUT_BYTES)
@@ -298,13 +313,16 @@ class AdminResultCommitter:
             or hashlib.sha256(data).hexdigest() != member.annotations_sha256
         ):
             raise ValueError("generated annotation differs from its sealed reference identity")
+        upload = ObjectUpload(
+            f"{self._prefix}/annotation-{index}.json", path, member.annotations_sha256, len(data)
+        )
         del data
         export = parse_export_v2(self._read_input(*snapshot))
         if export.content_sha256 != member.export_sha256:
             raise ValueError("Reference snapshot differs from its dataset member.")
         annotations.validate_for(SnapshotGrid.from_export(export))
         self.heartbeat()
-        return path
+        return upload
 
     def _references(
         self, spec: ReferenceGenerationSpec, result: dict[str, JsonValue]
@@ -327,35 +345,25 @@ class AdminResultCommitter:
         if len(documents) != len(references.members) or len(documents) != len(self.input_files):
             raise ValueError("generated references do not cover their complete partition")
         # Validate the entire partition before reserving quota for its first object.
-        paths = [
-            self._verify_annotation(spec, raw, member, snapshot)
-            for raw, member, snapshot in zip(
-                documents, references.members, self.input_files, strict=True
-            )
+        entries = zip(documents, references.members, self.input_files, strict=True)
+        files = [
+            self._verify_annotation(spec, raw, member, snapshot, index)
+            for index, (raw, member, snapshot) in enumerate(entries)
         ]
-        objects = []
-        for index, (path, reference_member) in enumerate(
-            zip(paths, references.members, strict=True)
-        ):
-            info = self.analysis_service.store.put(
-                f"{self._prefix}/annotation-{index}.json",
-                path,
-                expected_sha256=reference_member.annotations_sha256,
-                checkpoint=self.heartbeat,
+        uploaded = upload_objects(self.analysis_service.store, files, checkpoint=self.heartbeat)
+        objects = tuple(
+            AnnotationObject(
+                source_namespace=member.source_namespace,
+                snapshot_id=member.snapshot_id,
+                object=info,
             )
-            objects.append(
-                AnnotationObject(
-                    source_namespace=reference_member.source_namespace,
-                    snapshot_id=reference_member.snapshot_id,
-                    object=info,
-                )
-            )
-            self.heartbeat()
+            for member, info in zip(references.members, uploaded, strict=True)
+        )
         record = ReferenceSetRecord(
             dataset_id=dataset.dataset_id,
             owner_id=self.principal.owner_id,
             references=references,
-            annotations=tuple(objects),
+            annotations=objects,
             created_at=datetime.now(UTC),
         )
         self.heartbeat()
@@ -424,30 +432,14 @@ class AdminResultCommitter:
             bundle_manifest,
             read_history=lambda member: (bundle_root / member.path).read_bytes(),
         )
-        manifest_object = self.analysis_service.store.put(
-            f"{self._prefix}/bundle/manifest.json",
-            bundle_root / "manifest.json",
-            expected_sha256=candidate.manifest_sha256,
-            checkpoint=self.heartbeat,
-        )
-        members = {}
-        for bundle_member in bundle_manifest.members:
-            members[bundle_member.path] = self.analysis_service.store.put(
-                f"{self._prefix}/bundle/{bundle_member.path}",
-                bundle_root / bundle_member.path,
-                expected_sha256=bundle_member.sha256,
-                checkpoint=self.heartbeat,
-            )
-            self.heartbeat()
-        model = ModelRecord(
-            model_version_id=spec.model_version_id,
-            architecture_id=bundle_manifest.architecture_id,
-            bundle_sha256=candidate.manifest_sha256,
-            manifest=manifest_object,
-            members=members,
+        model = store_verified_bundle(
+            self.analysis_service.store,
+            bundle_root,
+            prefix=f"{self._prefix}/bundle",
+            manifest=bundle_manifest,
+            manifest_sha256=candidate.manifest_sha256,
             inference_runtime=spec.inference_runtime,
-            inference_policy_sha256=spec.inference_runtime.policy_sha256,
-            created_at=datetime.now(UTC),
+            checkpoint=self.heartbeat,
         )
         self.heartbeat()
         return self.repository.complete_training(

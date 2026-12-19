@@ -18,6 +18,7 @@ from pydantic import Field, JsonValue, model_validator
 
 from regimex.application.attempt_supervision import AttemptSupervisor
 from regimex.application.model_cache import CachedBundleIntegrityError, pinned_bundle
+from regimex.application.model_storage import validate_registered_model
 from regimex.application.service import AnalysisService
 from regimex.computation_worker import (
     ChildLimits,
@@ -28,7 +29,7 @@ from regimex.computation_worker import (
 from regimex.contracts import MAX_INPUT_BYTES, StrictModel
 from regimex.infrastructure.computed_result import ComputedResultDocument
 from regimex.infrastructure.object_store import ObjectIntegrityError
-from regimex.model_bundles import MAX_BUNDLE_MANIFEST_BYTES, ModelBundle, verify_bundle_manifest
+from regimex.model_bundles import ModelBundle, verify_bundle_manifest
 from regimex.model_registry import RegistryError, canonical_architecture_id
 from regimex.operations import Operation, OperationFailure, Sha256
 from regimex.report_contracts import MAX_REPORT_BYTES, AnalysisReportRecord
@@ -45,22 +46,11 @@ def load_registered_predictor(
     service: AnalysisService, model: ModelRecord, *, worker_id: str
 ) -> tuple[LoadedPredictor, ModelBundle]:
     """Materialize committed objects privately and let the backend validate its codec."""
-    _validate_registered_model(model)
+    validate_registered_model(model)
     from regimex.application.analysis_computation import restore_predictor
 
     with pinned_bundle(service, model) as bundle:
         return restore_predictor(bundle, model, service.registry, worker_id=worker_id)
-
-
-def _validate_registered_model(model: ModelRecord) -> None:
-    if (
-        model.manifest.sha256 != model.bundle_sha256
-        or model.manifest.size_bytes > MAX_BUNDLE_MANIFEST_BYTES
-        or sum(info.size_bytes for info in model.members.values()) + model.manifest.size_bytes
-        > model.inference_runtime.model_cache_budget_bytes
-        or model.inference_runtime.policy_sha256 != model.inference_policy_sha256
-    ):
-        raise ObjectIntegrityError("registered model digest, policy or resource budget differs")
 
 
 class _ComputedFiles(StrictModel):
@@ -165,7 +155,7 @@ def run_analysis(
                 export = service._materialize_snapshot(
                     snapshot, root / "export.json", checkpoint=heartbeat.poll
                 )
-                _validate_registered_model(model)
+                validate_registered_model(model)
                 descriptor = service.registry.get(model.architecture_id)
                 if descriptor.backend_factory is None or descriptor.worker_probe is None:
                     raise RegistryError("the configured backend is unavailable on this worker")

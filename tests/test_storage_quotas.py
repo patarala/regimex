@@ -154,6 +154,29 @@ def test_same_object_replays_at_capacity_and_registration_does_not_double_charge
         repository.reserve("alice", "simulator", info.model_copy(update={"sha256": "b" * 64}))
 
 
+def test_generation_projection_counts_only_the_owners_unreserved_bytes(
+    database: DatabaseRepository,
+) -> None:
+    repository = quotas(database)
+    first = object_info("snapshots/first", 4)
+    pending = object_info("snapshots/pending", 3).model_copy(update={"sha256": "b" * 64})
+    other = object_info("snapshots/other", 4).model_copy(update={"sha256": "c" * 64})
+    repository.reserve("alice", "simulator", first)
+    register(database, "alice", first)
+    repository.reserve("alice", "simulator", pending)
+    repository.reserve("bob", "simulator", other)
+
+    covered = {first.sha256: first.size_bytes, pending.sha256: pending.size_bytes}
+    repository.check_generated_snapshots("alice", {**covered, "d" * 64: 3})
+    with pytest.raises(StorageQuotaExceeded):
+        repository.check_generated_snapshots("alice", {**covered, other.sha256: other.size_bytes})
+    assert repository.owner_usage(principal()).available_bytes == 3
+    reduced = quotas(database, owner=5)
+    reduced.check_generated_snapshots("alice", covered)
+    with pytest.raises(StorageQuotaExceeded):
+        reduced.check_generated_snapshots("alice", {**covered, "e" * 64: 1})
+
+
 def test_reduced_limit_preserves_old_objects_and_allows_exact_replays(
     database: DatabaseRepository,
 ) -> None:

@@ -5,7 +5,7 @@ remain charged: their bytes might exist even when the caller saw an error.
 Only offline maintenance with a complete inventory can release absent objects.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from itertools import batched
 from typing import TYPE_CHECKING, cast
@@ -139,6 +139,27 @@ class StorageQuotaRepository:
             return self._usage(
                 connection, integration_id, self.max_integration_storage_bytes, integration=True
             )
+
+    def check_generated_snapshots(self, owner_id: str, sizes_by_sha256: Mapping[str, int]) -> None:
+        """Check the projected owner charge without reserving unattempted uploads.
+
+        Generated snapshots reuse canonical bytes across retries and datasets.
+        Count both committed and pending reservations from the same database
+        snapshot. Each upload still checks its exact key under the owner lock.
+        """
+        with self.database.read_connection(single_statement=True) as connection:
+            row = connection.execute(
+                "SELECT COALESCE(sum(size_bytes),0), "
+                "array_agg(DISTINCT sha256) FILTER (WHERE sha256=ANY(%s)) "
+                "FROM regimex_storage_reservations WHERE owner_id=%s",
+                (list(sizes_by_sha256), owner_id),
+            ).fetchone()
+        assert row is not None
+        available = max(0, self.max_owner_storage_bytes - int(cast(int, row[0])))
+        covered = set(cast(list[str] | None, row[1]) or ())
+        required = sum(size for sha, size in sizes_by_sha256.items() if sha not in covered)
+        if required > available:
+            raise StorageQuotaExceeded()
 
     def reserve(
         self, owner_id: str, source_id: str, info: ObjectInfo, *, principal: Principal | None = None

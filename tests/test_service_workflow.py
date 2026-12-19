@@ -48,7 +48,7 @@ from regimex.exports import ExportPayloadV2, seal_export
 from regimex.infrastructure.analysis_timings import queue_activity
 from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.deletion_repository import DeletionRepository
-from regimex.infrastructure.object_store import LocalObjectStore, ObjectInfo
+from regimex.infrastructure.object_store import LocalObjectStore, ObjectCapacityError, ObjectInfo
 from regimex.infrastructure.resource_lifecycle import owner_payload_lock
 from regimex.model_registry import ArchitectureRegistry, InferenceRuntime, baseline_descriptor
 from regimex.operations import Operation, OperationFailure
@@ -1371,6 +1371,24 @@ def test_unavailable_worker_model_and_cache_budget_fail_explicitly(
     failed = service.run_analysis(queued.operation.operation_id)
     assert failed is not None and failed.failure is not None
     assert failed.failure.code == "capacity_limit"
+
+
+def test_model_registration_preflights_the_largest_member_before_upload(
+    service: AnalysisService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, _, _, checksum = bundle(tmp_path)
+    root = tmp_path / "bundle"
+    weights_size = (root / "weights.npz").stat().st_size
+    assert (root / "manifest.json").stat().st_size < weights_size
+    monkeypatch.setattr(service.store, "max_object_bytes", weights_size - 1)
+    with pytest.raises(ObjectCapacityError):
+        service.register_bundle(
+            principal(service.repository, "administrator", "admin"),
+            root,
+            manifest_sha256=checksum,
+            inference_runtime=InferenceRuntime(threads=1),
+        )
+    assert service.store.inventory() == ()
 
 
 def test_registration_replay_uses_verified_existing_objects(

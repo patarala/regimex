@@ -10,7 +10,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from regimex.application.service import AnalysisService, materialize_bundle
+from regimex.application.model_storage import materialize_bundle
+from regimex.application.service import AnalysisService
 from regimex.computation_worker import ComputationFailure
 from regimex.infrastructure.object_store import ObjectCapacityError
 from regimex.model_bundles import BundleIntegrityError, verify_model_bundle
@@ -169,7 +170,7 @@ def _acquire_bundle(
     service: AnalysisService, model: ModelRecord, heartbeat: Callable[[], None] | None
 ) -> tuple[Path, int]:
     """Admit and pin a verified immutable bundle while holding the cache-wide writer lock."""
-    required = model.manifest.size_bytes + sum(info.size_bytes for info in model.members.values())
+    required = model.bundle_size_bytes
     if required > service.cache_budget_bytes:
         raise ObjectCapacityError("model cache capacity is exhausted")
     cache = service.work_root / "model-cache"

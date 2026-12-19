@@ -19,6 +19,7 @@ from pydantic import JsonValue, ValidationError
 
 from regimex.analysis_result import AnalysisResult as AnalysisResult
 from regimex.analysis_result import PredictionSequence as PredictionSequence
+from regimex.application.model_storage import store_verified_bundle
 from regimex.application.snapshot_upload import SnapshotUpload
 from regimex.contracts import MAX_INPUT_BYTES
 from regimex.diagnostic_contracts import QueueStatus
@@ -101,66 +102,6 @@ def snapshot_bytes(export: ExportV2 | SnapshotUpload) -> bytes:
 def _snapshot_key(owner_id: str, data_sha256: str) -> str:
     owner_key = hashlib.sha256(json_bytes(owner_id)).hexdigest()
     return f"snapshots/{owner_key}/{data_sha256}.json"
-
-
-def read_bundle_manifest(
-    store: ObjectStore,
-    model: ModelRecord,
-    path: Path,
-    *,
-    before_copy: Callable[[ObjectInfo], None] | None = None,
-    checkpoint: Callable[[], None] | None = None,
-) -> ModelBundle:
-    if model.manifest.size_bytes > MAX_BUNDLE_MANIFEST_BYTES:
-        raise ObjectIntegrityError("stored bundle manifest exceeds its input size limit")
-    if model.manifest.sha256 != model.bundle_sha256:
-        raise ObjectIntegrityError("stored bundle manifest differs from its registered digest")
-    if before_copy is not None:
-        before_copy(model.manifest)
-    materialize_object(store, model.manifest, path, checkpoint=checkpoint)
-    try:
-        manifest = ModelBundle.from_manifest_bytes(path.read_bytes())
-    except ValueError as exc:
-        raise ObjectIntegrityError("stored bundle manifest is invalid") from exc
-    if (manifest.model_version_id, manifest.architecture_id) != (
-        model.model_version_id,
-        model.architecture_id,
-    ):
-        raise ObjectIntegrityError("stored bundle identity differs from its registration")
-    expected = {member.path: member for member in manifest.members}
-    if set(expected) != set(model.members):
-        raise ObjectIntegrityError("stored bundle membership differs from its manifest")
-    for name, info in model.members.items():
-        member = expected[name]
-        if (info.sha256, info.size_bytes) != (member.sha256, member.size_bytes):
-            raise ObjectIntegrityError("stored bundle member differs from its manifest")
-    return manifest
-
-
-def inspect_bundle(store: ObjectStore, model: ModelRecord, work_root: Path) -> ModelBundle:
-    """Verify only the size-bounded manifest before admitting work or freezing choices."""
-    with tempfile.TemporaryDirectory(prefix="manifest-", dir=work_root) as temporary:
-        return read_bundle_manifest(store, model, Path(temporary) / "manifest.json")
-
-
-def materialize_bundle(
-    store: ObjectStore,
-    model: ModelRecord,
-    destination: Path,
-    *,
-    before_copy: Callable[[ObjectInfo], None] | None = None,
-    checkpoint: Callable[[], None] | None = None,
-) -> None:
-    destination.mkdir(mode=0o700)
-    read_bundle_manifest(
-        store, model, destination / "manifest.json", before_copy=before_copy, checkpoint=checkpoint
-    )
-    for name, info in model.members.items():
-        path = destination / name
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        if before_copy is not None:
-            before_copy(info)
-        materialize_object(store, info, path, checkpoint=checkpoint)
 
 
 @dataclass(frozen=True, slots=True)
@@ -854,31 +795,13 @@ class AnalysisService:
                         )
         else:
             # Concurrent imports and retries reuse the same uploaded object generations.
-            prefix = f"models/{manifest_sha256}"
-
-            def upload(name: str, checksum: str, size: int) -> ObjectInfo:
-                key = f"{prefix}/{name}"
-                info = self.store.put(key, root / name, expected_sha256=checksum)
-                if (info.key, info.sha256, info.size_bytes) != (key, checksum, size):
-                    raise ObjectIntegrityError(
-                        "Stored model object differs from the verified bundle."
-                    )
-                return info
-
-            manifest_object = upload("manifest.json", manifest_sha256, len(data))
-            members = {
-                member.path: upload(member.path, member.sha256, member.size_bytes)
-                for member in manifest.members
-            }
-            record = ModelRecord(
-                model_version_id=manifest.model_version_id,
-                architecture_id=manifest.architecture_id,
-                bundle_sha256=manifest_sha256,
-                manifest=manifest_object,
-                members=members,
+            record = store_verified_bundle(
+                self.store,
+                root,
+                prefix=f"models/{manifest_sha256}",
+                manifest=manifest,
+                manifest_sha256=manifest_sha256,
                 inference_runtime=inference_runtime,
-                inference_policy_sha256=policy_sha256,
-                created_at=datetime.now(UTC),
             )
         # Imported only in the dedicated operational computation process.
         from regimex.application.analysis import load_registered_predictor

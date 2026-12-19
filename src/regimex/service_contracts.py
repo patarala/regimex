@@ -80,6 +80,10 @@ class ModelRecord(StrictModel):
     quality_status: Literal["validation_only"] = "validation_only"
     created_at: AwareDatetime
 
+    @property
+    def bundle_size_bytes(self) -> int:
+        return self.manifest.size_bytes + sum(info.size_bytes for info in self.members.values())
+
 
 class AnalysisRecord(StrictModel):
     analysis_id: UUID

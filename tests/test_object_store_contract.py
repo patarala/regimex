@@ -21,7 +21,9 @@ from regimex.infrastructure.object_store import (
     ObjectInfo,
     ObjectIntegrityError,
     ObjectStore,
+    ObjectUpload,
     materialize_object,
+    upload_objects,
 )
 from regimex.infrastructure.s3_config import S3Config
 from regimex.infrastructure.s3_object_store import S3ObjectStore, _Client, _rows
@@ -149,6 +151,40 @@ def test_immutable_lifecycle(backend: Backend, tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         objects.stat(info.key)
     assert not tuple(tmp_path.rglob(".regimex-temporary-*"))
+
+
+def test_upload_batch_checks_limits_and_keys_before_writing(
+    backend: Backend, tmp_path: Path
+) -> None:
+    store = backend.create(10, 13)
+    path = source(tmp_path)
+    first = ObjectUpload("first", path, digest(b"payload"), 7)
+    second = ObjectUpload("second", path, first.sha256, 7)
+    with pytest.raises(ObjectCapacityError, match="batch"):
+        upload_objects(store, [first, second])
+    with pytest.raises(ValueError, match="duplicate"):
+        upload_objects(store, [first, first])
+    with pytest.raises(ValueError, match="SHA-256"):
+        upload_objects(store, [first, ObjectUpload("bad", path, "invalid", 1)])
+    assert store.inventory() == ()
+
+    last = source(tmp_path, b"second", "other")
+    files = [first, ObjectUpload("second", last, digest(b"second"), 6)]
+    expected = upload_objects(store, files)
+    assert tuple(store.read_bytes(info) for info in expected) == (b"payload", b"second")
+    assert upload_objects(store, files) == expected
+
+
+def test_upload_batch_rejects_an_inconsistent_storage_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = LocalObjectStore(tmp_path / "objects", max_object_bytes=20, max_total_bytes=20)
+    path = source(tmp_path)
+    file = ObjectUpload("first", path, digest(b"payload"), 7)
+    bad = ObjectInfo(key="second", size_bytes=7, sha256=file.sha256, version_id="unexpected")
+    monkeypatch.setattr(store, "put", lambda *args, **kwargs: bad)
+    with pytest.raises(ObjectIntegrityError, match="verified upload"):
+        upload_objects(store, [file])
 
 
 def test_empty_payload_with_zero_capacity(backend: Backend, tmp_path: Path) -> None:

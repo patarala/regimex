@@ -20,7 +20,7 @@ from regimex.admin_contracts import (
 )
 from regimex.application.admin_results import AdminResultCommitter
 from regimex.application.admin_service import AdminService
-from regimex.application.service import materialize_bundle
+from regimex.application.model_storage import materialize_bundle
 from regimex.backends.adaptive import AdaptiveBackend
 from regimex.data_catalog import content_hash
 from regimex.direction_quality import DirectionQualityEvidence, MeasuredCohort

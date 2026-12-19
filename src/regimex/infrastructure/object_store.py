@@ -14,8 +14,9 @@ import re
 import stat
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager, suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Protocol, Self
@@ -148,6 +149,55 @@ class ObjectStore(Protocol):
     ) -> None: ...
 
     def assert_empty_store(self) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ObjectUpload:
+    key: str
+    path: Path
+    sha256: str
+    size_bytes: int
+
+
+def check_batch_capacity(store: ObjectStore, sizes: Iterable[int]) -> None:
+    """Reject distinct objects that could never fit, even in an empty store.
+
+    Live usage and retries depend on the exact key and generation. Each put
+    still acquires its own reservation under the storage backend's lock.
+    """
+    total = 0
+    for size in sizes:
+        if size < 0:
+            raise ValueError("object size must be nonnegative")
+        if size > store.max_object_bytes:
+            raise ObjectCapacityError("object exceeds the configured per-object byte limit")
+        total += size
+    if total > store.max_total_bytes:
+        raise ObjectCapacityError("batch exceeds the configured storage byte limit")
+
+
+def upload_objects(
+    store: ObjectStore,
+    files: Sequence[ObjectUpload],
+    *,
+    checkpoint: Callable[[], None] | None = None,
+) -> tuple[ObjectInfo, ...]:
+    """Check a complete batch before its first write and verify every receipt."""
+    for file in files:
+        _key_parts(file.key)
+        _check_digest(file.sha256)
+    if len({file.key for file in files}) != len(files):
+        raise ValueError("a batch cannot contain duplicate object keys")
+    check_batch_capacity(store, (file.size_bytes for file in files))
+    uploaded = []
+    for file in files:
+        if checkpoint is not None:
+            checkpoint()
+        info = store.put(file.key, file.path, expected_sha256=file.sha256, checkpoint=checkpoint)
+        if (info.key, info.sha256, info.size_bytes) != (file.key, file.sha256, file.size_bytes):
+            raise ObjectIntegrityError("stored object differs from the verified upload")
+        uploaded.append(info)
+    return tuple(uploaded)
 
 
 def materialize_object(

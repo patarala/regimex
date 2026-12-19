@@ -10,7 +10,7 @@ from pathlib import Path
 from psycopg.types.json import Jsonb
 
 from regimex.admin_contracts import DatasetRecord, EvaluationSpec, ReferenceSetRecord, TrainingSpec
-from regimex.application.service import inspect_bundle
+from regimex.application.model_storage import inspect_bundle
 from regimex.benchmark_contracts import (
     BenchmarkBinding,
     BenchmarkView,

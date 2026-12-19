@@ -21,12 +21,10 @@ from regimex.service_settings import ServiceSettings
 
 
 def _model_probe(settings: ServiceSettings, store: ObjectStore, model: ModelRecord) -> None:
-    from regimex.application.analysis import _validate_registered_model
-    from regimex.application.service import materialize_bundle
+    from regimex.application.model_storage import materialize_bundle, validate_registered_model
 
-    _validate_registered_model(model)
-    required = model.manifest.size_bytes + sum(item.size_bytes for item in model.members.values())
-    if required > settings.cache_budget_bytes:
+    validate_registered_model(model)
+    if model.bundle_size_bytes > settings.cache_budget_bytes:
         raise ObjectCapacityError("Model does not fit the configured probe capacity.")
     settings.work_root.mkdir(parents=True, exist_ok=True, mode=0o700)
     started = time.monotonic()
