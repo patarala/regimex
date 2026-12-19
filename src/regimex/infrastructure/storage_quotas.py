@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     import psycopg
 
     from regimex.infrastructure.database import DatabaseRepository
+    from regimex.infrastructure.read_sessions import ReadQuery, Row
 
 
 def integration_for_owner(
@@ -93,38 +94,40 @@ class StorageQuotaRepository:
         self.max_integration_storage_bytes = max_integration_storage_bytes
 
     @staticmethod
-    def _usage(
-        connection: psycopg.Connection[tuple[object, ...]],
+    def _usage_query(
         identity: str | UUID,
         maximum: int,
         *,
         integration: bool = False,
-    ) -> StorageUsage:
+    ) -> ReadQuery[StorageUsage]:
+        from regimex.infrastructure.read_sessions import ReadQuery
+
         field = "integration_id" if integration else "owner_id"
-        row = connection.execute(
+        sql = (
             "SELECT COALESCE(sum(r.size_bytes) FILTER (WHERE o.object_key IS NOT NULL),0), "
             "COALESCE(sum(r.size_bytes) FILTER (WHERE o.object_key IS NULL),0) "
             "FROM regimex_storage_reservations r LEFT JOIN regimex_objects o "
-            "ON o.object_key=r.object_key WHERE r." + field + "=%s",
-            (identity,),
-        ).fetchone()
-        assert row is not None
-        used, reserved = int(cast(int, row[0])), int(cast(int, row[1]))
-        return StorageUsage(
-            used_bytes=used,
-            reserved_bytes=reserved,
-            limit_bytes=maximum,
-            available_bytes=max(0, maximum - used - reserved),
+            "ON o.object_key=r.object_key WHERE r." + field + "=%s"
         )
+
+        def decode(rows: list[Row]) -> StorageUsage:
+            (row,) = rows
+            used, reserved = int(cast(int, row[0])), int(cast(int, row[1]))
+            return StorageUsage(
+                used_bytes=used,
+                reserved_bytes=reserved,
+                limit_bytes=maximum,
+                available_bytes=max(0, maximum - used - reserved),
+            )
+
+        return ReadQuery(sql, (identity,), decode)
 
     def owner_usage(self, principal: Principal) -> StorageUsage:
         with self.database.read_connection(single_statement=True) as connection:
-            return self.owner_usage_in(connection, principal)
+            return self.owner_usage_query(principal).fetch(connection)
 
-    def owner_usage_in(
-        self, connection: psycopg.Connection[tuple[object, ...]], principal: Principal
-    ) -> StorageUsage:
-        return self._usage(connection, principal.owner_id, self.max_owner_storage_bytes)
+    def owner_usage_query(self, principal: Principal) -> ReadQuery[StorageUsage]:
+        return self._usage_query(principal.owner_id, self.max_owner_storage_bytes)
 
     def integration_usage(self, principal: Principal, integration_id: UUID) -> StorageUsage:
         self.database._admin(principal)
@@ -136,9 +139,9 @@ class StorageQuotaRepository:
                 is None
             ):
                 raise NotFound()
-            return self._usage(
-                connection, integration_id, self.max_integration_storage_bytes, integration=True
-            )
+            return self._usage_query(
+                integration_id, self.max_integration_storage_bytes, integration=True
+            ).fetch(connection)
 
     def check_generated_snapshots(self, owner_id: str, sizes_by_sha256: Mapping[str, int]) -> None:
         """Check the projected owner charge without reserving unattempted uploads.
@@ -190,13 +193,13 @@ class StorageQuotaRepository:
             ):
                 _verify_reservation(connection, owner_id, source_id, integration_id, info)
                 return
-            owner = self._usage(connection, owner_id, self.max_owner_storage_bytes)
+            owner = self._usage_query(owner_id, self.max_owner_storage_bytes).fetch(connection)
             if info.size_bytes > owner.available_bytes:
                 raise StorageQuotaExceeded()
             if integration_id is not None:
-                integration = self._usage(
-                    connection, integration_id, self.max_integration_storage_bytes, integration=True
-                )
+                integration = self._usage_query(
+                    integration_id, self.max_integration_storage_bytes, integration=True
+                ).fetch(connection)
                 if info.size_bytes > integration.available_bytes:
                     raise StorageQuotaExceeded(integration=True)
             # A provider upload can outlive a database crash immediately after this commit.

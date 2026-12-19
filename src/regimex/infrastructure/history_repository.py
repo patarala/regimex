@@ -21,7 +21,7 @@ from regimex.service_contracts import (
 
 if TYPE_CHECKING:
     from regimex.infrastructure.database import DatabaseRepository
-    from regimex.infrastructure.read_sessions import Connection
+    from regimex.infrastructure.read_sessions import ReadQuery, Row
     from regimex.infrastructure.storage_quotas import StorageQuotaRepository
 
 
@@ -70,25 +70,33 @@ class HistoryRepository:
         self, principal: Principal, limits: WorkspaceLimits, quotas: StorageQuotaRepository
     ) -> WorkspaceSummary:
         """Read all panels at one point in time, before returning the connection."""
+        from regimex.infrastructure import read_sessions
         from regimex.infrastructure.deletion_repository import DeletionRepository
 
         if principal.role == "integration":
             raise Forbidden("The workspace is available to user and administrator accounts.")
+        experiments = self._experiment_query(principal, limit=limits.experiments)
+        catalog = self.database.model_catalog_query(
+            principal, limit=limits.models, offset=0, published_only=True
+        )
+        storage = quotas.owner_usage_query(principal)
         with self.database.read_connection() as connection:
-            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            experiments = self._experiments(connection, principal, limit=limits.experiments)
-            models, active = self.database.model_catalog_page(
-                connection, principal, limit=limits.models, offset=0, published_only=True
+            deletions = DeletionRepository(self.database).pending_query(
+                connection, principal, limit=limits.deletions, offset=0
             )
-            return WorkspaceSummary(
-                experiments=experiments,
-                models=models,
-                active_model_version_id=active,
-                storage=quotas.owner_usage_in(connection, principal),
-                deletions=DeletionRepository(self.database).pending_page(
-                    connection, principal, limit=limits.deletions, offset=0
-                ),
+            experiment_rows, model_rows, usage_rows, deletion_rows = read_sessions.read_snapshot(
+                connection, experiments, catalog, storage, deletions
             )
+            # Pending plans can require more pages from this same transaction.
+            receipts = deletions.decode(deletion_rows)
+        models, active = catalog.decode(model_rows)
+        return WorkspaceSummary(
+            experiments=experiments.decode(experiment_rows),
+            models=models,
+            active_model_version_id=active,
+            storage=storage.decode(usage_rows),
+            deletions=receipts,
+        )
 
     def list_experiments(
         self,
@@ -100,20 +108,21 @@ class HistoryRepository:
         state: HistoryState | None = None,
     ) -> tuple[ExperimentSummary, ...]:
         with self.database.read_connection(single_statement=True) as connection:
-            return self._experiments(
-                connection, principal, limit=limit, offset=offset, q=q, state=state
-            )
+            return self._experiment_query(
+                principal, limit=limit, offset=offset, q=q, state=state
+            ).fetch(connection)
 
-    def _experiments(
+    def _experiment_query(
         self,
-        connection: Connection,
         principal: Principal,
         *,
         limit: int,
         offset: int = 0,
         q: str = "",
         state: HistoryState | None = None,
-    ) -> tuple[ExperimentSummary, ...]:
+    ) -> ReadQuery[tuple[ExperimentSummary, ...]]:
+        from regimex.infrastructure.read_sessions import ReadQuery
+
         self.database._page(limit, offset)
         predicate, filter_parameters = analysis_filters(AnalysisHistoryFilter(q=q, state=state))
         scope = (
@@ -162,9 +171,10 @@ class HistoryRepository:
             LEFT JOIN regimex_operations o ON o.operation_id=a.operation_id
             ORDER BY p.created_at DESC, p.analysis_id DESC NULLS LAST, p.snapshot_id DESC
         """
-        rows = connection.execute(
-            query, [*filter_parameters, *scope_parameters, limit, offset]
-        ).fetchall()
+        parameters = [*filter_parameters, *scope_parameters, limit, offset]
+        return ReadQuery(query, parameters, self._summaries)
+
+    def _summaries(self, rows: list[Row]) -> tuple[ExperimentSummary, ...]:
         summaries = []
         for row in rows:
             name, revision, count, successful, matching, *summary_row = row

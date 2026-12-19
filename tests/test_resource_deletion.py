@@ -28,6 +28,7 @@ from test_storage_quotas import export, principal, service
 from regimex.application.deletion import DeletionService
 from regimex.application.service import AnalysisService
 from regimex.deletion_contracts import DeletionKind, DeletionReceipt
+from regimex.history_contracts import WorkspaceLimits
 from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.deletion_repository import DeletionRepository
 from regimex.infrastructure.object_store import ObjectInfo
@@ -544,6 +545,8 @@ def test_pending_page_batches_verified_evidence_without_crossing_owners(
         assert execute.call_count <= 5
     with patch("regimex.infrastructure.deletion_repository.MAX_DELETION_ITEMS", 2):
         assert deleter.list_pending(owner, limit=5) == tuple(receipts[:5])
+        workspace = value.workspace(owner, WorkspaceLimits(deletions=5))
+        assert workspace.deletions == tuple(receipts[:5])
     with database.connection() as connection:
         connection.execute(
             "UPDATE regimex_deletion_objects SET document='{}' WHERE deletion_id=%s",
@@ -552,6 +555,8 @@ def test_pending_page_batches_verified_evidence_without_crossing_owners(
     assert deleter.list_pending(owner, limit=3) == tuple(receipts[:3])
     with pytest.raises(Conflict, match="object schema"):
         deleter.list_pending(owner, limit=4)
+    with pytest.raises(Conflict, match="object schema"):
+        value.workspace(owner, WorkspaceLimits(deletions=4))
 
 
 def test_failed_physical_removal_is_discoverable_charged_and_retryable(

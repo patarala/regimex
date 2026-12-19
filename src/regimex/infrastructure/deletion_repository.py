@@ -26,6 +26,7 @@ from regimex.infrastructure.database import (
     _object_record,
 )
 from regimex.infrastructure.object_store import ObjectInfo
+from regimex.infrastructure.read_sessions import ReadQuery
 from regimex.operations import Sha256
 from regimex.report_contracts import AnalysisReportRecord
 from regimex.service_contracts import (
@@ -756,34 +757,44 @@ class DeletionRepository:
     def pending_page(
         self, connection: Connection, principal: Principal, *, limit: int, offset: int
     ) -> tuple[DeletionReceipt, ...]:
+        return self.pending_query(connection, principal, limit=limit, offset=offset).fetch(
+            connection
+        )
+
+    def pending_query(
+        self, connection: Connection, principal: Principal, *, limit: int, offset: int
+    ) -> ReadQuery[tuple[DeletionReceipt, ...]]:
         self.database._page(limit, offset)
         self.authorize(connection, principal)
         clause, parameters = self._scope(principal)
         scope = "applied_at IS NOT NULL AND completed_at IS NULL AND " + clause
-        rows = connection.execute(
+        sql = (
             "SELECT plan_id, document->'preview'->'analysis_count', "
             "document->'preview'->'object_count' "
             f"FROM regimex_deletion_plans WHERE {scope} "
-            "ORDER BY created_at DESC,plan_id DESC LIMIT %s OFFSET %s",
-            [*parameters, limit, offset],
-        ).fetchall()
-        receipts: list[DeletionReceipt] = []
-        for batch in _plan_batches(rows):
-            plans = [
-                self._checked_plan(row)
-                for row in connection.execute(
-                    f"SELECT {_PLAN_COLUMNS} FROM regimex_deletion_plans "
-                    f"WHERE plan_id=ANY(%s) AND {scope} ORDER BY created_at DESC,plan_id DESC",
-                    [batch, *parameters],
+            "ORDER BY created_at DESC,plan_id DESC LIMIT %s OFFSET %s"
+        )
+
+        def decode(rows: list[_Row]) -> tuple[DeletionReceipt, ...]:
+            receipts: list[DeletionReceipt] = []
+            for batch in _plan_batches(rows):
+                plans = [
+                    self._checked_plan(row)
+                    for row in connection.execute(
+                        f"SELECT {_PLAN_COLUMNS} FROM regimex_deletion_plans "
+                        f"WHERE plan_id=ANY(%s) AND {scope} ORDER BY created_at DESC,plan_id DESC",
+                        [batch, *parameters],
+                    )
+                ]
+                if [plan.preview.plan_id for plan in plans] != batch:
+                    raise Conflict("Pending deletion identities changed during the read.")
+                progress = self._progress(connection, plans)
+                receipts.extend(
+                    self._checked_receipt(
+                        principal, plan, progress[plan.preview.plan_id], completed=False
+                    )
+                    for plan in plans
                 )
-            ]
-            if [plan.preview.plan_id for plan in plans] != batch:
-                raise Conflict("Pending deletion identities changed during the read.")
-            progress = self._progress(connection, plans)
-            receipts.extend(
-                self._checked_receipt(
-                    principal, plan, progress[plan.preview.plan_id], completed=False
-                )
-                for plan in plans
-            )
-        return tuple(receipts)
+            return tuple(receipts)
+
+        return ReadQuery(sql, [*parameters, limit, offset], decode)

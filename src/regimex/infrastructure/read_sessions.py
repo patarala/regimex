@@ -1,8 +1,8 @@
 """Short PostgreSQL reads with restore checks and isolation between borrowers."""
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from typing import NamedTuple
+from dataclasses import dataclass
 
 import psycopg
 from psycopg_pool import ConnectionPool
@@ -14,11 +14,41 @@ Connection = psycopg.Connection[Row]
 Pool = ConnectionPool[Connection]
 
 
-class Lookup(NamedTuple):
-    """A single-row SELECT with bound parameters, suitable for an idle-socket retry."""
+@dataclass(frozen=True, slots=True)
+class Statement:
+    """A single SELECT and the values bound to its placeholders."""
 
     query: str
     parameters: Sequence[object]
+
+
+@dataclass(frozen=True, slots=True)
+class ReadQuery[T](Statement):
+    """Use the same decoder for individual and batched reads."""
+
+    decode: Callable[[list[Row]], T]
+
+    def fetch(self, connection: Connection) -> T:
+        return self.decode(connection.execute(self.query, self.parameters).fetchall())
+
+
+def read_snapshot(connection: Connection, *statements: Statement) -> tuple[list[Row], ...]:
+    """Run bounded panel queries in one exchange at the start of a read transaction."""
+    isolation = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+    # Join only application-owned SQL. ClientCursor binds the values for the entire batch.
+    sql = ";\n".join([isolation, *(statement.query for statement in statements)])
+    parameters = [value for statement in statements for value in statement.parameters]
+    with psycopg.ClientCursor(connection) as cursor:
+        cursor.execute(sql, parameters)
+        results = cursor.results()
+        next(results)  # SET has no rows.
+        return tuple(result.fetchall() for result in results)
+
+
+@dataclass(frozen=True, slots=True)
+class Lookup(Statement):
+    """A single-row SELECT with bound parameters, suitable for an idle-socket retry."""
+
     binary: bool = False
 
 
