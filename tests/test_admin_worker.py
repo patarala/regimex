@@ -33,6 +33,19 @@ from regimex.resource_limits import ResourceBudgetExceeded, ThreadBudgetExceeded
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux child supervision")
 
 
+def test_worker_defers_catalog_and_scientific_imports_until_task_selection() -> None:
+    script = """
+import sys
+import regimex.computation_worker
+assert "regimex.data_catalog" not in sys.modules
+import regimex.application.admin_computation
+for module in ("numpy", "torch", "sklearn", "regimex.application.training",
+               "regimex.application.training_progress", "regimex.market"):
+    assert module not in sys.modules, module
+"""
+    subprocess.run([sys.executable, "-c", script], check=True)
+
+
 def test_training_child_starts_at_fit_threads_and_budgets_cpu_for_verification(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

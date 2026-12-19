@@ -1,4 +1,4 @@
-"""Public views shared by analysis pages, session restoration and delegated API routes."""
+"""Public views for analysis pages, the workspace and delegated API routes."""
 
 from typing import Literal
 from uuid import UUID

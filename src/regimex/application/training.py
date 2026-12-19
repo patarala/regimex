@@ -18,7 +18,6 @@ from pydantic import AfterValidator, Field, JsonValue
 from regimex.contracts import Identifier, StrictModel
 from regimex.data_catalog import (
     LabeledSnapshot,
-    NoValidationDirections,
     RawTrainingData,
     TrainingCatalog,
     analysis_profile_hash,
@@ -51,6 +50,7 @@ from regimex.model_contracts import (
     ObservationInputs,
     TrainingInputs,
 )
+from regimex.model_errors import NoValidationDirections
 from regimex.model_registry import (
     ArchitectureId,
     ArchitectureRegistry,

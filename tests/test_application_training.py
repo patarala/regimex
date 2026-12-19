@@ -594,7 +594,7 @@ def test_worker_evaluates_a_separate_pinned_validation_population(
 
     payload, predictor, manifest = evaluation_input
     with patch(
-        "regimex.application.admin_computation.restore_predictor",
+        "regimex.application.analysis_computation.restore_predictor",
         return_value=(predictor, manifest),
     ):
         result = compute(payload, tmp_path)
@@ -605,7 +605,20 @@ def test_worker_evaluates_a_separate_pinned_validation_population(
 
 
 @pytest.mark.parametrize(
-    "damage", ["owner", "dataset", "duplicate", "missing", "model", "runtime", "publication"]
+    "damage",
+    [
+        "owner",
+        "dataset",
+        "duplicate",
+        "missing",
+        "model",
+        "runtime",
+        "publication",
+        "wrong_snapshot_receipt",
+        "missing_snapshot",
+        "missing_annotation",
+        "extra_annotation",
+    ],
 )
 def test_worker_rejects_mismatched_inputs_before_loading_weights(
     tmp_path: Path, evaluation_input: EvaluationInput, damage: str
@@ -630,15 +643,28 @@ def test_worker_rejects_mismatched_inputs_before_loading_weights(
         records.clear()
     elif damage == "runtime":
         model["inference_policy_sha256"] = "b" * 64
+    elif damage == "wrong_snapshot_receipt":
+        files = inputs["snapshots"]
+        assert isinstance(files, list) and isinstance(files[0], dict)
+        files[0]["snapshot_id"] = str(UUID(int=999))
+    elif damage == "missing_snapshot":
+        inputs["snapshots"] = []
+    elif damage == "missing_annotation":
+        inputs["annotations"] = []
+    elif damage == "extra_annotation":
+        paths = inputs["annotations"]
+        assert isinstance(paths, list) and isinstance(paths[0], dict)
+        paths.append({**paths[0], "source_namespace": "another-source"})
     else:
         model["model_version_id"] = "another-version"
         if damage == "publication":
+            payload["inputs"] = {"model": model}
             payload["spec"] = PublicationSpec(
                 model_version_id=manifest.model_version_id,
                 evaluation_run_id=UUID(int=42),
             ).model_dump(mode="json")
     with patch(
-        "regimex.application.admin_computation.restore_predictor",
+        "regimex.application.analysis_computation.restore_predictor",
         return_value=(predictor, manifest),
     ) as restore:
         with pytest.raises(ValueError):

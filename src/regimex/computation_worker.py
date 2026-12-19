@@ -18,10 +18,9 @@ from typing import Literal
 from pydantic import JsonValue, TypeAdapter
 
 from regimex.contracts import MAX_INPUT_BYTES
-from regimex.data_catalog import NoValidationDirections
 from regimex.infrastructure.object_store import ObjectCapacityError
 from regimex.json_input import decode_json
-from regimex.model_registry import RegistryError
+from regimex.model_errors import NoValidationDirections, RegistryError
 from regimex.operations import OperationFailure
 from regimex.process_lifetime import (
     bind_to_parent,

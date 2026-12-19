@@ -23,6 +23,7 @@ from regimex import backends
 from regimex.backends import baseline_layout, segment_moe_layout, tcn_layout
 from regimex.canonical_json import content_hash
 from regimex.contracts import MAX_STEPS, Seed, StrictModel
+from regimex.model_errors import RegistryError as RegistryError
 
 ENTRY_POINT_GROUP = "regimex.models"
 SEGMENT_MOE_ID = "segment-moe"
@@ -47,10 +48,6 @@ ModuleName = Annotated[str, Field(pattern=r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")]
 FactoryReference = Annotated[
     str, Field(pattern=r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*:[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
 ]
-
-
-class RegistryError(ValueError):
-    """An installed architecture has an invalid or incompatible contract."""
 
 
 def canonical_architecture_id(architecture_id: str) -> str:

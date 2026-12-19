@@ -38,6 +38,7 @@ from regimex.market_identity import (
 from regimex.market_identity import SplitGroup as SplitGroup
 from regimex.model_bundles import ModelBundle, ReferenceIdentity
 from regimex.model_bundles import analysis_profile_hash as analysis_profile_hash
+from regimex.model_errors import NoValidationDirections as NoValidationDirections
 from regimex.storage import content_hash as content_hash
 from regimex.storage import json_bytes
 
@@ -405,13 +406,6 @@ class LabeledSnapshot(CatalogRecord):
     snapshot_id: Identifier
     export: ExportV2
     annotations: ValidatedAnnotations
-
-
-class NoValidationDirections(ValueError):
-    def __init__(self) -> None:
-        super().__init__(
-            "Model selection requires at least one validation interval with an observed direction."
-        )
 
 
 class RawTrainingData(CatalogRecord):
