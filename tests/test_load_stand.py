@@ -5,6 +5,7 @@ import os
 import runpy
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -476,6 +477,7 @@ def test_driver_cleans_owned_resources_after_supervisor_is_killed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pytest.importorskip("psycopg")
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
     stand = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/load_stand.py"))
     script = tmp_path / "killed-supervisor.py"
     script.write_text(
@@ -796,6 +798,40 @@ def test_invalid_worker_plans_fail_before_allocating_a_stand(
     with pytest.raises(SystemExit) as exit:
         main()
     assert exit.value.code == 2 and message in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="The workspace stand requires Linux")
+@pytest.mark.parametrize("graceful", [True, False], ids=["terminate", "kill"])
+def test_workspace_cleans_private_files_after_driver_loss(tmp_path: Path, graceful: bool) -> None:
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    driver = tmp_path / "driver.py"
+    driver.write_text(
+        "import sys, tempfile, time\n"
+        "from pathlib import Path\n"
+        f"sys.path.insert(0, {str(scripts)!r})\n"
+        "from load_supervision import run_workspace\n"
+        "def work():\n"
+        "    with tempfile.TemporaryDirectory(dir='.') as folder:\n"
+        "        (Path(folder) / 'sessions.json').touch()\n"
+        "        print(folder, flush=True)\n"
+        "        time.sleep(20)\n"
+        "run_workspace(work)\n"
+    )
+    with subprocess.Popen(
+        [sys.executable, driver], cwd=tmp_path, stdout=subprocess.PIPE, text=True
+    ) as process:
+        assert process.stdout is not None
+        folder = tmp_path / process.stdout.readline().strip()
+        assert (folder / "sessions.json").is_file()
+        if graceful:
+            process.terminate()
+        else:
+            process.kill()
+        process.wait(timeout=10)
+        deadline = time.monotonic() + 10
+        while folder.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert not folder.exists()
 
 
 def test_workspace_accounts_for_each_configured_api_process(tmp_path: Path) -> None:

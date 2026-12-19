@@ -1138,6 +1138,8 @@ def wait_for_cell(cell, timeout):
 
 
 def start_supervisor(config_file, config, steps, workers, name):
+    from load_supervision import run_supervisor
+
     # The driver retains independent handles in case the supervisor itself dies.
     with new_group(Path(config["cgroup_parent"])) as (group, fd):
         (group / "cpu.max").write_text(f"{len(config['cpu_ids']) * 100000} 100000")
@@ -1162,19 +1164,9 @@ def start_supervisor(config_file, config, steps, workers, name):
                 str(workers),
                 name,
             ]
-            with subprocess.Popen(
-                command,
-                stdin=subprocess.PIPE,
-                pass_fds=(fd,),
-                start_new_session=True,
-            ) as supervisor:
-                try:
-                    code = supervisor.wait()
-                finally:
-                    supervisor.stdin.close()
-                    supervisor.wait()
-                if code:
-                    raise subprocess.CalledProcessError(code, command)
+            code = run_supervisor(command, pass_fds=(fd,))
+            if code:
+                raise subprocess.CalledProcessError(code, command)
 
 
 def main():

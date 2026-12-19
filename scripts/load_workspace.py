@@ -4,9 +4,7 @@ import argparse
 import hashlib
 import json
 import os
-import signal
 import subprocess
-import sys
 import tempfile
 import time
 from collections import Counter
@@ -349,5 +347,6 @@ def main():
 
 
 if __name__ == "__main__":
-    signal.signal(signal.SIGTERM, lambda number, _frame: sys.exit(128 + number))
-    main()
+    from load_supervision import run_workspace
+
+    run_workspace(main)

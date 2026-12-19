@@ -9,6 +9,9 @@ Run the signed-in workspace workload from a Linux source checkout with PostgreSQ
 outside `PATH`. Supply a published model bundle. The command starts a temporary
 loopback installation using the service's default HTTP limits. Its health
 probes and fixture requests bypass system proxies and reject HTTP redirects.
+If you interrupt the command or its driver exits unexpectedly, a separate
+process stops the local services and removes the private session files.
+The output directory retains the measurements collected so far.
 
 ```sh
 sh scripts/load_test.sh --workspace --users 100 --duration-seconds 120 \
