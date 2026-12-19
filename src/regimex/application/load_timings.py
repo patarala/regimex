@@ -8,13 +8,15 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TypedDict
+from typing import TYPE_CHECKING, TypedDict
 from uuid import UUID
 
-from regimex.infrastructure.analysis_timings import QueueActivity, queue_activity
-from regimex.infrastructure.database import DatabaseRepository
 from regimex.json_input import decode_json
 from regimex.storage import write_json
+
+if TYPE_CHECKING:
+    from regimex.infrastructure.analysis_timings import QueueActivity
+    from regimex.infrastructure.database import DatabaseRepository
 
 CHILD_METRICS = ("child_process", "model_load", "prediction", "report")
 METRICS = ("queue_wait", "worker_occupancy", *CHILD_METRICS, "backend_predict")
@@ -222,6 +224,8 @@ def collect_timings(
     repository: DatabaseRepository, jobs_path: Path, worker_logs: list[Path], output: Path
 ) -> bool:
     """Write the report even when incomplete evidence disqualifies a measurement."""
+    from regimex.infrastructure.analysis_timings import queue_activity
+
     if output.exists() and any(output.samefile(path) for path in (jobs_path, *worker_logs)):
         raise ValueError("The timing report must use a different file from its input evidence.")
     jobs = submissions(jobs_path)

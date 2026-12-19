@@ -86,6 +86,7 @@ const scenarios = sustained ? {
 
 export const options = {
   scenarios, thresholds,
+  summaryTrendStats: ["avg", "min", "med", "max", "p(90)", "p(95)", "count"],
   // Four registrations and their verification requests each have a 15-second deadline.
   setupTimeout: "3m",
   hosts: { localhost: "127.0.0.1" },

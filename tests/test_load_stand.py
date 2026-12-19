@@ -101,11 +101,12 @@ def test_load_summary_uses_arrival_window_and_drain(
         "analyses_submit_failed": {"count": 0},
         "http_req_failed": {"passes": 0},
         "dropped_iterations": {"count": 0},
-        "analysis_to_result": {"med": 4_000, "p(95)": 5_900},
-        "analysis_intake": {"med": 150},
-        "analysis_queued_first_half": {"med": 1, "max": 1},
-        "analysis_queued_second_half": {"med": 2, "max": 2},
-        "analysis_active_after_drain": {"max": 0},
+        "analysis_to_result": {"med": 4_000, "p(95)": 5_900, "count": 2},
+        "analysis_intake": {"med": 150, "count": 2},
+        "analysis_queued_first_half": {"med": 1, "max": 1, "count": 2},
+        "analysis_queued_second_half": {"med": 2, "max": 2, "count": 3},
+        "analysis_active_after_drain": {"max": 0, "count": 1},
+        "analysis_queue_sample_errors": {"count": 0},
         "analysis_queue_first_half_samples": {"count": 2},
         "analysis_queue_second_half_samples": {"count": 3},
         "analysis_after_drain_samples": {"count": 1},
@@ -151,6 +152,11 @@ def test_load_summary_uses_arrival_window_and_drain(
         ("analysis_after_drain_samples", {"count": True}, "sampled and empty"),
         ("analysis_active_after_drain", {"max": 1}, "sampled and empty"),
         ("analysis_queued_first_half", {"med": 2, "max": 1}, "in the first half"),
+        ("analysis_to_result", {"med": 12, "p(95)": 15, "count": 1}, "latency samples"),
+        ("analysis_intake", {"med": 2, "count": 3}, "latency samples"),
+        ("analysis_queue_sample_errors", {"count": 1}, "queue sample"),
+        ("analysis_queue_second_half_samples", {"count": 2}, "second half"),
+        ("analysis_active_after_drain", {"max": 0, "count": True}, "sampled and empty"),
     ):
         (tmp_path / "sustained.json").write_text(
             json.dumps({"metrics": {**metrics, metric: change}})
@@ -198,6 +204,31 @@ def test_two_outcomes_cannot_follow_only_one_start(tmp_path: Path, outcome: str)
                 points.write(json.dumps({"type": "Point", "metric": metric, "data": data}) + "\n")
     with pytest.raises(ValueError, match="precedes"):
         stand["summarize"](tmp_path, "sustained", 0, 20)
+
+
+@pytest.mark.parametrize(
+    ("recorded", "error"),
+    [([8], "Missing completion"), ([8, 9], "before its verification")],
+)
+def test_parallel_analysis_must_be_accounted_for_after_verification(
+    tmp_path: Path, recorded: list[int], error: str
+) -> None:
+    pytest.importorskip("psycopg")
+    stand = runpy.run_path(str(Path(__file__).parents[1] / "scripts/load_stand.py"))
+    metrics = {name: {"count": 2} for name in ("analyses_started", "analyses_verified")}
+    (tmp_path / "parallel.json").write_text(json.dumps({"metrics": metrics}))
+    events = {
+        "analyses_started": [5, 6],
+        "analyses_verified": [10, 8],
+        "analyses_accounted": recorded,
+    }
+    with (tmp_path / "parallel-points.jsonl").open("w") as stream:
+        for metric, times in events.items():
+            for second in times:
+                data = {"value": 1, "time": f"2026-01-01T00:00:{second:02}Z"}
+                stream.write(json.dumps({"type": "Point", "metric": metric, "data": data}) + "\n")
+    with pytest.raises(ValueError, match=error):
+        stand["summarize"](tmp_path, "parallel", 0, 20)
 
 
 def test_secondary_evidence_failure_preserves_the_load_error() -> None:
@@ -1017,6 +1048,7 @@ def test_workspace_requires_distinct_completed_users_and_fresh_jobs(tmp_path: Pa
         "workspace_cold_open_ms": {"count": 101},
         "workspace_read_ms{name:workspace}": {"count": 101},
         "workspace_new_results_verified": {"count": 11},
+        "workspace_submit_to_result_ms": {"count": 11},
         "workspace_previews_verified": {"count": 112},
         "workspace_plotly_downloads": {"count": 101},
         "workspace_first_preview_ms": {"count": 101},
@@ -1028,6 +1060,10 @@ def test_workspace_requires_distinct_completed_users_and_fresh_jobs(tmp_path: Pa
     summary.write_text(json.dumps({"metrics": metrics}))
     write(records)
     verify(tmp_path, sessions, 31)
+    sessions.write_text(json.dumps([*users[:-1], users[0]]))
+    with pytest.raises(ValueError, match="Duplicate prepared"):
+        verify(tmp_path, sessions, 31)
+    sessions.write_text(json.dumps(users))
     for changes, error in (
         ({"index": 1}, "duplicate workspace completion"),
         ({"reads": 10}, "Insufficient completed visits"),
@@ -1045,6 +1081,7 @@ def test_workspace_requires_distinct_completed_users_and_fresh_jobs(tmp_path: Pa
     for metric, change, error in (
         ("workspace_cold_open_ms", {"count": 0}, "workspace_cold_open_ms"),
         ("workspace_read_ms{name:workspace}", {"count": 100}, "workspace_read_ms"),
+        ("workspace_submit_to_result_ms", {"count": 10}, "workspace_submit_to_result_ms"),
         ("workspace_previews_verified", {"count": 111}, "workspace_previews_verified"),
         ("workspace_plotly_downloads", {"count": 1}, "workspace_plotly_downloads"),
         ("workspace_first_preview_ms", {"count": 102}, "workspace_first_preview_ms"),

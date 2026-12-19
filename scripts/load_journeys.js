@@ -57,6 +57,7 @@ const thresholds = {
 };
 if (scenario === "cancel") thresholds.journey_jobs_cancelled = ["count>0"];
 export const options = {
+  summaryTrendStats: ["avg", "min", "med", "max", "p(90)", "p(95)", "count"],
   scenarios: {
     journey: {
       executor: "shared-iterations", vus: scenario === "browse" ? 2 : 1,
@@ -159,7 +160,7 @@ function checkDeadline(start, now = Date.now()) {
 
 function isDone(job) {
   const { snapshot, id, pinned, start } = job;
-  const tags = { owner: snapshot.owner, kind: snapshot.kind };
+  const tags = { owner: snapshot.owner, kind: job.recovery ? "recovery" : snapshot.kind };
   const path = `/analyses/${encodeURIComponent(id)}`;
   checkDeadline(start);
   const view = request(snapshot.owner, "poll analysis", path).json();
@@ -174,7 +175,7 @@ function isDone(job) {
     resultLatency.add(ended - start, tags);
     if (job.includesUpload) endToEnd.add(ended - snapshot.start, tags);
     verified.add(1, tags);
-    console.log(`REGIMEX_VERIFIED ${JSON.stringify({ phase: `${scenario}-${snapshot.owner}-${snapshot.kind}`, analysis_id: id })}`);
+    console.log(`REGIMEX_VERIFIED ${JSON.stringify({ phase: `${scenario}-${tags.owner}-${tags.kind}`, analysis_id: id })}`);
     return true;
   }
   if (view.job.state === "cancelled" && job.cancelRequested) {
@@ -284,7 +285,7 @@ function burst(state) {
   finish(jobs, errors);
   // Fresh keys after the drain measure recovery for both accounts.
   runAndDrain(pending => {
-    for (const owner of owners) submit(pending, state[owner].anchor);
+    for (const owner of owners) submit(pending, state[owner].anchor).recovery = true;
   });
 }
 
