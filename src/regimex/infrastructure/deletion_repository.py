@@ -1,8 +1,8 @@
 """Transactional review, reference checks and durable deletion receipts."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Annotated, cast
 from uuid import UUID, uuid4
@@ -39,6 +39,12 @@ from regimex.storage import content_hash, json_bytes
 
 Connection = psycopg.Connection[tuple[object, ...]]
 MAX_DELETION_ITEMS = 1000
+_PLAN_COLUMNS = (
+    "document,applied_at,completed_at,plan_id,owner_id,source_id,run_id,target_kind,"
+    "target_id,sha256,created_at,expires_at"
+)
+type _Row = tuple[object, ...]
+type _ObjectStates = tuple[tuple[ObjectInfo, str, str | None], ...]
 
 
 class StoredDeletionPlan(StrictModel):
@@ -106,6 +112,44 @@ class _Selection:
                 "blockers": [value.model_dump(mode="json") for value in self.blockers],
             }
         )
+
+
+@dataclass(frozen=True, slots=True)
+class _Reviewed:
+    plan: StoredDeletionPlan
+    applied: bool
+    completed: bool
+
+
+@dataclass(slots=True)
+class _Progress:
+    analyses: set[UUID] = field(default_factory=set)
+    snapshots: list[_Row] = field(default_factory=list)
+    candidates: set[UUID] = field(default_factory=set)
+    objects: list[_Row] = field(default_factory=list)
+
+
+def _plan_batches(rows: Sequence[_Row]) -> Iterator[list[UUID]]:
+    # Counts only guide memory use. Each full plan and its tombstones are
+    # checked again before any receipt can be returned.
+    batch: list[UUID] = []
+    size = 0
+    for identity, analyses, objects in rows:
+        if (
+            type(analyses) is not int
+            or type(objects) is not int
+            or not 0 <= analyses <= MAX_DELETION_ITEMS
+            or not 0 <= objects <= MAX_DELETION_ITEMS
+        ):
+            raise Conflict("Stored deletion review has invalid inventory counts.")
+        cost = max(analyses, objects, 1)
+        if batch and size + cost > MAX_DELETION_ITEMS:
+            yield batch
+            batch, size = [], 0
+        batch.append(cast(UUID, identity))
+        size += cost
+    if batch:
+        yield batch
 
 
 class DeletionRepository:
@@ -356,25 +400,30 @@ class DeletionRepository:
                 parameters.append(principal.run_scope)
         return clause, parameters
 
-    def plan(
+    def _read_plan(
         self, connection: Connection, principal: Principal, plan_id: UUID, *, lock: bool = False
-    ) -> tuple[StoredDeletionPlan, bool]:
+    ) -> _Reviewed:
         clause, parameters = self._scope(principal)
         row = connection.execute(
-            "SELECT document,applied_at,plan_id,owner_id,source_id,run_id,target_kind,"
-            "target_id,sha256,created_at,expires_at FROM regimex_deletion_plans "
+            f"SELECT {_PLAN_COLUMNS} FROM regimex_deletion_plans "
             "WHERE plan_id=%s AND " + clause + (" FOR UPDATE" if lock else ""),
             [plan_id, *parameters],
         ).fetchone()
         if row is None:
             raise NotFound()
+        return _Reviewed(
+            self._checked_plan(row), applied=row[1] is not None, completed=row[2] is not None
+        )
+
+    @staticmethod
+    def _checked_plan(row: _Row) -> StoredDeletionPlan:
         try:
             plan = StoredDeletionPlan.model_validate_json(json_bytes(row[0]))
         except ValidationError as exc:
             raise Conflict("Stored deletion review failed schema validation.") from exc
         plan.verify()
         preview = plan.preview
-        if row[2:] != (
+        if row[3:] != (
             preview.plan_id,
             plan.owner_id,
             plan.source_id,
@@ -386,7 +435,7 @@ class DeletionRepository:
             preview.expires_at,
         ):
             raise Conflict("Stored deletion identity differs from its reviewed document.")
-        return plan, row[1] is not None
+        return plan
 
     def apply_metadata(
         self,
@@ -401,12 +450,13 @@ class DeletionRepository:
         """Return the reviewed plan and whether its tombstones were just created."""
         self.authorize(connection, principal)
         self.database._lock(connection, f"owner:{principal.owner_id}")
-        plan, applied = self.plan(connection, principal, plan_id, lock=True)
+        review = self._read_plan(connection, principal, plan_id, lock=True)
+        plan = review.plan
         if expected_sha256 != plan.preview.sha256:
             raise Conflict("The confirmation does not match the reviewed deletion preview.")
         if archive_run and plan.preview.target_kind != "model_weights":
             raise Conflict("Only model weight deletion can archive a training run.")
-        if applied:
+        if review.applied:
             return plan, False
         if plan.preview.expires_at <= self.database._now(connection):
             raise Conflict("The deletion preview expired; review the current resources again.")
@@ -485,49 +535,62 @@ class DeletionRepository:
         )
         return plan, True
 
-    def _objects(
-        self, connection: Connection, principal: Principal, plan: StoredDeletionPlan
-    ) -> tuple[tuple[ObjectInfo, str, str | None], ...]:
-        removed_analyses = {
-            cast(UUID, row[0])
-            for row in connection.execute(
-                "SELECT analysis_id FROM regimex_deleted_analyses WHERE deletion_id=%s",
-                (plan.preview.plan_id,),
-            )
-        }
-        removed_snapshots = connection.execute(
-            "SELECT snapshot_id,owner_id,source_id,run_id FROM regimex_deleted_snapshots "
-            "WHERE deletion_id=%s",
-            (plan.preview.plan_id,),
-        ).fetchall()
-        expected_snapshots = (
-            [(plan.snapshot_id, plan.owner_id, plan.source_id, plan.run_id)]
-            if plan.preview.target_kind == "experiment"
-            else []
-        )
-        if removed_analyses != set(plan.analysis_ids) or removed_snapshots != expected_snapshots:
-            raise Conflict("Deletion progress differs from its reviewed resource identities.")
-        if (
-            plan.preview.target_kind == "model_weights"
-            and connection.execute(
-                "SELECT 1 FROM regimex_models m JOIN regimex_training_runs t "
-                "ON m.model_version_id=t.committed_model_version_id WHERE t.operation_id=%s "
-                "AND m.weights_deletion_id=%s",
-                (plan.preview.target_id, plan.preview.plan_id),
-            ).fetchone()
-            is None
+    @staticmethod
+    def _progress(
+        connection: Connection, plans: Sequence[StoredDeletionPlan]
+    ) -> dict[UUID, _Progress]:
+        ids = [plan.preview.plan_id for plan in plans]
+        progress = {identity: _Progress() for identity in ids}
+        for deletion, analysis in connection.execute(
+            "SELECT deletion_id,analysis_id FROM regimex_deleted_analyses "
+            "WHERE deletion_id=ANY(%s)",
+            (ids,),
         ):
-            raise Conflict("The candidate no longer points to its reviewed deletion.")
-        rows = connection.execute(
-            "SELECT d.object_key,d.document,d.state,d.failure,k.deletion_id,"
+            progress[cast(UUID, deletion)].analyses.add(cast(UUID, analysis))
+        for row in connection.execute(
+            "SELECT deletion_id,snapshot_id,owner_id,source_id,run_id "
+            "FROM regimex_deleted_snapshots WHERE deletion_id=ANY(%s)",
+            (ids,),
+        ):
+            progress[cast(UUID, row[0])].snapshots.append(row[1:])
+        if any(plan.preview.target_kind == "model_weights" for plan in plans):
+            for deletion, run in connection.execute(
+                "SELECT m.weights_deletion_id,t.operation_id FROM regimex_models m "
+                "JOIN regimex_training_runs t ON m.model_version_id=t.committed_model_version_id "
+                "WHERE m.weights_deletion_id=ANY(%s)",
+                (ids,),
+            ):
+                progress[cast(UUID, deletion)].candidates.add(cast(UUID, run))
+        for row in connection.execute(
+            "SELECT d.deletion_id,d.object_key,d.document,d.state,d.failure,k.deletion_id,"
             "q.owner_id,q.source_id,q.integration_id,q.sha256,q.size_bytes,o.object_key "
             "FROM regimex_deletion_objects d "
             "LEFT JOIN regimex_deleted_object_keys k ON k.object_key=d.object_key "
             "LEFT JOIN regimex_storage_reservations q ON q.object_key=d.object_key "
             "LEFT JOIN regimex_objects o ON o.object_key=d.object_key "
-            "WHERE d.deletion_id=%s ORDER BY d.object_key",
-            (plan.preview.plan_id,),
-        ).fetchall()
+            "WHERE d.deletion_id=ANY(%s) ORDER BY d.deletion_id,d.object_key",
+            (ids,),
+        ):
+            progress[cast(UUID, row[0])].objects.append(row[1:])
+        return progress
+
+    @staticmethod
+    def _checked_objects(
+        principal: Principal, plan: StoredDeletionPlan, progress: _Progress
+    ) -> _ObjectStates:
+        expected_snapshots = (
+            [(plan.snapshot_id, plan.owner_id, plan.source_id, plan.run_id)]
+            if plan.preview.target_kind == "experiment"
+            else []
+        )
+        if progress.analyses != set(plan.analysis_ids) or progress.snapshots != expected_snapshots:
+            raise Conflict("Deletion progress differs from its reviewed resource identities.")
+        if (
+            plan.preview.target_kind == "model_weights"
+            and plan.preview.target_id not in progress.candidates
+        ):
+            raise Conflict("The candidate no longer points to its reviewed deletion.")
+        rows = progress.objects
         expected = {info.key: info for info in plan.objects}
         if len(rows) != len(expected):
             raise Conflict("Deletion progress differs from its reviewed object inventory.")
@@ -576,9 +639,10 @@ class DeletionRepository:
     def pending_objects(
         self, connection: Connection, principal: Principal, plan: StoredDeletionPlan
     ) -> tuple[ObjectInfo, ...]:
+        progress = self._progress(connection, (plan,))[plan.preview.plan_id]
         return tuple(
             info
-            for info, state, _ in self._objects(connection, principal, plan)
+            for info, state, _ in self._checked_objects(principal, plan, progress)
             if state == "pending"
         )
 
@@ -634,23 +698,30 @@ class DeletionRepository:
     def _receipt(
         self, connection: Connection, principal: Principal, plan_id: UUID
     ) -> DeletionReceipt:
-        plan, applied = self.plan(connection, principal, plan_id)
-        if not applied:
+        review = self._read_plan(connection, principal, plan_id)
+        if not review.applied:
             raise NotFound("This deletion has not been confirmed.")
-        rows = self._objects(connection, principal, plan)
+        progress = self._progress(connection, (review.plan,))[plan_id]
+        return self._checked_receipt(principal, review.plan, progress, completed=review.completed)
+
+    def _checked_receipt(
+        self,
+        principal: Principal,
+        plan: StoredDeletionPlan,
+        progress: _Progress,
+        *,
+        completed: bool,
+    ) -> DeletionReceipt:
+        rows = self._checked_objects(principal, plan, progress)
         pending = [row for row in rows if row[1] == "pending"]
-        completed = connection.execute(
-            "SELECT completed_at IS NOT NULL FROM regimex_deletion_plans WHERE plan_id=%s",
-            (plan_id,),
-        ).fetchone()
-        if completed == (True,) and pending:
+        if completed and pending:
             raise Conflict("Completed deletion still has pending object generations.")
         return DeletionReceipt(
-            deletion_id=plan_id,
+            deletion_id=plan.preview.plan_id,
             sha256=plan.preview.sha256,
             target_kind=plan.preview.target_kind,
             target_id=plan.preview.target_id,
-            state="completed" if completed == (True,) else "pending",
+            state="completed" if completed else "pending",
             analysis_count=plan.preview.analysis_count,
             experiment_count=plan.preview.experiment_count,
             reclaimed_bytes=sum(row[0].size_bytes for row in rows if row[1] == "deleted"),
@@ -688,11 +759,31 @@ class DeletionRepository:
         self.database._page(limit, offset)
         self.authorize(connection, principal)
         clause, parameters = self._scope(principal)
+        scope = "applied_at IS NOT NULL AND completed_at IS NULL AND " + clause
         rows = connection.execute(
-            "SELECT plan_id FROM regimex_deletion_plans WHERE applied_at IS NOT NULL "
-            "AND completed_at IS NULL AND "
-            + clause
-            + " ORDER BY created_at DESC,plan_id DESC LIMIT %s OFFSET %s",
+            "SELECT plan_id, document->'preview'->'analysis_count', "
+            "document->'preview'->'object_count' "
+            f"FROM regimex_deletion_plans WHERE {scope} "
+            "ORDER BY created_at DESC,plan_id DESC LIMIT %s OFFSET %s",
             [*parameters, limit, offset],
         ).fetchall()
-        return tuple(self._receipt(connection, principal, cast(UUID, row[0])) for row in rows)
+        receipts: list[DeletionReceipt] = []
+        for batch in _plan_batches(rows):
+            plans = [
+                self._checked_plan(row)
+                for row in connection.execute(
+                    f"SELECT {_PLAN_COLUMNS} FROM regimex_deletion_plans "
+                    f"WHERE plan_id=ANY(%s) AND {scope} ORDER BY created_at DESC,plan_id DESC",
+                    [batch, *parameters],
+                )
+            ]
+            if [plan.preview.plan_id for plan in plans] != batch:
+                raise Conflict("Pending deletion identities changed during the read.")
+            progress = self._progress(connection, plans)
+            receipts.extend(
+                self._checked_receipt(
+                    principal, plan, progress[plan.preview.plan_id], completed=False
+                )
+                for plan in plans
+            )
+        return tuple(receipts)

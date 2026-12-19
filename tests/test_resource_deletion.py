@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from threading import Event
 from typing import cast
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -26,11 +27,12 @@ from test_storage_quotas import export, principal, service
 
 from regimex.application.deletion import DeletionService
 from regimex.application.service import AnalysisService
-from regimex.deletion_contracts import DeletionKind
+from regimex.deletion_contracts import DeletionKind, DeletionReceipt
 from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.deletion_repository import DeletionRepository
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.infrastructure.storage_quotas import release_absent_reservations
+from regimex.market_export import sample_snapshot
 from regimex.model_registry import ArchitectureRegistry
 from regimex.operations import OperationFailure
 from regimex.service_contracts import Conflict, NotFound, SnapshotRecord, StaleAttempt
@@ -510,6 +512,46 @@ def test_catalog_binding_and_shared_objects_are_retained(
     with pytest.raises(Conflict, match="blocked"):
         deletion(value).apply(principal(), preview.plan_id, expected_sha256=preview.sha256)
     assert database.get_snapshot(principal(), shared.snapshot_id) == shared
+
+
+def test_pending_page_batches_verified_evidence_without_crossing_owners(
+    database: DatabaseRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    value = service(database, tmp_path)
+    owner = principal()
+    deleter = deletion(value)
+
+    def offline(info: ObjectInfo) -> None:
+        raise OSError("Storage offline")
+
+    monkeypatch.setattr(value.store, "delete_version", offline)
+    receipts: list[DeletionReceipt] = []
+    for seed in range(7):
+        creator = principal("other") if seed == 3 else owner
+        snapshot = value.create_snapshot(
+            creator, sample_snapshot(seed=seed, steps=32, instruments=1)
+        )
+        preview = deleter.preview(creator, "experiment", snapshot.snapshot_id)
+        receipt = deleter.apply(creator, preview.plan_id, expected_sha256=preview.sha256)
+        if creator == owner:
+            receipts.insert(0, receipt)
+    assert len(receipts) == 6 and all(item.state == "pending" for item in receipts)
+    with database.read_connection() as connection:
+        connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        with patch.object(connection, "execute", wraps=connection.execute) as execute:
+            page = deleter.repository.pending_page(connection, owner, limit=4, offset=1)
+        assert page == tuple(receipts[1:5])
+        assert execute.call_count <= 5
+    with patch("regimex.infrastructure.deletion_repository.MAX_DELETION_ITEMS", 2):
+        assert deleter.list_pending(owner, limit=5) == tuple(receipts[:5])
+    with database.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_deletion_objects SET document='{}' WHERE deletion_id=%s",
+            (receipts[3].deletion_id,),
+        )
+    assert deleter.list_pending(owner, limit=3) == tuple(receipts[:3])
+    with pytest.raises(Conflict, match="object schema"):
+        deleter.list_pending(owner, limit=4)
 
 
 def test_failed_physical_removal_is_discoverable_charged_and_retryable(
