@@ -535,6 +535,9 @@ After the worker saves the candidate, reloads it and verifies its predictions:
 
 1. Submit `POST /evaluations` with the run's `model_version_id`, `dataset_id`,
    the validation set as `reference_set_id` and `partition: "validation"`.
+   The API checks the saved manifest before queueing work. A different
+   validation dataset, analysis profile or decoder returns `422`. You can
+   evaluate a new review of the same observations with the same profile.
    Requests for the same model, dataset, validation references and scoring protocol share one
    evaluation. The service returns the earliest successful run, or an active
    run if the evaluation is still in progress. If all attempts failed or were

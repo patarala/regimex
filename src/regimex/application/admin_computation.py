@@ -56,6 +56,7 @@ from regimex.data_catalog import (
     create_snapshot_member,
     seal_dataset,
     seal_reference_set,
+    validate_evaluation_inputs,
     validate_reference_membership,
 )
 from regimex.directions import DirectionAnnotations, exchange_policy, is_mixed_direction_policy
@@ -398,27 +399,10 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
         ):
             raise ValueError("evaluation references differ from the requested partition")
         validate_reference_membership(dataset.manifest, reference_set)
-        samples = _load_partition(
-            dataset.manifest,
-            reference_set,
-            snapshot_reader=snapshot_reader,
-            reference_reader=reference_reader,
-        )
         predictor, manifest, model = _predictor(context, root)
-        descriptor = ArchitectureRegistry.discover().get(model.architecture_id)
-        for sample in samples:
-            descriptor.validate_observation_fields(sample.export.capabilities.observation_fields())
-        if (
-            (
-                spec.partition == "validation"
-                and manifest.training.validation_population_sha256
-                != dataset.manifest.content_sha256
-            )
-            or manifest.analysis_profile_sha256 != reference_set.semantics.profile_sha256
-            or manifest.decoder_version != reference_set.semantics.decoder_version
-            or predictor.analysis != reference_set.analysis_profile
-        ):
-            raise ValueError("evaluation dataset or reference scale differs from training evidence")
+        validate_evaluation_inputs(manifest, dataset.manifest, reference_set)
+        if predictor.analysis != reference_set.analysis_profile:
+            raise ValueError("Restored predictor settings differ from the reference profile.")
         if spec.partition == "test":
             grant = _parse(context["final_grant"], FinalEvaluationGrant)
             if (
@@ -443,6 +427,15 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
                 model.inference_policy_sha256,
             ):
                 raise ValueError("final evaluation differs from the frozen authorization grant")
+        samples = _load_partition(
+            dataset.manifest,
+            reference_set,
+            snapshot_reader=snapshot_reader,
+            reference_reader=reference_reader,
+        )
+        descriptor = ArchitectureRegistry.discover().get(model.architecture_id)
+        for sample in samples:
+            descriptor.validate_observation_fields(sample.export.capabilities.observation_fields())
         inputs = observation_inputs(samples)
         evaluation_references = tuple(
             tuple(

@@ -512,6 +512,39 @@ def test_test_reference_access_is_denied_before_any_reader(position: str) -> Non
         )
 
 
+def test_evaluation_checks_the_validation_population_and_profile_before_reading_labels(
+    tmp_path: Path,
+) -> None:
+    from test_model_bundles import bundle
+
+    from regimex.data_catalog import validate_evaluation_inputs
+
+    manifest, sources = dataset()
+    references = reference_set(manifest, sources, "validation")
+    model = bundle(tmp_path / "weights")
+    model = model.model_copy(
+        update={
+            "analysis_profile_sha256": references.semantics.profile_sha256,
+            "decoder_version": references.semantics.decoder_version,
+        }
+    )
+    with pytest.raises(ValueError, match="validation dataset"):
+        validate_evaluation_inputs(model, manifest, references)
+    # A separate validation corpus is valid for an imported fit.
+    training = model.training.model_copy(
+        update={"validation_dataset_sha256": manifest.content_sha256}
+    )
+    model = model.model_copy(update={"training": training})
+    for human in (False, True):
+        reviewed = reference_set(manifest, sources, "validation", human=human)
+        validate_evaluation_inputs(model, manifest, reviewed)
+    for field in ("analysis_profile_sha256", "decoder_version"):
+        with pytest.raises(ValueError, match="same analysis profile"):
+            validate_evaluation_inputs(
+                model.model_copy(update={field: "f" * 64}), manifest, references
+            )
+
+
 def test_reference_membership_is_complete_and_binds_dataset_content() -> None:
     manifest, sources = dataset()
     refs = reference_set(manifest, sources, "validation")

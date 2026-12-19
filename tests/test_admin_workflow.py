@@ -75,6 +75,7 @@ from regimex.service_contracts import (
     Forbidden,
     NotFound,
     Principal,
+    ServiceError,
     SnapshotRecord,
 )
 from regimex.service_settings import ServiceSettings
@@ -332,15 +333,17 @@ def test_generic_candidate_evaluate_publish_and_saved_analysis(
     native_view = _run(original)
     assert native_view.external_evaluations == (external_score,)
     assert native_view.training == training.spec and isinstance(native_view.training, TrainingSpec)
-    evaluation = service.submit_evaluation(
-        principal,
-        EvaluationSpec(
-            model_version_id=candidate.model_version_id,
-            dataset_id=dataset.dataset_id,
-            reference_set_id=validation.references.reference_set_id,
-        ),
-        idempotency_key="evaluation",
+    request = EvaluationSpec(
+        model_version_id=candidate.model_version_id,
+        dataset_id=dataset.dataset_id,
+        reference_set_id=validation.references.reference_set_id,
     )
+    store = service.analysis_service.store
+    with patch.object(store, "materialize", wraps=store.materialize) as reads:
+        evaluation = service.submit_evaluation(principal, request, idempotency_key="evaluation")
+        replay = service.submit_evaluation(principal, request, idempotency_key="evaluation")
+        assert replay.run_id == evaluation.run_id
+        assert [call.args[0] for call in reads.call_args_list] == [candidate.manifest.key]
     completed(service, evaluation.run_id)
     metric = service.get_evaluation(principal, evaluation.run_id)
     assert metric.bundle_sha256 == candidate.bundle_sha256
@@ -368,14 +371,24 @@ def test_generic_candidate_evaluate_publish_and_saved_analysis(
     service.repository.add_reference_set(
         principal, validation.model_copy(update={"references": incompatible})
     )
-    rejected_evaluation = service.submit_evaluation(
+    invalid = EvaluationSpec(
+        model_version_id=candidate.model_version_id,
+        dataset_id=dataset.dataset_id,
+        reference_set_id=incompatible.reference_set_id,
+    )
+    with pytest.raises(ServiceError, match="analysis profile") as error:
+        service.submit_evaluation(
+            principal, invalid, idempotency_key="unsupported-decoder-evaluation"
+        )
+    assert error.value.status_code == 422
+    assert [r.run_id for r in service.list_runs(principal, kind="evaluation")] == [
+        evaluation.run_id
+    ]
+    # Older listeners could queue the same mismatch. A worker must still reject it.
+    rejected_evaluation = service.repository.submit(
         principal,
-        EvaluationSpec(
-            model_version_id=candidate.model_version_id,
-            dataset_id=dataset.dataset_id,
-            reference_set_id=incompatible.reference_set_id,
-        ),
-        idempotency_key="unsupported-decoder-evaluation",
+        invalid,
+        idempotency_key="legacy-decoder-evaluation",
     )
     rejected = service.run_admin(rejected_evaluation.run_id)
     assert rejected is not None and rejected.operation.state == "failed"

@@ -36,7 +36,7 @@ from regimex.market_identity import (
     native_seed_group,
 )
 from regimex.market_identity import SplitGroup as SplitGroup
-from regimex.model_bundles import ReferenceIdentity
+from regimex.model_bundles import ModelBundle, ReferenceIdentity
 from regimex.model_bundles import analysis_profile_hash as analysis_profile_hash
 from regimex.storage import content_hash as content_hash
 from regimex.storage import json_bytes
@@ -502,6 +502,24 @@ def validate_reference_membership(dataset: DatasetManifest, references: Referenc
     dataset = DatasetManifest.model_validate_json(dataset.model_dump_json())
     references = ReferenceSet.model_validate_json(references.model_dump_json())
     _check_reference_partition(dataset, references)
+
+
+def validate_evaluation_inputs(
+    model: ModelBundle, dataset: DatasetManifest, references: ReferenceSet
+) -> None:
+    """A fresh review can change the labels, but must keep the original scale and split."""
+    if (
+        references.partition == "validation"
+        and model.training.validation_population_sha256 != dataset.content_sha256
+    ):
+        raise ValueError("Choose the validation dataset recorded by this model.")
+    if (
+        model.analysis_profile_sha256 != references.semantics.profile_sha256
+        or model.decoder_version != references.semantics.decoder_version
+    ):
+        raise ValueError(
+            "Choose references with the same analysis profile and decoder as the model."
+        )
 
 
 def _check_reference_partition(dataset: DatasetManifest, references: ReferenceSet) -> None:

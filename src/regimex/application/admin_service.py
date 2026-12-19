@@ -44,6 +44,7 @@ from regimex.application.admin_results import AdminResultCommitter
 from regimex.application.attempt_supervision import AttemptSupervisor
 from regimex.application.service import (
     AnalysisService,
+    inspect_bundle,
     materialize_bundle,
     materialize_object,
     read_bundle_manifest,
@@ -69,6 +70,7 @@ from regimex.data_catalog import (
     create_snapshot_member,
     seal_dataset,
     seal_reference_set,
+    validate_evaluation_inputs,
     validate_reference_membership,
 )
 from regimex.deletion_contracts import DeletionPreview
@@ -347,8 +349,16 @@ class AdminService:
         if evaluation_refs.references.partition != spec.partition:
             raise Forbidden("Ordinary evaluation cannot access final references.")
         _validate_request(
-            lambda: validate_reference_membership(dataset.manifest, evaluation_refs.references)
+            validate_reference_membership, dataset.manifest, evaluation_refs.references
         )
+        if spec.partition == "validation":
+            # Final evaluations already bind the manifest when the benchmark is frozen.
+            manifest = inspect_bundle(
+                self.analysis_service.store, model, self.analysis_service.work_root
+            )
+            _validate_request(
+                validate_evaluation_inputs, manifest, dataset.manifest, evaluation_refs.references
+            )
 
         mixed = bool(_mixed_reference_sources(dataset, evaluation_refs))
         imported = None

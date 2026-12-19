@@ -154,6 +154,12 @@ def read_bundle_manifest(
     return manifest
 
 
+def inspect_bundle(store: ObjectStore, model: ModelRecord, work_root: Path) -> ModelBundle:
+    """Verify only the size-bounded manifest before admitting work or freezing choices."""
+    with tempfile.TemporaryDirectory(prefix="manifest-", dir=work_root) as temporary:
+        return read_bundle_manifest(store, model, Path(temporary) / "manifest.json")
+
+
 def materialize_bundle(
     store: ObjectStore,
     model: ModelRecord,

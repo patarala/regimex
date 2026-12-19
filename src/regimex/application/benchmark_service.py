@@ -4,14 +4,13 @@ The service gate cannot establish that an operator has not inspected raw data or
 files outside it. Inventory and review independence remain scoped attestations.
 """
 
-import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from psycopg.types.json import Jsonb
 
 from regimex.admin_contracts import DatasetRecord, EvaluationSpec, ReferenceSetRecord, TrainingSpec
-from regimex.application.service import read_bundle_manifest
+from regimex.application.service import inspect_bundle
 from regimex.benchmark_contracts import (
     BenchmarkBinding,
     BenchmarkView,
@@ -456,9 +455,7 @@ class BenchmarkService:
         model = self.database.get_model(model_version_id)
         if model.model_version_id != model_version_id:
             raise ObjectIntegrityError("The model manifest differs from its registered identity.")
-        with tempfile.TemporaryDirectory(prefix="freeze-", dir=self.work_root) as temporary:
-            path = Path(temporary) / "manifest.json"
-            return read_bundle_manifest(self.store, model, path)
+        return inspect_bundle(self.store, model, self.work_root)
 
     def freeze(
         self, principal: Principal, benchmark_id: str, model_version_id: str
