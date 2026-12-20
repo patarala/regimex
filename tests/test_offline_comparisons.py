@@ -952,6 +952,61 @@ def test_context_and_slope_comparisons_replay_the_frozen_policy_on_a_streamed_ho
             temporal.baseline(corpus, digest(path))
 
 
+def test_baseline_preparation_failure_leaves_the_final_cohort_unopened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import numpy as np
+
+    baseline = import_module("compare_baseline_context")
+    spec = baseline.GenerationSpec(
+        dataset_id="baseline-check",
+        plan=baseline.RawGenerationPlan(seed=83, experiment_count=3, step_count=128),
+    )
+    sample = tmp_path / "fixture"
+    sample.mkdir()
+    generated = baseline.generate_dataset(spec, sample, "baseline-context")
+    monkeypatch.setattr(baseline, "GENERATION", spec)
+    monkeypatch.setattr(baseline, "FINAL_DATASET_SHA256", generated["manifest"]["content_sha256"])
+    plan = {"original_manifest": "abc", "reference_policy": DIRECTION_POLICY_4_2}
+    monkeypatch.setattr(baseline, "protocol", lambda *args: plan)
+    monkeypatch.setattr(baseline, "Corpus", lambda path: object())
+    write_json(tmp_path / "validation-keys.json", [])
+    write_json(tmp_path / "plan.json", plan)
+    hashes = {}
+    for mode in baseline.SummaryMode:
+        path = tmp_path / f"{mode}-validation.json"
+        write_json(path, {"pristine_interval_f1": 0.6, "gap_interval_f1": 0.6})
+        hashes[mode] = digest(path)
+    write_json(
+        tmp_path / "freeze.json",
+        {
+            "plan_sha256": digest(tmp_path / "plan.json"),
+            "validation_keys_sha256": digest(tmp_path / "validation-keys.json"),
+            "validation_sha256": hashes,
+            "selected": baseline.ORIGINAL,
+            "bundles": {baseline.ORIGINAL: "abc"},
+        },
+    )
+    model = SimpleNamespace(
+        predict=lambda inp, runtime: np.tile([0.0, 1.0, 0.0], (inp.row_count, 1))
+    )
+    monkeypatch.setattr(baseline.BaselineBackend, "load_bundle", lambda *a, **k: model)
+    history = tmp_path / "history.json"
+    write_json(history, {"excluded_seeds": [], "identity_keys_sha256": []})
+    folder = tmp_path / "final"
+    with (
+        patch.object(baseline, "prepare_masked_members", side_effect=InterruptedError),
+        pytest.raises(InterruptedError),
+    ):
+        baseline.score(tmp_path, tmp_path, history)
+    assert not folder.exists()
+    baseline.score(tmp_path, tmp_path, history)
+    assert baseline.read(folder / "results.json")[baseline.ORIGINAL]["experiments"] == 3
+    assert baseline.read(folder / "exposure-index.json")["previous_sha256"] == digest(history)
+    with pytest.raises(ValueError, match="already exists"):
+        baseline.score(tmp_path, tmp_path, history)
+
+
 def test_frozen_policy_requires_intact_and_consistent_automatic_references(tmp_path: Path) -> None:
     from test_model_bundles import bundle
 

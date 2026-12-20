@@ -11,10 +11,10 @@ from compare_direction_context import (
     CONTROL,
     PROFILE,
     checked_reservation,
-    read,
     read_freeze,
 )
 from compare_direction_context import protocol as native_protocol
+from evaluation_receipts import FrozenInputs, open_evaluation, read_inventory, script_digests
 
 from regimex.data_catalog import DatasetManifest, content_hash
 from regimex.directions import DIRECTION_NAMES, Direction, observation_blocks
@@ -57,7 +57,7 @@ GRID = ModelTimeGrid(
 
 def protocol():
     return {
-        "script_sha256": digest(Path(__file__)),
+        "scripts": script_digests(__file__),
         "groups": list(GROUPS),
         "shapes": list(SHAPES),
         "markets": MARKETS,
@@ -84,10 +84,9 @@ def protocol():
 def reserve(folder, comparison, prior):
     if (comparison / "freeze.json").exists():
         raise ValueError("Reserve transfer paths before freezing the validation winner")
-    inventory = read(prior)
+    inventory, prior_digest = read_inventory(prior)
     if set(GROUPS).intersection(inventory["excluded_seeds"]):
         raise ValueError("Transfer groups repeat previously used seeds")
-    prior_digest = digest(prior)
     native_seeds = seed_audit(comparison, checked_reservation(comparison), prior_digest)
     write_new_file(
         folder / "plan.json",
@@ -253,8 +252,14 @@ def seed_audit(comparison, reservation, prior_digest):
 def score(folder, comparison):
     from compare_direction_context import load_predictors
 
-    design = read(folder / "plan.json")
-    if design["protocol"] != protocol() or design["native_reservation_sha256"] != digest(
+    inputs = FrozenInputs(
+        transfer_plan_sha256=folder / "plan.json",
+        native_freeze_sha256=comparison / "freeze.json",
+        native_reservation_sha256=comparison / "reservation.json",
+    )
+    design, _ = read_inventory(folder / "plan.json")
+    reserved = json_bytes(design["protocol"])
+    if reserved != json_bytes(protocol()) or design["native_reservation_sha256"] != digest(
         comparison / "reservation.json"
     ):
         raise ValueError("The reserved transfer design changed")
@@ -264,15 +269,23 @@ def score(folder, comparison):
         raise ValueError("Native evaluation membership changed after reservation")
     selected = read_freeze(comparison)
     winner = selected["winner"]
-    receipt = {
-        "transfer_plan_sha256": digest(folder / "plan.json"),
-        "native_freeze_sha256": digest(comparison / "freeze.json"),
-        "disjoint_native_groups": native_seeds,
-        "winner": winner,
-    }
     methods = tuple(dict.fromkeys((CONTROL, winner)))
     predict, _ = load_predictors(comparison, methods)
-    write_new_file(folder / "opened.json", json_bytes(receipt))
+    receipt = {**inputs.checked(), "disjoint_native_groups": native_seeds, "winner": winner}
+    with open_evaluation(folder, receipt):
+        result = {**receipt, **measure(predict, methods, winner)}
+        if read_freeze(comparison) != selected or reserved != json_bytes(protocol()):
+            raise ValueError("Transfer design or fitted validation winner changed during scoring")
+        inputs.checked()
+        write_new_file(folder / "results.json", json_bytes(result))
+    print(
+        f"{winner}, transfer passed={result['passed']}, "
+        f"macro-F1={result['scores'][winner]['pooled']['macro_f1']:.4f}",
+        flush=True,
+    )
+
+
+def measure(predict, methods, winner):
     totals = defaultdict(lambda: np.zeros((3, 3), dtype=np.int64))
     moves = defaultdict(lambda: np.zeros(2, dtype=np.int64))
     for index, seed in enumerate(GROUPS):
@@ -311,15 +324,7 @@ def score(folder, comparison):
         for name in methods
     }
     checks = gate(scores[CONTROL]["pooled"], scores[winner]["pooled"])
-    if (
-        digest(comparison / "freeze.json") != receipt["native_freeze_sha256"]
-        or read_freeze(comparison) != selected
-        or digest(folder / "plan.json") != receipt["transfer_plan_sha256"]
-        or design["protocol"] != protocol()
-    ):
-        raise ValueError("Transfer design or fitted validation winner changed during scoring")
-    result = {
-        **receipt,
+    return {
         "scores": scores,
         "groups": len(GROUPS),
         "paired_paths": len(GROUPS) * len(SHAPES) * len(MARKETS),
@@ -330,12 +335,6 @@ def score(folder, comparison):
         "checks": checks,
         "passed": checks["pooled"] and all(checks["per_class"].values()),
     }
-    write_new_file(folder / "results.json", json_bytes(result))
-    print(
-        f"{winner}, transfer passed={result['passed']}, "
-        f"macro-F1={scores[winner]['pooled']['macro_f1']:.4f}",
-        flush=True,
-    )
 
 
 if __name__ == "__main__":

@@ -1,7 +1,6 @@
 """Compare four logistic feature summaries before scoring a fresh paired price gap."""
 
 import argparse
-import json
 import platform
 from importlib.metadata import version
 from pathlib import Path
@@ -18,7 +17,7 @@ from compare_profile_21 import (
     sha256,
 )
 from evaluate_missing_data import dense_states, prepare_masked_members, registered_views
-from evaluation_receipts import experiment_sources
+from evaluation_receipts import FrozenInputs, experiment_sources, read_inventory
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
 from regimex.application.analysis_computation import snapshot_inputs
@@ -35,10 +34,11 @@ from regimex.data_catalog import (
 )
 from regimex.evaluation import _metrics, _segment_counts, probabilities_valid, scores
 from regimex.export_robustness import NO_TRADES, WINDOW, masked_export
+from regimex.json_input import decode_json
 from regimex.model_bundles import verify_bundle_manifest
 from regimex.model_registry import ArchitectureRegistry, SummaryMode
 from regimex.segmentation import DecoderGrid, annotate
-from regimex.storage import json_bytes
+from regimex.storage import json_bytes, output_directory
 from regimex.terminal_training import register_completed_bundle
 
 ORIGINAL = SummaryMode.LOCAL_AND_GLOBAL
@@ -54,7 +54,7 @@ FINAL_DATASET_SHA256 = "010468ec0cdbe200c41fc7d77ee370039582de9447065588c0694dc9
 
 
 def read(path):
-    return json.loads(path.read_bytes())
+    return decode_json(path.read_bytes())
 
 
 def identity_keys(members):
@@ -257,36 +257,11 @@ def fit(corpus_path, output):
     )
 
 
-def score(corpus, output, history):
-    freeze = read(output / "freeze.json")
-    plan = read(output / "plan.json")
-    reports = {m: read(output / f"{m}-validation.json") for m in SummaryMode}
-    if (
-        freeze["plan_sha256"] != sha256(output / "plan.json")
-        or freeze["validation_keys_sha256"] != sha256(output / "validation-keys.json")
-        or any(
-            sha256(output / f"{m}-validation.json") != freeze["validation_sha256"][m]
-            for m in SummaryMode
-        )
-        or plan != protocol(corpus, Corpus(corpus))
-        or freeze["bundles"][ORIGINAL] != plan["original_manifest"]
-        or freeze["selected"] != selection(reports)
-    ):
-        raise ValueError("The protocol or validation evidence changed after selection")
-    selected = SummaryMode(freeze["selected"])
-    models = {
-        mode: BaselineBackend().load_bundle(
-            model_path(mode, corpus, output),
-            manifest_sha256=freeze["bundles"][mode],
-            runtime=RUNTIME,
-        )
-        for mode in dict.fromkeys((ORIGINAL, selected))
-    }
-    folder = output / "final"
-    folder.mkdir()
+def prepare_final(folder, output, history):
     generated = generate_dataset(GENERATION, folder, "baseline-context")
     dataset = DatasetManifest.for_modeling(json_bytes(generated["manifest"]))
-    paths = [folder / item["path"] for item in generated["snapshots"]]
+    relative = [item["path"] for item in generated["snapshots"]]
+    paths = [folder / path for path in relative]
     variants = prepare_masked_members(paths, dataset.members, scenarios=(GAP,))
     keys = identity_keys((*dataset.members, *variants))
     seeds = {item.split_group.seed for item in dataset.members}
@@ -302,17 +277,17 @@ def score(corpus, output, history):
         "new_keys": sorted(keys),
     }
     if history:
-        index = read(history)
+        index, history_sha256 = read_inventory(history)
         if keys.intersection(index["identity_keys_sha256"]) or seeds.intersection(
             index["excluded_seeds"]
         ):
             raise ValueError("Final exports overlap prior exposures")
-        receipt["history_sha256"] = sha256(history)
+        receipt["history_sha256"] = history_sha256
         record(
             folder / "exposure-index.json",
             {
                 **index,
-                "previous_sha256": sha256(history),
+                "previous_sha256": history_sha256,
                 "scope": "Prior exposures, validation gaps and the frozen baseline evaluation.",
                 "current_dataset_paths": ["dataset.json"],
                 "excluded_seeds": sorted(set(index["excluded_seeds"]) | seeds),
@@ -323,26 +298,64 @@ def score(corpus, output, history):
         )
     record(folder / "dataset.json", generated["manifest"])
     record(folder / "reservation.json", receipt)
-    record(
-        folder / "opened.json",
-        {
-            "freeze_sha256": sha256(output / "freeze.json"),
-            "reservation_sha256": sha256(folder / "reservation.json"),
-        },
+    return relative, dataset.members, variants
+
+
+def score(corpus, output, history):
+    inputs = FrozenInputs(
+        freeze_sha256=output / "freeze.json",
+        plan=output / "plan.json",
+        keys=output / "validation-keys.json",
+        **{mode: output / f"{mode}-validation.json" for mode in SummaryMode},
     )
+    freeze = read(output / "freeze.json")
+    plan = read(output / "plan.json")
+    reports = {m: read(output / f"{m}-validation.json") for m in SummaryMode}
+    if (
+        freeze["plan_sha256"] != sha256(output / "plan.json")
+        or freeze["validation_keys_sha256"] != sha256(output / "validation-keys.json")
+        or any(
+            sha256(output / f"{m}-validation.json") != freeze["validation_sha256"][m]
+            for m in SummaryMode
+        )
+        or json_bytes(plan) != json_bytes(protocol(corpus, Corpus(corpus)))
+        or freeze["bundles"][ORIGINAL] != plan["original_manifest"]
+        or freeze["selected"] != selection(reports)
+    ):
+        raise ValueError("The protocol or validation evidence changed after selection")
+    selected = SummaryMode(freeze["selected"])
+    models = {
+        mode: BaselineBackend().load_bundle(
+            model_path(mode, corpus, output),
+            manifest_sha256=freeze["bundles"][mode],
+            runtime=RUNTIME,
+        )
+        for mode in dict.fromkeys((ORIGINAL, selected))
+    }
+    folder = output / "final"
+    # An interrupted preparation must not consume the one permitted opening.
+    with output_directory(folder) as stage:
+        relative, members, variants = prepare_final(stage, output, history)
+        record(
+            stage / "opened.json",
+            {
+                "freeze_sha256": inputs.checked()["freeze_sha256"],
+                "reservation_sha256": sha256(stage / "reservation.json"),
+            },
+        )
+    paths = [folder / path for path in relative]
     counts = {mode: [] for mode in models}
     result = {}
     for mode, model in models.items():
         pairs = (
             (pristine, masked[GAP])
-            for pristine, masked in registered_views(
-                paths, dataset.members, variants, scenarios=(GAP,)
-            )
+            for pristine, masked in registered_views(paths, members, variants, scenarios=(GAP,))
         )
         result[mode] = compare(
             pairs, model, policy=plan["reference_policy"], interval_counts=counts[mode]
         )
     result["paired"] = paired_intervals(counts[ORIGINAL], counts[selected])
+    inputs.checked()
     record(folder / "results.json", result)
     print(result, flush=True)
 

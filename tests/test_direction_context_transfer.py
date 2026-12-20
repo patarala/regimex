@@ -6,6 +6,8 @@ from types import ModuleType
 
 import pytest
 
+from regimex.json_input import decode_json
+
 
 @pytest.fixture
 def transfer(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
@@ -93,3 +95,52 @@ def test_transfer_reservation_rejects_exposure_and_late_selection(
     with pytest.raises(ValueError, match="before freezing"):
         transfer.reserve(tmp_path / "stress", tmp_path, prior)
     assert not (tmp_path / "stress" / "plan.json").exists()
+
+
+def test_transfer_retries_only_the_original_frozen_choice(
+    transfer: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import numpy as np
+
+    from regimex.model_contracts import ObservationInputs
+    from regimex.storage import write_json
+
+    native = import_module("compare_direction_context")
+    comparison = tmp_path / "comparison"
+    comparison.mkdir()
+    prior = tmp_path / "prior.json"
+    write_json(prior, {"excluded_seeds": []})
+    write_json(comparison / "reservation.json", {"pools": {}})
+    monkeypatch.setattr(transfer, "GROUPS", (4321,))
+    monkeypatch.setattr(transfer, "checked_reservation", lambda path: {"pools": {}})
+    monkeypatch.setattr(
+        transfer, "read_freeze", lambda path: decode_json((path / "freeze.json").read_bytes())
+    )
+    transfer.reserve(tmp_path, comparison, prior)
+    freeze = comparison / "freeze.json"
+    winner = {"winner": transfer.CONTROL}
+    write_json(freeze, winner)
+    calls = 0
+
+    def predict(inputs: ObservationInputs) -> dict[str, np.ndarray]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise InterruptedError
+        return {transfer.CONTROL: np.full((inputs.row_count, 3), 1 / 3)}
+
+    monkeypatch.setattr(native, "load_predictors", lambda path, names: (predict, None))
+    with pytest.raises(InterruptedError):
+        transfer.score(tmp_path, comparison)
+    receipt = (tmp_path / "opened.json").read_bytes()
+    write_json(freeze, {"winner": "different"})
+    with pytest.raises(ValueError, match="different inputs"):
+        transfer.score(tmp_path, comparison)
+    assert calls == 1
+    write_json(freeze, winner)
+    transfer.score(tmp_path, comparison)
+    assert (tmp_path / "opened.json").read_bytes() == receipt
+    assert decode_json((tmp_path / "results.json").read_bytes())["paired_paths"] == 10
+    with pytest.raises(ValueError, match="already been scored"):
+        transfer.score(tmp_path, comparison)
+    assert calls == 2
