@@ -20,13 +20,15 @@ type AutomaticPolicy = Literal[
     "retrospective-directions/4.1",
     "retrospective-directions/4.2",
     "retrospective-directions/4.3",
+    "retrospective-directions/4.4",
 ]
 PREVIOUS_DIRECTION_POLICY: Literal["retrospective-directions/3.0"] = "retrospective-directions/3.0"
 DIRECTION_POLICY_3_1: Literal["retrospective-directions/3.1"] = "retrospective-directions/3.1"
 DIRECTION_POLICY_4_0: Literal["retrospective-directions/4.0"] = "retrospective-directions/4.0"
 DIRECTION_POLICY_4_1: Literal["retrospective-directions/4.1"] = "retrospective-directions/4.1"
 DIRECTION_POLICY_4_2: Literal["retrospective-directions/4.2"] = "retrospective-directions/4.2"
-DIRECTION_POLICY: Literal["retrospective-directions/4.3"] = "retrospective-directions/4.3"
+DIRECTION_POLICY_4_3: Literal["retrospective-directions/4.3"] = "retrospective-directions/4.3"
+DIRECTION_POLICY: Literal["retrospective-directions/4.4"] = "retrospective-directions/4.4"
 type MixedDirectionPolicy = Literal[
     "exchange-and-drift/1.0",
     "exchange-and-drift/1.1",
@@ -34,13 +36,15 @@ type MixedDirectionPolicy = Literal[
     "exchange-and-drift/2.1",
     "exchange-and-drift/2.2",
     "exchange-and-drift/2.3",
+    "exchange-and-drift/2.4",
 ]
 PREVIOUS_MIXED_DIRECTION_POLICY: Literal["exchange-and-drift/1.0"] = "exchange-and-drift/1.0"
 MIXED_DIRECTION_POLICY_1_1: Literal["exchange-and-drift/1.1"] = "exchange-and-drift/1.1"
 MIXED_DIRECTION_POLICY_2_0: Literal["exchange-and-drift/2.0"] = "exchange-and-drift/2.0"
 MIXED_DIRECTION_POLICY_2_1: Literal["exchange-and-drift/2.1"] = "exchange-and-drift/2.1"
 MIXED_DIRECTION_POLICY_2_2: Literal["exchange-and-drift/2.2"] = "exchange-and-drift/2.2"
-MIXED_DIRECTION_POLICY: Literal["exchange-and-drift/2.3"] = "exchange-and-drift/2.3"
+MIXED_DIRECTION_POLICY_2_3: Literal["exchange-and-drift/2.3"] = "exchange-and-drift/2.3"
+MIXED_DIRECTION_POLICY: Literal["exchange-and-drift/2.4"] = "exchange-and-drift/2.4"
 type ReferencePolicy = AutomaticPolicy | MixedDirectionPolicy
 _EXCHANGE_POLICIES = (
     PREVIOUS_DIRECTION_POLICY,
@@ -48,6 +52,7 @@ _EXCHANGE_POLICIES = (
     DIRECTION_POLICY_4_0,
     DIRECTION_POLICY_4_1,
     DIRECTION_POLICY_4_2,
+    DIRECTION_POLICY_4_3,
     DIRECTION_POLICY,
 )
 _MIXED_POLICIES = (
@@ -56,6 +61,7 @@ _MIXED_POLICIES = (
     MIXED_DIRECTION_POLICY_2_0,
     MIXED_DIRECTION_POLICY_2_1,
     MIXED_DIRECTION_POLICY_2_2,
+    MIXED_DIRECTION_POLICY_2_3,
     MIXED_DIRECTION_POLICY,
 )
 SAVED_DIRECTION_POLICIES = (*_EXCHANGE_POLICIES, *_MIXED_POLICIES)
@@ -85,7 +91,9 @@ def exchange_policy(policy: MixedDirectionPolicy) -> AutomaticPolicy:
         case "exchange-and-drift/2.2":
             return DIRECTION_POLICY_4_2
         case "exchange-and-drift/2.3":
-            return "retrospective-directions/4.3"
+            return DIRECTION_POLICY_4_3
+        case "exchange-and-drift/2.4":
+            return "retrospective-directions/4.4"
         case _:
             assert_never(policy)
 

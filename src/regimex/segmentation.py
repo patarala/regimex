@@ -19,7 +19,7 @@ from regimex.directions import (
     DIRECTION_POLICY_4_0,
     DIRECTION_POLICY_4_1,
     DIRECTION_POLICY_4_2,
-    PREVIOUS_DIRECTION_POLICY,
+    DIRECTION_POLICY_4_3,
     AnalysisConfig,
     AnnotationGrid,
     AutomaticPolicy,
@@ -31,7 +31,6 @@ from regimex.directions import (
     ObservationAvailability,
     instrument_observations,
     is_exchange_direction_policy,
-    log_price_return,
     observation_availability,
     observation_blocks,
     summarize_interval,
@@ -39,9 +38,9 @@ from regimex.directions import (
 )
 from regimex.duration_decoder import decode_block
 from regimex.interval_coverage import coverage_balance, permanent_coverage
-from regimex.level_shift import center_level, supports_level_shift
 from regimex.observation_availability import known_no_executions
 from regimex.probabilities import validated_scores
+from regimex.trend_fit import fit_trend, movement_threshold, uses_local_returns
 
 
 def eligible_mask(
@@ -51,115 +50,6 @@ def eligible_mask(
     for start, stop, status in observation_blocks(observations, config):
         mask[start:stop] = status == "observed"
     return mask
-
-
-@dataclass(frozen=True, slots=True)
-class _LineFit:
-    slope: float
-    explained: float
-    slope_roundoff: float = 0.0
-    fit_roundoff: float = 0.0
-
-
-def _center_level(
-    values: NDArray[np.float64],
-    steps: NDArray[np.intp],
-    rows: tuple[Observation, ...] | None,
-) -> None:
-    """Rebase one level before centering, so a constant price gives exact zeros."""
-    if rows is None:
-        center_level(values)
-        return
-    # Two logs relative to a distant opening quote can round to the same value.
-    origin = rows[steps[0]].last_price
-    assert origin is not None
-    for i, step in enumerate(steps):
-        price = rows[step].last_price
-        assert price is not None
-        values[i] = log_price_return(origin, price)
-    values -= values.mean()
-
-
-def _fit(
-    values: NDArray[np.float64],
-    policy: AutomaticPolicy = DIRECTION_POLICY,
-    *,
-    original_rows: tuple[Observation, ...] | None = None,
-) -> _LineFit:
-    """Return the slope and R² of the best fit within a piece.
-
-    Allowing a separate intercept on each side of a level change keeps that
-    change from counting as sustained movement.
-    """
-    known = np.isfinite(values)
-    steps = np.flatnonzero(known)
-    x = steps.astype(np.float64)
-    y = values[known]
-    if len(y) < 2:
-        return _LineFit(0.0, 0.0)
-    x -= np.mean(x)
-    y = y - np.mean(y)
-    moments = np.array([[x @ x, y @ y, x @ y]])
-    legacy = policy == PREVIOUS_DIRECTION_POLICY
-    xx0, yy0, xy0 = moments[0]
-    tolerance = 64 * np.finfo(np.float64).eps * (max(yy0, 1e-18) if legacy else yy0)
-    # All candidate residuals are nonnegative. A single line already within
-    # the tie tolerance of zero wins even against a perfect two-intercept fit.
-    if len(y) >= 4 and yy0 - xy0 * xy0 / xx0 > tolerance:
-        prefix = np.vstack(
-            (np.zeros((1, 5)), np.column_stack((x, y, x * x, y * y, x * y)).cumsum(axis=0))
-        )
-        # Two observed prices per side let us distinguish a slope from a level change.
-        counts = np.arange(2, len(y) - 1, dtype=np.float64)
-        left = prefix[2:-2]
-        right = prefix[-1] - left
-        centered = []
-        for sums, count in ((left, counts), (right, len(y) - counts)):
-            sx, sy, sxx, syy, sxy = sums.T
-            centered.append(
-                np.column_stack(
-                    (sxx - sx * sx / count, syy - sy * sy / count, sxy - sx * sy / count)
-                )
-            )
-        moments = np.vstack((moments, centered[0] + centered[1]))
-    xx = np.maximum(moments[:, 0], np.finfo(np.float64).tiny)
-    yy = np.maximum(moments[:, 1], 0.0)
-    xy = moments[:, 2]
-    errors = np.maximum(0.0, yy - xy * xy / xx)
-    # Prefer the simpler line when improvement is only numerical roundoff.
-    best = int(np.flatnonzero(errors <= errors.min() + tolerance)[0])
-    if (
-        best
-        and policy in (DIRECTION_POLICY_4_2, DIRECTION_POLICY)
-        and not supports_level_shift(errors[0], errors[best], len(y))
-    ):
-        best = 0
-    if best and policy == DIRECTION_POLICY:
-        # A large level shift can bury the much smaller within-level variance
-        # in the prefix-sum differences. Recenter only the chosen fit directly.
-        cut = best + 1  # Candidate 1 has two independent prices on the left.
-        y = values[known]
-        for side in (slice(None, cut), slice(cut, None)):
-            x[side] -= x[side].mean()
-            _center_level(y[side], steps[side], original_rows)
-        xx[best], yy[best], xy[best] = x @ x, y @ y, x @ y
-    slope = float(xy[best] / xx[best])
-    variance_floor = 1e-18 if legacy else tolerance
-    if best and policy == DIRECTION_POLICY:
-        # A perfectly resolved trend can have a tiny variance relative to the jump.
-        variance_floor = 0.0
-    if yy[best] <= variance_floor:
-        return _LineFit(slope, 0.0)
-    r_squared = float(min(1.0, max(0.0, slope**2 * xx[best] / yy[best])))
-    if policy != DIRECTION_POLICY:
-        return _LineFit(slope, r_squared)
-    # Rounding n prices perturbs the centered log vector by about sqrt(n) half-ulps.
-    # The slope projects onto x / ||x||². The gradient of squared correlation
-    # has norm at most 1 / ||y||. Use the within-level norms for both estimates.
-    rounding = math.sqrt(len(y)) * (float_info.epsilon / 2)
-    return _LineFit(
-        slope, r_squared, rounding / math.sqrt(xx[best]), rounding / math.sqrt(yy[best])
-    )
 
 
 def _split_penalty(weight: float, size: int, noise: float) -> float:
@@ -437,20 +327,14 @@ def _directions(
     groups: list[_FittedRun] = []
     for start, stop in _pieces(values, config, price_coverage=price_coverage):
         piece = values[start:stop]
-        fit = _fit(
+        fit = fit_trend(
             piece,
             policy,
+            config=config,
             original_rows=original_rows[start:stop] if original_rows is not None else None,
         )
-        minimum_fit = config.minimum_directional_fit
-        if policy == DIRECTION_POLICY:
-            allowance = max(1024 * float_info.epsilon, fit.fit_roundoff)
-            minimum_fit -= min(allowance, minimum_fit * 1e-10)
-        sign = int(np.sign(fit.slope)) if fit.explained >= minimum_fit else 0
-        span = stop - start - 1
-        if price_coverage is not None and sign:
-            support = np.flatnonzero(np.isfinite(piece))
-            span = int(support[-1] - support[0])
+        sign = fit.sign(config.minimum_directional_fit, policy)
+        span = fit.support_span if price_coverage is not None else stop - start - 1
         movement = fit.slope * span if sign else 0.0
         roundoff = fit.slope_roundoff * span
         if groups and groups[-1].sign == sign:
@@ -462,12 +346,8 @@ def _directions(
 
     # Summing within-piece movement keeps level changes between pieces out of the trend.
     result: list[tuple[int, int, Direction]] = []
-    minimum_change = math.log1p(config.minimum_relative_change)
     for group in groups:
-        threshold = minimum_change
-        if config.version not in ("2.0", "2.1"):
-            allowance = max(16 * float_info.epsilon, group.movement_roundoff)
-            threshold -= min(allowance, minimum_change * 1e-10)
+        threshold = movement_threshold(config, group.movement_roundoff)
         direction = Direction.SIDEWAYS
         if group.sign and abs(group.log_movement) >= threshold:
             direction = Direction.GROWTH if group.sign > 0 else Direction.DECLINE
@@ -643,6 +523,7 @@ def _label_blocks(
         DIRECTION_POLICY_4_0,
         DIRECTION_POLICY_4_1,
         DIRECTION_POLICY_4_2,
+        DIRECTION_POLICY_4_3,
         DIRECTION_POLICY,
     )
     no_executions = (
@@ -667,7 +548,7 @@ def _label_blocks(
             )
             continue
         block = rows[start:stop]
-        values = _log_prices(block, config, measured_origin=policy == DIRECTION_POLICY)
+        values = _log_prices(block, config, measured_origin=uses_local_returns(policy))
         coverage = None
         original_rows = None
         if execution_aware:
@@ -679,16 +560,21 @@ def _label_blocks(
                 values[no_executions[start:stop]] = np.nan
             measured = np.isfinite(values)
             if np.count_nonzero(measured) < config.minimum_observations or (
-                policy == DIRECTION_POLICY and not _has_two_price_changes(block, measured)
+                uses_local_returns(policy) and not _has_two_price_changes(block, measured)
             ):
                 intervals.append(
                     _interval(rows, start, stop, Direction.SIDEWAYS, status, policy=policy)
                 )
                 continue
-            if policy in (DIRECTION_POLICY_4_1, DIRECTION_POLICY_4_2, DIRECTION_POLICY):
+            if policy in (
+                DIRECTION_POLICY_4_1,
+                DIRECTION_POLICY_4_2,
+                DIRECTION_POLICY_4_3,
+                DIRECTION_POLICY,
+            ):
                 filtered = _fit_prices_without_isolated_prints(values, config)
                 # Never reintroduce a removed print during the final refit.
-                if policy == DIRECTION_POLICY and filtered is values:
+                if uses_local_returns(policy) and filtered is values:
                     original_rows = block
                 values = filtered
         for left, right, direction in _directions(

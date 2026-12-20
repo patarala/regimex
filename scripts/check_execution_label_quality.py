@@ -134,6 +134,10 @@ def producer_files():
         for name in (
             "directions.py",
             "segmentation.py",
+            "level_shift.py",
+            "trend_fit.py",
+            "interval_coverage.py",
+            "finite_statistics.py",
             "annotation_plateaus.py",
             "pause_shape_confirmation.py",
             "trend_pauses.py",

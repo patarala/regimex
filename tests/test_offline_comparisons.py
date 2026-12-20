@@ -298,6 +298,8 @@ def test_label_panel_fingerprints_the_annotator_and_matcher() -> None:
     files = mod.producer_files()
     assert {
         "segmentation.py",
+        "trend_fit.py",
+        "level_shift.py",
         "directions.py",
         "evaluation.py",
         "interval_agreement.py",

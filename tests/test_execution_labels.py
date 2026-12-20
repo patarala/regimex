@@ -159,3 +159,6 @@ def test_offline_labeler_keeps_the_previous_exchange_policy(
     )
     assert audit.label_sequence(rows, "current")[0].direction == "sideways"
     assert audit.label_sequence(rows, "retrospective-directions/4.2")[0].direction == "growth"
+    excursion = experiment([100.0] * 6 + [102.0] * 6 + [100.0] * 20).observations
+    assert audit.label_sequence(excursion, "current")[0].direction == "sideways"
+    assert audit.label_sequence(excursion, "retrospective-directions/4.3")[0].direction == "decline"

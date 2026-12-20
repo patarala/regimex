@@ -13,7 +13,8 @@ from regimex.directions import (
     DirectionAnnotations,
     DirectionInterval,
 )
-from regimex.segmentation import _fit, _interval, _log_prices, annotate
+from regimex.segmentation import _interval, _log_prices, annotate
+from regimex.trend_fit import fit_trend
 
 
 def baseline_annotations(grid: AnnotationGrid, config: AnalysisConfig) -> DirectionAnnotations:
@@ -85,7 +86,7 @@ def _pause(
                 or count < len(side) * config.minimum_price_coverage
             ):
                 break
-            fit = _fit(side, PREVIOUS_DIRECTION_POLICY)
+            fit = fit_trend(side, PREVIOUS_DIRECTION_POLICY, config=config)
             if (
                 fit.explained < config.minimum_directional_fit
                 or sign * fit.slope * (len(side) - 1) < threshold

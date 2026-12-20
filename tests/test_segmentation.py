@@ -256,6 +256,77 @@ def test_isolated_execution_affects_observed_statistics_but_not_the_fitted_trend
     assert current.statistics != summarize_interval(clean.observations, 0, 64)
 
 
+@pytest.mark.parametrize("scale", [0.01, 100.0, 1e100])
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_short_return_to_the_same_level_cannot_establish_drift(scale: float, sign: int) -> None:
+    data = experiment([scale * math.exp(sign * 0.012 * (6 <= i < 12)) for i in range(32)])
+    (previous,) = segmentation.annotate(data, policy="retrospective-directions/4.3").intervals
+    (current,) = segmentation.annotate(data).intervals
+    assert previous.direction == (Direction.DECLINE if sign > 0 else Direction.GROWTH)
+    assert (current.start, current.stop, current.direction) == (0, 32, Direction.SIDEWAYS)
+    assert current.statistics == previous.statistics
+
+
+@pytest.mark.parametrize("where", [0, 31])
+@pytest.mark.parametrize(("sign", "direction"), [(1, Direction.GROWTH), (-1, Direction.DECLINE)])
+def test_one_displaced_edge_price_does_not_hide_drift(
+    where: int, sign: int, direction: Direction
+) -> None:
+    data = experiment(
+        [100 * math.exp(sign * 0.012 * i / 31 + 0.04 * (i == where)) for i in range(32)]
+    )
+    (current,) = segmentation.annotate(data).intervals
+    assert (current.start, current.stop, current.direction) == (0, 32, direction)
+    assert current.statistics == summarize_interval(data.observations, 0, 32)
+
+
+@pytest.mark.parametrize("offset", [-0.025, 0.025])
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_two_discontinuities_leave_a_shared_slope_on_irregular_trades(
+    sign: int, offset: float
+) -> None:
+    prices: list[float] = []
+    counts = []
+    for i in range(42):
+        trade = i % 5 in (0, 1, 3) or i in (12, 14, 29, 41)
+        change = sign * 0.02 * i / 41 + 0.025 * (i >= 12) + offset * (i >= 29)
+        prices.append(100 * math.exp(change) if trade else prices[-1])
+        counts.append(int(trade))
+    data = experiment(prices, counts)
+    result = segmentation.annotate(data)
+    result.validate_for(data)
+    (interval,) = result.intervals
+    assert interval.direction == (Direction.GROWTH if sign > 0 else Direction.DECLINE)
+    assert interval.statistics == summarize_interval(data.observations, 0, 42)
+
+
+def test_lone_price_before_a_long_gap_cannot_extend_the_fitted_movement() -> None:
+    # The last four independent prices move by less than the direction threshold.
+    prices = [125.0] * 28 + [100.0, 100.1, 100.2, 100.3]
+    data = experiment(prices, [1] + [0] * 27 + [1] * 4)
+    (interval,) = segmentation.annotate(data).intervals
+    assert interval.direction == Direction.SIDEWAYS
+
+
+def test_repeated_progress_on_a_coarse_price_grid_remains_visible() -> None:
+    data = experiment([100.0 + i // 8 for i in range(32)])
+    (interval,) = segmentation.annotate(data).intervals
+    assert interval.direction == Direction.GROWTH
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+@pytest.mark.parametrize("amplitude", [0.0, 1e-8, 0.025])
+def test_price_rounding_cannot_turn_a_two_step_staircase_sideways(
+    sign: int, amplitude: float
+) -> None:
+    prices = [
+        100.0 + sign * (2 * (i >= 8) + 3 * (i >= 20)) + amplitude * math.sin(1.7 * i)
+        for i in range(32)
+    ]
+    (interval,) = segmentation.annotate(experiment(prices)).intervals
+    assert interval.direction == (Direction.GROWTH if sign > 0 else Direction.DECLINE)
+
+
 @pytest.mark.parametrize(
     "offsets",
     [
@@ -769,7 +840,7 @@ def test_previous_annotation_shape_is_rejected(change: str) -> None:
 @pytest.mark.parametrize("previous", ["1.0", "2.0"])
 def test_previous_automatic_policy_is_not_silently_reinterpreted(previous: str) -> None:
     payload = segmentation.annotate(experiment([100.0] * 32)).model_dump(mode="json")
-    assert payload["policy"] == "retrospective-directions/4.3"
+    assert payload["policy"] == "retrospective-directions/4.4"
     payload["policy"] = f"retrospective-directions/{previous}"
     with pytest.raises(ValidationError, match="automatic policy"):
         DirectionAnnotations.model_validate_json(json.dumps(payload))
