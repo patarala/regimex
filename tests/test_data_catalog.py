@@ -39,7 +39,13 @@ from regimex.directions import (
     DirectionInterval,
     summarize_interval,
 )
-from regimex.exports import ExportPayloadV2, ExportV2, SnapshotValidation, seal_export
+from regimex.exports import (
+    ExportPayloadV2,
+    ExportV2,
+    SnapshotValidation,
+    export_content_sha256,
+    seal_export,
+)
 
 PROFILE = AnalysisConfig(min_duration=2, minimum_observations=2, minimum_price_coverage=0.5)
 SEMANTICS = DirectionSemantics(
@@ -1041,25 +1047,41 @@ def test_raw_training_intake_rejects_constructed_or_copied_mistakes(
             RawTrainingData.model_validate_json(changed.model_dump_json())
 
 
-@pytest.mark.parametrize("field", ["step", "start"])
-def test_training_rechecks_nested_copies_with_a_validation_context(field: str) -> None:
-    raw = raw_training_data()
+def test_training_rechecks_export_digest_and_types_on_a_nested_copy() -> None:
     checks = SnapshotValidation()
-    valid = checks.check_copy(RawTrainingData, raw)
+    valid = checks.check_copy(RawTrainingData, raw_training_data())
     sample = valid.validation[0]
     assert checks.contains(sample.export)
-    if field == "step":
-        sample = sample.model_copy(update={"export": with_boolean_step(sample.export)})
-    else:
-        first, *rest = sample.annotations.intervals
-        changed = sample.annotations.model_copy(
-            update={"intervals": (first.model_copy(update={"start": False}), *rest)}
+
+    def replace_export(export: ExportV2) -> RawTrainingData:
+        changed = sample.model_copy(update={"export": export})
+        return valid.model_copy(update={"validation": (changed,)})
+
+    changed = with_boolean_step(sample.export)
+    assert changed == sample.export
+    with pytest.raises(ValidationError, match="export content SHA-256 mismatch"):
+        RawTrainingData.model_validate(replace_export(changed), context=checks)
+
+    # Recomputing the digest still cannot turn a boolean into a valid step.
+    rehashed = changed.model_copy(update={"content_sha256": export_content_sha256(changed)})
+    with pytest.raises(ValidationError, match=r"observations\.0\.step"):
+        RawTrainingData.model_validate(replace_export(rehashed), context=checks)
+
+
+def test_training_rechecks_annotations_on_a_nested_copy() -> None:
+    checks = SnapshotValidation()
+    valid = checks.check_copy(RawTrainingData, raw_training_data())
+    sample = valid.validation[0]
+    first, *rest = sample.annotations.intervals
+    changed = sample.annotations.model_copy(
+        update={"intervals": (first.model_copy(update={"start": False}), *rest)}
+    )
+    copied = sample.model_copy(update={"annotations": changed})
+    assert copied == sample
+    with pytest.raises(ValidationError, match=r"intervals\.0\.start"):
+        RawTrainingData.model_validate(
+            valid.model_copy(update={"validation": (copied,)}), context=checks
         )
-        sample = sample.model_copy(update={"annotations": changed})
-    copied = valid.model_copy(update={"validation": (sample,)})
-    assert copied == valid
-    with pytest.raises(ValidationError, match=field):
-        RawTrainingData.model_validate(copied, context=checks)
 
 
 def test_valid_raw_training_data_preserves_independent_reference_sources_on_revalidation() -> None:
