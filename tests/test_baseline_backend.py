@@ -16,10 +16,7 @@ pytest.importorskip("sklearn")
 
 from regimex.backends.baseline import BaselineBackend, BaselinePredictor
 from regimex.baseline import (
-    AccumulationDtype,
     LinearModel,
-    _fill_sequence_aggregates,
-    _statistics,
     aggregate,
     fit_baseline,
 )
@@ -333,112 +330,6 @@ def test_observed_statistics_exclude_fill_and_preserve_missing_indicators() -> N
     np.testing.assert_array_equal(window[:, 1], np.zeros(4))
     np.testing.assert_allclose(window[:, len(NUMERIC_NAMES)], [1 / 3, np.sqrt(2) / 3, 0, 1])
     np.testing.assert_array_equal(window[:, len(NUMERIC_NAMES) + 1], [1, 0, 1, 1])
-
-
-@pytest.mark.parametrize("observed_only", [False, True])
-@pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_batched_summaries_match_individual_windows(
-    observed_only: bool, dtype: AccumulationDtype
-) -> None:
-    mode = SummaryMode.LOCAL_OBSERVED if observed_only else SummaryMode.LOCAL
-    rng = np.random.default_rng(129)
-    values = rng.standard_normal((129, 8), dtype=np.float32)
-    values[:, 4:] = rng.random((129, 4)) < 0.3
-    values[16:48, 2] = np.copysign(np.float32(0), values[16:48, 2])
-    values[32:96, 4] = 1  # Some windows have no observations for the first channel.
-    sizes = (8, 31, 256, 257)
-    expected = np.array(
-        [
-            np.concatenate(
-                [
-                    _statistics(
-                        values[max(0, step - size // 2) : step + (size + 1) // 2],
-                        observed_only,
-                        dtype,
-                    )
-                    for size in sizes
-                ]
-            )
-            for step in range(len(values))
-        ]
-    )
-    # Inference scores every step. Fitting can select nonconsecutive training targets.
-    for steps, storage in (
-        (range(len(values)), np.float32),
-        (np.arange(9, len(values) - 7), np.float64),
-        (np.flatnonzero(rng.random(len(values)) < 0.65), np.float64),
-        (np.array([20, 20, 22]), np.float64),
-    ):
-        result = np.empty((len(steps), expected.shape[1]), dtype=storage)
-        _fill_sequence_aggregates(values, sizes, mode, steps, result, dtype, None)
-        np.testing.assert_array_equal(result, expected[steps])
-        np.testing.assert_array_equal(np.signbit(result), np.signbit(expected[steps]))
-
-
-def test_wide_contexts_share_the_full_instrument_summary(monkeypatch: pytest.MonkeyPatch) -> None:
-    from regimex import baseline
-
-    values = np.random.default_rng(42).standard_normal((65, 8), dtype=np.float32)
-    sizes = (126, 128)
-    full = _statistics(values, False, np.float64)
-    prefix = _statistics(values[:-1], False, np.float64)
-    suffix = _statistics(values[1:], False, np.float64)
-    full_reductions = 0
-
-    def count(block: FloatArray, observed_only: bool, dtype: AccumulationDtype) -> FloatArray:
-        nonlocal full_reductions
-        full_reductions += int(block.shape == values.shape)
-        return _statistics(block, observed_only, dtype)
-
-    monkeypatch.setattr(baseline, "_statistics", count)
-    summaries = np.empty((len(values), 2 * len(full)), dtype=np.float64)
-    _fill_sequence_aggregates(
-        values, sizes, SummaryMode.LOCAL, range(len(values)), summaries, np.float64, None
-    )
-    narrow, wide = np.split(summaries, 2, axis=1)
-    np.testing.assert_array_equal(wide[0], prefix)
-    np.testing.assert_array_equal(wide[-1], full)
-    np.testing.assert_array_equal(narrow[1], prefix)
-    np.testing.assert_array_equal(narrow[-1], suffix)
-    np.testing.assert_array_equal(narrow[2:-1], np.broadcast_to(full, narrow[2:-1].shape))
-    assert full_reductions == 1
-
-
-def test_masked_extrema_match_the_window_reduction_at_signed_zero() -> None:
-    values = np.zeros((7, 6), dtype=np.float32)
-    values[4, 3] = 1  # Ignore the first numeric value in the window centered on step 5.
-    values[6, 0] = -0.0
-    centers = range(1, len(values))
-    result = np.empty((len(centers), 24), dtype=np.float32)
-    _fill_sequence_aggregates(
-        values, (3,), SummaryMode.LOCAL_OBSERVED, centers, result, np.float32, None
-    )
-    expected = _statistics(values[4:7], True, np.float32)
-    np.testing.assert_array_equal(np.signbit(result[centers.index(5)]), np.signbit(expected))
-
-
-def test_wide_window_can_be_interrupted_before_its_first_output_batch() -> None:
-    values = np.zeros((512, 8), dtype=np.float32)
-    output = np.full((len(values), 32), np.nan, dtype=np.float32)
-    checks = 0
-
-    def check_budget() -> None:
-        nonlocal checks
-        checks += 1
-        if checks == 4:
-            raise TimeoutError
-
-    with pytest.raises(TimeoutError):
-        _fill_sequence_aggregates(
-            values,
-            (511,),
-            SummaryMode.LOCAL_OBSERVED,
-            range(len(values)),
-            output,
-            np.float64,
-            check_budget,
-        )
-    assert np.isnan(output).all()
 
 
 @pytest.mark.parametrize("mode", list(SummaryMode))

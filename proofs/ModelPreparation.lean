@@ -349,6 +349,49 @@ theorem repeatedSignificand (steps mantissa : Nat) (bounded : steps ≤ 4096)
 theorem constantMean (steps mantissa : Nat) (nonempty : 0 < steps) :
     mantissa * steps / steps = mantissa := by simp [Nat.mul_div_cancel, nonempty]
 
+-- A binary32 channel can be scaled to integers using its smallest nonzero
+-- exponent. If the exponent span and row count meet the guard, every prefix
+-- and every subinterval has magnitude at most 2^53 in those same units.
+theorem indexedSignificands (steps bits span : Nat) (count : steps ≤ 2^bits)
+    (guard : 24 + span + bits ≤ 53) :
+    2^(24 + span) * steps ≤ 2^53 := by
+  have h := Nat.mul_le_mul_left (2^(24 + span)) count
+  rw [← Nat.pow_add] at h
+  exact Nat.le_trans h (Nat.pow_le_pow_right (by decide) guard)
+
+private def channelSum : List Int → Int
+  | [] => 0
+  | x :: xs => x + channelSum xs
+
+theorem indexedChannelSum (before window : List Int) :
+    channelSum (before ++ window) - channelSum before = channelSum window := by
+  induction before with
+  | nil => simp [channelSum]
+  | cons x xs ih =>
+    change (x + channelSum (xs ++ window)) - (x + channelSum xs) = channelSum window
+    omega
+
+-- A window in the padded array is covered by the suffix of its first
+-- block and the prefix of its last block. At offset zero they coincide,
+-- which is harmless for minimum and maximum.
+theorem extremaScansCover (base offset width pos : Nat) (inside : offset < width) :
+    (base + offset ≤ pos ∧ pos < base + offset + width) ↔
+      ((base + offset ≤ pos ∧ pos < base + width) ∨
+       ((if offset = 0 then base else base + width) ≤ pos ∧ pos < base + offset + width)) := by
+  split <;> omega
+
+-- Repeating the two endpoints introduces no new value in an edge window.
+-- Conversely every original index in the clipped window remains present.
+theorem paddedExtrema (length center left right i : Nat)
+    (valid : center < length) (nonempty : 0 < right) :
+    (center - left ≤ i ∧ i < min length (center + right)) ↔
+      ∃ j, center ≤ j ∧ j < center + left + right ∧ min (length - 1) (j - left) = i := by
+  constructor
+  · intro h
+    exact ⟨i + left, by omega⟩
+  · rintro ⟨j, h⟩
+    omega
+
 -- If every connecting relation rejects the preceding piece, accumulation
 -- carries no evidence from a neighbor at any position in this traversal.
 private def support (combine : α → α → α) (initial : α) : List (Bool × α) → List α

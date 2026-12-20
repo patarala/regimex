@@ -14,7 +14,8 @@ from pydantic import Field, JsonValue, model_validator
 
 from regimex.backends import BASELINE_VERSION
 from regimex.backends.baseline_layout import LEGACY_FEATURE_VERSION
-from regimex.baseline import AccumulationDtype, LinearModel, fit_baseline
+from regimex.baseline import LinearModel, fit_baseline
+from regimex.baseline_windows import AccumulationDtype
 from regimex.contracts import StrictModel
 from regimex.directions import DIRECTION_NAMES, AnalysisConfig
 from regimex.features import (
