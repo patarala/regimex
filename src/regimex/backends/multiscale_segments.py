@@ -11,13 +11,13 @@ from regimex.backends.price_segments import (
     Ints,
     line_fit,
     line_residuals,
-    line_residuals_from_moments,
     price_blocks,
     scaled_movement,
 )
 from regimex.contracts import Observation
 from regimex.directions import AnalysisConfig
 from regimex.interval_coverage import minimum_price_counts
+from regimex.price_fits import line_residuals_in_place
 
 _SCALES = (0.625, 1.0, 1.625)
 _MEASURES = (
@@ -136,7 +136,7 @@ def _best_predecessors(
         stop = min(first + batch_size, len(nodes))
         limit = limits[stop - 1]
         spans = moments[:, first:stop, None] - moments[:, None, :limit]
-        residual = line_residuals_from_moments(spans)
+        residual = line_residuals_in_place(*spans)
         if not count_only:
             lengths = nodes[first:stop, None] - nodes[:limit]
             residual[spans[0] < required_prices[np.maximum(lengths, 0)]] = np.inf
@@ -147,7 +147,7 @@ def _best_predecessors(
             options = costs[:, None, :limit] + residual
             best = options.argmin(axis=2)
             parents[:, first:stop] = best
-            costs[:, first:stop] = options[levels[:, None], np.arange(stop - first), best]
+            costs[:, first:stop] = options[levels[:, None], columns[: stop - first], best]
             costs[:, first:stop] += penalties[:, None]
         elif len(penalties) == 1:
             # Segment MoE fits one penalty. Keep this recurrence one-dimensional.
@@ -237,7 +237,7 @@ def _span_costs(
 ) -> Floats:
     lengths = stops - starts
     moments = prefix[stops] - prefix[starts]
-    costs = line_residuals_from_moments(np.moveaxis(moments, -1, 0))
+    costs = line_residuals_in_place(*np.moveaxis(moments, -1, 0))
     allowed = (lengths >= width) & (moments[..., 0] >= required[np.maximum(lengths, 0)])
     costs[~allowed] = np.inf
     return costs
@@ -310,12 +310,32 @@ def profile_partition(
     return _partitions(prefix, start, config, noise, (1.0,), policy=policy)[0]
 
 
+def _shift_candidates(prices: Floats) -> Ints:
+    """Keep two prices on each side and include the largest price changes."""
+    first, last = 2, len(prices) - 2
+    divisions = 16
+    if last - first <= divisions:
+        return np.arange(first, last + 1)
+
+    # Sixteenths of an integer span are exact in float64 on the instrument grid.
+    # Rounding to even preserves the fitted forest's quantiles and sorted tie order.
+    width = (last - first) / divisions
+    cuts = {round(first + step * width) for step in range(divisions + 1)}
+    changes = np.abs(np.diff(prices))
+    for index in np.argpartition(changes, -4)[-4:]:
+        cut = int(index) + 1
+        if first <= cut <= last:
+            cuts.add(cut)
+    return np.asarray(sorted(cuts), dtype=np.int64)
+
+
 def _measure(values: Floats) -> tuple[float, float, float, float]:
     """Estimate sustained slope with and without an abrupt shift in the price level."""
-    x = np.flatnonzero(np.isfinite(values)).astype(np.float64)
-    y = values[np.isfinite(values)]
+    steps = np.flatnonzero(np.isfinite(values))
+    y = values[steps]
     if len(y) < 2:
         return 0.0, 0.0, 0.0, 0.0
+    x = steps.astype(np.float64)
     x = (x - x.mean()) / (len(values) - 1)
     y = y - y.mean()
     slope, fit = line_fit(x, y)
@@ -323,12 +343,7 @@ def _measure(values: Floats) -> tuple[float, float, float, float]:
     threshold = (1 - fit) * variation - 1e-14 * max(variation, 1e-18)
     if len(y) < 4 or threshold <= 0:
         return slope, fit, slope, fit
-    # Quantiles cover gradual transitions. Large innovations supply exact candidates
-    # for discrete price changes whose position falls between two quantiles.
-    changes = np.abs(np.diff(y))
-    largest = np.argpartition(changes, -min(4, len(changes)))[-4:] + 1
-    cuts = np.unique(np.r_[np.linspace(2, len(y) - 2, min(17, len(y) - 3)).round(), largest])
-    cuts = cuts[(cuts >= 2) & (cuts <= len(y) - 2)].astype(np.int64)
+    cuts = _shift_candidates(y)
     sx = np.cumsum(x)[cuts - 1]
     sy = np.cumsum(y)[cuts - 1]
     inv = 1 / cuts + 1 / (len(y) - cuts)

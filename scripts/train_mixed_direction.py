@@ -24,6 +24,7 @@ from latent_direction_training import (
 from snapshot_locations import snapshot_locations
 from train_large_direction import PROFILE, SEED, extract, verify_fit_receipts
 
+from regimex import price_fits
 from regimex.backends import adaptive_forest, multiscale_segments, price_segments
 from regimex.backends.adaptive import environment
 from regimex.data_catalog import (
@@ -281,6 +282,7 @@ def fit(data, workers):
                 Path(__file__).with_name("train_large_direction.py"),
                 Path(adaptive_forest.__file__),
                 Path(multiscale_segments.__file__),
+                Path(price_fits.__file__),
                 Path(price_segments.__file__),
             )
         },

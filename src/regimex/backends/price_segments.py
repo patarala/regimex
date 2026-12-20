@@ -10,8 +10,8 @@ from numpy.typing import NDArray
 from regimex.contracts import Observation
 from regimex.directions import AnalysisConfig, observation_availability
 from regimex.features import log_price_changes
-from regimex.level_shift import center_level, supports_level_shift
 from regimex.observation_availability import known_no_executions
+from regimex.price_fits import center_level, line_residuals_in_place, supports_level_shift
 
 Floats = NDArray[np.float64]
 Ints = NDArray[np.int64]
@@ -120,16 +120,9 @@ def magnitude_quantiles(magnitudes: Floats, levels: tuple[float, ...]) -> Floats
 
 def line_residuals(prefix: Floats, start: int | Ints, stop: int | Ints) -> Floats:
     """Residual sum of squares for separate intercepts and slopes on each span."""
-    return line_residuals_from_moments((prefix[stop] - prefix[start]).T)
-
-
-def line_residuals_from_moments(moments: Floats) -> Floats:
-    """Compute the line-fit error from counts and sums of x, y, x², xy and y²."""
-    count, x, y, xx, xy, yy = moments
-    n = np.maximum(count, 1.0)
-    spread = xx - x * x / n
-    covariance = xy - x * y / n
-    return np.asarray(np.maximum(0.0, yy - y * y / n - covariance**2 / np.maximum(spread, 1e-12)))
+    spans = prefix[stop] - prefix[start]
+    errors = line_residuals_in_place(*spans.reshape(-1, 6).T)
+    return errors.reshape(spans.shape[:-1])
 
 
 def line_fit(x: Floats, y: Floats) -> tuple[float, float]:

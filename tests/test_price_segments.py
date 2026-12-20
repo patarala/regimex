@@ -8,6 +8,27 @@ from regimex.exports import ExportObservation
 np = pytest.importorskip("numpy")
 
 
+def test_line_errors_keep_counts_and_original_prefix_moments() -> None:
+    from regimex.backends.price_segments import PriceBlock, line_residuals, profile_blocks
+    from regimex.price_fits import line_residuals_in_place
+
+    values = np.array([np.nan, 2.0, 3.0, np.nan, 9.0, 0.0, -0.5])
+    block = PriceBlock(0, values, np.diff(values))
+    ((_, _, prefix, _),) = profile_blocks([block], AnalysisConfig())
+    prefix.flags.writeable = False
+    starts = np.array([[0, 1, 2], [4, 5, 6]])
+    stops = np.array([[1], [7]])
+    counts, x, y, xx, xy, yy = sums = np.moveaxis(prefix[stops] - prefix[starts], -1, 0)
+    original = counts.copy()
+    n = np.maximum(1, counts)
+    spread = np.maximum(1e-12, xx - x * x / n)
+    expected = np.maximum(0, yy - y * y / n - (xy - x * y / n) ** 2 / spread)
+    np.testing.assert_array_equal(line_residuals_in_place(*sums), expected)
+    np.testing.assert_array_equal(counts, original)
+    np.testing.assert_array_equal(line_residuals(prefix, starts, stops), expected)
+    assert float(line_residuals(prefix, 4, 7)) == expected[1, 0]
+
+
 def test_return_quantiles_preserve_numpy_interpolation_and_chronological_order() -> None:
     from regimex.backends.price_segments import magnitude_quantiles
     from regimex.contracts import MAX_STEPS

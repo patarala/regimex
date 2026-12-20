@@ -11,6 +11,7 @@ import numpy as np
 from evaluation_receipts import read_inventory
 from snapshot_locations import snapshot_locations
 
+from regimex import price_fits
 from regimex.application.analysis_computation import snapshot_inputs
 from regimex.backends import adaptive_forest, multiscale_segments, price_segments
 from regimex.backends.adaptive import environment, forest_feature_set
@@ -140,6 +141,7 @@ def train(data: Path, workers: int) -> None:
                 Path(__file__),
                 Path(adaptive_forest.__file__),
                 Path(multiscale_segments.__file__),
+                Path(price_fits.__file__),
                 Path(price_segments.__file__),
             )
         },

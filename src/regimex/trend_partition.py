@@ -9,6 +9,7 @@ from numpy.typing import NDArray
 
 from regimex.directions import AnalysisConfig
 from regimex.interval_coverage import coverage_balance, permanent_coverage
+from regimex.price_fits import line_residuals_in_place
 
 type Floats = NDArray[np.float64]
 type Indexes = NDArray[np.int64]
@@ -60,26 +61,11 @@ class _Grid:
 
     def errors(self, starts: slice | Indexes, stops: Indexes) -> Floats:
         """Return the residual sum of squares for each requested line."""
-        # Work only on private differences. Reuse the six temporary arrays
-        # while converting raw moments to centered moments and then residuals.
-        count, sx, sxx, sy, syy, sxy = (a[stops] - a[starts] for a in self.prefix)
-        np.maximum(count, 1.0, out=count)
-        sxy -= sx * sy / count
-        np.square(sx, out=sx)
-        sx /= count
-        sxx -= sx
-        np.square(sy, out=sy)
-        sy /= count
-        syy -= sy
-
-        np.square(sxy, out=sxy)
-        np.maximum(sxx, 1e-12, out=sxx)
-        sxy /= sxx
-        syy -= sxy
-        np.maximum(syy, 0.0, out=syy)
+        sums = (array[stops] - array[starts] for array in self.prefix)
+        errors = line_residuals_in_place(*sums)
         if self.balance is not None:
-            np.copyto(syy, np.inf, where=self.balance[stops] < self.balance[starts])
-        return syy
+            np.copyto(errors, np.inf, where=self.balance[stops] < self.balance[starts])
+        return errors
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,7 +243,7 @@ def partition_trend(
     y = np.where(known, values - observed[0], 0.0)
     prefix = [
         np.concatenate((np.zeros(1), np.cumsum(array)))
-        for array in (known, x * known, x * x * known, y, y * y, x * y)
+        for array in (known, x * known, y, x * x * known, x * y, y * y)
     ]
     returns = np.diff(values)
     returns = returns[np.isfinite(returns)]

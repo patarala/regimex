@@ -122,6 +122,25 @@ def test_multiscale_forest_separates_price_level_from_sustained_movement() -> No
             assert fit == pytest.approx(1)
 
 
+def test_shift_candidates_preserve_quantiles_jumps_and_earliest_ties() -> None:
+    np = pytest.importorskip("numpy")
+    from regimex.backends.multiscale_segments import _shift_candidates
+    from regimex.contracts import MAX_STEPS
+
+    rng = np.random.default_rng(22)
+    for size in (4, 5, 19, 20, 21, 22, 28, 97, 512, MAX_STEPS):
+        changes = rng.integers(-2, 3, size - 1).astype(float)
+        # A jump at either extreme leaves only one price on that side.
+        changes[0], changes[-1] = 100.0, -100.0
+        prices = np.cumsum(np.r_[0.0, changes])
+        quantiles = np.linspace(2, size - 2, min(17, size - 3)).round()
+        largest = np.argpartition(np.abs(changes), -min(4, len(changes)))[-4:] + 1
+        expected = np.unique(np.r_[quantiles, largest])
+        np.testing.assert_array_equal(
+            _shift_candidates(prices), expected[(expected >= 2) & (expected <= size - 2)]
+        )
+
+
 def test_multiscale_cuts_respect_missing_prices_and_the_shifted_grid() -> None:
     np = pytest.importorskip("numpy")
     from test_segmentation import experiment

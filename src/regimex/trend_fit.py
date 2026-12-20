@@ -19,7 +19,7 @@ from regimex.directions import (
     AutomaticPolicy,
     log_price_return,
 )
-from regimex.level_shift import center_level, supports_level_shift
+from regimex.price_fits import center_level, supports_level_shift
 
 type Floats = NDArray[np.float64]
 type Steps = NDArray[np.intp]
