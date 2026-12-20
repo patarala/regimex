@@ -148,7 +148,11 @@ def test_release_builds_installable_packages_with_stable_hashes(
         str(wheel),
         cwd=tmp_path,
     )
-    assert run(str(python), "-m", "regimex", cwd=tmp_path).stdout.strip() == "installed-release-ok"
+    # A caller's checkout can shadow the installed wheel even in a fresh venv.
+    with monkeypatch.context() as environment_vars:
+        environment_vars.setenv("PYTHONPATH", str(BUILDER.parents[1] / "src"))
+        installed = run(str(python), "-I", "-m", "regimex", cwd=tmp_path)
+    assert installed.stdout.strip() == "installed-release-ok"
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     (tmp_path / ".gitignore").write_text("*.py\n")

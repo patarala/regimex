@@ -30,6 +30,7 @@ case "${1:-}" in
         uv pip install --python "$work/venv/bin/python" --no-deps "$work"/dist/*.whl
         source_root=$PWD
         cd "$work"
+        unset PYTHONPATH PYTHONHOME
         venv/bin/regimex --help
         venv/bin/regimex --version
         venv/bin/python -I -m regimex --version
