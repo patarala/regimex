@@ -125,7 +125,7 @@ strict = true
 warn_unreachable = true
 mypy_path = ["scripts"]
 files = [
-  "src", "tests", "scripts/ci", "scripts/build_release.py",
+  "src", "tests", "scripts/ci", "scripts/build_release.py", "scripts/locate.py",
   "scripts/release_*.py", "scripts/load_*.py", "scripts/evaluation_receipts.py",
 ]
 

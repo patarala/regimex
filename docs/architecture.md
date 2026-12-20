@@ -56,23 +56,54 @@ the report stays unpublished.
 
 ## Where to find the code
 
-Paths below are relative to `src/regimex/`.
+Follow a row from the entry point to the workflow and its first regression test.
+For an exact URL, CLI command or architecture ID, [look up the handler](development.md#look-up-an-entry-point).
+The [check guide](development.md#checks-by-change) covers dependencies, live
+services, browser tests and proofs.
 
-| Area | Code | Responsibility |
+### Browser and reports
+
+| Change | Start here | Check |
 | --- | --- | --- |
-| Browser | `web/` | Analysis, model training and integration connection management |
-| HTTP | `api.py`, `api_workspace.py`, `auth_api.py`, `admin_api.py`, `benchmark_api.py`, `integration_api.py`, `deletion_api.py` | Authenticate requests, validate inputs and call application workflows |
-| Shared HTTP contracts | `http_json.py`, `api_operations.py` | Parse strict JSON request bodies, describe them in OpenAPI and expose the same job representation across routes |
-| Workflows | `application/` | Check access, manage snapshots and jobs, train and publish model versions |
-| Persistence | `infrastructure/` | Database transactions, migrations, queue and object storage |
-| Workers | `service_worker.py`, `computation_worker.py` | Claim tasks, supervise child processes and recover unfinished work |
-| Administrative jobs | `application/admin_inputs.py`, `application/dataset_generation.py`, `application/admin_computation.py`, `application/admin_results.py` | Check private inputs, generate datasets and references, train or verify models, and check receipts before publication |
-| Scientific code | `model_registry.py`, `backends/`, `directions.py`, `segmentation.py`, `trend_partition.py`, `trend_fit.py`, `duration_decoder.py`, `evaluation.py` | Restore models, prepare features, decode predictions and measure quality |
-| Inputs and artifacts | `exports.py`, `data_catalog.py`, `model_bundles.py`, `analysis_result.py` | Validate exports, dataset membership, model bundles and saved predictions |
-| Generator | `market_sampling.py`, `market.py`, `order_book.py`, `market_journal.py`, `market_export.py` | Draw participant events, settle orders, record optional execution details and export observations |
-| Service reports | `application/report.py`, `application/analysis_comparison.py`, `templates/` | Render a single analysis or compare two completed analyses of the same saved snapshot |
-| Report directories | `visualization.py`, `comparison.py` | Render saved predictions across experiments or compare model evaluations |
-| Model evaluation | `evaluation.py`, `evaluation_contracts.py`, `score_contracts.py`, `infrastructure/evaluation_records.py` | Calculate metrics and check the evidence used for publication and comparison |
+| Sign-in, tabs and browser history | [Shell](../src/regimex/web/index.html) → [router](../src/regimex/web/app.js) → [sessions](../src/regimex/web/session.js) | [Startup and navigation](../tests/test_web_startup_browser.py) |
+| Upload, history and report selection | [Analyses](../src/regimex/web/analysis-workspace.js) → [experiments](../src/regimex/web/experiment-history.js) | [Analysis journeys](../tests/test_analysis_workspace_browser.py) |
+| Training forms, history and charts | [Training](../src/regimex/web/training.js) → [form](../src/regimex/web/training-form.js) or [metrics](../src/regimex/web/training-metrics.js) | [Runs](../tests/test_training_workspace_browser.py) · [Charts](../tests/test_training_chart_browser.py) |
+| Connections and keys | [Connections](../src/regimex/web/integrations.js) → [HTTP](../src/regimex/integration_api.py) | [Connection journeys](../tests/test_connection_workspace_browser.py) |
+| Saved analysis or comparison | [Renderer](../src/regimex/application/report.py) · [Comparison](../src/regimex/application/analysis_comparison.py) → [templates](../src/regimex/templates/) | [Analysis HTML](../tests/test_analysis_report.py) · [Offline browser](../tests/test_offline_report_browser.py) |
+| Offline report directories | [Direction reports](../src/regimex/visualization.py) · [Model comparisons](../src/regimex/comparison.py) | [Report navigation](../tests/test_offline_report_browser.py) |
+| Bundle or preview delivery | [Browser assets](../src/regimex/web/__init__.py) · [Rollup](../deploy/web/build.mjs) · [Plotly](../src/regimex/web/plotly-cache.js) | [Asset contract](../tests/test_web_assets.py) · [Workspace load](../scripts/load_workspace.js) |
+
+### Requests and jobs
+
+| Change | Start here | Check |
+| --- | --- | --- |
+| Request validation and intake | [API](../src/regimex/api.py) → [strict JSON](../src/regimex/http_json.py) → [service](../src/regimex/application/service.py) | [HTTP](../tests/test_api.py) · [Retries](../tests/test_intake_idempotency.py) |
+| Login, token or delegated access | [Sessions](../src/regimex/auth_api.py) → [authentication](../src/regimex/application/auth.py) · [delegated routes](../src/regimex/application/integration_access.py) | [Sessions](../tests/test_auth_sessions.py) · [Simulator](../tests/test_simulator_gateway_integration.py) |
+| Analysis attempt, cancellation and result | [Worker](../src/regimex/service_worker.py) → [supervision](../src/regimex/application/attempt_supervision.py) → [child](../src/regimex/application/analysis_computation.py) | [Lifecycle](../tests/test_service_workflow.py) · [Child process](../tests/test_analysis_process.py) |
+| Dataset, fit or evaluation job | [Admin API](../src/regimex/admin_api.py) → [input checks](../src/regimex/application/admin_inputs.py) → [compute](../src/regimex/application/admin_computation.py) → [verify](../src/regimex/application/admin_results.py) | [Worker](../tests/test_admin_worker.py) · [Lifecycle](../tests/test_admin_workflow.py) |
+| Offline fit in Training | [Terminal hook](../src/regimex/terminal_training.py) → [registration](../src/regimex/application/external_training.py) | [Terminal workflows](../tests/test_terminal_training.py) |
+| Training progress | [Progress relay](../src/regimex/application/training_progress.py) → [recorded metrics](../src/regimex/infrastructure/training_metrics.py) | [Relay](../tests/test_training_progress_relay.py) · [Persistence](../tests/test_training_metrics.py) |
+
+### Models and data
+
+| Change | Start here | Check |
+| --- | --- | --- |
+| Orders, fills and snapshots | [Market](../src/regimex/market.py) → [book](../src/regimex/order_book.py) → [settlement checks](../src/regimex/market_settlement.py) | [Fills](../tests/test_order_book.py) · [Settlement](../tests/test_generated_observations.py) · [Lean](../proofs/MarketShortcuts.lean) |
+| Export or reference sets | [Schemas](../schemas/) → [exports](../src/regimex/exports.py) → [catalog](../src/regimex/data_catalog.py) | [Exports](../tests/test_exports.py) · [Splits](../tests/test_data_catalog.py) |
+| Automatic directions | [Segmentation](../src/regimex/segmentation.py) → [partitioning](../src/regimex/trend_partition.py) → [fit](../src/regimex/trend_fit.py) | [Directions](../tests/test_segmentation.py) · [Cuts](../tests/test_trend_partition.py) · [Lean](../proofs/TrendFit.lean) |
+| Features, parameters or weights | [Registry](../src/regimex/model_registry.py) → [backends](../src/regimex/backends/) → [bundles](../src/regimex/model_bundles.py) | [Registry](../tests/test_model_registry.py) · [Bundle verification](../tests/test_model_bundles.py) |
+| Predict and decode | [Prediction inputs](../src/regimex/prediction_inputs.py) → [decoder](../src/regimex/duration_decoder.py) → [result](../src/regimex/analysis_result.py) | [Inputs](../tests/test_prediction_inputs.py) · [Path search](../tests/test_deterministic_decoding.py) |
+| Model selection and publication | [Evaluation](../src/regimex/evaluation.py) → [evidence](../src/regimex/evaluation_contracts.py) → [records](../src/regimex/infrastructure/evaluation_records.py) | [Scores](../tests/test_evaluation.py) · [Evidence](../tests/test_evaluation_contracts.py) · [Benchmark](../tests/test_benchmark_service.py) |
+
+### Storage and delivery
+
+| Change | Start here | Check |
+| --- | --- | --- |
+| Transactions and schema | [Database](../src/regimex/infrastructure/database.py) · [read sessions](../src/regimex/infrastructure/read_sessions.py) · [migrations](../src/regimex/infrastructure/migrations/) | [Queue](../tests/test_queue_transactions.py) · [Read pooling](../tests/test_database_read_pool.py) |
+| Capacity and cleanup | [Object store](../src/regimex/infrastructure/object_store.py) · [S3 reservations](../src/regimex/infrastructure/s3_coordination.py) · [deletion](../src/regimex/application/deletion.py) | [Quotas](../tests/test_storage_quotas.py) · [S3](../tests/test_s3_cluster.py) · [Deletion](../tests/test_resource_deletion.py) |
+| Backup and recovery | [CLI](../src/regimex/storage_cli.py) → [recovery](../src/regimex/application/recovery.py) | [Recovery](../tests/test_recovery.py) · [Compose restore](../tests/support/compose_service_smoke.py) |
+| Workload and concurrency | [Local stand](../scripts/load_stand.py) · [k6 journeys](../scripts/load_journeys.js) → [acceptance checks](../scripts/load_acceptances.py) | [Workload](../tests/test_load_journeys.py) · [HTTP admission](../tests/test_http_admission.py) |
+| CI and release | [Job selection](../scripts/ci/select_checks.py) · [packages](../scripts/build_release.py) · [images](../scripts/release_images.py) | [Scope](../tests/test_ci_scope.py) · [Archive](../tests/test_release_build.py) · [Registry](../tests/test_release_images.py) |
 
 ## Why the components are separate
 

@@ -30,6 +30,26 @@ them. Node.js runs only during the build. The source checkout and the
 standalone Python wheel serve individual modules. For Compose, follow the
 [component update procedure](deployment.md#update-individual-components).
 
+## Look up an entry point
+
+[`scripts/locate.py`](../scripts/locate.py) prints checkout paths and line
+numbers. Give it a method and path, a command name without arguments, or
+a built-in model ID.
+
+```sh
+uv run --locked --extra service python scripts/locate.py GET '/api/v1/training-runs/{run_id}/metrics'
+uv run --locked python scripts/locate.py regimex service connections key-revoke
+uv run --locked python scripts/locate.py model routed-experts
+```
+
+Omit the name after `model` or `regimex service` to list the choices.
+HTTP lookup assembles the routes with temporary local settings. It accepts
+path templates and concrete IDs, including delegated simulator routes and
+previews. Indented lines show direct calls on services captured by the
+handler. The lookup does not send a request, run a CLI action or load weights.
+Use the [code map](architecture.md#where-to-find-the-code) for related
+tests and downstream jobs.
+
 ## Checks by change
 
 | Change | What to run |

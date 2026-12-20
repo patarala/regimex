@@ -1,83 +1,60 @@
-# Regimex agent instructions
+# Regimex
 
-Check the current branch and diff before editing. Work on a topic branch and
-preserve unrelated edits. Use the Python and uv versions pinned in
-`.python-version` and `pyproject.toml`. Write code, comments and docs in English.
-Use comments to explain constraints such as why an upload must finish before
-its database transaction commits.
+Check `git status -sb`, `git diff` and `git diff --cached` before editing. Work on a topic branch,
+preserve unrelated changes and write code, comments and docs in English.
+Run commands from the repository root with the pinned Python and uv versions.
 
-## Where to make the change
+## Find the change
 
-- Keep HTTP and CLI handlers thin. Put workflows in `src/regimex/application/`,
-  SQL and object storage in `src/regimex/infrastructure/`, and browser controls
-  in `src/regimex/web/`. For report rendering and worker entry points, see the
-  [code map](docs/architecture.md#where-to-find-the-code).
-- Put model-specific preparation, training and weight codecs in `src/regimex/backends/`.
-  Pass data and configuration to scientific functions explicitly. Keep CLI
-  startup and backend discovery usable without NumPy, Torch or Plotly. Keep
-  scientific dependencies in `ml`, plotting in `viz` and test tools in development
-  groups. Preserve the explicit CPU index for PyTorch.
-- Keep credentials and runtime data in `var/`, generated release assets in
-  `release/`, and both out of Git and the container build context. Use small,
-  intentional fixtures in `tests/`.
+Use the [code and test map](docs/architecture.md#where-to-find-the-code).
+Jump to [browser and reports](docs/architecture.md#browser-and-reports),
+[requests and jobs](docs/architecture.md#requests-and-jobs),
+[models and data](docs/architecture.md#models-and-data) or
+[storage and delivery](docs/architecture.md#storage-and-delivery).
 
-## Contracts to preserve
+Find the actual handler, CLI callback or model factory without starting a service.
 
-- **Observations and simulation.** Preserve the original time grid and complete
-  interval coverage. Distinguish missing values from observed zeros, and keep
-  direction, activity, variability and availability separate. Omit jump-event
-  annotations. Preserve price/time priority, partial fills, reservations and
-  shared quote balances. [Models and interval semantics](docs/models.md)
-- **Training and inference.** Split by whole experiment or seed group before
-  windowing. Fit preprocessing on training data only. Select settings by decoded
-  validation interval macro-F1. For the mixed protocol, weight exchange and
-  controlled-drift macro-F1 equally. Freeze choices before opening the final benchmark
-  and use a fresh benchmark for further selection. At inference load only
-  trusted installed backends, verify the bundle's codec and class order, and
-  restore both weights and preprocessing. Keep labels, reference boundaries,
-  seeds and generator settings out of prediction inputs. [Evaluation protocol and results](docs/quality.md)
-- **Terminal workflows.** Keep local fits runnable offline. When a fit writes
-  a verified bundle, use the shared optional registration hook to make its
-  settings and evidence available in Training. Record the submission channel on
-  the original operation. Only a known command name belongs in its metadata.
-  [Terminal and browser runs](docs/cli.md#find-a-run-started-in-the-terminal)
-- **Jobs.** Pin the model version at intake. Commit the operation and queue task
-  together. Scope idempotency by owner and operation. Renew the lease during
-  I/O, verify output objects before publication, and check the attempt token and
-  cancellation state in the transaction that publishes the result.
-  [Analysis lifecycle](docs/architecture.md#from-upload-to-report)
-- **Access and storage.** Enforce owner, source and run checks on resources and
-  downloads. Keep integration keys on the backend and preserve session and CSRF
-  checks. Preserve digest-bound JSON numbers. Check references and exact object
-  generations before cleanup. Block readiness and intake during a partial restore.
-  In multi-node S3 mode, reserve capacity before the provider upload and retain
-  the reservation across an ambiguous response or loss of the database session.
-  [Integration contract](docs/integration.md) · [Storage and recovery](docs/storage.md)
+```sh
+uv run --locked --extra service python scripts/locate.py GET /api/v1/workspace
+uv run --locked python scripts/locate.py regimex service worker
+uv run --locked python scripts/locate.py model segment-moe
+```
 
-## Verify the change
+## Boundaries
 
-Start with the affected test file. For example, after a TCN backend change run
-`uv run --locked --extra ml pytest tests/test_tcn_backend.py`. For documentation,
-check changed links and headings, run changed command examples where possible,
-and verify model settings against the backend or the named release bundle.
-Report benchmark scores with the fitted model, evaluation population and split.
-Point readers to the service for the active version and its recorded evaluation.
-For a reproduction command that checks a digest, verify it against the
-specified source revision, bundle and input files. A rebuild from the current
-checkout can have a different manifest even when the weights match.
+- Keep HTTP and CLI adapters thin. Put workflows in `application/`, SQL and
+  object storage in `infrastructure/`, browser controls in `web/` and model
+  implementations in `backends/` under `src/regimex/`. Keep CLI startup and
+  discovery usable without scientific or plotting dependencies. Preserve
+  the CPU PyTorch index and the `ml` and `viz` extras.
+- [Simulation](docs/models.md) preserves time, missing values versus zero,
+  price/time priority, partial fills and shared reserves. Keep direction,
+  activity, variability and availability separate. Omit jump events.
+- [Training](docs/quality.md) splits whole experiments before windowing.
+  Fit preprocessing on training data only. Select on decoded validation
+  interval macro-F1 with equal population weights for mixed data. Freeze
+  choices before opening a fresh final benchmark. Never pass labels, seeds
+  or generation settings to a predictor. Load only trusted installed
+  backends and verify weights, codec, class order and preprocessing.
+  Keep [offline fits and optional registration](docs/cli.md#find-a-run-started-in-the-terminal).
+  Store only the submission channel and known command name as provenance.
+- [Jobs](docs/architecture.md#from-upload-to-report) pin the model and commit
+  intake and enqueue together. Scope retries to owner and operation, renew
+  leases during I/O and verify outputs. Recheck attempt and cancellation
+  in the publishing transaction.
+- Preserve [ownership, source, run and session checks](docs/integration.md)
+  and [storage guarantees](docs/storage.md). Keep digest-bound numbers exact.
+  Reserve before S3 uploads and retain reservations on ambiguous writes. Match references
+  and generations during cleanup. Block intake during partial restores.
+  Keep secrets and runtime data in `var/` and generated assets in `release/`.
+  Neither directory belongs in Git or the container context.
 
-When changing an algorithm covered by [a Lean proof](docs/development.md#check-an-algorithm-proof),
-check that its assumptions still match the implementation. Run `sh proofs/check.sh`
-and the corresponding Python tests.
+## Verify
 
-For changes to the analysis API or export format, check the consumers listed
-in the [development guide](docs/development.md#checks-by-change). Update the
-contract examples, affected tests, k6 assertions and simulator adapter wherever
-their behavior changes.
-
-Use the [development guide](docs/development.md) for local checks and the full CI
-setup. Report any skipped integrations. When editing the [CI workflow](.github/workflows/ci.yml),
-pin actions to reviewed commit SHAs and keep permissions read-only.
-
-For a release, choose the timing and version and follow the
-[candidate review](docs/releasing.md#review-a-candidate-before-publishing).
+Start with the mapped test and follow [checks by change](docs/development.md#checks-by-change).
+Report skipped integrations. Give the model, population and split for scores.
+For a proof-backed change check assumptions,
+run the Python regression and `sh proofs/check.sh`. For API or export changes
+check the simulator adapter, examples and k6. Keep CI read-only with pinned
+actions. Follow [candidate review](docs/releasing.md#review-a-candidate-before-publishing)
+before merging or tagging a release.

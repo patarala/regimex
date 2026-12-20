@@ -107,7 +107,7 @@ def create_benchmark_service(
     )
 
 
-def create_app() -> FastAPI:
+def create_app(*, settings: ServiceSettings | None = None) -> FastAPI:
     """Uvicorn factory: construction is lightweight and never auto-migrates."""
     from regimex.api import create_app as api_factory
     from regimex.application.auth import AuthService
@@ -117,7 +117,8 @@ def create_app() -> FastAPI:
     from regimex.infrastructure.deletion_repository import DeletionRepository
     from regimex.service_logging import install_http_logging, service_logging
 
-    settings = ServiceSettings.from_env()
+    if settings is None:
+        settings = ServiceSettings.from_env()
     analysis = create_service(settings)
     administration = create_admin_service(settings, analysis)
 
