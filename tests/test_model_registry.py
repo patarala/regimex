@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from pydantic import ConfigDict, JsonValue, ValidationError
+from support.architectures import descriptor_fixture
 
 from regimex.contracts import StrictModel
 from regimex.model_registry import (
@@ -138,19 +139,6 @@ def test_read_inference_runtime_rejects_a_fifo_without_a_writer(tmp_path: Path) 
     assert "Inference runtime JSON must be a regular file" in result.stderr
 
 
-def changed_descriptor(**changes: Any) -> ArchitectureDescriptor:
-    values = baseline_descriptor().model_dump()
-    values["parameters_model"] = LogisticParameters
-    values.update(
-        backend_factory=None,
-        worker_probe=None,
-        inference_probe=None,
-        unavailable_reason="fixture unavailable",
-    )
-    values.update(changes)
-    return ArchitectureDescriptor.model_validate(values)
-
-
 def test_real_entry_point_discovery_is_lazy(installed_plugin: Path) -> None:
     registry = ArchitectureRegistry.discover()
     descriptor = registry.get("test-json")
@@ -170,7 +158,7 @@ def test_segment_moe_lists_one_descriptor_and_resolves_archived_runs() -> None:
     assert configured_parameter_count("persistence", parameters) == 1017
     assert configured_parameter_count("segment-moe", parameters) == 1017
     with pytest.raises(RegistryError, match="reserved historical architecture ID"):
-        ArchitectureRegistry((changed_descriptor(architecture_id="persistence"),))
+        ArchitectureRegistry((descriptor_fixture(architecture_id="persistence"),))
 
 
 def test_worker_probe_and_lazy_factory(installed_plugin: Path) -> None:
@@ -193,7 +181,7 @@ def test_worker_probe_and_lazy_factory(installed_plugin: Path) -> None:
 def test_archived_model_reports_current_architecture_in_worker_errors() -> None:
     with pytest.raises(RegistryError, match="unknown installed architecture 'segment-moe'"):
         ArchitectureRegistry(()).get("persistence")
-    unavailable = ArchitectureRegistry((changed_descriptor(architecture_id="segment-moe"),))
+    unavailable = ArchitectureRegistry((descriptor_fixture(architecture_id="segment-moe"),))
     with pytest.raises(RegistryError, match="architecture 'segment-moe' is unavailable"):
         unavailable.load_backend_factory_on_worker(
             "persistence", InferenceRuntime(), worker_id="test"
@@ -291,7 +279,7 @@ def test_import_failure_is_an_explicit_discovery_error(installed_plugin: Path) -
 )
 def test_invalid_descriptor_contracts(changes: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
-        changed_descriptor(**changes)
+        descriptor_fixture(**changes)
 
 
 @pytest.mark.parametrize("modules", [("numpy", "numpy"), ("undeclared",)])
@@ -299,7 +287,7 @@ def test_inference_dependencies_must_be_a_subset_without_repeats(
     modules: tuple[str, ...],
 ) -> None:
     with pytest.raises(ValidationError, match="inference dependencies"):
-        changed_descriptor(
+        descriptor_fixture(
             unavailable_reason=None,
             backend_factory="json:JSONDecoder",
             worker_probe="json:JSONDecoder",
@@ -308,7 +296,7 @@ def test_inference_dependencies_must_be_a_subset_without_repeats(
 
 
 def test_failed_inference_probe_never_falls_back_to_training_probe(installed_plugin: Path) -> None:
-    descriptor = changed_descriptor(
+    descriptor = descriptor_fixture(
         unavailable_reason=None,
         dependency_modules=("json",),
         backend_factory="json:JSONDecoder",
@@ -330,7 +318,7 @@ def test_parameter_schemas_cannot_relax_strict_validation() -> None:
         model_config = ConfigDict(extra="ignore")
 
     with pytest.raises(ValidationError, match="parameter schemas must forbid extras"):
-        changed_descriptor(parameters_model=LenientParameters)
+        descriptor_fixture(parameters_model=LenientParameters)
 
 
 def test_registry_revalidates_constructed_descriptors() -> None:
@@ -471,7 +459,7 @@ def test_descriptor_checks_native_training_restrictions_before_fitting() -> None
 
 
 def test_plugin_seed_limit_is_advertised_and_enforced() -> None:
-    descriptor = changed_descriptor(architecture_id="test-search", max_training_seeds=3)
+    descriptor = descriptor_fixture(architecture_id="test-search", max_training_seeds=3)
     assert descriptor.describe().max_training_seeds == 3
     assert descriptor.describe(max_training_seeds=2).max_training_seeds == 2
     descriptor.validate_training_policy(TrainingPolicy(optimizer="lbfgs", seeds=(1, 2, 3)))

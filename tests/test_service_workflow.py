@@ -24,6 +24,7 @@ from uuid import uuid4
 
 import pytest
 from pydantic import SecretStr
+from support.architectures import descriptor_fixture
 
 np = pytest.importorskip("numpy")
 pytest.importorskip("sklearn")
@@ -1350,12 +1351,8 @@ def test_unavailable_worker_model_and_cache_budget_fail_explicitly(
     published_model(service, tmp_path)
     owner = principal(service.repository)
     snapshot = service.create_snapshot(owner, source(2008).export)
-    unavailable = baseline_descriptor().model_copy(
-        update={
-            "backend_factory": None,
-            "worker_probe": None,
-            "unavailable_reason": "The required isolated computation runtime is unavailable.",
-        }
+    unavailable = descriptor_fixture(
+        unavailable_reason="The required isolated computation runtime is unavailable."
     )
     service.registry = ArchitectureRegistry((unavailable,))
     queued = service.submit_analysis(owner, snapshot.snapshot_id, idempotency_key="unavailable")
