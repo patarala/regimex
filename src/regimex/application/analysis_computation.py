@@ -188,10 +188,12 @@ def compute(
     if resident is None:
         resident = ResidentPredictor()
     descriptor = resident.registry.get(model.architecture_id)
-    if (
-        descriptor.model_dump(mode="json") != payload["descriptor"]
-        or descriptor.parameters_model.model_json_schema() != payload["parameter_schema"]
-    ):
+    configured = (payload["descriptor"], payload["parameter_schema"])
+    installed = (
+        descriptor.model_dump(mode="json"),
+        descriptor.parameters_model.model_json_schema(),
+    )
+    if json_bytes(configured) != json_bytes(installed):
         raise RegistryError("installed child metadata differs from the configured worker")
     descriptor.validate_observation_fields(export.capabilities.observation_fields())
     load_started = time.perf_counter_ns()

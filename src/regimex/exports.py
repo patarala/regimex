@@ -396,8 +396,11 @@ class SnapshotEncoding:
 def export_content_sha256(
     payload: ExportPayloadV2, *, encoding: SnapshotEncoding | None = None
 ) -> str:
-    """Hash validated JSON-mode content and optionally retain its stored representation."""
-    content = payload.model_dump(mode="json", exclude={"content_sha256"})
+    """Hash the export fields and optionally retain their canonical representation."""
+    # A predictor receives the typed rows. If it changes an integer to True,
+    # Pydantic's JSON mode can convert it back to 1 before the integrity check.
+    # The canonical encoder accepts the native tuples and preserves scalar types.
+    content = payload.model_dump(exclude={"content_sha256"}, warnings="error")
     if encoding is not None:
         return encoding.digest(content)
     return hashlib.sha256(json_fragment(content)).hexdigest()

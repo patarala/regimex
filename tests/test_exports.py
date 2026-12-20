@@ -16,6 +16,7 @@ from regimex.exports import (
     ExportV2,
     ModelTimeGrid,
     decimal_places,
+    export_content_sha256,
     load_export_v2,
     parse_export_v2,
     parse_snapshot_upload,
@@ -100,6 +101,15 @@ def payload() -> dict[str, Any]:
 
 def validated(data: dict[str, Any]) -> ExportPayloadV2:
     return ExportPayloadV2.model_validate_json(json.dumps(data))
+
+
+def test_snapshot_digest_cannot_coerce_a_modified_step_to_the_original_integer() -> None:
+    snapshot = seal_export(validated(payload()))
+    first, second = snapshot.observations
+    modified = second.model_copy(update={"step": True})
+    changed = snapshot.model_copy(update={"observations": (first, modified)})
+    assert changed.content_sha256 == snapshot.content_sha256
+    assert export_content_sha256(changed) != snapshot.content_sha256
 
 
 def test_upload_stores_the_same_canonical_bytes_that_its_content_hash_describes() -> None:

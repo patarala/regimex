@@ -1206,8 +1206,48 @@ def test_child_checks_the_materialized_snapshot_even_when_json_values_match(
         compute({"snapshot": snapshot.model_dump(mode="json")}, tmp_path)
 
 
+@pytest.mark.parametrize(
+    ("section", "field", "value"),
+    [("descriptor", "max_training_seeds", True), ("parameter_schema", "additionalProperties", 0)],
+)
+def test_analysis_child_compares_the_type_of_each_backend_setting(
+    service: AnalysisService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    section: str,
+    field: str,
+    value: int | bool,
+) -> None:
+    from regimex.application.analysis_computation import compute
+    from regimex.model_registry import RegistryError
+
+    published_model(service, tmp_path)
+    owner = principal(service.repository)
+    snapshot = service.create_snapshot(owner, source(2007).export)
+    queued = service.submit_analysis(owner, snapshot.snapshot_id, idempotency_key="wrong-contract")
+    rejected = False
+
+    def run_child(payload: dict[str, Any], root: Path, **kwargs: object) -> dict[str, Any]:
+        nonlocal rejected
+        original = payload[section][field]
+        assert original == value and type(original) is not type(value)
+        payload[section][field] = value
+        try:
+            return compute(payload, root)
+        except RegistryError:
+            rejected = True
+            assert not (root / "analysis-result.json").exists()
+            raise
+
+    monkeypatch.setattr(analysis_worker, "supervise_child", run_child)
+    terminal = service.run_analysis(queued.operation.operation_id)
+    assert rejected
+    assert terminal is not None and terminal.state == "failed"
+
+
+@pytest.mark.parametrize("damage", ["price", "boolean_step"])
 def test_backend_cannot_publish_after_changing_the_verified_snapshot(
-    service: AnalysisService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    service: AnalysisService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
 ) -> None:
     from regimex.application.analysis_computation import compute
     from regimex.backends.baseline import BaselinePredictor
@@ -1225,8 +1265,14 @@ def test_backend_cannot_publish_after_changing_the_verified_snapshot(
         predictor: BaselinePredictor, inputs: ObservationInputs, *, runtime: InferenceRuntime
     ) -> DoubleArray:
         probabilities = predict(predictor, inputs, runtime=runtime)
-        instrument = inputs.instruments[0]
-        object.__setattr__(instrument, "initial_price", instrument.initial_price + 1)
+        if damage == "boolean_step":
+            # JSON-mode export serialization can coerce a copied True back to 1.
+            row = inputs.observations[0][1]
+            assert row.step == 1
+            object.__setattr__(row, "step", True)
+        else:
+            instrument = inputs.instruments[0]
+            object.__setattr__(instrument, "initial_price", instrument.initial_price + 1)
         return probabilities
 
     def run_child(payload: dict[str, Any], root: Path, **kwargs: object) -> dict[str, Any]:
