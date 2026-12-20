@@ -506,7 +506,11 @@ local cache and defaults to 512 MiB.
 
 Regimex discovers trusted backends through the `regimex.models` entry point.
 The API reads their descriptors. Workers load the scientific libraries and
-check device support. The packaged backends run on CPU.
+check device support. The packaged backends run on CPU and use the `ml` extra.
+By default a backend runs the same check for fitting and prediction. A backend
+can declare an `inference_probe` with the subset of dependencies its saved
+predictor needs. The baseline, adaptive forest and routed model use this path
+to load numeric weights without importing scikit-learn during analysis.
 
 Each bundle contains weights, preprocessing, configuration, class order,
 validation evidence and training history. At the end of training Regimex

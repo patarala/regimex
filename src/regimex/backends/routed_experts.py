@@ -23,7 +23,13 @@ from regimex.backends.routed_forest import (
 from regimex.backends.routed_residual import ResidualCorrection
 from regimex.backends.segment_moe import BlockScale, SegmentTable
 from regimex.backends.segment_moe_features import segment_features_from_blocks
-from regimex.backends.segment_moe_layout import BLOCK_FEATURE_COUNT, GATE_WIDTH, NEIGHBOR_RADIUS
+from regimex.backends.segment_moe_layout import (
+    BLOCK_FEATURE_COUNT,
+    CONTEXT_LENGTH,
+    GATE_WIDTH,
+    NEIGHBOR_RADIUS,
+    SEGMENT_FEATURE_COUNT,
+)
 from regimex.backends.segment_moe_network import AccumulationExpert, ContextExpert
 from regimex.backends.tcn import prepare_observations
 from regimex.backends.tcn_layout import DEFAULT_DILATIONS, TEMPORAL_NAMES
@@ -320,10 +326,20 @@ def create_backend() -> RoutedExpertsBackend:
     return RoutedExpertsBackend()
 
 
-def probe_runtime(device: str) -> None:
-    from sklearn.ensemble import ExtraTreesRegressor  # type: ignore[import-untyped]
-
+def probe_inference(device: str) -> None:
     from regimex.backends.tcn import probe_runtime as probe_tcn
 
     probe_tcn(device)
+    with torch.random.fork_rng(devices=[]), torch.inference_mode():
+        probabilities = SegmentExperts().eval()(
+            torch.zeros(1, CONTEXT_LENGTH, SEGMENT_FEATURE_COUNT),
+            torch.zeros(1, BLOCK_FEATURE_COUNT),
+        )
+        probabilities_valid(probabilities.double().numpy(), 1)
+
+
+def probe_runtime(device: str) -> None:
+    from sklearn.ensemble import ExtraTreesRegressor  # type: ignore[import-untyped]
+
+    probe_inference(device)
     ExtraTreesRegressor(n_estimators=1, n_jobs=1)

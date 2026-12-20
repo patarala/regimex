@@ -558,13 +558,21 @@ def create_backend() -> BaselineBackend:
     return BaselineBackend()
 
 
-def probe_runtime(device: str) -> None:
-    """Exercise actual numeric dependencies without fitting or global changes."""
-    from sklearn.linear_model import LogisticRegression  # type: ignore[import-untyped]
+def probe_inference(device: str) -> None:
     from threadpoolctl import threadpool_info
 
     if device != "cpu":
         raise ValueError("baseline supports CPU execution only")
+    threadpool_info()
+    if not np.array_equal(np.eye(2) @ np.ones(2), np.ones(2)):
+        raise ValueError("baseline CPU matrix operation failed")
+
+
+def probe_runtime(device: str) -> None:
+    """Exercise actual numeric dependencies without fitting or global changes."""
+    from sklearn.linear_model import LogisticRegression  # type: ignore[import-untyped]
+
+    probe_inference(device)
     estimator = LogisticRegression(solver="lbfgs")
     estimator.classes_ = np.arange(len(DIRECTION_NAMES))
     estimator.coef_ = np.zeros((len(DIRECTION_NAMES), 2))
@@ -573,6 +581,3 @@ def probe_runtime(device: str) -> None:
     probabilities = estimator.predict_proba(np.zeros((1, 2)))
     if not np.allclose(probabilities, np.full((1, len(DIRECTION_NAMES)), 1 / 3)):
         raise ValueError("baseline logistic numeric runtime is incompatible")
-    threadpool_info()
-    if not np.array_equal(np.eye(2) @ np.ones(2), np.ones(2)):
-        raise ValueError("baseline CPU matrix operation failed")

@@ -586,9 +586,9 @@ class BlockScientificTraining(importlib.abc.MetaPathFinder):
             raise AssertionError('inference imported a training runtime: ' + fullname)
 sys.meta_path.insert(0, BlockScientificTraining())
 import numpy as np
-from regimex.backends.baseline import BaselineBackend
+from regimex.application.analysis_computation import restore_bundle
 from regimex.features import Preprocessor
-from regimex.model_registry import InferenceRuntime
+from regimex.model_registry import ArchitectureRegistry, InferenceRuntime, baseline_descriptor
 from regimex.model_contracts import ObservationInputs
 from regimex.prediction_inputs import PredictionSequenceInfo
 from regimex.exports import ExportObservation, ModelTimeGrid, ExportInstrument
@@ -606,8 +606,9 @@ inputs = ObservationInputs(
     tuple(ModelTimeGrid.model_validate(item) for item in data['time_grids']),
     tuple(ExportInstrument.model_validate(item) for item in data['instruments']),
 )
-predictor = BaselineBackend().load_bundle(
-    root / 'bundle', manifest_sha256=sys.argv[2], runtime=InferenceRuntime()
+predictor, _ = restore_bundle(
+    root / 'bundle', sys.argv[2], 'fixture-baseline', 'baseline', InferenceRuntime(),
+    ArchitectureRegistry((baseline_descriptor(),)), worker_id='analysis'
 )
 np.save(
     root / 'probabilities.npy', predictor.predict(inputs, runtime=InferenceRuntime(threads=1)),

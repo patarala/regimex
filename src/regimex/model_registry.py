@@ -378,6 +378,15 @@ class ArchitectureInfo(StrictModel):
     availability_reason: str | None
 
 
+class InferenceProbe(StrictModel):
+    """Dependencies and execution check for a restored numeric model."""
+
+    model_config = ConfigDict(revalidate_instances="always")
+
+    dependency_modules: tuple[ModuleName, ...]
+    probe: FactoryReference
+
+
 class ArchitectureDescriptor(StrictModel):
     """Trusted Python descriptor; its factories must remain cheap to import.
 
@@ -411,6 +420,7 @@ class ArchitectureDescriptor(StrictModel):
     dependency_modules: tuple[ModuleName, ...] = ()
     backend_factory: FactoryReference | None = None
     worker_probe: FactoryReference | None = None
+    inference_probe: InferenceProbe | None = None
     unavailable_reason: Annotated[str, Field(min_length=1)] | None = None
 
     @model_validator(mode="after")
@@ -442,6 +452,16 @@ class ArchitectureDescriptor(StrictModel):
                 raise ValueError("an unavailable adapter needs a reason and cannot declare a probe")
         elif self.worker_probe is None or self.unavailable_reason is not None:
             raise ValueError("an adapter factory needs a worker probe and no unavailable reason")
+        if self.inference_probe is not None:
+            if self.backend_factory is None:
+                raise ValueError("an unavailable adapter cannot declare an inference probe")
+            modules = self.inference_probe.dependency_modules
+            if len(set(modules)) != len(modules) or not set(modules).issubset(
+                self.dependency_modules
+            ):
+                raise ValueError(
+                    "inference dependencies must be unique declared worker dependencies"
+                )
         return self
 
     def validate_parameters(self, values: dict[str, JsonValue]) -> StrictModel:
@@ -614,7 +634,12 @@ class ArchitectureRegistry:
             assert descriptor.unavailable_reason is not None
             reasons.append(descriptor.unavailable_reason)
         else:
-            for module_name in descriptor.dependency_modules:
+            modules = descriptor.dependency_modules
+            probe_reference = descriptor.worker_probe
+            if isinstance(runtime, InferenceRuntime) and descriptor.inference_probe is not None:
+                modules = descriptor.inference_probe.dependency_modules
+                probe_reference = descriptor.inference_probe.probe
+            for module_name in modules:
                 checked.append(module_name)
                 try:
                     importlib.import_module(module_name)
@@ -624,8 +649,8 @@ class ArchitectureRegistry:
             if not reasons:
                 try:
                     factory = _load_callable(descriptor.backend_factory)
-                    assert descriptor.worker_probe is not None
-                    probe = _load_callable(descriptor.worker_probe)
+                    assert probe_reference is not None
+                    probe = _load_callable(probe_reference)
                     if probe(runtime.device) is not None:
                         raise RegistryError("worker runtime probes must return None on success")
                 except Exception as exc:
@@ -684,6 +709,9 @@ def adaptive_descriptor() -> ArchitectureDescriptor:
         dependency_modules=("numpy", "sklearn"),
         backend_factory="regimex.backends.adaptive:create_backend",
         worker_probe="regimex.backends.adaptive:probe_runtime",
+        inference_probe=InferenceProbe(
+            dependency_modules=("numpy",), probe="regimex.backends.adaptive:probe_inference"
+        ),
     )
 
 
@@ -704,6 +732,10 @@ def baseline_descriptor() -> ArchitectureDescriptor:
         dependency_modules=("numpy", "sklearn", "threadpoolctl"),
         backend_factory="regimex.backends.baseline:create_backend",
         worker_probe="regimex.backends.baseline:probe_runtime",
+        inference_probe=InferenceProbe(
+            dependency_modules=("numpy", "threadpoolctl"),
+            probe="regimex.backends.baseline:probe_inference",
+        ),
     )
 
 
@@ -792,4 +824,8 @@ def routed_experts_descriptor() -> ArchitectureDescriptor:
         dependency_modules=("numpy", "torch", "sklearn", "threadpoolctl"),
         backend_factory="regimex.backends.routed_experts:create_backend",
         worker_probe="regimex.backends.routed_experts:probe_runtime",
+        inference_probe=InferenceProbe(
+            dependency_modules=("numpy", "torch"),
+            probe="regimex.backends.routed_experts:probe_inference",
+        ),
     )

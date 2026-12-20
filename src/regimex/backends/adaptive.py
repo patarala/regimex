@@ -567,13 +567,10 @@ def create_backend() -> AdaptiveBackend:
     return AdaptiveBackend()
 
 
-def probe_runtime(device: str) -> None:
-    """Import the compiled tree estimator and traverse a known tree without fitting."""
-    from sklearn.ensemble import ExtraTreesClassifier  # type: ignore[import-untyped]
-
+def probe_inference(device: str) -> None:
+    """Traverse a known tree with the same numeric codec as a published forest."""
     if device != "cpu":
         raise ValueError("adaptive supports CPU execution only")
-    ExtraTreesClassifier(n_estimators=1, n_jobs=1)
     model = DirectionContextModel(
         np.array([0]),
         np.array([[1, 2], [-1, -1], [-1, -1]]),
@@ -585,3 +582,10 @@ def probe_runtime(device: str) -> None:
     values[0, 0] = -1
     if not np.array_equal(model.predict(values), model.votes[1:]):
         raise ValueError("adaptive CPU tree traversal failed")
+
+
+def probe_runtime(device: str) -> None:
+    from sklearn.ensemble import ExtraTreesClassifier  # type: ignore[import-untyped]
+
+    probe_inference(device)
+    ExtraTreesClassifier(n_estimators=1, n_jobs=1)

@@ -31,6 +31,7 @@ from regimex.model_registry import (
     baseline_descriptor,
     configured_parameter_count,
     read_inference_runtime,
+    routed_experts_descriptor,
     segment_moe_descriptor,
     tcn_descriptor,
 )
@@ -140,7 +141,12 @@ def test_read_inference_runtime_rejects_a_fifo_without_a_writer(tmp_path: Path) 
 def changed_descriptor(**changes: Any) -> ArchitectureDescriptor:
     values = baseline_descriptor().model_dump()
     values["parameters_model"] = LogisticParameters
-    values.update(backend_factory=None, worker_probe=None, unavailable_reason="fixture unavailable")
+    values.update(
+        backend_factory=None,
+        worker_probe=None,
+        inference_probe=None,
+        unavailable_reason="fixture unavailable",
+    )
     values.update(changes)
     return ArchitectureDescriptor.model_validate(values)
 
@@ -279,12 +285,44 @@ def test_import_failure_is_an_explicit_discovery_error(installed_plugin: Path) -
         {"backend_factory": "uploaded_code()"},
         {"backend_factory": "json:JSONDecoder", "unavailable_reason": None},
         {"worker_probe": "json:JSONDecoder"},
+        {"inference_probe": {"dependency_modules": (), "probe": "json:JSONDecoder"}},
         {"unavailable_reason": None},
     ],
 )
 def test_invalid_descriptor_contracts(changes: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         changed_descriptor(**changes)
+
+
+@pytest.mark.parametrize("modules", [("numpy", "numpy"), ("undeclared",)])
+def test_inference_dependencies_must_be_a_subset_without_repeats(
+    modules: tuple[str, ...],
+) -> None:
+    with pytest.raises(ValidationError, match="inference dependencies"):
+        changed_descriptor(
+            unavailable_reason=None,
+            backend_factory="json:JSONDecoder",
+            worker_probe="json:JSONDecoder",
+            inference_probe={"dependency_modules": modules, "probe": "json:JSONDecoder"},
+        )
+
+
+def test_failed_inference_probe_never_falls_back_to_training_probe(installed_plugin: Path) -> None:
+    descriptor = changed_descriptor(
+        unavailable_reason=None,
+        dependency_modules=("json",),
+        backend_factory="json:JSONDecoder",
+        worker_probe="regimex_test_plugin:probe",
+        inference_probe={"dependency_modules": ("json",), "probe": "json:loads"},
+    )
+    registry = ArchitectureRegistry((descriptor,))
+    with pytest.raises(RegistryError, match="backend runtime check failed"):
+        registry.load_backend_factory_on_worker(
+            "baseline", InferenceRuntime(), worker_id="analysis"
+        )
+    assert import_module("regimex_test_plugin").probe_calls == []
+    registry.load_backend_factory_on_worker("baseline", TrainingRuntime(), worker_id="training")
+    assert import_module("regimex_test_plugin").probe_calls == ["cpu"]
 
 
 def test_parameter_schemas_cannot_relax_strict_validation() -> None:
@@ -340,6 +378,33 @@ def test_baseline_factory_is_executable_only_after_worker_probe() -> None:
     backend = registry.load_backend_factory_on_worker("baseline", runtime, worker_id="test")()
     assert isinstance(backend, ModelBackend)
     assert backend.architecture_id == "baseline"
+
+
+@pytest.mark.parametrize(
+    ("name", "modules"),
+    [
+        ("baseline", ("numpy", "threadpoolctl")),
+        ("adaptive", ("numpy",)),
+        ("routed-experts", ("numpy", "torch")),
+    ],
+)
+def test_saved_weights_do_not_require_the_estimator_used_for_fitting(
+    name: str, modules: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for module in modules:
+        pytest.importorskip(module)
+    for module in ("sklearn", "sklearn.ensemble", "sklearn.linear_model"):
+        monkeypatch.setitem(sys.modules, module, None)
+    registry = ArchitectureRegistry(
+        (baseline_descriptor(), adaptive_descriptor(), routed_experts_descriptor())
+    )
+    saved = registry.check_capability_on_worker(name, InferenceRuntime(), worker_id="analysis")
+    assert saved.executable, saved.reasons
+    assert saved.checked_dependency_modules == modules
+    train = registry.check_capability_on_worker(name, TrainingRuntime(), worker_id="training")
+    assert not train.executable
+    assert train.checked_dependency_modules == registry.get(name).describe().dependency_modules
+    assert "sklearn" in train.reasons[0]
 
 
 def test_tcn_factory_is_executable_only_after_worker_probe() -> None:
