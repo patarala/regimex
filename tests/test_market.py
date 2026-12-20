@@ -293,11 +293,43 @@ def test_journal_distinguishes_rejections_holds_and_empty_books() -> None:
     assert run.journal is not None
     assert [event.status for event in run.journal] == ["rejected", "held", "rejected", "held"]
     assert [event.order_id for event in run.journal] == [0, None, 1, None]
+    for participant in (0, 1):
+        first = run.journal[participant].balances_after[0]
+        assert run.journal[participant + 2].balances_after[0] is first
     assert all(
         event.best_bid_ticks is None and event.best_ask_ticks is None for event in run.journal
     )
     with pytest.raises(ValueError, match="100000 events"):
         simulate(config, 0, 50001, record_events=True)
+
+
+def test_unchanged_journal_entries_reuse_the_last_fill_for_both_sides() -> None:
+    seller = ParticipantProfile(
+        count=1,
+        buy_probability=0,
+        sell_probability=1,
+        hold_probability=0,
+        price_offset_bps=(0, 0),
+        volume_lots=(1, 1),
+        asset_lots=1,
+        cash=0,
+    )
+    buyer = seller.model_copy(
+        update={"buy_probability": 1.0, "sell_probability": 0.0, "cash": 100.0}
+    )
+    config = MarketConfig(
+        initial_prices=(100.0,), lot_size=1.0, profiles=(seller,), test_participant=buyer
+    )
+    run = simulate(config, 13, 2, record_events=True)
+    assert run.journal is not None
+    sell, buy, short_lots, short_cash = run.journal
+    assert sell.balances_after[0].balance.reserved_asset_lots == (1,)
+    assert buy.balances_after[0].balance.reserved_asset_lots == (0,)
+    assert len(buy.trades) == 1
+    for index, event in enumerate((short_lots, short_cash)):
+        assert event.status == "rejected"
+        assert event.balances_after[0].balance == run.audit.final_balances[index]
+        assert event.balances_after[0] is buy.balances_after[index]
 
 
 @pytest.mark.parametrize("seed", [0, 13, 21])

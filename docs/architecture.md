@@ -69,7 +69,7 @@ Paths below are relative to `src/regimex/`.
 | Administrative jobs | `application/admin_inputs.py`, `application/dataset_generation.py`, `application/admin_computation.py`, `application/admin_results.py` | Check private inputs, generate datasets and references, train or verify models, and check receipts before publication |
 | Scientific code | `model_registry.py`, `backends/`, `directions.py`, `segmentation.py`, `duration_decoder.py`, `evaluation.py` | Restore models, prepare features, decode predictions and measure quality |
 | Inputs and artifacts | `exports.py`, `data_catalog.py`, `model_bundles.py`, `analysis_result.py` | Validate exports, dataset membership, model bundles and saved predictions |
-| Generator | `market_sampling.py`, `market.py`, `order_book.py`, `market_export.py` | Draw participant events, settle orders and export observations for the CLI and generated datasets |
+| Generator | `market_sampling.py`, `market.py`, `order_book.py`, `market_journal.py`, `market_export.py` | Draw participant events, settle orders, record optional execution details and export observations |
 | Service reports | `application/report.py`, `application/analysis_comparison.py`, `templates/` | Render a single analysis or compare two completed analyses of the same saved snapshot |
 | Report directories | `visualization.py`, `comparison.py` | Render saved predictions across experiments or compare model evaluations |
 | Model evaluation | `evaluation.py`, `evaluation_contracts.py`, `score_contracts.py`, `infrastructure/evaluation_records.py` | Calculate metrics and check the evidence used for publication and comparison |

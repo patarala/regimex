@@ -5,11 +5,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
-from typing import Literal
 
-from pydantic import Field
-
-from regimex.contracts import Count, Instrument, Observation, StrictModel
+from regimex.contracts import Instrument, Observation
 from regimex.market_audit import Balance, MarketAudit
 from regimex.market_config import (
     GENERATOR_VERSION,
@@ -19,13 +16,20 @@ from regimex.market_config import (
     ParticipantProfile,
 )
 from regimex.market_identity import VIRTUAL_BASE_ASSETS, seeded_instruments
+from regimex.market_journal import (
+    EventJournal,
+    JournalBalance,
+    JournalTrade,
+    MarketEvent,
+    snapshot_balance,
+)
 from regimex.market_sampling import (
     ParticipantStream,
     SimulationSeed,
     simulation_seed,
     simulation_steps,
 )
-from regimex.order_book import Exchange, Order, OrderTotals, Side, Submission, Trade, Wallet
+from regimex.order_book import Exchange, Order, Side, Submission, Trade, Wallet
 
 __all__ = [
     "VIRTUAL_BASE_ASSETS",
@@ -88,99 +92,12 @@ def trend_action(history: list[int], window: int, threshold: float) -> Side | No
     return None
 
 
-class JournalTrade(StrictModel):
-    maker: Count
-    taker: Count
-    maker_order_id: Count
-    taker_order_id: Count
-    price_ticks: int = Field(gt=0)
-    lots: int = Field(gt=0)
-
-
-class JournalBalance(StrictModel):
-    participant: Count
-    balance: Balance
-
-
-class MarketEvent(StrictModel):
-    """An ordered event and its effects, in exact integer settlement units."""
-
-    ordinal: Count
-    step: Count
-    participant: Count
-    instrument: Count
-    action: Literal["buy", "sell", "hold"]
-    status: Literal["held", "accepted", "rejected"]
-    order_id: Count | None
-    price_ticks: int | None
-    lots: int | None
-    cancelled_lots: Count = 0
-    trades: tuple[JournalTrade, ...] = ()
-    balances_after: tuple[JournalBalance, ...]
-    last_price_ticks: int = Field(gt=0)
-    best_bid_ticks: int | None
-    best_ask_ticks: int | None
-
-
 @dataclass(frozen=True)
 class MarketRun:
     instruments: tuple[Instrument, ...]
     observations: tuple[Observation, ...]
     audit: MarketAudit
     journal: tuple[MarketEvent, ...] | None = None
-
-
-def _balance(wallet: Wallet) -> Balance:
-    return Balance(
-        cash_units=wallet.cash,
-        reserved_cash_units=wallet.reserved_cash,
-        asset_lots=tuple(wallet.assets),
-        reserved_asset_lots=tuple(wallet.reserved_assets),
-    )
-
-
-def _record_event(
-    exchange: Exchange,
-    step: int,
-    owner: int,
-    instrument: int,
-    side: Side | None,
-    order_id: int | None = None,
-    price: int | None = None,
-    lots: int | None = None,
-    totals: OrderTotals | None = None,
-) -> MarketEvent:
-    trades = totals.trades if totals else ()
-    affected = sorted({owner, *(trade.maker for trade in trades)}) if trades else (owner,)
-    return MarketEvent(
-        ordinal=step * len(exchange.wallets) + owner,
-        step=step,
-        participant=owner,
-        instrument=instrument,
-        action=side or "hold",
-        status="held" if totals is None else "accepted" if totals.accepted else "rejected",
-        order_id=order_id,
-        price_ticks=price,
-        lots=lots,
-        cancelled_lots=totals.cancelled_lots if totals is not None else 0,
-        trades=tuple(
-            JournalTrade(
-                maker=t.maker,
-                taker=t.taker,
-                maker_order_id=t.maker_order_id,
-                taker_order_id=t.taker_order_id,
-                price_ticks=t.price,
-                lots=t.lots,
-            )
-            for t in trades
-        ),
-        balances_after=tuple(
-            JournalBalance(participant=i, balance=_balance(exchange.wallets[i])) for i in affected
-        ),
-        last_price_ticks=exchange.last[instrument],
-        best_bid_ticks=exchange.bids[instrument][0][2].price if exchange.bids[instrument] else None,
-        best_ask_ticks=exchange.asks[instrument][0][2].price if exchange.asks[instrument] else None,
-    )
 
 
 @lru_cache
@@ -294,7 +211,7 @@ def simulate(
         if active is None or profile in active
     ]
     observations: list[Observation] = []
-    journal: list[MarketEvent] | None = [] if record_events else None
+    journal = EventJournal(exchange) if record_events else None
     price_unit = Fraction(str(config.tick_size))
     volume_unit = Fraction(str(config.lot_size))
     holds = (len(profiles) - len(participants)) * steps
@@ -313,7 +230,7 @@ def simulate(
             if side is None:
                 holds += 1
                 if journal is not None:
-                    journal.append(_record_event(exchange, step, owner, instrument, side))
+                    journal.record(step, owner, instrument)
                 continue
             low, high = profile.price_offset_bps
             if low == high:
@@ -329,24 +246,11 @@ def simulate(
             if price > MAX_PRICE_TICKS:
                 raise ValueError("simulated price exceeds supported tick range")
             lots = rng.lots()
-            order_id = exchange.next_order
             result = exchange.execute(
                 owner, instrument, side, price, lots, record_trades=journal is not None
             )
             if journal is not None:
-                journal.append(
-                    _record_event(
-                        exchange,
-                        step,
-                        owner,
-                        instrument,
-                        side,
-                        order_id,
-                        price,
-                        lots,
-                        result,
-                    )
-                )
+                journal.record(step, owner, instrument, side, price, lots, result)
             if not result.accepted:
                 rejected += 1
                 if only_side is not None and _exhausted(
@@ -410,10 +314,13 @@ def simulate(
         trades=trades,
         initial_cash_units=exchange.initial_cash,
         initial_asset_lots=tuple(exchange.initial_assets),
-        final_balances=tuple(_balance(w) for w in exchange.wallets),
+        final_balances=tuple(snapshot_balance(w) for w in exchange.wallets),
     )
     return MarketRun(
-        instruments, tuple(observations), audit, tuple(journal) if journal is not None else None
+        instruments,
+        tuple(observations),
+        audit,
+        tuple(journal.events) if journal is not None else None,
     )
 
 
