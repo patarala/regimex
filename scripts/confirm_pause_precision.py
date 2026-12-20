@@ -13,7 +13,12 @@ from pathlib import Path
 import numpy as np
 from compare_trend_pauses import counts
 from compare_trend_pauses import protocol as previous_protocol
-from evaluation_receipts import open_evaluation
+from evaluation_receipts import (
+    checked_protocol_digest,
+    experiment_sources,
+    open_evaluation,
+    read_inventory,
+)
 from trend_pause_cases import CONFIG, MARKETS, STEPS, cases
 
 from regimex.evaluation import matched_interval_indices
@@ -43,21 +48,16 @@ def seeds(phase):
 
 
 def protocol():
-    previous = previous_protocol()
-    paths = set(previous["source_sha256"]) | {
-        "scripts/confirm_pause_precision.py",
-        "src/regimex/trend_pauses.py",
-        "src/regimex/contracts.py",
-        "src/regimex/observation_availability.py",
-        "src/regimex/storage.py",
-        ".python-version",
-    }
     return {
-        "source_sha256": {p: digest(ROOT / p) for p in sorted(paths)},
+        "source_sha256": experiment_sources(
+            ROOT,
+            Path(__file__).stem,
+            freeze_later=[f"src/regimex/{name}.py" for name in FAMILIES.values()],
+        ),
         "python": platform.python_version(),
         "numpy": np.__version__,
         "seeds": {phase: seeds(phase) for phase in START},
-        "schedule_offsets": previous["schedule_offsets"],
+        "schedule_offsets": {name: index for index, name in enumerate(MARKETS)},
         "analysis": CONFIG.model_dump(mode="json"),
         "control": {"gain": 4, "absolute_limit": 0.5, "multiple": True, "tick_size": None},
         "alternatives": {**THRESHOLDS, **FAMILIES},
@@ -83,9 +83,8 @@ def reserve(folder, exclusions):
     }
     inventories = {}
     for path in exclusions:
-        document = json.loads(path.read_bytes())
+        document, inventories[path.as_posix()] = read_inventory(path)
         prior.update(document["excluded_seeds"])
-        inventories[path.as_posix()] = digest(path)
     new = [
         seed + offset
         for group_seeds in plan["seeds"].values()
@@ -245,10 +244,7 @@ def choose(options, summary):
 
 
 def plan_hash(folder):
-    plan = folder / "plan.json"
-    if json.loads(plan.read_bytes())["protocol"] != json.loads(json_bytes(protocol())):
-        raise ValueError("The reserved protocol has changed")
-    return digest(plan)
+    return checked_protocol_digest(folder / "plan.json", protocol())
 
 
 def develop(folder, workers):
@@ -275,8 +271,7 @@ def develop(folder, workers):
 
 
 def selection(folder):
-    path = folder / "development.json"
-    development = json.loads(path.read_bytes())
+    development, fingerprint = read_inventory(folder / "development.json")
     if (
         development["plan_sha256"] != plan_hash(folder)
         or development["methods"] != methods()
@@ -295,7 +290,7 @@ def selection(folder):
     )
     return {
         "plan_sha256": development["plan_sha256"],
-        "development_sha256": digest(path),
+        "development_sha256": fingerprint,
         "candidates": development["candidates"],
         "selected": selected,
         "simple": simple,
@@ -303,11 +298,15 @@ def selection(folder):
     }
 
 
-def read_freeze(folder):
-    frozen = json.loads((folder / "freeze.json").read_bytes())
-    if frozen != selection(folder):
+def checked_freeze(folder):
+    frozen, fingerprint = read_inventory(folder / "freeze.json")
+    if json_bytes(frozen) != json_bytes(selection(folder)):
         raise ValueError("The freeze differs from the development selection")
-    return frozen
+    return frozen, fingerprint
+
+
+def read_freeze(folder):
+    return checked_freeze(folder)[0]
 
 
 def paired_intervals(control, candidate):
@@ -338,12 +337,9 @@ def passes_final(control, candidate, paired):
 
 
 def confirm(folder, workers):
-    frozen = read_freeze(folder)
-    fingerprint = digest(folder / "freeze.json")
+    frozen, fingerprint = checked_freeze(folder)
     with open_evaluation(folder, {"freeze_sha256": fingerprint}):
         rows = evaluate("final", frozen["finalists"], workers)
-        if read_freeze(folder) != frozen:
-            raise ValueError("The freeze changed during confirmation")
         results, paired = {}, {}
         control_draws = group_draws([r for r in rows if r["method"] == CONTROL])
         for method in frozen["finalists"]:
@@ -367,6 +363,8 @@ def confirm(folder, workers):
         adopted = winner != CONTROL and passes_final(
             results[CONTROL]["overall"], results[winner]["overall"], paired[winner]
         )
+        if checked_freeze(folder)[1] != fingerprint:
+            raise ValueError("The freeze changed during confirmation")
         write_new_file(
             folder / "results.json",
             json_bytes(

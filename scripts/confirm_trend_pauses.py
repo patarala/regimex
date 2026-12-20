@@ -1,13 +1,12 @@
 """Compare a frozen pause annotator with known directions on previously unused price paths."""
 
 import argparse
-import json
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 from check_annotation_penalties import FAMILIES, INSTRUMENT, NOISE, PathGrid, case
-from evaluation_receipts import open_evaluation
+from evaluation_receipts import experiment_sources, open_evaluation, read_inventory
 from refine_trend_pauses import PauseAnnotations
 
 from regimex.contracts import Observation
@@ -42,18 +41,10 @@ CONFIG = AnalysisConfig(version="2.2")
 
 
 def protocol():
-    files = (
-        "scripts/check_annotation_penalties.py",
-        "scripts/confirm_trend_pauses.py",
-        "src/regimex/directions.py",
-        "src/regimex/segmentation.py",
-        "src/regimex/evaluation.py",
-        "src/regimex/interval_agreement.py",
-        "src/regimex/observation_availability.py",
-        "uv.lock",
-    )
     return {
-        "inputs": {path: digest(ROOT / path) for path in files},
+        "inputs": experiment_sources(
+            ROOT, Path(__file__).stem, freeze_later=("scripts/refine_trend_pauses.py",)
+        ),
         "numpy": np.__version__,
         "seed": SEED,
         "repeats_per_sign_and_noise": REPEATS,
@@ -215,22 +206,26 @@ def paired_bounds(groups_by_shape):
     }
 
 
-def score(folder):
-    frozen = folder / "freeze.json"
-    frozen_digest = digest(frozen)
-    receipt = json.loads(frozen.read_bytes())
+def checked_confirmation(folder):
+    receipt, frozen_digest = read_inventory(folder / "freeze.json")
+    plan, plan_digest = read_inventory(folder / "plan.json")
     design = protocol()
-    if json_bytes(json.loads((folder / "plan.json").read_bytes())) != json_bytes(
-        design
-    ) or json_bytes(receipt) != json_bytes(
-        {"protocol": design, "candidate_sha256": digest(CANDIDATE)}
-    ):
-        raise ValueError("The design or candidate differs from the freeze")
+    expected = {"protocol": design, "candidate_sha256": digest(CANDIDATE)}
+    if json_bytes(plan) != json_bytes(design) or json_bytes(receipt) != json_bytes(expected):
+        raise ValueError("The design or candidate changed since the freeze")
+    return frozen_digest, plan_digest
+
+
+def score(folder):
+    frozen_digest, plan_digest = checked_confirmation(folder)
     with open_evaluation(folder, {"freeze_sha256": frozen_digest}):
-        _score_frozen(folder, frozen_digest)
+        output = _score_frozen(frozen_digest)
+        if checked_confirmation(folder) != (frozen_digest, plan_digest):
+            raise ValueError("The freeze or plan changed while scoring")
+        write_new_file(folder / "results.json", json_bytes(output))
 
 
-def _score_frozen(folder, frozen_digest):
+def _score_frozen(frozen_digest):
     from refine_trend_pauses import annotate_pauses, baseline_annotations
 
     suites = {"replication": {}, "stress": {}}
@@ -256,9 +251,7 @@ def _score_frozen(folder, frozen_digest):
             },
             "counts_by_path": {name: rows.tolist() for name, rows in counts.items()},
         }
-    if digest(folder / "freeze.json") != frozen_digest:
-        raise ValueError("The freeze changed while scoring")
-    write_new_file(folder / "results.json", json_bytes(output))
+    return output
 
 
 if __name__ == "__main__":
@@ -269,7 +262,7 @@ if __name__ == "__main__":
     plan = args.output / "plan.json"
     if args.phase == "reserve":
         write_new_file(plan, json_bytes(protocol()))
-    elif json.loads(plan.read_bytes()) != protocol():
+    elif json_bytes(read_inventory(plan)[0]) != json_bytes(protocol()):
         raise ValueError("The evaluation plan differs from its reservation")
     elif args.phase == "freeze":
         write_new_file(

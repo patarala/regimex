@@ -6,13 +6,14 @@ from pathlib import Path
 
 import numpy as np
 from check_pause_overlay_on_tcn import BUNDLES, RUNTIME, observed_inputs
+from evaluation_receipts import experiment_sources, open_evaluation, read_inventory
 from trend_pause_cases import MARKETS, STEPS, Bounds, native_schedule, observe
 
 from regimex.backends.tcn import TCNBackend
 from regimex.directions import Direction
 from regimex.evaluation import matched_interval_indices
 from regimex.segmentation import decode
-from regimex.storage import digest, json_bytes, write_new_file
+from regimex.storage import json_bytes, write_new_file
 from regimex.trend_pauses import scan_trend_pauses
 
 FIRST_SEED = 1_962_100_000
@@ -24,14 +25,9 @@ SHAPES = ("pause", "slowdown", "pullback", "steady")
 def plan():
     return {
         "groups": [FIRST_SEED + 2 * i for i in range(GROUPS)],
-        "source_sha256": {
-            p.name: digest(p)
-            for p in (
-                Path(__file__),
-                Path(__file__).with_name("check_pause_overlay_on_tcn.py"),
-                Path(__file__).with_name("trend_pause_cases.py"),
-            )
-        },
+        "source_sha256": experiment_sources(
+            Path(__file__).resolve().parents[1], Path(__file__).stem
+        ),
         "model_sha256": BUNDLES[MODEL],
         "runtime": RUNTIME.model_dump(mode="json"),
         "veto": {
@@ -81,27 +77,32 @@ def paths(seed, index):
             )
 
 
-def score(folder, comparison, bundle):
-    from compare_pause_recovery import CONTROL, predict, read_freeze
+def checked_transfer(folder, comparison):
+    from compare_pause_recovery import CONTROL, checked_freeze
 
-    reserved = json.loads((folder / "plan.json").read_bytes())
-    if reserved != plan():
+    reserved, plan_sha = read_inventory(folder / "plan.json")
+    if json_bytes(reserved) != json_bytes(plan()):
         raise ValueError("Transfer plan differs from its reservation")
-    frozen = read_freeze(comparison)
-    cohorts = json.loads((comparison / "plan.json").read_bytes())["protocol"]["cohorts"]
-    if cohorts["transfer"] != reserved["groups"]:
+    previous, previous_sha = read_inventory(comparison / "plan.json")
+    cohorts = previous["protocol"]["cohorts"]
+    if json_bytes(cohorts["transfer"]) != json_bytes(reserved["groups"]):
         raise ValueError("The comparison reserved different transfer groups")
-    winner = frozen["winner"]
-    methods = list(dict.fromkeys((CONTROL, winner)))
-    model = TCNBackend().load_bundle(bundle, manifest_sha256=BUNDLES[MODEL], runtime=RUNTIME)
-    receipt = {
-        "plan_sha256": digest(folder / "plan.json"),
-        "freeze_sha256": digest(comparison / "freeze.json"),
+    frozen, freeze_sha = checked_freeze(comparison)
+    if frozen["plan_sha256"] != previous_sha:
+        raise ValueError("The comparison plan differs from its freeze")
+    methods = list(dict.fromkeys((CONTROL, frozen["winner"])))
+    return reserved, {
+        "plan_sha256": plan_sha,
+        "freeze_sha256": freeze_sha,
         "methods": methods,
     }
-    write_new_file(folder / "opened.json", json_bytes(receipt))
+
+
+def measurements(model, groups, methods):
+    from compare_pause_recovery import predict
+
     records = []
-    for index, seed in enumerate(reserved["groups"]):
+    for index, seed in enumerate(groups):
         panel = list(paths(seed, index))
         inputs = observed_inputs([case[-1] for case in panel])
         probabilities = model.predict(inputs, runtime=RUNTIME).reshape(len(panel), STEPS, 3)
@@ -124,6 +125,10 @@ def score(folder, comparison, bundle):
                         "found": len(marks),
                     }
                 )
+    return records
+
+
+def metrics(records, methods):
     summary = {}
     for method in methods:
         subset = [r for r in records if r["method"] == method]
@@ -146,23 +151,28 @@ def score(folder, comparison, bundle):
                 if shape != "pause"
             },
         }
-    control, selected = summary[CONTROL], summary[winner]
-    passed = (
-        selected["recall"] - control["recall"] >= reserved["veto"]["minimum_recall_difference"]
-        and selected["false_per_1000"] - control["false_per_1000"]
-        <= reserved["veto"]["maximum_extra_marks_per_1000_negative_steps"]
-    )
-    if (
-        digest(comparison / "freeze.json") != receipt["freeze_sha256"]
-        or digest(folder / "plan.json") != receipt["plan_sha256"]
-        or reserved != plan()
-        or frozen != read_freeze(comparison)
-    ):
-        raise ValueError("The transfer plan or selected detector changed during scoring")
-    write_new_file(
-        folder / "results.json",
-        json_bytes({**receipt, "passed": passed, "summary": summary, "rows": records}),
-    )
+    return summary
+
+
+def score(folder, comparison, bundle):
+    reserved, receipt = checked_transfer(folder, comparison)
+    methods = receipt["methods"]
+    model = TCNBackend().load_bundle(bundle, manifest_sha256=BUNDLES[MODEL], runtime=RUNTIME)
+    with open_evaluation(folder, receipt):
+        records = measurements(model, reserved["groups"], methods)
+        summary = metrics(records, methods)
+        control, selected = summary[methods[0]], summary[methods[-1]]
+        passed = (
+            selected["recall"] - control["recall"] >= reserved["veto"]["minimum_recall_difference"]
+            and selected["false_per_1000"] - control["false_per_1000"]
+            <= reserved["veto"]["maximum_extra_marks_per_1000_negative_steps"]
+        )
+        if checked_transfer(folder, comparison)[1] != receipt:
+            raise ValueError("The transfer plan or selected detector changed during scoring")
+        write_new_file(
+            folder / "results.json",
+            json_bytes({**receipt, "passed": passed, "summary": summary, "rows": records}),
+        )
     print(json.dumps({"passed": passed, **summary}, indent=2))
 
 

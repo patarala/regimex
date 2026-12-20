@@ -18,6 +18,7 @@ from compare_profile_21 import (
     sha256,
 )
 from evaluate_missing_data import dense_states, prepare_masked_members, registered_views
+from evaluation_receipts import experiment_sources
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
 from regimex.application.analysis_computation import snapshot_inputs
@@ -156,30 +157,6 @@ def selection(reports):
 
 def protocol(corpus_path, corpus):
     root = Path(__file__).resolve().parents[1]
-    paths = [
-        root / "src/regimex" / name
-        for name in (
-            "baseline.py",
-            "backends/baseline.py",
-            "features.py",
-            "directions.py",
-            "segmentation.py",
-            "duration_decoder.py",
-            "probabilities.py",
-            "model_registry.py",
-            "export_robustness.py",
-            "evaluation.py",
-            "application/training.py",
-        )
-    ]
-    paths += list(
-        root / "scripts" / name
-        for name in (
-            "compare_profile_21.py",
-            "evaluate_missing_data.py",
-            "compare_baseline_context.py",
-        )
-    )
     original_manifest = read(corpus_path / "freeze.json")["bundles"]["baseline"]
     return {
         "data_sha256": corpus.dataset.content_sha256,
@@ -197,7 +174,7 @@ def protocol(corpus_path, corpus):
         },
         "profile": PROFILE.model_dump(mode="json"),
         "runtime": RUNTIME.model_dump(mode="json"),
-        "source_sha256": content_hash({str(p.relative_to(root)): sha256(p) for p in paths}),
+        "source_sha256": content_hash(experiment_sources(root, Path(__file__).stem)),
         "lockfile_sha256": sha256(root / "uv.lock"),
         "python": platform.python_version(),
         "packages": {

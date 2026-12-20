@@ -8,7 +8,12 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
-from evaluation_receipts import open_evaluation
+from evaluation_receipts import (
+    checked_protocol_digest,
+    experiment_sources,
+    open_evaluation,
+    read_inventory,
+)
 from refine_trend_pauses import _pause
 from trend_pause_cases import CONFIG, MARKETS, STEPS, Bounds, cases
 
@@ -53,21 +58,10 @@ def seeds(phase):
 
 
 def protocol():
-    paths = (
-        "scripts/compare_trend_pauses.py",
-        "scripts/refine_trend_pauses.py",
-        "scripts/trend_pause_cases.py",
-        "src/regimex/directions.py",
-        "src/regimex/evaluation.py",
-        "src/regimex/exports.py",
-        "src/regimex/features.py",
-        "src/regimex/market.py",
-        "src/regimex/market_config.py",
-        "src/regimex/segmentation.py",
-        "uv.lock",
-    )
     return {
-        "source_sha256": {path: digest(ROOT / path) for path in paths},
+        "source_sha256": experiment_sources(
+            ROOT, Path(__file__).stem, freeze_later=("src/regimex/trend_pauses.py",)
+        ),
         "numpy": np.__version__,
         "seeds": {phase: seeds(phase) for phase in STARTS},
         "schedule_offsets": {name: idx for idx, name in enumerate(MARKETS)},
@@ -83,8 +77,9 @@ def protocol():
 
 def reserve(folder, exclude):
     previous = set()
+    inventories = {}
     for path in exclude:
-        document = json.loads(path.read_bytes())
+        document, inventories[path.as_posix()] = read_inventory(path)
         if "excluded_seeds" in document:
             previous.update(document["excluded_seeds"])
         else:
@@ -98,7 +93,13 @@ def reserve(folder, exclude):
         )
     write_new_file(
         folder / "plan.json",
-        json_bytes({"protocol": protocol(), "prior_seeds_checked": len(previous)}),
+        json_bytes(
+            {
+                "protocol": protocol(),
+                "prior_seeds_checked": len(previous),
+                "inventories": inventories,
+            }
+        ),
     )
 
 
@@ -191,11 +192,7 @@ def choose(options, stats):
 
 
 def checked_plan(folder):
-    path = folder / "plan.json"
-    data = path.read_bytes()
-    if json_bytes(decode_json(data)["protocol"]) != json_bytes(protocol()):
-        raise ValueError("The protocol differs from the reservation")
-    return hashlib.sha256(data).hexdigest()
+    return checked_protocol_digest(folder / "plan.json", protocol())
 
 
 def selection(options, stats):

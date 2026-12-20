@@ -1,7 +1,6 @@
 """Compare recovery of price pauses against the report's shape-6 detector."""
 
 import argparse
-import json
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
@@ -19,7 +18,12 @@ from confirm_pause_precision import (
 from confirm_pause_precision import (
     protocol as precision_protocol,
 )
-from evaluation_receipts import open_evaluation
+from evaluation_receipts import (
+    checked_protocol_digest,
+    experiment_sources,
+    open_evaluation,
+    read_inventory,
+)
 from replicate_pause_precision import FIRST_SEED, GROUPS, TCN_COHORTS, schedule_seeds
 from trend_pause_cases import CONFIG, MARKETS, cases
 
@@ -47,15 +51,12 @@ def groups(start, count):
 
 def protocol():
     previous = precision_protocol()
-    sources = dict(previous["source_sha256"])
-    for path in (
-        "scripts/compare_pause_recovery.py",
-        "scripts/replicate_pause_precision.py",
-        "src/regimex/pause_shape_confirmation.py",
-    ):
-        sources[path] = digest(ROOT / path)
     return {
-        "source_sha256": sources,
+        "source_sha256": experiment_sources(
+            ROOT,
+            Path(__file__).stem,
+            freeze_later=[f"src/regimex/{name}.py" for name in FAMILIES.values()],
+        ),
         "python": previous["python"],
         "numpy": previous["numpy"],
         "cohorts": {phase: groups(*span) for phase, span in COHORTS.items()},
@@ -86,8 +87,8 @@ def reserve(folder, inventories):
     excluded = set(schedule_seeds(old_groups))
     fingerprints = {}
     for path in inventories:
-        excluded.update(json.loads(path.read_bytes())["excluded_seeds"])
-        fingerprints[path.as_posix()] = digest(path)
+        inventory, fingerprints[path.as_posix()] = read_inventory(path)
+        excluded.update(inventory["excluded_seeds"])
     plan = protocol()
     scheduled = [s for cohort in plan["cohorts"].values() for s in schedule_seeds(cohort)]
     if len(set(scheduled)) != len(scheduled) or not excluded.isdisjoint(scheduled):
@@ -198,11 +199,8 @@ def passes_final(qualified, baseline, candidate, paired):
 
 
 def fingerprint(folder):
-    path = folder / "plan.json"
-    if json.loads(path.read_bytes())["protocol"] != protocol():
-        raise ValueError("The reserved protocol or source changed")
     return {
-        "plan_sha256": digest(path),
+        "plan_sha256": checked_protocol_digest(folder / "plan.json", protocol()),
         "candidate_sha256": {
             name: digest(Path(candidate_module(name).__file__)) for name in FAMILIES.values()
         },
@@ -232,19 +230,22 @@ def develop(folder, workers):
     )
 
 
-def read_freeze(folder):
-    frozen = json.loads((folder / "freeze.json").read_bytes())
+def checked_freeze(folder):
+    frozen, sha = read_inventory(folder / "freeze.json")
     expected = fingerprint(folder)
     expected.update(choose(expected["methods"], frozen["scores"]))
-    if any(frozen[k] != v for k, v in expected.items()):
+    if any(json_bytes(frozen.get(k)) != json_bytes(v) for k, v in expected.items()):
         raise ValueError("The frozen candidate or development selection changed")
-    return frozen
+    return frozen, sha
+
+
+def read_freeze(folder):
+    return checked_freeze(folder)[0]
 
 
 def confirm(folder, workers):
-    frozen = read_freeze(folder)
+    frozen, sha = checked_freeze(folder)
     winner = frozen["winner"]
-    sha = digest(folder / "freeze.json")
     with open_evaluation(folder, {"freeze_sha256": sha}):
         by_method = defaultdict(list)
         for row in evaluate("final", [CONTROL, winner], workers):
@@ -257,7 +258,7 @@ def confirm(folder, workers):
         control, selected = (group_draws(by_method[m]) for m in (CONTROL, winner))
         paired = paired_intervals(control, selected)
         paired["lower_recall"] = float(np.quantile(selected["recall"] - control["recall"], 0.05))
-        if digest(folder / "freeze.json") != sha or read_freeze(folder) != frozen:
+        if checked_freeze(folder)[1] != sha:
             raise ValueError("The freeze changed while scoring confirmation")
         write_new_file(
             folder / "results.json",

@@ -125,7 +125,7 @@ warn_unreachable = true
 mypy_path = ["scripts"]
 files = [
   "src", "tests", "scripts/ci", "scripts/build_release.py",
-  "scripts/release_*.py", "scripts/load_*.py",
+  "scripts/release_*.py", "scripts/load_*.py", "scripts/evaluation_receipts.py",
 ]
 
 [tool.pytest.ini_options]
