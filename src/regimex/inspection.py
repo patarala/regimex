@@ -6,7 +6,7 @@ from collections import Counter
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from itertools import chain, repeat
-from statistics import fmean, pstdev
+from statistics import fmean
 
 from pydantic import BaseModel, JsonValue
 
@@ -21,6 +21,7 @@ from regimex.data_catalog import (
 )
 from regimex.directions import DIRECTION_NAMES, AnalysisConfig, DirectionInterval, log_price_return
 from regimex.exports import ExportObservation, ExportV2, SnapshotEncoding
+from regimex.finite_statistics import population_std
 from regimex.infrastructure.object_store import ObjectCapacityError
 from regimex.json_input import decode_json
 from regimex.market_identity import SplitGroup, imported_seed_group
@@ -255,7 +256,7 @@ def _distribution(values: list[float]) -> dict[str, object]:
     return {
         "observed": len(values),
         "mean": fmean(values),
-        "std": 0.0 if values[0] == values[-1] else pstdev(values),
+        "std": 0.0 if values[0] == values[-1] else population_std(values),
         "quantiles": quantiles,
     }
 

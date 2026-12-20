@@ -4,13 +4,13 @@ import math
 from collections.abc import Sequence
 from enum import StrEnum
 from itertools import pairwise
-from statistics import pstdev
 from types import MappingProxyType
 from typing import Annotated, Final, Literal, NamedTuple, Protocol, Self, TypeIs, assert_never
 
 from pydantic import Field, JsonValue, model_validator
 
 from regimex.contracts import MAX_STEPS, Identifier, Instrument, Observation, StrictModel
+from regimex.finite_statistics import population_std
 from regimex.observation_availability import known_no_executions
 
 type AutomaticPolicy = Literal[
@@ -252,7 +252,9 @@ def summarize_interval(
             if first_price is None:
                 first_price, first_step = price, row.step
             if previous_price is not None:
-                returns.append(log_return(previous_price, price))
+                returns.append(
+                    0.0 if price == previous_price else log_return(previous_price, price)
+                )
             known_prices += 1
             last_price, last_step = price, row.step
         previous_price = price
@@ -281,7 +283,7 @@ def summarize_interval(
         volume = None
     std = None
     if len(returns) >= 2:
-        std = 0.0 if returns.count(returns[0]) == len(returns) else pstdev(returns)
+        std = 0.0 if returns.count(returns[0]) == len(returns) else population_std(returns)
     length = stop - start
     return IntervalStatistics(
         price_change_percent=change if change is not None and math.isfinite(change) else None,
