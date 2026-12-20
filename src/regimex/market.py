@@ -14,6 +14,7 @@ from regimex.market_config import (
     GeneratorVersion,
     MarketConfig,
     ParticipantProfile,
+    observed_units,
 )
 from regimex.market_identity import VIRTUAL_BASE_ASSETS, seeded_instruments
 from regimex.market_journal import (
@@ -61,13 +62,6 @@ def market_instruments(config: MarketConfig, seed: SimulationSeed) -> tuple[Inst
     observation duration, or the number of instruments change.
     """
     return seeded_instruments(config, simulation_seed(seed))
-
-
-def _observed_units(count: int, unit: Fraction) -> float:
-    try:
-        return (count * unit.numerator) / unit.denominator
-    except OverflowError as exc:
-        raise ValueError("Simulated observation exceeds the supported numeric range") from exc
 
 
 @lru_cache
@@ -283,17 +277,17 @@ def simulate(
                 Observation(
                     instrument_id=instrument_info.instrument_id,
                     step=step,
-                    last_price=_observed_units(exchange.last[i], price_unit),
+                    last_price=observed_units(exchange.last[i], price_unit),
                     trade_count=counts[i][0],
-                    trade_volume=_observed_units(volumes[i][0], volume_unit),
+                    trade_volume=observed_units(volumes[i][0], volume_unit),
                     buy_order_count=counts[i][1],
-                    buy_order_volume=_observed_units(volumes[i][1], volume_unit),
+                    buy_order_volume=observed_units(volumes[i][1], volume_unit),
                     sell_order_count=counts[i][2],
-                    sell_order_volume=_observed_units(volumes[i][2], volume_unit),
-                    best_bid=_observed_units(exchange.bids[i][0][2].price, price_unit)
+                    sell_order_volume=observed_units(volumes[i][2], volume_unit),
+                    best_bid=observed_units(exchange.bids[i][0][2].price, price_unit)
                     if exchange.bids[i]
                     else None,
-                    best_ask=_observed_units(exchange.asks[i][0][2].price, price_unit)
+                    best_ask=observed_units(exchange.asks[i][0][2].price, price_unit)
                     if exchange.asks[i]
                     else None,
                 )

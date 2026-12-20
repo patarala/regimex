@@ -107,6 +107,41 @@ private theorem fillCost (limit : Nat) (fills : List (Nat × Nat))
     simp only [payment, refund, List.map, volume, Nat.mul_add]
     omega
 
+-- A nonempty resting bid book has a positive lot at its best price.
+-- Unfilled buy volume can also include cancelled orders, so it only
+-- provides an upper bound on the cash held for these bids.
+theorem bidReserveRange (best quantity unfilled : Nat) (tail : List (Nat × Nat))
+    (active : 1 ≤ quantity)
+    (priority : ∀ order ∈ tail, order.1 ≤ best)
+    (submitted : quantity + volume (tail.map Prod.snd) ≤ unfilled) :
+    best ≤ payment ((best, quantity) :: tail) ∧
+      payment ((best, quantity) :: tail) ≤ best * unfilled := by
+  have enough := Nat.mul_le_mul_left best active
+  have total := Nat.mul_le_mul_left best submitted
+  have bound := fillCost best tail priority
+  simp only [payment, Nat.mul_one, Nat.mul_add] at *
+  omega
+
+-- A partial execution retires at least one of two live orders.
+-- Self-match prevention retires the incoming remainder. Count each
+-- admission before processing its fills, including an immediate match.
+inductive MarketEvents : Nat → Nat → Nat → Prop
+  | empty : MarketEvents 0 0 0
+  | admit {accepted events live : Nat} :
+      MarketEvents accepted events live →
+      MarketEvents (accepted + 1) events (live + 1)
+  | retire {accepted events live left : Nat} :
+      MarketEvents accepted events live → 2 ≤ live → left < live →
+      MarketEvents accepted (events + 1) left
+
+theorem eventBudget (accepted events live : Nat)
+    (history : MarketEvents accepted events live) :
+    events + live ≤ accepted ∧ events ≤ accepted - 1 := by
+  induction history with
+  | empty => decide
+  | admit _ ih => omega
+  | retire _ _ _ ih => omega
+
 -- Reserving just the remainder after fills yields the same free and held
 -- balances as reserving all lots first and refunding each improvement.
 -- Releasing that remainder on self-match leaves only actual payments.

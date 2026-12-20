@@ -758,11 +758,11 @@ def test_accepted_orders_cannot_emit_unrepresentable_base_asset_volume() -> None
 def test_display_units_match_exact_rational_conversion() -> None:
     from fractions import Fraction
 
-    from regimex.market import _observed_units
+    from regimex.market_config import observed_units
 
     for unit in (Fraction(3, 10**12), Fraction(1, 100), Fraction(10**300)):
         for lots in (0, 1, 17, 1000001):
-            assert _observed_units(lots, unit) == float(lots * unit)
+            assert observed_units(lots, unit) == float(lots * unit)
 
 
 @pytest.mark.parametrize("cash,lots", [(0, 7), (15.0, 0), (0, 0), (15.0, 7)])

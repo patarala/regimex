@@ -5,17 +5,14 @@ from regimex.exports import (
     ExportObservation,
     ExportPayloadV2,
     ExportV2,
-    HistoricalQuoteCapability,
-    ModelTimeGrid,
     SnapshotEncoding,
-    SourceCapabilities,
-    SourceIdentity,
     seal_export,
 )
 from regimex.market import MarketAudit, simulate
 from regimex.market_config import GENERATOR_VERSION, GeneratorVersion, MarketConfig, market_seed
 from regimex.market_identity import export_instruments, sampled_configuration, sampled_run_id
 from regimex.market_sampling import sample_market
+from regimex.simulation_metadata import EXCHANGE_CAPABILITIES, exchange_source, simulation_grid
 
 
 def simulate_export(
@@ -29,25 +26,8 @@ def simulate_export(
     encoding: SnapshotEncoding | None = None,
 ) -> tuple[ExportV2, MarketAudit]:
     seed = market_seed(seed)
-    time_grid = ModelTimeGrid(
-        origin=0.0,
-        unit="simulation_step",
-        bin_width=1.0,
-        completed_horizon=steps,
-        step_count=steps,
-        interval_bounds="[start,stop)",
-        terminal_bin="full_bins_only",
-    )
-    source = SourceIdentity(
-        source_id="regimex-exchange",
-        source_version=generator_version,
-        configuration_id=configuration_id,
-        run_id=run_id,
-        snapshot_id=run_id,
-        state_revision="completed-1",
-        run_status="completed",
-        consistency="atomic_completed_snapshot",
-    )
+    time_grid = simulation_grid(steps)
+    source = exchange_source(generator_version, configuration_id, run_id)
     run = simulate(market, seed, steps, generator_version=generator_version)
     export = seal_export(
         ExportPayloadV2(
@@ -55,22 +35,7 @@ def simulate_export(
             source=source,
             producer=Producer(name="regimex-exchange", version=generator_version),
             time_grid=time_grid,
-            capabilities=SourceCapabilities(
-                execution_prices="complete",
-                trade_aggregates="complete",
-                accepted_order_aggregates="complete",
-                historical_quotes=HistoricalQuoteCapability(
-                    mode="retained_snapshots",
-                    coverage="complete",
-                    provenance="Closing resting book after all events in each simulation step.",
-                    complete_event_history_sha256=None,
-                    reconstruction_policy=None,
-                ),
-                price_policy="initial_then_carry",
-                trade_count_policy="one_per_partial_execution",
-                order_count_policy="accepted_submissions_including_immediate_fills",
-                rejected_order_policy="excluded",
-            ),
+            capabilities=EXCHANGE_CAPABILITIES,
             instruments=export_instruments(market, run.instruments),
             observations=tuple(
                 ExportObservation(

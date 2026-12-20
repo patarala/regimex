@@ -14,27 +14,25 @@ from regimex.directions import (
     is_mixed_direction_policy,
 )
 from regimex.exports import (
-    ExportInstrument,
     ExportObservation,
     ExportPayloadV2,
     ExportV2,
-    HistoricalQuoteCapability,
-    InstrumentUnits,
-    ModelTimeGrid,
     SnapshotEncoding,
-    SourceCapabilities,
-    SourceIdentity,
     matches_replay,
     seal_export,
 )
 from regimex.market_identity import (
     DRIFT_SOURCE_ID,
     DRIFT_VERSION,
-    drift_configuration,
-    drift_run_id,
     drift_seed,
 )
 from regimex.segmentation import DecoderGrid
+from regimex.simulation_metadata import (
+    DRIFT_INSTRUMENT,
+    drift_capabilities,
+    drift_source,
+    simulation_grid,
+)
 
 
 def _replay(seed: int, steps: int) -> tuple[ExportPayloadV2, NDArray[np.int64]]:
@@ -87,57 +85,13 @@ def _replay(seed: int, steps: int) -> tuple[ExportPayloadV2, NDArray[np.int64]]:
     if rng.random() < 0.5:
         gap = int(rng.integers(1, cells))
         hidden[edges[gap] : edges[gap + 1]] = True
-    instrument = ExportInstrument(
-        instrument_id="EUR/USD",
-        base_asset="EUR",
-        quote_asset="USD",
-        initial_price=100.0,
-        units=InstrumentUnits(
-            price_unit="quote_asset_per_base_asset",
-            volume_unit="base_asset",
-            price_decimal_places=2,
-            volume_decimal_places=0,
-        ),
-    )
-    run_id = drift_run_id(seed, steps)
+    instrument = DRIFT_INSTRUMENT
     payload = ExportPayloadV2(
         schema_version="2.1",
-        source=SourceIdentity(
-            source_id=DRIFT_SOURCE_ID,
-            source_version=DRIFT_VERSION,
-            configuration_id=drift_configuration(seed, steps),
-            run_id=run_id,
-            snapshot_id=run_id,
-            state_revision="completed-1",
-            run_status="completed",
-            consistency="atomic_completed_snapshot",
-        ),
+        source=drift_source(seed, steps),
         producer=Producer(name=DRIFT_SOURCE_ID, version=DRIFT_VERSION),
-        time_grid=ModelTimeGrid(
-            origin=0.0,
-            unit="simulation_step",
-            bin_width=1.0,
-            completed_horizon=float(steps),
-            step_count=steps,
-            interval_bounds="[start,stop)",
-            terminal_bin="full_bins_only",
-        ),
-        capabilities=SourceCapabilities(
-            execution_prices="partial" if hidden.any() else "complete",
-            trade_aggregates="partial",
-            accepted_order_aggregates="unavailable",
-            historical_quotes=HistoricalQuoteCapability(
-                mode="unavailable",
-                coverage="unavailable",
-                provenance="This generator observes only prices and execution counts.",
-                complete_event_history_sha256=None,
-                reconstruction_policy=None,
-            ),
-            price_policy="initial_then_carry",
-            trade_count_policy="one_per_partial_execution",
-            order_count_policy="accepted_submissions_including_immediate_fills",
-            rejected_order_policy="excluded",
-        ),
+        time_grid=simulation_grid(steps),
+        capabilities=drift_capabilities(missing=bool(hidden.any())),
         instruments=(instrument,),
         observations=tuple(
             ExportObservation(

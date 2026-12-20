@@ -8,16 +8,24 @@ from pydantic import JsonValue
 
 from regimex.admin_contracts import GenerationSpec, SplitPolicy
 from regimex.data_catalog import DatasetManifest, Partition
-from regimex.exports import ExportInstrument, ExportV2
+from regimex.exports import ExportInstrument, ExportV2, ModelTimeGrid, SourceIdentity
 from regimex.json_input import decode_json
 from regimex.market_audit import MarketAudit
 from regimex.market_config import MarketConfig
 from regimex.market_identity import (
     DRIFT_SOURCE_ID,
     DRIFT_VERSION,
-    drift_configuration,
     export_instruments,
     seeded_instruments,
+)
+from regimex.market_settlement import MarketSettlement
+from regimex.simulation_metadata import (
+    DRIFT_INSTRUMENT,
+    EXCHANGE_CAPABILITIES,
+    drift_capabilities,
+    drift_source,
+    exchange_source,
+    simulation_grid,
 )
 from regimex.storage import content_hash, json_bytes
 
@@ -118,32 +126,41 @@ def generated_snapshot_id(owner: str, run_id: str) -> UUID:
 
 @dataclass(frozen=True, slots=True)
 class GeneratedSource:
-    configuration_id: str
-    instruments: tuple[ExportInstrument, ...] | None = None
-    accepted_orders: int | None = None
-    trades: int | None = None
+    identity: SourceIdentity
+    grid: ModelTimeGrid
+    instruments: tuple[ExportInstrument, ...]
+    settlement: MarketSettlement | None = None
 
     def check_export(self, export: ExportV2) -> None:
-        if export.source.configuration_id != self.configuration_id:
-            raise ValueError("Generated snapshot differs from its configuration.")
-        if self.instruments is None:
-            return
-        trades = orders = 0
-        for row in export.observations:
-            if (
-                row.trade_count is None
-                or row.buy_order_count is None
-                or row.sell_order_count is None
-            ):
-                raise ValueError("Exchange audit requires complete order and trade counts.")
-            trades += row.trade_count
-            orders += row.buy_order_count + row.sell_order_count
         if (
-            export.instruments != self.instruments
-            or trades != self.trades
-            or orders != self.accepted_orders
+            export.source != self.identity
+            or export.producer.version != self.identity.source_version
+            or export.producer.name != self.identity.source_id
+            or export.instruments != self.instruments
         ):
-            raise ValueError("Generated observations differ from the recorded market audit.")
+            raise ValueError("Generated snapshot differs from its pinned source or instruments.")
+        if export.time_grid.model_dump_json() != self.grid.model_dump_json():
+            raise ValueError("Generated snapshot differs from the requested time grid.")
+        if self.settlement is None:
+            _check_drift_observations(export)
+            return
+        if export.capabilities != EXCHANGE_CAPABILITIES:
+            raise ValueError("Generated snapshot differs from exchange observation policies.")
+        self.settlement.check_export(export)
+
+
+def _check_drift_observations(export: ExportV2) -> None:
+    missing = False
+    for row in export.observations:
+        missing |= row.last_price is None
+        if (
+            (row.last_price is None) != (row.trade_count is None)
+            or row.trade_count not in (0, 1, None)
+            or row.trade_volume is not None
+        ):
+            raise ValueError("Controlled-drift observations require paired prices and counts.")
+    if export.capabilities != drift_capabilities(missing=missing):
+        raise ValueError("Generated snapshot differs from controlled-drift observation policies.")
 
 
 def verify_generation_provenance(
@@ -176,6 +193,7 @@ def verify_generation_provenance(
     if len(expected) != len(members) or content_hash(expected) != assignment_sha256:
         raise ValueError("Generation assignments differ from the requested seeds and split.")
     identity = content_hash(recipe)
+    grid = simulation_grid(spec.plan.step_count)
     sources = []
     for index, (member, row, assignment) in enumerate(
         zip(manifest.members, members, expected, strict=True)
@@ -194,15 +212,16 @@ def verify_generation_provenance(
         ):
             raise ValueError("Generation provenance differs from ordered snapshot membership.")
         if member.source_id == DRIFT_SOURCE_ID:
-            configuration = drift_configuration(seed, spec.plan.step_count)
+            source = drift_source(seed, spec.plan.step_count)
             if (
                 spec.plan.population != "exchange_and_drift"
                 or set(row) != {"snapshot_id", "seed", "source_id", "configuration_id"}
                 or row["source_id"] != DRIFT_SOURCE_ID
-                or row["configuration_id"] != configuration
+                or row["configuration_id"] != source.configuration_id
+                or member.run_id != source.run_id
             ):
                 raise ValueError("Controlled-drift provenance differs from its seed and grid.")
-            sources.append(GeneratedSource(configuration))
+            sources.append(GeneratedSource(source, grid, (DRIFT_INSTRUMENT,)))
             continue
         if (
             member.source_id != "regimex-exchange"
@@ -217,13 +236,12 @@ def verify_generation_provenance(
         if tuple(item.instrument_id for item in instruments) != member.instrument_ids:
             raise ValueError("Exchange instrument names differ from the original seed.")
         audit = MarketAudit.model_validate_json(json_bytes(row["audit"]))
-        audit.validate_for(market, spec.plan.step_count)
         sources.append(
             GeneratedSource(
-                identity,
+                exchange_source(spec.saved_generator_version, identity, member.run_id),
+                grid,
                 export_instruments(market, instruments),
-                audit.accepted_orders,
-                audit.trades,
+                MarketSettlement.checked(market, audit, spec.plan.step_count),
             )
         )
     return tuple(sources)

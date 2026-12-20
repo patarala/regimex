@@ -141,7 +141,7 @@ class AdminResultCommitter:
         return self.repository.complete_publication(self.run.run_id, self._token)
 
     def _verify_snapshot(
-        self, spec: GenerationSpec, raw: JsonValue, member: SnapshotMember, source: GeneratedSource
+        self, raw: JsonValue, member: SnapshotMember, source: GeneratedSource
     ) -> _VerifiedSnapshot:
         self.heartbeat()
         owner = self.principal.owner_id
@@ -164,22 +164,6 @@ class AdminResultCommitter:
             != content_hash([owner, export.source.source_id, export.source.run_id])
         ):
             raise ValueError("Generated snapshot binding differs from its source run.")
-        if export.time_grid.step_count != spec.plan.step_count:
-            raise ValueError("Generated snapshot differs from the requested time grid.")
-        expected_version: str | None = spec.saved_generator_version
-        if (
-            export.source.source_id == DRIFT_SOURCE_ID
-            and spec.plan.population == "exchange_and_drift"
-        ):
-            expected_version = spec.drift_generator_version
-        elif export.source.source_id != "regimex-exchange":
-            raise ValueError("Generated snapshot uses an unexpected source generator.")
-        if (
-            export.source.source_version != expected_version
-            or export.producer.version != expected_version
-            or export.producer.name != export.source.source_id
-        ):
-            raise ValueError("generated snapshot differs from its pinned generator version")
         source.check_export(export)
         if binding.member_for_validated_export(export, member.partition) != member:
             raise ValueError("generated snapshot differs from sealed dataset membership")
@@ -211,7 +195,7 @@ class AdminResultCommitter:
         # Reject malformed batches before reserving quota. Keep only the upload
         # identity and digest so large datasets need just one export in memory.
         files = [
-            self._verify_snapshot(spec, raw, member, source)
+            self._verify_snapshot(raw, member, source)
             for raw, member, source in zip(entries, manifest.members, sources, strict=True)
         ]
         check_batch_capacity(

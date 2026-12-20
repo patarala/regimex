@@ -731,6 +731,7 @@ def test_generation_only_stores_the_verified_output_bytes(
         "rewritten_split_receipt",
         "sampled_profile",
         "sampled_instrument_count",
+        "released_reservations",
         "split_sizes",
         "audit",
         "trades",
@@ -807,6 +808,19 @@ def test_generation_rejects_inconsistent_provenance_before_reserving_storage(
         elif damage == "audit":
             exchange = next(member for member in members if "audit" in member)
             exchange["audit"]["events"] += 1
+        elif damage == "released_reservations":
+            # Keep each participant's total holdings but release the open asks.
+            balances = [
+                wallet
+                for member in members
+                if "audit" in member
+                for wallet in member["audit"]["final_balances"]
+            ]
+            assert any(any(wallet["reserved_asset_lots"]) for wallet in balances)
+            for wallet in balances:
+                for index, lots in enumerate(wallet["reserved_asset_lots"]):
+                    wallet["asset_lots"][index] += lots
+                    wallet["reserved_asset_lots"][index] = 0
         elif damage == "sampled_profile":
             exchange = next(member for member in members if "market" in member)
             # Retain the same prices, participant counts and opening balances.

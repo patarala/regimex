@@ -17,6 +17,13 @@ MAX_PRICE_TICKS = 10**12
 _SEED = TypeAdapter(Seed)
 
 
+def observed_units(count: int, unit: Fraction) -> float:
+    try:
+        return (count * unit.numerator) / unit.denominator
+    except OverflowError as exc:
+        raise ValueError("Simulated observation exceeds the supported numeric range") from exc
+
+
 def market_seed(seed: int) -> int:
     """Keep the same seed domain for participant streams, asset names and split groups."""
     return _SEED.validate_python(seed, strict=True)
