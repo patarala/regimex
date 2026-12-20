@@ -1028,9 +1028,7 @@ def test_http_upload_checks_the_digest_once_and_python_copies_are_revalidated(
 ) -> None:
     body = EXPORT.read_bytes()
     copied = ExportV2.model_validate_json(body).model_copy(update={"content_sha256": "0" * 64})
-    with patch.object(
-        exports, "export_content_sha256", wraps=exports.export_content_sha256
-    ) as digest:
+    with patch.object(exports, "_digest_fields", wraps=exports._digest_fields) as digest:
         response = persistent_api.client.post(
             "/api/v1/snapshots",
             headers={**persistent_api.headers(), "Content-Type": "application/json"},
@@ -1169,9 +1167,7 @@ def test_comparison_authorizes_both_saved_analyses_and_serves_offline_html(
         saved.append(analysis_id)
         digests.append(report.result_sha256)
     path = f"/api/v1/analyses/{saved[0]}/comparison"
-    with patch.object(
-        exports, "export_content_sha256", wraps=exports.export_content_sha256
-    ) as hash_export:
+    with patch.object(exports, "_digest_fields", wraps=exports._digest_fields) as hash_export:
         download = api.client.get(path, params={"other": str(saved[1])}, headers=api.headers())
         hash_export.assert_called_once()
     assert download.status_code == 200, download.text

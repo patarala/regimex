@@ -155,9 +155,7 @@ def test_generation_reuses_verified_exports_for_membership(tmp_path: Path) -> No
             seed=19, experiment_count=6, step_count=64, population="exchange_and_drift"
         ),
     )
-    with patch.object(
-        exports, "export_content_sha256", wraps=exports.export_content_sha256
-    ) as hash_export:
+    with patch.object(exports, "_digest_fields", wraps=exports._digest_fields) as hash_export:
         result = compute({"owner_id": "admin", "spec": spec.model_dump(mode="json")}, tmp_path)
     assert hash_export.call_count == spec.plan.experiment_count
     manifest = DatasetManifest.model_validate_json(json.dumps(result["manifest"]))
@@ -826,9 +824,7 @@ def test_catalog_load_reuses_checked_annotations_and_fingerprints() -> None:
         s.export.source.snapshot_id: annotations(s, human=s is sources[1]) for s in sources[:2]
     }
     with (
-        patch.object(
-            exports, "export_content_sha256", wraps=exports.export_content_sha256
-        ) as export_digests,
+        patch.object(exports, "_digest_fields", wraps=exports._digest_fields) as export_digests,
         patch.object(
             data_catalog, "observation_hashes", wraps=data_catalog.observation_hashes
         ) as fingerprints,

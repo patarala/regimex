@@ -393,6 +393,12 @@ class SnapshotEncoding:
         return sum(map(len, self.sealed_chunks(verified_digest)))
 
 
+def _digest_fields(content: dict[str, object], encoding: SnapshotEncoding | None) -> str:
+    if encoding is not None:
+        return encoding.digest(content)
+    return hashlib.sha256(json_fragment(content)).hexdigest()
+
+
 def export_content_sha256(
     payload: ExportPayloadV2, *, encoding: SnapshotEncoding | None = None
 ) -> str:
@@ -401,9 +407,7 @@ def export_content_sha256(
     # Pydantic's JSON mode can convert it back to 1 before the integrity check.
     # The canonical encoder accepts the native tuples and preserves scalar types.
     content = payload.model_dump(exclude={"content_sha256"}, warnings="error")
-    if encoding is not None:
-        return encoding.digest(content)
-    return hashlib.sha256(json_fragment(content)).hexdigest()
+    return _digest_fields(content, encoding)
 
 
 class ExportV2(ExportPayloadV2):
@@ -420,7 +424,16 @@ class ExportV2(ExportPayloadV2):
         if _already_verified(self, info):
             return self
         encoding = info.context if isinstance(info.context, SnapshotEncoding) else None
-        if self.content_sha256 != export_content_sha256(self, encoding=encoding):
+        if info.mode == "json" and type(encoding) is SnapshotEncoding and type(self) is ExportV2:
+            # Freshly decoded observations contain only validated JSON scalars.
+            # Borrow their fields for this encoding instead of copying every row.
+            # Python callers can supply unchecked model copies and need the strict dump.
+            content = self.model_dump(exclude={"content_sha256", "observations"}, warnings="error")
+            content["observations"] = list(map(vars, self.observations))
+            digest = _digest_fields(content, encoding)
+        else:
+            digest = export_content_sha256(self, encoding=encoding)
+        if self.content_sha256 != digest:
             raise ValueError("export content SHA-256 mismatch")
         if isinstance(info.context, SnapshotValidation) and (
             info.mode == "json" or isinstance(info.context, _SnapshotFields)

@@ -342,8 +342,6 @@ def test_comparison_verifies_the_shared_export_once() -> None:
     original = _export()
     first = prediction_for(original)
     second = prediction_for(original, direction=Direction.DECLINE)
-    with patch.object(
-        exports, "export_content_sha256", wraps=exports.export_content_sha256
-    ) as digest:
+    with patch.object(exports, "_digest_fields", wraps=exports._digest_fields) as digest:
         _render(original, first, second)
     digest.assert_called_once()

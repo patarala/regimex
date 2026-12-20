@@ -12,9 +12,11 @@ from pydantic import ValidationError
 
 from regimex.contracts import MAX_INPUT_BYTES
 from regimex.exports import (
+    ExportObservation,
     ExportPayloadV2,
     ExportV2,
     ModelTimeGrid,
+    SnapshotEncoding,
     decimal_places,
     export_content_sha256,
     load_export_v2,
@@ -110,6 +112,37 @@ def test_snapshot_digest_cannot_coerce_a_modified_step_to_the_original_integer()
     changed = snapshot.model_copy(update={"observations": (first, modified)})
     assert changed.content_sha256 == snapshot.content_sha256
     assert export_content_sha256(changed) != snapshot.content_sha256
+
+
+def test_observation_fields_are_the_canonical_json_scalars_after_decoding() -> None:
+    schema = ExportObservation.model_json_schema(mode="serialization")
+    assert (
+        set(schema["properties"]) == set(schema["required"]) == set(ExportObservation.model_fields)
+    )
+    for member in schema["properties"].values():
+        for variant in member.get("anyOf", [member]):
+            assert variant["type"] in {"string", "integer", "number", "null"}
+
+    snapshot = seal_export(validated(payload()))
+    wire = snapshot.model_dump(mode="json")
+    wire["observations"][0]["last_price"] = 100
+    decoded, canonical = parse_snapshot_upload(json.dumps(wire).encode())
+    assert decoded.content_sha256 == export_content_sha256(decoded)
+    assert parse_snapshot_upload(canonical) == (decoded, canonical)
+    for row in decoded.observations:
+        assert json.dumps(vars(row), sort_keys=True) == json.dumps(
+            row.model_dump(mode="json"), sort_keys=True
+        )
+
+
+def test_unchecked_python_copies_still_raise_on_incompatible_scalar_types() -> None:
+    snapshot = seal_export(validated(payload()))
+    first, second = snapshot.observations
+    modified = second.model_copy(update={"step": "1"})
+    changed = snapshot.model_copy(update={"observations": (first, modified)})
+    for encoding in (None, SnapshotEncoding()):
+        with pytest.raises(ValueError):
+            export_content_sha256(changed, encoding=encoding)
 
 
 def test_upload_stores_the_same_canonical_bytes_that_its_content_hash_describes() -> None:
