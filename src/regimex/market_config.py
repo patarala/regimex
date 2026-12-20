@@ -13,6 +13,7 @@ Probability = Annotated[float, Field(ge=0, le=1)]
 Lots = Annotated[int, Field(ge=0, le=10**12)]
 type GeneratorVersion = Literal["4.0", "4.1"]
 GENERATOR_VERSION: GeneratorVersion = "4.1"
+MAX_PRICE_TICKS = 10**12
 _SEED = TypeAdapter(Seed)
 
 
@@ -65,7 +66,7 @@ class MarketConfig(StrictModel):
     def price_ticks(self, price: float) -> int:
         """Convert a configured decimal price without rounding fractional ticks."""
         ticks = Fraction(str(price)) / Fraction(str(self.tick_size))
-        if not 1 <= ticks <= 10**12:
+        if not 1 <= ticks <= MAX_PRICE_TICKS:
             raise ValueError("initial prices must fit the supported tick range")
         if ticks.denominator != 1:
             raise ValueError("initial prices must be exact multiples of tick_size")

@@ -202,4 +202,21 @@ theorem oneSidedReserve (costs book : List Nat) (free : Nat) :
     · rw [← ih, held, Nat.add_comm cost]
     · exact ih book free
 
+-- Without trades the opening prices stay fixed. For an owner who always
+-- submits, a lower bound above the free balance rules out every future fill.
+theorem unaffordable (cash cheapest price minimum lots : Nat)
+    (low : cheapest ≤ price) (small : minimum ≤ lots)
+    (short : cash < cheapest * minimum) : cash < price * lots :=
+  Nat.lt_of_lt_of_le short (Nat.mul_le_mul low small)
+
+theorem rejectedSuffix (costs book : List Nat) (free : Nat)
+    (short : ∀ cost ∈ costs, free < cost) :
+    openOrders free book costs = book ∧ reserve free (held book) costs = held book := by
+  induction costs with
+  | nil => exact ⟨rfl, rfl⟩
+  | cons cost rest ih =>
+    have cannot : ¬ cost ≤ free := Nat.not_le.mpr (short cost (by simp))
+    simp only [openOrders, reserve, if_neg cannot]
+    exact ih fun c hc => short c (List.mem_cons_of_mem _ hc)
+
 end Regimex.MarketShortcuts

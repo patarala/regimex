@@ -412,6 +412,64 @@ def test_one_sided_market_keeps_only_best_quotes_and_all_reservations(
     assert aggregate.audit == full.audit
 
 
+@pytest.mark.parametrize("side", ["buy", "sell"])
+@pytest.mark.parametrize("remaining_trader", [False, True])
+def test_exhausted_traders_preserve_every_rejection_and_other_owners_draws(
+    side: str, remaining_trader: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = ParticipantProfile(
+        count=8,
+        buy_probability=float(side == "buy"),
+        sell_probability=float(side == "sell"),
+        hold_probability=0,
+        volume_lots=(1, 1),
+        cash=1.5,
+        asset_lots=1,
+    )
+    last = profile.model_copy(update={"count": 1})
+    if remaining_trader:
+        last = last.model_copy(update={"cash": 10_000.0, "asset_lots": 1000})
+    config = MarketConfig(
+        initial_prices=(1.0, 2.0), lot_size=1, profiles=(profile,), test_participant=last
+    )
+    expected = simulate(config, seed=3, steps=256, record_events=True)
+    draws = 0
+    choose_lots = ParticipantStream.lots
+
+    def count(stream: ParticipantStream) -> int:
+        nonlocal draws
+        draws += 1
+        return choose_lots(stream)
+
+    monkeypatch.setattr(ParticipantStream, "lots", count)
+    actual = simulate(config, seed=3, steps=256)
+    assert actual.observations == expected.observations
+    assert actual.audit == expected.audit
+    assert actual.audit.accepted_orders == (8 if remaining_trader else 9) * (
+        1 if side == "buy" else 2
+    ) + (256 if remaining_trader else 0)
+    assert draws < 512
+
+
+def test_insufficient_cash_cannot_hide_a_later_price_overflow() -> None:
+    buyer = ParticipantProfile(
+        count=1,
+        buy_probability=1.0,
+        sell_probability=0,
+        hold_probability=0,
+        price_offset_bps=(10_000, 10_000),
+        volume_lots=(1, 1),
+        cash=0,
+    )
+    idle = ParticipantProfile(count=1, strategy="trend")
+    config = MarketConfig(
+        initial_prices=(1, 10**12), tick_size=1, profiles=(buyer,), test_participant=idle
+    )
+    assert simulate(config, seed=1, steps=1).audit.rejected_orders == 1
+    with pytest.raises(ValueError, match="tick range"):
+        simulate(config, seed=1, steps=2)
+
+
 @pytest.mark.parametrize("lots", [(7, 7), (15, 16), (1, 100), (391, 902), (1, 1_000_000)])
 def test_participant_draws_match_numpy_through_holds_and_mixed_choices(
     lots: tuple[int, int],

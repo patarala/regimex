@@ -3,7 +3,7 @@
 import heapq
 import math
 import operator
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import lru_cache
@@ -17,6 +17,7 @@ from regimex.market_audit import Balance as Balance
 from regimex.market_audit import MarketAudit as MarketAudit
 from regimex.market_config import (
     GENERATOR_VERSION,
+    MAX_PRICE_TICKS,
     GeneratorVersion,
     MarketConfig,
     ParticipantProfile,
@@ -66,6 +67,25 @@ class _OneSidedOrders:
         self.side = side
         self.cash = [0] * len(wallets)
         self.assets = [[0] * len(wallet.assets) for wallet in wallets]
+
+    def exhausted(
+        self,
+        profile: ParticipantProfile,
+        wallet: Wallet,
+        prices: list[int],
+        order_price: Callable[[int, float], int],
+    ) -> bool:
+        # A rejected order still checks the tick limit. The largest permitted
+        # offset doubles the opening price, which stays fixed without executions.
+        if max(prices) > MAX_PRICE_TICKS // 2:
+            return False
+        smallest = profile.volume_lots[0]
+        if self.side == "sell":
+            return profile.sell_probability == 1 and max(wallet.assets) < smallest
+        if profile.buy_probability != 1:
+            return False
+        cheapest = order_price(min(prices), profile.price_offset_bps[0])
+        return wallet.cash < cheapest * smallest
 
     def record(
         self, book: Book, order_id: int, owner: int, instrument: int, price: int, lots: int
@@ -518,7 +538,9 @@ def simulate(
     holds = (len(profiles) - len(participants)) * steps
     accepted = rejected = cancellations = trades = 0
     instrument_count = len(instruments)
-    for step in range(steps if participants else 1):
+    initially_idle = not participants
+    exhausted: set[int] = set()
+    for step in range(1 if initially_idle else steps):
         counts = [[0, 0, 0] for _ in instruments]
         volumes = [[0, 0, 0] for _ in instruments]
         # All events have interval one; ties use participant ordinal (event insertion order).
@@ -542,7 +564,7 @@ def simulate(
                 # NumPy may fuse the multiply and add. Separate operations can
                 # move an offset across a half-tick and change which orders fill.
                 price = order_price(exchange.last[instrument], rng.uniform(low, high))
-            if price > 10**12:
+            if price > MAX_PRICE_TICKS:
                 raise ValueError("simulated price exceeds supported tick range")
             lots = rng.lots()
             order_id = exchange.next_order
@@ -566,6 +588,13 @@ def simulate(
                 )
             if not result.accepted:
                 rejected += 1
+                if exchange._one_sided is not None and exchange._one_sided.exhausted(
+                    profile, exchange.wallets[owner], exchange.last, order_price
+                ):
+                    # Every future event from this participant is a rejection.
+                    # Removing its stream leaves every other owner's draws intact.
+                    exhausted.add(owner)
+                    rejected += steps - step - 1
                 continue
             accepted += 1
             column = 1 if side == "buy" else 2
@@ -576,6 +605,9 @@ def simulate(
                 trades += result.trade_count
                 counts[instrument][0] += result.trade_count
                 volumes[instrument][0] += result.traded_lots
+        if exhausted:
+            participants = [p for p in participants if p[0] not in exhausted]
+            exhausted.clear()
         for i, instrument_info in enumerate(instruments):
             # Strategies only read the latest trade and their own lag. Trim in batches
             # to keep long simulations bounded without moving the buffer after each fill.
@@ -601,7 +633,7 @@ def simulate(
                     else None,
                 )
             )
-    if not participants and steps > 1:
+    if initially_idle and steps > 1:
         # With no events the validated opening rows repeat on every step.
         opening = tuple(observations)
         observations.extend(
