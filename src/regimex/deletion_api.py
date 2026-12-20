@@ -5,8 +5,9 @@ from enum import Enum
 from typing import Annotated, Literal, Protocol
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Query, Response
+from fastapi import Depends, FastAPI, Response
 
+from regimex.api_pagination import Limit, Offset
 from regimex.contracts import StrictModel
 from regimex.deletion_contracts import DeletionPreview, DeletionReceipt
 from regimex.http_json import json_body, json_body_schema
@@ -51,8 +52,6 @@ def install_deletion_routes(
 ) -> None:
     Identity = Annotated[Principal, Depends(authenticate)]
     Confirmation = Annotated[DeletionConfirmation, Depends(json_body(DeletionConfirmation))]
-    Limit = Annotated[int, Query(ge=1, le=100)]
-    Offset = Annotated[int, Query(ge=0, le=1_000_000)]
     tags: list[str | Enum] = ["Resource deletion"]
     app.state.request_models += (DeletionConfirmation,)
 

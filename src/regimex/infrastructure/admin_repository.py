@@ -60,6 +60,7 @@ from regimex.infrastructure.evaluation_records import (
     read_evaluation,
     read_report_object,
 )
+from regimex.infrastructure.history_search import search_query, search_text, training_identifiers
 from regimex.infrastructure.intake_repository import IntakeReceipts, IntakeRequest
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.infrastructure.training_metrics import read_training_metrics, store_training_metrics
@@ -861,13 +862,14 @@ class AdminRepository:
         update = DisplayNameUpdate.checked_copy(update)
         with self.database.connection() as connection:
             row = connection.execute(
-                "UPDATE regimex_training_runs t SET display_name=%s,"
+                "UPDATE regimex_training_runs t SET display_name=%s,display_name_search=%s,"
                 "name_revision=name_revision+(t.display_name IS DISTINCT FROM %s)::integer "
                 "FROM regimex_operations o WHERE t.operation_id=%s "
                 "AND o.operation_id=t.operation_id AND o.owner_id=%s AND t.name_revision=%s "
                 "RETURNING t.name_revision",
                 (
                     update.display_name,
+                    search_text(update.display_name or ""),
                     update.display_name,
                     run_id,
                     principal.owner_id,
@@ -988,11 +990,15 @@ class AdminRepository:
         training: TrainingSpec | ImportedTrainingSpec | None = None,
         include_final: bool = False,
         archive: TrainingArchiveFilter = "all",
+        q: str = "",
         limit: int = 100,
         offset: int = 0,
     ) -> tuple[AdminRunRecord, ...]:
         self.database._admin(principal)
         self.database._page(limit, offset)
+        search = search_query(q)
+        if search and kind != "training":
+            raise ValueError("Only training runs support history search.")
         with self.database.connection() as connection:
             query = _RUN_SELECT + " WHERE o.owner_id=%s"
             values: list[object] = [principal.owner_id]
@@ -1003,6 +1009,12 @@ class AdminRepository:
                 query += " AND t.archived_at IS NULL"
             elif archive == "archived":
                 query += " AND t.archived_at IS NOT NULL"
+            if search:
+                query += (
+                    " AND strpos(concat_ws(' ',t.display_name_search,t.identifiers_search,"
+                    "t.operation_id::text),%s)>0"
+                )
+                values.append(search)
             if training is not None:
                 query += (
                     " AND r.operation_id IN (SELECT operation_id FROM regimex_evaluation_requests "
@@ -1266,7 +1278,8 @@ class AdminRepository:
             row = connection.execute(
                 "INSERT INTO regimex_training_runs (operation_id,dataset_id,"
                 "labels_reference_set_id,validation_reference_set_id,model_version_id,"
-                "display_name) VALUES (%s,%s,%s,%s,%s,%s) "
+                "display_name,display_name_search,identifiers_search) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s) "
                 "ON CONFLICT DO NOTHING RETURNING operation_id",
                 (
                     operation.operation_id,
@@ -1275,6 +1288,10 @@ class AdminRepository:
                     spec.validation_reference_set_id,
                     spec.model_version_id,
                     display_name,
+                    search_text(display_name or ""),
+                    training_identifiers(
+                        spec.architecture_id, spec.model_version_id, spec.dataset_id
+                    ),
                 ),
             ).fetchone()
         elif isinstance(spec, EvaluationSpec):
@@ -1736,8 +1753,16 @@ class AdminRepository:
         )
         connection.execute(
             "INSERT INTO regimex_training_runs (operation_id,external,model_version_id,"
-            "committed_model_version_id,display_name) VALUES (%s,true,%s,%s,%s)",
-            (run_id, model.model_version_id, model.model_version_id, display_name),
+            "committed_model_version_id,display_name,display_name_search,identifiers_search) "
+            "VALUES (%s,true,%s,%s,%s,%s,%s)",
+            (
+                run_id,
+                model.model_version_id,
+                model.model_version_id,
+                display_name,
+                search_text(display_name or ""),
+                training_identifiers(spec.architecture_id, model.model_version_id, None),
+            ),
         )
         run = AdminRunRecord(
             run_id=run_id, operation=operation, spec=spec, output=output, display_name=display_name

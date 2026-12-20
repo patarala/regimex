@@ -22,6 +22,7 @@ from regimex.access_contracts import (
     IntegrationView,
     IssuedIntegrationKey,
 )
+from regimex.infrastructure.history_search import search_query, search_text
 from regimex.infrastructure.identity_namespaces import reserve_integration_owner
 from regimex.service_contracts import (
     CapacityExceeded,
@@ -250,6 +251,29 @@ def _issue_key(
     return IssuedIntegrationKey(key=_key(row), token=SecretStr(raw_token))
 
 
+def _insert_connection(
+    connection: Connection, request: IntegrationCreate, actor: Principal | None
+) -> IntegrationView | None:
+    row = connection.execute(
+        "INSERT INTO regimex_integrations "
+        "(integration_id,owner_id,source_namespace,display_name,metadata_search) "
+        "VALUES (%s,%s,%s,%s,%s) ON CONFLICT (owner_id,source_namespace) DO NOTHING RETURNING "
+        + _INTEGRATION_FIELDS,
+        (
+            uuid4(),
+            request.owner_id,
+            request.source_namespace,
+            request.display_name,
+            search_text(request.display_name, request.owner_id, request.source_namespace),
+        ),
+    ).fetchone()
+    if row is None:
+        return None
+    result = _integration(row)
+    _event(connection, result.integration_id, "integration.created", actor)
+    return result
+
+
 def provision_integration_token(
     database: DatabaseRepository, connection: Connection, owner_id: str, source_namespace: str
 ) -> str:
@@ -259,34 +283,18 @@ def provision_integration_token(
     )
     reserve_integration_owner(connection, owner_id)
     database._lock(connection, "integration-provision:" + owner_id + ":" + source_namespace)
-    row = connection.execute(
-        "SELECT integration_id FROM regimex_integrations WHERE owner_id=%s "
-        "AND source_namespace=%s FOR UPDATE",
-        (owner_id, source_namespace),
-    ).fetchone()
-    if row is None:
-        integration_id = uuid4()
-        inserted = connection.execute(
-            "INSERT INTO regimex_integrations "
-            "(integration_id,owner_id,source_namespace,display_name) VALUES (%s,%s,%s,%s) "
-            "ON CONFLICT (owner_id,source_namespace) DO NOTHING RETURNING integration_id",
-            (integration_id, request.owner_id, request.source_namespace, request.display_name),
+    integration = _insert_connection(connection, request, None)
+    if integration is None:
+        row = connection.execute(
+            "SELECT " + _INTEGRATION_FIELDS + " FROM regimex_integrations WHERE owner_id=%s "
+            "AND source_namespace=%s FOR UPDATE",
+            (owner_id, source_namespace),
         ).fetchone()
-        if inserted is not None:
-            _event(connection, integration_id, "integration.created", None)
-        else:
-            existing = connection.execute(
-                "SELECT integration_id FROM regimex_integrations WHERE owner_id=%s "
-                "AND source_namespace=%s FOR UPDATE",
-                (owner_id, source_namespace),
-            ).fetchone()
-            assert existing is not None
-            integration_id = cast(UUID, existing[0])
-    else:
-        integration_id = cast(UUID, row[0])
+        assert row is not None
+        integration = _integration(row)
     issued = _issue_key(
         connection,
-        _get(connection, integration_id, lock=True),
+        integration,
         IntegrationKeyCreate(name="Provisioned key"),
         None,
     )
@@ -323,29 +331,25 @@ class IntegrationRepository:
         with self.database.connection() as connection:
             _admin(connection, actor, lock=True)
             reserve_integration_owner(connection, request.owner_id)
-            row = connection.execute(
-                "INSERT INTO regimex_integrations "
-                "(integration_id,owner_id,source_namespace,display_name) VALUES (%s,%s,%s,%s) "
-                "ON CONFLICT (owner_id,source_namespace) DO NOTHING RETURNING "
-                + _INTEGRATION_FIELDS,
-                (uuid4(), request.owner_id, request.source_namespace, request.display_name),
-            ).fetchone()
-            if row is None:
+            result = _insert_connection(connection, request, actor)
+            if result is None:
                 raise Conflict("An integration already exists for this account and source.")
-            result = _integration(row)
-            _event(connection, result.integration_id, "integration.created", actor)
             return result
 
     def list(
-        self, actor: Principal, *, limit: int = 50, offset: int = 0
+        self, actor: Principal, *, limit: int = 50, offset: int = 0, q: str = ""
     ) -> tuple[IntegrationView, ...]:
         self.database._page(limit, offset)
         with self.database.connection() as connection:
             _admin(connection, actor)
+            query = "SELECT " + _INTEGRATION_FIELDS + " FROM regimex_integrations "
+            values: list[object] = []
+            if search := search_query(q):
+                query += "WHERE strpos(concat_ws(' ',metadata_search,integration_id::text),%s)>0 "
+                values.append(search)
             rows = connection.execute(
-                "SELECT " + _INTEGRATION_FIELDS + " FROM regimex_integrations "
-                "ORDER BY created_at DESC,integration_id DESC LIMIT %s OFFSET %s",
-                (limit, offset),
+                query + "ORDER BY created_at DESC,integration_id DESC LIMIT %s OFFSET %s",
+                [*values, limit, offset],
             ).fetchall()
             return tuple(_integration(row) for row in rows)
 
@@ -367,11 +371,13 @@ class IntegrationRepository:
             if (name, enabled) == (current.display_name, current.enabled):
                 return current
             row = connection.execute(
-                "UPDATE regimex_integrations SET display_name=%s,enabled=%s,revision=revision+1,"
+                "UPDATE regimex_integrations SET display_name=%s,metadata_search=%s,"
+                "enabled=%s,revision=revision+1,"
                 "updated_at=clock_timestamp() WHERE integration_id=%s RETURNING "
                 + _INTEGRATION_FIELDS,
                 (
                     name,
+                    search_text(name, current.owner_id, current.source_namespace),
                     enabled,
                     integration_id,
                 ),

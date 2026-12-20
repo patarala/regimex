@@ -60,7 +60,7 @@ Administrator routes under `/admin/integrations` manage platform connections:
 | Request | Result |
 | --- | --- |
 | `POST /admin/integrations` | Register an integration account/source |
-| `GET /admin/integrations` | Paginated connection list |
+| `GET /admin/integrations?q=desk` | Search connections by name, account, source namespace or connection ID. Omit `q` to list all connections. |
 | `GET /admin/integrations/{id}` | Connection state and revision |
 | `PATCH /admin/integrations/{id}` | Rename, pause or resume with `expected_revision` |
 | `POST /admin/integrations/{id}/keys` | Issue a named, scoped key with an expiry; secret returned once |
@@ -68,6 +68,10 @@ Administrator routes under `/admin/integrations` manage platform connections:
 | `POST /admin/integrations/{id}/keys/{token_id}/revoke` | Permanently revoke a key |
 | `GET /admin/integrations/{id}/events` | Paginated access-change history |
 | `GET /admin/integrations/{id}/storage` | Connection-wide storage usage and limit |
+
+Connection and training run searches use literal, case-insensitive text of up
+to 128 characters. Filtering happens before `limit` and `offset`. Connection
+search excludes service keys and access events.
 
 A simulator backend can check its own key with `GET /connection`. Send the
 integration bearer token alone. The response contains `source_namespace` and
@@ -438,6 +442,7 @@ administrator:
 | `GET /datasets?development_only=true&limit=100&offset=0` | Registered development datasets owned by this account and `max_generation_experiments`, the server limit for each generated dataset |
 | `GET /training-options/benchmarks?dataset_id=ID` | Eligible open reservations in `benchmark_ids` for the returned `analysis_profile_id`. Append `&analysis_profile_id=direction-32%2F2.3` for the exact decoder. |
 | `GET /training-runs?archive=active&limit=20&offset=0` | Newest training runs first. Choose `active` for unarchived runs, `archived` for the archive, or `all` (the API default). |
+| `GET /training-runs?q=baseline&archive=all` | Search the signed-in administrator's runs by name, run ID, architecture ID, model version ID or development dataset ID. |
 | `PATCH /training-runs/archive` | Archive or restore up to 100 completed runs in one request. |
 | `GET /training-runs/{id}` | Run name and revision, submitted settings, model version ID, job stage, attempts, timing, input row counts and failure reason |
 | `PATCH /training-runs/{id}/name` | Change the run name using the current revision |

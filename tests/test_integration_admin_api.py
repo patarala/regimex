@@ -148,6 +148,56 @@ def test_cookie_administration_requires_origin_and_session_csrf(context: Context
     assert context.client.get(ROOT).status_code == 200
 
 
+def test_connection_search_matches_only_connection_metadata(context: Context) -> None:
+    first = context.create("Café Straße 10%")
+    second = context.client.post(
+        ROOT,
+        json={"owner_id": "desk", "source_namespace": "東京", "display_name": "Café morning"},
+        headers=context.headers(),
+    ).json()["integration_id"]
+    response = context.client.post(
+        f"{ROOT}/{first}/keys", json={"name": "Private key label"}, headers=context.headers()
+    )
+    assert response.status_code == 201
+
+    def matches(query: str, offset: int = 0) -> list[str]:
+        response = context.client.get(
+            ROOT,
+            params={"q": query, "offset": offset, "limit": 1},
+            headers=context.headers(),
+        )
+        assert response.status_code == 200
+        return [item["integration_id"] for item in response.json()["items"]]
+
+    assert matches("  CAFE\u0301  ") == [second]
+    assert matches("café", 1) == [first]
+    assert matches("STRASSE") == matches("platform") == matches("Simu") == [first]
+    assert matches("%") == matches(first.upper()) == [first]
+    assert matches("東京") == matches("Desk") == [second]
+    assert matches("private key label") == matches("_") == []
+    assert (
+        context.client.patch(
+            f"{ROOT}/{first}",
+            json={"expected_revision": 0, "display_name": "Evening"},
+            headers=context.headers(),
+        ).status_code
+        == 200
+    )
+    assert matches("strasse") == []
+    assert matches("evening") == matches("simulator") == [first]
+    assert (
+        context.client.get(
+            ROOT, params={"q": "Evening"}, headers=context.headers(admin=False)
+        ).status_code
+        == 403
+    )
+    for query in ("x" * 129, "\0"):
+        assert (
+            context.client.get(ROOT, params={"q": query}, headers=context.headers()).status_code
+            == 422
+        )
+
+
 def test_revision_conflict_and_bounded_metadata_pages(context: Context) -> None:
     identity = context.create()
     response = context.client.patch(

@@ -28,8 +28,9 @@ RecoveryRevision = Literal[
     "0018_imported_publication",
     "0019_attempt_history",
     "0020_benchmark_checkpoint",
+    "0021_workspace_search",
 ]
-RECOVERY_REVISION: RecoveryRevision = "0020_benchmark_checkpoint"
+RECOVERY_REVISION: RecoveryRevision = "0021_workspace_search"
 Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 

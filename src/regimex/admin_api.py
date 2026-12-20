@@ -55,6 +55,7 @@ from regimex.admin_contracts import (
     distinct_snapshot_selections,
 )
 from regimex.api_operations import OperationView, submission_source
+from regimex.api_pagination import Limit, Offset, Search
 from regimex.contracts import Identifier, StrictModel
 from regimex.data_catalog import (
     CURRENT_TRAINING_SEMANTICS,
@@ -250,6 +251,7 @@ class AdminAPIService(Protocol):
         *,
         kind: AdminKind | None = None,
         archive: TrainingArchiveFilter = "all",
+        q: str = "",
         limit: int = 100,
         offset: int = 0,
     ) -> tuple[AdminRunRecord, ...]: ...
@@ -659,8 +661,6 @@ def install_admin_routes(
 ) -> None:
     Identity = Annotated[Principal, Depends(authenticate)]
     Key = Annotated[Identifier, Header(alias="Idempotency-Key")]
-    Limit = Annotated[int, Query(ge=1, le=100)]
-    Offset = Annotated[int, Query(ge=0, le=1_000_000)]
     DatasetBody = Annotated[DatasetRequest, Depends(json_body(DatasetRequest))]
     ReferenceBody = Annotated[ReferenceRequest, Depends(json_body(ReferenceRequest))]
     TrainingBody = Annotated[
@@ -1053,11 +1053,12 @@ def install_admin_routes(
     def list_training(
         identity: Identity,
         archive: TrainingArchiveFilter = "all",
+        q: Search = "",
         limit: Limit = 100,
         offset: Offset = 0,
     ) -> AdminRunPage:
         runs = service.list_runs(
-            identity, kind="training", archive=archive, limit=limit, offset=offset
+            identity, kind="training", archive=archive, q=q, limit=limit, offset=offset
         )
         return AdminRunPage(
             items=tuple(_run(item) for item in runs),

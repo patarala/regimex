@@ -12,7 +12,7 @@ from uuid import UUID
 from zipfile import ZIP_STORED, ZipFile
 
 from anyio import CapacityLimiter, to_thread
-from fastapi import Depends, FastAPI, Header, Query, Request, Response, Security
+from fastapi import Depends, FastAPI, Header, Request, Response, Security
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -27,6 +27,7 @@ from regimex.access_contracts import IntegrationConnectionView
 from regimex.analysis_result import AnalysisResult
 from regimex.api_operations import OperationView as OperationView
 from regimex.api_operations import submission_source
+from regimex.api_pagination import Limit, Offset, Search
 from regimex.api_workspace import (
     AnalysisIntakeView,
     AnalysisPage,
@@ -524,7 +525,7 @@ def create_app(
     """Create an app over configured persistence; startup never auto-migrates."""
     app = _API(
         title="Regimex analysis API",
-        version="1.1",
+        version="1.2",
         lifespan=lifespan,
         description=(
             "Upload a completed schema-2.1 snapshot, submit a saved-model analysis with an "
@@ -671,8 +672,6 @@ def create_app(
     Upload = Annotated[SnapshotUpload, Depends(parsed_json_body(SnapshotUpload))]
     Intake = Annotated[AnalysisRequest, Depends(json_body(AnalysisRequest))]
     NameUpdate = Annotated[ExperimentNameUpdate, Depends(json_body(ExperimentNameUpdate))]
-    Limit = Annotated[int, Query(ge=1, le=100)]
-    Offset = Annotated[int, Query(ge=0, le=1_000_000)]
 
     @app.api_route("/health/live", methods=["GET", "HEAD"], include_in_schema=False)
     async def live(response: Response) -> dict[str, str]:
@@ -767,7 +766,7 @@ def create_app(
         identity: Identity,
         limit: Limit = 100,
         offset: Offset = 0,
-        q: Annotated[str, Query(max_length=128, pattern=r"^[^\x00]*$")] = "",
+        q: Search = "",
         state: HistoryState | None = None,
         snapshot_id: UUID | None = None,
     ) -> AnalysisPage:
@@ -787,7 +786,7 @@ def create_app(
         identity: Identity,
         limit: Limit = 100,
         offset: Offset = 0,
-        q: Annotated[str, Query(max_length=128, pattern=r"^[^\x00]*$")] = "",
+        q: Search = "",
         state: HistoryState | None = None,
     ) -> ExperimentPage:
         items = service.list_experiments(identity, limit=limit, offset=offset, q=q, state=state)

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import pytest
+from support.previous_schema import before_workspace_search
 
 from regimex.admin_contracts import (
     AnnotationObject,
@@ -864,6 +865,7 @@ def test_migration_adopts_a_full_snapshot_without_changing_its_identity(
     old_document = snapshot.model_dump(mode="json")
     old_sha = content_hash(old_document)
     with service.database.connection() as connection:
+        before_workspace_search(connection)
         connection.execute("DROP TABLE regimex_benchmark_checkpoint")
         connection.execute("UPDATE alembic_version SET version_num='0019_attempt_history'")
         connection.execute(

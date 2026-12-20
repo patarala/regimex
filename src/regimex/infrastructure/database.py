@@ -28,7 +28,8 @@ from regimex.infrastructure import read_sessions
 from regimex.infrastructure.attempt_history import retire_progress
 from regimex.infrastructure.computed_result import ComputedResultDocument
 from regimex.infrastructure.heartbeat_connection import HeartbeatConnection
-from regimex.infrastructure.history_repository import analysis_filters, analysis_scope, search_text
+from regimex.infrastructure.history_repository import analysis_filters, analysis_scope
+from regimex.infrastructure.history_search import search_text
 from regimex.infrastructure.maintenance import guard_migration, service_application_name
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.json_input import decode_json
@@ -68,7 +69,7 @@ from regimex.service_contracts import (
 from regimex.storage import json_bytes
 
 _RESULT = TypeAdapter(dict[str, JsonValue])
-_REVISION = "0020_benchmark_checkpoint"
+_REVISION = "0021_workspace_search"
 
 
 @contextmanager

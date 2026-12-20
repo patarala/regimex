@@ -79,6 +79,10 @@ def test_reimport_adds_one_curve_to_the_same_run(
     curve, register = forest_import(service, principal, root)
     model = register(display_name="Original forest")
     (original_run,) = service.list_runs(principal, kind="training")
+    assert service.list_runs(principal, kind="training", q="Original FOREST") == (original_run,)
+    assert service.list_runs(principal, kind="training", q=model.model_version_id) == (
+        original_run,
+    )
     original = service.training_metrics(principal, original_run.run_id)
     assert json_bytes(original.history) == (root / "history.json").read_bytes()
     assert original.forest_validation_curve is None

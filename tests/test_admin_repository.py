@@ -21,6 +21,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from pydantic import JsonValue, ValidationError
+from support.previous_schema import before_workspace_search
 
 from regimex.admin_contracts import (
     MAX_PROGRESS_BATCH,
@@ -1436,6 +1437,81 @@ def test_lost_training_deliveries_count_as_queue_time(repository: AdminRepositor
         assert operation.queued_duration == operation.updated_at - operation.created_at
     failed = repository.get_run(principal(), run.run_id).operation
     assert failed.state == "failed" and failed.attempt == failed.max_attempts
+
+
+def test_search_migration_preserves_existing_runs_and_provisioned_connections(
+    repository: AdminRepository,
+) -> None:
+    from regimex.infrastructure.integration_repository import IntegrationRepository
+
+    database = repository.database
+    _, spec = ready_training(repository)
+    owner = principal()
+    run = repository.submit(owner, spec, idempotency_key="train", display_name="Straße")
+    operator, _ = database.issue_token("operator", "admin")
+    database.issue_token("desk", "integration", source_namespace="東京")
+    connections = IntegrationRepository(database)
+    (connection,) = connections.list(operator)
+    with database.connection() as sql:
+        before_workspace_search(sql)
+    assert not database.readiness()
+    database.migrate()
+    assert database.readiness()
+    assert repository.list_runs(owner, kind="training", q="STRASSE") == (run,)
+    assert repository.list_runs(owner, kind="training", q=spec.model_version_id) == (run,)
+    assert connections.list(operator, q="東京") == (connection,)
+    assert connections.list(operator, q="DESK") == (connection,)
+
+
+def test_training_search_filters_owner_and_archive_before_pagination(
+    repository: AdminRepository,
+) -> None:
+    owner = principal()
+    _, spec = ready_training(repository)
+
+    def submit(version: str, name: str) -> UUID:
+        return repository.submit(
+            owner,
+            spec.model_copy(update={"model_version_id": version}),
+            idempotency_key=version,
+            display_name=name,
+        ).run_id
+
+    first = submit("version-a", "Café Straße 50%")
+    second = submit("version-b", "CAFÉ 東京")
+    third = submit("version-c", "Other")
+
+    def matches(q: str) -> list[UUID]:
+        return [r.run_id for r in repository.list_runs(owner, kind="training", q=q)]
+
+    assert matches("  CAFE\u0301  ") == [second, first]
+    assert matches("STRASSE") == matches("%") == [first]
+    assert matches("東京") == matches("VERSION-B") == matches(str(second).upper()) == [second]
+    assert matches(spec.dataset_id) == matches("Baseline") == [third, second, first]
+    assert matches("_") == []
+    assert [
+        r.run_id for r in repository.list_runs(owner, kind="training", q="café", limit=1, offset=1)
+    ] == [first]
+    assert not repository.list_runs(principal("other"), kind="training", q="café")
+    with pytest.raises(Forbidden):
+        repository.list_runs(principal(admin=False), kind="training", q="café")
+
+    repository.database.cancel_operation(owner, second)
+    repository.set_training_archive(owner, (second,), archived=True)
+    assert not repository.list_runs(owner, kind="training", q="東京", archive="active")
+    assert [
+        r.run_id for r in repository.list_runs(owner, kind="training", q="café", archive="archived")
+    ] == [second]
+    repository.rename_training_run(
+        owner, second, DisplayNameUpdate(display_name="Evening", expected_revision=0)
+    )
+    assert matches("東京") == []
+    assert matches("evening") == matches("Version-B") == [second]
+    repository.rename_training_run(
+        owner, second, DisplayNameUpdate(display_name=None, expected_revision=1)
+    )
+    assert matches("evening") == []
+    assert matches("version-b") == [second]
 
 
 def test_archive_keeps_terminal_runs_accessible_and_filters_before_pagination(

@@ -255,6 +255,8 @@ def test_training_policy_errors_identify_only_the_submitted_budget(
         ("GET", "/api/v1/metrics?model_version_id={identifier}", None),
         ("GET", "/api/v1/model-versions/resolve?model_version_id=desk%00north", None),
         ("GET", "/api/v1/reference-sets?dataset_id=desk%00north", None),
+        ("GET", "/api/v1/training-runs?q={identifier}", None),
+        ("GET", "/api/v1/training-runs?q=desk%00north", None),
     ],
 )
 def test_invalid_resource_identifiers_fail_at_http_boundary_before_application_calls(
@@ -1444,6 +1446,9 @@ def test_http_lifecycle_trains_evaluates_publishes_and_analyzes(
         ("", [saved_run]),
         ("?archive=archived", [saved_run]),
         ("?archive=active", []),
+        ("?archive=archived&q=published%20CANDIDATE", [saved_run]),
+        ("?archive=archived&q=unrelated", []),
+        ("?archive=active&q=published", []),
     ):
         page = context.client.get("/api/v1/training-runs" + query, headers=headers)
         assert page.status_code == 200 and page.json()["items"] == expected

@@ -1,6 +1,5 @@
 """Scoped experiment history and optimistic naming without rewriting observations."""
 
-import unicodedata
 from typing import TYPE_CHECKING, cast
 from uuid import UUID
 
@@ -10,6 +9,9 @@ from regimex.history_contracts import (
     ExperimentSummary,
     WorkspaceLimits,
     WorkspaceSummary,
+)
+from regimex.infrastructure.history_search import (
+    search_text as search_text,  # Used by migration 0008
 )
 from regimex.service_contracts import (
     AnalysisHistoryFilter,
@@ -23,10 +25,6 @@ if TYPE_CHECKING:
     from regimex.infrastructure.database import DatabaseRepository
     from regimex.infrastructure.read_sessions import ReadQuery, Row
     from regimex.infrastructure.storage_quotas import StorageQuotaRepository
-
-
-def search_text(*parts: str) -> str:
-    return unicodedata.normalize("NFC", " ".join(parts)).casefold()
 
 
 def analysis_scope(principal: Principal) -> tuple[str, list[object]]:

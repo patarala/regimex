@@ -19,6 +19,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from pydantic import JsonValue, SecretStr
+from support.previous_schema import before_workspace_search
 
 psycopg = pytest.importorskip("psycopg")
 pytest.importorskip("alembic")
@@ -361,6 +362,7 @@ def test_restore_object_larger_than_compose_tmpfs(
         "0017_training_preparations",
         "0018_imported_publication",
         "0019_attempt_history",
+        "0020_benchmark_checkpoint",
     ],
 )
 def test_previous_schema_backup_can_be_restored_then_migrated(
@@ -372,7 +374,9 @@ def test_previous_schema_backup_can_be_restored_then_migrated(
     revision: str,
 ) -> None:
     with minimal.source.connection() as connection:
-        connection.execute("DROP TABLE regimex_benchmark_checkpoint")
+        before_workspace_search(connection)
+        if revision < "0020_benchmark_checkpoint":
+            connection.execute("DROP TABLE regimex_benchmark_checkpoint")
         if revision < "0019_attempt_history":
             connection.execute("DROP TABLE regimex_training_attempts")
         if revision < "0018_imported_publication":

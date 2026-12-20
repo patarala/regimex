@@ -5,7 +5,7 @@ from enum import Enum
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Query, Response
+from fastapi import Depends, FastAPI, Response
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import Field
@@ -18,6 +18,7 @@ from regimex.access_contracts import (
     IntegrationUpdate,
     IntegrationView,
 )
+from regimex.api_pagination import Limit, Offset, Search
 from regimex.application.integration_access import DELEGATED_OPERATIONS
 from regimex.contracts import StrictModel
 from regimex.http_json import json_body, json_body_schema
@@ -79,8 +80,6 @@ def install_integration_routes(
     authenticate: Callable[..., Principal],
 ) -> None:
     Identity = Annotated[Principal, Depends(authenticate)]
-    Limit = Annotated[int, Query(ge=1, le=100)]
-    Offset = Annotated[int, Query(ge=0, le=1_000_000)]
     CreateBody = Annotated[IntegrationCreate, Depends(json_body(IntegrationCreate))]
     UpdateBody = Annotated[IntegrationUpdate, Depends(json_body(IntegrationUpdate))]
     KeyBody = Annotated[IntegrationKeyCreate, Depends(json_body(IntegrationKeyCreate))]
@@ -89,9 +88,13 @@ def install_integration_routes(
     tags: list[str | Enum] = ["Integration administration"]
 
     @app.get(prefix, tags=tags)
-    def connections(identity: Identity, limit: Limit = 50, offset: Offset = 0) -> IntegrationPage:
+    def connections(
+        identity: Identity, limit: Limit = 50, offset: Offset = 0, q: Search = ""
+    ) -> IntegrationPage:
         return IntegrationPage(
-            items=repository.list(identity, limit=limit, offset=offset), limit=limit, offset=offset
+            items=repository.list(identity, q=q, limit=limit, offset=offset),
+            limit=limit,
+            offset=offset,
         )
 
     @app.post(prefix, status_code=201, tags=tags, openapi_extra=json_body_schema(IntegrationCreate))

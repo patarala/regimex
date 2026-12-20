@@ -669,11 +669,12 @@ class AdminService:
         *,
         kind: AdminKind | None = None,
         archive: TrainingArchiveFilter = "all",
+        q: str = "",
         limit: int = 100,
         offset: int = 0,
     ) -> tuple[AdminRunRecord, ...]:
         return self.repository.list_runs(
-            principal, kind=kind, archive=archive, limit=limit, offset=offset
+            principal, kind=kind, archive=archive, q=q, limit=limit, offset=offset
         )
 
     def training_actions(

@@ -15,10 +15,11 @@ Role = Literal["user", "admin", "integration"]
 HistoryState = OperationState | Literal["active"]
 # PostgreSQL text keys accept Unicode but cannot store a NUL code point.
 RegistryIdentifier = Annotated[Identifier, Field(pattern=r"^[^\x00]+$")]
+HistorySearch = Annotated[str, Field(max_length=128, pattern=r"^[^\x00]*$")]
 
 
 class AnalysisHistoryFilter(StrictModel):
-    q: Annotated[str, Field(max_length=128, pattern=r"^[^\x00]*$")] = ""
+    q: HistorySearch = ""
     state: HistoryState | None = None
 
 
