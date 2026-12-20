@@ -142,7 +142,7 @@ async function restoreLocation({signedIn = false, fromHistory = false} = {}) {
     if (previous === "analyses" || previous === "training") deletion.close();
     if (previous === "analyses") analyses?.close();
     if (previous === "training") training?.close();
-    if (previous === "connections") integrations?.reset();
+    if (previous === "connections") integrations?.close();
   }
   lastLocation = url.href;
   screen = section;

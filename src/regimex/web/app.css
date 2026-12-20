@@ -848,6 +848,34 @@ iframe {
   padding: 5px 10px;
   font-size: 13px;
 }
+.list-search {
+  position: relative;
+  margin-bottom: 12px;
+}
+.training-runs[inert], .connection-list[inert] {
+  opacity: 0.6;
+}
+.list-search input {
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 14px;
+}
+.list-search input:not(:placeholder-shown) {
+  padding-inline-end: 56px;
+}
+.list-search input::-webkit-search-cancel-button {
+  appearance: none;
+}
+.list-search button {
+  position: absolute;
+  inset: 3px 3px 3px auto;
+  min-height: 0;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
 .history-filters {
   display: grid;
   gap: 6px;

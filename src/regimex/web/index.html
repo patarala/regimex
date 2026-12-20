@@ -92,7 +92,7 @@
             <p id="history-loading" class="hint" role="status" hidden>Loading history…</p>
             <p id="history-error" class="hint error" role="status" hidden></p>
             <p id="history-empty" hidden>No experiments yet.</p>
-            <ul id="history-list"></ul>
+            <ul id="history-list" aria-labelledby="history-title"></ul>
             <nav
               id="history-pages"
               class="history-pages"
@@ -256,6 +256,13 @@
               <a id="training-new" class="button" href="/training/new">New run</a>
             </div>
             <div id="training-history">
+              <form id="training-search-form" class="list-search" role="search" aria-label="Training runs">
+                <input id="training-search" type="search" aria-label="Search runs" placeholder="Search runs"
+                       aria-controls="training-runs" autocomplete="off" spellcheck="false"
+                       pattern="[\s\S]{1,128}" title="Search by name, run ID, model or dataset. Use up to 128 characters." />
+                <button id="training-search-clear" type="button" class="quiet" aria-label="Clear run search" hidden>Clear</button>
+                <span id="training-matches" class="visually-hidden" role="status"></span>
+              </form>
               <div class="training-history-tools">
                 <select id="training-history-view" aria-label="Run history view">
                   <option value="active">Current runs</option>
@@ -279,7 +286,7 @@
                   <path d="M3 4h18v5H3z M5 9v11h14V9 M9 13h6" />
                 </svg>
               </template>
-              <ul id="training-runs" class="training-runs"></ul>
+              <ul id="training-runs" class="training-runs" aria-labelledby="training-runs-title"></ul>
               <nav class="history-pages" aria-label="Training runs">
                 <button id="training-prev" type="button" class="quiet" hidden>Newer</button>
                 <button id="training-next" type="button" class="quiet" hidden>Older</button>
@@ -512,8 +519,15 @@
                 <button type="submit">Add connection</button>
               </form>
             </details>
+            <form id="connections-search-form" class="list-search" role="search" aria-label="Connections">
+              <input id="connections-search" type="search" aria-label="Search connections" placeholder="Search connections"
+                     aria-controls="connection-list" autocomplete="off" spellcheck="false"
+                     pattern="[\s\S]{1,128}" title="Search by name, account, source or connection ID. Use up to 128 characters." />
+              <button id="connections-search-clear" type="button" class="quiet" aria-label="Clear connection search" hidden>Clear</button>
+              <span id="connections-matches" class="visually-hidden" role="status"></span>
+            </form>
             <p id="connections-status" class="hint" role="status" hidden></p>
-            <ul id="connection-list" class="connection-list"></ul>
+            <ul id="connection-list" class="connection-list" aria-labelledby="connection-list-title"></ul>
             <nav id="connections-pages" class="history-pages" aria-label="Connection pages" hidden>
               <button id="connections-previous" type="button" class="quiet" disabled>Previous</button>
               <span id="connections-range"></span>

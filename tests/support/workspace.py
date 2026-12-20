@@ -159,10 +159,12 @@ class TrainingAPI:
             start = int(params["offset"][0])
             limit = int(params["limit"][0])
             view = params["archive"][0]
+            query = params.get("q", [""])[0].casefold()
             rows = [
                 row
                 for row in self.runs
                 if view == "all" or bool(row.get("archived_at")) == (view == "archived")
+                if not query or query in (row.get("display_name") or "").casefold()
             ]
             return {"items": rows[start : start + limit]}
         if path.startswith("training-runs/") and path.count("/") == 1:

@@ -167,6 +167,13 @@ a workspace run. [Register a terminal fit](cli.md#find-a-run-started-in-the-term
 
 ## Manage saved runs
 
+Use **Search runs** to find a name, run ID, architecture ID, model version
+or dataset ID across all pages of the selected view. On a phone, expand
+**Run history** first. Choose **All runs** to include the archive. The search
+updates as you type. Press Enter to apply it immediately or Escape to clear it.
+To compare runs with different names, select the first, change the query,
+then select the second and choose **Compare**.
+
 **Archive run** moves a finished run out of the current history and keeps its
 weights, charts and evaluations. Use **Archived runs → Restore run** to bring
 it back. To free storage, open **Run details and settings → Delete model

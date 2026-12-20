@@ -1,5 +1,6 @@
 import {$, analysisStateLabel, bindTooltip, element, isPlainLinkClick, launchSourceLabel, shortDate} from "./ui.js";
 import {showTrainingActions} from "./training-evaluation.js";
+import {createListSearch, markStale, validPage} from "./list-search.js";
 import {createFinalBenchmark} from "./training-benchmark.js";
 import {createTrainingMetrics} from "./training-metrics.js";
 import {createTrainingAttempts} from "./training-attempts.js";
@@ -156,7 +157,12 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   let editedDraft = false;
   let draftRequests = new Map();
   const submissions = createTrainingSubmissions();
-  let view = "active", listedView = null, listedOffset = 0, renderedRows = null;
+  let view = "active", listedView = null, listedOffset = 0, listedQuery = "", renderedRows = null;
+  const search = createListSearch("training", () => {
+    offset = 0;
+    void list();
+  });
+  const filtersChanged = () => listedView !== view || listedQuery !== search.query;
   let listed = new Map(), preselectedRun = null;
   const form = createTrainingForm({session, eachPage, navigate, preparationPath(path) {
     const url = new URL(path, location.href);
@@ -265,6 +271,8 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     listed.clear();
     preselectedRun = null;
     listedView = renderedRows = null;
+    listedQuery = "";
+    search.reset({keepQuery: true});
     archive.reset();
     busy = false;
     deselect();
@@ -272,12 +280,13 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     $("training-config").hidden = true;
     $("training-runs").replaceChildren();
     $("training-runs").setAttribute("aria-busy", "false");
-    $("training-runs").inert = false;
+    markStale($("training-runs"), false);
     message();
   }
 
   function reset() {
     close();
+    search.reset();
     submittingDraft = acceptedDraftRun = null;
     discardDraft();
     pending.clear();
@@ -295,7 +304,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     const focused = document.activeElement?.dataset;
     const page = [...listed.values()];
     const rows = page.map(row => historyEntry(row, listedView));
-    archive.showPage(page, listedView !== view);
+    archive.showPage(page, filtersChanged());
     const content = JSON.stringify([archive.selecting, rows]);
     if (reuse && renderedRows === content) return;
     renderedRows = content;
@@ -344,7 +353,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     const history = $("training-runs"), empty = $("training-empty");
     const prev = $("training-prev"), next = $("training-next");
     history.setAttribute("aria-busy", "true");
-    history.inert = listedView !== view;
+    markStale(history, filtersChanged());
     prev.disabled = next.disabled = true;
     archive.showPage([...listed.values()], history.inert);
     if (history.inert) {
@@ -356,14 +365,14 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     }
     let page;
     try {
-      page = await readRecords(api + "training-runs?archive=" + view + "&limit=" + (pageSize + 1) + "&offset=" + offset);
-      if (!Array.isArray(page.items) || page.items.length > pageSize + 1 ||
-          (page.offset != null && page.offset !== offset) ||
-          new Set(page.items.map(row => row.run_id)).size !== page.items.length ||
+      page = await readRecords(api + "training-runs?archive=" + view +
+        "&limit=" + (pageSize + 1) + "&offset=" + offset + search.parameter);
+      if (!validPage(page, pageSize + 1, offset, "run_id") ||
           page.items.some(row => !uuid.test(row.run_id) || row.job?.kind !== "training" || !row.training))
         throw new Error("The service returned an inconsistent run history page. Refresh to try again.");
     } catch (error) {
       if (valid()) {
+        search.failed();
         history.setAttribute("aria-busy", "false");
         prev.disabled = next.disabled = history.inert;
         if (!history.inert) offset = listedOffset;
@@ -382,8 +391,9 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       withSavedChanges(row, run?.run_id === row.run_id ? run : listed.get(row.run_id)));
     listedView = view;
     listedOffset = offset;
+    listedQuery = search.query;
     listed = new Map(rows.map(row => [row.run_id, row]));
-    history.inert = false;
+    markStale(history, false);
     renderRows(true);
     history.setAttribute("aria-busy", "false");
     if (run && listed.has(run.run_id)) {
@@ -398,7 +408,9 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     }
     empty.hidden = page.items.length !== 0;
     empty.classList.remove("error");
-    empty.textContent = {active: "No current runs.", archived: "No archived runs.", all: "No training runs yet."}[view];
+    empty.textContent = search.query ? "No matching runs."
+      : {active: "No current runs.", archived: "No archived runs.", all: "No training runs yet."}[view];
+    search.showPage(offset, rows.length, page.items.length > pageSize);
     prev.disabled = next.disabled = false;
     prev.hidden = offset === 0;
     next.hidden = page.items.length <= pageSize;
@@ -512,6 +524,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       listed.set(id, withSavedChanges(listed.get(id), saved));
       renderRows();
     }
+    if (opened && search.query) void list();
   }
 
   function showRemovedWeights() {
@@ -1014,6 +1027,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
         return;
       }
       offset = 0;
+      search.reset();
       listed.set(record.run_id, record);
       navigate(runPath(record.run_id, "active"), true);
       void list();

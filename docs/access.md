@@ -20,6 +20,9 @@ Rotating the key on the same connection preserves that user's results.
 ## Manage connections in the browser
 
 Sign in with a Regimex administrator credential and select **Connections**.
+Use **Search connections** to find an existing connection by name, account,
+source namespace or connection ID. Search covers all pages. Press Escape
+in the search field to clear the filter.
 
 1. Create a connection with a display name, integration account and source namespace.
    Use an account dedicated to the backend.

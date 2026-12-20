@@ -477,7 +477,9 @@ test("connection storage follows selection and is cleared when signing out", asy
 
 test("browsing access changes does not discard an issued key before its owner copies it", async () => {
   const page = await workspace();
-  page.state.events = Array.from({length: 21}, () => ({integration_id: "one", action: "key.created", created_at: "2026-03-01T10:00:00Z"}));
+  page.state.events = Array.from({length: 21}, (_, i) => ({
+    event_id: String(i), integration_id: "one", action: "key.created", created_at: "2026-03-01T10:00:00Z",
+  }));
   await page.open();
   page.issue();
   await flush();
@@ -532,7 +534,7 @@ test("an incomplete new key receipt never offers an undefined secret to copy", a
 
 test("connection records follow the selected account and reject mismatched key receipts", async () => {
   const page = await workspace();
-  page.state.events = [{integration_id: "two", action: "integration.created"}];
+  page.state.events = [{event_id: "1", integration_id: "two", action: "integration.created"}];
   await page.open();
   assert.equal(page.get("connection-events").children.length, 0);
   assert.match(page.get("connection-events-status").textContent, /different connection/);

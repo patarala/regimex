@@ -1541,6 +1541,8 @@ def test_phone_run_history_collapses_on_selection_and_preserves_keyboard_access(
         expect(rows).to_have_count(12)
         expect(toggle).to_have_attribute("aria-expanded", "true")
         page.keyboard.press("Tab")
+        expect(page.get_by_role("searchbox", name="Search runs")).to_be_focused()
+        page.keyboard.press("Tab")
         expect(page.get_by_role("combobox", name="Run history view")).to_be_focused()
         page.keyboard.press("Tab")
         expect(page.get_by_role("button", name="Select runs")).to_be_focused()
