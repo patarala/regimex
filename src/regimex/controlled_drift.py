@@ -24,6 +24,7 @@ from regimex.exports import (
     SnapshotEncoding,
     SourceCapabilities,
     SourceIdentity,
+    matches_replay,
     seal_export,
 )
 from regimex.market_identity import (
@@ -36,9 +37,7 @@ from regimex.market_identity import (
 from regimex.segmentation import DecoderGrid
 
 
-def _simulate(
-    seed: int, steps: int, *, encoding: SnapshotEncoding | None = None
-) -> tuple[ExportV2, NDArray[np.int64]]:
+def _replay(seed: int, steps: int) -> tuple[ExportPayloadV2, NDArray[np.int64]]:
     if (
         type(seed) is not int
         or type(steps) is not int
@@ -101,73 +100,73 @@ def _simulate(
         ),
     )
     run_id = drift_run_id(seed, steps)
-    result = seal_export(
-        ExportPayloadV2(
-            schema_version="2.1",
-            source=SourceIdentity(
-                source_id=DRIFT_SOURCE_ID,
-                source_version=DRIFT_VERSION,
-                configuration_id=drift_configuration(seed, steps),
-                run_id=run_id,
-                snapshot_id=run_id,
-                state_revision="completed-1",
-                run_status="completed",
-                consistency="atomic_completed_snapshot",
-            ),
-            producer=Producer(name=DRIFT_SOURCE_ID, version=DRIFT_VERSION),
-            time_grid=ModelTimeGrid(
-                origin=0.0,
-                unit="simulation_step",
-                bin_width=1.0,
-                completed_horizon=float(steps),
-                step_count=steps,
-                interval_bounds="[start,stop)",
-                terminal_bin="full_bins_only",
-            ),
-            capabilities=SourceCapabilities(
-                execution_prices="partial" if hidden.any() else "complete",
-                trade_aggregates="partial",
-                accepted_order_aggregates="unavailable",
-                historical_quotes=HistoricalQuoteCapability(
-                    mode="unavailable",
-                    coverage="unavailable",
-                    provenance="This generator observes only prices and execution counts.",
-                    complete_event_history_sha256=None,
-                    reconstruction_policy=None,
-                ),
-                price_policy="initial_then_carry",
-                trade_count_policy="one_per_partial_execution",
-                order_count_policy="accepted_submissions_including_immediate_fills",
-                rejected_order_policy="excluded",
-            ),
-            instruments=(instrument,),
-            observations=tuple(
-                ExportObservation(
-                    instrument_id=instrument.instrument_id,
-                    step=i,
-                    last_price=None if hidden[i] else float(prices[i]),
-                    trade_count=None if hidden[i] else int(executions[i]),
-                    trade_volume=None,
-                    buy_order_count=None,
-                    buy_order_volume=None,
-                    sell_order_count=None,
-                    sell_order_volume=None,
-                    best_bid=None,
-                    best_ask=None,
-                    bid_state="unknown",
-                    ask_state="unknown",
-                    price_state="unknown"
-                    if hidden[i]
-                    else "observed"
-                    if executions[i]
-                    else "carried",
-                )
-                for i in range(steps)
-            ),
+    payload = ExportPayloadV2(
+        schema_version="2.1",
+        source=SourceIdentity(
+            source_id=DRIFT_SOURCE_ID,
+            source_version=DRIFT_VERSION,
+            configuration_id=drift_configuration(seed, steps),
+            run_id=run_id,
+            snapshot_id=run_id,
+            state_revision="completed-1",
+            run_status="completed",
+            consistency="atomic_completed_snapshot",
         ),
-        encoding=encoding,
+        producer=Producer(name=DRIFT_SOURCE_ID, version=DRIFT_VERSION),
+        time_grid=ModelTimeGrid(
+            origin=0.0,
+            unit="simulation_step",
+            bin_width=1.0,
+            completed_horizon=float(steps),
+            step_count=steps,
+            interval_bounds="[start,stop)",
+            terminal_bin="full_bins_only",
+        ),
+        capabilities=SourceCapabilities(
+            execution_prices="partial" if hidden.any() else "complete",
+            trade_aggregates="partial",
+            accepted_order_aggregates="unavailable",
+            historical_quotes=HistoricalQuoteCapability(
+                mode="unavailable",
+                coverage="unavailable",
+                provenance="This generator observes only prices and execution counts.",
+                complete_event_history_sha256=None,
+                reconstruction_policy=None,
+            ),
+            price_policy="initial_then_carry",
+            trade_count_policy="one_per_partial_execution",
+            order_count_policy="accepted_submissions_including_immediate_fills",
+            rejected_order_policy="excluded",
+        ),
+        instruments=(instrument,),
+        observations=tuple(
+            ExportObservation(
+                instrument_id=instrument.instrument_id,
+                step=i,
+                last_price=None if hidden[i] else float(prices[i]),
+                trade_count=None if hidden[i] else int(executions[i]),
+                trade_volume=None,
+                buy_order_count=None,
+                buy_order_volume=None,
+                sell_order_count=None,
+                sell_order_volume=None,
+                best_bid=None,
+                best_ask=None,
+                bid_state="unknown",
+                ask_state="unknown",
+                price_state="unknown" if hidden[i] else "observed" if executions[i] else "carried",
+            )
+            for i in range(steps)
+        ),
     )
-    return result, directions
+    return payload, directions
+
+
+def _simulate(
+    seed: int, steps: int, *, encoding: SnapshotEncoding | None = None
+) -> tuple[ExportV2, NDArray[np.int64]]:
+    payload, directions = _replay(seed, steps)
+    return seal_export(payload, encoding=encoding), directions
 
 
 def drift_export(seed: int, steps: int, *, encoding: SnapshotEncoding | None = None) -> ExportV2:
@@ -185,8 +184,8 @@ def drift_annotations(
         raise ValueError("Controlled-drift references require a mixed reference policy")
     steps = export.time_grid.step_count
     seed = drift_seed(export.source.run_id, steps)
-    reproduced, directions = _simulate(seed, steps)
-    if export != reproduced:
+    reproduced, directions = _replay(seed, steps)
+    if not matches_replay(export, reproduced):
         raise ValueError("Observation export differs from its declared controlled-drift generator.")
     classes = np.select(
         (directions > 0, directions < 0),

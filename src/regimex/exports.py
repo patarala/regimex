@@ -17,7 +17,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, ValidationInfo, model_validator
 
-from regimex.canonical_json import json_fragment
+from regimex.canonical_json import json_bytes, json_fragment
 from regimex.contracts import (
     MAX_INPUT_BYTES,
     MAX_STEPS,
@@ -441,6 +441,21 @@ def seal_export(payload: ExportPayloadV2, *, encoding: SnapshotEncoding | None =
     )
 
 
+def matches_replay(export: ExportV2, expected: ExportPayloadV2) -> bool:
+    """Require the complete native payload and digest before revealing latent labels."""
+    encoding = SnapshotEncoding()
+    digest = export_content_sha256(expected, encoding=encoding)
+    if export.content_sha256 != digest:
+        return False
+    try:
+        # Python equality treats True and 1 as equal. Serializing directly in JSON mode
+        # can also cast an unvalidated boolean in an integer field to 1.
+        actual = json_bytes(export.model_dump(warnings="error"))
+    except ValueError, TypeError:
+        return False
+    return _matches_chunks(actual, tuple(encoding.sealed_chunks(digest)))
+
+
 def load_export_v2(path: Path) -> ExportV2:
     from regimex.storage import read_file
 
@@ -484,21 +499,22 @@ def parse_export_v2(data: bytes) -> ExportV2:
     return export
 
 
+def _matches_chunks(data: bytes, chunks: tuple[bytes, ...]) -> bool:
+    if type(data) is not bytes or len(data) != sum(map(len, chunks)):
+        return False
+    offset = 0
+    for chunk in chunks:
+        if not data.startswith(chunk, offset):
+            return False
+        offset += len(chunk)
+    return True
+
+
 def _validate_and_encode_snapshot(data: bytes) -> tuple[ExportV2, bytes]:
     encoding = SnapshotEncoding()
     export = ExportV2.model_validate_json(data, context=encoding)
     chunks = tuple(encoding.sealed_chunks(export.content_sha256))
-    # Canonical uploads already contain the bytes that will be stored. Check each
-    # piece in place, including the final newline, before reusing the input buffer.
-    if type(data) is bytes and len(data) == sum(map(len, chunks)):
-        offset = 0
-        for chunk in chunks:
-            if not data.startswith(chunk, offset):
-                break
-            offset += len(chunk)
-        else:
-            return export, data
-    return export, b"".join(chunks)
+    return export, data if _matches_chunks(data, chunks) else b"".join(chunks)
 
 
 def parse_snapshot_upload(data: bytes) -> tuple[ExportV2, bytes]:

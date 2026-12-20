@@ -359,6 +359,29 @@ def test_oracle_checks_the_actual_observations_when_export_digest_is_stale() -> 
         drift_annotations(stale, AnalysisConfig())
 
 
+@pytest.mark.parametrize("change", ["trade_count", "time_grid", "observation_type", "digest"])
+def test_drift_replay_requires_the_original_numeric_types_and_digest(change: str) -> None:
+    export = drift_export(17, 128)
+    if change == "trade_count":
+        first = export.observations[0]
+        assert first.trade_count == 1
+        row = first.model_copy(update={"trade_count": True})
+        modified = export.model_copy(update={"observations": (row, *export.observations[1:])})
+    elif change == "time_grid":
+        grid = export.time_grid.model_copy(update={"origin": -0.0})
+        modified = export.model_copy(update={"time_grid": grid})
+    elif change == "observation_type":
+        first = export.observations[0]
+        row = first.model_copy(update={"trade_count": 1.0})
+        modified = export.model_copy(update={"observations": (row, *export.observations[1:])})
+    else:
+        modified = export.model_copy(update={"content_sha256": "0" * 64})
+    if change != "digest":
+        assert modified == export
+    with pytest.raises(ValueError, match="differs from its declared"):
+        drift_annotations(modified, AnalysisConfig())
+
+
 def test_each_saved_mixed_reference_replays_its_exchange_rule() -> None:
     from regimex.directions import (
         SAVED_DIRECTION_POLICIES,
