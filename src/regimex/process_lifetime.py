@@ -33,7 +33,7 @@ def child_exit_waiter(child: subprocess.Popen[bytes]) -> Iterator[Callable[[floa
     """Wake at exit or the next budget check, leaving the group leader waitable."""
     try:
         fd = os.pidfd_open(child.pid)
-    except (AttributeError, OSError):
+    except AttributeError, OSError:
         # Older kernels and restricted containers can still use waitid polling.
         yield time.sleep
         return
