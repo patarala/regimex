@@ -12,6 +12,7 @@ from compare_tcn_widths import PROFILE, generate
 from compare_temporal_architectures import DRAW_SEED, DRAWS, LENGTHS, read, scientific_digests
 from confirm_tcn_widths import audit_population
 from confirm_training_populations import manifest
+from evaluation_receipts import FrozenInputs, open_evaluation
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
 from regimex.application.analysis_computation import snapshot_inputs
@@ -265,6 +266,10 @@ def score_groups(records):
 def score(output, populations):
     from fit_pause_targets import load_predictors, training_protocol
 
+    inputs = FrozenInputs(
+        reservation_sha256=output / "reservation.json",
+        freeze_sha256=output / "fitted" / "freeze.json",
+    )
     receipt = read(output / "reservation.json")
     if (
         receipt["evaluator_sha256"] != sha256(Path(__file__))
@@ -284,15 +289,11 @@ def score(output, populations):
     models = load_predictors(output, populations)
     if set(models) != {"original", "refined"}:
         raise ValueError("Both registered models are required before opening references")
-    binding = {
-        "freeze_sha256": sha256(output / "fitted" / "freeze.json"),
-        "reservation_sha256": sha256(output / "reservation.json"),
-    }
-    record(output / "opened.json", binding)
-    corpus = Corpus(output / "holdout", expected_digest=receipt["dataset_sha256"])
-    records = evaluate(corpus, models)
-    summary = score_groups(records)
-    record(output / "results.json", {**binding, **summary, "experiments": records})
+    with open_evaluation(output, inputs.checked()):
+        corpus = Corpus(output / "holdout", expected_digest=receipt["dataset_sha256"])
+        records = evaluate(corpus, models)
+        summary = score_groups(records)
+        record(output / "results.json", {**inputs.checked(), **summary, "experiments": records})
     print(summary, flush=True)
 
 

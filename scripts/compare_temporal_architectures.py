@@ -5,6 +5,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 from statistics import mean
+from typing import TypedDict
 
 import numpy as np
 import torch
@@ -20,6 +21,8 @@ from compare_profile_21 import (
 from compare_tcn_slopes import metrics
 from compare_tcn_widths import DATASET_SHA256, POLICY, PROFILE, generate, training_data
 from confirm_tcn_widths import audit_population
+from evaluation_receipts import FrozenInputs, open_evaluation
+from pydantic import TypeAdapter
 from temporal_candidates import CANDIDATES
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
@@ -36,6 +39,7 @@ from regimex.backends.tcn import (
     fit_preprocessing,
     prepare_observations,
 )
+from regimex.contracts import Count, Seed
 from regimex.data_catalog import ReferencePartition, content_hash
 from regimex.evaluation import (
     _metrics,
@@ -47,6 +51,7 @@ from regimex.evaluation import (
 )
 from regimex.json_input import decode_json
 from regimex.model_registry import TrainingRuntime
+from regimex.score_contracts import Score, scores_agree
 from regimex.storage import output_directory
 from regimex.temporal import TemporalPreprocessor, predict_tcn
 from regimex.temporal_updates import fit_temporal_updates
@@ -271,6 +276,49 @@ def baseline(development, digest):
     return model
 
 
+class Checkpoint(TypedDict):
+    seed: Seed
+    update: Count
+    score: Score
+
+
+class ValidationMetrics(TypedDict):
+    interval_macro_f1: Score
+
+
+class CandidateScores(TypedDict):
+    seed: Seed
+    per_seed: list[Checkpoint]
+    mean_score: Score
+    validation: ValidationMetrics
+
+
+def validation_choice(records: object) -> str:
+    candidates = TypeAdapter(dict[str, CandidateScores]).validate_python(records, strict=True)
+    names = [candidate.name for candidate in CANDIDATES]
+    if set(candidates) != set(names):
+        raise ValueError("The validation results must cover every registered candidate")
+    averages = {}
+    for name in names:
+        candidate = candidates[name]
+        repeats = candidate["per_seed"]
+        if tuple(r["seed"] for r in repeats) != POLICY.seeds or any(
+            r["update"] not in POLICY.validation_updates for r in repeats
+        ):
+            raise ValueError("The validation checkpoints differ from the training budget")
+        best = max(repeats, key=lambda repeat: repeat["score"])
+        average = mean(r["score"] for r in repeats)
+        if (
+            candidate["seed"] != best["seed"]
+            or not scores_agree(candidate["validation"]["interval_macro_f1"], best["score"])
+            or not scores_agree(candidate["mean_score"], average)
+        ):
+            raise ValueError("The validation summary differs from its per-seed scores")
+        averages[name] = average
+    # JSON object keys may be sorted. Break ties in the registered comparison order.
+    return max(names, key=averages.__getitem__)
+
+
 def fit(output, development):
     reservation = checked_plan(output)
     data = training_data(development)
@@ -335,9 +383,7 @@ def fit(output, development):
                 path, **{key: tensor.detach().numpy() for key, tensor in model.state_dict().items()}
             )
             values = summary(experiment_counts(validation, predict_tcn(model, valid))[2])
-            if not np.isclose(
-                values["interval_macro_f1"], max(row["score"] for row in bests), atol=1e-12, rtol=0
-            ):
+            if not scores_agree(values["interval_macro_f1"], max(row["score"] for row in bests)):
                 raise ValueError("Recomputed validation score differs from the selected checkpoint")
             row = {
                 "weights": sha256(path),
@@ -358,16 +404,20 @@ def fit(output, development):
                 "s",
                 flush=True,
             )
-        evidence["validation_choice"] = max(
-            evidence["candidates"], key=lambda name: evidence["candidates"][name]["mean_score"]
-        )
+        evidence["validation_choice"] = validation_choice(evidence["candidates"])
         write(dest / "freeze.json", evidence)
 
 
 def score(output, development):
+    inputs = FrozenInputs(
+        reservation_sha256=output / "reservation.json",
+        freeze_sha256=output / "fitted" / "freeze.json",
+    )
     reservation = checked_plan(output)
     dest = output / "fitted"
     freeze = read(dest / "freeze.json")
+    if freeze["validation_choice"] != validation_choice(freeze["candidates"]):
+        raise ValueError("The frozen candidate differs from the validation winner")
     if (
         freeze["plan"] != reservation["plan"]
         or freeze["holdout"] != reservation["dataset_sha256"]
@@ -397,6 +447,22 @@ def score(output, development):
             net.load_state_dict({k: torch.from_numpy(arrays[k]) for k in arrays.files}, strict=True)
         models[candidate.name] = net
     linear = baseline(development, freeze["baseline"]["manifest"])
+    with open_evaluation(output, inputs.checked()):
+        result = measure_holdout(output, reservation, pre, models, linear)
+        write(output / "results.json", {"freeze": inputs.checked()["freeze_sha256"], **result})
+    for name, row in result["results"].items():
+        print(
+            name,
+            "interval",
+            round(row["interval_macro_f1"], 4),
+            "short sideways",
+            row["short_sideways_matched"],
+            "/",
+            row["short_sideways_references"],
+        )
+
+
+def measure_holdout(output, reservation, pre, models, linear):
     holdout = Corpus(output / "holdout", expected_digest=reservation["dataset_sha256"])
     samples = []
     for partition in ("train", "validation", "test"):
@@ -432,25 +498,11 @@ def score(output, development):
         }
         if name != "tcn-32":
             results[name]["paired_vs_control"] = paired(counts["tcn-32"], counts[name])
-    write(
-        output / "results.json",
-        {
-            "freeze": sha256(dest / "freeze.json"),
-            "experiments": len(samples),
-            "instrument_sequences": len(evaluation.inputs.info),
-            "results": results,
-        },
-    )
-    for name, row in results.items():
-        print(
-            name,
-            "interval",
-            round(row["interval_macro_f1"], 4),
-            "short sideways",
-            row["short_sideways_matched"],
-            "/",
-            row["short_sideways_references"],
-        )
+    return {
+        "experiments": len(samples),
+        "instrument_sequences": len(evaluation.inputs.info),
+        "results": results,
+    }
 
 
 if __name__ == "__main__":

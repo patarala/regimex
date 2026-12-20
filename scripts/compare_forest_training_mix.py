@@ -17,6 +17,7 @@ from compare_tcn_widths import PROFILE, generate
 from compare_temporal_architectures import LENGTHS, evaluator, experiment_counts, read, summary
 from confirm_tcn_widths import audit_population
 from confirm_training_populations import contrast
+from evaluation_receipts import claim_selection
 from fit_pause_targets import DATASET
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
@@ -356,11 +357,11 @@ def read_freeze(output):
 
 
 def score(output, control_bundle):
-    winner = read_freeze(output)["winner"]
+    selection = read_freeze(output)
+    winner = selection["winner"]
     if winner == CONTROL:
         raise ValueError("The release won validation; the holdout remains reserved")
-    opening = {"freeze_sha256": sha256(output / "freeze.json")}
-    write_new_file(output / "opened.json", json_bytes(opening))
+    opening = claim_selection(output, selection)
     scores, groups = measure(output, "holdout", (CONTROL, winner), control_bundle)
     paired = contrast(groups[CONTROL], groups[winner])
     checks = qualification(scores[CONTROL], scores[winner], paired)

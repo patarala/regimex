@@ -13,6 +13,7 @@ from confirm_pause_targets import protocol as target_protocol
 from confirm_pause_targets import score_groups, sequence_counts
 from confirm_tcn_widths import audit_population
 from confirm_training_populations import manifest
+from evaluation_receipts import FrozenInputs, open_evaluation
 from refine_model_intervals import refine_decoded
 from refine_trend_pauses import annotate_pauses, baseline_annotations
 
@@ -179,6 +180,10 @@ def summarize(records):
 def score(output: Path, populations: Path, previous: Path):
     from fit_local_pause_features import load_predictors, training_protocol
 
+    inputs = FrozenInputs(
+        reservation_sha256=output / "reservation.json",
+        freeze_sha256=output / "fitted" / "freeze.json",
+    )
     receipt = read(output / "reservation.json")
     if (
         receipt["plan_sha256"] != content_hash(protocol())
@@ -193,23 +198,19 @@ def score(output: Path, populations: Path, previous: Path):
         raise ValueError(
             "The registered population, control, feature extractor or scoring code changed"
         )
-    binding = {
-        "reservation_sha256": sha256(output / "reservation.json"),
-        "freeze_sha256": sha256(output / "fitted" / "freeze.json"),
-    }
     if (
         read(output / "fitted" / "freeze.json")["reservation_sha256"]
-        != binding["reservation_sha256"]
+        != inputs.checked()["reservation_sha256"]
     ):
         raise ValueError("The fitted candidate must be frozen against this reservation")
     models = load_predictors(output, populations, previous)
     if set(models) != {"control", "candidate"}:
         raise ValueError("Both registered models are required before opening references")
-    record(output / "opened.json", binding)
-    corpus = Corpus(output / "holdout", expected_digest=receipt["dataset_sha256"])
-    records = evaluate(corpus, models)
-    summary = summarize(records)
-    record(output / "results.json", {**binding, **summary, "experiments": records})
+    with open_evaluation(output, inputs.checked()):
+        corpus = Corpus(output / "holdout", expected_digest=receipt["dataset_sha256"])
+        records = evaluate(corpus, models)
+        summary = summarize(records)
+        record(output / "results.json", {**inputs.checked(), **summary, "experiments": records})
     print(summary, flush=True)
 
 

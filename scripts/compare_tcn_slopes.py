@@ -19,7 +19,7 @@ from compare_profile_21 import (
     request,
     sha256,
 )
-from evaluation_receipts import experiment_sources
+from evaluation_receipts import FrozenInputs, experiment_sources, open_evaluation
 from pydantic import JsonValue, TypeAdapter
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
@@ -387,6 +387,10 @@ def metrics(counts: IntArray) -> Metrics:
 
 
 def score(output: Path, corpus: Corpus) -> None:
+    inputs = FrozenInputs(
+        freeze_sha256=output / "freeze.json",
+        reservation_sha256=output / "holdout" / "reservation.json",
+    )
     plan = protocol(corpus)
     freeze = read(output / "freeze.json", TypeAdapter(Freeze))
     folder = output / "holdout"
@@ -405,13 +409,6 @@ def score(output: Path, corpus: Corpus) -> None:
     ):
         raise ValueError("Comparison protocol or holdout differs from the recorded evidence")
     models = load_models(output, corpus, freeze["manifests"])
-    record(
-        folder / "opened.json",
-        {
-            "freeze_sha256": sha256(output / "freeze.json"),
-            "reservation_sha256": sha256(folder / "reservation.json"),
-        },
-    )
 
     def exports() -> Iterator[ExportV2]:
         # All members of this separately generated population are held out. Its
@@ -420,8 +417,10 @@ def score(output: Path, corpus: Corpus) -> None:
             export = load_export_v2(folder / locations[member.source_namespace])
             yield member.bind_export(export).export
 
-    result = compare(exports(), models, policy=plan["reference_policy"])
-    record(folder / "results.json", result)
+    with open_evaluation(folder, inputs.checked()):
+        result = compare(exports(), models, policy=plan["reference_policy"])
+        inputs.checked()
+        record(folder / "results.json", result)
     print("Held out:", result["pooled"], result["paired_bootstrap"], flush=True)
 
 

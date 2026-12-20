@@ -101,6 +101,34 @@ def test_frozen_training_identity_includes_the_snapshot_reader_and_model_code(
 
 
 @pytest.mark.parametrize(
+    "command",
+    ["compare_direction_context", "compare_adaptive_intervals", "compare_forest_training_mix"],
+)
+@pytest.mark.parametrize("reason", ["changed", "completed"])
+def test_closed_or_mismatched_selection_cannot_start_a_new_holdout_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, reason: str
+) -> None:
+    pytest.importorskip("torch")
+    trial = import_module(command)
+    original = {"winner": trial.CANDIDATES[-1]}
+    selected = {"winner": trial.CONTROL} if reason == "changed" else original
+    (tmp_path / "freeze.json").write_bytes(json_bytes(selected))
+    if reason == "completed":
+        (tmp_path / "results.json").write_bytes(b"{}")
+    monkeypatch.setattr(trial, "read_freeze", lambda _: original)
+    monkeypatch.setattr(trial, "checked_reservation", lambda _: {})
+
+    def accessed(*args: object) -> None:
+        pytest.fail("Opened held-out data before verifying the recorded selection")
+
+    monkeypatch.setattr(trial, "open_pool", accessed, raising=False)
+    monkeypatch.setattr(trial, "measure", accessed)
+    with pytest.raises(ValueError, match=r"changed|already been scored"):
+        trial.score(tmp_path, tmp_path)
+    assert not (tmp_path / "opened.json").exists()
+
+
+@pytest.mark.parametrize(
     ("name", "verify"),
     [("confirm_pause_precision", "plan_hash"), ("compare_pause_recovery", "fingerprint")],
 )

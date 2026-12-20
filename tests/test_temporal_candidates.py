@@ -3,6 +3,7 @@
 import importlib
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -51,6 +52,68 @@ def temporal_comparison(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     comparison = importlib.import_module("compare_temporal_architectures")
     monkeypatch.setattr(comparison, "DRAWS", 4)
     return comparison
+
+
+@pytest.mark.parametrize("change", ["winner", "tie", "seed", "update", "score", "mean", "missing"])
+def test_unverified_temporal_selection_is_rejected_before_loading_weights(
+    temporal_comparison: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    program = temporal_comparison
+    directory = tmp_path / "fitted"
+    directory.mkdir()
+    reservation = {"plan": "example", "dataset_sha256": "sample"}
+    program.write(tmp_path / "reservation.json", reservation)
+    monkeypatch.setattr(program, "checked_plan", lambda _: reservation)
+    preprocessing = directory / "preprocessing.npz"
+    preprocessing.write_bytes(b"should remain unopened")
+    models = [candidate.name for candidate in program.CANDIDATES]
+    seeds = program.POLICY.seeds
+    candidates: dict[str, dict[str, Any]] = {
+        model: {
+            "seed": seeds[0],
+            "per_seed": [
+                {"seed": seed, "update": program.POLICY.validation_updates[0], "score": 0.8}
+                for seed in seeds
+            ],
+            "mean_score": 0.8,
+            "validation": {"interval_macro_f1": 0.8},
+        }
+        for model in models
+    }
+    choice = models[0]
+    assert program.validation_choice(dict(reversed(candidates.items()))) == choice
+    first = candidates[choice]
+    if change == "winner":
+        choice = "unknown"
+    elif change == "tie":
+        choice = models[-1]
+    elif change == "seed":
+        first["seed"] = seeds[-1]
+    elif change == "update":
+        first["per_seed"][0]["update"] = 1
+    elif change == "score":
+        first["validation"]["interval_macro_f1"] = 0.9
+    elif change == "mean":
+        first["mean_score"] = 1.0
+    else:
+        candidates.pop(models[-1])
+    program.write(
+        directory / "freeze.json",
+        {
+            "plan": reservation["plan"],
+            "holdout": reservation["dataset_sha256"],
+            "reservation": program.sha256(tmp_path / "reservation.json"),
+            "preprocessing": program.sha256(preprocessing),
+            "validation_choice": choice,
+            "candidates": candidates,
+        },
+    )
+    with pytest.raises(ValueError, match="validation"):
+        program.score(tmp_path, None)
+    assert not (tmp_path / "opened.json").exists()
 
 
 def test_paired_strata_require_aligned_reference_counts(temporal_comparison: ModuleType) -> None:

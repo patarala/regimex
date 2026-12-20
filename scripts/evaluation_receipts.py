@@ -70,6 +70,31 @@ def script_digests(
     return hashes
 
 
+class FrozenInputs:
+    """Pin small identity files before loading weights and opening the held-out data."""
+
+    def __init__(self, **files: Path) -> None:
+        self._files = {name: (path, digest(path)) for name, path in files.items()}
+
+    def checked(self) -> dict[str, str]:
+        for path, fingerprint in self._files.values():
+            if digest(path) != fingerprint:
+                raise ValueError(f"Evaluation input changed during scoring: {path.name}")
+        return {key: value for key, (_, value) in self._files.items()}
+
+
+def claim_selection(output: Path, selection: object) -> dict[str, str]:
+    """Claim a final cohort whose protocol permits only one attempt."""
+    if (output / "results.json").exists():
+        raise ValueError("This benchmark has already been scored")
+    recorded, fingerprint = read_inventory(output / "freeze.json")
+    if json_bytes(recorded) != json_bytes(selection):
+        raise ValueError("The frozen selection changed before scoring")
+    opening = {"freeze_sha256": fingerprint}
+    write_new_file(output / "opened.json", json_bytes(opening))
+    return opening
+
+
 @contextmanager
 def open_evaluation(output: Path, binding: object, *, phase: str | None = None) -> Iterator[None]:
     if phase is not None and phase not in ("validation", "test"):

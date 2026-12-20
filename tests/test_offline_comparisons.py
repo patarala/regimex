@@ -543,6 +543,26 @@ def write_comparison_corpus(folder: Path) -> str:
     return manifest.content_sha256
 
 
+def test_profile_comparison_scores_real_references_at_each_length_and_pooled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import numpy as np
+
+    profile = import_module("compare_profile_21")
+    corpus = profile.Corpus(tmp_path, expected_digest=write_comparison_corpus(tmp_path))
+    monkeypatch.setattr(profile, "LENGTHS", (6,))
+    model = SimpleNamespace(
+        predict=lambda inputs, runtime: np.tile([0.0, 1.0, 0.0], (inputs.row_count, 1))
+    )
+    report = profile.measure_holdout(
+        tmp_path, corpus, {"baseline": model, "tcn": model}, PREVIOUS_DIRECTION_POLICY
+    )
+    assert report["results"]["6"] == report["results"]["pooled"]
+    assert report["results"]["6"]["baseline"] == report["results"]["6"]["tcn"]
+    assert report["dataset_sha256"] == corpus.dataset.content_sha256
+
+
 def test_population_plan_checks_the_labels_used_for_checkpoint_selection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -579,10 +599,13 @@ def test_population_plan_checks_the_labels_used_for_checkpoint_selection(
         )
 
 
+@pytest.mark.parametrize("change_during_prediction", [False, True])
 def test_population_confirmation_replays_the_policy_on_every_holdout_partition(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change_during_prediction: bool
 ) -> None:
     import numpy as np
+
+    from regimex.model_contracts import ObservationInputs
 
     mod = import_module("confirm_training_populations")
     folder = mod.holdout_folder(tmp_path)
@@ -592,21 +615,38 @@ def test_population_confirmation_replays_the_policy_on_every_holdout_partition(
     assert receipt["protocol"]["reference_policy"] == PREVIOUS_DIRECTION_POLICY
     write_json(tmp_path / "confirmation" / "reservation.json", receipt)
     (tmp_path / "fitted").mkdir()
-    write_json(tmp_path / "fitted" / "freeze.json", {})
-    model = SimpleNamespace(
-        predict=lambda inp, runtime: np.tile([0.0, 1.0, 0.0], (inp.row_count, 1))
-    )
+    freeze = tmp_path / "fitted" / "freeze.json"
+    write_json(freeze, {})
+    calls = 0
+
+    def predict(inp: ObservationInputs, *, runtime: object) -> object:
+        nonlocal calls
+        calls += 1
+        if change_during_prediction:
+            freeze.write_text('{"validation_choice": "substituted"}')
+        return np.tile([0.0, 1.0, 0.0], (inp.row_count, 1))
+
+    model = SimpleNamespace(predict=predict)
     monkeypatch.setattr(mod, "checked_reservation", lambda *_: receipt)
     monkeypatch.setattr(mod, "frozen_models", lambda *_: ({"short-96": model}, "short-96"))
     monkeypatch.setattr(mod, "CONTRASTS", {})
     monkeypatch.setattr(mod, "LENGTHS", (6,))
+    results = tmp_path / "confirmation" / "results.json"
+    if change_during_prediction:
+        with pytest.raises(ValueError, match="changed"):
+            mod.score(tmp_path)
+        assert not results.exists()
+        return
     mod.score(tmp_path)
-    result = mod.read(tmp_path / "confirmation" / "results.json")
+    result = mod.read(results)
     for partition in ("train", "validation", "test"):
         references, _ = corpus.references(
             partition, profile=mod.PROFILE, policy=PREVIOUS_DIRECTION_POLICY
         )
         assert result["reference_digests_by_partition"][partition] == references.content_sha256
+    with pytest.raises(ValueError, match="already been scored"):
+        mod.score(tmp_path)
+    assert calls == 1
 
 
 def test_forest_comparison_uses_the_original_exchange_annotations(

@@ -7,7 +7,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
-from evaluation_receipts import script_digests
+from evaluation_receipts import FrozenInputs, open_evaluation, script_digests
 from pydantic import JsonValue
 from snapshot_locations import snapshot_locations
 
@@ -294,14 +294,17 @@ def fit(output):
 
 
 def score(output):
-    from regimex.application.training import reference_intervals
     from regimex.backends.baseline import BaselineBackend
     from regimex.backends.tcn import TCNBackend
-    from regimex.evaluation import paired_bootstrap
 
+    inputs = FrozenInputs(
+        freeze_sha256=output / "freeze.json",
+        training_plan_sha256=output / "training-plan.json",
+        reservation_sha256=output / "reservation.json",
+    )
     corpus = Corpus(output)
-    freeze = json.loads((output / "freeze.json").read_bytes())
-    plan = json.loads((output / "training-plan.json").read_bytes())
+    freeze = decode_json((output / "freeze.json").read_bytes())
+    plan = decode_json((output / "training-plan.json").read_bytes())
     if (
         freeze["training_plan_sha256"] != sha256(output / "training-plan.json")
         or plan["environment"] != software()
@@ -320,8 +323,17 @@ def score(output):
         )
         for name, backend in (("baseline", BaselineBackend()), ("tcn", TCNBackend()))
     }
-    record(output / "opened.json", {"freeze_sha256": sha256(output / "freeze.json")})
-    references, annotations = corpus.references("test", policy=plan["reference_policy"])
+    with open_evaluation(output, inputs.checked()):
+        results = measure_holdout(output, corpus, models, plan["reference_policy"])
+        inputs.checked()
+        record(output / "results.json", results)
+
+
+def measure_holdout(output, corpus, models, policy):
+    from regimex.application.training import reference_intervals
+    from regimex.evaluation import paired_bootstrap
+
+    references, annotations = corpus.references("test", policy=policy)
     samples = ReferencePartition(corpus.dataset, references).load(
         snapshot_reader=corpus.snapshot,
         reference_reader=lambda _, m: annotations[m.source_namespace, m.snapshot_id],
@@ -367,14 +379,11 @@ def score(output):
         paired = paired_bootstrap(counts["baseline"], counts["tcn"], repetitions=1000)
         result[str(length or "pooled")] = {**metrics, "paired": paired}
         print(f"Scored {length or 'pooled'}", flush=True)
-    record(
-        output / "results.json",
-        {
-            "test_references_sha256": references.content_sha256,
-            "dataset_sha256": corpus.dataset.content_sha256,
-            "results": result,
-        },
-    )
+    return {
+        "test_references_sha256": references.content_sha256,
+        "dataset_sha256": corpus.dataset.content_sha256,
+        "results": result,
+    }
 
 
 def main():

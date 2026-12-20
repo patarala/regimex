@@ -26,6 +26,7 @@ from compare_training_populations import (
     policy_for,
 )
 from confirm_tcn_widths import audit_population
+from evaluation_receipts import FrozenInputs, open_evaluation
 from pydantic import TypeAdapter
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
@@ -220,8 +221,19 @@ def contrast(control, candidate):
 
 
 def score(output: Path) -> None:
+    confirmation = output / "confirmation"
+    inputs = FrozenInputs(
+        reservation_sha256=confirmation / "reservation.json",
+        freeze_sha256=output / "fitted" / "freeze.json",
+    )
     reservation = checked_reservation(output)
     models, winner = frozen_models(output, reservation)
+    with open_evaluation(confirmation, inputs.checked()):
+        results = measure(output, reservation, models, winner)
+        record(confirmation / "results.json", {**inputs.checked(), **results})
+
+
+def measure(output, reservation, models, winner):
     holdout = Corpus(holdout_folder(output), expected_digest=reservation["dataset_sha256"])
     samples = []
     digests = {}
@@ -271,20 +283,15 @@ def score(output: Path) -> None:
             "pooled": contrast(left, right),
             "1024": contrast(select_length(left, 1024), select_length(right, 1024)),
         }
-    record(
-        output / "confirmation" / "results.json",
-        {
-            "reservation_sha256": sha256(output / "confirmation" / "reservation.json"),
-            "freeze_sha256": sha256(output / "fitted" / "freeze.json"),
-            "dataset_sha256": holdout.dataset.content_sha256,
-            "reference_digests_by_partition": digests,
-            "validation_choice": winner,
-            "experiments": len(samples),
-            "instrument_sequences": len(evaluation.inputs.info),
-            "results": results,
-            "paired_comparisons": comparisons,
-        },
-    )
+    return {
+        "dataset_sha256": holdout.dataset.content_sha256,
+        "reference_digests_by_partition": digests,
+        "validation_choice": winner,
+        "experiments": len(samples),
+        "instrument_sequences": len(evaluation.inputs.info),
+        "results": results,
+        "paired_comparisons": comparisons,
+    }
 
 
 if __name__ == "__main__":

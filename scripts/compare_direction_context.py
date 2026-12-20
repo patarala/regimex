@@ -21,6 +21,7 @@ from compare_temporal_architectures import (
     summary,
 )
 from confirm_tcn_widths import audit_population
+from evaluation_receipts import claim_selection
 from fit_pause_targets import DATASET
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
@@ -371,8 +372,7 @@ def score(output, bundles):
 
     receipt, freeze = checked_reservation(output), read_freeze(output)
     winner = freeze["winner"]
-    opening = {"freeze_sha256": sha256(output / "freeze.json")}
-    write_new_file(output / "opened.json", json_bytes(opening))
+    opening = claim_selection(output, freeze)
     holdout = open_pool(output, receipt, "holdout")
     results, counts = measure(
         output, holdout, bundles, (CONTROL, RELEASE, "release-native", winner)

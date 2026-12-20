@@ -73,7 +73,7 @@ def test_final_opens_once_and_only_for_one_winner(
     with pytest.raises(ValueError, match="holdout remains reserved"):
         trial.score(tmp_path, tmp_path)
     scores["balanced"]["interval_macro_f1"] = 0.76
-    write_json(tmp_path / "freeze.json", scores)
+    write_json(tmp_path / "freeze.json", {"winner": trial.choose(scores)})
 
     def measure(path: Path, pool: str, names: tuple[str, ...], _: Path) -> None:
         assert (path / "opened.json").exists() and pool == "holdout"
