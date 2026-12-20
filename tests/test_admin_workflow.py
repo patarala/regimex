@@ -728,6 +728,9 @@ def test_generation_only_stores_the_verified_output_bytes(
         "asset_total",
         "source_partitions",
         "same_source_swap",
+        "rewritten_split_receipt",
+        "sampled_profile",
+        "sampled_instrument_count",
         "split_sizes",
         "audit",
         "trades",
@@ -757,6 +760,8 @@ def test_generation_rejects_inconsistent_provenance_before_reserving_storage(
                 "precision",
                 "seed_and_group",
                 "same_source_swap",
+                "rewritten_split_receipt",
+                "sampled_instrument_count",
             }
             else "exchange_and_drift",
         ),
@@ -766,6 +771,20 @@ def test_generation_rejects_inconsistent_provenance_before_reserving_storage(
 
     def incorrect_child(payload: dict[str, Any], root: Path, **kwargs: object) -> dict[str, Any]:
         nonlocal altered
+        if damage == "sampled_instrument_count":
+            # A worker can produce a valid market with the wrong number of instruments.
+            altered = True
+            from regimex.market_config import MarketConfig
+            from regimex.market_sampling import sample_market
+
+            def other_market(spec: GenerationSpec, seed: int, index: int) -> MarketConfig:
+                return sample_market(seed, 2 - index % 2)
+
+            with monkeypatch.context() as broken:
+                broken.setattr(
+                    "regimex.application.dataset_generation.generation_market", other_market
+                )
+                return admin_computation.compute(payload, root)
         files: dict[str, Any] = admin_computation.compute(payload, root)
         path = root / str(files["provenance_path"])
         receipt = json.loads(path.read_bytes())
@@ -788,6 +807,11 @@ def test_generation_rejects_inconsistent_provenance_before_reserving_storage(
         elif damage == "audit":
             exchange = next(member for member in members if "audit" in member)
             exchange["audit"]["events"] += 1
+        elif damage == "sampled_profile":
+            exchange = next(member for member in members if "market" in member)
+            # Retain the same prices, participant counts and opening balances.
+            profile = exchange["market"]["profiles"][0]
+            profile["strategy"] = "trend" if profile["strategy"] == "random" else "random"
         elif damage == "precision":
             # Keep settlement units unchanged but contradict the stored quote precision.
             members[0]["market"].update(tick_size=0.001, lot_size=0.1)
@@ -821,7 +845,12 @@ def test_generation_rejects_inconsistent_provenance_before_reserving_storage(
                 # The receipt balances internally, but invents an extra opening lot.
                 audit["initial_asset_lots"][0] += 1
                 wallet["asset_lots"][0] += 1
-        elif damage in {"source_partitions", "split_sizes", "same_source_swap"}:
+        elif damage in {
+            "source_partitions",
+            "split_sizes",
+            "same_source_swap",
+            "rewritten_split_receipt",
+        }:
             from regimex.data_catalog import DatasetManifest, seal_dataset
 
             manifest = DatasetManifest.model_validate_json(json.dumps(files["manifest"]))
@@ -835,6 +864,12 @@ def test_generation_rejects_inconsistent_provenance_before_reserving_storage(
                     if row.partition != "train":
                         target = "test" if row.partition == "validation" else "validation"
                         changed[i] = row.model_copy(update={"partition": target})
+            if damage == "rewritten_split_receipt":
+                from regimex.storage import content_hash
+
+                files["assignment_sha256"] = content_hash(
+                    [(row.split_group.seed, row.partition, False) for row in changed]
+                )
             files["manifest"] = seal_dataset(manifest.dataset_id, tuple(changed)).model_dump(
                 mode="json"
             )

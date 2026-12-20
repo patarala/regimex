@@ -9,11 +9,11 @@ from pydantic import JsonValue
 from regimex.admin_contracts import CatalogBinding, GenerationSpec, ReferenceGenerationSpec
 from regimex.application.admin_inputs import SnapshotReader
 from regimex.application.generation import (
-    SeedAssignment,
     exchange_run_id,
     generated_snapshot_id,
+    generation_market,
     generation_recipe,
-    partition_layout,
+    seed_assignments,
 )
 from regimex.benchmarks import DirectionSemantics
 from regimex.controlled_drift import drift_annotations, drift_export
@@ -31,53 +31,15 @@ from regimex.directions import exchange_policy, is_mixed_direction_policy
 from regimex.exports import SnapshotEncoding
 from regimex.market_export import simulate_export
 from regimex.market_identity import DRIFT_SOURCE_ID, drift_seed_group, market_seed_group
-from regimex.market_sampling import sample_market
 from regimex.segmentation import annotate
 from regimex.storage import json_bytes
-
-
-def _seed_assignments(spec: GenerationSpec) -> tuple[SeedAssignment, ...]:
-    seeds = [
-        int(np.random.SeedSequence([spec.plan.seed, index]).generate_state(1)[0])
-        for index in range(spec.plan.experiment_count)
-    ]
-    if spec.plan.population == "exchange_and_drift":
-        # Drift runs are identified by their seed and grid. Resolve rare 32-bit collisions
-        # before assigning populations so every requested experiment has its own identity.
-        used: set[int] = set()
-        for index, seed in enumerate(seeds):
-            while seed in used:
-                seed = (seed + 1) % 2**32
-            seeds[index] = seed
-            used.add(seed)
-    # Assign seed groups before simulation. No annotation outcome can influence
-    # membership, random seeds, market configuration or experiment retention.
-    groups = sorted(set(seeds))
-    split_rng = np.random.Generator(np.random.PCG64(spec.splits.seed))
-    ordering = split_rng.permutation(groups).tolist()
-    drift_seeds: set[int] = set()
-    if spec.mixed_recipe_version is not None:
-        # Draw the corpus once from the generation seed. Partitioning may shuffle each
-        # stratum, but must never choose which simulator produced an experiment.
-        corpus_rng = np.random.Generator(
-            np.random.PCG64(np.random.SeedSequence(spec.plan.seed, spawn_key=(1,)))
-        )
-        drift_seeds = set(corpus_rng.permutation(groups).tolist()[1::2])
-        exchange = iter(seed for seed in ordering if seed not in drift_seeds)
-        drift = iter(seed for seed in ordering if seed in drift_seeds)
-        ordering = [next(drift if index % 2 else exchange) for index in range(len(groups))]
-    elif spec.plan.population == "exchange_and_drift":
-        # Recipe 1.0 chose the source after the split shuffle. Its saved jobs replay exactly.
-        drift_seeds = set(ordering[1::2])
-    partitions = dict(zip(ordering, partition_layout(len(groups), spec.splits), strict=True))
-    return tuple(SeedAssignment(seed, partitions[seed], seed in drift_seeds) for seed in seeds)
 
 
 def generate_dataset(spec: GenerationSpec, root: Path, owner: str) -> dict[str, JsonValue]:
     recipe = generation_recipe(spec)
     version = spec.saved_generator_version
     identity = content_hash(recipe)
-    assignments = _seed_assignments(spec)
+    assignments = seed_assignments(spec)
     # Freeze the entire mapping before simulation. Counts alone miss a pair
     # of seeds accidentally exchanged between validation and test.
     assignment_sha256 = content_hash(assignments)
@@ -96,7 +58,7 @@ def generate_dataset(spec: GenerationSpec, root: Path, owner: str) -> dict[str, 
                 "configuration_id": export.source.configuration_id,
             }
         else:
-            market = spec.plan.market or sample_market(seed, 1 + index % 2)
+            market = generation_market(spec, seed, index)
             external_id = exchange_run_id(identity, index)
             export, audit = simulate_export(
                 market,

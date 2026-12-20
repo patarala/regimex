@@ -1,6 +1,5 @@
 """Reproduce the saved generation recipe and check its evidence before publication."""
 
-from collections import Counter
 from dataclasses import dataclass
 from typing import NamedTuple
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -61,31 +60,52 @@ class SeedAssignment(NamedTuple):
     drift: bool
 
 
-def _check_partitions(
-    spec: GenerationSpec, manifest: DatasetManifest, assignment_sha256: JsonValue
-) -> None:
-    mixed = spec.plan.population == "exchange_and_drift"
-    assignments = []
-    for member in manifest.members:
-        seed = member.split_group.seed
-        if seed is None:
-            raise ValueError("A generated member requires its original seed.")
-        assignments.append(
-            SeedAssignment(seed, member.partition, member.source_id == DRIFT_SOURCE_ID)
+def seed_assignments(spec: GenerationSpec) -> tuple[SeedAssignment, ...]:
+    """Reproduce the corpus and split without generating any market observations."""
+    import numpy as np
+
+    seeds = [
+        int(np.random.SeedSequence([spec.plan.seed, index]).generate_state(1)[0])
+        for index in range(spec.plan.experiment_count)
+    ]
+    if spec.plan.population == "exchange_and_drift":
+        # Drift runs are identified by their seed and grid. Resolve rare 32-bit collisions
+        # before assigning populations so every requested experiment has its own identity.
+        used: set[int] = set()
+        for index, seed in enumerate(seeds):
+            while seed in used:
+                seed = (seed + 1) % 2**32
+            seeds[index] = seed
+            used.add(seed)
+    # Assign seed groups before simulation. No annotation outcome can influence
+    # membership, random seeds, market configuration or experiment retention.
+    groups = sorted(set(seeds))
+    split_rng = np.random.Generator(np.random.PCG64(spec.splits.seed))
+    ordering = split_rng.permutation(groups).tolist()
+    drift_seeds: set[int] = set()
+    if spec.mixed_recipe_version is not None:
+        # Draw the corpus once from the generation seed. Partitioning may shuffle each
+        # stratum, but must never choose which simulator produced an experiment.
+        corpus_rng = np.random.Generator(
+            np.random.PCG64(np.random.SeedSequence(spec.plan.seed, spawn_key=(1,)))
         )
-    if content_hash(assignments) != assignment_sha256:
-        raise ValueError("Generated membership differs from the pre-simulation assignments.")
-    # Exchange-only recipes keep repeated seeds in a single group. Mixed
-    # recipes resolve collisions and interleave sources before splitting.
-    groups = {item.seed: (item.partition, item.drift) for item in assignments}
-    if mixed and len(groups) != len(manifest.members):
-        raise ValueError("Mixed generation must assign a distinct seed to each experiment.")
-    layout = partition_layout(len(groups), spec.splits)
-    expected = Counter(
-        (partition, mixed and index % 2 == 1) for index, partition in enumerate(layout)
-    )
-    if Counter(groups.values()) != expected:
-        raise ValueError("Generated source counts differ from the requested split.")
+        drift_seeds = set(corpus_rng.permutation(groups).tolist()[1::2])
+        exchange = iter(seed for seed in ordering if seed not in drift_seeds)
+        drift = iter(seed for seed in ordering if seed in drift_seeds)
+        ordering = [next(drift if index % 2 else exchange) for index in range(len(groups))]
+    elif spec.plan.population == "exchange_and_drift":
+        # Recipe 1.0 chose the source after the split shuffle. Its saved jobs replay exactly.
+        drift_seeds = set(ordering[1::2])
+    partitions = dict(zip(ordering, partition_layout(len(groups), spec.splits), strict=True))
+    return tuple(SeedAssignment(seed, partitions[seed], seed in drift_seeds) for seed in seeds)
+
+
+def generation_market(spec: GenerationSpec, seed: int, index: int) -> MarketConfig:
+    if spec.plan.market is not None:
+        return spec.plan.market
+    from regimex.market_sampling import sample_market
+
+    return sample_market(seed, 1 + index % 2)
 
 
 def exchange_run_id(recipe_sha256: str, index: int) -> str:
@@ -150,14 +170,23 @@ def verify_generation_provenance(
     ):
         raise ValueError("Generation provenance differs from the requested recipe.")
     manifest.require_native_seed_groups()
-    _check_partitions(spec, manifest, assignment_sha256)
+    # A worker can produce a self-consistent manifest for the wrong split.
+    # Derive the entire ordered membership from the saved job on both sides.
+    expected = seed_assignments(spec)
+    if len(expected) != len(members) or content_hash(expected) != assignment_sha256:
+        raise ValueError("Generation assignments differ from the requested seeds and split.")
     identity = content_hash(recipe)
     sources = []
-    for index, (member, row) in enumerate(zip(manifest.members, members, strict=True)):
+    for index, (member, row, assignment) in enumerate(
+        zip(manifest.members, members, expected, strict=True)
+    ):
         seed = member.split_group.seed
         if (
             not isinstance(row, dict)
             or seed is None
+            or seed != assignment.seed
+            or member.partition != assignment.partition
+            or (member.source_id == DRIFT_SOURCE_ID) != assignment.drift
             or type(row.get("seed")) is not int
             or row["seed"] != seed
             or row.get("snapshot_id") != str(generated_snapshot_id(owner, member.run_id))
@@ -181,8 +210,8 @@ def verify_generation_provenance(
             or set(row) != {"snapshot_id", "seed", "market", "audit"}
         ):
             raise ValueError("Exchange provenance differs from its recipe and experiment index.")
-        market = MarketConfig.model_validate_json(json_bytes(row["market"]))
-        if spec.plan.market is not None and market != spec.plan.market:
+        market = generation_market(spec, seed, index)
+        if json_bytes(row["market"]) != json_bytes(market.model_dump(mode="json")):
             raise ValueError("Exchange provenance differs from the market configuration.")
         instruments = seeded_instruments(market, seed)
         if tuple(item.instrument_id for item in instruments) != member.instrument_ids:

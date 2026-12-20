@@ -102,6 +102,11 @@ An idle child exits after about one minute. External backends, diagnostics and
 administrative jobs use a fresh process. Worker logs record `predictor_reused`
 and `model_load_ms`, which includes integrity checks on a cache hit.
 
+Before reserving storage for a generated dataset, the worker derives the
+seeds, split and market settings from the submitted recipe. It checks the
+child's snapshots and settlement records against that plan. It does not need
+to simulate the trades again.
+
 During training, the child writes measured scores and losses to a file in its
 attempt directory. The worker sends new rows to PostgreSQL in batches, checking
 the attempt token before each write. The browser fetches rows after its last

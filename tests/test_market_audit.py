@@ -71,3 +71,40 @@ def test_audit_rejects_missing_instruments_and_negative_reservations() -> None:
         receipt.model_copy(update={"final_balances": (short, seller)}).validate_for(market, 4)
     with pytest.raises(ValidationError):
         Balance(cash_units=0, reserved_cash_units=0, asset_lots=(6, 6), reserved_asset_lots=(0, -1))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"accepted_orders": 1, "holds": 7, "self_trade_cancellations": 0},
+        {"self_trade_cancellations": 4},
+        {"trades": 0},
+        {"trades": True},
+    ],
+)
+def test_audit_needs_a_counterparty_and_a_trade_to_transfer_assets(
+    change: dict[str, object],
+) -> None:
+    market, receipt = example()
+    with pytest.raises(ValueError):
+        receipt.model_copy(update=change).validate_for(market, 4)
+
+
+def test_an_idle_market_cannot_report_outstanding_orders() -> None:
+    market, receipt = example()
+    buyer = Balance(
+        cash_units=10, reserved_cash_units=0, asset_lots=(5, 5), reserved_asset_lots=(0, 0)
+    )
+    idle = receipt.model_copy(
+        update={
+            "holds": 8,
+            "trades": 0,
+            "self_trade_cancellations": 0,
+            "accepted_orders": 0,
+            "final_balances": (buyer, buyer),
+        }
+    )
+    idle.validate_for(market, 4)
+    reserved = buyer.model_copy(update={"cash_units": 5, "reserved_cash_units": 5})
+    with pytest.raises(ValueError):
+        idle.model_copy(update={"final_balances": (buyer, reserved)}).validate_for(market, 4)

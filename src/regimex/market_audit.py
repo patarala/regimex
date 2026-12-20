@@ -30,19 +30,26 @@ class MarketAudit(StrictModel):
 
     def validate_for(self, market: MarketConfig, steps: int) -> None:
         """Check the receipt against its recipe without replaying the simulation."""
+        if type(steps) is not int or steps < 1:
+            raise ValueError("Invalid market audit step count.")
+        receipt = MarketAudit.checked_copy(self)
+        receipt._check_settlement(MarketConfig.checked_copy(market), steps)
+
+    def _check_settlement(self, market: MarketConfig, steps: int) -> None:
         groups = (*market.profiles, market.test_participant)
         participants = sum(profile.count for profile in groups)
         if (
             len(self.final_balances) != participants
             or self.events != participants * steps
             or self.holds + self.accepted_orders + self.rejected_orders != self.events
-            # Every fill consumes at least one order. A cancelled remainder
-            # closes an order that was not fully filled.
-            or self.trades + self.self_trade_cancellations > self.accepted_orders
+            # A fill consumes at least one order. A cancellation consumes the
+            # incoming remainder. Either action needs two live orders to start.
+            or self.trades + self.self_trade_cancellations > max(0, self.accepted_orders - 1)
         ):
             raise ValueError("Exchange event counts differ from the market configuration.")
 
-        opening_cash = sum(p.count * market.cash_units(p.cash) for p in groups)
+        funds = {profile.cash: market.cash_units(profile.cash) for profile in groups}
+        opening_cash = sum(p.count * funds[p.cash] for p in groups)
         closing_cash = sum(b.cash_units + b.reserved_cash_units for b in self.final_balances)
         if self.initial_cash_units != opening_cash or closing_cash != opening_cash:
             raise ValueError("Market audit does not conserve the configured cash balance.")
@@ -52,13 +59,26 @@ class MarketAudit(StrictModel):
         if self.initial_asset_lots != (opening_lots,) * instruments:
             raise ValueError("Market audit differs from the opening asset balances.")
         totals = [0] * instruments
-        for wallet in self.final_balances:
+        profiles = (profile for profile in groups for _ in range(profile.count))
+        for wallet, profile in zip(self.final_balances, profiles, strict=True):
             if (
                 len(wallet.asset_lots) != instruments
                 or len(wallet.reserved_asset_lots) != instruments
             ):
                 raise ValueError("Market audit has a different instrument count.")
+            if not self.accepted_orders and (
+                wallet.reserved_cash_units or any(wallet.reserved_asset_lots)
+            ):
+                raise ValueError("A reservation requires an accepted order.")
+            if (
+                not self.trades
+                and wallet.cash_units + wallet.reserved_cash_units != funds[profile.cash]
+            ):
+                raise ValueError("Cash cannot move between traders without a trade.")
             for index in range(instruments):
-                totals[index] += wallet.asset_lots[index] + wallet.reserved_asset_lots[index]
+                owned = wallet.asset_lots[index] + wallet.reserved_asset_lots[index]
+                if not self.trades and owned != profile.asset_lots:
+                    raise ValueError("Asset lots cannot move between traders without a trade.")
+                totals[index] += owned
         if tuple(totals) != self.initial_asset_lots:
             raise ValueError("Market audit does not conserve each instrument's asset lots.")
