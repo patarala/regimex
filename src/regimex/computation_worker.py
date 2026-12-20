@@ -29,6 +29,8 @@ from regimex.process_lifetime import (
     stop_child_group,
 )
 from regimex.resource_limits import (
+    MIN_WORKER_MEMORY_BYTES,
+    WORKER_MEMORY_REQUIREMENT,
     ResourceBudgetExceeded,
     ThreadBudgetExceeded,
     TimeBudgetExceeded,
@@ -39,6 +41,7 @@ from regimex.storage_contracts import StorageBusy, StorageQuotaExceeded
 
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 _FAILURE_RECORDED = 65
+MEMORY_EXHAUSTED_EXIT = 72
 _FAILURE_STORAGE_EXHAUSTED = 73
 
 
@@ -146,7 +149,7 @@ def _failure_from_exception(error: Exception) -> OperationFailure:
 def _failure_from_exit(returncode: int) -> OperationFailure:
     """A killed process cannot report its own failure; do not guess at an OOM kill."""
     messages = {
-        72: "The worker did not have enough memory to compute a result.",
+        MEMORY_EXHAUSTED_EXIT: "The worker did not have enough memory to compute a result.",
         _FAILURE_STORAGE_EXHAUSTED: "The worker had insufficient storage to record its failure.",
         -signal.SIGXCPU: "The computation exceeded its CPU time limit.",
         -signal.SIGXFSZ: "A computation output exceeded the worker's file size limit.",
@@ -256,6 +259,15 @@ def write_child_request(payload: dict[str, JsonValue], root: Path, limits: Child
 
 def child_environment(root: Path, limits: ChildLimits) -> dict[str, str]:
     require_thread_budget(limits.threads)
+    # Native libraries can exit during import without raising a Python exception.
+    # The child preserves a lower inherited soft limit when setting RLIMIT_AS.
+    inherited, _ = resource.getrlimit(resource.RLIMIT_AS)
+    if limits.memory_bytes < MIN_WORKER_MEMORY_BYTES or (
+        inherited != resource.RLIM_INFINITY and inherited < MIN_WORKER_MEMORY_BYTES
+    ):
+        raise ComputationFailure(
+            OperationFailure(code="capacity_limit", message=WORKER_MEMORY_REQUIREMENT)
+        )
     environment = {
         key: value
         for key, value in os.environ.items()
@@ -413,15 +425,19 @@ def supervise_child(
 
 
 def record_child_failure(root: Path, exc: Exception, *, analysis: bool) -> int:
-    failure = _failure_from_exception(exc)
-    if analysis and failure.code == "invalid_data":
-        failure = OperationFailure(
-            code="incompatible_artifact",
-            message="The saved experiment or model failed integrity and compatibility checks.",
-        )
     try:
+        failure = _failure_from_exception(exc)
+        if analysis and failure.code == "invalid_data":
+            failure = OperationFailure(
+                code="incompatible_artifact",
+                message="The saved experiment or model failed integrity and compatibility checks.",
+            )
         (root / "child-failure.json").write_bytes(json_bytes(failure.model_dump(mode="json")))
+    except MemoryError:
+        return MEMORY_EXHAUSTED_EXIT
     except OSError as write_error:
+        if write_error.errno == errno.ENOMEM:
+            return MEMORY_EXHAUSTED_EXIT
         if write_error.errno in {errno.ENOSPC, errno.EDQUOT, errno.EFBIG}:
             return _FAILURE_STORAGE_EXHAUSTED
         raise
@@ -474,7 +490,7 @@ def _child_main(
         (root / "child-result.json").write_bytes(json_bytes(result))
         return 0
     except MemoryError:
-        os._exit(72)
+        os._exit(MEMORY_EXHAUSTED_EXIT)
     except Exception as exc:
         return record_child_failure(root, exc, analysis=task == "analysis")
 

@@ -386,6 +386,9 @@ in the reference list means those settings cannot start a new fit.
 Validation needs at least one interval with a known
 direction. The built-in architectures run on CPU. Set `training_runtime` and
 `inference_runtime` to override their default thread counts or budgets.
+For a queued fit, `training_runtime.memory_budget_bytes` must be at least
+134217728 (128 MiB). A smaller request returns `422 unsupported_configuration`
+before the service queues a job.
 Read `GET /architectures` for parameter schemas, default policies and
 supported budgets. Each entry reports how many seeds the architecture accepts
 in one run on this deployment (`max_training_seeds`). Neural architectures

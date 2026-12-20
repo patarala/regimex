@@ -19,6 +19,7 @@ from uuid import uuid4
 from pydantic import JsonValue
 
 from regimex.computation_worker import (
+    MEMORY_EXHAUSTED_EXIT,
     ChildLimits,
     check_child_limits,
     child_environment,
@@ -205,7 +206,7 @@ def _serve(channel: socket.socket, parent: int, memory: int, scratch: int) -> in
             (root / "child-result.json").write_bytes(json_bytes(result))
             channel.sendall(token.encode())
         except MemoryError:
-            os._exit(72)
+            os._exit(MEMORY_EXHAUSTED_EXIT)
         except Exception as exc:
             return record_child_failure(root, exc, analysis=True)
 
@@ -219,4 +220,4 @@ if __name__ == "__main__":
         try:
             raise SystemExit(_serve(control, args.parent, args.memory, args.scratch))
         except MemoryError:
-            os._exit(72)
+            os._exit(MEMORY_EXHAUSTED_EXIT)

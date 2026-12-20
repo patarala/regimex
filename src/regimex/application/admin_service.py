@@ -116,7 +116,11 @@ from regimex.operations import LaunchSource, OperationFailure, ResolvedModel
 from regimex.paired_scores import PairedValidationScore, compare_interval_scores
 from regimex.preparation import PreparationPage, PreparationRequest, PreparationView
 from regimex.report_contracts import MAX_REPORT_BYTES
-from regimex.resource_limits import require_thread_budget
+from regimex.resource_limits import (
+    MIN_WORKER_MEMORY_BYTES,
+    WORKER_MEMORY_REQUIREMENT,
+    require_thread_budget,
+)
 from regimex.service_contracts import (
     CapacityExceeded,
     Conflict,
@@ -300,6 +304,8 @@ class AdminService:
         )
         _validate_request(lambda: descriptor.validate_parameters(spec.parameters))
         _validate_request(lambda: descriptor.validate_training_policy(spec.policy))
+        if spec.training_runtime.memory_budget_bytes < MIN_WORKER_MEMORY_BYTES:
+            raise ServiceError("unsupported_configuration", WORKER_MEMORY_REQUIREMENT, 422)
         self._training_budget(spec, trains_by_epoch=descriptor.trains_by_epoch)
         if self.authorize_selection is None:
             raise Forbidden("Training requires an authorized reserved-benchmark selection scope.")

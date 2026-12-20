@@ -1360,6 +1360,8 @@ def test_child_address_space_budget_fails_as_capacity_without_committing(
     assert result is not None and result.operation.state == "failed"
     assert result.operation.failure is not None
     assert result.operation.failure.code == "capacity_limit"
+    assert not result.operation.failure.retryable
+    assert "128 MiB" in result.operation.failure.message
     with pytest.raises(NotFound):
         service.get_dataset(principal, "memory-limited-generation")
 

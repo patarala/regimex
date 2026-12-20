@@ -237,8 +237,10 @@ The API still enforces admission, request deadlines and per-owner quotas.
 Analysis and training each have budgets for time, memory and scratch space.
 Configure the `REGIMEX_ANALYSIS_*_BUDGET_*` and `REGIMEX_ADMIN_*_BUDGET_*`
 settings in the deployment environment. The memory budget limits the child
-process's virtual address space. Allow additional container memory for its
-parent and libraries. `REGIMEX_WORK_TMPFS_SIZE` controls the worker and operator
+process's virtual address space. Both the requested budget and the inherited
+address space limit must allow at least 128 MiB to start an isolated worker.
+Models and their libraries can need much more. Allow additional container
+memory for the parent. `REGIMEX_WORK_TMPFS_SIZE` controls the worker and operator
 scratch mount. Leave space for concurrent jobs, PostgreSQL, images and backups.
 The [Compose configuration](../compose.yaml) lists forwarded settings.
 Inspect the deployed combination with `docker compose --profile service config`.

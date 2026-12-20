@@ -2,6 +2,12 @@
 
 import os
 
+MIN_WORKER_MEMORY_BYTES = 128 * 1024**2
+WORKER_MEMORY_REQUIREMENT = (
+    f"An isolated worker needs at least {MIN_WORKER_MEMORY_BYTES // 1024**2} MiB "
+    "of virtual address space to start."
+)
+
 
 class ResourceBudgetExceeded(RuntimeError):
     """Valid computation inputs cannot be processed within the assigned budget."""

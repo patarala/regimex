@@ -372,6 +372,83 @@ assert resource.getrlimit(resource.RLIMIT_CPU) == (2, 4)
     subprocess.run([sys.executable, "-c", script], timeout=10, check=True)
 
 
+@pytest.mark.parametrize(
+    ("requested", "inherited"),
+    [(96 * 1024**2, resource.RLIM_INFINITY), (1024**3, 112 * 1024**2)],
+)
+def test_worker_checks_effective_address_space_before_importing_native_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, requested: int, inherited: int
+) -> None:
+    original = resource.getrlimit
+
+    def getlimit(kind: int) -> tuple[int, int]:
+        if kind == resource.RLIMIT_AS:
+            return inherited, resource.RLIM_INFINITY
+        return original(kind)
+
+    monkeypatch.setattr(resource, "getrlimit", getlimit)
+    with pytest.raises(ComputationFailure, match="128 MiB") as error:
+        computation_worker.child_environment(tmp_path, ChildLimits(10, requested, 4096, 1))
+    assert error.value.failure.code == "capacity_limit"
+    assert not error.value.failure.retryable
+
+
+def test_worker_accepts_the_exact_address_space_minimum(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    limit = 128 * 1024**2
+    monkeypatch.setattr(resource, "getrlimit", lambda kind: (limit, resource.RLIM_INFINITY))
+    computation_worker.child_environment(tmp_path, ChildLimits(10, limit, 4096, 1))
+
+
+def test_unexplained_worker_exit_does_not_imply_memory_exhaustion(tmp_path: Path) -> None:
+    with pytest.raises(ComputationFailure) as error:
+        computation_worker.read_child_result(tmp_path, 1)
+    assert error.value.failure.code == "infrastructure_failure"
+
+
+def test_real_address_space_limit_stops_allocations_after_worker_startup(tmp_path: Path) -> None:
+    script = """
+import mmap, os, sys
+from pathlib import Path
+from types import SimpleNamespace
+from regimex.computation_worker import _child_main
+root = Path(sys.argv[1])
+def compute(payload, directory):
+    with mmap.mmap(-1, 2**30):
+        return {}
+sys.modules["regimex.application.model_probe"] = SimpleNamespace(compute=compute)
+request = root / "child-request.json"
+sys.exit(_child_main(request, root, os.getppid(), 2**30, 15, 4096, "model_probe"))
+"""
+    limits = ChildLimits(15, 2**30, 4096, 1)
+    computation_worker.write_child_request({}, tmp_path, limits)
+    child = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        env=computation_worker.child_environment(tmp_path, limits),
+        timeout=20,
+    )
+    with pytest.raises(ComputationFailure, match="memory") as error:
+        computation_worker.read_child_result(tmp_path, child.returncode)
+    assert error.value.failure.code == "capacity_limit"
+    assert not (tmp_path / "child-result.json").exists()
+
+
+@pytest.mark.parametrize("reason", [MemoryError(), OSError(errno.ENOMEM, "private device")])
+def test_memory_exhaustion_while_recording_a_failure_keeps_the_cause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: Exception
+) -> None:
+    def full(path: Path, data: bytes) -> int:
+        raise reason
+
+    monkeypatch.setattr(Path, "write_bytes", full)
+    code = computation_worker.record_child_failure(tmp_path, ValueError("private"), analysis=True)
+    with pytest.raises(ComputationFailure, match="memory") as error:
+        computation_worker.read_child_result(tmp_path, code)
+    assert error.value.failure.code == "capacity_limit"
+    assert "private" not in error.value.failure.message
+
+
 def test_full_scratch_disk_can_report_failure_without_a_manifest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

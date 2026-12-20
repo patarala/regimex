@@ -1275,6 +1275,14 @@ def test_http_lifecycle_trains_evaluates_publishes_and_analyzes(
         "benchmark_selection_id": benchmark_id,
     }
     training_headers = context.headers
+    too_small = context.client.post(
+        "/api/v1/training-runs",
+        json={**training, "training_runtime": {"memory_budget_bytes": 64 * 1024**2}},
+        headers=context.headers,
+    )
+    assert too_small.status_code == 422, too_small.text
+    assert too_small.json()["error"]["code"] == "unsupported_configuration"
+    assert "128 MiB" in too_small.json()["error"]["message"]
     # A low epoch limit restricts TCN training. The deterministic solver uses no epochs.
     context.service.settings = context.service.settings.model_copy(
         update={"max_training_epochs": 2, "max_training_updates": 8}

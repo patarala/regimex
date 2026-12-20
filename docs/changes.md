@@ -22,6 +22,9 @@ create new training and validation reference sets. The exchange policy
 changes in price level. Mixed policy `exchange-and-drift/2.4` uses that rule
 for exchange data and keeps the known directions for controlled drift.
 
+The service now rejects training requests below the worker's 128 MiB startup
+minimum before queueing them. Offline fits keep their own memory budgets.
+
 Reload open tabs. Check a saved report and run a new analysis with the
 active model. The API container now [bundles the workspace](development.md)
 during its build. The source checkout and Python wheel continue to serve

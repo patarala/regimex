@@ -10,6 +10,7 @@ from pydantic import ConfigDict, Field, SecretStr, ValidationError, model_valida
 from regimex.auth_contracts import AuthPolicy
 from regimex.contracts import StrictModel
 from regimex.infrastructure.s3_config import S3Config
+from regimex.resource_limits import MIN_WORKER_MEMORY_BYTES
 from regimex.storage import open_binary_input
 
 _DEFAULT_WORK_ROOT = Path("var/work")
@@ -46,7 +47,7 @@ class ServiceSettings(StrictModel):
     max_pending_per_owner: Annotated[int, Field(ge=1, le=1000)] = 8
     cache_budget_bytes: Annotated[int, Field(ge=1)] = 512 * 1024**2
     analysis_time_budget_seconds: Annotated[int, Field(ge=1, le=86400)] = 120
-    analysis_memory_budget_bytes: Annotated[int, Field(ge=128 * 1024**2)] = 4 * 1024**3
+    analysis_memory_budget_bytes: Annotated[int, Field(ge=MIN_WORKER_MEMORY_BYTES)] = 4 * 1024**3
     analysis_scratch_budget_bytes: Annotated[int, Field(ge=1)] = 128 * 1024**2
     max_admin_pending_per_owner: Annotated[int, Field(ge=1, le=100)] = 4
     max_generation_experiments: Annotated[int, Field(ge=3, le=1000)] = 128
@@ -54,7 +55,7 @@ class ServiceSettings(StrictModel):
     max_training_epochs: Annotated[int, Field(ge=1, le=1000)] = 1000
     max_training_updates: Annotated[int, Field(ge=1, le=32_000)] = 32_000
     admin_time_budget_seconds: Annotated[int, Field(ge=1, le=86400)] = 3600
-    admin_memory_budget_bytes: Annotated[int, Field(ge=128 * 1024**2)] = 4 * 1024**3
+    admin_memory_budget_bytes: Annotated[int, Field(ge=MIN_WORKER_MEMORY_BYTES)] = 4 * 1024**3
     admin_scratch_budget_bytes: Annotated[int, Field(ge=1)] = 4 * 1024**3
     heartbeat_seconds: Annotated[int, Field(ge=1, le=60)] = 10
     stale_seconds: Annotated[int, Field(ge=3, le=86400)] = 120

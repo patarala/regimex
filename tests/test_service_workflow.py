@@ -643,7 +643,7 @@ def test_analysis_resource_exhaustion_has_no_committed_output_or_retry(
     queued = service.submit_analysis(owner, snapshot.snapshot_id, idempotency_key=limit)
     probe = None
     if limit == "memory":
-        # The actual child installs RLIMIT_AS before importing NumPy or a backend.
+        # A worker with less than the startup minimum cannot safely load a backend.
         service.memory_budget_bytes = 32 * 1024**2
     elif limit == "scratch":
         service.scratch_budget_bytes = 1024**2
