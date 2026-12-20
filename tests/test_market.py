@@ -20,7 +20,7 @@ from regimex.market import (
 )
 from regimex.market_config import GeneratorVersion, MarketConfig, ParticipantProfile
 from regimex.market_identity import market_seed_group
-from regimex.market_sampling import sample_market
+from regimex.market_sampling import ParticipantStream, sample_market
 
 
 def test_price_then_time_priority_partial_fills_and_price_improvement() -> None:
@@ -111,6 +111,15 @@ def test_nontrading_participants_produce_flat_prices_without_artificial_regimes(
     assert {row.last_price for row in run.observations} == {100.0, 200.0}
     assert all(row.best_ask is None for row in run.observations) if side != "sell" else True
     assert all(row.best_bid is None for row in run.observations) if side != "buy" else True
+
+
+@pytest.mark.parametrize("journal", [False, True])
+def test_simulation_rechecks_copied_profile_limits_before_drawing(journal: bool) -> None:
+    config = MarketConfig()
+    copied = config.test_participant.model_copy(update={"count": True})
+    changed = config.model_copy(update={"test_participant": copied})
+    with pytest.raises(ValidationError, match=r"test_participant\.count"):
+        simulate(changed, seed=2, steps=4, record_events=journal)
 
 
 def test_invalid_strategy_and_market_settings_are_rejected() -> None:
@@ -363,6 +372,34 @@ def test_nonjournaled_fixed_one_sided_and_idle_markets_match_every_event(seed: i
     assert ordinary.audit.holds == sum(event.status == "held" for event in recorded.journal)
     assert ordinary.observations == recorded.observations
     assert ordinary.audit == recorded.audit
+
+
+@pytest.mark.parametrize("lots", [(7, 7), (15, 16), (1, 100), (391, 902), (1, 1_000_000)])
+def test_participant_draws_match_numpy_through_holds_and_mixed_choices(
+    lots: tuple[int, int],
+) -> None:
+    profile = ParticipantProfile(volume_lots=lots)
+    for seed, owner in ((0, 0), (1, 11), (2**32 - 1, 256)):
+        expected = np.random.Generator(np.random.PCG64(np.random.SeedSequence([seed, owner])))
+        stream = ParticipantStream(seed, owner, profile)
+        for step in range(256):
+            if step % 3:
+                assert stream.choose_book() == expected.integers(2)
+            assert stream.random() == expected.random()
+            if step % 5 == 0:
+                continue
+            assert stream.uniform(-100.5, 200.0) == expected.uniform(-100.5, 200.0)
+            assert stream.lots() == expected.integers(lots[0], lots[1] + 1)
+
+
+def test_rejected_volume_draw_consumes_the_next_half_before_another_pair() -> None:
+    # The first word maps to a rejected remainder for one million possible lots.
+    expected = np.random.Generator(np.random.PCG64(np.random.SeedSequence([2739, 0])))
+    stream = ParticipantStream(2739, 0, ParticipantProfile(volume_lots=(1, 1_000_000)))
+    assert stream.lots() == expected.integers(1, 1_000_001) == 162_116
+    assert stream.random() == expected.random()
+    assert stream.choose_book() == expected.integers(2)
+    assert stream.lots() == expected.integers(1, 1_000_001)
 
 
 def test_singleton_draws_and_inactive_owners_preserve_published_random_streams() -> None:

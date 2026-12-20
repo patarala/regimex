@@ -23,7 +23,7 @@ from regimex.market_config import (
 )
 from regimex.market_identity import VIRTUAL_BASE_ASSETS as VIRTUAL_BASE_ASSETS
 from regimex.market_identity import seeded_instruments
-from regimex.market_sampling import SimulationSeed, simulation_seed
+from regimex.market_sampling import ParticipantStream, SimulationSeed, simulation_seed
 
 Side = Literal["buy", "sell"]
 
@@ -437,6 +437,7 @@ def simulate(
 ) -> MarketRun:
     if generator_version not in ("4.0", GENERATOR_VERSION):
         raise ValueError("Unsupported market generator version")
+    config = MarketConfig.checked_copy(config)
     order_price = _order_price_v4_0 if generator_version == "4.0" else _order_price
     groups = (*config.profiles, config.test_participant)
     profiles = [profile for profile in groups for _ in range(profile.count)]
@@ -463,7 +464,7 @@ def simulate(
     )
     active = None if record_events else _trading_profiles(groups)
     participants = [
-        (i, profile, np.random.Generator(np.random.PCG64(np.random.SeedSequence([seed, i]))))
+        (i, profile, ParticipantStream(seed, i, profile))
         for i, profile in enumerate(profiles)
         if active is None or profile in active
     ]
@@ -480,7 +481,7 @@ def simulate(
         # All events have interval one; ties use participant ordinal (event insertion order).
         for owner, profile, rng in participants:
             # A bounded draw with one possible outcome consumes no random bits.
-            instrument = 0 if instrument_count == 1 else int(rng.integers(instrument_count))
+            instrument = 0 if instrument_count == 1 else rng.choose_book()
             side = _action(profile, exchange.history[instrument], rng)
             if side is None:
                 holds += 1
@@ -500,12 +501,7 @@ def simulate(
                 price = order_price(exchange.last[instrument], rng.uniform(low, high))
             if price > 10**12:
                 raise ValueError("simulated price exceeds supported tick range")
-            minimum_lots, maximum_lots = profile.volume_lots
-            lots = (
-                minimum_lots
-                if minimum_lots == maximum_lots
-                else int(rng.integers(minimum_lots, maximum_lots + 1))
-            )
+            lots = rng.lots()
             order_id = exchange.next_order
             # Training exports need the execution totals but never the per-fill journal.
             fills: list[Trade] | None = [] if journal is not None else None
@@ -585,9 +581,7 @@ def simulate(
     )
 
 
-def _action(
-    profile: ParticipantProfile, history: list[int], rng: np.random.Generator
-) -> Side | None:
+def _action(profile: ParticipantProfile, history: list[int], rng: ParticipantStream) -> Side | None:
     if profile.strategy == "trend":
         return trend_action(history, profile.trend_window_trades, profile.trend_threshold)
     draw = rng.random()

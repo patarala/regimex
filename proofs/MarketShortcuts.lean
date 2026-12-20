@@ -83,4 +83,73 @@ theorem aggregateVolume (lots : Nat) (fills : List Nat) (available : volume fill
   have conserved := fillConservation lots fills available
   omega
 
+private def ceilDiv (n d : Nat) : Nat := (n + (d - 1)) / d
+
+private theorem ceilLe (n d x : Nat) (hd : 0 < d) :
+    ceilDiv n d ≤ x ↔ n ≤ x * d := by
+  unfold ceilDiv
+  rw [← Nat.lt_succ_iff, Nat.div_lt_iff_lt_mul hd, Nat.succ_mul]
+  omega
+
+private theorem ceilShift (n d k : Nat) (hd : 0 < d) :
+    ceilDiv (n + d * k) d = ceilDiv n d + k := by
+  unfold ceilDiv
+  rw [Nat.add_right_comm n, Nat.add_mul_div_left _ _ hd]
+
+-- For each output bin, the accepted input words form one half-open interval.
+-- Its length is the same for every bin, even for spans that do not divide
+-- the number of possible words. The upper endpoint is within the source range.
+theorem equalBins (range span bin : Nat) (hr : 0 < range) (hs : 0 < span)
+    (hb : bin < span) :
+    ∃ start, start + range / span ≤ range ∧ ∀ word : Nat,
+      (word * span / range = bin ∧ range % span ≤ word * span % range) ↔
+      (start ≤ word ∧ word < start + range / span) := by
+  let start := ceilDiv (range * bin + range % span) span
+  have stop : start + range / span = ceilDiv (range * (bin + 1)) span := by
+    dsimp only [start]
+    rw [← ceilShift _ _ _ hs, Nat.add_assoc, Nat.mod_add_div, Nat.mul_succ]
+  refine ⟨start, ?_, ?_⟩
+  · rw [stop, ceilLe _ _ _ hs]
+    exact Nat.mul_le_mul_left range hb
+  · intro word
+    rw [stop, ← Nat.not_le, ceilLe _ _ _ hs, ceilLe _ _ _ hs]
+    constructor
+    · rintro ⟨binEq, accepted⟩
+      have decomposition := Nat.mod_add_div (word * span) range
+      rw [binEq] at decomposition
+      rw [Nat.mul_succ]
+      have := Nat.mod_lt (word * span) hr
+      omega
+    · rintro ⟨lower, upper⟩
+      have binEq : word * span / range = bin := by
+        have a : ¬ word * span / range < bin := by
+          rw [Nat.div_lt_iff_lt_mul hr, Nat.mul_comm bin]
+          omega
+        have b : word * span / range < bin + 1 := by
+          rw [Nat.div_lt_iff_lt_mul hr, Nat.mul_comm (bin + 1)]
+          omega
+        omega
+      have decomposition := Nat.mod_add_div (word * span) range
+      rw [binEq] at decomposition
+      exact ⟨binEq, by omega⟩
+
+-- The two bit operations used on the product recover exactly its remainder
+-- and quotient. The latter is a valid zero-based index into the lots interval.
+theorem orderIndex (word span : Nat) (hw : word < 2 ^ 32) (hs : 0 < span) :
+    ((word * span) &&& (2 ^ 32 - 1)) = word * span % 2 ^ 32 ∧
+    ((word * span) >>> 32) = word * span / 2 ^ 32 ∧
+    ((word * span) >>> 32) < span := by
+  rw [Nat.and_pow_two_is_mod, Nat.shiftRight_eq_div_pow]
+  refine ⟨rfl, rfl, ?_⟩
+  rw [Nat.div_lt_iff_lt_mul (by decide : 0 < 2 ^ 32), Nat.mul_comm span]
+  exact Nat.mul_lt_mul_of_pos_right hw hs
+
+-- With two books the rejection threshold is zero. Only the high bit matters.
+theorem twoBooks (word : Nat) (inRange : word < 2 ^ 32) :
+    word * 2 / (2 ^ 32) = (word >>> 31) ∧ (word >>> 31) < 2 := by
+  rw [Nat.shiftRight_eq_div_pow]
+  change word < 4294967296 at inRange
+  change word * 2 / 4294967296 = word / 2147483648 ∧ word / 2147483648 < 2
+  omega
+
 end Regimex.MarketShortcuts

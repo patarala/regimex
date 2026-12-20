@@ -1,6 +1,7 @@
-"""Seeded sampling of participant configurations, independent of annotation policy."""
+"""Reproducible market configurations and independent participant streams."""
 
 import operator
+from collections.abc import Callable
 from typing import Any, Literal
 
 import numpy as np
@@ -14,6 +15,48 @@ type SimulationSeed = int | np.integer[Any]
 # Participant streams use indices 0 through 256. This fixed index keeps the
 # sampled configuration independent of their events and reproducible across runs.
 _CONFIGURATION_STREAM = 0xC0FFEE
+_WORD_RANGE = 1 << 32
+_WORD_MASK = _WORD_RANGE - 1
+
+
+class ParticipantStream:
+    """Interleave order choices and NumPy floating-point draws on one PCG64 stream."""
+
+    def __init__(self, seed: int, owner: int, profile: ParticipantProfile) -> None:
+        bits = np.random.PCG64(np.random.SeedSequence([seed, owner]))
+        floats = np.random.Generator(bits)
+        self.random: Callable[[], float] = floats.random
+        self.uniform: Callable[[float, float], float] = floats.uniform
+        self._next_pair: Callable[[], int] = bits.random_raw
+        self._upper: int | None = None
+        self._minimum, maximum = profile.volume_lots
+        self._span = maximum - self._minimum + 1
+        self._threshold = _WORD_RANGE % self._span
+
+    def _word(self) -> int:
+        # PCG64 supplies the low half first. A floating-point draw consumes a
+        # fresh pair without discarding the high half held for the next integer.
+        upper = self._upper
+        if upper is None:
+            pair = self._next_pair()
+            self._upper = pair >> 32
+            return pair & _WORD_MASK
+        self._upper = None
+        return upper
+
+    def choose_book(self) -> int:
+        """NumPy's bounded draw for two instruments uses the top bit."""
+        return self._word() >> 31
+
+    def lots(self) -> int:
+        if self._span == 1:
+            return self._minimum
+        # Lemire's bounded integer mapping, as used by Generator.integers.
+        # Reject the uneven tail so every permitted quantity is equally likely.
+        while True:
+            product = self._word() * self._span
+            if (product & _WORD_MASK) >= self._threshold:
+                return self._minimum + (product >> 32)
 
 
 def simulation_seed(seed: SimulationSeed) -> int:
