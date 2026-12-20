@@ -63,6 +63,17 @@ summary {
   max-width: 100%;
   cursor: pointer;
 }
+summary, #training-metric-data {
+  line-height: max(1.5em, 24px);
+}
+#training-metric-data {
+  display: inline-block;
+}
+@media (pointer: coarse) {
+  summary, #training-metric-data {
+    padding-block: 4px;
+  }
+}
 
 button,
 .button {
@@ -1431,7 +1442,7 @@ iframe {
 }
 .training-form-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
   gap: 16px;
 }
 #training-fields {
@@ -1975,16 +1986,13 @@ iframe {
     table-layout: fixed;
     overflow-wrap: anywhere;
   }
-  #training-size {
+  :is(#training-size, #training-architecture, #training-dataset) {
     padding-inline: 8px;
     font-size: 14px;
   }
   .training-values .evaluation-directions :is(th, td) {
     padding-inline: 3px;
     font-size: 12px;
-  }
-  .training-form-grid {
-    grid-template-columns: minmax(0, 1fr);
   }
   h1 {
     margin-bottom: 18px;

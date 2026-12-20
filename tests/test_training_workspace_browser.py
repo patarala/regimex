@@ -3066,6 +3066,33 @@ def test_opening_training_preserves_report_and_comparison_history(browser: Any) 
         page.close()
 
 
+def test_training_choices_fit_beside_history_at_tablet_width(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page(viewport={"width": 912, "height": 800}, has_touch=True)
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    try:
+        page.goto(ORIGIN + "/training/new")
+        expect(page.get_by_role("button", name="Start training")).to_be_enabled()
+        clipped = page.locator("#training-fields select:visible").evaluate_all(
+            """choices => {
+                const context = document.createElement('canvas').getContext('2d');
+                return choices.filter(choice => {
+                    const style = getComputedStyle(choice);
+                    context.font = style.font;
+                    const text = choice.selectedOptions[0].label;
+                    const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+                    return context.measureText(text).width + padding > choice.clientWidth;
+                }).map(choice => choice.id);
+            }"""
+        )
+        assert clipped == []
+        assert page.locator("#training-config summary:visible").evaluate_all(
+            "items => items.length && items.every(el => el.getBoundingClientRect().height >= 32)"
+        )
+    finally:
+        page.close()
+
+
 def test_model_size_presets_edit_the_layout_and_identify_saved_runs(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
@@ -3079,6 +3106,15 @@ def test_model_size_presets_edit_the_layout_and_identify_saved_runs(browser: Any
         page.get_by_role("button", name="New run", exact=True).click()
         size = page.locator("#training-size")
         expect(size.locator("option:checked")).to_have_text("32 channels · 35,011 parameters")
+        for field in ("training-architecture", "training-size"):
+            select = page.locator("#" + field)
+            label = select.locator("option:checked").inner_text()
+            select.press("Shift+Tab")
+            help_text = page.locator("#" + field + "-help")
+            expect(help_text).to_be_visible()
+            assert label in help_text.inner_text()
+            assert help_text.evaluate("el => el.scrollWidth <= el.clientWidth")
+            page.keyboard.press("Escape")
         size.select_option(label="16 channels · 9,315 parameters")
         page.get_by_role("button", name="Edit JSON").click()
         editor = page.locator("#training-json")

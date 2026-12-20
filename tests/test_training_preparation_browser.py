@@ -540,6 +540,8 @@ def test_choose_saved_preparation_by_population_and_size_with_keyboard(browser: 
         }
         for i in range(1, 12)
     ]
+    # Same time, settings and eight-character suffix as the first preparation.
+    rows[1]["workspace_url"] = f"/training/new?preparation={UUID(int=(1 << 120) + 1)}"
     rows[-1]["request"] = {
         "development": 32,
         "final": 12,
@@ -561,6 +563,9 @@ def test_choose_saved_preparation_by_population_and_size_with_keyboard(browser: 
         first = page.locator("#preparation-list a").first
         expect(first).to_contain_text("Exchange simulations")
         expect(first).to_contain_text("9 development · 5 final · 128 steps")
+        labels = page.locator("#preparation-list a").all_text_contents()
+        assert len(set(labels)) == len(labels) == 10
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.get_by_role("button", name="Next", exact=True).press("Enter")
         mixed = page.get_by_role("link", name=re.compile("Exchange and controlled drift"))
         expect(mixed).to_be_focused()

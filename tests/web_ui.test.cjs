@@ -135,8 +135,23 @@ test("short labels with the same prefix and suffix still submit the exact choice
   assert.notEqual(options[0].textContent.slice(0, 10), options[1].textContent.slice(0, 10));
   for (const [index, item] of options.entries()) {
     assert.equal(item.value, ids[index]);
+    assert.equal(item.title, "64 train · 24 validation\n" + ids[index]);
+  }
+});
+
+test("disambiguating user choices preserves complete Unicode characters and input values", async () => {
+  const document = {createElement: () => new Element()};
+  const {choiceOptions} = await loadWorkspace({document}, "choices.js");
+  const ids = ["😀", "😁", "👩‍🔬", "👨‍🔬"].map(mark => "dataset-group-" + mark + "1234567");
+  const options = choiceOptions(ids.map(id => [id, id]));
+  for (const [index, item] of options.entries()) {
+    assert.ok(item.textContent.isWellFormed(), item.textContent);
+    assert.equal(item.value, ids[index]);
     assert.equal(item.title, ids[index]);
   }
+  const prefixes = options.map(item => item.textContent.split(" · ")[0]);
+  assert.equal(new Set(prefixes).size, ids.length);
+  assert.deepEqual([...prefixes], ids.map(id => "#" + id.slice("dataset-group-".length)));
 });
 
 test("training checks another reservation only when the current dataset can use it", async () => {

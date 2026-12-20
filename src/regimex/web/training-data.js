@@ -12,7 +12,8 @@ export function datasetName(id) {
 }
 
 export function datasetChoice({dataset_id: id, partitions}) {
-  return [id, shortId(id) + " · " + partitions.train + " train · " + partitions.validation + " validation", id];
+  const counts = partitions.train + " train · " + partitions.validation + " validation";
+  return [id, shortId(id) + " · " + counts, counts + "\n" + id];
 }
 
 function referenceProfile(row) {

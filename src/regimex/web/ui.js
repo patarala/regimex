@@ -131,7 +131,8 @@ export function bindTooltip(button, note, {field, trigger} = {}) {
     listeners = new AbortController();
     const {signal} = listeners;
     if (field?.hasAttribute("data-choice-details")) {
-      const value = field.selectedOptions[0]?.title;
+      const selected = field.selectedOptions[0];
+      const value = field.dataset.choiceDetails === "label" ? selected?.label : selected?.title;
       const details = element("span", value || "", "choice-details");
       if (value) note.append(details);
       const choices = new MutationObserver(close);

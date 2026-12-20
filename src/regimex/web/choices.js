@@ -7,18 +7,28 @@ export function shortId(id) {
   return hex ? hex.slice(0, 8) : id;
 }
 
-// A closed native select can clip the end of a label. Put any distinguishing
-// text first and keep the original ID available through the field's help.
+let segmenter;
+
+function characters(text) {
+  if (/^[\x20-\xff]*$/.test(text) || !Intl.Segmenter) return Array.from(text);
+  segmenter ??= new Intl.Segmenter();
+  return Array.from(segmenter.segment(text), item => item.segment);
+}
+
+// A closed native select can clip the end of a label. Compare visible characters
+// without changing the exact identifiers submitted to the service.
 export function choiceOptions(items) {
   const starts = new Map(), ends = new Map();
-  for (const [value, label] of items) {
-    const start = label.slice(0, 8), end = value.slice(-8);
+  const keys = items.map(([value, label]) => {
+    const start = characters(label.normalize()).slice(0, 8).join("");
+    const end = characters(value.normalize()).slice(-8).join("");
     starts.set(start, (starts.get(start) ?? 0) + 1);
     ends.set(end, (ends.get(end) ?? 0) + 1);
-  }
+    return {start, end};
+  });
   return items.map(([value, label, details], index) => {
-    if (starts.get(label.slice(0, 8)) > 1) {
-      const end = value.slice(-8);
+    const {start, end} = keys[index];
+    if (starts.get(start) > 1) {
       label = (ends.get(end) === 1 ? "#" + end : index + 1) + " · " + label;
     }
     const item = option(value, label);

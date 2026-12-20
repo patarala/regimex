@@ -1,6 +1,7 @@
 import {$, element, isPlainLinkClick, shortDate} from "./ui.js";
 import {automaticRetryMessage, isTransientRequestError} from "./request-retry.js";
 import {defaultProfile, trainingProfiles} from "./training-data.js";
+import {shortRecordId} from "./record-id.js";
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
@@ -13,6 +14,21 @@ const labels = {
 };
 const pageSize = 10;
 const mixedDevelopmentExperiments = 128;
+
+function historyIds(page, offset) {
+  const invalid = "The preparation history page is inconsistent. Reopen it to try again.";
+  if (!Array.isArray(page?.items) || page.items.length > pageSize + 1 ||
+      (page.offset != null && page.offset !== offset)) throw new Error(invalid);
+  const ids = page.items.map(row => {
+    if (typeof row?.workspace_url !== "string") throw new Error(invalid);
+    const target = row.workspace_url.match(/^\/training\/new\?preparation=([0-9a-fA-F-]+)$/)?.[1];
+    if (!uuid.test(target) || (row.preparation_id != null && row.preparation_id !== target))
+      throw new Error("The service returned a mismatched preparation link. Reopen the history to try again.");
+    return target.toLowerCase();
+  });
+  if (new Set(ids).size !== ids.length) throw new Error(invalid);
+  return ids;
+}
 
 export function createDataPreparation({session, navigate, onUse, preparationPath = path => path}) {
   const panel = $("data-preparation"), form = $("data-preparation-form");
@@ -294,16 +310,10 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     try {
       const page = await session.json(api + `?limit=${pageSize + 1}&offset=${offset}`, {signal: request.signal});
       if (stamp !== historyRevision || request.signal.aborted) return;
-      if (!Array.isArray(page.items) || page.items.length > pageSize + 1 ||
-          (page.offset != null && page.offset !== offset) ||
-          new Set(page.items.map(row => row.workspace_url)).size !== page.items.length)
-        throw new Error("The preparation history page is inconsistent. Reopen it to try again.");
+      const ids = historyIds(page, offset);
       if (offset > 0 && !page.items.length) return list(0, trigger);
-      rows.replaceChildren(...page.items.slice(0, pageSize).map(row => {
+      rows.replaceChildren(...page.items.slice(0, pageSize).map((row, index) => {
         const item = element("li");
-        const target = row.workspace_url?.match(/^\/training\/new\?preparation=([0-9a-f-]+)$/i)?.[1];
-        if (!uuid.test(target) || (row.preparation_id != null && row.preparation_id !== target))
-          throw new Error("The service returned a mismatched preparation link. Reopen the history to try again.");
         const link = element("a");
         if (row.request) {
           const source = row.request.population ?? "exchange";
@@ -313,7 +323,7 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
           link.append(`${name} · ${development} development · ${final} final · ${steps} steps` +
             (decoder ? " · " + decoder : ""), element("br"));
         }
-        link.append(element("small", `${stageLabel(row)} · ${shortDate(row.created_at)} · #${target.slice(-8)}`));
+        link.append(element("small", `${stageLabel(row)} · ${shortDate(row.created_at)} · #${shortRecordId(ids[index], ids)}`));
         link.href = preparationPath(row.workspace_url);
         link.dataset.workspaceLink = "";
         item.append(link);
