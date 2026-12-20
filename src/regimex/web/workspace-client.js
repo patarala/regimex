@@ -119,9 +119,14 @@ export function createWorkspaceClient({getEpoch, getCsrf, expire}) {
     const {response, signal} = await send(path, options);
     let value;
     try { value = await response.json(); }
-    catch {
+    catch (cause) {
       if (signal?.reason?.name === "TimeoutError") throw timeoutError(options?.method);
-      throw new Error("The service returned an unreadable response. Try again.");
+      const error = new Error("The service returned an unreadable response. Try again.");
+      // A complete response containing HTML or malformed JSON is a bad session
+      // reply. A dropped connection while reading the body can still recover.
+      if (path === "/api/v1/session" && cause?.name === "SyntaxError")
+        error.invalidSession = true;
+      throw error;
     }
     if (requestEpoch !== getEpoch())
       throw new Error("The workspace changed. Refresh the page to continue.");

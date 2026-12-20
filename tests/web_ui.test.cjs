@@ -3284,6 +3284,7 @@ test("another tab logging out hides the prior owner's report before rechecking t
   ui.state.holdSession = true;
   await ui.window.emit("storage", {key: "regimex.session-change"});
   assert.equal(ui.get("analysis-identity").textContent, "");
+  assert.equal(ui.get("login-panel").hidden, true);
   const auth = ui.pending("/api/v1/session");
   auth.reply({}, 401);
   await flush();
@@ -3296,6 +3297,7 @@ test("an incomplete restored session retries without opening a partially signed-
   ui.state.holdSession = true;
   await ui.window.emit("pagehide", {persisted: true});
   await ui.window.emit("pageshow", {persisted: true});
+  assert.equal(ui.get("login-panel").hidden, true);
   ui.pending("/api/v1/session").reply({principal: {}});
   await flush();
   assert.equal(ui.get("workspace").hidden, true);

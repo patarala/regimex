@@ -67,7 +67,7 @@ export function createSession({onActivate, onReset}) {
   });
   const {request, json} = client;
   const notifyOtherTabs = watchSessionChanges(() => {
-    reset();
+    reset({restoring: true});
     void start();
   });
   function clearLoginError() {
@@ -80,7 +80,11 @@ export function createSession({onActivate, onReset}) {
     $("login-submit").disabled = pending;
     $("login-submit").textContent = pending ? "Signing in…" : "Sign in";
   }
-  function reset() {
+  function showStartup(visible) {
+    const startup = $("workspace-startup");
+    if (startup) startup.hidden = !visible;
+  }
+  function reset({restoring = false} = {}) {
     clearTimeout(restoreTimer);
     client.reset();
     const wasSignedIn = Boolean(value);
@@ -93,8 +97,16 @@ export function createSession({onActivate, onReset}) {
     $("workspace").hidden = true;
     $("account").hidden = true;
     $("logout").hidden = true;
-    $("login-panel").hidden = false;
+    // A replacement session may already exist in another tab. Wait for the
+    // cookie check before offering a competing token exchange.
+    $("login-panel").hidden = restoring;
+    showStartup(restoring);
     onReset();
+    if (restoring) {
+      document.title = "Regimex";
+      notice();
+      return;
+    }
     const heading = $("login-title");
     document.title = heading.textContent + " · Regimex";
     if (wasSignedIn) heading.focus();
@@ -119,7 +131,7 @@ export function createSession({onActivate, onReset}) {
   $("login-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const workspace = epoch;
-    if ($("login-submit").disabled) return;
+    if ($("login-panel").hidden || $("login-submit").disabled) return;
     setSigningIn(true);
     clearLoginError();
     notice();
@@ -191,7 +203,10 @@ export function createSession({onActivate, onReset}) {
         $("login-panel").hidden = true;
         notice(error.status === 503 || error.status === 429
           ? automaticRetryMessage(error) : "Reconnecting to the service…");
-        restoreTimer = setTimeout(() => void start(Math.min(30000, retryDelay * 2), Boolean(error.invalidSession)), Math.max(retryDelay, error.retryAfter || 0));
+        const nextDelay = Math.min(30000, retryDelay * 2);
+        const checkedInvalid = retriedSession || Boolean(error.invalidSession);
+        restoreTimer = setTimeout(() => void start(nextDelay, checkedInvalid),
+          Math.max(retryDelay, error.retryAfter || 0));
         return;
       }
       reset();
@@ -199,11 +214,13 @@ export function createSession({onActivate, onReset}) {
       else notice(error.message, true);
       return;
     } finally {
-      $("workspace-startup")?.setAttribute("hidden", "");
+      if (workspace === epoch) showStartup(false);
     }
-    await activate(next);
+    if (workspace === epoch) await activate(next);
   }
-  window.addEventListener("pagehide", (event) => { if (event.persisted) reset(); });
+  window.addEventListener("pagehide", (event) => {
+    if (event.persisted) reset({restoring: true});
+  });
   window.addEventListener("pageshow", (event) => { if (event.persisted) void start(); });
   return {request, json, start, get value() { return value; }, get epoch() { return epoch; }};
 }

@@ -313,6 +313,56 @@ def test_session_changes_reach_another_tab_when_storage_is_full(browser: Any) ->
         context.close()
 
 
+def test_session_check_hides_both_the_previous_account_and_sign_in(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
+    pending: list[Any] = []
+    try:
+        page.goto(ORIGIN)
+        expect(page.locator("#owner")).to_have_text("operator")
+        page.route("**/api/v1/session", lambda route: pending.append(route))
+        with page.expect_request("**/api/v1/session"):
+            page.evaluate(
+                """window.dispatchEvent(new StorageEvent("storage", {
+                    key: "regimex.session-change",
+                }))"""
+            )
+        expect(page.locator("#workspace")).to_be_hidden()
+        expect(page.locator("#owner")).to_have_text("")
+        expect(page.locator("#login-panel")).to_be_hidden()
+        pending[0].fulfill(
+            json={"principal": {"owner_id": "new-owner", "role": "user"}, "csrf_token": "new"}
+        )
+        expect(page.locator("#owner")).to_have_text("new-owner")
+        expect(page.locator("#workspace")).to_be_visible()
+    finally:
+        page.close()
+
+
+def test_unreadable_session_cannot_leave_the_workspace_reconnecting_forever(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
+    attempts: list[str] = []
+
+    def broken(route: Any) -> None:
+        attempts.append(route.request.method)
+        route.fulfill(status=200, content_type="text/html", body="<p>Service restarting</p>")
+
+    page.route("**/api/v1/session", broken)
+    try:
+        page.clock.install()
+        page.goto(ORIGIN)
+        expect(page.locator("#notice")).to_contain_text("Reconnecting")
+        page.clock.fast_forward(1100)
+        expect(page.get_by_label("Access token")).to_be_visible()
+        expect(page.locator("#notice")).to_contain_text("unreadable")
+        assert attempts == ["GET", "GET"]
+    finally:
+        page.close()
+
+
 def test_rejected_token_explains_the_error_at_the_field(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     page = browser.new_page()
