@@ -66,6 +66,7 @@ services, browser tests and proofs.
 | Change | Start here | Check |
 | --- | --- | --- |
 | Sign-in, tabs and browser history | [Shell](../src/regimex/web/index.html) → [router](../src/regimex/web/app.js) → [sessions](../src/regimex/web/session.js) | [Startup and navigation](../tests/test_web_startup_browser.py) |
+| Keyboard navigation and focus | [Go to](../src/regimex/web/destinations.js) uses the shell's `data-destination` controls and [shared dialogs](../src/regimex/web/ui.js) | [Keyboard and touch](../tests/test_workspace_destinations_browser.py) |
 | Upload, history and report selection | [Analyses](../src/regimex/web/analysis-workspace.js) → [experiments](../src/regimex/web/experiment-history.js) | [Analysis journeys](../tests/test_analysis_workspace_browser.py) |
 | Training forms, history and charts | [Training](../src/regimex/web/training.js) → [form](../src/regimex/web/training-form.js) or [metrics](../src/regimex/web/training-metrics.js) | [Runs](../tests/test_training_workspace_browser.py) · [Charts](../tests/test_training_chart_browser.py) |
 | Connections and keys | [Connections](../src/regimex/web/integrations.js) → [HTTP](../src/regimex/integration_api.py) | [Connection journeys](../tests/test_connection_workspace_browser.py) |

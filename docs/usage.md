@@ -7,6 +7,17 @@ you see depend on the selected model. You can also [download the same
 export](../src/regimex/web/mixed-market.json) or
 [generate your own](cli.md#generate-and-analyze-an-experiment).
 
+## Move around the workspace
+
+Select **Go to** in the header to find a page, field or section. Outside
+text fields, press **Ctrl+K** (**⌘K** on Mac) to open the same menu.
+Type part of a name, use the arrow keys to move through matches and press
+Enter to jump there. Escape returns focus to where you started.
+
+For example, choose **Search experiments** to filter a nonempty history.
+In **Training**, type `eval` while viewing a completed run to reach
+**Model evaluation**. Starting an evaluation takes a separate click.
+
 ## Analyze an experiment
 
 1. Open **Analyses → New analysis**, then drop the export or select **Choose JSON files**.

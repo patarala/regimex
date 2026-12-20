@@ -11,7 +11,7 @@
   </head>
   <body>
     <a id="skip-link" class="skip-link" href="#main-content">Skip to content</a>
-    <header class="masthead">
+    <header id="workspace-header" class="masthead">
       <a href="/" class="brand" aria-label="Regimex home" data-workspace-link>Regimex</a>
       <div id="account" hidden>
         <nav class="workspace-nav" aria-label="Workspace">
@@ -21,6 +21,10 @@
         </nav>
         <span id="owner" dir="auto"></span>
       </div>
+      <button id="go-to" type="button" class="quiet" aria-haspopup="dialog"
+              aria-keyshortcuts="Control+k Meta+k" aria-controls="destinations">
+        Go to <kbd aria-hidden="true" id="go-to-keys">Ctrl K</kbd>
+      </button>
       <button id="theme" type="button" class="quiet" aria-label="Dark theme" aria-pressed="false" hidden>
         <svg class="theme-icon" viewBox="0 0 24 24" width="18" height="18" fill="none"
              stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -35,6 +39,16 @@
       </button>
       <button id="logout" type="button" class="quiet" hidden>Sign out</button>
     </header>
+    <dialog id="destinations" aria-labelledby="destinations-title" closedby="any">
+      <div class="section-heading">
+        <h2 id="destinations-title">Go to</h2>
+        <button id="destinations-close" type="button" class="quiet">Close</button>
+      </div>
+      <input id="destinations-filter" type="search" aria-label="Filter destinations" placeholder="Find a page or field"
+             aria-controls="destinations-list" autocomplete="off" spellcheck="false" autofocus />
+      <p id="destinations-empty" class="hint" role="status" hidden>No matching destinations.</p>
+      <nav id="destinations-list" aria-label="Destinations"></nav>
+    </dialog>
     <main id="main-content" tabindex="-1">
       <noscript>Enable JavaScript to upload experiments and view analyses.</noscript>
       <p id="workspace-startup" role="status">Still opening the workspace. <a href="">Reload page</a></p>
@@ -75,9 +89,9 @@
             </div>
             <form id="history-filters" class="history-filters" role="search" aria-labelledby="history-title">
               <label for="history-search">Search experiments</label>
-              <input id="history-search" type="search" pattern="[\s\S]{1,128}" title="Use up to 128 characters." placeholder="Name, instrument or model" />
+              <input id="history-search" data-destination="Search experiments" type="search" pattern="[\s\S]{1,128}" title="Use up to 128 characters." placeholder="Name, instrument or model" />
               <label for="history-state">Status</label>
-              <select id="history-state">
+              <select id="history-state" data-destination="Filter by status">
                 <option value="">All statuses</option>
                 <option value="active">In progress</option>
                 <option value="succeeded">Complete</option>
@@ -111,10 +125,10 @@
             hidden
           >
             <div class="section-heading">
-              <h2 id="analysis-title" tabindex="-1">Analysis</h2>
+              <h2 id="analysis-title" data-destination="Analysis overview" tabindex="-1">Analysis</h2>
               <div class="heading-actions">
                 <span id="job-state" class="job-state"></span>
-                <a id="analysis-new" class="button quiet" href="/">New analysis</a>
+                <a id="analysis-new" data-destination class="button quiet" href="/">New analysis</a>
               </div>
             </div>
             <div
@@ -133,7 +147,7 @@
             </div>
             <div id="rerun-controls" class="model-picker rerun-controls" hidden>
               <label for="rerun-model" data-help="Default uses the model active when you submit. Choose a specific version to repeat an analysis with the same model.">Analyze this experiment again</label>
-              <select id="rerun-model" data-choice-details disabled></select>
+              <select id="rerun-model" data-destination="Analysis model" data-choice-details disabled></select>
               <div class="actions">
                 <button id="rerun" type="button" disabled>Run again</button>
                 <button id="rerun-models-previous" type="button" class="quiet" hidden>Previous models</button>
@@ -148,7 +162,7 @@
                 <button id="download-json" type="button" class="quiet">Download JSON</button>
               </div>
               <details id="comparison-controls" class="comparison-controls" hidden aria-labelledby="comparison-controls-label">
-                <summary id="comparison-controls-label">Compare with another analysis</summary>
+                <summary id="comparison-controls-label" data-destination>Compare with another analysis</summary>
                 <label for="comparison-target">Completed analysis of this experiment</label>
                 <select id="comparison-target" disabled></select>
                 <p id="comparison-status" class="hint" role="status"></p>
@@ -172,13 +186,13 @@
               ></iframe>
             </div>
             <details class="analysis-details" aria-labelledby="analysis-details-label">
-              <summary id="analysis-details-label">Details</summary>
+              <summary id="analysis-details-label" data-destination="Analysis details">Details</summary>
               <p id="analysis-identity" class="identity"></p>
               <button id="delete-analysis" type="button" class="quiet delete-action" hidden>Delete analysis</button>
             </details>
           </section>
           <section class="panel upload-panel" aria-labelledby="upload-title">
-            <h2 id="upload-title" tabindex="-1">New analysis</h2>
+            <h2 id="upload-title" data-destination tabindex="-1">New analysis</h2>
             <section id="analysis-unconfirmed" aria-label="Unconfirmed analysis requests" hidden></section>
             <label for="export-file" id="drop-zone" class="drop-zone">
               <strong>Choose JSON files</strong>
@@ -201,7 +215,7 @@
             <button id="retry-validation" class="quiet" type="button" hidden>Retry validation</button>
             <div class="model-picker">
               <label for="upload-model" data-help="Default uses the model active when you submit. Choose a specific version to keep using it if the default changes.">Model</label>
-              <select id="upload-model" data-choice-details aria-describedby="model-status" disabled></select>
+              <select id="upload-model" data-destination="Analysis model" data-choice-details aria-describedby="model-status" disabled></select>
               <div class="picker-pages">
                 <button id="models-previous" type="button" class="quiet" hidden>Previous models</button>
                 <button id="models-next" type="button" class="quiet" hidden>More models</button>
@@ -230,7 +244,7 @@
               <p id="storage-reserved" class="hint" hidden></p>
             </div>
             <details id="pending-deletions" class="pending-deletions" hidden aria-labelledby="pending-deletions-label">
-              <summary id="pending-deletions-label">Pending deletions</summary>
+              <summary id="pending-deletions-label" data-destination>Pending deletions</summary>
               <ul id="pending-deletion-list"></ul>
               <p id="pending-deletion-status" class="hint" role="status"></p>
               <div class="picker-pages">
@@ -253,18 +267,18 @@
                 <span>Runs</span>
                 <button id="training-runs-toggle" class="quiet" type="button" aria-controls="training-history" aria-expanded="true">Run history</button>
               </h2>
-              <a id="training-new" class="button" href="/training/new">New run</a>
+              <a id="training-new" data-destination class="button" href="/training/new">New run</a>
             </div>
             <div id="training-history">
               <form id="training-search-form" class="list-search" role="search" aria-label="Training runs">
-                <input id="training-search" type="search" aria-label="Search runs" placeholder="Search runs"
+                <input id="training-search" data-destination data-reveal="training-runs-toggle" type="search" aria-label="Search runs" placeholder="Search runs"
                        aria-controls="training-runs" autocomplete="off" spellcheck="false"
                        pattern="[\s\S]{1,128}" title="Search by name, run ID, model or dataset. Use up to 128 characters." />
                 <button id="training-search-clear" type="button" class="quiet" aria-label="Clear run search" hidden>Clear</button>
                 <span id="training-matches" class="visually-hidden" role="status"></span>
               </form>
               <div class="training-history-tools">
-                <select id="training-history-view" aria-label="Run history view">
+                <select id="training-history-view" data-destination data-reveal="training-runs-toggle" aria-label="Run history view">
                   <option value="active">Current runs</option>
                   <option value="archived">Archived runs</option>
                   <option value="all">All runs</option>
@@ -295,7 +309,7 @@
             </div>
           </section>
           <section id="training-comparison" class="panel" aria-labelledby="training-comparison-title" hidden>
-            <h2 id="training-comparison-title" tabindex="-1">Compare runs</h2>
+            <h2 id="training-comparison-title" data-destination tabindex="-1">Compare runs</h2>
             <p id="training-comparison-status" class="hint" role="status"></p>
             <div id="training-comparison-results"></div>
             <button id="training-comparison-retry" type="button" class="quiet" hidden>Retry comparison</button>
@@ -306,7 +320,7 @@
               <button id="training-edit-mode" type="button" class="quiet" aria-controls="training-fields training-json-panel">Edit JSON</button>
             </div>
             <details id="data-preparation" class="training-run-details" aria-labelledby="data-preparation-label">
-              <summary id="data-preparation-label">Prepare training data</summary>
+              <summary id="data-preparation-label" data-destination>Prepare training data</summary>
               <form id="data-preparation-form" class="training-form">
                 <fieldset id="preparation-size">
                   <legend>Generate two independent datasets</legend>
@@ -350,13 +364,13 @@
             <div id="training-unconfirmed" class="notice" hidden></div>
             <form id="training-form" class="training-form">
               <fieldset id="training-fields" aria-label="Training configuration">
-                <label>Run name <span class="field-optional">(optional)</span><input id="training-name" type="text" dir="auto" autocomplete="off"></label>
+                <label>Run name <span class="field-optional">(optional)</span><input id="training-name" data-destination="Run name" type="text" dir="auto" autocomplete="off"></label>
                 <fieldset class="form-section">
                   <legend>Dataset and labels</legend>
                   <div class="training-form-grid">
                     <div class="training-wide">
                       <label for="training-dataset" data-help="The counts show how many experiments are available for training and validation.">Development dataset</label>
-                      <select id="training-dataset" data-choice-details required></select>
+                      <select id="training-dataset" data-destination="Development dataset" data-choice-details required></select>
                       <button id="training-prepare-first" type="button" class="quiet" hidden>Create a dataset</button>
                     </div>
                     <div>
@@ -378,7 +392,7 @@
                   <div class="training-form-grid">
                     <div>
                       <label for="training-architecture" data-help="Choose an installed model design. The form shows the training settings it supports and fills in its defaults.">Architecture</label>
-                      <select id="training-architecture" data-choice-details="label" required></select>
+                      <select id="training-architecture" data-destination="Architecture" data-choice-details="label" required></select>
                     </div>
                     <div id="training-size-field" hidden>
                       <label for="training-size" data-help="Each preset sets the model’s layout and shows how many parameters it learns. You can edit a custom layout under Advanced settings.">Model size</label>
@@ -388,11 +402,11 @@
                   <div id="training-model-fields" class="training-form-grid" hidden></div>
                 </fieldset>
                 <details id="training-form-settings" aria-labelledby="training-form-settings-label">
-                  <summary id="training-form-settings-label">Training policy</summary>
+                  <summary id="training-form-settings-label" data-destination>Training policy</summary>
                   <div id="training-policy" class="training-form-grid"></div>
                 </details>
                 <details id="training-advanced-settings" aria-labelledby="training-advanced-settings-label">
-                  <summary id="training-advanced-settings-label">Advanced settings</summary>
+                  <summary id="training-advanced-settings-label" data-destination>Advanced settings</summary>
                   <div>
                     <label for="training-parameters" data-help="Enter only the settings you want to override. The selected architecture defines their names, allowed values and defaults.">Model configuration (JSON)</label>
                     <textarea id="training-parameters" rows="3" spellcheck="false">{}</textarea>
@@ -410,7 +424,7 @@
               <div id="training-json-panel" hidden>
                 <label for="training-json">Run configuration (JSON)</label>
                 <p class="hint" id="training-json-hint">Paste a full run configuration or just the policy for the selected architecture.</p>
-                <textarea id="training-json" aria-describedby="training-json-hint" rows="16" spellcheck="false" autocapitalize="off"></textarea>
+                <textarea id="training-json" data-destination="Run configuration (JSON)" aria-describedby="training-json-hint" rows="16" spellcheck="false" autocapitalize="off"></textarea>
                 <button id="training-discard-json" class="quiet" type="button" hidden>Discard JSON edits</button>
               </div>
               <div id="training-prerequisite" class="notice" role="status" hidden></div>
@@ -420,7 +434,7 @@
           </section>
           <section id="training-detail" class="panel" aria-labelledby="training-detail-title" hidden>
             <div class="section-heading training-run-heading">
-              <h2 id="training-detail-title" tabindex="-1" dir="auto">Run</h2>
+              <h2 id="training-detail-title" data-destination="Run overview" tabindex="-1" dir="auto">Run</h2>
               <span id="training-state" class="job-state"></span>
             </div>
             <div class="training-run-caption">
@@ -455,7 +469,7 @@
               <button id="training-attempt-retry" type="button" class="quiet" hidden>Reload attempt history</button>
             </section>
             <section id="training-metrics" class="training-section" aria-labelledby="training-metrics-title" hidden>
-              <h3 id="training-metrics-title">Training metrics</h3>
+              <h3 id="training-metrics-title" data-destination tabindex="-1">Training metrics</h3>
               <p id="training-score"></p>
               <p id="training-router-summary" class="hint" hidden></p>
               <div id="training-direction-quality" class="training-values" hidden></div>
@@ -465,18 +479,18 @@
               <a id="training-metric-data" download hidden>Download metric data</a>
             </section>
             <section id="training-external-evaluations" class="training-section" aria-labelledby="training-external-title" hidden>
-              <h3 id="training-external-title">Imported results</h3>
+              <h3 id="training-external-title" data-destination tabindex="-1">Imported results</h3>
               <div id="training-imported-results"></div>
             </section>
             <section id="training-downstream" class="training-section" aria-labelledby="training-actions-title" hidden>
-              <h3 id="training-actions-title">Model evaluation</h3>
+              <h3 id="training-actions-title" data-destination tabindex="-1">Model evaluation</h3>
               <div id="training-validation-results">
                 <h4>Validation</h4>
                 <ul id="training-actions" class="training-actions"></ul>
                 <button id="training-evaluate" type="button" class="quiet">Evaluate model</button>
               </div>
               <section id="training-final" aria-labelledby="training-final-title" hidden>
-                <h4 id="training-final-title">Final benchmark</h4>
+                <h4 id="training-final-title" data-destination tabindex="-1">Final benchmark</h4>
                 <p id="training-final-status" class="hint" role="status"></p>
                 <ul id="training-final-actions" class="training-actions"></ul>
                 <button id="training-final-next" type="button" class="quiet" hidden></button>
@@ -489,7 +503,7 @@
               </div>
             </section>
             <details id="training-run-details" class="training-run-details" aria-labelledby="training-details-label">
-              <summary id="training-details-label">Run details and settings</summary>
+              <summary id="training-details-label" data-destination>Run details and settings</summary>
               <dl id="training-facts" class="training-facts"></dl>
               <button id="training-delete-weights" type="button" class="quiet" hidden>Delete model weights</button>
               <pre id="training-settings"></pre>
@@ -508,7 +522,7 @@
               <button id="connections-refresh" type="button" class="quiet">Refresh</button>
             </div>
             <details id="connection-create-details" class="connection-create" aria-labelledby="connection-create-details-label">
-              <summary id="connection-create-details-label">Add connection</summary>
+              <summary id="connection-create-details-label" data-destination>Add connection</summary>
               <form id="connection-create" class="connection-form">
                 <label for="connection-new-name">Name</label>
                 <input id="connection-new-name" pattern=".{1,120}" title="Use up to 120 characters." required />
@@ -520,7 +534,7 @@
               </form>
             </details>
             <form id="connections-search-form" class="list-search" role="search" aria-label="Connections">
-              <input id="connections-search" type="search" aria-label="Search connections" placeholder="Search connections"
+              <input id="connections-search" data-destination type="search" aria-label="Search connections" placeholder="Search connections"
                      aria-controls="connection-list" autocomplete="off" spellcheck="false"
                      pattern="[\s\S]{1,128}" title="Search by name, account, source or connection ID. Use up to 128 characters." />
               <button id="connections-search-clear" type="button" class="quiet" aria-label="Clear connection search" hidden>Clear</button>
@@ -535,13 +549,13 @@
             </nav>
           </section>
           <section id="connection-detail" class="panel" aria-labelledby="connection-title" hidden>
-            <a class="mobile-action pane-back" href="/connections" data-workspace-link>All connections</a>
+            <a class="mobile-action pane-back" data-destination href="/connections" data-workspace-link>All connections</a>
             <div class="section-heading">
-              <h2 id="connection-title" tabindex="-1"></h2>
+              <h2 id="connection-title" data-destination="Connection details" tabindex="-1"></h2>
               <span id="connection-state" class="job-state"></span>
             </div>
             <details id="connection-setup" aria-labelledby="connection-setup-label">
-              <summary id="connection-setup-label">Backend setup</summary>
+              <summary id="connection-setup-label" data-destination>Backend setup</summary>
               <dl class="connection-facts">
                 <dt>Integration account</dt><dd id="connection-owner"></dd>
                 <dt>Export source ID</dt><dd id="connection-source"></dd>
@@ -569,7 +583,7 @@
               </div>
             </div>
             <div class="connection-section">
-              <h2>Service keys</h2>
+              <h2 id="connection-keys-title" data-destination tabindex="-1">Service keys</h2>
               <p id="connection-paused" class="hint" hidden>Resume this connection to create or use service keys.</p>
               <details id="connection-key-details" aria-labelledby="connection-key-summary">
                 <summary id="connection-key-summary">Create service key</summary>
@@ -609,7 +623,7 @@
               </nav>
             </div>
             <div class="connection-section">
-              <h2>Access changes</h2>
+              <h2 id="connection-events-title" data-destination tabindex="-1">Access changes</h2>
               <p id="connection-events-status" class="hint" role="status" hidden></p>
               <ul id="connection-events" class="connection-records"></ul>
               <nav id="connection-events-pages" class="history-pages" aria-label="Access change pages" hidden>
@@ -621,22 +635,22 @@
           </section>
         </div>
       </section>
-      <dialog id="deletion-dialog" class="deletion-dialog" aria-labelledby="deletion-title" aria-describedby="deletion-summary">
-        <h2 id="deletion-title">Delete saved data</h2>
-        <p id="deletion-summary"></p>
-        <p id="deletion-storage" class="hint" hidden></p>
-        <ul id="deletion-blockers" class="deletion-blockers" hidden></ul>
-        <p id="deletion-warning" hidden>This cannot be undone. Download anything you want to keep first.</p>
-        <label id="deletion-archive-option" hidden>
-          <input id="deletion-archive-run" type="checkbox"> Also archive this run
-        </label>
-        <p id="deletion-status" class="hint" role="status" aria-live="polite"></p>
-        <div class="actions">
-          <button id="deletion-cancel" type="button" class="quiet" autofocus>Cancel</button>
-          <button id="deletion-refresh" type="button" class="quiet" hidden>Refresh preview</button>
-          <button id="deletion-confirm" type="button" class="danger" disabled>Delete</button>
-        </div>
-      </dialog>
     </main>
+    <dialog id="deletion-dialog" class="deletion-dialog" aria-labelledby="deletion-title" aria-describedby="deletion-summary">
+      <h2 id="deletion-title">Delete saved data</h2>
+      <p id="deletion-summary"></p>
+      <p id="deletion-storage" class="hint" hidden></p>
+      <ul id="deletion-blockers" class="deletion-blockers" hidden></ul>
+      <p id="deletion-warning" hidden>This cannot be undone. Download anything you want to keep first.</p>
+      <label id="deletion-archive-option" hidden>
+        <input id="deletion-archive-run" type="checkbox"> Also archive this run
+      </label>
+      <p id="deletion-status" class="hint" role="status" aria-live="polite"></p>
+      <div class="actions">
+        <button id="deletion-cancel" type="button" class="quiet" autofocus>Cancel</button>
+        <button id="deletion-refresh" type="button" class="quiet" hidden>Refresh preview</button>
+        <button id="deletion-confirm" type="button" class="danger" disabled>Delete</button>
+      </div>
+    </dialog>
   </body>
 </html>

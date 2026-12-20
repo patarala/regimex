@@ -1,14 +1,17 @@
 import {$, isPlainLinkClick, notice} from "./ui.js";
 import {createSession} from "./session.js";
 import {createDeletion} from "./deletion.js";
+import {createDestinations} from "./destinations.js";
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
+const destinations = createDestinations();
 const session = createSession({
   onActivate: signedIn => restoreLocation({signedIn}),
   onReset: () => {
     navigationRevision++;
     screen = null;
+    destinations.close();
     lastLocation = null;
     $("open-analyses").href = "/";
     $("open-training").href = "/training";
@@ -114,6 +117,7 @@ function canonicalLocation(url) {
 async function restoreLocation({signedIn = false, fromHistory = false} = {}) {
   let url = canonicalLocation(restoreBookmark(new URL(location.href)));
   if (!session.value || lastLocation === url.href) return;
+  destinations.close();
   const match = /^\/(training|connections)(?:\/([^/]+))?$/.exec(url.pathname);
   const admin = session.value.principal.role === "admin";
   if (match) {

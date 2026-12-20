@@ -1,4 +1,4 @@
-import {$, notice} from "./ui.js";
+import {$, closeDialog, notice, openDialog} from "./ui.js";
 import {bytes} from "./storage.js";
 import {shortRecordId} from "./record-id.js";
 
@@ -39,7 +39,7 @@ export function createDeletion({session, onApplied}) {
   function close() {
     clearTimeout(expiryTimer);
     selection = null;
-    if (dialog.open) dialog.close();
+    closeDialog(dialog);
   }
 
   function reset() {
@@ -83,7 +83,7 @@ export function createDeletion({session, onApplied}) {
     $("deletion-refresh").hidden = true;
     $("deletion-cancel").textContent = "Cancel";
     $("deletion-cancel").disabled = false;
-    dialog.showModal();
+    openDialog(dialog);
     return value;
   }
 
