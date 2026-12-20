@@ -6,6 +6,27 @@ and the API contract version in `info.version`.
 Follow the [deployment procedure](deployment.md#upgrade-an-existing-deployment)
 for backups, migrations and worker restarts.
 
+## From 0.7.0 to 0.8.0
+
+Use a [coordinated upgrade](deployment.md#upgrade-an-existing-deployment).
+Drain jobs and pending deletions, back up the installation and replace the
+API, workers and operator together. Older workers cannot read the new
+reference policies and older API listeners cannot open reports written by
+the new renderer. The database stays at `0020_benchmark_checkpoint` and the
+API contract stays at 1.1.
+
+Existing models, reports and references keep their original versions. To
+use the [updated automatic labels](models.md#automatic-reference-labels),
+create new training and validation reference sets. The exchange policy
+`retrospective-directions/4.4` handles isolated endpoint prices and temporary
+changes in price level. Mixed policy `exchange-and-drift/2.4` uses that rule
+for exchange data and keeps the known directions for controlled drift.
+
+Reload open tabs. Check a saved report and run a new analysis with the
+active model. The API container now [bundles the workspace](development.md)
+during its build. The source checkout and Python wheel continue to serve
+individual modules.
+
 ## From 0.6.0 to 0.7.0
 
 Use a [coordinated upgrade](deployment.md#upgrade-an-existing-deployment).
