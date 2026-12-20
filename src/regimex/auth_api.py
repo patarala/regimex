@@ -112,27 +112,27 @@ def install_session_routes(app: FastAPI, service: AuthService) -> None:
         )
         return response
 
+    def session_error(request: Request, error: ServiceError) -> Response:
+        response = _error(error)
+        # A late anonymous response must not erase a login completed in another tab.
+        if isinstance(error, Unauthorized) and service.cookie_name in request.cookies:
+            _clear(response, service)
+        return response
+
     @app.get("/api/v1/session", response_model=SessionView)
     def session(request: Request) -> Response:
         try:
             view = service.session(request_auth(request))
         except ServiceError as error:
-            response = _error(error)
-            if isinstance(error, Unauthorized):
-                _clear(response, service)
-            return response
+            return session_error(request, error)
         return JSONResponse(view.model_dump(mode="json"), headers=_PRIVATE)
 
     @app.delete("/api/v1/session", status_code=204)
     def logout(request: Request) -> Response:
-        response: Response
         try:
             service.logout(request_auth(request))
         except ServiceError as error:
-            response = _error(error)
-            if isinstance(error, Unauthorized):
-                _clear(response, service)
-            return response
+            return session_error(request, error)
         response = Response(status_code=204, headers=_PRIVATE)
         _clear(response, service)
         return response

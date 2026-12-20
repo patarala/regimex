@@ -229,6 +229,90 @@ def test_switching_sections_remembers_the_open_training_run_and_clears_it_on_log
         page.close()
 
 
+@pytest.mark.parametrize("lost_reply", ["empty", "disconnected", "logout"])
+def test_missing_session_confirmation_rechecks_without_repeating_the_change(
+    browser: Any, lost_reply: str
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page()
+    methods = []
+    signed_in = lost_reply == "logout"
+
+    def session(route: Any) -> None:
+        nonlocal signed_in
+        method = route.request.method
+        methods.append(method)
+        if method != "GET":
+            signed_in = method == "POST"
+            if lost_reply == "empty":
+                route.fulfill(json={})
+            else:
+                route.abort()
+            return
+        if signed_in:
+            route.fulfill(
+                json={"principal": {"owner_id": "operator", "role": "user"}, "csrf_token": "test"}
+            )
+        else:
+            route.fulfill(status=401, json={})
+
+    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
+    page.route("**/api/v1/session", session)
+    try:
+        page.goto(ORIGIN)
+        token = page.get_by_label("Access token")
+        if signed_in:
+            page.get_by_role("button", name="Sign out").click()
+            expect(token).to_be_visible()
+            expect(page.locator("#workspace")).to_be_hidden()
+            assert methods == ["GET", "DELETE", "GET"]
+        else:
+            token.fill("test-login")
+            token.press("Enter")
+            expect(page.locator("#owner")).to_have_text("operator")
+            expect(token).to_have_value("")
+            assert methods == ["GET", "POST", "GET"]
+    finally:
+        page.close()
+
+
+def test_session_changes_reach_another_tab_when_storage_is_full(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    context = browser.new_context()
+    context.add_init_script(
+        """Storage.prototype.setItem = () => {
+            throw new DOMException("Full", "QuotaExceededError");
+        };"""
+    )
+    signed_in = True
+
+    def session(route: Any) -> None:
+        nonlocal signed_in
+        if route.request.method == "DELETE":
+            signed_in = False
+            route.fulfill(status=204)
+        elif signed_in:
+            route.fulfill(
+                json={"principal": {"owner_id": "operator", "role": "user"}, "csrf_token": "test"}
+            )
+        else:
+            route.fulfill(status=401, json={})
+
+    context.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
+    context.route("**/api/v1/session", session)
+    first, second = context.new_page(), context.new_page()
+    try:
+        for page in (first, second):
+            page.goto(ORIGIN)
+            expect(page.locator("#owner")).to_have_text("operator")
+        second.get_by_role("button", name="Sign out").click()
+        expect(second.locator("#workspace")).to_be_hidden()
+        expect(first.locator("#workspace")).to_be_hidden()
+        expect(first.get_by_label("Access token")).to_be_visible()
+    finally:
+        context.close()
+
+
 def test_rejected_token_explains_the_error_at_the_field(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     page = browser.new_page()

@@ -109,6 +109,17 @@ def test_session_limits_reject_a_boolean_in_a_copied_policy(context: AuthContext
         AuthService(context.repository, policy)
 
 
+def test_anonymous_responses_cannot_clear_a_concurrent_login(context: AuthContext) -> None:
+    with TestClient(app(context), base_url=ORIGIN) as client:
+        # A session check started before another tab signed in may finish last.
+        for method in ("GET", "DELETE"):
+            result = client.request(
+                method, "/api/v1/session", headers={"Origin": ORIGIN, "Cookie": "theme=dark"}
+            )
+            assert result.status_code == 401
+            assert "set-cookie" not in result.headers
+
+
 def test_secure_cookie_exchange_reload_csrf_logout_and_parent_revocation(
     context: AuthContext,
 ) -> None:

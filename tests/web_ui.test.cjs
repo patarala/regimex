@@ -3350,6 +3350,35 @@ test("refreshing a blocked deletion clears the stale storage estimate while the 
   assert.equal(ui.get("deletion-blockers").children.length, 0);
 });
 
+test("a stalled write stops waiting without resending the request or guessing the outcome", async () => {
+  const document = new Element(), window = new Element(), deadlines = [], writes = [];
+  document.getElementById = () => new Element();
+  const {createSession} = await loadWorkspace({
+    document, window, clearTimeout, setTimeout,
+    AbortSignal: {timeout(ms) {
+      deadlines.push(ms);
+      return AbortSignal.abort(new DOMException("Stalled", "TimeoutError"));
+    }, any: AbortSignal.any},
+    fetch: async (url, options) => {
+      writes.push(options.method);
+      if (options.method === "PATCH") return {
+        ok: true, json: async () => { options.signal?.throwIfAborted(); return {}; },
+      };
+      options.signal?.throwIfAborted();
+      return response({});
+    },
+  }, "session.js");
+  const client = createSession({onActivate() {}, onReset() {}});
+  for (const method of ["POST", "DELETE", "PATCH", "PUT"]) {
+    const signal = new AbortController().signal;
+    await assert.rejects(client.json("/operation", {method, signal}), /did not confirm/);
+    assert.equal(signal.aborted, false, "A timeout must not cancel the caller's other work");
+  }
+  assert.deepEqual(writes, ["POST", "DELETE", "PATCH", "PUT"]);
+  assert.equal(deadlines.length, writes.length);
+  assert.ok(deadlines.every(ms => ms >= 60000 && Number.isSafeInteger(ms)));
+});
+
 test("service reads have a deadline even when callers supply their own cancellation signal", async () => {
   const deadlines = [], signals = [];
   const abortSignal = {timeout(ms) {
