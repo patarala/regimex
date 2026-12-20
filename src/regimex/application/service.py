@@ -345,11 +345,7 @@ class AnalysisService:
         self, principal: Principal, export: ExportV2 | SnapshotUpload
     ) -> SnapshotRecord:
         # In-process callers can supply unchecked model_copy() updates.
-        upload = (
-            export
-            if type(export) is SnapshotUpload
-            else ExportV2.model_validate_json(export.model_dump_json())
-        )
+        upload = export if type(export) is SnapshotUpload else ExportV2.checked_copy(export)
         export = upload.export if type(upload) is SnapshotUpload else upload
         if (
             principal.role == "integration"

@@ -39,6 +39,7 @@ from regimex.admin_contracts import (
     TrainingRunName,
     TrainingSpec,
     admin_request_hash,
+    checked_admin_spec,
 )
 from regimex.application.admin_results import AdminResultCommitter
 from regimex.application.attempt_supervision import AttemptSupervisor
@@ -211,6 +212,7 @@ class AdminService:
         _final_grant: FinalEvaluationGrant | None = None,
     ) -> AdminRunRecord:
         self._admin(principal)
+        spec = _validate_request(checked_admin_spec, spec)
         checksum = request_sha256 or admin_request_hash(spec, display_name)
         previous = self.repository.find_replay(principal, spec.kind, idempotency_key, checksum)
         if previous is not None:
@@ -843,6 +845,7 @@ class AdminService:
         request_sha256: str | None = None,
     ) -> DatasetRecord:
         self._admin(principal)
+        spec = _validate_request(DatasetSpec.checked_copy, spec)
         request = self._sync_request(spec, idempotency_key, request_sha256)
         previous = self.repository.find_dataset_replay(principal, request)
         if previous is not None:
@@ -883,15 +886,15 @@ class AdminService:
         request_sha256: RequestDigest | None = None,
     ) -> ReferenceSetRecord:
         self._admin(principal)
-        request = self._sync_request(spec, idempotency_key, request_sha256)
-        previous = self.repository.find_reference_replay(principal, request)
-        if previous is not None:
-            return previous
         if spec.partition not in {"train", "validation"}:
             raise ServiceError(
                 "invalid_data", "Ordinary reference imports require train or validation.", 422
             )
-        spec = _validate_request(ReferenceImportSpec.model_validate_json, spec.model_dump_json())
+        spec = _validate_request(ReferenceImportSpec.checked_copy, spec)
+        request = self._sync_request(spec, idempotency_key, request_sha256)
+        previous = self.repository.find_reference_replay(principal, request)
+        if previous is not None:
+            return previous
         try:
             return self.repository.add_reference_set(
                 principal,
@@ -915,17 +918,15 @@ class AdminService:
     ) -> ReferenceSetRecord:
         """Seal independently supplied final annotations before reservation or exposure."""
         self._admin(principal)
-        request = self._sync_request(spec, idempotency_key, request_sha256)
-        previous = self.repository.find_reference_replay(principal, request, final=True)
-        if previous is not None:
-            return previous
         if spec.partition != "test":
             raise ServiceError(
                 "invalid_data", "Final reference imports require the test partition.", 422
             )
-        spec = _validate_request(
-            FinalReferenceImportSpec.model_validate_json, spec.model_dump_json()
-        )
+        spec = _validate_request(FinalReferenceImportSpec.checked_copy, spec)
+        request = self._sync_request(spec, idempotency_key, request_sha256)
+        previous = self.repository.find_reference_replay(principal, request, final=True)
+        if previous is not None:
+            return previous
         try:
             self.repository.check_final_reference_import(principal, spec.dataset_id)
             record = self._human_reference_record(principal, spec)

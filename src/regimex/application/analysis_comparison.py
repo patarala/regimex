@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from regimex.application.report import (
     _hash_source,
     _script_json,
-    _verified_export,
+    checked_report_export,
     result_for_verified_export,
 )
 from regimex.directions import DirectionInterval
@@ -104,7 +104,7 @@ def render_analysis_comparison(
     rendering boundary. SVG rendering needs no scientific or plotting packages.
     """
     return render_snapshot_comparison(
-        _verified_export(export),
+        checked_report_export(export),
         first,
         second,
         first_sha256=first_sha256,

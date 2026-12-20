@@ -200,7 +200,7 @@ class HistoryRepository:
     def rename(
         self, principal: Principal, snapshot_id: UUID, update: ExperimentNameUpdate
     ) -> ExperimentName:
-        update = ExperimentNameUpdate.model_validate_json(update.model_dump_json())
+        update = ExperimentNameUpdate.checked_copy(update)
         with self.database.connection() as connection:
             snapshot = self.database._snapshot(connection, snapshot_id)
             self.database._authorize_snapshot(principal, snapshot)

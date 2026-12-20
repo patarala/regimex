@@ -477,7 +477,7 @@ def _incomplete_uploads(root: int) -> tuple[IncompleteUpload, ...]:
 def _abort_local_upload(
     root: int, expected: IncompleteUpload, *, initiated_before: datetime
 ) -> None:
-    expected = IncompleteUpload.model_validate_json(expected.model_dump_json())
+    expected = IncompleteUpload.checked_copy(expected)
     parts = _upload_parts(expected.key)
     now = datetime.now(UTC)
     if initiated_before.tzinfo is None or initiated_before > now:
@@ -985,7 +985,7 @@ class LocalObjectStore:
             )
 
     def delete(self, expected: ObjectInfo) -> None:
-        expected = ObjectInfo.model_validate_json(expected.model_dump_json())
+        expected = ObjectInfo.checked_copy(expected)
         parts = _key_parts(expected.key)
         with self._pinned_object(parts, shared=False) as (parent, source):
             if _info(expected.key, source, limit=self.max_object_bytes) != expected:

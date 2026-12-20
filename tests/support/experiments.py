@@ -7,6 +7,14 @@ from regimex.exports import ExportPayloadV2, ExportV2, load_export_v2, seal_expo
 EXPERIMENT = Path(__file__).parents[1] / "fixtures" / "experiment-v2.json"
 
 
+def with_boolean_step(original: ExportV2) -> ExportV2:
+    """The first step compares equal to zero but violates the integer contract."""
+    first, *rest = original.observations
+    assert first.step == 0
+    row = first.model_copy(update={"step": False})
+    return original.model_copy(update={"observations": (row, *rest)})
+
+
 def export(run: str = "run-1", source: str = "test-simulator") -> ExportV2:
     experiment = load_export_v2(EXPERIMENT)
     if (run, source) == (experiment.source.run_id, experiment.source.source_id):

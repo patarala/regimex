@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
 from pydantic import JsonValue, ValidationError
 from starlette.types import Message, Receive, Scope, Send
+from support.experiments import with_boolean_step
 
 from regimex import exports
 from regimex.api import AnalysisAPIService, BoundedJSONBody, create_app
@@ -1040,6 +1041,11 @@ def test_http_upload_checks_the_digest_once_and_python_copies_are_revalidated(
     with pytest.raises(ValidationError, match="SHA-256 mismatch"):
         persistent_api.service.create_snapshot(
             persistent_api.service.authenticate(persistent_api.tokens["alice"]), copied
+        )
+    with pytest.raises(ValidationError, match=r"observations\.0\.step"):
+        persistent_api.service.create_snapshot(
+            persistent_api.service.authenticate(persistent_api.tokens["alice"]),
+            with_boolean_step(ExportV2.model_validate_json(body)),
         )
 
 

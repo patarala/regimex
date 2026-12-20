@@ -1620,7 +1620,7 @@ class DatabaseRepository:
             operation,
         ):
             completed = succeed(operation, token, digest, self._now(connection, operation))
-            report = AnalysisReportRecord.model_validate_json(report.model_dump_json())
+            report = AnalysisReportRecord.checked_copy(report)
             analysis = self._analysis(connection, operation_id)
             snapshot = self._snapshot(connection, analysis.snapshot_id)
             if (

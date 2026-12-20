@@ -567,6 +567,17 @@ def test_oversized_evaluation_metrics_or_report_cannot_commit(repository: AdminR
         )
 
 
+def test_generation_rejects_a_copied_boolean_seed_before_reserving_the_key(
+    repository: AdminRepository,
+) -> None:
+    plan = RawGenerationPlan(seed=1, experiment_count=3, step_count=64)
+    spec = GenerationSpec(dataset_id="checked-seed", plan=plan)
+    invalid = spec.model_copy(update={"plan": plan.model_copy(update={"seed": True})})
+    with pytest.raises(ValueError, match="seed"):
+        repository.submit(principal(), invalid, idempotency_key="generation")
+    assert repository.submit(principal(), spec, idempotency_key="generation").spec == spec
+
+
 def test_administrative_requests_and_run_outputs_keep_small_bound(
     repository: AdminRepository,
 ) -> None:

@@ -251,7 +251,7 @@ class S3ObjectStore:
             raise ValueError("per-object capacity must not exceed total committed-byte capacity")
         if max_object_bytes > _MAX_OBJECT_BYTES:
             raise ValueError("S3 single-part objects are limited to 512 MiB")
-        self.config = S3Config.model_validate_json(config.model_dump_json())
+        self.config = S3Config.checked_copy(config)
         self.config.validate_store_capacity(max_total_bytes)
         self.root = self.config.lock_root.absolute()
         self.max_object_bytes = max_object_bytes
@@ -885,7 +885,7 @@ class S3ObjectStore:
             return info
 
     def delete(self, expected: ObjectInfo) -> None:
-        expected = ObjectInfo.model_validate_json(expected.model_dump_json())
+        expected = ObjectInfo.checked_copy(expected)
         self._full_key(expected.key)
         with self._access(initialize=True) as (_, db):
             self._require_settled(db, expected.key)
@@ -896,7 +896,7 @@ class S3ObjectStore:
 
     def delete_version(self, expected: ObjectInfo) -> None:
         """Delete a verified orphan version after caller authorization/reference checks."""
-        expected = ObjectInfo.model_validate_json(expected.model_dump_json())
+        expected = ObjectInfo.checked_copy(expected)
         self._full_key(expected.key)
         with self._access(initialize=True) as (_, db):
             self._require_settled(db, expected.key)
@@ -919,7 +919,7 @@ class S3ObjectStore:
             quiescent_transaction,
         )
 
-        attestation = ServicesStoppedAttestation.model_validate_json(attestation.model_dump_json())
+        attestation = ServicesStoppedAttestation.checked_copy(attestation)
         if attestation.stopped_at > datetime.now(UTC):
             raise ValueError("The stopped-services attestation cannot come from the future")
         coordinator = self.coordinator
@@ -1139,7 +1139,7 @@ class S3ObjectStore:
 
     def abort_multipart(self, expected: S3MultipartUpload, *, initiated_before: datetime) -> None:
         """Abort an old authorized upload; no ownership/grace decision is inferred."""
-        expected = S3MultipartUpload.model_validate_json(expected.model_dump_json())
+        expected = S3MultipartUpload.checked_copy(expected)
         if expected.upload_id.startswith("local-temporary-v1:"):
             if self.coordinator is not None:
                 raise ObjectConflictError("Cluster cleanup cannot address node-local staging files")

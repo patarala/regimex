@@ -313,20 +313,16 @@ assert b'analysis-comparison/1.12' in rendered.html
     subprocess.run([sys.executable, "-c", script, str(source)], check=True, timeout=15)
 
 
-def test_comparison_verifies_the_shared_export_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    from regimex.application import report
-    from regimex.exports import parse_export_v2
+def test_comparison_verifies_the_shared_export_once() -> None:
+    from unittest.mock import patch
 
-    checked = 0
+    from regimex import exports
 
-    def verify(data: bytes) -> ExportV2:
-        nonlocal checked
-        checked += 1
-        return parse_export_v2(data)
-
-    monkeypatch.setattr(report, "parse_export_v2", verify)
     original = _export()
-    _render(
-        original, prediction_for(original), prediction_for(original, direction=Direction.DECLINE)
-    )
-    assert checked == 1
+    first = prediction_for(original)
+    second = prediction_for(original, direction=Direction.DECLINE)
+    with patch.object(
+        exports, "export_content_sha256", wraps=exports.export_content_sha256
+    ) as digest:
+        _render(original, first, second)
+    digest.assert_called_once()

@@ -112,7 +112,7 @@ def _first(connection: Connection, query: str) -> object:
 
 
 def _attestation(value: ServicesStoppedAttestation) -> ServicesStoppedAttestation:
-    result = ServicesStoppedAttestation.model_validate_json(value.model_dump_json())
+    result = ServicesStoppedAttestation.checked_copy(value)
     if result.stopped_at > datetime.now(UTC):
         raise ValueError("The stopped-services attestation cannot come from the future.")
     return result

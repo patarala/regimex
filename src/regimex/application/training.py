@@ -295,8 +295,8 @@ def train_candidate(
         data, checks = data.load_checked()
     else:
         checks = SnapshotValidation()
-        data = RawTrainingData.model_validate_json(data.model_dump_json(), context=checks)
-    request = TrainingRequest.model_validate_json(request.model_dump_json())
+        data = checks.check_copy(RawTrainingData, data)
+    request = TrainingRequest.checked_copy(request)
     if data.semantics.decoder_version != data.analysis_profile.decoder_version:
         raise ValueError("training references require an unsupported shared decoder")
     descriptor = registry.get(request.architecture_id)

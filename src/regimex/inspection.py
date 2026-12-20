@@ -11,7 +11,7 @@ from statistics import fmean, pstdev
 from pydantic import BaseModel, JsonValue
 
 from regimex.analysis_result import AnalysisResult
-from regimex.application.report import validate_analysis_result, verify_result_observations
+from regimex.application.report import checked_report_export, verify_result_observations
 from regimex.contracts import MAX_INPUT_BYTES, Observation
 from regimex.data_catalog import (
     DatasetManifest,
@@ -143,11 +143,25 @@ def result_document(result: AnalysisResult | bytes) -> object:
     return result.model_dump(mode="json")
 
 
+def _checked_prediction(
+    export: ExportV2, prediction: AnalysisResult | bytes
+) -> tuple[AnalysisResult, str]:
+    if not isinstance(prediction, bytes):
+        prediction = AnalysisResult.checked_copy(prediction)
+    payload = json_bytes(result_document(prediction))
+    if len(payload) > MAX_INPUT_BYTES:
+        raise ObjectCapacityError("analysis report inputs exceed their accepted size limits")
+    if isinstance(prediction, bytes):
+        prediction = AnalysisResult.model_validate_json(payload)
+    verify_result_observations(export, prediction)
+    return prediction, hashlib.sha256(payload).hexdigest()
+
+
 def _checked_snapshot(snapshot: SourceSnapshot) -> SourceSnapshot:
     # The catalog wrapper and its nested export are untrusted, including model_copy inputs.
     encoding = SnapshotEncoding()
-    checked = SourceSnapshot.model_validate_json(snapshot.model_dump_json(), context=encoding)
-    if sum(map(len, encoding.sealed_chunks(checked.export.content_sha256))) > MAX_INPUT_BYTES:
+    checked = SourceSnapshot.checked_copy(snapshot, context=encoding)
+    if encoding.sealed_size(checked.export.content_sha256) > MAX_INPUT_BYTES:
         raise ObjectCapacityError("analysis report inputs exceed their accepted size limits")
     return checked
 
@@ -160,9 +174,8 @@ class _ResultSnapshot(BaseModel):
 def observed_series(
     export: ExportV2, prediction: AnalysisResult | bytes, experiment_id: str
 ) -> tuple[Series, ...]:
-    payload = json_bytes(result_document(prediction))
-    digest = hashlib.sha256(payload).hexdigest()
-    checked, result = validate_analysis_result(export, payload, result_sha256=digest)
+    checked = checked_report_export(export)
+    result, digest = _checked_prediction(checked, prediction)
     return _observed_series(checked, result, experiment_id, digest)
 
 
@@ -291,7 +304,7 @@ def inspect_snapshots(
         # External snapshot IDs may themselves look like another export's digest.
         experiment_id = names[digests.index(experiment_id)]
     if dataset is not None:
-        dataset = DatasetManifest.model_validate_json(dataset.model_dump_json())
+        dataset = DatasetManifest.checked_copy(dataset)
         if len(dataset.members) != len(checked) or any(
             member_from_validated_snapshot(snapshot, member.partition) != member
             for snapshot, member in zip(checked, dataset.members, strict=True)
@@ -341,11 +354,7 @@ def inspect_snapshots(
     status_counts: Counter[str] = Counter()
     result_order = tuple(by_hash[digest] for digest in digests)
     for name, source, index in zip(names, checked, result_order, strict=True):
-        payload = json_bytes(result_document(results[index]))
-        if len(payload) > MAX_INPUT_BYTES:
-            raise ObjectCapacityError("analysis report inputs exceed their accepted size limits")
-        result = AnalysisResult.model_validate_json(payload)
-        verify_result_observations(source.export, result)
+        result, result_sha256 = _checked_prediction(source.export, results[index])
         if result.analysis_id in analysis_ids or result.snapshot_id in snapshot_ids:
             raise ValueError(
                 "different report snapshots require distinct saved resource identities"
@@ -359,9 +368,7 @@ def inspect_snapshots(
             raise ValueError(
                 "report results must use the same immutable model, profile and runtime"
             )
-        series_group = _observed_series(
-            source.export, result, name, hashlib.sha256(payload).hexdigest()
-        )
+        series_group = _observed_series(source.export, result, name, result_sha256)
         if name in selected:
             samples[name] = series_group
         prediction_identities.append(

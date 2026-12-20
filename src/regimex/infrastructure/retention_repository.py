@@ -32,7 +32,7 @@ class RetentionRepository:
         self, principal: Principal, attestation: ServicesStoppedAttestation
     ) -> Iterator[Connection]:
         self.database._admin(principal)
-        attestation = ServicesStoppedAttestation.model_validate_json(attestation.model_dump_json())
+        attestation = ServicesStoppedAttestation.checked_copy(attestation)
         if attestation.stopped_at > datetime.now(UTC):
             raise Conflict("A stopped-services assertion cannot come from the future.")
         with self.database.connection() as connection:
@@ -91,7 +91,7 @@ class RetentionRepository:
 
     @staticmethod
     def add_plan(connection: Connection, plan: OrphanPlan) -> None:
-        plan = OrphanPlan.model_validate_json(plan.model_dump_json())
+        plan = OrphanPlan.checked_copy(plan)
         connection.execute(
             "INSERT INTO regimex_orphan_plans "
             "(plan_id,installation_id,owner_id,store_scope_id,sha256,document) "

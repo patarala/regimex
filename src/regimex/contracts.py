@@ -18,6 +18,13 @@ Identifier = Annotated[str, Field(min_length=1, max_length=128)]
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
 
+    @classmethod
+    def checked_copy(cls, value: Self, *, context: object = None) -> Self:
+        """Validate all fields again, including unchecked nested model_copy updates."""
+        # A JSON serializer can turn a boolean in an integer field into 0 or 1
+        # before the strict validator sees the original value.
+        return cls.model_validate(value.model_dump(round_trip=True), context=context)
+
 
 class Producer(StrictModel):
     name: Identifier

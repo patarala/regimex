@@ -190,8 +190,8 @@ def _reference_samples(export: ExportV2) -> list[dict[str, object]]:
 
 def review_reference(export: ExportV2, output: Path, config: AnalysisConfig | None = None) -> None:
     """Render original observations without model output, seeds, or automatic labels."""
-    export = ExportV2.model_validate_json(export.model_dump_json())
-    config = AnalysisConfig.model_validate_json((config or AnalysisConfig()).model_dump_json())
+    export = ExportV2.checked_copy(export)
+    config = AnalysisConfig() if config is None else AnalysisConfig.checked_copy(config)
     payload: dict[str, object] = {
         "kind": "reference",
         "samples": _reference_samples(export),

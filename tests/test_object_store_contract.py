@@ -128,6 +128,21 @@ def backend(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Backend]
         cleanup_owned_test_prefix(created[0])
 
 
+@pytest.mark.parametrize("operation", ["read", "delete"])
+def test_boolean_receipt_size_cannot_authorize_storage_access(
+    backend: Backend, tmp_path: Path, operation: str
+) -> None:
+    objects = backend.create(1024, 4096)
+    info = objects.put("tiny", source(tmp_path, b"x"), expected_sha256=digest(b"x"))
+    changed = info.model_copy(update={"size_bytes": True})
+    with pytest.raises(ValueError, match="size"):
+        if operation == "read":
+            objects.read_bytes(changed)
+        else:
+            objects.delete(changed)
+    assert objects.read_bytes(info) == b"x"
+
+
 def test_immutable_lifecycle(backend: Backend, tmp_path: Path) -> None:
     objects = backend.create(1024, 4096)
     upload = source(tmp_path)

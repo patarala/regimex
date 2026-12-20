@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
+from support.experiments import with_boolean_step
 
 from regimex.benchmarks import DirectionSemantics
 from regimex.canonical_json import json_bytes
@@ -89,14 +90,19 @@ def snapshot(index: int, *, instrument_count: int = 1) -> SourceSnapshot:
     )
 
 
-@pytest.mark.parametrize("reader", ["export", "wrapped"])
+@pytest.mark.parametrize("reader", ["export", "wrapped", "copy"])
 def test_snapshot_validation_never_trusts_a_copy_with_the_same_identity(reader: str) -> None:
     source = snapshot(1)
     checks = SnapshotValidation()
     if reader == "export":
         export = checks.parse(source.export.model_dump_json().encode())
-    else:
+    elif reader == "wrapped":
         export = SourceSnapshot.model_validate_json(source.model_dump_json(), context=checks).export
+    else:
+        export = checks.check_copy(SourceSnapshot, source).export
+        assert export is not source.export
+        assert not checks.contains(source.export)
+    assert checks.contains(export)
     assert ExportV2.model_validate(export, context=checks) is export
     version = export.producer.model_copy(update={"version": "another-version"})
     changed = export.model_copy(update={"producer": version})
@@ -112,6 +118,18 @@ def test_snapshot_membership_revalidates_copied_observations() -> None:
     )
     with pytest.raises(ValidationError):
         create_snapshot_member(original.model_copy(update={"export": copied}), "train")
+    copied = with_boolean_step(original.export)
+    with pytest.raises(ValidationError, match=r"observations\.0\.step"):
+        create_snapshot_member(original.model_copy(update={"export": copied}), "train")
+
+
+def test_reference_membership_rejects_a_boolean_interval_start() -> None:
+    source = snapshot(1)
+    member = create_snapshot_member(source, "train")
+    document = annotations(source)
+    span = document.intervals[0].model_copy(update={"start": False})
+    with pytest.raises(ValidationError, match=r"intervals\.0\.start"):
+        create_reference_member(member, document.model_copy(update={"intervals": (span,)}))
 
 
 def test_generation_reuses_verified_exports_for_membership(tmp_path: Path) -> None:
@@ -629,7 +647,16 @@ def test_reference_membership_is_complete_and_binds_dataset_content() -> None:
 
 
 @pytest.mark.parametrize(
-    "corruption", ["raw_hash", "reference_hash", "coverage", "availability", "statistics"]
+    "corruption",
+    [
+        "raw_hash",
+        "raw_step",
+        "reference_hash",
+        "start_type",
+        "coverage",
+        "availability",
+        "statistics",
+    ],
 )
 def test_loader_rejects_corruption_and_invalid_annotations(corruption: str) -> None:
     manifest, sources = dataset()
@@ -663,6 +690,8 @@ def test_loader_rejects_corruption_and_invalid_annotations(corruption: str) -> N
 
     def read_snapshot(member: SnapshotMember) -> SourceSnapshot:
         source = next(s for s in sources if s.export.source.snapshot_id == member.snapshot_id)
+        if corruption == "raw_step":
+            return source.model_copy(update={"export": with_boolean_step(source.export)})
         if corruption == "raw_hash":
             return source.model_copy(
                 update={"export": source.export.model_copy(update={"content_sha256": "a" * 64})}
@@ -671,6 +700,9 @@ def test_loader_rejects_corruption_and_invalid_annotations(corruption: str) -> N
 
     def read_reference(ref: ReferenceSet, member: ReferenceMember) -> DirectionAnnotations:
         if ref.partition == "train":
+            if corruption == "start_type":
+                span = interval.model_copy(update={"start": False})
+                return document.model_copy(update={"intervals": (span, *document.intervals[1:])})
             if corruption == "reference_hash":
                 return document.model_copy(
                     update={
@@ -1007,6 +1039,27 @@ def test_raw_training_intake_rejects_constructed_or_copied_mistakes(
             RawTrainingData.model_validate(changed, context={"verified": True})
         else:
             RawTrainingData.model_validate_json(changed.model_dump_json())
+
+
+@pytest.mark.parametrize("field", ["step", "start"])
+def test_training_rechecks_nested_copies_with_a_validation_context(field: str) -> None:
+    raw = raw_training_data()
+    checks = SnapshotValidation()
+    valid = checks.check_copy(RawTrainingData, raw)
+    sample = valid.validation[0]
+    assert checks.contains(sample.export)
+    if field == "step":
+        sample = sample.model_copy(update={"export": with_boolean_step(sample.export)})
+    else:
+        first, *rest = sample.annotations.intervals
+        changed = sample.annotations.model_copy(
+            update={"intervals": (first.model_copy(update={"start": False}), *rest)}
+        )
+        sample = sample.model_copy(update={"annotations": changed})
+    copied = valid.model_copy(update={"validation": (sample,)})
+    assert copied == valid
+    with pytest.raises(ValidationError, match=field):
+        RawTrainingData.model_validate(copied, context=checks)
 
 
 def test_valid_raw_training_data_preserves_independent_reference_sources_on_revalidation() -> None:

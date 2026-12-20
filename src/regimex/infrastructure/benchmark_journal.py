@@ -220,7 +220,7 @@ def _replay(
 def append_registry(
     connection: Connection, state: RegistryState, registry: BenchmarkRegistry
 ) -> RegistryState:
-    registry = BenchmarkRegistry.model_validate_json(registry.model_dump_json())
+    registry = BenchmarkRegistry.checked_copy(registry)
     _preserves_history(state.registry, registry)
     if registry == state.registry:
         return state

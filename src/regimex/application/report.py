@@ -14,7 +14,7 @@ from typing import Any
 from regimex.analysis_result import AnalysisResult
 from regimex.contracts import MAX_INPUT_BYTES, Observation
 from regimex.directions import AnalysisConfig, DirectionAnnotations, DirectionInterval
-from regimex.exports import ExportObservation, ExportV2, SnapshotGrid, parse_export_v2
+from regimex.exports import ExportObservation, ExportV2, SnapshotEncoding, SnapshotGrid
 from regimex.infrastructure.object_store import ObjectCapacityError, ObjectIntegrityError
 from regimex.json_input import decode_json
 from regimex.model_registry import RegistryError
@@ -167,15 +167,16 @@ def validate_analysis_result(
     """
     # Revalidation prevents a mutated nested dict or model_copy bypass from
     # converting an invalid provenance object into a trusted report.
-    export = _verified_export(export)
+    export = checked_report_export(export)
     return export, result_for_verified_export(export, result, result_sha256=result_sha256)
 
 
-def _verified_export(export: ExportV2) -> ExportV2:
-    data = json_bytes(export.model_dump(mode="json"))
-    if len(data) > MAX_INPUT_BYTES:
+def checked_report_export(export: ExportV2) -> ExportV2:
+    encoding = SnapshotEncoding()
+    checked = ExportV2.checked_copy(export, context=encoding)
+    if encoding.sealed_size(checked.content_sha256) > MAX_INPUT_BYTES:
         raise ObjectCapacityError("analysis report inputs exceed their accepted size limits")
-    return parse_export_v2(data)
+    return checked
 
 
 def result_for_verified_export(
@@ -190,15 +191,19 @@ def _verified_result_document(
     export: ExportV2, result: AnalysisResult | bytes, result_sha256: str
 ) -> tuple[AnalysisResult, dict[str, Any] | None]:
     # A committed digest covers the stored numeric spelling, including integer probabilities.
-    result_bytes = (
-        result if isinstance(result, bytes) else json_bytes(result.model_dump(mode="json"))
-    )
+    if isinstance(result, bytes):
+        result_bytes = result
+    else:
+        result = AnalysisResult.checked_copy(result)
+        result_bytes = json_bytes(result.model_dump(mode="json"))
     if len(result_bytes) > MAX_INPUT_BYTES:
         raise ObjectCapacityError("analysis report inputs exceed their accepted size limits")
     if hashlib.sha256(result_bytes).hexdigest() != result_sha256:
         raise ObjectIntegrityError("report data, result and provenance identities differ")
-    document = decode_json(result_bytes) if isinstance(result, bytes) else None
-    result = AnalysisResult.model_validate_json(result_bytes)
+    document = None
+    if isinstance(result, bytes):
+        document = decode_json(result_bytes)
+        result = AnalysisResult.model_validate_json(result_bytes)
     verify_result_observations(export, result)
     return result, document
 
@@ -227,7 +232,9 @@ def render_analysis_report(
     export: ExportV2, result: AnalysisResult | bytes, *, result_sha256: str
 ) -> RenderedReport:
     """Render the whole requested snapshot with its verified saved predictions."""
-    return render_snapshot_report(_verified_export(export), result, result_sha256=result_sha256)
+    return render_snapshot_report(
+        checked_report_export(export), result, result_sha256=result_sha256
+    )
 
 
 @cache

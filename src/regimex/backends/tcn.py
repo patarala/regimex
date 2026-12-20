@@ -279,7 +279,7 @@ class TCNPredictor:
     class_names: tuple[str, ...] = DIRECTION_NAMES
 
     def __post_init__(self) -> None:
-        RootModel[NativeTCNConfiguration].model_validate_json(self.configuration.model_dump_json())
+        RootModel[NativeTCNConfiguration].model_validate(self.configuration.model_dump())
         if (
             self.configuration.feature_names
             != feature_names(self.configuration.parameters.side_slopes)

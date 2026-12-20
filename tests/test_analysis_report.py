@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from support.experiments import with_boolean_step
 from support.report_fixtures import prediction_for
 
 pytest.importorskip("plotly")
@@ -147,6 +148,22 @@ def report_inputs(
 
 def digest(result: AnalysisResult) -> str:
     return hashlib.sha256(json_bytes(result.model_dump(mode="json"))).hexdigest()
+
+
+@pytest.mark.parametrize("source", ["observations", "intervals"])
+def test_typed_reports_reject_boolean_indices_even_when_digests_match(source: str) -> None:
+    export, result = report_inputs()
+    checksum = digest(result)
+    if source == "observations":
+        export = with_boolean_step(export)
+    else:
+        first, *others = result.sequences
+        interval, *more = first.intervals
+        span = interval.model_copy(update={"start": False})
+        sequence = first.model_copy(update={"intervals": (span, *more)})
+        result = result.model_copy(update={"sequences": (sequence, *others)})
+    with pytest.raises(ValueError, match=source):
+        render_analysis_report(export, result, result_sha256=checksum)
 
 
 def test_shared_probabilities_preserve_canonical_result_and_chart_bytes() -> None:

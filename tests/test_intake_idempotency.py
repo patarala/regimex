@@ -20,7 +20,9 @@ from regimex.admin_contracts import (
     DatasetSelection,
     DatasetSpec,
     FinalReferenceImportSpec,
+    GenerationSpec,
     HumanAnnotation,
+    RawGenerationPlan,
     ReferenceImportSpec,
     ReferenceSetRecord,
     RequestFingerprint,
@@ -291,6 +293,43 @@ def test_dataset_service_replay_does_not_read_snapshots_again(
             spec.model_copy(update={"dataset_id": "changed-body"}),
             idempotency_key="dataset",
         )
+
+
+def test_generation_replay_cannot_hide_a_copied_boolean_seed(context: ImportContext) -> None:
+    plan = RawGenerationPlan(seed=1, experiment_count=3, step_count=64)
+    spec = GenerationSpec(dataset_id="generated", plan=plan)
+    context.admin.submit_generation(context.principal, spec, idempotency_key="generate")
+    invalid = spec.model_copy(update={"plan": plan.model_copy(update={"seed": True})})
+    with pytest.raises(ServiceError) as error:
+        context.admin.submit_generation(context.principal, invalid, idempotency_key="generate")
+    assert error.value.code == "invalid_data"
+
+
+@pytest.mark.parametrize("final", [False, True])
+def test_reference_import_rejects_a_copied_boolean_start_before_replay(
+    context: ImportContext, final: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_read(*_args: object, **_kwargs: object) -> Never:
+        raise AssertionError("invalid copied fields must be rejected before the replay lookup")
+
+    template = final_spec(context)
+    first, *others = template.annotations
+    annotation = first.annotation
+    interval, *rest = annotation.intervals
+    span = interval.model_copy(update={"start": False})
+    document = annotation.model_copy(update={"intervals": (span, *rest)})
+    changed = (first.model_copy(update={"annotation": document}), *others)
+    monkeypatch.setattr(context.admin.repository, "find_reference_replay", no_read)
+    with pytest.raises(ServiceError) as error:
+        if final:
+            spec = template.model_copy(update={"annotations": changed})
+            context.admin.import_final_references(context.principal, spec, idempotency_key="bad")
+        else:
+            ordinary = ReferenceImportSpec(
+                **template.model_dump(exclude={"partition"}), partition="validation"
+            ).model_copy(update={"annotations": changed})
+            context.admin.import_references(context.principal, ordinary, idempotency_key="bad")
+    assert error.value.code == "invalid_data"
 
 
 def test_ordinary_reference_service_replays_before_payload_reads(

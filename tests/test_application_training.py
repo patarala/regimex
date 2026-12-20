@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 from pydantic import JsonValue
+from support.experiments import with_boolean_step
 
 np = pytest.importorskip("numpy")
 pytest.importorskip("sklearn")
@@ -214,6 +215,28 @@ def test_training_from_catalog_verifies_the_same_bundle_as_standalone_data(tmp_p
         ]
         assert parse.call_count == 0
     assert digests[0] == digests[1]
+
+
+@pytest.mark.parametrize("changed", ["step", "threads"])
+def test_training_rejects_boolean_integers_before_fitting(tmp_path: Path, changed: str) -> None:
+    data, _ = prepared_data()
+    job = request()
+    if changed == "step":
+        sample, *other = data.train
+        copied = sample.model_copy(update={"export": with_boolean_step(sample.export)})
+        data = data.model_copy(update={"train": (copied, *other)})
+    else:
+        runtime = job.training_runtime.model_copy(update={"threads": True})
+        job = job.model_copy(update={"training_runtime": runtime})
+    with pytest.raises(ValueError, match=changed):
+        train_candidate(
+            data,
+            job,
+            tmp_path / "candidate",
+            registry=ArchitectureRegistry((baseline_descriptor(),)),
+            worker_id="fixture-worker",
+        )
+    assert not (tmp_path / "candidate").exists()
 
 
 def test_standalone_training_rechecks_copied_data(tmp_path: Path) -> None:

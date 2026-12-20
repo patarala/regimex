@@ -414,6 +414,12 @@ AdminSpec = Annotated[
 AdminKind = Literal["generation", "reference", "training", "evaluation", "publication"]
 TrainingArchiveFilter = Literal["active", "archived", "all"]
 MAX_ARCHIVE_SELECTION = 100
+_ADMIN_SPEC = RootModel[AdminSpec]
+
+
+def checked_admin_spec(spec: AdminSpec) -> AdminSpec:
+    """Revalidate the discriminated request before hashing or queuing it."""
+    return _ADMIN_SPEC.model_validate(spec.model_dump()).root
 
 
 def admin_request_hash(spec: AdminSpec, display_name: str | None) -> str:

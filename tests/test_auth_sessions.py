@@ -103,6 +103,12 @@ def app(context: AuthContext, service: AuthService | None = None) -> FastAPI:
     return application
 
 
+def test_session_limits_reject_a_boolean_in_a_copied_policy(context: AuthContext) -> None:
+    policy = context.service.policy.model_copy(update={"max_sessions_per_token": True})
+    with pytest.raises(ValueError, match="max_sessions_per_token"):
+        AuthService(context.repository, policy)
+
+
 def test_secure_cookie_exchange_reload_csrf_logout_and_parent_revocation(
     context: AuthContext,
 ) -> None:

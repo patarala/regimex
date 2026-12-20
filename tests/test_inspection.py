@@ -7,6 +7,7 @@ from importlib.metadata import distribution
 from pathlib import Path
 
 import pytest
+from support.experiments import with_boolean_step
 from support.report_fixtures import prediction_for
 
 from regimex.application.service import AnalysisResult
@@ -200,6 +201,25 @@ def test_only_selected_report_series_stay_in_memory(monkeypatch: pytest.MonkeyPa
     result = inspect_snapshots(sources, results=predictions(sources), sample_count=1)
     assert len(result.samples) == 1
     assert len(seen) == len(sources) and peak <= 2
+
+
+def test_report_rejects_a_boolean_interval_even_in_an_unselected_result() -> None:
+    _, sources = dataset()
+    *others, last = predictions(sources)
+    first, *rest = last.sequences
+    interval, *more = first.intervals
+    span = interval.model_copy(update={"start": False})
+    sequence = first.model_copy(update={"intervals": (span, *more)})
+    changed = last.model_copy(update={"sequences": (sequence, *rest)})
+    with pytest.raises(ValueError, match=r"intervals\.0\.start"):
+        inspect_snapshots(sources, results=(*others, changed), experiment_id="snapshot-0")
+
+
+def test_report_rejects_a_boolean_step_before_selecting_examples() -> None:
+    original = source(0)
+    changed = original.model_copy(update={"export": with_boolean_step(original.export)})
+    with pytest.raises(ValueError, match=r"observations\.0\.step"):
+        inspect_snapshots((changed,), results=predictions((original,)))
 
 
 def test_report_rejects_changed_order_and_content_before_selecting_examples() -> None:

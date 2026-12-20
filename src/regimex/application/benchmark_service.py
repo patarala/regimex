@@ -199,7 +199,7 @@ class BenchmarkService:
                 raise Conflict(str(exc)) from exc
 
     def import_history(self, principal: Principal, history: DatasetHistory) -> RegistryState:
-        history = DatasetHistory.model_validate_json(history.model_dump_json())
+        history = DatasetHistory.checked_copy(history)
         if history.recorded_at > datetime.now(UTC):
             raise Conflict("Imported exposure history cannot be recorded in the future.")
 

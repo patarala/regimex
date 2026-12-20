@@ -237,9 +237,19 @@ class SnapshotValidation:
         self._parsed[id(export)] = export
         return export
 
+    def check_copy[T: StrictModel](self, contract: type[T], value: T) -> T:
+        fields = _SnapshotFields()
+        result = contract.checked_copy(value, context=fields)
+        self._parsed.update(fields._parsed)
+        return result
+
     def contains(self, export: ExportPayloadV2) -> bool:
         # A copied model can retain the original digest while changing individual rows.
         return self._parsed.get(id(export)) is export
+
+
+class _SnapshotFields(SnapshotValidation):
+    """Only cache Python inputs rebuilt from fields, never existing model instances."""
 
 
 def _already_verified(export: ExportPayloadV2, info: ValidationInfo) -> bool:
@@ -379,6 +389,9 @@ class SnapshotEncoding:
         sealed = encoded[1] | {"content_sha256": json_fragment(verified_digest)}
         return chain(self._chunks(sealed), (b"\n",))
 
+    def sealed_size(self, verified_digest: str) -> int:
+        return sum(map(len, self.sealed_chunks(verified_digest)))
+
 
 def export_content_sha256(
     payload: ExportPayloadV2, *, encoding: SnapshotEncoding | None = None
@@ -406,7 +419,9 @@ class ExportV2(ExportPayloadV2):
         encoding = info.context if isinstance(info.context, SnapshotEncoding) else None
         if self.content_sha256 != export_content_sha256(self, encoding=encoding):
             raise ValueError("export content SHA-256 mismatch")
-        if info.mode == "json" and isinstance(info.context, SnapshotValidation):
+        if isinstance(info.context, SnapshotValidation) and (
+            info.mode == "json" or isinstance(info.context, _SnapshotFields)
+        ):
             info.context._parsed[id(self)] = self
         return self
 

@@ -42,7 +42,7 @@ def csrf_token(raw_session: str) -> str:
 class AuthService:
     def __init__(self, repository: AuthRepository, policy: AuthPolicy) -> None:
         self.repository = repository
-        self.policy = AuthPolicy.model_validate_json(policy.model_dump_json())
+        self.policy = AuthPolicy.checked_copy(policy)
         self.integration_limits = IntegrationLimitsRepository(
             repository.database,
             requests_per_minute=self.policy.integration_requests_per_minute,

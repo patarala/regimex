@@ -184,7 +184,7 @@ class SnapshotMember(CatalogRecord):
 
 def create_snapshot_member(snapshot: SourceSnapshot, partition: Partition) -> SnapshotMember:
     # Reparse nested instances too: model_copy/model_construct are not boundary validation.
-    checked = SourceSnapshot.model_validate_json(snapshot.model_dump_json())
+    checked = SourceSnapshot.checked_copy(snapshot)
     return member_from_validated_snapshot(checked, partition)
 
 
@@ -322,7 +322,7 @@ class ReferenceMember(CatalogRecord):
 def create_reference_member(
     member: SnapshotMember, annotations: DirectionAnnotations
 ) -> ReferenceMember:
-    annotations = DirectionAnnotations.model_validate_json(annotations.model_dump_json())
+    annotations = DirectionAnnotations.checked_copy(annotations)
     if not annotations.matches_snapshot(member.snapshot_id, member.export_sha256):
         raise ValueError("annotations reference a different snapshot")
     return ReferenceMember(
@@ -453,8 +453,8 @@ class RawTrainingData(CatalogRecord):
         checks = info.context if isinstance(info.context, _CheckedPartitions) else None
         if self.training_groups is not None and len(self.training_groups) != len(self.train):
             raise ValueError("training groups must align with training snapshots")
-        profile = AnalysisConfig.model_validate_json(self.analysis_profile.model_dump_json())
-        semantics = DirectionSemantics.model_validate_json(self.semantics.model_dump_json())
+        profile = AnalysisConfig.checked_copy(self.analysis_profile)
+        semantics = DirectionSemantics.checked_copy(self.semantics)
         if semantics.profile_sha256 != analysis_profile_hash(profile):
             raise ValueError("training direction semantics differ from the analysis profile")
         semantics_sha256 = content_hash(semantics.model_dump(mode="json"))
@@ -466,14 +466,16 @@ class RawTrainingData(CatalogRecord):
             ("train", self.train, self.labels),
             ("validation", self.validation, self.validation_references),
         ):
-            identity = ReferenceIdentity.model_validate_json(identity.model_dump_json())
+            identity = ReferenceIdentity.checked_copy(identity)
             if identity.direction_semantics_sha256 != semantics_sha256:
                 raise ValueError("training reference identity has incompatible direction semantics")
             for index, sample in enumerate(samples):
                 export = sample.export
-                if checks is None and info.mode != "json":
+                if info.mode != "json" and not (
+                    isinstance(info.context, SnapshotValidation) and info.context.contains(export)
+                ):
                     # Python inputs may contain unchecked model_copy() updates.
-                    export = ExportV2.model_validate_json(export.model_dump_json())
+                    export = ExportV2.checked_copy(export)
                 if sample.snapshot_id != export.source.snapshot_id:
                     raise ValueError("training snapshot and export identities differ")
                 if (
@@ -486,11 +488,9 @@ class RawTrainingData(CatalogRecord):
                     )
                 snapshot_identity = (sample.source_namespace, sample.snapshot_id)
                 if checks is None:
-                    annotation_data = sample.annotations.model_dump(mode="json")
+                    annotation_data = sample.annotations.model_dump()
                     annotation_data["policy_config"] = annotation_data.pop("analysis_profile")
-                    annotation = DirectionAnnotations.model_validate_json(
-                        json_bytes(annotation_data)
-                    )
+                    annotation = DirectionAnnotations.model_validate(annotation_data)
                     annotation.validate_for(
                         SnapshotGrid.from_export(export), export_sha256=export.content_sha256
                     )
@@ -543,8 +543,8 @@ def validate_reference_membership(
     dataset: DatasetManifest, references: ReferenceSet
 ) -> ReferencePartition:
     """Validate reference metadata without reading labels, including final references."""
-    dataset = DatasetManifest.model_validate_json(dataset.model_dump_json())
-    references = ReferenceSet.model_validate_json(references.model_dump_json())
+    dataset = DatasetManifest.checked_copy(dataset)
+    references = ReferenceSet.checked_copy(references)
     return ReferencePartition(dataset, references)
 
 
@@ -583,7 +583,7 @@ def _checked_export(
             partition=member.partition,
         )
     else:
-        snapshot = SourceSnapshot.model_validate_json(source.model_dump_json(), context=checks)
+        snapshot = checks.check_copy(SourceSnapshot, source)
         export = snapshot.export
         observed = member_from_validated_snapshot(snapshot, member.partition)
     if observed != member:
@@ -633,7 +633,7 @@ class ReferencePartition:
         for member, reference_member in zip(self.members, references.members, strict=True):
             export = _checked_export(member, snapshot_reader(member), checks)
             annotations = reference_reader(references, reference_member)
-            annotations = DirectionAnnotations.model_validate_json(annotations.model_dump_json())
+            annotations = DirectionAnnotations.checked_copy(annotations)
             if (
                 content_hash(annotations.model_dump(mode="json"))
                 != reference_member.annotations_sha256
@@ -691,11 +691,10 @@ class TrainingCatalog:
 
     def load_checked(self) -> tuple[RawTrainingData, SnapshotValidation]:
         """Retain the parsed export identities until the model inputs have been grouped."""
-        dataset = DatasetManifest.for_modeling(self.dataset.model_dump_json())
-        labels = ReferenceSet.model_validate_json(self.labels.model_dump_json())
-        validation_references = ReferenceSet.model_validate_json(
-            self.validation_references.model_dump_json()
-        )
+        dataset = DatasetManifest.checked_copy(self.dataset)
+        dataset.require_modeling_groups()
+        labels = ReferenceSet.checked_copy(self.labels)
+        validation_references = ReferenceSet.checked_copy(self.validation_references)
         if labels.partition != "train" or validation_references.partition != "validation":
             raise ValueError("training may read only train labels and validation references")
         train_partition = ReferencePartition(dataset, labels)

@@ -37,6 +37,7 @@ from regimex.admin_contracts import (
     TrainingRunName,
     TrainingSpec,
     admin_request_hash,
+    checked_admin_spec,
     legacy_repeat_outcomes,
     progress_measurement,
 )
@@ -78,7 +79,6 @@ from regimex.service_contracts import (
 from regimex.storage import json_bytes
 from regimex.training_statistics import TrainingFitStatistics
 
-_SPEC = RootModel[AdminSpec]
 _RECORDED_SPEC = RootModel[AdminSpec | ImportedTrainingSpec]
 _EXTERNAL_EVALUATIONS = TypeAdapter(tuple[ExternalEvaluation, ...])
 _POINT = RootModel[ProgressPoint]
@@ -265,7 +265,7 @@ class AdminRepository:
     def _add_binding(
         self, connection: Connection, owner_id: str, binding: CatalogBinding
     ) -> CatalogBinding:
-        binding = CatalogBinding.model_validate_json(binding.model_dump_json())
+        binding = CatalogBinding.checked_copy(binding)
         snapshot = self.database._snapshot(connection, binding.snapshot_id)
         if snapshot.owner_id != owner_id:
             raise NotFound()
@@ -356,7 +356,7 @@ class AdminRepository:
         bindings: tuple[CatalogBinding, ...] = (),
         generation_run_id: UUID | None = None,
     ) -> DatasetRecord:
-        record = DatasetRecord.model_validate_json(record.model_dump_json())
+        record = DatasetRecord.checked_copy(record)
         self.database.lock_catalog_identity(connection, "dataset", record.dataset_id)
         reservation = connection.execute(
             "SELECT t.operation_id FROM regimex_generation_targets t WHERE t.dataset_id=%s "
@@ -531,7 +531,7 @@ class AdminRepository:
         *,
         reference_run_id: UUID | None = None,
     ) -> ReferenceSetRecord:
-        record = ReferenceSetRecord.model_validate_json(record.model_dump_json())
+        record = ReferenceSetRecord.checked_copy(record)
         dataset = self._dataset(connection, record.owner_id, record.dataset_id)
         validate_reference_membership(dataset.manifest, record.references)
         self.database.lock_catalog_identity(
@@ -858,7 +858,7 @@ class AdminRepository:
         self, principal: Principal, run_id: UUID, update: DisplayNameUpdate
     ) -> TrainingRunName:
         self.database._admin(principal)
-        update = DisplayNameUpdate.model_validate_json(update.model_dump_json())
+        update = DisplayNameUpdate.checked_copy(update)
         with self.database.connection() as connection:
             row = connection.execute(
                 "UPDATE regimex_training_runs t SET display_name=%s,"
@@ -1164,7 +1164,7 @@ class AdminRepository:
         display_name = validate_display_name(display_name)
         if display_name is not None and not isinstance(spec, TrainingSpec):
             raise ValueError("Only training runs can be named.")
-        spec = _SPEC.model_validate_json(json_bytes(spec.model_dump(mode="json"))).root
+        spec = checked_admin_spec(spec)
         self._bounded(spec.model_dump(mode="json"))
         request = IntakeRequest(
             idempotency_key=idempotency_key,
@@ -1515,7 +1515,7 @@ class AdminRepository:
     def complete_evaluation(
         self, run_id: UUID, token: UUID, evaluation: EvaluationRecord
     ) -> AdminRunRecord:
-        evaluation = EvaluationRecord.model_validate_json(evaluation.model_dump_json())
+        evaluation = EvaluationRecord.checked_copy(evaluation)
         output = evaluation_output(evaluation)
         with self._active_run(run_id, token, "evaluation") as (connection, run):
             assert isinstance(run.spec, EvaluationSpec)
