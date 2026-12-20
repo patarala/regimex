@@ -15,9 +15,9 @@ from enum import StrEnum
 from importlib import metadata
 from pathlib import Path
 from types import MappingProxyType
-from typing import Annotated, Literal, Self, cast
+from typing import Annotated, Literal, NamedTuple, Self, cast
 
-from pydantic import ConfigDict, Field, JsonValue, ValidationError, model_validator
+from pydantic import ConfigDict, Field, JsonValue, PrivateAttr, ValidationError, model_validator
 
 from regimex import backends
 from regimex.backends import baseline_layout, segment_moe_layout, tcn_layout
@@ -387,6 +387,18 @@ class InferenceProbe(StrictModel):
     probe: FactoryReference
 
 
+class _ParameterSchema(NamedTuple):
+    model: type[StrictModel]
+    document: str
+    sha256: str
+
+    @classmethod
+    def capture(cls, model: type[StrictModel]) -> Self:
+        schema = model.model_json_schema()
+        # Preserve declaration order in the editor. Only the digest sorts keys.
+        return cls(model, json.dumps(schema, allow_nan=False), content_hash(schema))
+
+
 class ArchitectureDescriptor(StrictModel):
     """Trusted Python descriptor; its factories must remain cheap to import.
 
@@ -422,6 +434,7 @@ class ArchitectureDescriptor(StrictModel):
     worker_probe: FactoryReference | None = None
     inference_probe: InferenceProbe | None = None
     unavailable_reason: Annotated[str, Field(min_length=1)] | None = None
+    _schema: _ParameterSchema = PrivateAttr()
 
     @model_validator(mode="after")
     def coherent_descriptor(self) -> Self:
@@ -434,7 +447,7 @@ class ArchitectureDescriptor(StrictModel):
                 "architecture parameter schemas must forbid extras and be strict/finite"
             )
         # Generate the schema during discovery, before serving an incomplete catalog.
-        self.parameters_model.model_json_schema()
+        self._schema = _ParameterSchema.capture(self.parameters_model)
         for size in self.sizes:
             self.validate_parameters(size.parameters)
         for values in (
@@ -463,6 +476,16 @@ class ArchitectureDescriptor(StrictModel):
                     "inference dependencies must be unique declared worker dependencies"
                 )
         return self
+
+    def _parameter_schema(self) -> _ParameterSchema:
+        # model_copy can replace the parameter class while retaining private fields.
+        if self._schema.model is not self.parameters_model:
+            return _ParameterSchema.capture(self.parameters_model)
+        return self._schema
+
+    def worker_contract_sha256(self) -> str:
+        """Bind each private job to the installed descriptor and its parameter schema."""
+        return content_hash((self.model_dump(mode="json"), self._parameter_schema().sha256))
 
     def validate_parameters(self, values: dict[str, JsonValue]) -> StrictModel:
         # JSON arrays are accepted as tuples without accepting coerced scalar types.
@@ -517,7 +540,7 @@ class ArchitectureDescriptor(StrictModel):
             architecture_id=self.architecture_id,
             implementation_version=self.implementation_version,
             interface_version=self.interface_version,
-            parameter_schema=self.parameters_model.model_json_schema(),
+            parameter_schema=json.loads(self._parameter_schema().document),
             sizes=tuple(size.model_copy(deep=True) for size in self.sizes),
             default_training_policy=self.default_training_policy,
             max_training_seeds=seed_limit,

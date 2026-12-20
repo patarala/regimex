@@ -22,6 +22,7 @@ from regimex.model_registry import (
     ArchitectureRegistry,
     InferenceRuntime,
     LogisticParameters,
+    ModelSize,
     RegistryError,
     SingleFitPolicy,
     TCNParameters,
@@ -434,6 +435,50 @@ def test_architecture_parameter_isolation(
 ) -> None:
     with pytest.raises(ValidationError):
         model.model_validate_json(json.dumps(parameters))
+
+
+def test_worker_identity_preserves_parameter_and_schema_types(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Settings(StrictModel):
+        choice: int | bool
+
+    def contract(value: int | bool) -> str:
+        size = ModelSize(name="example", parameters={"choice": value}, trainable_parameters=1)
+        return descriptor_fixture(parameters_model=Settings, sizes=(size,)).worker_contract_sha256()
+
+    original = contract(1)
+    assert contract(True) != original
+    schema = Settings.model_json_schema()
+    assert schema["additionalProperties"] is False
+    schema["additionalProperties"] = 0
+    monkeypatch.setattr(Settings, "model_json_schema", lambda: schema)
+    assert contract(1) != original
+
+
+def test_repeated_analysis_reuses_discovery_schema_without_sharing_mutable_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    descriptor = tcn_descriptor()
+    expected = TCNParameters.model_json_schema()
+
+    def unexpected() -> None:
+        pytest.fail("the worker rebuilt a schema already validated at discovery")
+
+    monkeypatch.setattr(TCNParameters, "model_json_schema", unexpected)
+    first = descriptor.describe()
+    original = descriptor.worker_contract_sha256()
+    assert json.dumps(first.parameter_schema) == json.dumps(expected)
+    first.parameter_schema.clear()
+    assert descriptor.describe().parameter_schema == expected
+    assert descriptor.worker_contract_sha256() == original
+    assert (
+        descriptor.model_copy(update={"implementation_version": "9.0"}).worker_contract_sha256()
+        != original
+    )
+    changed = descriptor.model_copy(update={"parameters_model": LogisticParameters})
+    assert changed.describe().parameter_schema == LogisticParameters.model_json_schema()
+    assert changed.worker_contract_sha256() != original
 
 
 def test_architecture_parameters_accept_json_arrays_without_scalar_coercion() -> None:

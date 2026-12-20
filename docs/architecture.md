@@ -93,6 +93,10 @@ submissions that select it. To publish a trained candidate, the administrator
 must supply a completed validation evaluation for the same weights and
 inference policy.
 
+At discovery each process records the installed parameter schemas. Before
+prediction the child checks that its architecture descriptor and schema match
+the digest supplied by the worker. The bundle has a separate integrity check.
+
 A single-slot analysis worker keeps one built-in predictor in a child process.
 Consecutive jobs with the same bundle, inference policy and resource limits
 reuse that predictor. Each attempt still verifies the bundle digest, gets a

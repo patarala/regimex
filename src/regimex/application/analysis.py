@@ -165,8 +165,7 @@ def run_analysis(
                     "model": model.model_dump(mode="json"),
                     "bundle_path": str(bundle.resolve()),
                     "worker_id": worker_id,
-                    "descriptor": descriptor.model_dump(mode="json"),
-                    "parameter_schema": descriptor.parameters_model.model_json_schema(),
+                    "worker_contract_sha256": descriptor.worker_contract_sha256(),
                 }
                 result_path = root / "analysis-result.json"
                 rendering = False
