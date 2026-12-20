@@ -316,17 +316,7 @@ def package(
 
 
 def implementation():
-    scripts = Path(__file__).parent
-    helpers = (
-        "compare_adaptive_intervals.py",
-        "compare_direction_context.py",
-        "compare_profile_21.py",
-        "compare_tcn_slopes.py",
-        "compare_temporal_architectures.py",
-        "confirm_training_populations.py",
-        Path(__file__).name,
-    )
-    return {**software(), "scoring_helpers": {name: digest(scripts / name) for name in helpers}}
+    return software(__file__)
 
 
 def freeze(data, output, control):

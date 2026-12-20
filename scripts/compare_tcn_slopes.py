@@ -19,6 +19,7 @@ from compare_profile_21 import (
     request,
     sha256,
 )
+from evaluation_receipts import experiment_sources
 from pydantic import JsonValue, TypeAdapter
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
@@ -206,21 +207,6 @@ def reserve(output: Path, history_path: Path | None, corpus: Corpus) -> None:
 
 
 def protocol(corpus: Corpus) -> ComparisonPlan:
-    scientific_files = (
-        "src/regimex/temporal.py",
-        "src/regimex/temporal_updates.py",
-        "src/regimex/backends/tcn.py",
-        "src/regimex/model_registry.py",
-        "src/regimex/application/training.py",
-        "src/regimex/directions.py",
-        "src/regimex/evaluation.py",
-        "src/regimex/segmentation.py",
-        "src/regimex/duration_decoder.py",
-        "src/regimex/probabilities.py",
-        "src/regimex/features.py",
-        "scripts/compare_tcn_slopes.py",
-        "scripts/compare_profile_21.py",
-    )
     freeze = read(corpus.output / "freeze.json", TypeAdapter(SelectionFreeze))
     if sha256(corpus.output / "training-plan.json") != freeze["training_plan_sha256"]:
         raise ValueError("The training plan of the centered model differs from its freeze")
@@ -243,7 +229,7 @@ def protocol(corpus: Corpus) -> ComparisonPlan:
             "Pooled decoded interval macro-F1",
             "Overall sideways interval precision",
         ],
-        "source": {f: sha256(ROOT / f) for f in scientific_files},
+        "source": experiment_sources(ROOT, Path(__file__).stem),
         "lockfile": sha256(ROOT / "uv.lock"),
         "environment": {n: version(n) for n in ("numpy", "torch", "pydantic")},
         "python": platform.python_version(),

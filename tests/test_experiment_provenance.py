@@ -75,6 +75,32 @@ def test_offline_protocol_tracks_deferred_helpers_and_ignores_unrelated_commands
 
 
 @pytest.mark.parametrize(
+    ("program", "environment"),
+    [
+        ("compare_training_populations", "scientific_environment"),
+        ("compare_temporal_architectures", "scientific_digests"),
+        ("confirm_training_populations", "environment"),
+        ("compare_selection_panels", "software"),
+        ("compare_direction_context", "software_fingerprint"),
+        ("compare_adaptive_intervals", "fingerprint"),
+        ("compare_forest_training_mix", "fingerprint"),
+        ("evaluate_large_direction", "implementation"),
+    ],
+)
+def test_frozen_training_identity_includes_the_snapshot_reader_and_model_code(
+    program: str,
+    environment: str,
+) -> None:
+    pytest.importorskip("torch")
+    module = import_module(program)
+    software = getattr(module, environment)()
+    helpers = software.get("scripts", software.get("scoring_helpers"))
+    scripts = {Path(key).stem: value for key, value in helpers.items()}
+    for name in (program, "snapshot_locations", *getattr(module, "MODULES", {}).values()):
+        assert scripts.get(name) == digest(ROOT / f"scripts/{name}.py"), name
+
+
+@pytest.mark.parametrize(
     ("name", "verify"),
     [("confirm_pause_precision", "plan_hash"), ("compare_pause_recovery", "fingerprint")],
 )

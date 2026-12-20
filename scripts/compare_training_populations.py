@@ -145,14 +145,7 @@ def population_summary(members):
 
 
 def scientific_environment():
-    folder = Path(__file__).parent
-    names = (
-        "compare_training_populations.py",
-        "plateau_sampling.py",
-        "compare_tcn_widths.py",
-        "confirm_tcn_widths.py",
-    )
-    return {**software(), "scripts": {name: sha256(folder / name) for name in names}}
+    return software(__file__)
 
 
 def policy_for(name: str) -> FixedUpdatePolicy:

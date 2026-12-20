@@ -7,6 +7,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
+from evaluation_receipts import script_digests
 from pydantic import JsonValue
 from snapshot_locations import snapshot_locations
 
@@ -155,14 +156,15 @@ def request(architecture: str, build: str) -> TrainingRequest:
     )
 
 
-def software():
+def software(entrypoint: str = __file__, *dynamic: str):
     return {
         "python": platform.python_version(),
         **{name: version(name) for name in ("numpy", "scipy", "scikit-learn", "torch", "pydantic")},
         "source_sha256": content_hash(
-            {str(p.relative_to(SOURCE)): sha256(p) for p in sorted(SOURCE.rglob("*.py"))}
+            {p.relative_to(SOURCE).as_posix(): sha256(p) for p in sorted(SOURCE.rglob("*.py"))}
         ),
         "script_sha256": sha256(Path(__file__)),
+        "scripts": script_digests(entrypoint, *dynamic),
         "lockfile_sha256": sha256(SOURCE.parents[1] / "uv.lock"),
     }
 

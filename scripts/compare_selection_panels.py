@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 from build_exposure_index import build
 from compare_profile_21 import RUNTIME, Corpus, record, sha256, write
+from compare_profile_21 import software as comparison_environment
 from compare_tcn_widths import PROFILE, generate
 from compare_temporal_architectures import (
     DRAW_SEED,
@@ -23,7 +24,6 @@ from confirm_tcn_widths import audit_population
 from confirm_training_populations import (
     checked_reservation,
     contrast,
-    environment,
     frozen_models,
     manifest,
     select_length,
@@ -81,10 +81,7 @@ def protocol():
 
 
 def software():
-    result = environment()
-    for name in ("build_exposure_index.py", Path(__file__).name):
-        result["scripts"][name] = sha256(Path(__file__).with_name(name))
-    return result
+    return comparison_environment(__file__)
 
 
 def experiment_id(member):

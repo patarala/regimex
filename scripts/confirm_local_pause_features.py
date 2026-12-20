@@ -6,9 +6,9 @@ from pathlib import Path
 
 import numpy as np
 from build_exposure_index import build
-from compare_profile_21 import RUNTIME, Corpus, record, sha256, write
+from compare_profile_21 import RUNTIME, Corpus, record, sha256, software, write
 from compare_tcn_widths import PROFILE, generate
-from compare_temporal_architectures import LENGTHS, read, scientific_digests
+from compare_temporal_architectures import LENGTHS, read
 from confirm_pause_targets import protocol as target_protocol
 from confirm_pause_targets import score_groups, sequence_counts
 from confirm_tcn_widths import audit_population
@@ -89,14 +89,7 @@ def prepare(output: Path, previous: Path):
 
 
 def evaluator_digests():
-    files = (
-        Path(__file__),
-        Path(__file__).with_name("confirm_pause_targets.py"),
-        Path(__file__).with_name("build_exposure_index.py"),
-        Path(__file__).with_name("refine_model_intervals.py"),
-        Path(__file__).with_name("refine_trend_pauses.py"),
-    )
-    return {**scientific_digests(), "comparison_scripts": {p.name: sha256(p) for p in files}}
+    return software(__file__)
 
 
 def reserve(output: Path, populations: Path, previous: Path):

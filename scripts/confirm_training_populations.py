@@ -6,7 +6,7 @@ from pathlib import Path
 from statistics import mean
 
 import numpy as np
-from compare_profile_21 import REFERENCE_POLICY, RUNTIME, Corpus, record, sha256
+from compare_profile_21 import REFERENCE_POLICY, RUNTIME, Corpus, record, sha256, software
 from compare_tcn_slopes import ExposureIndex
 from compare_tcn_widths import DATASET_SHA256, POLICY, PROFILE, generate
 from compare_temporal_architectures import (
@@ -17,7 +17,6 @@ from compare_temporal_architectures import (
     experiment_counts,
     paired,
     read,
-    scientific_digests,
     summary,
 )
 from compare_training_populations import (
@@ -81,15 +80,7 @@ def protocol():
 
 
 def environment():
-    result = scientific_digests()
-    for name in (
-        "confirm_training_populations",
-        "compare_training_populations",
-        "plateau_sampling",
-    ):
-        path = Path(__file__).with_name(f"{name}.py")
-        result["scripts"][path.name] = sha256(path)
-    return result
+    return software(__file__)
 
 
 def manifest(path: Path):

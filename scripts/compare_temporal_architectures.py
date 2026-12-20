@@ -257,15 +257,7 @@ def paired(control, candidate):
 
 
 def scientific_digests():
-    scripts = (
-        "compare_temporal_architectures.py",
-        "temporal_candidates.py",
-        "compare_tcn_slopes.py",
-        "compare_tcn_widths.py",
-        "confirm_tcn_widths.py",
-        "compare_profile_21.py",
-    )
-    return {**software(), "scripts": {name: sha256(ROOT / "scripts" / name) for name in scripts}}
+    return software(__file__)
 
 
 def baseline(development, digest):

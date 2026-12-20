@@ -42,17 +42,32 @@ def experiment_sources(
         relative = module.relative_to(root).as_posix()
         if relative not in excluded:
             files[relative] = digest(module)
-    scripts = {path.stem: path for path in (root / "scripts").glob("*.py")}
-    pending = {entrypoint}
-    while pending:
-        path = scripts[pending.pop()]
-        relative = path.relative_to(root).as_posix()
-        if relative in excluded or relative in files:
-            continue
-        data = path.read_bytes()
-        files[relative] = hashlib.sha256(data).hexdigest()
-        pending.update(_script_imports(data).intersection(scripts))
+    script_hashes = script_digests(
+        root / "scripts" / f"{entrypoint}.py",
+        freeze_later=excluded,
+    )
+    files.update({f"scripts/{name}.py": value for name, value in script_hashes.items()})
     return files
+
+
+def script_digests(
+    entrypoint: str | Path, *dynamic: str, freeze_later: Collection[str] = ()
+) -> dict[str, str]:
+    """Collect direct, deferred and explicitly loaded helpers from the command directory."""
+    path = Path(entrypoint).resolve()
+    scripts = {item.stem: item for item in path.parent.glob("*.py")}
+    pending = {path.stem, *dynamic}
+    hashes: dict[str, str] = {}
+    while pending:
+        name = pending.pop()
+        if name in hashes or f"scripts/{name}.py" in freeze_later:
+            continue
+        if name not in scripts:
+            raise ValueError(f"Missing experiment script {name}")
+        data = scripts[name].read_bytes()
+        hashes[name] = hashlib.sha256(data).hexdigest()
+        pending.update(_script_imports(data).intersection(scripts))
+    return hashes
 
 
 @contextmanager

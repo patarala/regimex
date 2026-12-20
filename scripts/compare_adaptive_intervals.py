@@ -150,27 +150,7 @@ def checked_reservation(output):
 
 
 def fingerprint():
-    # Imported evaluation helpers and both feature extractors are part of the frozen method.
-    from ast import Import, ImportFrom, parse, walk
-
-    directory = Path(__file__).resolve().parent
-    pending = [Path(__file__).stem, *MODULES.values()]
-    hashes = {}
-    while pending:
-        name = pending.pop()
-        if name in hashes:
-            continue
-        source = directory / (name + ".py")
-        hashes[name] = sha256(source)
-        for node in walk(parse(source.read_bytes())):
-            if isinstance(node, Import):
-                imports = [alias.name for alias in node.names]
-            elif isinstance(node, ImportFrom) and node.module:
-                imports = [node.module]
-            else:
-                continue
-            pending.extend(module for module in imports if (directory / (module + ".py")).is_file())
-    return {**software(), "scripts": hashes}
+    return software(__file__, *MODULES.values())
 
 
 def train(output, training):

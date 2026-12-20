@@ -11,7 +11,7 @@ import numpy as np
 from build_exposure_index import build
 from compare_adaptive_intervals import BUNDLE, BUNDLE_SHA, CONTROL, TRAINING, qualification
 from compare_direction_context import matrix, probability_metrics, targets
-from compare_profile_21 import REFERENCE_POLICY, RUNTIME, Corpus, sha256, write
+from compare_profile_21 import REFERENCE_POLICY, RUNTIME, Corpus, sha256, software, write
 from compare_selection_panels import experiment_id
 from compare_tcn_widths import PROFILE, generate
 from compare_temporal_architectures import LENGTHS, evaluator, experiment_counts, read, summary
@@ -148,10 +148,7 @@ def checked_reservation(output):
 
 
 def fingerprint():
-    identity = previous_trial.fingerprint()
-    for path in (Path(__file__), Path(balanced_forest_training.__file__)):
-        identity["scripts"][path.stem] = sha256(path)
-    return identity
+    return software(__file__, *previous_trial.MODULES.values())
 
 
 def registered_corpus(output, receipt, pool):

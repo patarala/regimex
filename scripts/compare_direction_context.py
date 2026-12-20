@@ -120,22 +120,7 @@ def checked_reservation(output):
 
 
 def software_fingerprint():
-    scripts = (
-        Path(__file__).stem,
-        "check_pause_overlay_on_tcn",
-        "compare_selection_panels",
-        "compare_temporal_architectures",
-        "confirm_training_populations",
-        "compare_tcn_slopes",
-        "compare_tcn_widths",
-        "confirm_tcn_widths",
-        "fit_pause_targets",
-        *MODULES.values(),
-    )
-    return {
-        **software(),
-        "scripts": {s: sha256(Path(__file__).with_name(s + ".py")) for s in scripts},
-    }
+    return software(__file__, *MODULES.values())
 
 
 def load_evaluation(corpus, partitions):
