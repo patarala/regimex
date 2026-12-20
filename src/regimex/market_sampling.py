@@ -59,11 +59,27 @@ class ParticipantStream:
                 return self._minimum + (product >> 32)
 
 
+def _integer(value: object, message: str) -> int:
+    # NumPy also registers durations as integers. Only signed and unsigned
+    # integer draws are valid counts in a simulation.
+    if isinstance(value, np.integer) and value.dtype.kind in "iu":
+        return operator.index(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return operator.index(value)
+    raise ValueError(message)
+
+
 def simulation_seed(seed: SimulationSeed) -> int:
     """Accept NumPy integer draws locally while keeping exported seed contracts strict."""
-    if isinstance(seed, np.integer):
-        seed = operator.index(seed)
-    return market_seed(seed)
+    return market_seed(_integer(seed, "Simulation seed must be an integer"))
+
+
+def simulation_steps(steps: int) -> int:
+    message = "Simulation steps must be a positive integer"
+    count = _integer(steps, message)
+    if count < 1:
+        raise ValueError(message)
+    return count
 
 
 def _sample_profile(

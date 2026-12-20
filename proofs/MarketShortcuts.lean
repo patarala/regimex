@@ -83,6 +83,49 @@ theorem aggregateVolume (lots : Nat) (fills : List Nat) (available : volume fill
   have conserved := fillConservation lots fills available
   omega
 
+-- A buyer spends the maker's price for each filled lot. For a seller the
+-- debited asset is lots, so both the limit and execution unit cost are one.
+private def payment : List (Nat × Nat) → Nat
+  | [] => 0
+  | (price, lots) :: rest => price * lots + payment rest
+
+private def refund (limit : Nat) : List (Nat × Nat) → Nat
+  | [] => 0
+  | (price, lots) :: rest => (limit - price) * lots + refund limit rest
+
+private theorem fillCost (limit : Nat) (fills : List (Nat × Nat))
+    (eligible : ∀ f ∈ fills, f.1 ≤ limit) :
+    payment fills + refund limit fills = limit * volume (fills.map Prod.snd) := by
+  induction fills with
+  | nil => simp [payment, refund, volume]
+  | cons f rest ih =>
+    rcases f with ⟨price, lots⟩
+    have allowed : price ≤ limit := eligible (price, lots) (by simp)
+    have paid := congrArg (· * lots) (Nat.add_sub_of_le allowed)
+    simp only [Nat.add_mul] at paid
+    have tail := ih (fun g hg => eligible g (List.mem_cons_of_mem _ hg))
+    simp only [payment, refund, List.map, volume, Nat.mul_add]
+    omega
+
+-- Reserving just the remainder after fills yields the same free and held
+-- balances as reserving all lots first and refunding each improvement.
+-- Releasing that remainder on self-match leaves only actual payments.
+theorem deferReservation (free held limit lots : Nat) (fills : List (Nat × Nat))
+    (funded : limit * lots ≤ free) (eligible : ∀ f ∈ fills, f.1 ≤ limit)
+    (available : volume (fills.map Prod.snd) ≤ lots) :
+    let units := fills.map Prod.snd
+    let rest := limit * remaining lots units
+    payment fills + rest ≤ free ∧
+      free - payment fills - rest = free - limit * lots + refund limit fills ∧
+      held + rest = held + limit * lots - limit * volume units ∧
+      free - payment fills = free - limit * lots + refund limit fills + rest := by
+  have charged := fillCost limit fills eligible
+  have conserved := congrArg (limit * ·) (fillConservation lots _ available)
+  have nonneg := Nat.zero_le (limit * remaining lots (fills.map Prod.snd))
+  simp only [Nat.mul_add] at conserved
+  dsimp only
+  omega
+
 private def ceilDiv (n d : Nat) : Nat := (n + (d - 1)) / d
 
 private theorem ceilLe (n d x : Nat) (hd : 0 < d) :

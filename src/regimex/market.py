@@ -1,20 +1,16 @@
 """Deterministic participant events and a price/time priority limit-order exchange."""
 
-import heapq
 import math
-import operator
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
-from typing import Literal, NamedTuple
+from typing import Literal
 
-import numpy as np
 from pydantic import Field
 
 from regimex.contracts import Count, Instrument, Observation, StrictModel
-from regimex.market_audit import Balance as Balance
-from regimex.market_audit import MarketAudit as MarketAudit
+from regimex.market_audit import Balance, MarketAudit
 from regimex.market_config import (
     GENERATOR_VERSION,
     MAX_PRICE_TICKS,
@@ -22,11 +18,35 @@ from regimex.market_config import (
     MarketConfig,
     ParticipantProfile,
 )
-from regimex.market_identity import VIRTUAL_BASE_ASSETS as VIRTUAL_BASE_ASSETS
-from regimex.market_identity import seeded_instruments
-from regimex.market_sampling import ParticipantStream, SimulationSeed, simulation_seed
+from regimex.market_identity import VIRTUAL_BASE_ASSETS, seeded_instruments
+from regimex.market_sampling import (
+    ParticipantStream,
+    SimulationSeed,
+    simulation_seed,
+    simulation_steps,
+)
+from regimex.order_book import Exchange, Order, OrderTotals, Side, Submission, Trade, Wallet
 
-Side = Literal["buy", "sell"]
+__all__ = [
+    "VIRTUAL_BASE_ASSETS",
+    "Balance",
+    "Exchange",
+    "JournalBalance",
+    "JournalTrade",
+    "MarketAudit",
+    "MarketConfig",
+    "MarketEvent",
+    "MarketRun",
+    "Order",
+    "ParticipantProfile",
+    "Side",
+    "Submission",
+    "Trade",
+    "Wallet",
+    "market_instruments",
+    "simulate",
+    "trend_action",
+]
 
 
 def market_instruments(config: MarketConfig, seed: SimulationSeed) -> tuple[Instrument, ...]:
@@ -39,294 +59,11 @@ def market_instruments(config: MarketConfig, seed: SimulationSeed) -> tuple[Inst
     return seeded_instruments(config, simulation_seed(seed))
 
 
-@dataclass
-class Wallet:
-    cash: int
-    assets: list[int]
-    reserved_cash: int = 0
-    reserved_assets: list[int] = field(default_factory=list)
-
-
-@dataclass(slots=True)
-class Order:
-    identifier: int
-    owner: int
-    instrument: int
-    side: Side
-    price: int
-    remaining: int
-
-
-type Book = list[tuple[int, int, Order]]
-
-
-class _OneSidedOrders:
-    """Keep the best quote and reserved balances when no order can ever match."""
-
-    def __init__(self, side: Side, wallets: list[Wallet]) -> None:
-        self.side = side
-        self.cash = [0] * len(wallets)
-        self.assets = [[0] * len(wallet.assets) for wallet in wallets]
-
-    def exhausted(
-        self,
-        profile: ParticipantProfile,
-        wallet: Wallet,
-        prices: list[int],
-        order_price: Callable[[int, float], int],
-    ) -> bool:
-        # A rejected order still checks the tick limit. The largest permitted
-        # offset doubles the opening price, which stays fixed without executions.
-        if max(prices) > MAX_PRICE_TICKS // 2:
-            return False
-        smallest = profile.volume_lots[0]
-        if self.side == "sell":
-            return profile.sell_probability == 1 and max(wallet.assets) < smallest
-        if profile.buy_probability != 1:
-            return False
-        cheapest = order_price(min(prices), profile.price_offset_bps[0])
-        return wallet.cash < cheapest * smallest
-
-    def record(
-        self, book: Book, order_id: int, owner: int, instrument: int, price: int, lots: int
-    ) -> None:
-        if self.side == "buy":
-            self.cash[owner] += price * lots
-            priority = -price
-        else:
-            self.assets[owner][instrument] += lots
-            priority = price
-        # Ties retain the earlier order. No later event can remove the best quote.
-        if not book or priority < book[0][0]:
-            order = Order(order_id, owner, instrument, self.side, price, lots)
-            book[:] = [(priority, order_id, order)]
-
-
-@dataclass(frozen=True, slots=True)
-class Trade:
-    maker: int
-    taker: int
-    instrument: int
-    price: int
-    lots: int
-    maker_order_id: int
-    taker_order_id: int
-
-
-@dataclass(frozen=True)
-class Submission:
-    accepted: bool
-    trades: tuple[Trade, ...] = ()
-    cancelled_lots: int = 0
-
-
-class _OrderTotals(NamedTuple):
-    accepted: bool
-    trade_count: int = 0
-    traded_lots: int = 0
-    cancelled_lots: int = 0
-
-
-_REJECTED = _OrderTotals(False)
-_RESTING = _OrderTotals(True)
-
-
 def _observed_units(count: int, unit: Fraction) -> float:
     try:
         return (count * unit.numerator) / unit.denominator
     except OverflowError as exc:
         raise ValueError("Simulated observation exceeds the supported numeric range") from exc
-
-
-def _integer_unit(value: int) -> int:
-    if type(value) is int:
-        return value
-    if isinstance(value, (int, np.integer)) and not isinstance(value, bool):
-        return int(value)
-    raise ValueError("Exchange quantities and indices must use integer units")
-
-
-class Exchange:
-    """All balances use integer tick-lot units; prices and sizes use ticks and lots."""
-
-    def __init__(self, initial_prices: tuple[int, ...], wallets: list[Wallet]) -> None:
-        initial_prices = tuple(_integer_unit(price) for price in initial_prices)
-        if not initial_prices or any(price <= 0 for price in initial_prices):
-            raise ValueError("initial prices must be positive")
-        if len({id(w) for w in wallets}) != len(wallets) or len(
-            {id(w.assets) for w in wallets}
-        ) != len(wallets):
-            raise ValueError("Each participant requires independent wallet balances")
-        self.wallets = wallets.copy()
-        self.last = list(initial_prices)
-        self.history: list[list[int]] = [[] for _ in initial_prices]
-        self.bids: list[Book] = [[] for _ in initial_prices]
-        self.asks: list[Book] = [[] for _ in initial_prices]
-        self._one_sided: _OneSidedOrders | None = None
-        self.next_order = 0
-        balances = []
-        for wallet in wallets:
-            cash = _integer_unit(wallet.cash)
-            assets = [_integer_unit(asset) for asset in wallet.assets]
-            if (
-                cash < 0
-                or len(assets) != len(initial_prices)
-                or any(value < 0 for value in assets)
-                or wallet.reserved_cash
-                or any(wallet.reserved_assets)
-            ):
-                raise ValueError("initial wallets must contain nonnegative unreserved balances")
-            balances.append((cash, assets))
-        for wallet, (cash, assets) in zip(wallets, balances, strict=True):
-            wallet.cash = cash
-            wallet.assets[:] = assets
-            wallet.reserved_cash = 0
-            wallet.reserved_assets = [0] * len(initial_prices)
-        self.initial_cash = sum(wallet.cash for wallet in wallets)
-        self.initial_assets = [
-            sum(w.assets[i] for w in wallets) for i in range(len(initial_prices))
-        ]
-
-    def _release(self, order: Order) -> None:
-        wallet = self.wallets[order.owner]
-        if order.side == "buy":
-            amount = order.price * order.remaining
-            wallet.reserved_cash -= amount
-            wallet.cash += amount
-        else:
-            wallet.reserved_assets[order.instrument] -= order.remaining
-            wallet.assets[order.instrument] += order.remaining
-        order.remaining = 0
-
-    def submit(self, owner: int, instrument: int, side: Side, price: int, lots: int) -> Submission:
-        trades: list[Trade] = []
-        totals = self._submit_in_units(
-            _integer_unit(owner),
-            _integer_unit(instrument),
-            side,
-            _integer_unit(price),
-            _integer_unit(lots),
-            trades,
-        )
-        return Submission(totals.accepted, tuple(trades), totals.cancelled_lots)
-
-    def _submit_in_units(
-        self,
-        owner: int,
-        instrument: int,
-        side: Side,
-        price: int,
-        lots: int,
-        trades: list[Trade] | None,
-    ) -> _OrderTotals:
-        if (
-            not 0 <= owner < len(self.wallets)
-            or not 0 <= instrument < len(self.last)
-            or side not in ("buy", "sell")
-            or (self._one_sided is not None and self._one_sided.side != side)
-            or price <= 0
-            or lots <= 0
-        ):
-            raise ValueError("invalid order")
-        order_id = self.next_order
-        self.next_order += 1
-        wallet = self.wallets[owner]
-        if side == "buy":
-            cost = price * lots
-            if wallet.cash < cost:
-                return _REJECTED
-            wallet.cash -= cost
-            wallet.reserved_cash += cost
-        else:
-            if wallet.assets[instrument] < lots:
-                return _REJECTED
-            wallet.assets[instrument] -= lots
-            wallet.reserved_assets[instrument] += lots
-        if self._one_sided is not None:
-            book = self.bids[instrument] if side == "buy" else self.asks[instrument]
-            self._one_sided.record(book, order_id, owner, instrument, price, lots)
-            return _RESTING
-        order = Order(order_id, owner, instrument, side, price, lots)
-        opposite = self.asks[instrument] if side == "buy" else self.bids[instrument]
-        trade_count = 0
-        while opposite and order.remaining:
-            maker = opposite[0][2]
-            if (side == "buy" and price < maker.price) or (side == "sell" and price > maker.price):
-                break
-            if maker.owner == owner:
-                # Cancel the incoming remainder: no self-trade or crossed resting book.
-                cancelled = order.remaining
-                self._release(order)
-                return _OrderTotals(True, trade_count, lots - cancelled, cancelled)
-            quantity = min(order.remaining, maker.remaining)
-            buyer, seller = (order, maker) if side == "buy" else (maker, order)
-            buyer_wallet, seller_wallet = self.wallets[buyer.owner], self.wallets[seller.owner]
-            buyer_wallet.reserved_cash -= buyer.price * quantity
-            buyer_wallet.cash += (buyer.price - maker.price) * quantity
-            buyer_wallet.assets[instrument] += quantity
-            seller_wallet.reserved_assets[instrument] -= quantity
-            seller_wallet.cash += maker.price * quantity
-            maker.remaining -= quantity
-            order.remaining -= quantity
-            self.last[instrument] = maker.price
-            self.history[instrument].append(maker.price)
-            trade_count += 1
-            if trades is not None:
-                trades.append(
-                    Trade(
-                        maker.owner,
-                        owner,
-                        instrument,
-                        maker.price,
-                        quantity,
-                        maker.identifier,
-                        order.identifier,
-                    )
-                )
-            if maker.remaining == 0:
-                heapq.heappop(opposite)
-        if order.remaining:
-            book = self.bids[instrument] if side == "buy" else self.asks[instrument]
-            heapq.heappush(book, (-price if side == "buy" else price, order.identifier, order))
-        if not trade_count:
-            return _RESTING
-        return _OrderTotals(True, trade_count, lots - order.remaining)
-
-    def _reservations(self) -> tuple[list[int], list[list[int]]]:
-        if self._one_sided is not None:
-            return self._one_sided.cash, self._one_sided.assets
-        reserved_cash = [0] * len(self.wallets)
-        reserved_assets = [[0] * len(self.last) for _ in self.wallets]
-        for instrument, (bids, asks) in enumerate(zip(self.bids, self.asks, strict=True)):
-            if bids and asks and bids[0][2].price >= asks[0][2].price:
-                raise ValueError("resting order book is crossed")
-            for _, _, order in bids:
-                if order.remaining <= 0:
-                    raise ValueError("completed order remains in the book")
-                reserved_cash[order.owner] += order.price * order.remaining
-            for _, _, order in asks:
-                if order.remaining <= 0:
-                    raise ValueError("completed order remains in the book")
-                reserved_assets[order.owner][instrument] += order.remaining
-        return reserved_cash, reserved_assets
-
-    def check_invariants(self) -> None:
-        reserved_cash, reserved_assets = self._reservations()
-        for owner, wallet in enumerate(self.wallets):
-            if (
-                min(wallet.cash, wallet.reserved_cash, *wallet.assets, *wallet.reserved_assets) < 0
-                or wallet.reserved_cash != reserved_cash[owner]
-                or wallet.reserved_assets != reserved_assets[owner]
-            ):
-                raise ValueError("balances disagree with active order reservations")
-        if sum(w.cash + w.reserved_cash for w in self.wallets) != self.initial_cash:
-            raise ValueError("exchange did not conserve quote assets")
-        for instrument, initial in enumerate(self.initial_assets):
-            if (
-                sum(w.assets[instrument] + w.reserved_assets[instrument] for w in self.wallets)
-                != initial
-            ):
-                raise ValueError("exchange did not conserve base assets")
 
 
 @lru_cache
@@ -411,9 +148,9 @@ def _record_event(
     order_id: int | None = None,
     price: int | None = None,
     lots: int | None = None,
-    totals: _OrderTotals | None = None,
-    trades: Sequence[Trade] = (),
+    totals: OrderTotals | None = None,
 ) -> MarketEvent:
+    trades = totals.trades if totals else ()
     affected = sorted({owner, *(trade.maker for trade in trades)}) if trades else (owner,)
     return MarketEvent(
         ordinal=step * len(exchange.wallets) + owner,
@@ -485,6 +222,36 @@ def _trading_profiles(profiles: tuple[ParticipantProfile, ...]) -> set[Participa
     return active
 
 
+def _only_side(active: set[ParticipantProfile] | None) -> Side | None:
+    if not active or any(profile.strategy != "random" for profile in active):
+        return None
+    if all(profile.sell_probability == 0 for profile in active):
+        return "buy"
+    if all(profile.buy_probability == 0 for profile in active):
+        return "sell"
+    return None
+
+
+def _exhausted(
+    side: Side,
+    profile: ParticipantProfile,
+    wallet: Wallet,
+    prices: list[int],
+    order_price: Callable[[int, float], int],
+) -> bool:
+    # A rejected order still checks the tick limit. The largest permitted
+    # offset doubles the opening price, which stays fixed without executions.
+    if max(prices) > MAX_PRICE_TICKS // 2:
+        return False
+    smallest = profile.volume_lots[0]
+    if side == "sell":
+        return profile.sell_probability == 1 and max(wallet.assets) < smallest
+    if profile.buy_probability != 1:
+        return False
+    cheapest = order_price(min(prices), profile.price_offset_bps[0])
+    return wallet.cash < cheapest * smallest
+
+
 def simulate(
     config: MarketConfig,
     seed: SimulationSeed,
@@ -499,14 +266,14 @@ def simulate(
     order_price = _order_price_v4_0 if generator_version == "4.0" else _order_price
     groups = (*config.profiles, config.test_participant)
     profiles = [profile for profile in groups for _ in range(profile.count)]
-    if isinstance(steps, (bool, np.bool_)) or not isinstance(steps, (int, np.integer)) or steps < 1:
-        raise ValueError("Simulation steps must be a positive integer")
-    steps = operator.index(steps)
+    steps = simulation_steps(steps)
     if record_events and steps * len(profiles) > 100_000:
         raise ValueError("event journaling supports at most 100000 events per experiment")
     seed = simulation_seed(seed)
     instruments = seeded_instruments(config, seed)
     opening_cash = {profile.cash: config.cash_units(profile.cash) for profile in groups}
+    active = None if record_events else _trading_profiles(groups)
+    only_side = _only_side(active)
     exchange = Exchange(
         tuple(config.price_ticks(price) for price in config.initial_prices),
         [
@@ -516,16 +283,11 @@ def simulate(
             )
             for profile in profiles
         ],
+        only_side=only_side,
     )
     history_depth = max(
         (p.trend_window_trades + 1 for p in profiles if p.strategy == "trend"), default=0
     )
-    active = None if record_events else _trading_profiles(groups)
-    if active and all(profile.strategy == "random" for profile in active):
-        if all(profile.sell_probability == 0 for profile in active):
-            exchange._one_sided = _OneSidedOrders("buy", exchange.wallets)
-        elif all(profile.buy_probability == 0 for profile in active):
-            exchange._one_sided = _OneSidedOrders("sell", exchange.wallets)
     participants = [
         (i, profile, ParticipantStream(seed, i, profile))
         for i, profile in enumerate(profiles)
@@ -568,10 +330,10 @@ def simulate(
                 raise ValueError("simulated price exceeds supported tick range")
             lots = rng.lots()
             order_id = exchange.next_order
-            # Training exports need the execution totals but never the per-fill journal.
-            fills: list[Trade] | None = [] if journal is not None else None
-            result = exchange._submit_in_units(owner, instrument, side, price, lots, fills)
-            if journal is not None and fills is not None:
+            result = exchange.execute(
+                owner, instrument, side, price, lots, record_trades=journal is not None
+            )
+            if journal is not None:
                 journal.append(
                     _record_event(
                         exchange,
@@ -583,13 +345,12 @@ def simulate(
                         price,
                         lots,
                         result,
-                        fills,
                     )
                 )
             if not result.accepted:
                 rejected += 1
-                if exchange._one_sided is not None and exchange._one_sided.exhausted(
-                    profile, exchange.wallets[owner], exchange.last, order_price
+                if only_side is not None and _exhausted(
+                    only_side, profile, exchange.wallets[owner], exchange.last, order_price
                 ):
                     # Every future event from this participant is a rejection.
                     # Removing its stream leaves every other owner's draws intact.

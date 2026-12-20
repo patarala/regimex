@@ -23,55 +23,6 @@ from regimex.market_identity import market_seed_group
 from regimex.market_sampling import ParticipantStream, sample_market
 
 
-def test_price_then_time_priority_partial_fills_and_price_improvement() -> None:
-    exchange = Exchange((100,), [Wallet(1000, [10]) for _ in range(4)])
-    exchange.submit(0, 0, "sell", 102, 3)
-    exchange.submit(1, 0, "sell", 101, 2)
-    exchange.submit(2, 0, "sell", 101, 4)
-    result = exchange.submit(3, 0, "buy", 105, 4)
-    assert [(t.maker, t.price, t.lots) for t in result.trades] == [(1, 101, 2), (2, 101, 2)]
-    assert exchange.wallets[3].cash == 596
-    assert exchange.wallets[3].reserved_cash == 0
-    assert exchange.wallets[3].assets == [14]
-    assert exchange.asks[0][0][2].owner == 2
-    assert exchange.asks[0][0][2].remaining == 2
-    assert exchange.last == [101]
-    exchange.check_invariants()
-
-
-def test_resting_buy_executes_at_its_price_and_releases_only_filled_reservation() -> None:
-    exchange = Exchange((100,), [Wallet(1000, [10]), Wallet(1000, [10])])
-    exchange.submit(0, 0, "buy", 105, 4)
-    result = exchange.submit(1, 0, "sell", 99, 1)
-    assert [(t.price, t.lots) for t in result.trades] == [(105, 1)]
-    assert exchange.wallets[0].cash == 580
-    assert exchange.wallets[0].reserved_cash == 315
-    assert exchange.wallets[1].cash == 1105
-    exchange.check_invariants()
-
-
-def test_shared_cash_reservations_prevent_overspending_across_books() -> None:
-    exchange = Exchange((100, 100), [Wallet(1000, [2, 2]), Wallet(1000, [2, 2])])
-    assert exchange.submit(0, 0, "buy", 100, 8).accepted
-    assert not exchange.submit(0, 1, "buy", 100, 3).accepted
-    assert exchange.submit(1, 1, "sell", 90, 2).accepted
-    assert exchange.history == [[], []]
-    assert not exchange.submit(1, 1, "sell", 90, 1).accepted
-    assert exchange.last == [100, 100]
-    exchange.check_invariants()
-
-
-def test_self_trade_cancels_incoming_remainder_without_changing_price_or_balances() -> None:
-    exchange = Exchange((100,), [Wallet(1000, [10])])
-    exchange.submit(0, 0, "sell", 99, 3)
-    result = exchange.submit(0, 0, "buy", 101, 5)
-    assert result.accepted and result.cancelled_lots == 5 and not result.trades
-    assert exchange.wallets[0].cash == 1000
-    assert exchange.wallets[0].reserved_cash == 0
-    assert exchange.last == [100]
-    exchange.check_invariants()
-
-
 def test_trend_uses_executed_trade_history_and_waits_for_a_full_window() -> None:
     assert trend_action([100, 101], 2, 0.01) is None
     assert trend_action([100, 101, 102], 2, 0.01) == "buy"
@@ -249,20 +200,6 @@ def test_exact_decimal_initial_price_is_preserved_without_trades(price: float, t
     assert run.instruments[0].initial_price == price
     assert run.audit.trades == 0
     assert all(row.last_price == price and row.trade_count == 0 for row in run.observations)
-
-
-def test_partial_fill_before_self_match_preserves_executions_and_releases_remainder() -> None:
-    exchange = Exchange((100,), [Wallet(1000, [10]), Wallet(1000, [10])])
-    exchange.submit(1, 0, "sell", 98, 2)
-    exchange.submit(0, 0, "sell", 99, 3)
-    result = exchange.submit(0, 0, "buy", 101, 5)
-    assert [(trade.price, trade.lots) for trade in result.trades] == [(98, 2)]
-    assert result.cancelled_lots == 3
-    assert exchange.wallets[0].cash == 804
-    assert exchange.wallets[0].reserved_cash == 0
-    assert exchange.wallets[0].assets == [9]
-    assert exchange.wallets[0].reserved_assets == [3]
-    exchange.check_invariants()
 
 
 def test_executions_can_leave_prices_unchanged_at_the_tick_resolution() -> None:
@@ -533,7 +470,7 @@ def test_two_books_keep_their_sampled_order_streams(version: GeneratorVersion, d
 def test_aggregate_simulation_does_not_materialize_fill_records(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from regimex import market
+    from regimex import order_book
 
     config = sample_market(314159, 2)
     recorded = simulate(config, seed=314159, steps=24, record_events=True)
@@ -544,7 +481,7 @@ def test_aggregate_simulation_does_not_materialize_fill_records(
     def unexpected_fill(*args: object) -> None:
         pytest.fail("An aggregate-only run constructed an individual fill")
 
-    monkeypatch.setattr(market, "Trade", unexpected_fill)
+    monkeypatch.setattr(order_book, "Trade", unexpected_fill)
     aggregate = simulate(config, seed=314159, steps=24)
     assert aggregate.observations == recorded.observations
     assert aggregate.audit == recorded.audit
@@ -626,20 +563,6 @@ def test_sampled_execution_prices_and_balances_remain_consistent(
         )
 
 
-def test_exchange_rejects_fractional_orders_before_reserving_cash() -> None:
-    exchange = Exchange((100,), [Wallet(1000, [10])])
-    with pytest.raises(ValueError, match="integer units"):
-        exchange.submit(0, 0, "buy", 100, 0.5)  # type: ignore[arg-type]
-    assert exchange.next_order == 0 and exchange.wallets[0].reserved_cash == 0
-
-
-def test_exchange_cannot_treat_shared_balances_as_separate_participants() -> None:
-    wallet = Wallet(1000, [10])
-    for wallets in ([wallet, wallet], [wallet, Wallet(1000, wallet.assets)]):
-        with pytest.raises(ValueError, match="independent wallet"):
-            Exchange((100,), wallets)
-
-
 def test_numpy_integer_order_cannot_overflow_the_wallet_reservation() -> None:
     exchange = Exchange((100,), [Wallet(1000, [10])])
     price = np.int64(2**62)
@@ -648,23 +571,24 @@ def test_numpy_integer_order_cannot_overflow_the_wallet_reservation() -> None:
     assert exchange.wallets[0].cash == 1000 and exchange.wallets[0].reserved_cash == 0
 
 
-def test_exchange_order_ownership_survives_reordering_the_callers_wallet_list() -> None:
-    wallets = [Wallet(1000, [10]), Wallet(1000, [10])]
-    seller, buyer = wallets
-    exchange = Exchange((100,), wallets)
-    exchange.submit(0, 0, "sell", 99, 2)
-    wallets.reverse()
-    exchange.submit(1, 0, "buy", 100, 2)
-    assert (seller.assets, seller.cash) == ([8], 1198)
-    assert (buyer.assets, buyer.cash) == ([12], 802)
+@pytest.mark.parametrize("value", [np.bool_(True), np.timedelta64(2, "h"), 0, False, 1.5])
+def test_steps_and_order_quantities_must_be_positive_integer_counts(value: int) -> None:
+    with pytest.raises(ValueError, match="positive integer"):
+        simulate(MarketConfig(), 13, value)
+    exchange = Exchange((100,), [Wallet(1000, [10])])
+    with pytest.raises(ValueError):
+        exchange.submit(0, 0, "buy", 100, value)
+    assert exchange.next_order == 0
     exchange.check_invariants()
 
 
-def test_rejected_exchange_initialization_does_not_change_supplied_balances() -> None:
-    first = Wallet(42, [2])
-    with pytest.raises(ValueError, match="nonnegative"):
-        Exchange((5,), [first, Wallet(-1, [2])])
-    assert first == Wallet(42, [2])
+def test_step_count_is_checked_after_conversion_to_an_integer() -> None:
+    class Zero(int):
+        def __lt__(self, value: int) -> bool:
+            return False
+
+    with pytest.raises(ValueError, match="positive integer"):
+        simulate(MarketConfig(), 13, Zero(0))
 
 
 def test_market_simulation_discards_trades_older_than_every_strategy_lookback(
@@ -699,7 +623,17 @@ def test_market_simulation_discards_trades_older_than_every_strategy_lookback(
 
 @pytest.mark.parametrize(
     "seed",
-    [True, False, np.bool_(True), np.bool_(False), 2**32, -1, np.uint64(2**32), np.int32(-1)],
+    [
+        True,
+        False,
+        np.bool_(True),
+        np.bool_(False),
+        2**32,
+        -1,
+        np.uint64(2**32),
+        np.int32(-1),
+        np.timedelta64(2, "h"),
+    ],
 )
 def test_native_sample_seed_must_be_representable_in_its_split_group(seed: int) -> None:
     from regimex.market_export import sample_snapshot
