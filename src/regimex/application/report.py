@@ -13,7 +13,7 @@ from typing import Any
 
 from regimex.analysis_result import AnalysisResult
 from regimex.contracts import MAX_INPUT_BYTES, Observation
-from regimex.directions import AnalysisConfig, DirectionAnnotations, DirectionInterval
+from regimex.directions import AnalysisConfig, DirectionInterval, validate_interval_evidence
 from regimex.exports import ExportObservation, ExportV2, SnapshotEncoding, SnapshotGrid
 from regimex.infrastructure.object_store import ObjectCapacityError, ObjectIntegrityError
 from regimex.json_input import decode_json
@@ -219,13 +219,12 @@ def verify_result_observations(export: ExportV2, result: AnalysisResult) -> None
         or not result.matches_inference_policy()
     ):
         raise ObjectIntegrityError("report data, result and provenance identities differ")
-    DirectionAnnotations(
-        experiment_id=export.content_sha256,
-        policy_config=result.analysis.model_dump(mode="json"),
-        intervals=tuple(
-            interval for sequence in result.sequences for interval in sequence.intervals
-        ),
-    ).validate_for(SnapshotGrid.from_export(export, experiment_id=export.content_sha256))
+    validate_interval_evidence(
+        SnapshotGrid.from_export(export),
+        tuple(interval for sequence in result.sequences for interval in sequence.intervals),
+        result.analysis,
+        statistics_policy=None,
+    )
 
 
 def render_analysis_report(

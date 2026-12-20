@@ -190,6 +190,27 @@ def test_comparison_accepts_saved_statistics_from_previous_rounding() -> None:
     assert all(series["differences"] == [] for series in _payload(comparison.html)["series"])
 
 
+def test_saved_statistics_follow_one_complete_price_formula() -> None:
+    payload = _export().model_dump(mode="json", exclude={"content_sha256"})
+    for row in payload["observations"]:
+        row["last_price"] = 9_000_000_000_000_000.0 + int(row["step"] == 31)
+    export = seal_export(ExportPayloadV2.model_validate_json(json.dumps(payload)))
+    current = prediction_for(export)
+    saved = current.model_copy(update={"analysis_id": uuid4()}).model_dump(mode="json")
+    values = saved["sequences"][0]["intervals"][0]["statistics"]
+    change = values["price_change_percent"]
+    assert 0 < change < 1e-12
+    assert 0 < values["return_std"] < 1e-12
+    # Subtracting two rounded log prices used to lose this last tick.
+    values["return_std"] = 0.0
+    values["price_change_percent"] = 100 * (9_000_000_000_000_001 / 9_000_000_000_000_000 - 1)
+    assert values["price_change_percent"] != change
+    _render(export, current, AnalysisResult.model_validate_json(json.dumps(saved)))
+    values["price_change_percent"] = change
+    with pytest.raises(ValueError, match="return_std"):
+        _render(export, current, AnalysisResult.model_validate_json(json.dumps(saved)))
+
+
 def test_comparison_distinguishes_availability_policies_from_direction_disagreement() -> None:
     export = _export(missing=True)
     first = prediction_for(export)

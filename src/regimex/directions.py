@@ -396,21 +396,45 @@ def _validate_interval_availability(
             raise ValueError("observed interval has insufficient price coverage")
 
 
+def _statistic_mismatch(actual: IntervalStatistics, expected: IntervalStatistics) -> str | None:
+    if actual == expected:
+        return None
+    values = expected.model_dump()
+    for name, observed in actual.model_dump().items():
+        value = values[name]
+        if isinstance(observed, float) and isinstance(value, float):
+            # One tick can produce a return far below 1e-12. Its sign and the
+            # distinction between a real measurement and zero must survive.
+            if not math.isclose(observed, value, rel_tol=1e-10):
+                return name
+        elif observed != value:
+            return name
+    return None
+
+
 def _validate_interval_statistics(
-    interval: DirectionInterval, observations: tuple[Observation, ...], policy: AutomaticPolicy
+    interval: DirectionInterval,
+    observations: tuple[Observation, ...],
+    policy: AutomaticPolicy | None,
 ) -> None:
-    computed = summarize_interval(observations, interval.start, interval.stop, policy=policy)
-    if interval.statistics == computed:
+    def mismatch(arithmetic: AutomaticPolicy) -> str | None:
+        computed = summarize_interval(
+            observations, interval.start, interval.stop, policy=arithmetic
+        )
+        return _statistic_mismatch(interval.statistics, computed)
+
+    name = mismatch(policy or DIRECTION_POLICY)
+    if name is None:
         return
-    expected = computed.model_dump()
-    for name, actual in interval.statistics.model_dump().items():
-        value = expected[name]
-        if isinstance(actual, float) and isinstance(value, float):
-            absolute_tolerance = 0.0 if name == "trade_volume" else 1e-12
-            if not math.isclose(actual, value, rel_tol=1e-10, abs_tol=absolute_tolerance):
-                raise ValueError(f"interval statistic {name} does not match observations")
-        elif actual != value:
-            raise ValueError(f"interval statistic {name} does not match observations")
+    # A saved prediction has no statistics version. Check the entire earlier
+    # formula as a unit so fields from two different calculations cannot mix.
+    if (
+        policy is None
+        and name in ("price_change_percent", "return_std")
+        and mismatch(PREVIOUS_DIRECTION_POLICY) is None
+    ):
+        return
+    raise ValueError(f"interval statistic {name} does not match observations")
 
 
 def validate_interval_partition(
@@ -477,27 +501,43 @@ class DirectionAnnotations(StrictModel):
 
     def validate_for(self, experiment: AnnotationGrid, *, export_sha256: str | None = None) -> None:
         """Check instrument coverage, interval scale, and observed evidence."""
-        if not self.matches_snapshot(experiment.experiment_id, export_sha256):
+        checked = DirectionAnnotations.checked_copy(self)
+        if not checked.matches_snapshot(experiment.experiment_id, export_sha256):
             raise ValueError("annotations reference a different experiment")
-        config = AnalysisConfig.model_validate(self.policy_config)
-        grouped = instrument_observations(experiment)
-        by_instrument: dict[str, list[DirectionInterval]] = {}
-        for interval in self.intervals:
-            by_instrument.setdefault(interval.instrument_id, []).append(interval)
-        if grouped.keys() != by_instrument.keys():
-            raise ValueError("intervals must cover every instrument and no unknown instruments")
-        statistics_policy = (
+        policy: AutomaticPolicy = (
             PREVIOUS_DIRECTION_POLICY
-            if self.policy == PREVIOUS_DIRECTION_POLICY
+            if checked.policy == PREVIOUS_DIRECTION_POLICY
             else DIRECTION_POLICY
         )
-        for instrument_id, rows in grouped.items():
-            if len(rows) != experiment.step_count:
-                raise ValueError("observations must cover the complete grid")
-            observations = tuple(rows)
-            intervals = by_instrument[instrument_id]
-            validate_interval_partition(
-                intervals, observations, observation_blocks(observations, config), config
-            )
-            for interval in intervals:
-                _validate_interval_statistics(interval, observations, statistics_policy)
+        validate_interval_evidence(
+            experiment,
+            checked.intervals,
+            AnalysisConfig.model_validate(checked.policy_config),
+            statistics_policy=policy,
+        )
+
+
+def validate_interval_evidence(
+    experiment: AnnotationGrid,
+    intervals: Sequence[DirectionInterval],
+    config: AnalysisConfig,
+    *,
+    statistics_policy: AutomaticPolicy | None,
+) -> None:
+    """Check parsed intervals. Only saved predictions lack a statistics policy."""
+    grouped = instrument_observations(experiment)
+    by_instrument: dict[str, list[DirectionInterval]] = {}
+    for interval in intervals:
+        by_instrument.setdefault(interval.instrument_id, []).append(interval)
+    if grouped.keys() != by_instrument.keys():
+        raise ValueError("intervals must cover every instrument and no unknown instruments")
+    for instrument_id, rows in grouped.items():
+        if len(rows) != experiment.step_count:
+            raise ValueError("observations must cover the complete grid")
+        observations = tuple(rows)
+        series = by_instrument[instrument_id]
+        validate_interval_partition(
+            series, observations, observation_blocks(observations, config), config
+        )
+        for interval in series:
+            _validate_interval_statistics(interval, observations, statistics_policy)

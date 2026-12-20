@@ -23,7 +23,10 @@ class StrictModel(BaseModel):
         """Validate all fields again, including unchecked nested model_copy updates."""
         # A JSON serializer can turn a boolean in an integer field into 0 or 1
         # before the strict validator sees the original value.
-        return cls.model_validate(value.model_dump(round_trip=True), context=context)
+        # Report invalid fields once via validation. Serializer warnings on
+        # unchecked values can otherwise include input data in the worker log.
+        data = value.model_dump(round_trip=True, warnings=False)
+        return cls.model_validate(data, context=context)
 
 
 class Producer(StrictModel):

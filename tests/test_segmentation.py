@@ -1189,6 +1189,30 @@ def test_annotation_validation_rejects_gaps_and_fabricated_descriptors() -> None
         bad.validate_for(data)
 
 
+@pytest.mark.parametrize("change", ["provenance", "direction", "count", "start", "policy"])
+def test_annotation_validation_checks_the_typed_copy_before_comparing_observations(
+    change: str,
+) -> None:
+    data = experiment([100.0] * 64)
+    record = segmentation.annotate(data)
+    interval = record.intervals[0]
+    if change == "provenance":
+        record = record.model_copy(update={"reference_kind": "human"})
+    elif change == "policy":
+        record = record.model_copy(update={"policy": "unregistered"})
+    else:
+        if change == "direction":
+            interval = interval.model_copy(update={"direction": None})
+        elif change == "count":
+            stats = interval.statistics.model_copy(update={"trade_count": 64.0})
+            interval = interval.model_copy(update={"statistics": stats})
+        else:
+            interval = interval.model_copy(update={"start": False})
+        record = record.model_copy(update={"intervals": (interval,)})
+    with pytest.raises(ValidationError):
+        record.validate_for(data)
+
+
 @pytest.mark.parametrize("reference_kind", ["automatic", "human"])
 @pytest.mark.parametrize(
     "bounds, message",
@@ -1299,6 +1323,23 @@ def test_tiny_observed_volume_cannot_be_reported_as_zero() -> None:
     )
     with pytest.raises(ValueError, match="trade_volume"):
         altered.validate_for(data)
+
+
+@pytest.mark.parametrize(
+    "statistic", ["price_change_percent", "return_std", "trade_active_fraction"]
+)
+def test_annotation_statistics_cannot_erase_or_invent_tiny_measurements(statistic: str) -> None:
+    price = 9_000_000_000_000_000.0
+    data = experiment([price] * 63 + [price + 1])
+    if statistic == "trade_active_fraction":
+        data = experiment([price] * 64, [0] * 64)
+    record = segmentation.annotate(data)
+    payload = record.model_dump(mode="json")
+    values = payload["intervals"][0]["statistics"]
+    assert 0 <= values[statistic] < 1e-12
+    values[statistic] = 0.0 if values[statistic] else 1e-14
+    with pytest.raises(ValueError, match=statistic):
+        DirectionAnnotations.model_validate_json(json.dumps(payload)).validate_for(data)
 
 
 def test_sparse_split_certificate_distinguishes_covered_prices_from_executions() -> None:
