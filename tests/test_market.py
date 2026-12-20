@@ -374,6 +374,44 @@ def test_nonjournaled_fixed_one_sided_and_idle_markets_match_every_event(seed: i
     assert ordinary.audit == recorded.audit
 
 
+@pytest.mark.parametrize("side", ["buy", "sell"])
+@pytest.mark.parametrize("funded", [True, False])
+def test_one_sided_market_keeps_only_best_quotes_and_all_reservations(
+    side: str, funded: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = ParticipantProfile(
+        count=9,
+        buy_probability=0.85 if side == "buy" else 0,
+        sell_probability=0.85 if side == "sell" else 0,
+        hold_probability=0.15,
+        volume_lots=(1, 5),
+        cash=1e6 if funded else 12.0,
+        asset_lots=100_000 if funded else 20,
+    )
+    config = MarketConfig(
+        initial_prices=(30.0, 70.0),
+        profiles=(profile,),
+        test_participant=ParticipantProfile(count=1, strategy="trend"),
+    )
+    full = simulate(config, seed=145, steps=96, record_events=True)
+    assert full.audit.accepted_orders > 2
+    assert (full.audit.rejected_orders == 0) is funded
+    assert full.audit.trades == 0
+    seen = []
+    check = Exchange.check_invariants
+
+    def bounded_books(exchange: Exchange) -> None:
+        seen.append(1)
+        assert all(len(book) <= 1 for book in (*exchange.bids, *exchange.asks))
+        check(exchange)
+
+    monkeypatch.setattr(Exchange, "check_invariants", bounded_books)
+    aggregate = simulate(config, seed=145, steps=96)
+    assert seen
+    assert aggregate.observations == full.observations
+    assert aggregate.audit == full.audit
+
+
 @pytest.mark.parametrize("lots", [(7, 7), (15, 16), (1, 100), (391, 902), (1, 1_000_000)])
 def test_participant_draws_match_numpy_through_holds_and_mixed_choices(
     lots: tuple[int, int],

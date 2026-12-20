@@ -56,6 +56,32 @@ class Order:
     remaining: int
 
 
+type Book = list[tuple[int, int, Order]]
+
+
+class _OneSidedOrders:
+    """Keep the best quote and reserved balances when no order can ever match."""
+
+    def __init__(self, side: Side, wallets: list[Wallet]) -> None:
+        self.side = side
+        self.cash = [0] * len(wallets)
+        self.assets = [[0] * len(wallet.assets) for wallet in wallets]
+
+    def record(
+        self, book: Book, order_id: int, owner: int, instrument: int, price: int, lots: int
+    ) -> None:
+        if self.side == "buy":
+            self.cash[owner] += price * lots
+            priority = -price
+        else:
+            self.assets[owner][instrument] += lots
+            priority = price
+        # Ties retain the earlier order. No later event can remove the best quote.
+        if not book or priority < book[0][0]:
+            order = Order(order_id, owner, instrument, self.side, price, lots)
+            book[:] = [(priority, order_id, order)]
+
+
 @dataclass(frozen=True, slots=True)
 class Trade:
     maker: int
@@ -114,8 +140,9 @@ class Exchange:
         self.wallets = wallets.copy()
         self.last = list(initial_prices)
         self.history: list[list[int]] = [[] for _ in initial_prices]
-        self.bids: list[list[tuple[int, int, Order]]] = [[] for _ in initial_prices]
-        self.asks: list[list[tuple[int, int, Order]]] = [[] for _ in initial_prices]
+        self.bids: list[Book] = [[] for _ in initial_prices]
+        self.asks: list[Book] = [[] for _ in initial_prices]
+        self._one_sided: _OneSidedOrders | None = None
         self.next_order = 0
         balances = []
         for wallet in wallets:
@@ -176,6 +203,7 @@ class Exchange:
             not 0 <= owner < len(self.wallets)
             or not 0 <= instrument < len(self.last)
             or side not in ("buy", "sell")
+            or (self._one_sided is not None and self._one_sided.side != side)
             or price <= 0
             or lots <= 0
         ):
@@ -194,6 +222,10 @@ class Exchange:
                 return _REJECTED
             wallet.assets[instrument] -= lots
             wallet.reserved_assets[instrument] += lots
+        if self._one_sided is not None:
+            book = self.bids[instrument] if side == "buy" else self.asks[instrument]
+            self._one_sided.record(book, order_id, owner, instrument, price, lots)
+            return _RESTING
         order = Order(order_id, owner, instrument, side, price, lots)
         opposite = self.asks[instrument] if side == "buy" else self.bids[instrument]
         trade_count = 0
@@ -240,7 +272,9 @@ class Exchange:
             return _RESTING
         return _OrderTotals(True, trade_count, lots - order.remaining)
 
-    def check_invariants(self) -> None:
+    def _reservations(self) -> tuple[list[int], list[list[int]]]:
+        if self._one_sided is not None:
+            return self._one_sided.cash, self._one_sided.assets
         reserved_cash = [0] * len(self.wallets)
         reserved_assets = [[0] * len(self.last) for _ in self.wallets]
         for instrument, (bids, asks) in enumerate(zip(self.bids, self.asks, strict=True)):
@@ -254,6 +288,10 @@ class Exchange:
                 if order.remaining <= 0:
                     raise ValueError("completed order remains in the book")
                 reserved_assets[order.owner][instrument] += order.remaining
+        return reserved_cash, reserved_assets
+
+    def check_invariants(self) -> None:
+        reserved_cash, reserved_assets = self._reservations()
         for owner, wallet in enumerate(self.wallets):
             if (
                 min(wallet.cash, wallet.reserved_cash, *wallet.assets, *wallet.reserved_assets) < 0
@@ -463,6 +501,11 @@ def simulate(
         (p.trend_window_trades + 1 for p in profiles if p.strategy == "trend"), default=0
     )
     active = None if record_events else _trading_profiles(groups)
+    if active and all(profile.strategy == "random" for profile in active):
+        if all(profile.sell_probability == 0 for profile in active):
+            exchange._one_sided = _OneSidedOrders("buy", exchange.wallets)
+        elif all(profile.buy_probability == 0 for profile in active):
+            exchange._one_sided = _OneSidedOrders("sell", exchange.wallets)
     participants = [
         (i, profile, ParticipantStream(seed, i, profile))
         for i, profile in enumerate(profiles)

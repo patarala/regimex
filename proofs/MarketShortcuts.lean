@@ -152,4 +152,54 @@ theorem twoBooks (word : Nat) (inRange : word < 2 ^ 32) :
   change word * 2 / 4294967296 = word / 2147483648 ∧ word / 2147483648 < 2
   omega
 
+-- Priorities are prices on the ask side and negated prices on the bid side.
+-- With no opposing orders the best resting quote cannot be filled or cancelled.
+private def precedes (x y : Int × Nat) : Prop :=
+  x.1 < y.1 ∨ (x.1 = y.1 ∧ x.2 ≤ y.2)
+
+private def leads (best : Int × Nat) (orders : List (Int × Nat)) : Prop :=
+  best ∈ orders ∧ ∀ x ∈ orders, precedes best x
+
+theorem quoteOnly (best incoming : Int × Nat) (orders : List (Int × Nat))
+    (current : leads best orders) (newer : best.2 < incoming.2) :
+    leads (if incoming.1 < best.1 then incoming else best) (incoming :: orders) := by
+  obtain ⟨resting, first⟩ := current
+  constructor
+  · split <;> simp [resting]
+  · intro order member
+    rcases List.mem_cons.mp member with rfl | prior
+    · unfold precedes
+      split <;> omega
+    · have h := first order prior
+      unfold precedes at *
+      split <;> omega
+
+-- For a buyer each debit is price times lots. For a seller the input contains
+-- just the lot debits of a single instrument. Rejected orders leave no reserve.
+private def openOrders (free : Nat) (book : List Nat) : List Nat → List Nat
+  | [] => book
+  | cost :: rest =>
+    if cost ≤ free then openOrders (free - cost) (cost :: book) rest
+    else openOrders free book rest
+
+private def held : List Nat → Nat
+  | [] => 0
+  | cost :: rest => cost + held rest
+
+private def reserve (free total : Nat) : List Nat → Nat
+  | [] => total
+  | cost :: rest =>
+    if cost ≤ free then reserve (free - cost) (total + cost) rest
+    else reserve free total rest
+
+theorem oneSidedReserve (costs book : List Nat) (free : Nat) :
+    reserve free (held book) costs = held (openOrders free book costs) := by
+  induction costs generalizing free book with
+  | nil => rfl
+  | cons cost rest ih =>
+    simp only [reserve, openOrders]
+    split
+    · rw [← ih, held, Nat.add_comm cost]
+    · exact ih book free
+
 end Regimex.MarketShortcuts
