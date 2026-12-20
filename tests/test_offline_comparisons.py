@@ -299,6 +299,7 @@ def test_label_panel_fingerprints_the_annotator_and_matcher() -> None:
     assert {
         "segmentation.py",
         "trend_fit.py",
+        "trend_partition.py",
         "level_shift.py",
         "directions.py",
         "evaluation.py",

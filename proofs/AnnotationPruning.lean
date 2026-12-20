@@ -1,6 +1,6 @@
 import Lean
 
-/- The line-fit search in segmentation._pieces. Costs are in common rational
+/- The line-fit search in trend_partition.partition_trend. Costs are in common rational
    units, including the rounded prefix costs actually stored by the decoder.
    The proof takes bounds on the floating operations as hypotheses.
 
@@ -22,6 +22,40 @@ import Lean
    both alternatives start at stored prefix costs. -/
 namespace Regimex.AnnotationPruning
 
+private theorem pathIncreases (add : Nat → Nat → Nat) (left : ∀ a b, a ≤ add a b)
+    (penalty cost : Nat) (errors : List Nat) :
+    cost ≤ errors.foldl (fun c e => add (add c e) penalty) cost := by
+  induction errors generalizing cost with
+  | nil => exact Nat.le_refl _
+  | cons e es ih =>
+    exact Nat.le_trans (left cost e) (Nat.le_trans (left _ _) (ih _))
+
+-- A fit from the beginning with cost at most one penalty wins against any
+-- nonempty list of extra cuts. Costs are nonnegative binary64 ranks. The
+-- rounded addition of a nonnegative value cannot reduce either operand.
+theorem directPrefix (add : Nat → Nat → Nat)
+    (left : ∀ a b, a ≤ add a b) (right : ∀ a b, b ≤ add a b)
+    (direct penalty first nextError : Nat) (rest : List Nat)
+    (cheap : direct ≤ penalty) :
+    direct ≤ rest.foldl (fun c e => add (add c e) penalty)
+      (add (add first nextError) penalty) := by
+  exact Nat.le_trans cheap (Nat.le_trans (right _ _) (pathIncreases add left penalty _ rest))
+
+-- If the earliest legal split cannot precede this end, neither can a
+-- later one. Only the direct line can reach this prefix.
+theorem noInteriorCut (earliest limit : Nat)
+    (short : limit ≤ earliest) : ¬∃ i : Nat, earliest ≤ i ∧ i < limit := by
+  omega
+
+-- Every interior end followed by at least one piece can serve as a last
+-- cut with respect to the duration and observation bounds. Its suffix
+-- extends its first such piece. Coverage is still tested separately.
+theorem allInteriorEnds (finish next stop width needed : Nat)
+    (count : Nat → Nat) (later : next ≤ stop) (monotone : count next ≤ count stop)
+    (duration : finish + width ≤ next) (enough : count finish + needed ≤ count next) :
+    finish + width ≤ stop ∧ count finish + needed ≤ count stop := by
+  omega
+
 -- Nonnegative scores are ordered by their binary64 ranks. Extension uses
 -- rounded addition twice, so ordering alone suffices without reassociation.
 -- The direct suffix wins an equal score because it has the earlier last cut.
@@ -33,15 +67,8 @@ theorem terminalSuffix (add : Nat → Nat → Nat)
     : add (add initial suffix) penalty ≤
       add (add (between.foldl (fun c e => add (add c e) penalty)
         (add (add initial firstError) penalty)) lastError) penalty := by
-  have grows (cost : Nat) (errors : List Nat) :
-      cost ≤ errors.foldl (fun c e => add (add c e) penalty) cost := by
-    induction errors generalizing cost with
-    | nil => exact Nat.le_refl _
-    | cons e es ih =>
-      apply Nat.le_trans (nondecreasing cost e)
-      exact Nat.le_trans (nondecreasing _ _) (ih _)
   have first := monotone _ _ _ _ (nondecreasing initial firstError) cheap
-  have middle := Nat.le_trans first (grows _ between)
+  have middle := Nat.le_trans first (pathIncreases add nondecreasing penalty _ between)
   exact monotone _ _ _ _ (Nat.le_trans middle (nondecreasing _ lastError)) (Nat.le_refl _)
 
 -- A line spanning the cut is an admissible line on each side separately.
@@ -60,7 +87,7 @@ theorem permanentCut (cut first later width m nFirst nLater : Nat)
 
 -- For each end, limits[end] is the exclusive bound on starts satisfying
 -- duration and execution count. Passing the test on the largest price
--- balance below that bound lets _pieces omit its separate coverage mask.
+-- balance below that bound lets partition_trend omit its separate coverage mask.
 theorem redundantCoverage (balance : Nat → Int) (limit start finish : Nat)
     (largest : Int) (bound : ∀ s, s < limit → balance s ≤ largest)
     (admissible : start < limit) (check : largest ≤ balance finish) :

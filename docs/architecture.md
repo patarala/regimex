@@ -67,7 +67,7 @@ Paths below are relative to `src/regimex/`.
 | Persistence | `infrastructure/` | Database transactions, migrations, queue and object storage |
 | Workers | `service_worker.py`, `computation_worker.py` | Claim tasks, supervise child processes and recover unfinished work |
 | Administrative jobs | `application/admin_inputs.py`, `application/dataset_generation.py`, `application/admin_computation.py`, `application/admin_results.py` | Check private inputs, generate datasets and references, train or verify models, and check receipts before publication |
-| Scientific code | `model_registry.py`, `backends/`, `directions.py`, `segmentation.py`, `duration_decoder.py`, `evaluation.py` | Restore models, prepare features, decode predictions and measure quality |
+| Scientific code | `model_registry.py`, `backends/`, `directions.py`, `segmentation.py`, `trend_partition.py`, `trend_fit.py`, `duration_decoder.py`, `evaluation.py` | Restore models, prepare features, decode predictions and measure quality |
 | Inputs and artifacts | `exports.py`, `data_catalog.py`, `model_bundles.py`, `analysis_result.py` | Validate exports, dataset membership, model bundles and saved predictions |
 | Generator | `market_sampling.py`, `market.py`, `order_book.py`, `market_journal.py`, `market_export.py` | Draw participant events, settle orders, record optional execution details and export observations |
 | Service reports | `application/report.py`, `application/analysis_comparison.py`, `templates/` | Render a single analysis or compare two completed analyses of the same saved snapshot |

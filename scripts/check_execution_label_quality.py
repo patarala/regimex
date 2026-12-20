@@ -136,6 +136,7 @@ def producer_files():
             "segmentation.py",
             "level_shift.py",
             "trend_fit.py",
+            "trend_partition.py",
             "interval_coverage.py",
             "finite_statistics.py",
             "annotation_plateaus.py",

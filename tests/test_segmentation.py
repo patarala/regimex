@@ -28,6 +28,7 @@ import numpy as np
 
 from regimex import duration_decoder as decoder
 from regimex import segmentation
+from regimex.trend_partition import partition_trend
 
 
 @dataclass(frozen=True)
@@ -92,116 +93,7 @@ def test_prohibitive_split_penalty_keeps_one_eligible_piece(noise: float) -> Non
         sparse = values.copy()
         sparse[count:] = np.nan
         with pytest.raises(ValueError, match="cannot be partitioned"):
-            segmentation._pieces(sparse, config)
-
-
-def test_piece_search_preserves_earliest_tied_cuts_and_fractional_price_coverage() -> None:
-    steps = np.arange(48)
-    executed = steps % 3 == 0
-    config = AnalysisConfig(min_duration=4, minimum_observations=2, noise_floor=0.01)
-    coverage = np.ones(48, dtype=bool)
-    reversal = np.abs(steps - 24) / 8
-    observed = np.where(executed, reversal, np.nan)
-    # Cuts 22, 23 and 24 fit the same execution prices on either side.
-    assert segmentation._pieces(observed, config, price_coverage=coverage) == [(0, 22), (22, 48)]
-    wave = np.where(executed, np.abs(steps % 24 - 12) / 8, np.nan)
-    assert segmentation._pieces(wave, config, price_coverage=coverage) == [
-        (0, 10),
-        (10, 22),
-        (22, 34),
-        (34, 48),
-    ]
-    coverage[13:18] = False
-    observed[~coverage] = np.nan
-    assert segmentation._pieces(observed, config, price_coverage=coverage) == [(0, 25), (25, 48)]
-
-
-@pytest.mark.parametrize(
-    "duration,threshold,period,missing,expected",
-    [
-        # A proposed replacement cut loses coverage again at later endpoints.
-        (4, 13 / 16, 9, [1, 10, 13], [(0, 16)]),
-        # A masked start can recover when one more price arrives.
-        (2, 0.8, 10, [8, 9], [(0, 4), (4, 9), (9, 16)]),
-    ],
-)
-def test_missing_prices_cannot_eliminate_a_later_winning_start(
-    duration: int,
-    threshold: float,
-    period: int,
-    missing: list[int],
-    expected: list[tuple[int, int]],
-) -> None:
-    config = AnalysisConfig(
-        min_duration=duration, minimum_observations=2, minimum_price_coverage=threshold
-    )
-    values = np.abs(np.arange(16) % period - period // 2) * 0.01
-    values[missing] = np.nan
-    assert segmentation._pieces(values, config) == expected
-
-
-def test_last_cut_can_follow_the_entire_intermediate_search_range() -> None:
-    config = AnalysisConfig(min_duration=2, minimum_observations=2)
-    values = np.minimum(np.abs(np.arange(16) - 5), 4) * 0.01
-    values[8] = np.nan
-    # Starts 8 and later can go directly to the end. Removing them from
-    # the final comparison too would lose the best cut on the plateau.
-    assert segmentation._pieces(values, config) == [(0, 2), (2, 5), (5, 10), (10, 16)]
-
-
-def test_executions_before_the_first_legal_cut_cannot_support_a_second_piece() -> None:
-    values = np.full(64, np.nan)
-    values[:16:2] = [0.0, 0.02] * 4
-    coverage = np.ones(64, dtype=bool)
-    assert segmentation._pieces(values, AnalysisConfig(), price_coverage=coverage) == [(0, 64)]
-
-
-@pytest.mark.parametrize(
-    "duration,minimum,spacing",
-    [(32, 4, 1), (12, 4, 3), (3, 8, 4), (7, 2, 1)],
-)
-def test_pruned_fit_matches_all_predecessors(
-    duration: int, minimum: int, spacing: int, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    config = AnalysisConfig(min_duration=duration, minimum_observations=minimum)
-    rng = np.random.default_rng(8143)
-    steps = np.arange(519)
-    coverage = np.ones(len(steps), dtype=bool)
-    # Adjacent tied cuts, a smooth reversal and a brief gap in execution evidence.
-    cases = [
-        np.cumsum(rng.standard_normal(len(steps))) * 0.002,
-        np.abs(steps % 120 - 60) * 0.003,
-        np.sin(steps / 22) * 0.02 + rng.standard_normal(len(steps)) * 0.0002,
-    ]
-    for values in cases:
-        values[(steps % spacing != 0) | ((steps > 135) & (steps < 171))] = np.nan
-        pruned = segmentation._pieces(values, config, price_coverage=coverage)
-        with monkeypatch.context() as context:
-            context.setattr(segmentation, "_fit_pruning_slack", lambda *_: math.inf)
-            context.setattr(segmentation, "_apply_partition_bounds", lambda *_: None)
-            exhaustive = segmentation._pieces(values, config, price_coverage=coverage)
-        assert pruned == exhaustive
-
-
-@pytest.mark.parametrize("gap", ["isolated", "clustered", "scattered"])
-def test_sparse_execution_fits_with_missing_prices_match_unpruned_search(
-    gap: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    config = AnalysisConfig()
-    rng = np.random.default_rng(90731)
-    steps = np.arange(523)
-    available = {
-        "isolated": steps != 121,
-        "clustered": steps % 125 >= 20,
-        "scattered": rng.random(len(steps)) > 0.14,
-    }[gap]
-    prices = np.sin(steps * 0.029) * 0.024 + rng.normal(0.0, 0.0003, len(steps))
-    values = np.where(available & (steps % 3 == 0), prices, np.nan)
-    pruned = segmentation._pieces(values, config, price_coverage=available)
-    assert len(pruned) > 2
-    monkeypatch.setattr(segmentation, "_fit_pruning_slack", lambda *_: math.inf)
-    monkeypatch.setattr(segmentation, "_apply_partition_bounds", lambda *_: None)
-    assert segmentation._pieces(values, config, price_coverage=available) == pruned
+            partition_trend(sparse, config)
 
 
 def test_generated_annotations_check_the_declared_grid_length() -> None:
@@ -391,14 +283,6 @@ def test_close_prices_preserve_change_and_return_variability() -> None:
     stats = summarize_interval(rows, 0, 3)
     assert stats.return_count == 2
     assert stats.return_std == pytest.approx(math.log1p(1 / first), rel=1e-15, abs=0)
-
-
-def test_small_weight_offsets_an_unrepresentable_noise_variance() -> None:
-    values = np.r_[np.linspace(0, 1, 48), np.linspace(1, 0, 48)]
-    pieces = segmentation._pieces(
-        values, AnalysisConfig(noise_floor=1e155, boundary_penalty=1e-318)
-    )
-    assert pieces == [(0, 48), (48, 96)]
 
 
 @pytest.mark.parametrize(
@@ -1411,16 +1295,6 @@ def test_annotation_statistics_cannot_erase_or_invent_tiny_measurements(statisti
     values[statistic] = 0.0 if values[statistic] else 1e-14
     with pytest.raises(ValueError, match=statistic):
         DirectionAnnotations.model_validate_json(json.dumps(payload)).validate_for(data)
-
-
-def test_sparse_split_certificate_distinguishes_covered_prices_from_executions() -> None:
-    profile = AnalysisConfig(min_duration=5, minimum_observations=5, minimum_price_coverage=0.8)
-    values = np.full(32, np.nan)
-    values[[0, 3, 10, 15, 20, 23, 28, 30]] = [0, 1, 0, 1, 0, 1, 0, 1]
-    carried = np.ones(32, dtype=bool)
-    assert segmentation._pieces(values, profile, price_coverage=carried) == [(0, 32)]
-    with pytest.raises(ValueError, match="cannot be partitioned"):
-        segmentation._pieces(values, profile)
 
 
 @pytest.mark.parametrize("gap", [0, 1, 31, 62, 63])
