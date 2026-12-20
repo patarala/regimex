@@ -171,6 +171,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   const archive = createRunArchive({session, apply: setArchived, renderRows,
     compare: ids => navigate(runPath("compare", view, ids))});
   const runsToggle = $("training-runs-toggle");
+  const newRun = $("training-new");
   function runPath(id, filter = view, ids = comparedIds, preparation = null) {
     const query = new URLSearchParams();
     if (filter !== "active") query.set("view", filter);
@@ -780,7 +781,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     const viewChanged = filter !== view;
     const preparationChanged = id === "new" && preparation !== preparationId;
     preparationId = preparation;
-    $("training-new").hidden = id === "new" && !preparationId && submittingDraft !== draftRevision;
+    newRun.hidden = id === "new" && !preparationId && submittingDraft !== draftRevision;
     if (!entering && id === target && preparationChanged) form.selectPreparation(preparation);
     const pairChanged = id === "compare" && ids.join() !== comparedIds.join();
     comparedIds = id === "compare" ? ids : [];
@@ -792,6 +793,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     } else if (id === target && !viewChanged && !pairChanged) return;
     if (entering || viewChanged) {
       view = filter;
+      updateNewRunLink();
       // The same rows can remain mounted when switching between Current and All.
       for (const link of $("training-runs").querySelectorAll("[data-run-id]"))
         link.href = runPath(link.dataset.runId);
@@ -862,13 +864,24 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     }
   }
 
+  function updateNewRunLink() {
+    if (busy) {
+      newRun.removeAttribute("href");
+      newRun.setAttribute("aria-disabled", "true");
+    } else {
+      newRun.href = runPath("new");
+      newRun.removeAttribute("aria-disabled");
+    }
+  }
+
   function lock(locked) {
     busy = locked;
     if (locked) {
       clearTimeout(timer);
       pollRevision++;
     }
-    for (const id of ["training-new", "training-refresh", "training-cancel", "training-copy-run"])
+    updateNewRunLink();
+    for (const id of ["training-refresh", "training-cancel", "training-copy-run"])
       $(id).disabled = locked;
     $("training-evaluate").disabled = $("training-publish").disabled =
       $("training-final-next").disabled = $("training-delete-weights").disabled = locked || pendingDownstream;
@@ -916,11 +929,14 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     editedDraft = false;
     form.discard();
   }
-  $("training-new").addEventListener("click", () => {
+  newRun.addEventListener("click", event => {
+    if (!isPlainLinkClick(event)) return;
+    event.preventDefault();
+    if (busy) return;
     if (submittingDraft === draftRevision) {
       discardDraft();
       if (target === "new") {
-        $("training-new").hidden = !preparationId;
+        newRun.hidden = !preparationId;
         updateSubmissionControls();
         void form.open();
       }
@@ -943,7 +959,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   function draftEdited() {
     submissionStatus();
     draftRevision++;
-    if (target === "new" && !preparationId) $("training-new").hidden = true;
+    if (target === "new" && !preparationId) newRun.hidden = true;
     editedDraft = true;
     updateSubmissionControls();
   }
@@ -982,7 +998,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
         if (draftIsOpen()) submissionStatus();
         if (submittingDraft === revision) {
           submittingDraft = null;
-          if (target === "new" && !preparationId) $("training-new").hidden = true;
+          if (target === "new" && !preparationId) newRun.hidden = true;
         }
         if (opened && target === "new" && session.value === account) showUnconfirmed();
       }

@@ -171,6 +171,12 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
   function markSelectedHistory() {
     for (const record of records.values()) record.markSelected();
   }
+  function focusAnalysis(id) {
+    for (const record of records.values()) {
+      if (record.focusAnalysis(id)) return;
+    }
+    $("history-title").focus();
+  }
   function refreshAfterDeletion(target) {
     if (target.kind === "experiment") {
       historyItems = historyItems.filter(item => item.snapshot_id !== target.id);
@@ -197,5 +203,5 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
     load(historyOffset + HISTORY_PAGE_SIZE),
   );
   return {reset, load, refresh, update: updateHistory,
-    markSelected: markSelectedHistory, refreshAfterDeletion};
+    markSelected: markSelectedHistory, focusAnalysis, refreshAfterDeletion};
 }

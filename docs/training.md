@@ -1,8 +1,9 @@
 # Train and publish a model
 
 You need an administrator token and a running `admin` worker. Open **Training**
-and choose **New run**. To follow a job submitted from a terminal, open the run
-link printed by the command. [Terminal workflows](cli.md#find-a-run-started-in-the-terminal)
+and choose **New run**. Open the link in a new tab to keep another run in view.
+To follow a job submitted from a terminal, open the run link printed by the
+command. [Terminal workflows](cli.md#find-a-run-started-in-the-terminal)
 
 ## Prepare the data
 

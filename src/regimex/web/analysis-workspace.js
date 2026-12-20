@@ -125,7 +125,8 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
   });
 
   return {
-    async show(url) {
+    async show(url, {restoreFocus, newAnalysis} = {}) {
+      const previousId = analysis.current?.id;
       const resumed = setVisible(!document.hidden, url.searchParams.get("analysis"));
       let initialHistory;
       if (!opened) {
@@ -137,7 +138,13 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
         if (Date.now() - lastWorkspaceRead >= NAVIGATION_FRESH_MS) initialHistory = refreshWorkspace(true);
         refreshOnOpen = false;
       }
-      await Promise.all([initialHistory, restoreAnalysis(url, resumed)]);
+      const opening = restoreAnalysis(url, resumed);
+      if (restoreFocus) {
+        if (url.searchParams.has("analysis")) $("analysis-title").focus();
+        else if (newAnalysis) $("upload-title").focus();
+        else if (previousId) history.focusAnalysis(previousId);
+      }
+      await Promise.all([initialHistory, opening]);
       if (isOpen() && analysis.current?.metadata && analysis.current.id === url.searchParams.get("analysis"))
         analysis.updateTitle();
     },

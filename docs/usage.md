@@ -19,11 +19,11 @@ export](../src/regimex/web/mixed-market.json) or
    saves a single JSON file with the experiment, result and report metadata.
    Use the workspace's **Download JSON** for the [command line](cli.md#generate-and-analyze-an-experiment).
 
-The worker continues if you leave the page. Results in **Experiments** have
-links you can copy or open in a separate tab. **Refresh** updates the history,
-published model choices and storage usage. On a phone, the **Experiments** button above the upload
-form takes you to the history. From a result, **New analysis** returns to the
-upload form.
+The worker continues if you leave the page. Copy a result link from
+**Experiments** or open it in a separate tab. On a phone, **Experiments**
+above the upload form takes you to the history. Use **Back** to return to
+the result's row or **New analysis** to go straight to the upload form.
+**Refresh** updates the history, published model choices and storage usage.
 
 If the connection drops during submission, choose **Retry request**.
 After a reload, open **Analyses** in the same tab and account. Once the upload

@@ -4,7 +4,8 @@ from typing import Any
 
 import pytest
 from support.browser import browser as browser
-from support.workspace import BUNDLE, ORIGIN, TrainingAPI
+from support.workspace import BUNDLE, ORIGIN, LiveWorkspace, TrainingAPI
+from support.workspace import live_workspace as live_workspace
 
 
 @pytest.mark.parametrize(("width", "theme"), [(320, "dark"), (1280, "light")])
@@ -55,6 +56,38 @@ def test_workspace_navigation_identifies_the_current_page(
         page.close()
 
 
+def test_new_run_link_keeps_the_view_and_supports_native_tabs(
+    browser: Any, live_workspace: LiveWorkspace
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    context = browser.new_context()
+    origin = live_workspace.origin
+    page = context.new_page()
+    try:
+        page.goto(origin + "/training")
+        new = page.get_by_role("link", name="New run", exact=True)
+        expect(new).to_have_attribute("href", "/training/new")
+        view = page.get_by_role("combobox", name="Run history view")
+        view.select_option("archived")
+        url = "/training/new?view=archived"
+        expect(new).to_have_attribute("href", url)
+        with context.expect_page() as tab:
+            new.click(modifiers=["ControlOrMeta"])
+        expect(tab.value).to_have_url(origin + url)
+        tab.value.bring_to_front()
+        expect(tab.value.get_by_role("heading", name="New training run")).to_be_visible()
+        tab.value.close()
+        expect(page).to_have_url(origin + "/training?view=archived")
+        new.press("Enter")
+        expect(page).to_have_url(origin + url)
+        expect(page.get_by_role("heading", name="New training run")).to_be_focused()
+        page.go_back()
+        expect(new).to_be_visible()
+        expect(view).to_have_value("archived")
+    finally:
+        context.close()
+
+
 def test_reload_recovers_a_deep_link_after_a_module_fails(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     page = browser.new_page()
@@ -96,7 +129,7 @@ def test_workspace_loads_only_the_section_being_used(browser: Any) -> None:
         assert ORIGIN + "/assets/training.js" not in requests
 
         page.get_by_role("link", name="Training", exact=True).click()
-        expect(page.get_by_role("button", name="New run", exact=True)).to_be_visible()
+        expect(page.get_by_role("link", name="New run", exact=True)).to_be_visible()
         assert requests.count(ORIGIN + "/assets/training.js") == 1
         page.go_back()
         expect(page.locator("#upload-model")).to_be_enabled()

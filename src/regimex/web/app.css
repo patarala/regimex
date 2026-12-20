@@ -100,10 +100,10 @@ button:where(:enabled):hover,
   color: var(--ink);
   border-color: var(--border);
 }
-.quiet:where(:enabled):hover {
+.quiet:where(:enabled, :any-link):hover {
   background: var(--hover);
 }
-button:disabled {
+button:disabled, .button[aria-disabled="true"] {
   background: var(--surface);
   border-color: var(--border);
   color: var(--muted);
@@ -565,7 +565,7 @@ p {
 .section-heading > .quiet {
   flex-shrink: 0;
 }
-.heading-actions button, .section-heading > button, .section-heading > .quiet {
+.heading-actions :is(button, .button), .section-heading > :is(button, .button, .quiet) {
   min-height: 34px;
   padding: 5px 10px;
   font-size: 13px;
@@ -1027,6 +1027,8 @@ iframe {
     display: inline-flex;
   }
   .pane-back {
+    align-items: center;
+    min-height: 36px;
     margin-bottom: 16px;
     color: var(--accent);
   }

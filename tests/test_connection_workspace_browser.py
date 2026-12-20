@@ -98,7 +98,7 @@ def test_same_connection_link_retries_failed_read_and_focuses_details(
     page.route(api + "?*", lambda route: route.fulfill(json={"items": [connection]}))
     page.route(detail, read)
     page.route(detail + "/*?*", lambda route: route.fulfill(json={"items": []}))
-    usage = {"used_bytes": 0, "reserved_bytes": 0, "limit_bytes": 1024}
+    usage = {"used_bytes": 0, "reserved_bytes": 0, "limit_bytes": 1024, "available_bytes": 1024}
     page.route(detail + "/storage", lambda route: route.fulfill(json=usage))
     try:
         url = f"{ORIGIN}/connections/{connection_id}"
@@ -339,7 +339,12 @@ def test_concurrent_edits_keep_the_name_and_require_a_fresh_decision(browser: An
             detail: connection,
             detail + "/keys": {"items": []},
             detail + "/events": {"items": []},
-            detail + "/storage": {"used_bytes": 0, "reserved_bytes": 0, "limit_bytes": 1024},
+            detail + "/storage": {
+                "used_bytes": 0,
+                "reserved_bytes": 0,
+                "limit_bytes": 1024,
+                "available_bytes": 1024,
+            },
         }
         route.fulfill(json=responses[path])
 

@@ -297,7 +297,9 @@ function valuesTable(history, metric) {
   details.className = "training-observations";
   details.dataset.metric = metric.field;
   const summary = element("summary", "Values");
-  summary.setAttribute("aria-label", metric.label + " values");
+  const label = metric.label + " values";
+  details.setAttribute("aria-label", label);
+  summary.setAttribute("aria-label", label);
   details.append(summary);
   const table = element("table");
   table.setAttribute("aria-label", metric.label + " by " + history.label.toLowerCase());

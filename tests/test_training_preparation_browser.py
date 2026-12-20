@@ -238,9 +238,9 @@ def test_preparation_restores_simulation_data_after_reload(
             }
             expect(population).to_be_disabled()
             expect(page.get_by_label("Development experiments")).to_have_value("48")
-            page.get_by_role("button", name="New run", exact=True).click()
+            page.get_by_role("link", name="New run", exact=True).click()
             expect(page.get_by_role("heading", name="New training run")).to_be_focused()
-            expect(page.get_by_role("button", name="New run", exact=True)).to_be_hidden()
+            expect(page.get_by_role("link", name="New run", exact=True)).to_be_hidden()
         expect(population).to_have_value("exchange")
         expect(page.get_by_label("Development experiments")).to_have_value("48")
     finally:
@@ -384,7 +384,7 @@ def test_legacy_preparation_cannot_unlock_a_later_selection_from_history(browser
                 "finalSeed": 21,
             },
         )
-        page.get_by_role("button", name="New run", exact=True).click()
+        page.get_by_role("link", name="New run", exact=True).click()
         page.get_by_text("Prepare training data", exact=True).click()
         page.get_by_role("button", name="Resume previous preparation").click()
         use = page.get_by_role("button", name="Use prepared data")
@@ -618,7 +618,7 @@ def test_saved_preparations_clear_between_admin_sessions(browser: Any) -> None:
         page.get_by_label("Access token").fill("second-admin")
         page.get_by_role("button", name="Sign in", exact=True).click()
         page.get_by_role("link", name="Training", exact=True).click()
-        page.get_by_role("button", name="New run", exact=True).click()
+        page.get_by_role("link", name="New run", exact=True).click()
         prepare.click()
         with page.expect_request("**/training-preparations?*"):
             recent.click()

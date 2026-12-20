@@ -47,7 +47,7 @@ def test_admin_trains_evaluates_and_publishes_with_keyboard(browser: Any, width:
         page.goto(ORIGIN)
         page.get_by_role("link", name="Training", exact=True).press("Enter")
         expect(page.get_by_text("No current runs.")).to_be_visible()
-        page.get_by_role("button", name="New run", exact=True).press("Enter")
+        page.get_by_role("link", name="New run", exact=True).press("Enter")
         expect(page.get_by_label("Training labels")).to_have_value("training-labels")
         expect(page.get_by_label("Training labels").locator("option")).to_have_count(1)
         expect(page.get_by_label("Validation labels")).to_have_value("validation-labels")
@@ -1114,7 +1114,7 @@ def test_training_acknowledgement_after_navigation(browser: Any, return_before_a
             page.go_back()
             expect(page).to_have_url(ORIGIN + "/training/" + RUN_ID)
             expect(page.get_by_role("heading", name="Submitted draft")).to_be_visible()
-            page.get_by_role("button", name="New run", exact=True).click()
+            page.get_by_role("link", name="New run", exact=True).click()
             expect(name).to_have_value("")
     finally:
         page.close()
@@ -1265,7 +1265,7 @@ def test_sign_in_can_resume_training_before_the_old_request_finishes(browser: An
         page.get_by_label("Access token").fill("replacement-token")
         page.get_by_role("button", name="Sign in", exact=True).click()
         page.get_by_role("link", name="Training", exact=True).click()
-        page.get_by_role("button", name="New run", exact=True).click()
+        page.get_by_role("link", name="New run", exact=True).click()
 
         resume = page.get_by_role("button", name="Resume submission · Slow acknowledgement")
         expect(resume).to_be_visible()
@@ -1340,7 +1340,7 @@ def test_resuming_previous_request_leaves_an_edited_draft_independent(browser: A
         name.fill("Next draft")
         page.get_by_role("button", name="Resume submission · Original settings").click()
         expect(page).to_have_url(ORIGIN + "/training/" + RUN_ID)
-        page.get_by_role("button", name="New run", exact=True).click()
+        page.get_by_role("link", name="New run", exact=True).click()
         expect(name).to_have_value("Next draft")
         name.fill("Original settings")
         start.click()
@@ -1363,7 +1363,7 @@ def test_training_entry_uses_newest_list_record_and_rechecks_later_selections(br
         expect(page.get_by_role("button", name="Evaluate model")).to_be_enabled()
         assert api.pages.count(f"training-runs/{RUN_ID}") == 0
 
-        page.get_by_role("button", name="New run", exact=True).click()
+        page.get_by_role("link", name="New run", exact=True).click()
         api.run.update(display_name="Updated in another tab", name_revision=1)
         page.locator(f'[data-run-id="{RUN_ID}"]').click()
         expect(page.locator("#training-detail-title")).to_have_text("Updated in another tab")
@@ -1468,7 +1468,7 @@ def test_explicit_new_run_can_use_the_same_settings_as_a_pending_submission(brow
             start.click()
         page.locator("#open-analyses").click()
         page.locator("#open-training").click()
-        page.get_by_role("button", name="New run", exact=True).click()
+        page.get_by_role("link", name="New run", exact=True).click()
         with page.expect_request(lambda r: r.method == "POST"):
             start.click()
         first, second = held
@@ -1492,7 +1492,7 @@ def test_invalid_json_draft_survives_back_forward_until_discarded(browser: Any) 
     page.route(ORIGIN + "/**", api.dispatch)
     try:
         page.goto(ORIGIN + "/training")
-        page.get_by_role("button", name="New run", exact=True).click()
+        page.get_by_role("link", name="New run", exact=True).click()
         name = page.get_by_label("Run name (optional)")
         name.fill("Draft before paste")
         page.get_by_role("button", name="Edit JSON").click()
@@ -1529,7 +1529,7 @@ def test_phone_run_history_collapses_on_selection_and_preserves_keyboard_access(
     page = browser.new_page(viewport={"width": width, "height": 800})
     page.route(ORIGIN + "/**", api.dispatch)
     toggle = page.get_by_role("button", name="Run history", exact=True)
-    new = page.get_by_role("button", name="New run", exact=True)
+    new = page.get_by_role("link", name="New run", exact=True)
     rows = page.locator("#training-runs a[data-run-id]")
     try:
         page.goto(ORIGIN + "/training/new")
@@ -1581,7 +1581,7 @@ def test_delayed_run_load_preserves_the_keyboard_position(browser: Any, open_lis
     try:
         with page.expect_request(request_url):
             page.goto(ORIGIN + path)
-        new = page.get_by_role("button", name="New run", exact=True)
+        new = page.get_by_role("link", name="New run", exact=True)
         new.focus()
         if open_list:
             loading = page.get_by_text("Loading run history…", exact=True)
@@ -1734,7 +1734,7 @@ def test_training_bookmark_survives_an_interrupted_first_read(browser: Any, leav
         expect(page.locator("#training-sync")).to_be_visible()
         assert f"training-runs/{RUN_ID}" not in api.pages
         if leave:
-            page.get_by_role("button", name="New run", exact=True).click()
+            page.get_by_role("link", name="New run", exact=True).click()
             expect(page).to_have_url(f"{ORIGIN}/training/new")
         page.clock.fast_forward(10000)
         if leave:
@@ -2168,7 +2168,7 @@ def test_evaluation_retries_without_resubmitting_and_ignores_old_responses(brows
         with page.expect_request(lambda request: urlsplit(request.url).path == path):
             page.goto(ORIGIN + "/training/" + RUN_ID)
         expect(results.get_by_role("status")).to_have_text("Loading evaluation…")
-        page.get_by_role("button", name="New run", exact=True).click()
+        page.get_by_role("link", name="New run", exact=True).click()
         with page.expect_request(lambda request: urlsplit(request.url).path == path):
             page.go_back()
         expect(results.get_by_role("status")).to_have_text("Storage unavailable.")
@@ -2712,7 +2712,7 @@ def test_leaving_during_reference_loading_keeps_usable_draft_selections(browser:
     held: list[Any] = []
     try:
         page.goto(ORIGIN + "/training")
-        page.get_by_role("button", name="New run", exact=True).click()
+        page.get_by_role("link", name="New run", exact=True).click()
         start = page.get_by_role("button", name="Start training")
         expect(start).to_be_enabled()
         dataset = page.get_by_label("Development dataset")
@@ -2760,7 +2760,7 @@ def test_benchmark_options_follow_the_selected_development_dataset(browser: Any)
     try:
         page.goto(ORIGIN)
         page.get_by_role("link", name="Training", exact=True).click()
-        page.get_by_role("button", name="New run", exact=True).click()
+        page.get_by_role("link", name="New run", exact=True).click()
         dataset = page.get_by_label("Development dataset")
         benchmark = page.get_by_label("Reserved benchmark")
         start = page.get_by_role("button", name="Start training")
@@ -2903,7 +2903,7 @@ def test_saved_baseline_link_reopens_the_regularization_chart(browser: Any) -> N
         page.reload()
         expect(heading).to_be_visible()
         expect(chart).to_be_visible()
-        page.get_by_role("button", name="New run", exact=True).click()
+        page.get_by_role("link", name="New run", exact=True).click()
         expect(page.get_by_role("heading", name="New training run")).to_be_visible()
         page.go_back()
         expect(heading).to_be_visible()
@@ -2919,7 +2919,7 @@ def test_policy_drafts_survive_architecture_changes_and_browser_navigation(brows
     page.route(ORIGIN + "/**", api.dispatch)
     try:
         page.goto(ORIGIN + "/training")
-        page.get_by_role("button", name="New run", exact=True).click()
+        page.get_by_role("link", name="New run", exact=True).click()
         new_run = page.get_by_role("heading", name="New training run")
         expect(new_run).to_be_visible()
         page.get_by_text("Training policy", exact=True).click()
@@ -3103,7 +3103,7 @@ def test_model_size_presets_edit_the_layout_and_identify_saved_runs(browser: Any
     try:
         page.goto(f"{ORIGIN}/training/{RUN_ID}")
         expect(page.locator("#training-detail-title")).to_contain_text("TCN · 135,555 parameters")
-        page.get_by_role("button", name="New run", exact=True).click()
+        page.get_by_role("link", name="New run", exact=True).click()
         size = page.locator("#training-size")
         expect(size.locator("option:checked")).to_have_text("32 channels · 35,011 parameters")
         for field in ("training-architecture", "training-size"):
@@ -3156,7 +3156,7 @@ def test_adaptive_form_edits_forest_settings_and_round_trips_json(browser: Any, 
     )
     try:
         page.goto(ORIGIN + "/training")
-        page.get_by_role("button", name="New run", exact=True).click()
+        page.get_by_role("link", name="New run", exact=True).click()
         expect(page.get_by_label("Architecture")).to_have_value("adaptive")
         trees = page.get_by_label("Number of trees", exact=True)
         depth = page.get_by_label("Maximum tree depth", exact=True)
@@ -3507,7 +3507,7 @@ def test_open_tab_can_enter_lazy_sections_with_previous_module_exports(browser: 
         page.evaluate("window.originalDocument = document")
         page.get_by_role("link", name="Training", exact=True).click()
         expect(page.get_by_text("No current runs.")).to_be_visible()
-        page.get_by_role("button", name="New run", exact=True).click()
+        page.get_by_role("link", name="New run", exact=True).click()
         page.get_by_text("Prepare training data", exact=True).click()
         profile = page.locator("#preparation-profile")
         expect(profile).to_have_value("direction-32/2.2")
@@ -3548,7 +3548,7 @@ def test_leaving_a_training_run_aborts_its_pending_evaluation_download(browser: 
     try:
         page.goto(f"{ORIGIN}/training/{RUN_ID}")
         expect(page.get_by_text("Loading evaluation…", exact=True)).to_be_visible()
-        page.get_by_role("button", name="New run", exact=True).click()
+        page.get_by_role("link", name="New run", exact=True).click()
         expect(page.get_by_role("heading", name="New training run")).to_be_visible()
         assert page.evaluate("window.evaluationSignal.aborted")
     finally:

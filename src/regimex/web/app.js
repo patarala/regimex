@@ -5,7 +5,7 @@ import {createDeletion} from "./deletion.js";
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 const session = createSession({
-  onActivate: restoreLocation,
+  onActivate: signedIn => restoreLocation({signedIn}),
   onReset: () => {
     navigationRevision++;
     screen = null;
@@ -31,10 +31,10 @@ let analyses, integrations, training;
 let screen = null, lastLocation = null;
 let navigationRevision = 0;
 
-function navigate(path, replace = false) {
+function navigate(path, replace = false, state = null) {
   const url = new URL(path, location.href);
   if (url.href !== location.href) {
-    const state = url.pathname === "/" ? null : reportTabState(new URL($("open-analyses").href, url));
+    if (url.pathname !== "/") state = reportTabState(new URL($("open-analyses").href, url));
     window.history[replace ? "replaceState" : "pushState"](state, "", url);
   }
   return restoreLocation();
@@ -65,6 +65,8 @@ function restoreBookmark(url) {
 
 function saveReportLocation(url, replace) {
   if (url.href === location.href) return;
+  if (!replace && window.history.state?.newAnalysis)
+    window.history.replaceState(null, "", location.href);
   window.history[replace ? "replaceState" : "pushState"](null, "", url);
   lastLocation = url.href;
   $("open-analyses").href = url.href;
@@ -109,7 +111,7 @@ function canonicalLocation(url) {
   return url;
 }
 
-async function restoreLocation(signedIn = false) {
+async function restoreLocation({signedIn = false, fromHistory = false} = {}) {
   let url = canonicalLocation(restoreBookmark(new URL(location.href)));
   if (!session.value || lastLocation === url.href) return;
   const match = /^\/(training|connections)(?:\/([^/]+))?$/.exec(url.pathname);
@@ -199,7 +201,10 @@ async function restoreLocation(signedIn = false) {
   $("workspace").hidden = false;
   if ((previous && previous !== section) || (signedIn === true && document.activeElement === document.body))
     heading.focus();
-  await analyses.show(url);
+  await analyses.show(url, {
+    restoreFocus: fromHistory && previous === section,
+    newAnalysis: window.history.state?.newAnalysis === true,
+  });
 }
 
 window.addEventListener("click", event => {
@@ -209,8 +214,21 @@ window.addEventListener("click", event => {
   event.preventDefault();
   void navigate(link.href);
 });
-window.addEventListener("popstate", restoreLocation);
-window.addEventListener("hashchange", restoreLocation);
+window.addEventListener("popstate", () => {
+  const previous = document.activeElement;
+  const opening = restoreLocation({fromHistory: true});
+  const focused = document.activeElement;
+  // Browsers restore the old scroll position after popstate, even if a panel
+  // disappeared. Reveal the new focus without moving it again after a slow read.
+  if (focused && focused !== previous && focused !== document.body) {
+    requestAnimationFrame(() => {
+      if (document.activeElement === focused)
+        focused.scrollIntoView({block: "nearest", inline: "nearest"});
+    });
+  }
+  return opening;
+});
+window.addEventListener("hashchange", () => restoreLocation());
 // Headings receive focus on route changes. Mark them visually when navigating by keyboard.
 window.addEventListener("keydown", event => {
   if (event.key === "Tab") document.documentElement.setAttribute("data-keyboard-navigation", "");
@@ -238,9 +256,12 @@ $("skip-link").addEventListener("click", event => {
   $("main-content").focus();
 });
 $("analysis-history-jump").addEventListener("click", () => $("history-title").focus());
-$("analysis-new").addEventListener("click", async () => {
+$("analysis-new").addEventListener("click", event => {
+  if (!isPlainLinkClick(event)) return;
+  event.preventDefault();
   analyses?.clearSelection();
-  await navigate("/");
+  // The list and the upload form share a URL. Forward should reopen the form.
+  void navigate("/", false, {newAnalysis: true});
   if (screen === "analyses") $("upload-title").focus();
 });
 void session.start();

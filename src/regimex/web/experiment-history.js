@@ -47,12 +47,15 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   const labels = new Map();
   const node = element("li", "history-experiment");
   node.dataset.snapshotId = value.snapshot_id;
+  let openedFromRuns = false;
   function analysisLink(className) {
     const link = element("a", className);
     link.addEventListener("click", event => {
       if (!link.dataset.analysisId || !isPlainLinkClick(event)) return;
       event.preventDefault();
-      if (isActive()) return openAnalysis(link.dataset.analysisId);
+      if (!isActive()) return;
+      openedFromRuns = link !== latest;
+      return openAnalysis(link.dataset.analysisId);
     });
     return link;
   }
@@ -112,6 +115,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   expand.setAttribute("aria-controls", runs.id);
   expand.setAttribute("aria-expanded", "false");
   const list = element("ul", "experiment-run-list");
+  const runLinks = new Map();
   const runStatus = element("p", "hint");
   runStatus.setAttribute("role", "status");
   const pages = element("div", "experiment-tools experiment-run-pages");
@@ -186,10 +190,16 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     markSelected();
   }
   function markSelected() {
-    for (const entry of [latest, ...list.children].map((item) => item === latest ? item : item.children[1])) {
+    for (const entry of [latest, ...runLinks.values()]) {
       if (entry.dataset.analysisId === getSelection()?.id) entry.setAttribute("aria-current", "true");
       else entry.removeAttribute("aria-current");
     }
+  }
+  function focusAnalysis(id) {
+    const expanded = runs.hidden ? null : runLinks.get(id);
+    const link = latest.dataset.analysisId === id && !(openedFromRuns && expanded) ? latest : expanded;
+    link?.focus();
+    return Boolean(link);
   }
   function updateComparison() {
     compare.disabled = selected.size !== 2;
@@ -221,6 +231,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       label.suffix = peers.length > 1 ? " #" + shortRecordId(id, peers.map(([key]) => key)) : "";
     }
     list.replaceChildren();
+    runLinks.clear();
     items.forEach((item) => {
       const row = element("li", "experiment-run");
       const {model, date, suffix} = labels.get(item.analysis_id);
@@ -237,6 +248,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
         updateComparison();
       });
       const entry = analysisLink("history-entry");
+      runLinks.set(item.analysis_id, entry);
       linkToAnalysis(entry, item.analysis_id);
       const stamp = element("span", "history-run");
       stamp.append(element("time", "", date));
@@ -430,5 +442,5 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     renderRuns();
   }
   return {node, update, get experiment() { return value; }, labelExperiment, observe, markSelected,
-    refreshRuns, forgetAnalysis, stopReading};
+    focusAnalysis, refreshRuns, forgetAnalysis, stopReading};
 }
