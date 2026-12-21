@@ -9,7 +9,7 @@ from regimex.contracts import Observation
 from regimex.data_catalog import SnapshotGrid, analysis_profile_hash
 from regimex.directions import AnalysisConfig, DirectionAnnotations, observation_blocks
 from regimex.exports import ExportPayloadV2, ExportV2, parse_export_v2, seal_export
-from regimex.observation_availability import known_no_executions
+from regimex.observation_availability import availability_masks, known_no_executions
 
 pytest.importorskip("numpy")
 
@@ -105,6 +105,45 @@ def test_plain_observations_recognize_zero_volume_without_export_states() -> Non
     assert observation_blocks(rows, AnalysisConfig()) == ((0, 32, "no_trades"),)
     unknown = rows[0].model_copy(update={"trade_volume": None})
     assert not known_no_executions(unknown)
+
+
+def test_execution_totals_and_missing_prices_give_independent_masks() -> None:
+    sample = inactive_export(count=1, volume=1.0, state="observed").observations[0]
+    rows = tuple(
+        type(sample).model_validate(
+            {
+                **sample.model_dump(),
+                "step": step,
+                "trade_count": count,
+                "trade_volume": volume,
+                "price_state": state,
+                "last_price": price,
+            }
+        )
+        for step, (count, volume, state, price) in enumerate(
+            (
+                (1, None, "unknown", None),
+                (None, 0.0, "carried", 100.0),
+                (None, None, "no_execution", None),
+                (None, 1.0, "observed", 100.0),
+                (0, None, "unknown", None),
+                (None, None, "unknown", None),
+            )
+        )
+    )
+    missing = bytes([1, 0, 1, 0, 1, 1])
+    assert availability_masks(rows, counts_only=False) == (bytes([0, 1, 1, 0, 1, 0]), missing)
+    assert availability_masks(rows, counts_only=True) == (bytes([0, 0, 0, 0, 1, 0]), missing)
+
+
+def test_entirely_inactive_series_still_requires_a_complete_grid() -> None:
+    rows = inactive_export(count=0, volume=0.0, state="carried").observations
+    with pytest.raises(ValueError, match="empty"):
+        observation_blocks((), AnalysisConfig())
+    for changed in ({"instrument_id": "other"}, {"step": 0}):
+        broken = (*rows[:-1], rows[-1].model_copy(update=changed))
+        with pytest.raises(ValueError, match="complete ordered instrument"):
+            observation_blocks(broken, AnalysisConfig())
 
 
 def test_short_inactivity_stays_inside_observed_intervals() -> None:

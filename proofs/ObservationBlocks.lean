@@ -6,6 +6,27 @@ import Lean
    Block boundaries and floating-point feature calculations are outside the model. -/
 namespace Regimex.ExecutionFlags
 
+-- Each optional Boolean says whether a reported total is zero. Observation
+-- rejects a positive count with zero volume, and ExportObservation rejects
+-- carried or no-execution states when either total is positive.
+theorem firstKnownTotal (count volume : Option Bool) (paused : Bool)
+    (agree : count = some false → volume ≠ some true)
+    (countState : count = some false → paused = false)
+    (volumeState : volume = some false → paused = false) :
+    count.getD (volume.getD paused) =
+      (count == some true || volume == some true || paused) := by
+  cases count with
+  | none =>
+    cases volume with
+    | none => rfl
+    | some zero => cases zero <;> simp_all
+  | some zero =>
+    cases zero
+    · cases volume with
+      | none => simp_all
+      | some v => cases v <;> simp_all
+    · rfl
+
 private theorem dropMap (f : α → β) (n : Nat) (xs : List α) :
     (xs.map f).drop n = (xs.drop n).map f := by
   induction n generalizing xs with

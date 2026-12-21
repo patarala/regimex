@@ -11,7 +11,7 @@ from pydantic import Field, JsonValue, model_validator
 
 from regimex.contracts import MAX_STEPS, Identifier, Instrument, Observation, StrictModel
 from regimex.finite_statistics import population_std
-from regimex.observation_availability import known_no_executions
+from regimex.observation_availability import availability_masks
 
 type AutomaticPolicy = Literal[
     "retrospective-directions/3.0",
@@ -333,28 +333,17 @@ def observation_availability(
     observations: tuple[Observation, ...], config: AnalysisConfig
 ) -> ObservationAvailability:
     """Return availability blocks and the per-step no-execution evidence, when collected."""
-    if not observations:
-        raise ValueError("an instrument sequence must not be empty")
-    instrument_id = observations[0].instrument_id
-    if any(
-        row.instrument_id != instrument_id or row.step != i for i, row in enumerate(observations)
-    ):
-        raise ValueError("observations must be one complete ordered instrument sequence")
     size = len(observations)
-    no_trades = (
-        bytes(row.trade_count == 0 for row in observations)
-        if config.version == "2.0"
-        else bytes(known_no_executions(row) for row in observations)
-    )
-    if config.version != "2.0" and b"\x00" not in no_trades:
+    counts_only = config.version == "2.0"
+    no_trades, missing = availability_masks(observations, counts_only=counts_only)
+    if not counts_only and b"\x00" not in no_trades:
         # A full trading pause overrides missing prices on every step since 2.1.
         return ObservationAvailability(((0, size, "no_trades"),), no_trades)
-    missing = bytes(row.last_price is None for row in observations)
     rules: list[tuple[bytes, Literal["no_trades", "insufficient_data"]]] = [
         (no_trades, "no_trades"),
         (missing, "insufficient_data"),
     ]
-    if config.version != "2.0":
+    if not counts_only:
         # Since 2.1 a known pause takes precedence when its prices are also missing.
         rules.reverse()
     statuses: list[IntervalStatus] = ["observed"] * size
@@ -389,7 +378,7 @@ def observation_availability(
             result.append((start, stop, status))
     # Version 2.0 blocks were based on trade counts alone. That mask cannot
     # stand in for the broader execution evidence used by a fitted model.
-    return ObservationAvailability(tuple(result), None if config.version == "2.0" else no_trades)
+    return ObservationAvailability(tuple(result), None if counts_only else no_trades)
 
 
 def _validate_interval_availability(
