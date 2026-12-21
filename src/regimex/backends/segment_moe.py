@@ -19,6 +19,7 @@ from regimex.backends.epoch_history import (
     ValidationRecord,
     validate_epoch_selection,
 )
+from regimex.backends.neural_checkpoint import NeuralRecovery
 from regimex.backends.neural_training import NeuralTraining
 from regimex.backends.segment_moe_features import (
     CURRENT_SEGMENT_FEATURES,
@@ -66,7 +67,6 @@ from regimex.probabilities import probabilities_valid
 from regimex.resource_limits import ResourceBudgetExceeded
 from regimex.storage import content_hash, digest, output_directory, write_json
 from regimex.torch_runtime import configure_torch_threads
-from regimex.training_recovery import TrainingRecovery
 
 VERSION = SEGMENT_MOE_VERSION
 PREPROCESSING = "segment-moe-block-standardization/1.0"
@@ -358,7 +358,7 @@ def _select_checkpoint(
     on_history: HistoryCallback | None,
     on_repeat_end: Callable[[RepeatOutcome], None],
     check_budget: Callable[[], None],
-    recovery: TrainingRecovery | None = None,
+    recovery: NeuralRecovery | None = None,
 ) -> tuple[list[dict[str, JsonValue]], _Checkpoint]:
     fit = NeuralTraining(policy, recovery, on_history, on_repeat_end)
     with torch.random.fork_rng(devices=[]):
@@ -426,8 +426,13 @@ class SegmentMoEBackend:
             if time.monotonic() >= deadline:
                 raise ResourceBudgetExceeded("Segment MoE exceeded the training time budget")
 
-        train = SegmentTable.prepare(training.observations, analysis, check_budget)
-        valid = SegmentTable.prepare(validation, analysis, check_budget)
+        feature_version = CURRENT_SEGMENT_FEATURES
+        train = SegmentTable.prepare(
+            training.observations, analysis, check_budget, feature_version=feature_version
+        )
+        valid = SegmentTable.prepare(
+            validation, analysis, check_budget, feature_version=feature_version
+        )
         if not len(train.spans):
             raise ValueError("no observable training segments")
         scale = BlockScale.fit(train.blocks)
@@ -444,7 +449,7 @@ class SegmentMoEBackend:
             policy=policy,
             evaluator=evaluator,
             on_history=training.on_history,
-            recovery=training.recovery,
+            recovery=NeuralRecovery.bind(training.recovery, feature_version),
             on_repeat_end=outcomes.append,
             check_budget=check_budget,
         )
@@ -460,7 +465,9 @@ class SegmentMoEBackend:
             analysis=analysis,
             environment=environment,
         )
-        predictor = SegmentMoEPredictor(checkpoint.model.requires_grad_(False), scale, config)
+        predictor = SegmentMoEPredictor(
+            checkpoint.model.requires_grad_(False), scale, config, feature_version
+        )
         return FitResult(
             predictor,
             tuple(history),

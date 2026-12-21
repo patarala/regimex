@@ -14,6 +14,7 @@ from regimex.backends.epoch_history import EpochRecord
 from regimex.backends.neural_checkpoint import (
     History,
     Models,
+    NeuralRecovery,
     Optimizers,
     SavedTraining,
     Weights,
@@ -24,7 +25,6 @@ from regimex.backends.tcn_update_records import UpdateRecord
 from regimex.model_bundles import RepeatOutcome, RepeatStopReason
 from regimex.model_contracts import HistoryCallback
 from regimex.model_registry import FixedUpdatePolicy, TrainingPolicy
-from regimex.training_recovery import TrainingRecovery
 
 _LOG = logging.getLogger("regimex.training")
 type Policy = TrainingPolicy | FixedUpdatePolicy
@@ -77,7 +77,7 @@ class NeuralTraining:
     def __init__(
         self,
         policy: Policy,
-        recovery: TrainingRecovery | None,
+        recovery: NeuralRecovery | None,
         on_history: HistoryCallback | None,
         on_repeat_end: Callable[[RepeatOutcome], None] | None,
     ) -> None:
@@ -96,18 +96,19 @@ class NeuralTraining:
     def _load(self) -> None:
         if self.recovery is None:
             return
-        data = self.recovery.load()
+        self.recovery.store.restored_steps = 0
+        data = self.recovery.store.load()
         if data is None:
             return
         try:
-            saved = decode(data, self.models)
+            saved = decode(data, self.models, feature_version=self.recovery.feature_version)
             _check_prefix(saved, self.policy)
         except ValueError, RuntimeError, TypeError, KeyError, OverflowError:
             _LOG.warning("Ignoring an invalid neural training checkpoint")
             return
         self._saved = saved
         self._best = saved.best
-        self.recovery.restored_steps = len(saved.history)
+        self.recovery.store.restored_steps = len(saved.history)
 
     def start(self, seed: int, rng: np.random.Generator, *models: nn.Module) -> Optimizers:
         self.seed = seed
@@ -148,7 +149,7 @@ class NeuralTraining:
             self._pass_state = dict(self.rng.bit_generator.state)
 
     def _save(self) -> None:
-        if self.recovery is None or not self.recovery.due():
+        if self.recovery is None or not self.recovery.store.due():
             return
         try:
             data = encode(
@@ -157,12 +158,13 @@ class NeuralTraining:
                 self._best,
                 self.history,
                 self._pass_state or dict(self.rng.bit_generator.state),
+                feature_version=self.recovery.feature_version,
             )
         except ValueError:
             _LOG.warning("Training state cannot be checkpointed within the recovery limits")
             self.recovery = None
             return
-        self.recovery.save(data)
+        self.recovery.store.save(data)
 
     def record(self, row: dict[str, JsonValue], *, replay: bool = False) -> None:
         self.step += 1

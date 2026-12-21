@@ -13,6 +13,7 @@ import numpy as np
 import torch
 from pydantic import JsonValue
 
+from regimex.backends.neural_checkpoint import NeuralRecovery
 from regimex.backends.neural_training import NeuralTraining
 from regimex.backends.routed_experts import (
     ExpertPreprocessing,
@@ -263,7 +264,8 @@ def fit(
     )
     best_forest: UtilityForest | None = None
     outcomes: list[RepeatOutcome] = []
-    search = NeuralTraining(policy, training.recovery, training.on_history, outcomes.append)
+    recovery = NeuralRecovery.bind(training.recovery, feature_version)
+    search = NeuralTraining(policy, recovery, training.on_history, outcomes.append)
     for seed in policy.seeds:
         torch.default_generator.manual_seed(seed)
         rng = np.random.default_rng(seed)

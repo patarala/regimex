@@ -18,6 +18,7 @@ from torch import Tensor, nn
 
 from regimex.backends import TCN_VERSION
 from regimex.backends.epoch_history import HistoryRecord, ValidationRecord, validate_epoch_selection
+from regimex.backends.neural_checkpoint import NeuralRecovery
 from regimex.backends.tcn_layout import state_shapes, trainable_parameter_count
 from regimex.backends.tcn_update_records import (
     UpdateHistoryRecord,
@@ -215,6 +216,13 @@ def _feature_versions(parameters: TCNParameters) -> tuple[str, str, str]:
             SIDE_SLOPE_FEATURE_VERSION,
         )
     return LEGACY_FEATURE_VERSION, PREVIOUS_FEATURE_VERSION, FEATURE_VERSION
+
+
+def _fitted_feature_version(parameters: TCNParameters, preprocessing: TemporalPreprocessor) -> str:
+    original, centered, current = _feature_versions(parameters)
+    if preprocessing.legacy_regression:
+        return original
+    return centered if preprocessing.legacy_prices else current
 
 
 def _state_bytes(parameters: TCNParameters) -> int:
@@ -504,6 +512,9 @@ class TCNBackend:
             validation, preprocessing, side_slopes=parameters.side_slopes, check_budget=check_budget
         )
         check_budget()
+        recovery = NeuralRecovery.bind(
+            training.recovery, _fitted_feature_version(parameters, preprocessing)
+        )
         outcomes: list[RepeatOutcome] = []
         if isinstance(policy, FixedUpdatePolicy):
             model, history, selected_seed = fit_tcn_updates(
@@ -516,7 +527,7 @@ class TCNBackend:
                 scorer=evaluator,
                 check_budget=check_budget,
                 on_history=training.on_history,
-                recovery=training.recovery,
+                recovery=recovery,
                 on_repeat_end=outcomes.append,
             )
         else:
@@ -530,7 +541,7 @@ class TCNBackend:
                 scorer=evaluator,
                 check_budget=check_budget,
                 on_history=training.on_history,
-                recovery=training.recovery,
+                recovery=recovery,
                 on_repeat_end=outcomes.append,
             )
         check_budget()
@@ -668,12 +679,6 @@ class TCNBackend:
                 )
                 for role, name in _MEMBERS.items()
             )
-            original, centered, current = _feature_versions(configuration.parameters)
-            feature_version = current
-            if predictor.preprocessor.legacy_regression:
-                feature_version = original
-            elif predictor.preprocessor.legacy_prices:
-                feature_version = centered
             manifest = ModelBundle(
                 bundle_version="1.0",
                 model_version_id=provenance.model_version_id,
@@ -681,7 +686,9 @@ class TCNBackend:
                 implementation_version=self.implementation_version,
                 interface_version="1.0",
                 observation_version="2.1",
-                feature_version=feature_version,
+                feature_version=_fitted_feature_version(
+                    configuration.parameters, predictor.preprocessor
+                ),
                 preprocessing_version=PREPROCESSING_VERSION,
                 decoder_version=analysis.decoder_version,
                 analysis_profile=provenance.analysis_profile,

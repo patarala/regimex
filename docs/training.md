@@ -93,12 +93,14 @@ diagnostics.
 If a worker stops during a neural fit, the service can retry on another
 worker. TCN, Segment MoE and Routed TCN + Segment MoE restore the latest
 compatible [training checkpoint](architecture.md#where-to-find-the-code).
+A change to the worker version or the model's input features starts the fit
+from scratch, even if the network has the same number of parameters.
 **Run details and settings → Restored progress** shows how many completed
 epochs or updates the successful attempt reused across all repeats.
 **Final attempt fit time** excludes earlier attempts. Use **With worker** for
 the total. A fit that exceeds the [checkpoint size or scratch allowance](storage.md#backup-and-restore)
-can still train without saving new checkpoints. If no checkpoint is available, or if you run a forest or logistic
-baseline, a retry starts from scratch. Cancelling a run discards its checkpoint.
+can still train without saving new checkpoints. Forest and logistic baseline
+fits always restart. Cancelling a run discards its checkpoint.
 
 | Architecture | What to look for during training |
 | --- | --- |

@@ -7,6 +7,7 @@ import torch
 from pydantic import JsonValue
 from torch import nn
 
+from regimex.backends.neural_checkpoint import NeuralRecovery
 from regimex.backends.neural_training import NeuralTraining
 from regimex.backends.tcn_update_records import UpdateRecord
 from regimex.features import IntArray
@@ -23,7 +24,6 @@ from regimex.temporal import (
     train_batch,
 )
 from regimex.torch_runtime import configure_torch_threads
-from regimex.training_recovery import TrainingRecovery
 
 
 def fit_tcn_updates(
@@ -38,7 +38,7 @@ def fit_tcn_updates(
     check_budget: Callable[[], None] | None = None,
     on_history: HistoryCallback | None = None,
     on_repeat_end: Callable[[RepeatOutcome], None] | None = None,
-    recovery: TrainingRecovery | None = None,
+    recovery: NeuralRecovery | None = None,
 ) -> tuple[TCNClassifier, list[dict[str, JsonValue]], int]:
     def build(features: int) -> TCNClassifier:
         return TCNClassifier(
@@ -77,7 +77,7 @@ def fit_temporal_updates[Network: nn.Module](
     check_budget: Callable[[], None] | None = None,
     on_history: HistoryCallback | None = None,
     on_repeat_end: Callable[[RepeatOutcome], None] | None = None,
-    recovery: TrainingRecovery | None = None,
+    recovery: NeuralRecovery | None = None,
 ) -> tuple[Network, list[dict[str, JsonValue]], int]:
     """Use the same batches, loss and validation selection for each sequence classifier."""
     require_prepared_inputs(training)

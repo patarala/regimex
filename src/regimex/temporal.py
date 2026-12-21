@@ -12,6 +12,7 @@ from pydantic import JsonValue
 from torch import Tensor, nn
 from torch.nn import functional as functional
 
+from regimex.backends.neural_checkpoint import NeuralRecovery
 from regimex.backends.neural_training import NeuralTraining
 from regimex.backends.tcn_layout import (
     CONTEXT_SIZES as CONTEXT_SIZES,
@@ -37,7 +38,6 @@ from regimex.prediction_inputs import (
     require_raw_inputs,
 )
 from regimex.torch_runtime import configure_torch_threads
-from regimex.training_recovery import TrainingRecovery
 
 Scorer = SelectionEvaluator
 
@@ -563,7 +563,7 @@ def fit_tcn(
     check_budget: Callable[[], None] | None = None,
     on_history: HistoryCallback | None = None,
     on_repeat_end: Callable[[RepeatOutcome], None] | None = None,
-    recovery: TrainingRecovery | None = None,
+    recovery: NeuralRecovery | None = None,
 ) -> tuple[TCNClassifier, list[dict[str, JsonValue]], int]:
     """Fit saved numeric inputs with supervision kept outside prediction data."""
     require_prepared_inputs(training)

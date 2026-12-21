@@ -156,6 +156,104 @@ def test_retry_preserves_dropout_shuffling_early_stopping_and_selected_weights(
                 torch.testing.assert_close(tensor, ledger[key], rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("fixed_updates", [False, True])
+def test_tcn_retry_restarts_when_only_the_price_transform_changes(fixed_updates: bool) -> None:
+    from test_tcn_backend import inputs
+
+    from regimex.backends.tcn import TCNBackend
+    from regimex.model_contracts import FitResult, TrainingInputs
+
+    state = MemoryCheckpoint(stop_at=1)
+    train = TrainingInputs(
+        inputs("train", (48, 48)),
+        np.tile(np.repeat(np.arange(3, dtype=np.int64), 16), 2),
+        recovery=state,
+    )
+    validation = inputs("validation", (48,))
+    policy = (
+        FixedUpdatePolicy(seeds=(11,), updates=2, validation_updates=(1, 2), batch_size=1)
+        if fixed_updates
+        else TrainingPolicy(optimizer="adamw", epochs=2, seeds=(11,))
+    )
+
+    def run(*, legacy: bool) -> FitResult:
+        return TCNBackend().fit(
+            train,
+            validation,
+            parameters=TCNParameters(channels=4),
+            policy=policy,
+            analysis=AnalysisConfig(),
+            runtime=TrainingRuntime(threads=1),
+            legacy_prices=legacy,
+            evaluator=lambda _: 0.9 if legacy else 0.5,
+        )
+
+    with pytest.raises(WorkerExit):
+        run(legacy=True)
+    assert state.data is not None
+    actual = run(legacy=False)
+    assert state.restored_steps == 0
+    assert [row["validation_segment_macro_f1"] for row in actual.history] == [0.5, 0.5]
+
+
+@pytest.mark.parametrize("routed", [False, True])
+def test_retry_discards_scores_from_before_an_execution_grid_upgrade(routed: bool) -> None:
+    from contextlib import AbstractContextManager
+
+    from test_tcn_backend import inputs
+
+    from regimex.backends import segment_moe
+    from regimex.backends.segment_moe_features import SegmentFeatureVersion
+    from regimex.model_contracts import FitResult, ModelBackend, TrainingInputs
+
+    state = MemoryCheckpoint(stop_at=1)
+    train = TrainingInputs(
+        inputs("train", (48,) * 8),
+        np.tile(np.repeat(np.arange(3, dtype=np.int64), 16), 8),
+        group_ids=tuple(str(i // 2) for i in range(8)),
+        recovery=state,
+    )
+    validation = inputs("validation", (48, 48))
+    backend: ModelBackend
+    parameters: SegmentMoEParameters | RoutedExpertsParameters
+    previous: AbstractContextManager[object]
+    if routed:
+        pytest.importorskip("sklearn")
+        from regimex.backends import routed_training
+        from regimex.backends.routed_experts import RoutedExpertsBackend
+        from regimex.backends.routed_forest import RoutedFeatureVersion
+
+        backend = RoutedExpertsBackend()
+        parameters = RoutedExpertsParameters(trees=3, min_samples_leaf=1)
+        previous = patch.object(
+            routed_training, "CURRENT_ROUTED_FEATURES", RoutedFeatureVersion.EXECUTION_SUPPORT
+        )
+    else:
+        backend = segment_moe.SegmentMoEBackend()
+        parameters = SegmentMoEParameters(hidden_width=8)
+        previous = patch.object(
+            segment_moe, "CURRENT_SEGMENT_FEATURES", SegmentFeatureVersion.PENALIZED_SHIFT
+        )
+
+    def run(score: float) -> FitResult:
+        return backend.fit(
+            train,
+            validation,
+            parameters=parameters,
+            policy=TrainingPolicy(optimizer="adamw", epochs=2, seeds=(11,)),
+            analysis=AnalysisConfig(),
+            runtime=TrainingRuntime(threads=1),
+            evaluator=lambda _: score,
+        )
+
+    with previous, pytest.raises(WorkerExit):
+        run(0.9)
+    assert state.data is not None
+    actual = run(0.5)
+    assert state.restored_steps == 0
+    assert [row["validation_segment_macro_f1"] for row in actual.history] == [0.5, 0.5]
+
+
 def test_checkpoint_files_are_atomic_bound_and_retry_after_lost_acknowledgement(
     tmp_path: Path,
 ) -> None:
@@ -201,11 +299,12 @@ def test_checkpoint_files_are_atomic_bound_and_retry_after_lost_acknowledgement(
 
 
 def test_incompatible_or_truncated_state_restarts_before_replaying_any_rows() -> None:
+    from regimex.backends.neural_checkpoint import NeuralRecovery
     from regimex.backends.neural_training import NeuralTraining
 
     policy = TrainingPolicy(optimizer="adamw", epochs=3, seeds=(11,))
     state = MemoryCheckpoint(0)
-    search = NeuralTraining(policy, state, None, None)
+    search = NeuralTraining(policy, NeuralRecovery(state, "fixture/1"), None, None)
     model = torch.nn.Linear(4, 3)
     search.start(11, np.random.default_rng(11), model)
     search.record(
@@ -222,7 +321,7 @@ def test_incompatible_or_truncated_state_restarts_before_replaying_any_rows() ->
     ]:
         retry = MemoryCheckpoint(0, data=checkpoint)
         history: list[dict[str, JsonValue]] = []
-        recovery = NeuralTraining(policy, retry, history.append, None)
+        recovery = NeuralTraining(policy, NeuralRecovery(retry, "fixture/1"), history.append, None)
         fresh = torch.nn.Linear(width, 3)
         expected = fresh.weight.detach().clone()
         rng = torch.random.get_rng_state()
