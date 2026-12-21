@@ -60,7 +60,12 @@ from regimex.infrastructure.evaluation_records import (
     read_evaluation,
     read_report_object,
 )
-from regimex.infrastructure.history_search import search_query, search_text, training_identifiers
+from regimex.infrastructure.history_search import (
+    matching_architectures,
+    search_query,
+    search_text,
+    training_identifiers,
+)
 from regimex.infrastructure.intake_repository import IntakeReceipts, IntakeRequest
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.infrastructure.training_metrics import read_training_metrics, store_training_metrics
@@ -1010,11 +1015,15 @@ class AdminRepository:
             elif archive == "archived":
                 query += " AND t.archived_at IS NOT NULL"
             if search:
-                query += (
-                    " AND strpos(concat_ws(' ',t.display_name_search,t.identifiers_search,"
+                match = (
+                    "strpos(concat_ws(' ',t.display_name_search,t.identifiers_search,"
                     "t.operation_id::text),%s)>0"
                 )
                 values.append(search)
+                if architectures := matching_architectures(search):
+                    match += " OR r.request->>'architecture_id'=ANY(%s)"
+                    values.append(architectures)
+                query += " AND (" + match + ")"
             if training is not None:
                 query += (
                     " AND r.operation_id IN (SELECT operation_id FROM regimex_evaluation_requests "

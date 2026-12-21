@@ -1463,6 +1463,33 @@ def test_search_migration_preserves_existing_runs_and_provisioned_connections(
     assert connections.list(operator, q="DESK") == (connection,)
 
 
+def test_training_search_matches_architecture_picker_and_compact_run_names(
+    repository: AdminRepository,
+) -> None:
+    owner = principal()
+    _, spec = ready_training(repository)
+    architectures = ("adaptive", "baseline", "tcn", "segment-moe", "routed-experts")
+    for index, architecture in enumerate(architectures):
+        version = f"experiment-{index}"
+        repository.submit(
+            owner,
+            spec.model_copy(update={"architecture_id": architecture, "model_version_id": version}),
+            idempotency_key=version,
+        )
+
+    def found(text: str) -> set[str]:
+        rows = repository.list_runs(owner, kind="training", q=text)
+        return {r.spec.architecture_id for r in rows if isinstance(r.spec, TrainingSpec)}
+
+    assert found("Adaptive direction forest") == found("Adaptive forest") == {"adaptive"}
+    assert found("Logistic baseline") == {"baseline"}
+    assert found("Temporal convolutional network (TCN)") == {"tcn"}
+    assert found("Segment MoE") == {"segment-moe", "routed-experts"}
+    assert found("Routed TCN + Segment MoE") == found("tcn + segment moe") == {"routed-experts"}
+    assert found("TCN") == {"tcn", "routed-experts"}
+    assert not repository.list_runs(principal("other"), kind="training", q="forest")
+
+
 def test_training_search_filters_owner_and_archive_before_pagination(
     repository: AdminRepository,
 ) -> None:
@@ -1488,6 +1515,7 @@ def test_training_search_filters_owner_and_archive_before_pagination(
     assert matches("STRASSE") == matches("%") == [first]
     assert matches("東京") == matches("VERSION-B") == matches(str(second).upper()) == [second]
     assert matches(spec.dataset_id) == matches("Baseline") == [third, second, first]
+    assert matches("logistic") == [third, second, first]
     assert matches("_") == []
     assert [
         r.run_id for r in repository.list_runs(owner, kind="training", q="café", limit=1, offset=1)
@@ -1499,6 +1527,12 @@ def test_training_search_filters_owner_and_archive_before_pagination(
     repository.database.cancel_operation(owner, second)
     repository.set_training_archive(owner, (second,), archived=True)
     assert not repository.list_runs(owner, kind="training", q="東京", archive="active")
+    assert [
+        r.run_id
+        for r in repository.list_runs(
+            owner, kind="training", q="logistic", archive="active", limit=1, offset=1
+        )
+    ] == [first]
     assert [
         r.run_id for r in repository.list_runs(owner, kind="training", q="café", archive="archived")
     ] == [second]

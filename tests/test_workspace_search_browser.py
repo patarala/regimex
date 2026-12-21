@@ -9,6 +9,36 @@ from support.browser import browser as browser
 from support.workspace import ORIGIN, RUN_ID, TrainingAPI, completed_run
 from test_connection_workspace_browser import market_connection
 
+from regimex.infrastructure.history_search import (
+    matching_architectures,
+    search_query,
+    training_identifiers,
+)
+from regimex.model_registry import ArchitectureRegistry
+
+
+def test_architecture_picker_names_remain_searchable(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    descriptors = ArchitectureRegistry.discover().descriptors
+    assert descriptors
+    options = [d.describe().model_dump(mode="json") for d in descriptors]
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    page.route("**/api/v1/architectures*", lambda r: r.fulfill(json={"items": options}))
+    try:
+        page.goto(ORIGIN + "/training/new")
+        picker = page.get_by_label("Architecture", exact=True)
+        choices = picker.locator("option")
+        expect(choices).to_have_count(len(options))
+        for choice in choices.all():
+            architecture = choice.get_attribute("value")
+            assert architecture
+            query = search_query(choice.inner_text())
+            keys = training_identifiers(architecture, "", None)
+            assert query in keys or architecture in matching_architectures(query)
+    finally:
+        page.close()
+
 
 def test_search_experiments_clears_text_without_losing_status(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect

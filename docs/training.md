@@ -167,9 +167,11 @@ a workspace run. [Register a terminal fit](cli.md#find-a-run-started-in-the-term
 
 ## Manage saved runs
 
-Use **Search runs** to find a name, run ID, architecture ID, model version
-or dataset ID across all pages of the selected view. On a phone, expand
-**Run history** first. Choose **All runs** to include the archive. The search
+Use **Search runs** to find a name, run ID, architecture, model version or
+dataset ID across all pages of the selected view. For example, `forest`
+matches **Adaptive forest** and `routed-experts` matches **TCN + Segment MoE**.
+On a phone, expand **Run history** first.
+Choose **All runs** to include the archive. The search
 updates as you type. Press Enter to apply it immediately or Escape to clear it.
 To compare runs with different names, select the first, change the query,
 then select the second and choose **Compare**.

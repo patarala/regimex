@@ -442,7 +442,7 @@ administrator:
 | `GET /datasets?development_only=true&limit=100&offset=0` | Registered development datasets owned by this account and `max_generation_experiments`, the server limit for each generated dataset |
 | `GET /training-options/benchmarks?dataset_id=ID` | Eligible open reservations in `benchmark_ids` for the returned `analysis_profile_id`. Append `&analysis_profile_id=direction-32%2F2.3` for the exact decoder. |
 | `GET /training-runs?archive=active&limit=20&offset=0` | Newest training runs first. Choose `active` for unarchived runs, `archived` for the archive, or `all` (the API default). |
-| `GET /training-runs?q=baseline&archive=all` | Search the signed-in administrator's runs by name, run ID, architecture ID, model version ID or development dataset ID. |
+| `GET /training-runs?q=baseline&archive=all` | Search the signed-in administrator's runs by name, run ID, architecture name or ID, model version ID or development dataset ID. |
 | `PATCH /training-runs/archive` | Archive or restore up to 100 completed runs in one request. |
 | `GET /training-runs/{id}` | Run name and revision, submitted settings, model version ID, job stage, attempts, timing, input row counts and failure reason |
 | `PATCH /training-runs/{id}/name` | Change the run name using the current revision |
