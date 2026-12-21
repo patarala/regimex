@@ -44,7 +44,8 @@ uv run --locked python scripts/locate.py model routed-experts
 
 Omit the name after `model` or `regimex service` to list the choices.
 HTTP lookup assembles the routes with temporary local settings. It accepts
-path templates and concrete IDs, including delegated simulator routes and
+concrete IDs and templates such as `/training/{run_id}` or
+`/training/{run_id:uuid}`, including delegated simulator routes and
 previews. Indented lines show direct calls on services captured by the
 handler. The lookup does not send a request, run a CLI action or load weights.
 Use the [code map](architecture.md#where-to-find-the-code) for related

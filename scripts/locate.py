@@ -108,7 +108,7 @@ def http(method: str, path: str) -> None:
         for route in app.routes:
             if not isinstance(route, Route) or method not in (route.methods or ()):
                 continue
-            if route.path != path and not route.path_regex.fullmatch(path):
+            if path not in (route.path, route.path_format) and not route.path_regex.fullmatch(path):
                 continue
             if not route.endpoint.__module__.startswith("regimex."):
                 break

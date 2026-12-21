@@ -70,3 +70,12 @@ def test_http_method_filters_routes_on_the_same_path(tmp_path: Path) -> None:
     assert "POST /api/v1/analyses" in output
     assert "GET /api/v1/analyses" not in output
     assert "AnalysisService.accept_analysis" in output
+
+
+@pytest.mark.parametrize("template", ["/training/{run_id}", "/connections/{integration_id}"])
+def test_workspace_template_accepts_implicit_uuid(tmp_path: Path, template: str) -> None:
+    pytest.importorskip("fastapi")
+    pytest.importorskip("psycopg")
+    output = locate(tmp_path, "GET", template)
+    assert "GET " + template.replace("}", ":uuid}") in output
+    assert "src/regimex/web/__init__.py:" in output
