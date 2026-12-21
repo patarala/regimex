@@ -11,6 +11,13 @@ check_collection() {
     tail -1 "$work/collection.log"
 }
 
+check_isolated_extras() {
+    # The complete environment hides imports between independent extras.
+    check_collection --group queue-test
+    check_collection --extra service
+    check_collection --extra ml
+}
+
 case "${1:-}" in
     fast)
         command -v node >/dev/null || { echo "Install Node.js 24 and put node on PATH." >&2; exit 1; }
@@ -54,16 +61,26 @@ assert torch.ones(2, device="cpu").sum().item() == 2
 assert np.arange(3).sum() == 3
 print(f"NumPy {np.__version__}, scikit-learn {sklearn.__version__}, PyTorch {torch.__version__}")
 PYTHON
-        uv run --no-sync mypy
-        # Exercise the production modules in the complete browser suite. A
-        # targeted test can use the editable sources without running npm.
+        collecting=
         if [ "$#" -eq 0 ]; then
             work=$(mktemp -d)
             trap 'rm -rf -- "$work"' EXIT
-            # The complete environment hides imports between independent extras.
-            check_collection --group queue-test
-            check_collection --extra service
-            check_collection --extra ml
+            if [ "${REGIMEX_TEST_WORKERS:-}" = auto ]; then
+                check_isolated_extras &
+                collecting=$!
+            else
+                check_isolated_extras
+            fi
+        fi
+        # Always join the isolated checks before cleaning up their log, even if mypy fails.
+        status=0
+        uv run --no-sync mypy || status=$?
+        if [ -n "$collecting" ]; then wait "$collecting"; fi
+        if [ "$status" -ne 0 ]; then exit "$status"; fi
+
+        # Exercise the production modules in the complete browser suite. A
+        # targeted test can use the editable sources without running npm.
+        if [ "$#" -eq 0 ]; then
             cp deploy/web/build.mjs deploy/web/package*.json "$work/"
             npm ci --prefix "$work" --include=dev --omit=optional --ignore-scripts --no-audit --no-fund
             node "$work/build.mjs" src/regimex/web "$work/bundle"
