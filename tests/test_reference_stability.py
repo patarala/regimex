@@ -1,5 +1,6 @@
 """Automatic label probes must never change supervised targets or inspect validation data."""
 
+import math
 from dataclasses import replace
 from decimal import localcontext
 from pathlib import Path
@@ -38,6 +39,32 @@ def test_stability_uses_the_full_partition_without_computing_report_statistics()
             (s.start, s.stop, s.status, s.direction) for s in intervals
         ]
         assert [s.status for s in spans[-2:]] == ["insufficient_data", "no_trades"]
+
+
+def test_threshold_probes_reuse_the_fit_without_freezing_the_choice_of_offsets() -> None:
+    from test_segmentation import experiment
+
+    from regimex.directions import AnalysisConfig
+    from regimex.segmentation import annotate_movement_thresholds, annotate_spans
+    from regimex.trend_partition import partition_trend
+
+    # Three gently falling plateaus, separated by two upward changes in level.
+    # In policy 4.4 the within-level slope clears only the lower threshold.
+    grid = experiment([100 * math.exp(0.02 * (i // 20) - 0.00009 * i) for i in range(60)])
+    profile = AnalysisConfig()
+    thresholds = (0.0045, 0.0055, 0.0045)
+    with patch("regimex.segmentation.partition_trend", wraps=partition_trend) as fit:
+        variants = annotate_movement_thresholds(
+            grid, profile, thresholds, policy="retrospective-directions/4.4"
+        )
+    fit.assert_called_once()
+    assert [spans[0].direction for spans in variants] == ["decline", "growth", "decline"]
+    for spans, threshold in zip(variants, thresholds, strict=True):
+        config = profile.model_copy(update={"minimum_relative_change": threshold})
+        assert spans == annotate_spans(grid, config, policy="retrospective-directions/4.4")
+    for invalid in (0.0, 1.0, math.nan):
+        with pytest.raises(ValueError, match="Movement thresholds"):
+            annotate_movement_thresholds(grid, profile, (invalid,))
 
 
 def test_coarse_grid_accepts_the_smallest_positive_tick() -> None:
@@ -97,7 +124,12 @@ def test_reliability_skips_human_and_controlled_drift_labels() -> None:
             "annotations": auto.annotations.model_copy(update={"policy": MIXED_DIRECTION_POLICY}),
         }
     )
-    with patch("regimex.reference_stability.annotate_spans", side_effect=AssertionError):
+    with (
+        patch("regimex.reference_stability.annotate_spans", side_effect=AssertionError),
+        patch(
+            "regimex.reference_stability.annotate_movement_thresholds", side_effect=AssertionError
+        ),
+    ):
         np.testing.assert_array_equal(stability_weights((*data.validation, drift)), np.ones(384))
 
 
@@ -112,7 +144,7 @@ def test_training_only_probes_use_saved_policy_and_match_restored_weights(tmp_pa
         TrainingPolicy,
         segment_moe_descriptor,
     )
-    from regimex.segmentation import annotate_spans
+    from regimex.segmentation import annotate_movement_thresholds, annotate_spans
 
     catalog = training_catalog()
     job = request().model_copy(
@@ -122,7 +154,13 @@ def test_training_only_probes_use_saved_policy_and_match_restored_weights(tmp_pa
             "policy": TrainingPolicy(optimizer="adamw", epochs=2, seeds=(11,)),
         }
     )
-    with patch("regimex.reference_stability.annotate_spans", wraps=annotate_spans) as probe:
+    with (
+        patch("regimex.reference_stability.annotate_spans", wraps=annotate_spans) as coarser,
+        patch(
+            "regimex.reference_stability.annotate_movement_thresholds",
+            wraps=annotate_movement_thresholds,
+        ) as probe,
+    ):
         train_candidate(
             catalog,
             job,
@@ -130,8 +168,9 @@ def test_training_only_probes_use_saved_policy_and_match_restored_weights(tmp_pa
             registry=ArchitectureRegistry((segment_moe_descriptor(),)),
             worker_id="test",
         )
-    assert len(probe.call_args_list) >= 2
-    for call in probe.call_args_list:
+    probe.assert_called_once()
+    assert probe.call_args.args[2] == pytest.approx((0.0045, 0.0055))
+    for call in probe.call_args_list + coarser.call_args_list:
         assert call.args[0].experiment_id == "fixture-0"
         assert call.kwargs["policy"] == catalog.labels.policy
     assert SegmentMoEParameters().model_dump() == {"hidden_width": 32}

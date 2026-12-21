@@ -28,6 +28,7 @@ from regimex.directions import (
     DirectionInterval,
     DirectionSpan,
     IntervalStatus,
+    ObservationAvailability,
     instrument_observations,
     is_exchange_direction_policy,
     observation_availability,
@@ -38,7 +39,7 @@ from regimex.directions import (
 from regimex.duration_decoder import decode_block
 from regimex.observation_availability import known_no_executions
 from regimex.probabilities import validated_scores
-from regimex.trend_fit import fit_trend, movement_threshold, uses_local_returns
+from regimex.trend_fit import TrendEvidence, movement_threshold, trend_evidence, uses_local_returns
 from regimex.trend_partition import partition_trend
 
 
@@ -92,46 +93,60 @@ def _fit_prices_without_isolated_prints(
     return fitted
 
 
-def _directions(
+@dataclass(frozen=True, slots=True)
+class _FittedBlock:
+    pieces: tuple[tuple[int, int, TrendEvidence], ...]
+    policy: AutomaticPolicy
+    execution_aware: bool
+
+    def directions(self, config: AnalysisConfig) -> list[tuple[int, int, Direction]]:
+        groups: list[_FittedRun] = []
+        for start, stop, evidence in self.pieces:
+            fit = evidence.select(config)
+            sign = fit.sign(config.minimum_directional_fit, self.policy)
+            span = fit.support_span if self.execution_aware else stop - start - 1
+            movement = fit.slope * span if sign else 0.0
+            roundoff = fit.slope_roundoff * span
+            if groups and groups[-1].sign == sign:
+                groups[-1].stop = stop
+                groups[-1].log_movement += movement
+                groups[-1].movement_roundoff += roundoff
+            else:
+                groups.append(_FittedRun(start, stop, sign, movement, roundoff))
+
+        # Summing within-piece movement keeps level changes between pieces out of the trend.
+        result: list[tuple[int, int, Direction]] = []
+        for group in groups:
+            threshold = movement_threshold(config, group.movement_roundoff)
+            direction = Direction.SIDEWAYS
+            if group.sign and abs(group.log_movement) >= threshold:
+                direction = Direction.GROWTH if group.sign > 0 else Direction.DECLINE
+            if result and result[-1][2] == direction:
+                result[-1] = (result[-1][0], group.stop, direction)
+            else:
+                result.append((group.start, group.stop, direction))
+        return result
+
+
+def fit_price_block(
     values: NDArray[np.float64],
     config: AnalysisConfig,
-    policy: AutomaticPolicy = DIRECTION_POLICY,
+    policy: AutomaticPolicy,
     *,
     price_coverage: NDArray[np.bool_] | None = None,
     original_rows: tuple[Observation, ...] | None = None,
-) -> list[tuple[int, int, Direction]]:
-    groups: list[_FittedRun] = []
+) -> _FittedBlock:
+    """Partition and fit once before varying the movement threshold."""
+    pieces = []
     for start, stop in partition_trend(values, config, price_coverage=price_coverage):
-        piece = values[start:stop]
-        fit = fit_trend(
-            piece,
+        evidence = trend_evidence(
+            values[start:stop],
             policy,
-            config=config,
+            noise_floor=config.noise_floor,
             original_rows=original_rows[start:stop] if original_rows is not None else None,
         )
-        sign = fit.sign(config.minimum_directional_fit, policy)
-        span = fit.support_span if price_coverage is not None else stop - start - 1
-        movement = fit.slope * span if sign else 0.0
-        roundoff = fit.slope_roundoff * span
-        if groups and groups[-1].sign == sign:
-            groups[-1].stop = stop
-            groups[-1].log_movement += movement
-            groups[-1].movement_roundoff += roundoff
-        else:
-            groups.append(_FittedRun(start, stop, sign, movement, roundoff))
-
-    # Summing within-piece movement keeps level changes between pieces out of the trend.
-    result: list[tuple[int, int, Direction]] = []
-    for group in groups:
-        threshold = movement_threshold(config, group.movement_roundoff)
-        direction = Direction.SIDEWAYS
-        if group.sign and abs(group.log_movement) >= threshold:
-            direction = Direction.GROWTH if group.sign > 0 else Direction.DECLINE
-        if result and result[-1][2] == direction:
-            result[-1] = (result[-1][0], group.stop, direction)
-        else:
-            result.append((group.start, group.stop, direction))
-    return result
+        pieces.append((start, stop, evidence))
+    return _FittedBlock(tuple(pieces), policy, price_coverage is not None)
 
 
 def _log_prices(
@@ -282,7 +297,7 @@ def retrospective_intervals(
     """Label one complete instrument grid using the specified reference policy."""
     return tuple(
         _interval(rows, span.start, span.stop, span.direction, span.status, policy=policy)
-        for span in _retrospective_spans(rows, config, policy)
+        for span in _fit_instrument(rows, config, policy).spans()
     )
 
 
@@ -299,22 +314,14 @@ def _has_two_price_changes(rows: tuple[Observation, ...], measured: NDArray[np.b
     return False
 
 
-def _retrospective_spans(
+def _fit_blocks(
     rows: tuple[Observation, ...],
     config: AnalysisConfig,
     policy: AutomaticPolicy,
-) -> tuple[DirectionSpan, ...]:
-    if not is_exchange_direction_policy(policy):
-        raise ValueError("Choose a supported retrospective direction policy")
-    availability = observation_availability(rows, config)
-    intervals = []
-    execution_aware = policy in (
-        DIRECTION_POLICY_4_0,
-        DIRECTION_POLICY_4_1,
-        DIRECTION_POLICY_4_2,
-        DIRECTION_POLICY_4_3,
-        DIRECTION_POLICY,
-    )
+    availability: ObservationAvailability,
+    *,
+    execution_aware: bool,
+) -> Iterator[DirectionSpan | tuple[int, _FittedBlock]]:
     no_executions = (
         np.frombuffer(availability.no_executions, dtype=np.bool_)
         if availability.no_executions is not None
@@ -322,7 +329,7 @@ def _retrospective_spans(
     )
     for start, stop, status in availability.blocks:
         if status != "observed":
-            intervals.append(_span(rows, start, stop, None, status))
+            yield _span(rows, start, stop, None, status)
             continue
         if (
             execution_aware
@@ -332,7 +339,7 @@ def _retrospective_spans(
         ):
             # Even if all possible executions have prices, there is too little
             # evidence to fit a directional slope.
-            intervals.append(_span(rows, start, stop, Direction.SIDEWAYS, status))
+            yield _span(rows, start, stop, Direction.SIDEWAYS)
             continue
         block = rows[start:stop]
         values = _log_prices(block, config, measured_origin=uses_local_returns(policy))
@@ -349,7 +356,7 @@ def _retrospective_spans(
             if np.count_nonzero(measured) < config.minimum_observations or (
                 uses_local_returns(policy) and not _has_two_price_changes(block, measured)
             ):
-                intervals.append(_span(rows, start, stop, Direction.SIDEWAYS, status))
+                yield _span(rows, start, stop, Direction.SIDEWAYS)
                 continue
             if policy in (
                 DIRECTION_POLICY_4_1,
@@ -362,16 +369,61 @@ def _retrospective_spans(
                 if uses_local_returns(policy) and filtered is values:
                     original_rows = block
                 values = filtered
-        for left, right, direction in _directions(
-            values, config, policy, price_coverage=coverage, original_rows=original_rows
+        yield (
+            start,
+            fit_price_block(
+                values, config, policy, price_coverage=coverage, original_rows=original_rows
+            ),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _FittedInstrument:
+    rows: tuple[Observation, ...]
+    config: AnalysisConfig
+    availability: ObservationAvailability
+    execution_aware: bool
+    blocks: tuple[DirectionSpan | tuple[int, _FittedBlock], ...]
+
+    def spans(self, threshold: float | None = None) -> tuple[DirectionSpan, ...]:
+        # Only the movement threshold can vary after fitting. It affects
+        # offset selection, grouping and plateau confirmation.
+        profile = self.config
+        if threshold is not None:
+            profile = profile.model_copy(update={"minimum_relative_change": threshold})
+        intervals: list[DirectionSpan] = []
+        for block in self.blocks:
+            if isinstance(block, DirectionSpan):
+                intervals.append(block)
+                continue
+            start, fitted = block
+            for left, right, direction in fitted.directions(profile):
+                intervals.append(_span(self.rows, start + left, start + right, direction))
+        if self.execution_aware and any(
+            i.direction in (Direction.GROWTH, Direction.DECLINE) for i in intervals
         ):
-            intervals.append(_span(rows, start + left, start + right, direction, status))
-    if execution_aware and any(
-        i.direction in (Direction.GROWTH, Direction.DECLINE) for i in intervals
-    ):
-        intervals = _plateaus(rows, intervals, config)
-    validate_interval_partition(intervals, rows, availability.blocks, config)
-    return tuple(intervals)
+            intervals = _plateaus(self.rows, intervals, profile)
+        validate_interval_partition(intervals, self.rows, self.availability.blocks, profile)
+        return tuple(intervals)
+
+
+def _fit_instrument(
+    rows: tuple[Observation, ...],
+    config: AnalysisConfig,
+    policy: AutomaticPolicy,
+) -> _FittedInstrument:
+    if not is_exchange_direction_policy(policy):
+        raise ValueError("Choose a supported retrospective direction policy")
+    availability = observation_availability(rows, config)
+    execution_aware = policy in (
+        DIRECTION_POLICY_4_0,
+        DIRECTION_POLICY_4_1,
+        DIRECTION_POLICY_4_2,
+        DIRECTION_POLICY_4_3,
+        DIRECTION_POLICY,
+    )
+    blocks = tuple(_fit_blocks(rows, config, policy, availability, execution_aware=execution_aware))
+    return _FittedInstrument(rows, config, availability, execution_aware, blocks)
 
 
 def _ordered_rows(experiment: AnnotationGrid) -> Iterator[tuple[Observation, ...]]:
@@ -391,8 +443,28 @@ def annotate_spans(
     return tuple(
         span
         for rows in _ordered_rows(experiment)
-        for span in _retrospective_spans(rows, config, policy)
+        for span in _fit_instrument(rows, config, policy).spans()
     )
+
+
+def annotate_movement_thresholds(
+    experiment: AnnotationGrid,
+    config: AnalysisConfig,
+    thresholds: tuple[float, ...],
+    *,
+    policy: AutomaticPolicy = DIRECTION_POLICY,
+) -> tuple[tuple[DirectionSpan, ...], ...]:
+    """Return one complete partition per threshold in the supplied order."""
+    if any(not 0 < value < 1 for value in thresholds):
+        raise ValueError("Movement thresholds must be between zero and one")
+    if not thresholds:
+        return ()
+    results: list[list[DirectionSpan]] = [[] for _ in thresholds]
+    for rows in _ordered_rows(experiment):
+        fitted = _fit_instrument(rows, config, policy)
+        for result, threshold in zip(results, thresholds, strict=True):
+            result.extend(fitted.spans(threshold))
+    return tuple(tuple(result) for result in results)
 
 
 def annotate(

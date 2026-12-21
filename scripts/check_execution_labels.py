@@ -24,7 +24,7 @@ from regimex.directions import (
 )
 from regimex.exports import load_export_v2
 from regimex.observation_availability import known_no_executions
-from regimex.segmentation import _directions, _interval, _log_prices, retrospective_intervals
+from regimex.segmentation import _interval, _log_prices, fit_price_block, retrospective_intervals
 from regimex.storage import json_bytes, write_new_file
 
 PROFILE = AnalysisConfig(version="2.2")
@@ -128,7 +128,8 @@ def label_sequence(
                 staged[index] = block[index].model_copy(update={"last_price": float(price)})
             values = _log_prices(tuple(staged), config)
         # These named experiments used the unpenalized within-piece level fit.
-        for left, right, direction in _directions(values, penalty, DIRECTION_POLICY_4_1):
+        fitted = fit_price_block(values, penalty, DIRECTION_POLICY_4_1)
+        for left, right, direction in fitted.directions(penalty):
             result.append(_interval(rows, start + left, start + right, direction, status))
     return tuple(result)
 

@@ -175,21 +175,22 @@ def _describe(best: _Moments, count: int, variance_floor: float, precise: bool) 
     )
 
 
-def _supports_offsets(
-    fit: TrendFit, y: Floats, cuts: tuple[int, ...], config: AnalysisConfig
-) -> bool:
-    if len(cuts) == 1:
-        return True
-    left, right = cuts
-    if (y[left] > y[left - 1]) != (y[right] > y[right - 1]):
-        return True
-    # Two changes in the same direction may just be a coarse price grid.
-    # Remove them only if movement *within* the levels establishes a trend.
-    threshold = movement_threshold(config, fit.slope_roundoff * fit.support_span)
-    return (
-        fit.sign(config.minimum_directional_fit, DIRECTION_POLICY) != 0
-        and abs(fit.slope) * fit.support_span >= threshold
-    )
+@dataclass(frozen=True, slots=True)
+class TrendEvidence:
+    """Candidate fits before applying a minimum movement threshold."""
+
+    primary: TrendFit
+    two_offsets: TrendFit | None = None
+
+    def select(self, config: AnalysisConfig) -> TrendFit:
+        # Two changes in the same direction may just be a coarse price grid.
+        # Remove them only if movement within the levels establishes a trend.
+        fit = self.two_offsets
+        if fit is not None and fit.sign(config.minimum_directional_fit, DIRECTION_POLICY):
+            threshold = movement_threshold(config, fit.slope_roundoff * fit.support_span)
+            if abs(fit.slope) * fit.support_span >= threshold:
+                return fit
+        return self.primary
 
 
 def fit_trend(
@@ -200,9 +201,21 @@ def fit_trend(
     original_rows: tuple[Observation, ...] | None = None,
 ) -> TrendFit:
     """Fit a trend within one piece. Reference policies pin all candidate rules."""
+    return trend_evidence(
+        values, policy, noise_floor=config.noise_floor, original_rows=original_rows
+    ).select(config)
+
+
+def trend_evidence(
+    values: Floats,
+    policy: AutomaticPolicy,
+    *,
+    noise_floor: float,
+    original_rows: tuple[Observation, ...] | None = None,
+) -> TrendEvidence:
     steps = np.flatnonzero(np.isfinite(values))
     if len(steps) < 2:
-        return TrendFit(0.0, 0.0, 0)
+        return TrendEvidence(TrendFit(0.0, 0.0, 0))
     x = steps.astype(np.float64)
     x -= np.mean(x)
     y = values[steps]
@@ -213,7 +226,7 @@ def fit_trend(
     variance_floor = 1e-18 if legacy else tolerance
     precise = uses_local_returns(policy)
     if len(y) < 4 or straight.residual() <= tolerance:
-        return _describe(straight, len(y), variance_floor, precise)
+        return TrendEvidence(_describe(straight, len(y), variance_floor, precise))
 
     best, cut = _single_offset(
         x, y, straight, tolerance, penalize=precise or policy == DIRECTION_POLICY_4_2
@@ -222,10 +235,11 @@ def fit_trend(
         best = _refit(x, values, steps, original_rows, (cut,))
         # A resolved slope can have tiny variance relative to the offset.
         variance_floor = 0.0
+    primary = _describe(best, len(y), variance_floor, precise)
     if policy != DIRECTION_POLICY or best.residual() <= tolerance:
-        return _describe(best, len(y), variance_floor, precise)
+        return TrendEvidence(primary)
 
-    cuts = _extra_cuts(steps, y, config.noise_floor)
+    cuts = _extra_cuts(steps, y, noise_floor)
     if cuts:
         candidate = _refit(x, values, steps, original_rows, cuts)
         # Replacing a single cut with an edge price still searches a new position.
@@ -234,6 +248,9 @@ def fit_trend(
             best.residual(), candidate.residual(), len(y), offsets=additional, tolerance=tolerance
         ):
             fit = _describe(candidate, len(y), 0.0, precise=True)
-            if _supports_offsets(fit, y, cuts, config):
-                return fit
-    return _describe(best, len(y), variance_floor, precise)
+            if len(cuts) == 2:
+                left, right = cuts
+                if (y[left] > y[left - 1]) == (y[right] > y[right - 1]):
+                    return TrendEvidence(primary, fit)
+            return TrendEvidence(fit)
+    return TrendEvidence(primary)

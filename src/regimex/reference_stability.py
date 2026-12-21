@@ -17,7 +17,7 @@ from regimex.directions import (
 from regimex.evaluation import dense_labels
 from regimex.exports import SnapshotGrid
 from regimex.market_identity import DRIFT_SOURCE_ID
-from regimex.segmentation import annotate_spans
+from regimex.segmentation import annotate_movement_thresholds, annotate_spans
 
 
 def coarsen_prices(grid: SnapshotGrid) -> tuple[SnapshotGrid, int, int]:
@@ -79,24 +79,23 @@ def disagreement_counts(
     counts = np.zeros(expected.shape, dtype=np.uint8)
     if duration_only:
         shift = max(1, round(profile.min_duration / 8))
-        profiles = [
-            profile.model_copy(update={"min_duration": duration})
-            for duration in (profile.min_duration - shift, profile.min_duration + shift)
-            if 2 <= duration <= MAX_STEPS
-        ]
+        for duration in (profile.min_duration - shift, profile.min_duration + shift):
+            if 2 <= duration <= MAX_STEPS:
+                alternate = profile.model_copy(update={"min_duration": duration})
+                spans = annotate_spans(grid, alternate, policy=policy)
+                counts += _classes(grid, spans) != expected
     else:
         coarser, changed, _ = coarsen_prices(grid)
         if changed:
             alternative = annotate_spans(coarser, profile, policy=policy)
             counts += _classes(grid, alternative) != expected
-        profiles = [
-            profile.model_copy(update={"minimum_relative_change": threshold})
+        thresholds = tuple(
+            threshold
             for factor in (0.9, 1.1)
             if 0 < (threshold := profile.minimum_relative_change * factor) < 1
-        ]
-    for alternate_profile in profiles:
-        alternative = annotate_spans(grid, alternate_profile, policy=policy)
-        counts += _classes(grid, alternative) != expected
+        )
+        for alternative in annotate_movement_thresholds(grid, profile, thresholds, policy=policy):
+            counts += _classes(grid, alternative) != expected
     counts[expected < 0] = 0
     return counts
 
