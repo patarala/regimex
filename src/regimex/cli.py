@@ -16,7 +16,7 @@ from regimex.service_cli import app as service_app
 from regimex.storage import json_bytes, output_directory, read_file, write_new_file
 
 app = typer.Typer(
-    help="Inspect current market snapshots and administer the analysis service.",
+    help="Inspect market snapshots, compare models and administer the analysis service.",
     add_completion=False,
     pretty_exceptions_show_locals=False,
 )
@@ -132,6 +132,36 @@ def generate_command(
         export = sample_snapshot(seed=seed, steps=steps, instruments=instruments)
         write_new_file(output, json_bytes(export.model_dump(mode="json")))
         typer.echo(f"Snapshot: {export.source.snapshot_id} ({export.content_sha256})")
+
+    _execute(action)
+
+
+@app.command("experiment")
+def experiment_command(
+    input_path: InputPath,
+    output: OutputPath,
+    resume: Annotated[
+        bool, typer.Option("--resume", help="Verify completed runs and fit the remaining models.")
+    ] = False,
+) -> None:
+    """Compare local models on a shared validation split from a JSON plan."""
+
+    def action() -> None:
+        try:
+            from regimex.application.experiments import run_experiment
+        except ModuleNotFoundError as exc:
+            if exc.name not in {"numpy", "torch", "scipy", "sklearn"}:
+                raise
+            raise RuntimeError(
+                "Run experiments with uv run --locked --extra ml regimex experiment."
+            ) from None
+
+        report = run_experiment(input_path, output, resume=resume)
+        for name, result in report.runs.items():
+            typer.echo(
+                f"{name}: validation interval macro-F1 {result.validation_segment_macro_f1:.6f}"
+            )
+        typer.echo(f"Selected: {report.selected}")
 
     _execute(action)
 

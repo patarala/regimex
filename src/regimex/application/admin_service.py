@@ -99,11 +99,8 @@ from regimex.infrastructure.object_store import (
 )
 from regimex.infrastructure.preparation_repository import PreparationRepository
 from regimex.json_input import decode_json
-from regimex.market_config import GENERATOR_VERSION
 from regimex.market_identity import (
     DRIFT_SOURCE_ID,
-    DRIFT_VERSION,
-    MIXED_RECIPE_VERSION,
     imported_seed_group,
 )
 from regimex.mixed_scores import MIXED_SELECTION_PROTOCOL, MixedSelectionProtocol
@@ -234,15 +231,7 @@ class AdminService:
                         f"A dataset can contain at most {self.max_generation_experiments} "
                         "generated experiments."
                     )
-                if spec.generator_version is None:
-                    spec = spec.model_copy(update={"generator_version": GENERATOR_VERSION})
-                if spec.plan.population == "exchange_and_drift":
-                    spec = spec.model_copy(
-                        update={
-                            "drift_generator_version": DRIFT_VERSION,
-                            "mixed_recipe_version": MIXED_RECIPE_VERSION,
-                        }
-                    )
+                spec = spec.pin_versions()
             elif isinstance(spec, ReferenceGenerationSpec):
                 self._profile(spec.analysis, spec.analysis_profile_id)
                 dataset = self.repository.get_dataset(principal, spec.dataset_id)

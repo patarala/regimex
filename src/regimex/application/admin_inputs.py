@@ -150,15 +150,21 @@ class SupervisedFiles(DatasetFiles):
         if paths.keys() != expected:
             raise ValueError("The materialized input is missing reference annotations.")
 
-        def read(references: ReferenceSet, member: ReferenceMember) -> DirectionAnnotations:
-            path = paths.get((member.source_namespace, member.snapshot_id))
-            if path is None:
-                raise ValueError("The materialized input is missing reference annotations.")
-            data = read_file(path, MAX_INPUT_BYTES)
-            check_json(data)
-            return DirectionAnnotations.model_validate_json(data)
+        return annotation_reader(paths)
 
-        return read
+
+def annotation_reader(
+    paths: dict[SnapshotKey, Path],
+) -> Callable[[ReferenceSet, ReferenceMember], DirectionAnnotations]:
+    def read(references: ReferenceSet, member: ReferenceMember) -> DirectionAnnotations:
+        path = paths.get((member.source_namespace, member.snapshot_id))
+        if path is None:
+            raise ValueError("The materialized input is missing reference annotations.")
+        data = read_file(path, MAX_INPUT_BYTES)
+        check_json(data)
+        return DirectionAnnotations.model_validate_json(data)
+
+    return read
 
 
 class EvaluationFiles(SupervisedFiles):

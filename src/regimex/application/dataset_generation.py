@@ -2,6 +2,7 @@
 
 import platform
 from pathlib import Path
+from uuid import UUID
 
 import numpy as np
 from pydantic import JsonValue
@@ -33,6 +34,16 @@ from regimex.market_export import simulate_export
 from regimex.market_identity import DRIFT_SOURCE_ID, drift_seed_group, market_seed_group
 from regimex.segmentation import annotate
 from regimex.storage import json_bytes
+
+PROVENANCE_PATH = "output/generation-provenance.json"
+
+
+def snapshot_path(snapshot_id: UUID) -> str:
+    return f"output/snapshot-{snapshot_id}.json"
+
+
+def annotation_path(index: int) -> str:
+    return f"output/annotation-{index}.json"
 
 
 def generate_dataset(spec: GenerationSpec, root: Path, owner: str) -> dict[str, JsonValue]:
@@ -83,7 +94,7 @@ def generate_dataset(spec: GenerationSpec, root: Path, owner: str) -> dict[str, 
             split_group=group,
         )
         sources.append(binding.member_for_validated_export(export, partition))
-        name = f"output/snapshot-{snapshot_id}.json"
+        name = snapshot_path(snapshot_id)
         with (root / name).open("wb") as stream:
             stream.writelines(encoding.sealed_chunks(export.content_sha256))
         records.append(
@@ -101,7 +112,7 @@ def generate_dataset(spec: GenerationSpec, root: Path, owner: str) -> dict[str, 
             }
         )
     manifest = seal_dataset(spec.dataset_id, tuple(sources))
-    (root / "output/generation-provenance.json").write_bytes(
+    (root / PROVENANCE_PATH).write_bytes(
         json_bytes(
             {
                 **recipe,
@@ -117,7 +128,7 @@ def generate_dataset(spec: GenerationSpec, root: Path, owner: str) -> dict[str, 
         "manifest": manifest.model_dump(mode="json"),
         "assignment_sha256": assignment_sha256,
         "snapshots": records,
-        "provenance_path": "output/generation-provenance.json",
+        "provenance_path": PROVENANCE_PATH,
     }
 
 
@@ -144,7 +155,7 @@ def generate_references(
         else:
             annotations = annotate(grid, spec.analysis, policy=policy)
         members.append(create_reference_member(member, annotations))
-        name = f"output/annotation-{len(documents)}.json"
+        name = annotation_path(len(documents))
         (root / name).write_bytes(json_bytes(annotations.model_dump(mode="json")))
         documents.append(
             {

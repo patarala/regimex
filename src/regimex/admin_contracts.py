@@ -36,8 +36,13 @@ from regimex.external_evaluations import ExternalEvaluation
 from regimex.external_latency import ExternalLatencyEvidence
 from regimex.history_contracts import DisplayName
 from regimex.infrastructure.object_store import ObjectInfo
-from regimex.market_config import GeneratorVersion, MarketConfig
-from regimex.market_identity import DriftVersion, MixedRecipeVersion
+from regimex.market_config import GENERATOR_VERSION, GeneratorVersion, MarketConfig
+from regimex.market_identity import (
+    DRIFT_VERSION,
+    MIXED_RECIPE_VERSION,
+    DriftVersion,
+    MixedRecipeVersion,
+)
 from regimex.mixed_scores import (
     MIXED_SELECTION_PROTOCOL,
     MixedIntervalScores,
@@ -146,6 +151,18 @@ class GenerationSpec(StrictModel):
         ) and self.plan.population != "exchange_and_drift":
             raise ValueError("A controlled-drift generator version requires a mixed dataset.")
         return self
+
+    def pin_versions(self) -> Self:
+        """Resolve new submissions once. Replays always use the versions in the saved job."""
+        versions: dict[str, str] = {
+            "generator_version": self.generator_version or GENERATOR_VERSION
+        }
+        if self.plan.population == "exchange_and_drift":
+            versions.update(
+                drift_generator_version=DRIFT_VERSION,
+                mixed_recipe_version=MIXED_RECIPE_VERSION,
+            )
+        return self.model_copy(update=versions)
 
     @property
     def saved_generator_version(self) -> GeneratorVersion:

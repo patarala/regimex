@@ -95,7 +95,7 @@ An exact export digest takes precedence if another snapshot uses it as a name.
 | How you start | Where it runs | Where to find it |
 | --- | --- | --- |
 | **Start training** in the browser, or `regimex submit-training` | Service worker | **Training** shows the queue, progress and outcome from submission onward. |
-| A local fitting or comparison script | Your machine | The files stay in the chosen output directory. You can run offline. |
+| [`regimex experiment`](#compare-models-offline) or a local fitting script | Your machine | The files stay in the chosen output directory. You can run offline. |
 | Local fitting with bundle registration enabled | Your machine | **Training** shows the verified result under the administrator account that imported it. |
 
 To submit the same request as the web form, save its complete configuration
@@ -148,6 +148,54 @@ saved bundle. Pass the resulting JSON to `regimex service register-model`
 with `--forest-validation-curve PATH`, using the bundle's original manifest
 digest and inference policy. The run displays these measurements as coming
 from saved weights. [Curve format](models.md#adaptive-direction-forest)
+
+## Compare models offline
+
+Save this small example as `var/experiment.json`. Both models use the same
+training and validation groups. The mixed population gives exchange and
+controlled-drift validation scores equal weight. Increase the dataset and
+training budget for model selection.
+
+```json
+{
+  "generation": {
+    "seed": 41,
+    "experiment_count": 24,
+    "step_count": 256,
+    "population": "exchange_and_drift"
+  },
+  "training_runtime": {"threads": 1},
+  "inference_runtime": {"threads": 1},
+  "runs": [
+    {"name": "linear", "architecture_id": "baseline"},
+    {
+      "name": "small-tcn",
+      "architecture_id": "tcn",
+      "parameters": {"channels": 8},
+      "policy": {"optimizer": "adamw", "epochs": 3, "seeds": [11]}
+    }
+  ]
+}
+```
+
+```sh
+uv run --locked --extra ml regimex experiment --input var/experiment.json --output var/comparison
+```
+
+Give each run a unique lowercase name. Omitted settings come from the
+installed architecture. `plan.json` records the resolved settings and
+`inputs.json` records the generation recipe, software and data checksums.
+The runner fits one model at a time and saves each verified bundle under
+`runs/NAME/bundle`. The [optional registration setting](#choose-where-training-runs)
+also applies to these bundles.
+
+`summary.json` lists validation interval macro-F1 and timing for each run.
+The highest score wins, with ties going to the first run in the plan.
+The test partition stays sealed.
+
+After an interruption, repeat the command with `--resume`. The runner
+checks the plan, code, inputs and completed bundles before continuing.
+An unfinished fit starts over. Use a new directory for changed settings.
 
 ## Compare training and independent scores
 

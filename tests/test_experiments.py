@@ -1,0 +1,167 @@
+"""An offline comparison can stop between runs without changing its evidence."""
+
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from typer.testing import CliRunner
+
+pytest.importorskip("numpy")
+pytest.importorskip("sklearn")
+
+from regimex.application.experiment_data import EXPERIMENT_OWNER, ExperimentData
+from regimex.application.experiments import ExperimentSummary, run_experiment
+from regimex.application.generation import generated_snapshot_id
+from regimex.application.training import CandidateTrainingResult, TrainingRequest, TrainingSession
+from regimex.cli import app
+from regimex.model_bundles import BundleIntegrityError, ModelBundle
+from regimex.storage import json_bytes
+
+GENERATION = {
+    "seed": 41,
+    "experiment_count": 16,
+    "step_count": 128,
+    "population": "exchange_and_drift",
+}
+TRIALS = [
+    {
+        "name": name,
+        "architecture_id": "baseline",
+        "parameters": {"context_sizes": [size], "regularization": [1.0]},
+    }
+    for name, size in (("short", 4), ("long", 32))
+]
+PLAN = {
+    "generation": GENERATION,
+    "training_runtime": {"threads": 1},
+    "inference_runtime": {"threads": 1},
+    "runs": TRIALS,
+}
+
+
+def test_resume_verifies_finished_runs_and_does_not_read_test_inputs(tmp_path: Path) -> None:
+    plan = tmp_path / "input.json"
+    plan.write_bytes(json_bytes(PLAN))
+    output = tmp_path / "experiment"
+    args = ["experiment", "--input", str(plan), "--output", str(output)]
+    fit = TrainingSession.fit
+    seen: list[str] = []
+
+    def interrupted(
+        session: TrainingSession, request: TrainingRequest, root: Path, *, worker_id: str
+    ) -> CandidateTrainingResult:
+        seen.append(request.model_version_id)
+        if len(seen) == 2:
+            root.mkdir()
+            (root / "partial").touch()
+            raise RuntimeError("Training interrupted")
+        return fit(session, request, root, worker_id=worker_id)
+
+    runner = CliRunner()
+    with (
+        patch("regimex.application.experiments.register_completed_bundle") as register,
+        patch.object(TrainingSession, "fit", interrupted),
+    ):
+        result = runner.invoke(app, args)
+        assert result.exit_code == 1 and "Training interrupted" in result.output
+        short = output / "runs" / "short"
+        assert not (output / "runs" / "long").exists()
+        assert not (output / "summary.json").exists()
+        saved = (short / "result.json").read_bytes()
+        register.assert_called_once_with(short / "bundle", json.loads(saved)["manifest_sha256"])
+        register.reset_mock()
+        data = ExperimentData.model_validate_json((output / "data.json").read_bytes())
+        assert {data.labels.partition, data.validation.partition} == {"train", "validation"}
+        assert not (output / "test").exists()
+        for member in data.dataset.members:
+            if member.partition == "test":
+                identity = generated_snapshot_id(EXPERIMENT_OWNER, member.run_id)
+                (output / "output" / f"snapshot-{identity}.json").unlink()
+
+        # The first result must remain available, even if a different plan is submitted.
+        assert runner.invoke(app, args).exit_code == 1
+        plan.write_bytes(json_bytes({**PLAN, "runs": list(reversed(TRIALS))}))
+        rejected = runner.invoke(app, [*args, "--resume"])
+        assert rejected.exit_code == 1 and "plan differs" in rejected.output
+        plan.write_bytes((output / "plan.json").read_bytes())
+        resumed = runner.invoke(app, [*args, "--resume"])
+        assert resumed.exit_code == 0, resumed.output
+        assert seen == [seen[0], seen[1], seen[1]]
+        assert register.call_count == 1
+        assert (short / "result.json").read_bytes() == saved
+
+    report = ExperimentSummary.model_validate_json((output / "summary.json").read_bytes())
+    assert set(report.runs) == {"short", "long"}
+    assert report.selected == max(
+        ("short", "long"), key=lambda name: report.runs[name].validation_segment_macro_f1
+    )
+    assert f"Selected: {report.selected}" in resumed.output
+    for name, run in report.runs.items():
+        bundle = output / "runs" / name / "bundle"
+        model = ModelBundle.from_manifest_bytes((bundle / "manifest.json").read_bytes())
+        assert run.quality_status == "validation_only"
+        assert model.training.mixed_validation is not None
+        assert model.training.labels == data.labels.identity()
+        assert model.training.validation_references == data.validation.identity()
+        assert model.training.seeds == (11,)
+
+    with patch.object(TrainingSession, "fit", side_effect=AssertionError("unexpected restart")):
+        assert run_experiment(plan, output, resume=True) == report
+        (output / "summary.json").unlink()
+        short.rename(output / "missing")
+        with pytest.raises(ValueError, match="earlier run"):
+            run_experiment(plan, output, resume=True)
+        (output / "missing").rename(short)
+        inputs = output / "inputs.json"
+        original = inputs.read_bytes()
+        inputs.write_bytes(b"{}")
+        with pytest.raises(ValueError, match="environment or input data"):
+            run_experiment(plan, output, resume=True)
+        inputs.write_bytes(original)
+        assert run_experiment(plan, output, resume=True) == report
+        (short / "result.json").write_bytes((output / "runs" / "long" / "result.json").read_bytes())
+        with pytest.raises(BundleIntegrityError, match="manifest differs"):
+            run_experiment(plan, output, resume=True)
+        (short / "result.json").write_bytes(saved)
+        (short / "bundle" / "weights.npz").write_bytes(b"partial")
+        with pytest.raises(BundleIntegrityError, match="size differs"):
+            run_experiment(plan, output, resume=True)
+        (output / "train" / "output" / "annotation-0.json").write_bytes(b"{}")
+        with pytest.raises(ValueError, match="DirectionAnnotations"):
+            run_experiment(plan, output, resume=True)
+
+
+@pytest.mark.parametrize(
+    ("trial", "problem"),
+    [
+        ({"name": "short"}, "must be unique"),
+        ({"name": "../escape"}, "pattern"),
+        ({"architecture_id": "unknown"}, "unknown installed architecture"),
+        ({"parameters": {"context_sizes": [True]}}, "valid integer"),
+        ({"policy": {"optimizer": "adamw"}}, "does not support optimizer"),
+    ],
+)
+def test_invalid_last_trial_fails_before_generation(
+    tmp_path: Path,
+    trial: dict[str, object],
+    problem: str,
+) -> None:
+    plan = tmp_path / "input.json"
+    plan.write_bytes(json_bytes({**PLAN, "runs": [TRIALS[0], {**TRIALS[1], **trial}]}))
+    output = tmp_path / "experiment"
+    with pytest.raises(ValueError, match=problem):
+        run_experiment(plan, output, resume=False)
+    assert not output.exists()
+
+
+def test_refuse_duplicate_keys_and_incomplete_mixed_split(tmp_path: Path) -> None:
+    plan = tmp_path / "input.json"
+    output = tmp_path / "experiment"
+    plan.write_bytes(b'{"runs":[],"runs":[]}')
+    with pytest.raises(ValueError, match="Duplicate JSON field"):
+        run_experiment(plan, output, resume=False)
+    plan.write_bytes(json_bytes({**PLAN, "generation": {**GENERATION, "experiment_count": 6}}))
+    with pytest.raises(ValueError, match="Mixed validation"):
+        run_experiment(plan, output, resume=False)
+    assert not output.exists()
