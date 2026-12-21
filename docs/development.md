@@ -170,12 +170,15 @@ uv run --locked --group browser-test playwright install --with-deps --no-shell c
 sh scripts/ci/check.sh integration
 ```
 
-The local command defaults to one process. To use the CI settings on a disposable
-cluster, run `REGIMEX_TEST_WORKERS=2 REGIMEX_TEST_DATABASE_CLONES=1 sh scripts/ci/check.sh integration`.
-Each pytest worker runs whole files and can start Chromium and model processes.
-Reduce the worker count on machines with limited memory. With `CREATEDB`, each
-worker can copy a migrated database for isolated service tests. Without that
-privilege the fixture migrates a fresh schema for each test.
+The local command defaults to one process. CI uses `REGIMEX_TEST_WORKERS=auto`
+to run whole files in parallel on up to four CPUs. Each worker can start
+Chromium and model processes. Set an explicit count such as
+`REGIMEX_TEST_WORKERS=2` on a machine with limited memory.
+
+CI puts its disposable PostgreSQL data directory on tmpfs. To reuse a migrated
+template on your own test cluster, set `REGIMEX_TEST_DATABASE_CLONES=1`.
+Without `CREATEDB`, service tests migrate a fresh schema instead. Offline
+restore tests require that privilege to create an empty target database.
 
 To run a single integration test, append its pytest node ID. The script starts
 its own HTTPS S3 fixture and checks the scientific imports and Python types.

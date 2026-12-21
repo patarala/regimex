@@ -70,6 +70,10 @@ PYTHON
             export REGIMEX_TEST_WEB_BUNDLE="$work/bundle"
             set -- --durations=15 --durations-min=1
             if [ -n "${REGIMEX_TEST_WORKERS:-}" ]; then
+                # Each worker can start its own model process and browser.
+                if [ "$REGIMEX_TEST_WORKERS" = auto ]; then
+                    set -- --maxprocesses=4 "$@"
+                fi
                 # Keep module fixtures on one worker. A worker crash must fail the run.
                 set -- -n "$REGIMEX_TEST_WORKERS" --dist loadfile --max-worker-restart=0 "$@"
             fi
