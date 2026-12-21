@@ -199,6 +199,11 @@ def test_preparation_restores_simulation_data_after_reload(
         page.get_by_text("Prepare training data", exact=True).click()
         population = page.get_by_label("Simulation data", exact=True)
         expect(population).to_have_value("exchange")
+        # A help button on one heading must not push its picker below the adjacent input.
+        steps = page.locator("#preparation-steps").bounding_box()
+        profile = page.locator("#preparation-profile").bounding_box()
+        assert steps and profile and profile["x"] > steps["x"]
+        assert abs(steps["y"] - profile["y"]) <= 1
         hint = page.locator("#preparation-population-hint")
         expect(hint).to_be_hidden()
         expected: dict[str, int | str] = {"development": 48, "final": 24, "steps": 256}

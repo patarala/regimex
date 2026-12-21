@@ -403,6 +403,10 @@ def test_identical_experiments_remain_distinct_through_deletion_review(
         expect(dialog).not_to_contain_text(first)
         expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()
         assert dialog.evaluate("node => node.scrollWidth <= node.clientWidth")
+        assert dialog.evaluate(
+            """node => node.querySelector('#deletion-warning').getBoundingClientRect().top
+                - node.querySelector('#deletion-storage').getBoundingClientRect().bottom >= 8"""
+        )
         page.keyboard.press("Escape")
         expect(delete).to_be_focused()
         experiments.pop(0)
@@ -501,7 +505,12 @@ def test_unconfirmed_analyses_stay_identifiable_on_a_phone(browser: Any) -> None
                 "analysis_id": analysis,
                 "snapshot_id": snapshots.get(analysis, snapshots[second]),
                 "run_id": title,
-                "job": {"state": "failed", "model": {"model_version_id": PREVIOUS}},
+                "instrument_ids": [title],
+                "job": {
+                    "state": "failed",
+                    "model": {"model_version_id": PREVIOUS},
+                    "failure": {"message": f"Could not process {title}"},
+                },
             }
         )
 
@@ -521,6 +530,12 @@ def test_unconfirmed_analyses_stay_identifiable_on_a_phone(browser: Any) -> None
             page.goto(f"{ORIGIN}/?analysis={analysis}")
             rerun = page.get_by_role("button", name="Run again")
             expect(rerun).to_be_enabled()
+            expect(page.locator("#job-detail")).to_contain_text(title)
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert page.locator("#analysis-panel").evaluate(
+                """panel => panel.querySelector('#analysis-title').getBoundingClientRect().bottom
+                    <= panel.querySelector('#analysis-new').getBoundingClientRect().top"""
+            )
             rerun.press("Enter")
             expect(page.locator("#job-guidance")).to_contain_text("Could not connect")
         page.goto(ORIGIN)
@@ -859,6 +874,90 @@ def test_bookmarked_comparison_retries_only_an_active_interrupted_read(
                 expect(page.locator("#notice")).to_have_text("Reconnecting to the comparison…")
                 page.clock.fast_forward(1000)
                 expect(page.frame_locator("#comparison-preview").get_by_text("OK")).to_be_visible()
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_comparison_choices_stay_under_the_pointer_on_refresh(browser: Any, width: int) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    experiment = {
+        "snapshot_id": str(UUID(int=81)),
+        "run_id": "morning",
+        "instrument_ids": ["BTC/USD"],
+        "created_at": "2026-03-03T08:13:27Z",
+        "analysis_count": 3,
+        "matching_analysis_count": 3,
+    }
+    runs: list[dict[str, Any]] = [
+        {
+            **experiment,
+            "analysis_id": str(UUID(int=i)),
+            "step_count": 12,
+            "result_available": True,
+            "report_available": False,
+            "job": {
+                "state": "succeeded",
+                "model": {"model_version_id": f"model-{i:032d}"},
+                "created_at": experiment["created_at"],
+            },
+        }
+        for i in range(1, 4)
+    ]
+    history = {"items": [{**experiment, "latest_analysis": runs[0]}]}
+    page = browser.new_page(viewport={"width": width, "height": 720}, has_touch=width == 320)
+    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
+    page.route("**/api/v1/experiments?*", lambda r: r.fulfill(json=history))
+    page.route("**/api/v1/analyses?*", lambda r: r.fulfill(json={"items": runs}))
+    page.route("**/api/v1/analyses/" + runs[0]["analysis_id"], lambda r: r.fulfill(json=runs[0]))
+    try:
+        page.goto(ORIGIN)
+        page.get_by_role("button", name="Show 3 analyses").click()
+        choices = page.get_by_role("checkbox", name="Select model-")
+        expect(choices).to_have_count(3)
+        choices.first.evaluate("el => el.scrollIntoView({block: 'center'})")
+        initial = choices.first.bounding_box()
+        assert min(initial["width"], initial["height"]) >= 24
+        pending: list[Any] = []
+        page.route("**/api/v1/experiments?*", lambda r: pending.append(r), times=1)
+        pending_runs: list[Any] = []
+        page.route("**/api/v1/analyses?*", lambda r: pending_runs.append(r), times=1)
+        choices.first.hover()
+        page.mouse.down()
+        with page.expect_request("**/api/v1/analyses?*"):
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+        listing = page.locator(".experiment-run-list")
+        expect(listing).to_have_attribute("aria-busy", "true")
+        expect(page.locator(".experiment-runs [role=status]")).to_be_empty()
+        pending_runs.pop().fulfill(
+            json={"items": [*runs[:2], {**runs[2], "result_available": "false"}]}
+        )
+        expect(listing).to_have_attribute("aria-busy", "false")
+        expect(choices.last).to_be_disabled()
+        expect(page.locator(".experiment-runs [role=status]")).to_be_empty()
+        expect(page.locator("#history-list")).to_have_attribute("aria-busy", "true")
+        assert choices.first.bounding_box() == initial
+        page.mouse.up()
+        expect(choices.first).to_be_checked()
+        pending.pop().fulfill(json=history)
+        expect(page.locator("#history-list")).to_have_attribute("aria-busy", "false")
+        assert choices.first.bounding_box() == initial
+        choices.nth(1).check()
+        assert choices.first.bounding_box() == initial
+        expect(choices.nth(1)).to_be_in_viewport(ratio=1)
+        expect(page.locator(".comparison-count")).to_have_text("2 of 2 selected")
+        details = page.locator(".comparison-selection")
+        expect(details).to_be_visible()
+        for run in runs[:2]:
+            expect(details).to_contain_text(run["job"]["model"]["model_version_id"])
+        entry = page.locator(".experiment-run a").first
+        entry.hover()
+        page.mouse.down()
+        with page.expect_response("**/api/v1/analyses?*"):
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(page.locator(".experiment-runs [role=status]")).to_be_empty()
+        page.mouse.up()
+        expect(page).to_have_url(ORIGIN + "/?analysis=" + runs[0]["analysis_id"])
     finally:
         page.close()
 

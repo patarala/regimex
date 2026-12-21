@@ -2,10 +2,148 @@
 
 import re
 from typing import Any
+from uuid import UUID
 
 import pytest
 from support.browser import browser as browser
 from support.workspace import ORIGIN, RUN_ID, TrainingAPI, completed_run
+
+
+@pytest.mark.parametrize("width", [821, 1280])
+def test_preview_keeps_wheel_and_clicks_on_the_run_list(browser: Any, width: int) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.runs = [completed_run(str(UUID(int=i)), "training") for i in range(10, 20)]
+    api.run["display_name"] = "Morning session"
+    api.runs[2] = api.run
+    page = browser.new_page(viewport={"width": width, "height": 800})
+    page.route(ORIGIN + "/**", api.dispatch)
+    try:
+        page.goto(ORIGIN + "/training/new")
+        history = page.locator("#training-runs")
+        row = page.locator(f'a[data-run-id="{RUN_ID}"]')
+        row.hover()
+        tip = page.get_by_role("tooltip")
+        expect(tip).to_be_visible()
+        bounds = history.bounding_box()
+        preview = tip.bounding_box()
+        assert bounds and preview
+        assert bounds["x"] + bounds["width"] <= preview["x"]
+        assert preview["x"] + preview["width"] <= width
+        page.mouse.wheel(0, 100)
+        page.wait_for_function("document.querySelector('#training-runs').scrollTop > 0 || scrollY")
+        assert page.evaluate("scrollY") == 0
+        assert history.evaluate("list => list.scrollTop") > 0
+        expect(history).to_have_css("overscroll-behavior-y", "contain")
+        page.clock.install()
+        page.clock.run_for(600)
+        expect(tip).to_be_hidden()
+
+        # A raw click must land on the link even if the pointer has been idle
+        # long enough to show the preview. Locator.click would retry a blocked hit.
+        status = row.locator("[data-state]")
+        status.hover()
+        expect(tip).to_contain_text("development")
+        point = status.bounding_box()
+        assert point
+        page.mouse.click(point["x"] + point["width"] / 2, point["y"] + point["height"] / 2)
+        expect(page).to_have_url(f"{ORIGIN}/training/{RUN_ID}")
+        expect(tip).to_be_hidden()
+
+        search = page.get_by_role("searchbox", name="Search runs")
+        search.fill("Morning")
+        search.press("Enter")
+        expect(history.locator("a")).to_have_count(1)
+        expect(history).to_have_css("overscroll-behavior-y", "auto")
+    finally:
+        page.close()
+
+
+def test_tabbing_past_the_visible_runs_keeps_the_focused_preview(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.runs = [completed_run(str(UUID(int=i)), "training") for i in range(10, 22)]
+    page = browser.new_page(viewport={"width": 821, "height": 700})
+    page.route(ORIGIN + "/**", api.dispatch)
+    try:
+        page.clock.install()
+        page.goto(ORIGIN + "/training/new")
+        history = page.locator("#training-runs")
+        rows = history.locator("a")
+        expect(rows).to_have_count(len(api.runs))
+        # A pending hover on a different row must not replace the first Tab stop.
+        rows.nth(1).hover()
+        page.locator("#training-select-runs").focus()
+        for index in range(8):
+            page.keyboard.press("Tab")
+            row = rows.nth(index)
+            expect(row).to_be_focused()
+            page.clock.run_for(450)
+            expect(page.get_by_role("tooltip")).to_have_attribute(
+                "id", str(row.get_attribute("aria-describedby"))
+            )
+            page.keyboard.press("Tab")
+        assert history.evaluate("list => list.scrollTop") > 0
+    finally:
+        page.close()
+
+
+def test_failed_refresh_stays_next_to_the_pager_and_preserves_a_phone_draft(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.runs = [completed_run(str(UUID(int=i)), "training") for i in range(10, 20)]
+    page = browser.new_page(viewport={"width": 320, "height": 580})
+    page.route(ORIGIN + "/**", api.dispatch)
+    try:
+        page.goto(ORIGIN + "/training/new")
+        draft = page.get_by_role("textbox", name="Run name")
+        draft.fill("Keep me")
+        page.get_by_role("button", name="Run history", exact=True).click()
+        rows = page.locator("#training-runs a")
+        expect(rows).to_have_count(len(api.runs))
+        message = "Could not read dataset " + "m" * 88
+        page.route(
+            "**/training-runs?*",
+            lambda route: route.fulfill(status=503, json={"error": {"message": message}}),
+            times=1,
+        )
+        refresh = page.locator("#training-refresh")
+        refresh.click()
+        error = page.locator("#training-empty")
+        expect(error).to_contain_text(message)
+        expect(error).to_be_in_viewport()
+        expect(rows).to_have_count(len(api.runs))
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        refresh.click()
+        expect(error).to_be_hidden()
+        expect(draft).to_have_value("Keep me")
+    finally:
+        page.close()
+
+
+def test_single_column_history_leaves_rows_clear_until_details_are_requested(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.runs = [api.run]
+    page = browser.new_page(viewport={"width": 390, "height": 740})
+    page.route(ORIGIN + "/**", api.dispatch)
+    try:
+        page.clock.install()
+        page.goto(ORIGIN + "/training/new")
+        page.get_by_role("button", name="Run history", exact=True).click()
+        row = page.locator(f'a[data-run-id="{RUN_ID}"]')
+        row.hover()
+        page.clock.run_for(500)
+        tip = page.get_by_role("tooltip")
+        expect(tip).to_be_hidden()
+        page.locator(f'[data-run-info="{RUN_ID}"]').click()
+        expect(tip).to_contain_text("development")
+        page.keyboard.press("Escape")
+        expect(tip).to_be_hidden()
+        row.press("Enter")
+        expect(page).to_have_url(f"{ORIGIN}/training/{RUN_ID}")
+    finally:
+        page.close()
 
 
 @pytest.mark.parametrize("width", [821, 320])

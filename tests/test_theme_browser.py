@@ -138,11 +138,16 @@ def test_theme_follows_os_or_saved_choice_across_sessions(browser: Any, width: i
           const toggle = header.querySelector('#theme').getBoundingClientRect();
           const others = [...header.querySelectorAll('a, button:not(#logout)')]
             .map(control => control.getBoundingClientRect()).filter(box => box.width);
-          return {gap: logout.left - toggle.right, clear: others.every(box =>
+          const menu = header.querySelector('#go-to').getBoundingClientRect();
+          const brand = header.querySelector('.brand').getBoundingClientRect();
+          return {aligned: [menu, logout].every(box =>
+            box.top === toggle.top && box.bottom === toggle.bottom),
+            gap: Math.min(logout.left - toggle.right, toggle.left - menu.right,
+              menu.left - brand.right), clear: others.every(box =>
             box.right <= logout.right && (box.right <= logout.left ||
               box.bottom <= logout.top || box.top >= logout.bottom))};
         }""")
-        assert geometry["gap"] >= 12 and geometry["clear"], geometry
+        assert geometry["aligned"] and geometry["gap"] >= 12 and geometry["clear"], geometry
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         theme.press("Space")
         expect(theme).to_be_focused()

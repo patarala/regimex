@@ -52,7 +52,7 @@ def test_copy_training_into_an_editable_draft(browser: Any, closed: bool) -> Non
         held: list[Any] = []
         page.route("**/training-options/benchmarks?*", lambda r: held.append(r), times=1)
         with page.expect_request("**/training-options/benchmarks?*"):
-            page.get_by_role("button", name="New run from this run").click()
+            page.get_by_role("button", name="Reuse settings").click()
         expect(page).to_have_url(f"{ORIGIN}/training/new")
         name = page.get_by_role("textbox", name="Run name (optional)")
         expect(name).to_be_disabled()
@@ -428,7 +428,7 @@ def test_copy_keeps_an_edited_draft_when_replacement_is_dismissed(browser: Any) 
             dialog.dismiss()
 
         page.once("dialog", dismiss)
-        page.get_by_role("button", name="New run from this run").click()
+        page.get_by_role("button", name="Reuse settings").click()
         expect(page).to_have_url(f"{ORIGIN}/training/{RUN_ID}")
         page.go_back()
         expect(name).to_have_value("Keep this draft")

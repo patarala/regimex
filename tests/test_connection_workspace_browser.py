@@ -154,6 +154,37 @@ def test_connection_source_id_preserves_unicode_at_the_api_limit(browser: Any) -
         page.close()
 
 
+def test_service_key_permissions_align_and_have_separate_touch_targets(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    connection_id = str(UUID(int=83))
+    connection = market_connection(connection_id)
+    api = ORIGIN + "/api/v1/admin/integrations"
+    detail = f"{api}/{connection_id}"
+    page = browser.new_page(viewport={"width": 821, "height": 720}, has_touch=True)
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    page.route(api + "?*", lambda route: route.fulfill(json={"items": [connection]}))
+    page.route(detail, lambda route: route.fulfill(json=connection))
+    page.route(detail + "/*?*", lambda route: route.fulfill(json={"items": []}))
+    usage = {"used_bytes": 0, "reserved_bytes": 0, "limit_bytes": 1024, "available_bytes": 1024}
+    page.route(detail + "/storage", lambda route: route.fulfill(json=usage))
+    try:
+        page.goto(ORIGIN + "/connections/" + connection_id)
+        page.get_by_text("Create service key", exact=True).tap()
+        permissions = page.get_by_role("group", name="Permissions")
+        labels = permissions.locator("label")
+        expect(labels).to_have_count(4)
+        for width, columns in [(821, 2), (1024, 2), (1280, 4), (320, 1)]:
+            page.set_viewport_size({"width": width, "height": 720})
+            boxes = labels.evaluate_all("labels => labels.map(el => el.getBoundingClientRect())")
+            assert len({box["left"] for box in boxes}) == columns
+            assert all(box["height"] >= 32 and box["right"] <= width for box in boxes)
+        labels.last.tap(position={"x": 40, "y": 2})
+        expect(permissions.get_by_role("checkbox", name="Delete saved data")).to_be_checked()
+        expect(permissions.locator("input:checked")).to_have_count(4)
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize("width", [320, 1280])
 def test_keyboard_key_handoff_and_backend_setup(
     browser: Any, width: int, live_workspace: LiveWorkspace

@@ -107,8 +107,8 @@ follow the reference. **Interval agreement** gives partial credit as the
 predicted boundaries approach the reference. **Interval macro-F1** counts the
 periods that clear the displayed overlap threshold. [Metric definitions and examples](quality.md#read-the-metrics)
 
-To change a workspace run, choose **New run from this run**. The form opens
-with that run's data and settings. To compare two runs, choose **Select runs**
+Choose **Reuse settings** to start a new draft with the same data and settings.
+The original run stays in your history. To compare two runs, choose **Select runs**
 in the history, select both runs, then choose **Compare**. The comparison
 updates while either run is in progress. For workspace runs,
 the score difference appears when both used the same development dataset,

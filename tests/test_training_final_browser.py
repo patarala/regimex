@@ -108,6 +108,9 @@ def test_freeze_open_evaluate_and_publish_with_validation_evidence(browser: Any)
         final = page.get_by_role("region", name="Final benchmark")
         freeze = final.get_by_role("button", name="Freeze this model")
         expect(freeze).to_be_enabled()
+        status = final.get_by_role("status").bounding_box()
+        action = freeze.bounding_box()
+        assert action and status and action["y"] - (status["y"] + status["height"]) >= 8
         page.once("dialog", lambda dialog: dialog.dismiss())
         freeze.click()
         assert not mutations

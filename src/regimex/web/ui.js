@@ -53,29 +53,31 @@ export function option(value, label) {
 }
 
 let closeActiveHelp;
-let dismissedHoverAt;
 
-function resumeHoverOnMovement(event) {
-  if (event.clientX === dismissedHoverAt.x && event.clientY === dismissedHoverAt.y) return false;
-  dismissedHoverAt = undefined;
-  document.removeEventListener("pointermove", resumeHoverOnMovement);
-  return true;
+function bindHover(control, show) {
+  // Scrolling or dismissing a popover sends pointerenter to whatever was
+  // underneath the pointer. Only a deliberate movement should open a preview.
+  let entered = false;
+  control.addEventListener("pointermove", event => {
+    if (entered || event.pointerType === "touch") return;
+    entered = true;
+    // A delayed hover must not replace the next keyboard focus or click.
+    const pending = new AbortController();
+    const {signal} = pending;
+    const cancel = () => pending.abort();
+    const timer = setTimeout(() => {
+      cancel();
+      if (control.matches(":hover")) show();
+    }, 300);
+    signal.addEventListener("abort", () => clearTimeout(timer));
+    control.addEventListener("pointerleave", cancel, {signal});
+    for (const type of ["pointerdown", "focusin", "keydown", "scroll"])
+      document.addEventListener(type, cancel, {capture: true, signal});
+  });
+  control.addEventListener("pointerleave", () => { entered = false; });
 }
 
-function bindHover(control, enter) {
-  function hover(event) {
-    if (event.pointerType === "touch") return;
-    if (dismissedHoverAt) {
-      // Escape can uncover a different control without the pointer moving.
-      if (!resumeHoverOnMovement(event)) return;
-    } else if (event.type === "pointermove") return;
-    enter();
-  }
-  control.addEventListener("pointerenter", hover);
-  control.addEventListener("pointermove", hover);
-}
-
-function positionHelp(button, note) {
+function positionHelp(button, note, {field, trigger, beside, pinned}) {
   const anchor = button.getBoundingClientRect();
   const viewport = window.visualViewport;
   const left = viewport?.offsetLeft ?? 0, top = viewport?.offsetTop ?? 0;
@@ -85,18 +87,41 @@ function positionHelp(button, note) {
       anchor.right <= left || anchor.left >= left + width) return false;
 
   const margin = 8;
-  const below = bottom - anchor.bottom - margin, above = anchor.top - top - margin;
-  note.style.maxWidth = `min(var(--tooltip-max-width, 22rem), ${width - 2 * margin}px)`;
+  const right = left + width - margin;
+  const limitWidth = space => {
+    note.style.maxWidth = `min(var(--tooltip-max-width, 22rem), ${space}px)`;
+  };
+  if (beside) {
+    // Keep every row and the list scrollbar available to clicks and wheel events.
+    const list = beside.getBoundingClientRect();
+    const space = right - list.right;
+    if (space >= list.width) {
+      limitWidth(space);
+      note.style.maxHeight = bottom - top - 2 * margin + "px";
+      const height = note.getBoundingClientRect().height;
+      note.style.left = list.right + "px";
+      note.style.top = Math.max(top + margin, Math.min(anchor.top, bottom - margin - height)) + "px";
+      return true;
+    }
+    // In a single column only a deliberate tap or keyboard focus opens details.
+    if (!pinned && !button.matches(":focus-visible") && !trigger.matches(":focus-visible")) return false;
+  }
+  const fieldBottom = field?.getBoundingClientRect().bottom ?? anchor.bottom;
+  const belowStart = Math.max(anchor.bottom, fieldBottom);
+  const above = anchor.top - top - margin;
+  const below = bottom - belowStart - margin;
+  limitWidth(width - 2 * margin);
   note.style.maxHeight = Math.max(above, below, 0) + "px";
   const panel = note.getBoundingClientRect();
   const centered = anchor.left + (anchor.width - panel.width) / 2;
-  note.style.left = Math.max(left + margin, Math.min(centered, left + width - margin - panel.width)) + "px";
-  // Adjoining edges let the pointer move straight from the button onto the note.
-  note.style.top = (below >= panel.height || below >= above ? anchor.bottom : anchor.top - panel.height) + "px";
+  note.style.left = Math.max(left + margin, Math.min(centered, right - panel.width)) + "px";
+  // Tab can move to the field while its help is pinned. Keep both visible.
+  const useAbove = above >= panel.height || above > below;
+  note.style.top = (useAbove ? anchor.top - panel.height : belowStart) + "px";
   return true;
 }
 
-export function bindTooltip(button, note, {field, trigger} = {}) {
+export function bindTooltip(button, note, {field, trigger, beside} = {}) {
   note.setAttribute("role", "tooltip");
   note.setAttribute("popover", "manual");
   note.hidden = true;
@@ -107,7 +132,7 @@ export function bindTooltip(button, note, {field, trigger} = {}) {
     control.setAttribute("aria-describedby", descriptions ? descriptions + " " + note.id : note.id);
   }
 
-  let pinned = false, timer, observer, visibility, listeners, pointerOnNote;
+  let pinned = false, timer, observer, visibility, listeners;
   function close() {
     clearTimeout(timer);
     if (closeActiveHelp !== close) return;
@@ -121,7 +146,7 @@ export function bindTooltip(button, note, {field, trigger} = {}) {
     closeActiveHelp = undefined;
   }
   function position() {
-    if (!note.isConnected || !positionHelp(button, note)) close();
+    if (!note.isConnected || !positionHelp(button, note, {field, trigger, beside, pinned})) close();
   }
   function show() {
     clearTimeout(timer);
@@ -151,10 +176,6 @@ export function bindTooltip(button, note, {field, trigger} = {}) {
     }, {capture: true, signal});
     document.addEventListener("keydown", event => {
       if (event.key !== "Escape") return;
-      if (pointerOnNote && note.matches(":hover")) {
-        dismissedHoverAt = pointerOnNote;
-        document.addEventListener("pointermove", resumeHoverOnMovement);
-      }
       close();
       event.preventDefault();
       event.stopPropagation();
@@ -163,7 +184,10 @@ export function bindTooltip(button, note, {field, trigger} = {}) {
       if (pinned && event.target !== field && event.target !== trigger && event.target !== button &&
           !note.contains(event.target)) close();
     }, {signal});
-    document.addEventListener("scroll", position, {capture: true, passive: true, signal});
+    document.addEventListener("scroll", event => {
+      if (event.target === beside && !button.matches(":focus-visible") && !trigger.matches(":focus-visible")) close();
+      else position();
+    }, {capture: true, passive: true, signal});
     window.addEventListener("resize", position, {signal});
     window.visualViewport?.addEventListener("resize", position, {signal});
     window.visualViewport?.addEventListener("scroll", position, {signal});
@@ -182,34 +206,34 @@ export function bindTooltip(button, note, {field, trigger} = {}) {
   }
   function dismissTransient() {
     clearTimeout(timer);
+    if (closeActiveHelp !== close) return;
     timer = setTimeout(() => {
       if (closeActiveHelp === close && !pinned && document.activeElement !== button &&
           !button.matches(":hover") && !note.matches(":hover") && !trigger?.matches(":hover, :focus-visible")) close();
     }, 100);
   }
+  function preview(control) {
+    bindHover(control, () => {
+      if (!beside || getComputedStyle(beside).overflowY !== "visible") show();
+    });
+    control.addEventListener("pointerleave", dismissTransient);
+  }
   button.addEventListener("focus", show);
   button.addEventListener("blur", dismissTransient);
-  bindHover(button, show);
-  button.addEventListener("pointerleave", dismissTransient);
-  function trackNotePointer(event) {
-    pointerOnNote = {x: event.clientX, y: event.clientY};
-    clearTimeout(timer);
+  preview(button);
+  // The field can lie between the help button and the note.
+  for (const part of [field, note].filter(Boolean)) {
+    part.addEventListener("pointerenter", () => clearTimeout(timer));
+    part.addEventListener("pointerleave", dismissTransient);
   }
-  note.addEventListener("pointerenter", trackNotePointer);
-  note.addEventListener("pointermove", trackNotePointer);
-  note.addEventListener("pointerleave", dismissTransient);
   button.addEventListener("click", () => {
     if (pinned) close();
-    else { show(); pinned = true; }
+    else { pinned = true; show(); }
   });
   if (trigger) {
     trigger.addEventListener("focus", () => { if (trigger.matches(":focus-visible")) show(); });
     trigger.addEventListener("blur", dismissTransient);
-    bindHover(trigger, () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => { if (trigger.matches(":hover")) show(); }, 300);
-    });
-    trigger.addEventListener("pointerleave", dismissTransient);
+    preview(trigger);
     trigger.addEventListener("click", close);
   }
 }
