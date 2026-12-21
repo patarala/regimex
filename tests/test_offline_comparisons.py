@@ -3,7 +3,6 @@
 import json
 import subprocess
 import sys
-from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -140,20 +139,6 @@ def test_earlier_sideways_interval_precedes_later_overlay_in_joint_score(
     predictor = SimpleNamespace(analysis=None, predict=lambda *a, **k: np.zeros((12, 3)))
     scores = mod.evaluate_group(0, 1, predictor, ["candidate"])
     assert scores[-1]["matched"] == 2
-
-
-def test_coarse_grid_accepts_the_smallest_positive_tick() -> None:
-    from test_data_catalog import snapshot
-
-    from regimex.data_catalog import SnapshotGrid
-
-    mod = import_module("check_label_stability")
-    grid = SnapshotGrid.from_export(snapshot(1).export)
-    tick = 10 ** -grid.instruments[0].units.price_decimal_places
-    tiny = tuple(row.model_copy(update={"last_price": tick}) for row in grid.observations)
-    rounded, changed, known = mod.quantize(replace(grid, observations=tiny))
-    assert changed == known == len(tiny)
-    assert all(r.last_price == 2 * tick for r in rounded.observations)
 
 
 @pytest.mark.parametrize("invalid", ["duplicated", "length", "unequal", "impossible", "fraction"])

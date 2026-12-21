@@ -8,7 +8,7 @@ from pathlib import Path
 from statistics import median
 
 import numpy as np
-from check_label_stability import SHORTER_THAN, quantize
+from check_label_stability import SHORTER_THAN
 from compare_profile_21 import Corpus
 from compare_tcn_widths import PROFILE
 from refine_trend_pauses import annotate_pauses, baseline_annotations
@@ -16,6 +16,7 @@ from refine_trend_pauses import annotate_pauses, baseline_annotations
 from regimex.data_catalog import SnapshotGrid
 from regimex.directions import DIRECTION_NAMES, DirectionInterval
 from regimex.evaluation import dense_labels, matched_interval_indices
+from regimex.reference_stability import coarsen_prices
 from regimex.score_contracts import IOU_THRESHOLD
 from regimex.storage import digest, json_bytes, write_new_file
 
@@ -65,7 +66,7 @@ def audit(corpus: Corpus):
             continue
         snapshot = corpus.snapshot(member)
         grid = SnapshotGrid.from_export(snapshot.export)
-        coarser, changed, known = quantize(grid)
+        coarser, changed, known = coarsen_prices(grid)
         counts.rounded_known_closes += changed
         counts.known_closes += known
         before, after = baseline_annotations(grid, PROFILE), annotate_pauses(grid, PROFILE)

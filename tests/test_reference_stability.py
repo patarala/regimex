@@ -10,6 +10,20 @@ import pytest
 np = pytest.importorskip("numpy")
 
 
+def test_coarse_grid_accepts_the_smallest_positive_tick() -> None:
+    from test_data_catalog import snapshot
+
+    from regimex.data_catalog import SnapshotGrid
+    from regimex.reference_stability import coarsen_prices
+
+    grid = SnapshotGrid.from_export(snapshot(1).export)
+    tick = 10 ** -grid.instruments[0].units.price_decimal_places
+    tiny = tuple(row.model_copy(update={"last_price": tick}) for row in grid.observations)
+    rounded, changed, known = coarsen_prices(replace(grid, observations=tiny))
+    assert changed == known == len(tiny)
+    assert all(r.last_price == 2 * tick for r in rounded.observations)
+
+
 def test_coarser_prices_keep_grid_units_missing_and_repeated_values() -> None:
     from test_application_training import source
 
