@@ -1910,7 +1910,7 @@ def test_mixed_preparation_trains_and_publishes_routed_experts(
     assert report.status_code == 200, report.text
     metrics = report.json()
     assert metrics["decoder_version"] == "duration-viterbi/1.1"
-    assert metrics["reference_policy"] == "exchange-and-drift/2.4"
+    assert metrics["reference_policy"] == "exchange-and-drift/2.5"
     assert metrics["mixed_interval_scores"] == summary
     assert metrics["primary_metric"] == "equal_source_macro_f1"
     assert metrics["segment_macro_f1"] == summary["pooled_macro_f1"]

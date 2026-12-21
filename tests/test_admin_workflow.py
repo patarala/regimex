@@ -1099,11 +1099,11 @@ def test_unversioned_jobs_replay_with_their_original_generator_and_reference_pol
     )
     submitted = service.generate_references(principal, replacement, idempotency_key="new-labels")
     assert isinstance(submitted.spec, ReferenceGenerationSpec)
-    assert submitted.spec.policy == "retrospective-directions/4.4"
+    assert submitted.spec.policy == "retrospective-directions/4.5"
     completed(service, submitted.run_id)
     assert (
         service.get_reference_set(principal, "new-labels").references.policy
-        == "retrospective-directions/4.4"
+        == "retrospective-directions/4.5"
     )
 
 

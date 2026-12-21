@@ -117,7 +117,7 @@ These paths expose prices and execution counts. They have no order book.
 
 ## Automatic reference labels
 
-The exchange policy `retrospective-directions/4.4` fits straight lines to log
+The exchange policy `retrospective-directions/4.5` fits straight lines to log
 prices on each available block. The price and activity columns serve different
 purposes. A carried close counts toward price coverage, but contributes no
 additional price measurement to the fit. When activity is unknown, the
@@ -153,12 +153,21 @@ prints were filtered. In that case the fit keeps the interpolated prices.
 The tolerance at each threshold accounts for price rounding, the spread
 of the measured prices and how far apart the executions are in time.
 
-Policy 4.4 also considers a displaced price at either end of the piece
+Since policy 4.4, the fit also considers a displaced price at either end of the piece
 (at least five measurements) or two abrupt changes (at least six). This
 handles a short excursion followed by a return to the original level.
-A lone price contributes no slope or duration. To protect a staircase on
-a coarse price grid, two changes of the same sign can be removed only if
-the remaining movement meets both trend thresholds on its own.
+A lone price contributes no slope or duration. On a coarse price grid,
+two changes in the same direction can be an ordinary staircase. The fit
+normally keeps those changes unless the movement within the levels meets
+both trend thresholds.
+
+Policy 4.5 handles one exception. Suppose the price rises twice, yet falls
+within each of the three levels. If all three net moves oppose both shifts,
+their combined log movement reaches the noise floor and the opposing slope
+passes the fit threshold, the annotator excludes the shifts before applying
+the minimum movement. A small decline then becomes sideways as the threshold
+rises. The same rule applies in reverse. Flat steps and tiny fluctuations
+keep the staircase interpretation.
 
 For an execution gap of `d` steps, let `r` be the log return and `v` the
 median of `r / d` over the piece. Set `e = abs(r - v × d) / sqrt(d)`.
@@ -180,8 +189,8 @@ estimated noise and a middle slope smaller than one quarter of the weaker
 flank. Boundaries remain on the original time grid. Interval statistics use the
 original rows, including carried prices.
 
-New mixed preparations use `exchange-and-drift/2.4`. Exchange snapshots use
-policy 4.4. For a controlled-drift snapshot the service reproduces its latent
+New mixed preparations use `exchange-and-drift/2.5`. Exchange snapshots use
+policy 4.5. For a controlled-drift snapshot the service reproduces its latent
 path from the seed, checks the export digest and projects the known directions
 onto the available grid. The projection preserves duration and price-coverage
 constraints and has zero switch penalty. Exchange scores measure agreement

@@ -14,6 +14,7 @@ from regimex.directions import (
     DIRECTION_POLICY,
     DIRECTION_POLICY_4_2,
     DIRECTION_POLICY_4_3,
+    DIRECTION_POLICY_4_4,
     PREVIOUS_DIRECTION_POLICY,
     AnalysisConfig,
     AutomaticPolicy,
@@ -40,16 +41,22 @@ class TrendFit:
         return int(np.sign(self.slope)) if self.explained >= minimum_fit else 0
 
 
+def _rounded_minimum(value: float, roundoff: float = 0.0) -> float:
+    # Round-off in log prices can land just below an inclusive threshold.
+    # Bound the allowance relative to the threshold, even for tiny settings.
+    allowance = max(16 * float_info.epsilon, roundoff)
+    return value - min(allowance, value * 1e-10)
+
+
 def movement_threshold(config: AnalysisConfig, roundoff: float) -> float:
     threshold = math.log1p(config.minimum_relative_change)
-    if config.version not in ("2.0", "2.1"):
-        allowance = max(16 * float_info.epsilon, roundoff)
-        threshold -= min(allowance, threshold * 1e-10)
-    return threshold
+    if config.version in ("2.0", "2.1"):
+        return threshold
+    return _rounded_minimum(threshold, roundoff)
 
 
 def uses_local_returns(policy: AutomaticPolicy) -> bool:
-    return policy in (DIRECTION_POLICY_4_3, DIRECTION_POLICY)
+    return policy in (DIRECTION_POLICY_4_3, DIRECTION_POLICY_4_4, DIRECTION_POLICY)
 
 
 class _Moments(NamedTuple):
@@ -181,14 +188,16 @@ class TrendEvidence:
 
     primary: TrendFit
     two_offsets: TrendFit | None = None
+    opposing_levels: bool = False
 
     def select(self, config: AnalysisConfig) -> TrendFit:
         # Two changes in the same direction may just be a coarse price grid.
-        # Remove them only if movement within the levels establishes a trend.
+        # A consistent opposing drift can rule out a staircase even if the
+        # final direction is sideways.
         fit = self.two_offsets
         if fit is not None and fit.sign(config.minimum_directional_fit, DIRECTION_POLICY):
             threshold = movement_threshold(config, fit.slope_roundoff * fit.support_span)
-            if abs(fit.slope) * fit.support_span >= threshold:
+            if self.opposing_levels or abs(fit.slope) * fit.support_span >= threshold:
                 return fit
         return self.primary
 
@@ -204,6 +213,23 @@ def fit_trend(
     return trend_evidence(
         values, policy, noise_floor=config.noise_floor, original_rows=original_rows
     ).select(config)
+
+
+def _opposing_levels(
+    prices: Floats, left: int, right: int, slope: float, noise_floor: float
+) -> bool:
+    """Require independent movement against both offsets in all three levels."""
+    sign = 1 if prices[left] > prices[left - 1] else -1
+    if sign * slope >= 0:
+        return False
+    moves = (
+        float(prices[left - 1] - prices[0]),
+        float(prices[right - 1] - prices[left]),
+        float(prices[-1] - prices[right]),
+    )
+    return all(sign * move < 0 for move in moves) and abs(math.fsum(moves)) >= _rounded_minimum(
+        noise_floor
+    )
 
 
 def trend_evidence(
@@ -236,7 +262,7 @@ def trend_evidence(
         # A resolved slope can have tiny variance relative to the offset.
         variance_floor = 0.0
     primary = _describe(best, len(y), variance_floor, precise)
-    if policy != DIRECTION_POLICY or best.residual() <= tolerance:
+    if policy not in (DIRECTION_POLICY_4_4, DIRECTION_POLICY) or best.residual() <= tolerance:
         return TrendEvidence(primary)
 
     cuts = _extra_cuts(steps, y, noise_floor)
@@ -251,6 +277,12 @@ def trend_evidence(
             if len(cuts) == 2:
                 left, right = cuts
                 if (y[left] > y[left - 1]) == (y[right] > y[right - 1]):
-                    return TrendEvidence(primary, fit)
+                    # A stricter movement threshold may turn a trend into
+                    # sideways. It must not put both opposing offsets back
+                    # and reverse a slope confirmed on every price level.
+                    opposing = policy == DIRECTION_POLICY and _opposing_levels(
+                        y, left, right, fit.slope, noise_floor
+                    )
+                    return TrendEvidence(primary, fit, opposing)
             return TrendEvidence(fit)
     return TrendEvidence(primary)

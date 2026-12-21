@@ -16,6 +16,7 @@ from regimex.directions import (
     DIRECTION_POLICY_4_1,
     DIRECTION_POLICY_4_2,
     DIRECTION_POLICY_4_3,
+    DIRECTION_POLICY_4_4,
     AnalysisConfig,
     AutomaticPolicy,
     DirectionInterval,
@@ -36,6 +37,7 @@ _VERSIONED_METHODS = (
     DIRECTION_POLICY_4_1,
     DIRECTION_POLICY_4_2,
     DIRECTION_POLICY_4_3,
+    DIRECTION_POLICY_4_4,
     DIRECTION_POLICY,
 )
 METHODS = (

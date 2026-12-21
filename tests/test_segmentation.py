@@ -219,6 +219,45 @@ def test_price_rounding_cannot_turn_a_two_step_staircase_sideways(
     assert interval.direction == (Direction.GROWTH if sign > 0 else Direction.DECLINE)
 
 
+@pytest.mark.parametrize("sign", [-1, 1])
+@pytest.mark.parametrize("scale", [1e-8, 100.0, 1e12])
+def test_higher_movement_threshold_cannot_reverse_a_consistent_within_level_trend(
+    sign: int, scale: float
+) -> None:
+    # Three traded levels each slope against the two level changes.
+    prices = [scale * math.exp(sign * (0.02 * (i // 20) - 0.00009 * i)) for i in range(60)]
+    data = experiment(prices)
+    relaxed = AnalysisConfig(minimum_relative_change=0.0045)
+    strict = AnalysisConfig(minimum_relative_change=0.0055)
+    within = Direction.DECLINE if sign > 0 else Direction.GROWTH
+    stairs = Direction.GROWTH if sign > 0 else Direction.DECLINE
+    assert segmentation.annotate(data, relaxed).intervals[0].direction == within
+    assert segmentation.annotate(data, strict).intervals[0].direction == Direction.SIDEWAYS
+    saved = segmentation.annotate(data, strict, policy="retrospective-directions/4.4")
+    assert saved.intervals[0].direction == stairs
+
+
+@pytest.mark.parametrize("drift", [0.0, 0.000001])
+def test_tiny_adverse_drift_preserves_a_rising_staircase(drift: float) -> None:
+    prices = [100 * math.exp(0.02 * (i // 20) - drift * i) for i in range(60)]
+    (span,) = segmentation.annotate(experiment(prices)).intervals
+    assert span.direction == Direction.GROWTH
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_opposing_net_moves_exactly_at_the_noise_floor_use_the_same_rule_in_any_units(
+    sign: int,
+) -> None:
+    # The three levels each span 19 steps, excluding both transitions.
+    path = [
+        (sign * (Decimal("0.02") * (i // 20) - Decimal("0.001") * i / 57)).exp() for i in range(60)
+    ]
+    for scale in (1, 3, 17, 100):
+        data = experiment([float(scale * value) for value in path])
+        (span,) = segmentation.annotate(data).intervals
+        assert span.direction == Direction.SIDEWAYS
+
+
 @pytest.mark.parametrize(
     "offsets",
     [
@@ -724,7 +763,7 @@ def test_previous_annotation_shape_is_rejected(change: str) -> None:
 @pytest.mark.parametrize("previous", ["1.0", "2.0"])
 def test_previous_automatic_policy_is_not_silently_reinterpreted(previous: str) -> None:
     payload = segmentation.annotate(experiment([100.0] * 32)).model_dump(mode="json")
-    assert payload["policy"] == "retrospective-directions/4.4"
+    assert payload["policy"] == "retrospective-directions/4.5"
     payload["policy"] = f"retrospective-directions/{previous}"
     with pytest.raises(ValidationError, match="automatic policy"):
         DirectionAnnotations.model_validate_json(json.dumps(payload))

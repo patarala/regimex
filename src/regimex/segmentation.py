@@ -20,6 +20,7 @@ from regimex.directions import (
     DIRECTION_POLICY_4_1,
     DIRECTION_POLICY_4_2,
     DIRECTION_POLICY_4_3,
+    DIRECTION_POLICY_4_4,
     AnalysisConfig,
     AnnotationGrid,
     AutomaticPolicy,
@@ -362,6 +363,7 @@ def _fit_blocks(
                 DIRECTION_POLICY_4_1,
                 DIRECTION_POLICY_4_2,
                 DIRECTION_POLICY_4_3,
+                DIRECTION_POLICY_4_4,
                 DIRECTION_POLICY,
             ):
                 filtered = _fit_prices_without_isolated_prints(values, config)
@@ -420,6 +422,7 @@ def _fit_instrument(
         DIRECTION_POLICY_4_1,
         DIRECTION_POLICY_4_2,
         DIRECTION_POLICY_4_3,
+        DIRECTION_POLICY_4_4,
         DIRECTION_POLICY,
     )
     blocks = tuple(_fit_blocks(rows, config, policy, availability, execution_aware=execution_aware))

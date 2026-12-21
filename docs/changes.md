@@ -24,6 +24,11 @@ Check that both runs appear in the group. New validation reports can include
 [interval comparisons](training.md#read-a-run) on the original price series.
 Older reports keep their recorded metrics.
 
+New references use `retrospective-directions/4.5` or `exchange-and-drift/2.5`.
+A consistent slope within three price levels can now rule out a trend caused
+by the two shifts between them. Saved preparations retain their policy.
+Use the same validation references when comparing models.
+
 Segment MoE keeps uniform label weighting by default. Choose
 [**Stability**](models.md#segment-moe) to reduce the influence of sensitive
 automatic labels during training. For local comparisons, use
