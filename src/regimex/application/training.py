@@ -56,6 +56,7 @@ from regimex.model_registry import (
     ArchitectureRegistry,
     InferenceRuntime,
     RegistryError,
+    SegmentMoEParameters,
     TrainingPolicySpec,
     TrainingRuntime,
     canonical_architecture_id,
@@ -63,6 +64,7 @@ from regimex.model_registry import (
 from regimex.operations import Sha256
 from regimex.prediction_inputs import PredictionSequenceInfo
 from regimex.probabilities import probabilities_valid
+from regimex.reference_stability import stability_weights
 from regimex.resource_limits import ResourceBudgetExceeded
 from regimex.score_contracts import scores_agree
 from regimex.segmentation import DecoderGrid
@@ -356,10 +358,17 @@ def train_candidate(
     groups = data.training_groups
     if request.architecture_id == "routed-experts" and groups is None:
         raise ValueError("Routed expert calibration requires catalogued training groups.")
+    fit_started = time.perf_counter()
     training_inputs = TrainingInputs(
         training,
         targets,
         on_history=on_history,
+        label_weights=(
+            stability_weights(data.train)
+            if isinstance(parameters, SegmentMoEParameters)
+            and parameters.label_weighting == "stability"
+            else None
+        ),
         group_ids=tuple(
             group
             for snapshot, group in zip(data.train, groups, strict=True)
@@ -368,7 +377,6 @@ def train_candidate(
         if groups is not None
         else None,
     )
-    fit_started = time.perf_counter()
     fitted = backend.fit(
         training_inputs,
         validation,

@@ -224,6 +224,7 @@ class TrainingInputs:
     targets: IntArray
     on_history: HistoryCallback | None = field(default=None, repr=False, compare=False)
     group_ids: tuple[str, ...] | None = None
+    label_weights: DoubleArray | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         require_observation_inputs(self.observations)
@@ -248,6 +249,18 @@ class TrainingInputs:
         targets = self.targets.copy()
         targets.flags.writeable = False
         object.__setattr__(self, "targets", targets)
+        if self.label_weights is not None:
+            weights = self.label_weights
+            if (
+                not isinstance(weights, np.ndarray)
+                or weights.dtype != np.float64
+                or weights.shape != targets.shape
+                or not ((weights > 0) & (weights <= 1)).all()
+            ):
+                raise ValueError("Label weights must be aligned float64 values in (0, 1]")
+            weights = weights.copy()
+            weights.flags.writeable = False
+            object.__setattr__(self, "label_weights", weights)
 
 
 class LoadedPredictor(Protocol):

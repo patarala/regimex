@@ -878,6 +878,31 @@ def test_old_segment_moe_run_opens_and_copies_under_its_current_architecture(
         page.close()
 
 
+def test_segment_moe_weighting_is_opt_in_and_round_trips_through_json(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    descriptor = segment_moe_descriptor().describe().model_dump(mode="json")
+    api = TrainingAPI()
+    page = browser.new_page(viewport={"width": 375, "height": 780})
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route(ORIGIN + "/api/v1/architectures*", lambda r: r.fulfill(json={"items": [descriptor]}))
+    try:
+        page.goto(ORIGIN + "/training/new")
+        weighting = page.get_by_label("Label weighting", exact=True)
+        expect(weighting).to_have_value("uniform")
+        weighting.select_option(label="Stability")
+        page.get_by_role("button", name="Edit JSON").click()
+        request = json.loads(page.get_by_label("Run configuration (JSON)").input_value())
+        assert request["parameters"] == {"label_weighting": "stability"}
+        page.get_by_role("button", name="Use form").click()
+        expect(weighting).to_have_value("stability")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.get_by_role("button", name="Start training").click()
+        expect(page.locator("#training-detail")).to_be_visible()
+        assert api.posts[0][:2] == ("training-runs", request)
+    finally:
+        page.close()
+
+
 def test_routed_experts_exposes_router_settings_alongside_epoch_training(browser: Any) -> None:
     from regimex.model_registry import routed_experts_descriptor
 

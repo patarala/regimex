@@ -301,11 +301,19 @@ their original layout. Routed features 1.3 still use Segment MoE layout 1.5.
 The worker starts both experts and the gate from scratch. It fits the block
 feature scaling on training experiments, then updates all three networks
 together using the cross-entropy of their mixed prediction. A segment’s target
-is the share of its labeled steps in each direction. Its loss is weighted by
+is normally the share of its labeled steps in each direction. Its loss is weighted by
 the square root of its labeled step count. Each minibatch uses the same mean
 segment weight from the training set, so even a batch of one retains that weight.
-The default run uses a
-context width of 32, AdamW and up to 24 epochs, with validation after each
+
+With `label_weighting="stability"`, the worker checks automatic exchange
+labels on a two-tick price grid and at 90% and 110% of the movement threshold.
+Each labeled step contributes `1 / (1 + d)` to its original direction, where
+`d` counts the probes that changed that label. The target uses the resulting
+class proportions and the segment weight is multiplied by the mean contribution
+of its labeled steps. Human and controlled-drift references retain unit weight.
+All evaluation scores use the original references and weights.
+
+The default run uses a context width of 32, AdamW and up to 24 epochs, with validation after each
 epoch. Six consecutive checks without improvement stop training. The saved
 checkpoint has the highest decoded validation interval macro-F1.
 

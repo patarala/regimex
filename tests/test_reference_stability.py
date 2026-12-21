@@ -1,0 +1,120 @@
+"""Automatic label probes must never change supervised targets or inspect validation data."""
+
+from dataclasses import replace
+from decimal import localcontext
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+np = pytest.importorskip("numpy")
+
+
+def test_coarser_prices_keep_grid_units_missing_and_repeated_values() -> None:
+    from test_application_training import source
+
+    from regimex.exports import SnapshotGrid
+    from regimex.reference_stability import coarsen_prices
+
+    grid = SnapshotGrid.from_export(source(0).export)
+    tick = 10.0 ** -grid.instruments[0].units.price_decimal_places
+    values = (tick, tick, 3 * tick, None)
+    sample = replace(
+        grid,
+        observations=tuple(
+            row.model_copy(update={"last_price": value})
+            for row, value in zip(grid.observations[:4], values, strict=True)
+        ),
+    )
+    rounded, changed, known = coarsen_prices(sample)
+    assert (changed, known) == (3, 3)
+    assert [row.last_price for row in rounded.observations] == [2 * tick, 2 * tick, 4 * tick, None]
+    assert tuple(row.last_price for row in sample.observations) == values
+    assert [row.step for row in rounded.observations] == [0, 1, 2, 3]
+    assert rounded.instruments == sample.instruments
+    expected = coarsen_prices(grid)
+    with localcontext(prec=2):
+        assert coarsen_prices(grid) == expected
+
+
+def test_reliability_skips_human_and_controlled_drift_labels() -> None:
+    from test_application_training import prepared_data
+
+    from regimex.directions import MIXED_DIRECTION_POLICY
+    from regimex.market_identity import DRIFT_SOURCE_ID
+    from regimex.reference_stability import stability_weights
+
+    data, _ = prepared_data()
+    auto = data.train[0]
+    source = auto.export.source.model_copy(update={"source_id": DRIFT_SOURCE_ID})
+    drift = auto.model_copy(
+        update={
+            "export": auto.export.model_copy(update={"source": source}),
+            "annotations": auto.annotations.model_copy(update={"policy": MIXED_DIRECTION_POLICY}),
+        }
+    )
+    with patch("regimex.reference_stability.annotate", side_effect=AssertionError):
+        np.testing.assert_array_equal(stability_weights((*data.validation, drift)), np.ones(384))
+
+
+def test_training_only_probes_use_saved_policy_and_match_restored_weights(tmp_path: Path) -> None:
+    pytest.importorskip("torch")
+    from test_application_training import request, training_catalog
+
+    from regimex.application.training import train_candidate
+    from regimex.model_registry import (
+        ArchitectureRegistry,
+        SegmentMoEParameters,
+        TrainingPolicy,
+        segment_moe_descriptor,
+    )
+    from regimex.segmentation import annotate
+
+    catalog = training_catalog()
+    job = request().model_copy(
+        update={
+            "architecture_id": "segment-moe",
+            "parameters": {"hidden_width": 8, "label_weighting": "stability"},
+            "policy": TrainingPolicy(optimizer="adamw", epochs=2, seeds=(11,)),
+        }
+    )
+    with patch("regimex.reference_stability.annotate", wraps=annotate) as probe:
+        train_candidate(
+            catalog,
+            job,
+            tmp_path / "out",
+            registry=ArchitectureRegistry((segment_moe_descriptor(),)),
+            worker_id="test",
+        )
+    assert len(probe.call_args_list) >= 2
+    for call in probe.call_args_list:
+        assert call.args[0].experiment_id == "fixture-0"
+        assert call.kwargs["policy"] == catalog.labels.policy
+    assert SegmentMoEParameters().model_dump() == {"hidden_width": 32}
+
+
+def test_per_step_weights_are_immutable_and_affect_both_target_and_loss() -> None:
+    torch = pytest.importorskip("torch")
+    from test_tcn_backend import inputs
+
+    from regimex.backends.segment_moe import SegmentTable, TrainingSegments
+    from regimex.model_contracts import TrainingInputs
+
+    labels = np.array([0, 1, -1, 2, 0, 2], dtype=np.int64)
+    weights = np.array([1.0, 0.5, 1.0, 0.5, 1.0, 1.0])
+    observations = inputs("train", (6,))
+    data = TrainingInputs(observations, labels, label_weights=weights)
+    weights[1] = 1.0
+    assert data.label_weights is not None and not data.label_weights.flags.writeable
+    table = SegmentTable(
+        np.array([[0, 3], [3, 4], [5, 6]], dtype=np.int64),
+        torch.zeros((3, 9, 4)),
+        torch.zeros((3, 28)),
+        6,
+    )
+    segments = TrainingSegments.from_table(table, data.targets, data.label_weights)
+    np.testing.assert_allclose(segments.targets[0].numpy(), [2 / 3, 1 / 3, 0])
+    np.testing.assert_allclose(segments.weights.numpy(), [np.sqrt(2) * 0.75, 0.5, 1.0])
+    for invalid in [np.ones(5), np.zeros(6), np.full(6, np.nan), np.full(6, 2.0)]:
+        with pytest.raises(ValueError, match="Label weights"):
+            TrainingInputs(observations, labels, label_weights=invalid)

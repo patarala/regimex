@@ -135,6 +135,16 @@ class SegmentMoEParameters(StrictModel):
         title="Context network width",
         description="Number of hidden units in the network that reads neighboring price segments.",
     )
+    label_weighting: Literal["uniform", "stability"] = Field(
+        default="uniform",
+        exclude_if=lambda value: value == "uniform",
+        title="Label weighting",
+        description=(
+            "Stability gives less influence to automatic labels that change after rounding "
+            "prices or adjusting the movement threshold. Human labels, known directions and "
+            "validation scores keep their original weights."
+        ),
+    )
 
 
 class RoutedExpertsParameters(StrictModel):

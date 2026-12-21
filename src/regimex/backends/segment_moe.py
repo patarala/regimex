@@ -256,7 +256,9 @@ class TrainingSegments:
     weights: Tensor
 
     @classmethod
-    def from_table(cls, table: SegmentTable, labels: IntArray) -> TrainingSegments:
+    def from_table(
+        cls, table: SegmentTable, labels: IntArray, reliability: DoubleArray | None = None
+    ) -> TrainingSegments:
         # Prefix differences count known labels in each variable-length segment.
         observed = labels[:, None] == np.arange(len(DIRECTION_NAMES))
         starts, stops = table.spans.T
@@ -281,13 +283,29 @@ class TrainingSegments:
         else:
             contexts, blocks = table.contexts[keep], table.blocks[keep]
             counts, labeled_steps = counts[keep], labeled_steps[keep]
-        distribution = counts / labeled_steps[:, None]
-        # Square-root weighting keeps long segments informative without drowning out short regimes.
+        # Preserve the segment-length prior when downweighting sensitive labels.
+        weights = np.sqrt(labeled_steps)
+        if reliability is None:
+            distribution = counts / labeled_steps[:, None]
+        else:
+            if (
+                reliability.shape != labels.shape
+                or not ((reliability > 0) & (reliability <= 1)).all()
+            ):
+                raise ValueError("Reference reliability must lie in (0, 1] for every step")
+            prefix_weight = np.zeros((len(labels) + 1, len(DIRECTION_NAMES)))
+            np.cumsum(observed * reliability[:, None], axis=0, out=prefix_weight[1:])
+            mass = prefix_weight[stops[keep]] - prefix_weight[starts[keep]]
+            totals = mass.sum(axis=1)
+            if not (totals > 0).all():
+                raise ValueError("Each labeled segment needs positive training weight")
+            distribution = mass / totals[:, None]
+            weights *= totals / labeled_steps
         return cls(
             contexts,
             blocks,
             torch.tensor(distribution, dtype=torch.float32),
-            torch.tensor(np.sqrt(labeled_steps), dtype=torch.float32),
+            torch.tensor(weights, dtype=torch.float32),
         )
 
 
@@ -405,6 +423,8 @@ class SegmentMoEBackend:
             raise TypeError("Segment MoE requires TrainingInputs and SegmentMoEParameters")
         require_observation_inputs(validation)
         parameters = SegmentMoEParameters.model_validate(parameters.model_dump())
+        if (parameters.label_weighting == "stability") != (training.label_weights is not None):
+            raise ValueError("Segment MoE label weights must match the selected weighting policy")
         validate_segment_moe_policy(policy)
         assert isinstance(policy, TrainingPolicy)
         TrainingPolicy.model_validate(policy.model_dump())
@@ -429,7 +449,9 @@ class SegmentMoEBackend:
         if not len(train.spans):
             raise ValueError("no observable training segments")
         scale = BlockScale.fit(train.blocks)
-        segments = TrainingSegments.from_table(train.standardized(scale), training.targets)
+        segments = TrainingSegments.from_table(
+            train.standardized(scale), training.targets, training.label_weights
+        )
         valid = valid.standardized(scale)
         outcomes: list[RepeatOutcome] = []
         history, checkpoint = _select_checkpoint(

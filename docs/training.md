@@ -75,6 +75,12 @@ diagnostics.
 | Segment MoE | Training loss for the mixture of experts and decoded validation interval macro-F1 by epoch. [Experts, gate and model settings](models.md#segment-moe) |
 | Routed TCN + Segment MoE | Each check scores the combined model after it learns how to weight its two branches. The loss curve averages their training losses. [Calibration and settings](models.md#routed-tcn--segment-moe) |
 
+For **Segment MoE**, leave **Label weighting** at **Uniform** for a baseline.
+**Stability** reduces the effect of automatic labels that change with price
+rounding or the movement threshold. Compare the two settings with the same
+seeds on the same validation split. Sensitivity can also occur during genuine
+short trends, so a lower weight can make performance worse.
+
 For **Routed TCN + Segment MoE**, prepare enough whole training groups to
 reserve a labeled group for calibration while keeping growth, decline and
 sideways in the remaining groups. At the default **Minimum instruments per

@@ -6,7 +6,6 @@ import sys
 from collections import Counter
 from contextlib import redirect_stdout
 from dataclasses import asdict, dataclass, field, replace
-from decimal import Decimal
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +15,7 @@ from compare_tcn_widths import DATASET_SHA256, POPULATIONS, PROFILE, generate
 from regimex.data_catalog import SnapshotGrid
 from regimex.directions import DIRECTION_NAMES, DIRECTION_POLICY, DirectionAnnotations
 from regimex.evaluation import dense_labels, matched_interval_indices
+from regimex.reference_stability import coarsen_prices
 from regimex.score_contracts import IOU_THRESHOLD
 from regimex.segmentation import annotate
 
@@ -94,25 +94,6 @@ class Agreement:
                     counts.perturbed_unmatched += index not in reverse_matches
 
 
-def quantize(grid: SnapshotGrid) -> tuple[SnapshotGrid, int, int]:
-    """Coarsen published closes, preserving repeated prices and the complete time grid."""
-    places = {i.instrument_id: i.units.price_decimal_places for i in grid.instruments}
-    rows = []
-    known = changed = 0
-    for row in grid.observations:
-        if row.last_price is not None:
-            known += 1
-            precision = places[row.instrument_id]
-            ticks = Decimal(str(row.last_price)).scaleb(precision)
-            even_ticks = max(2, 2 * round(ticks / 2))
-            if even_ticks != ticks:
-                changed += 1
-                price = float(Decimal(even_ticks).scaleb(-precision))
-                row = row.model_copy(update={"last_price": price})
-        rows.append(row)
-    return replace(grid, observations=tuple(rows)), changed, known
-
-
 def audit(corpus: Corpus) -> dict:
     experiments = Counter()
     short_sideways = Counter()
@@ -134,7 +115,7 @@ def audit(corpus: Corpus) -> dict:
         )
         short_sideways_experiments += short_count > 0
         short_sideways[member.partition] += short_count
-        coarser, moved, available = quantize(grid)
+        coarser, moved, available = coarsen_prices(grid)
         changed += moved
         known += available
         agreements["two_tick_prices"].compare(
