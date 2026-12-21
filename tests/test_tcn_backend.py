@@ -5,10 +5,10 @@ import json
 import pickle
 import subprocess
 import sys
-import time
 import zipfile
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
@@ -715,7 +715,7 @@ def test_time_budget_and_inference_cache_budget_fail_explicitly(
     with pytest.raises(ResourceBudgetExceeded, match="cache budget"):
         fitted.predictor.predict(validation, runtime=InferenceRuntime(model_cache_budget_bytes=1))
     clock = iter((0.0, 2.0))
-    monkeypatch.setattr(time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr("regimex.backends.tcn.time", SimpleNamespace(monotonic=clock.__next__))
     with pytest.raises(ResourceBudgetExceeded, match="time budget"):
         backend.fit(
             TrainingInputs(inputs("train"), np.repeat(np.arange(3), (24, 32, 28)).astype(np.int64)),
@@ -744,7 +744,8 @@ def test_feature_preparation_stops_at_the_deadline(
         )
 
     monkeypatch.setattr(tcn, "temporal_price_features", extract)
-    monkeypatch.setattr(time, "monotonic", lambda: 1.0 if extracted >= completed_series else 0.0)
+    clock = SimpleNamespace(monotonic=lambda: 1.0 if extracted >= completed_series else 0.0)
+    monkeypatch.setattr(tcn, "time", clock)
     training = TrainingInputs(
         inputs("train"), np.repeat(np.arange(3), (24, 32, 28)).astype(np.int64)
     )

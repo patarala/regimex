@@ -4,9 +4,9 @@ import hashlib
 import json
 import subprocess
 import sys
-import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
@@ -691,7 +691,7 @@ def test_invalid_training_fails_explicitly(mode: str) -> None:
 def test_training_time_limit_is_a_resource_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     training, validation = inputs("train"), inputs("validation")
     clock = iter((0.0, 2.0))
-    monkeypatch.setattr(time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr("regimex.backends.baseline.time", SimpleNamespace(monotonic=clock.__next__))
     monkeypatch.setattr(
         "regimex.backends.baseline.compute_features",
         lambda _: pytest.fail("feature extraction continued after the deadline"),

@@ -2,6 +2,7 @@
 
 import threading
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -81,7 +82,9 @@ def test_loaded_job_budget_includes_time_spent_reading_its_request(
 ) -> None:
     operation = start_attempt(queued(), uuid4(), datetime.now(UTC))
     now = 100.0
-    monkeypatch.setattr("regimex.application.attempt_supervision.time.monotonic", lambda: now)
+    monkeypatch.setattr(
+        "regimex.application.attempt_supervision.time", SimpleNamespace(monotonic=lambda: now)
+    )
     with AttemptSupervisor(
         lambda stage: operation, heartbeat_seconds=10, time_budget_seconds=60
     ) as supervisor:
