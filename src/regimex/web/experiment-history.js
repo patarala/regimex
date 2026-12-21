@@ -1,5 +1,6 @@
 import {analysisStateLabel, isPlainLinkClick, notice, shortDate} from "./ui.js";
-import {displayName, setNameSaving} from "./display-name.js";
+import {displayName} from "./display-name.js";
+import {setNameSaving} from "./name-editor.js";
 import {validPage} from "./list-search.js";
 import {shortRecordId} from "./record-id.js";
 

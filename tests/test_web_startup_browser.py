@@ -8,6 +8,38 @@ from support.workspace import BUNDLE, ORIGIN, LiveWorkspace, TrainingAPI
 from support.workspace import live_workspace as live_workspace
 
 
+def test_workspace_still_loads_sections_in_a_tab_without_new_search_controls(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    page.route("**/api/v1/admin/integrations?*", lambda route: route.fulfill(json={"items": []}))
+    # Recreate the previous document before the deferred entry point runs.
+    page.add_init_script("""
+        document.addEventListener("readystatechange", () => {
+          if (window !== window.top || document.readyState !== "interactive") return;
+          for (const id of ["destinations", "go-to", "history-matches",
+                            "training-search-form", "connections-search-form"])
+            document.getElementById(id).remove();
+        });
+    """)
+    try:
+        page.goto(ORIGIN)
+        expect(page.locator("#history-empty")).to_be_visible()
+        page.evaluate("window.originalDocument = document")
+        page.get_by_role("link", name="Training", exact=True).click()
+        expect(page.get_by_text("No current runs.", exact=True)).to_be_visible()
+        page.get_by_role("link", name="Connections", exact=True).click()
+        expect(page.locator("#connections-status")).to_have_text("No connections yet.")
+        page.get_by_role("link", name="Analyses", exact=True).click()
+        expect(page.locator("#history-empty")).to_be_visible()
+        assert page.evaluate("document === window.originalDocument")
+        assert errors == []
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize(("width", "theme"), [(320, "dark"), (1280, "light")])
 def test_workspace_navigation_identifies_the_current_page(
     browser: Any, width: int, theme: str

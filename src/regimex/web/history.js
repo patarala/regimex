@@ -1,6 +1,6 @@
-import {$, matchCount, notice} from "./ui.js";
+import {$, notice} from "./ui.js";
 import {createExperimentHistory, validHistoryAnalysis} from "./experiment-history.js";
-import {bindSearch, validPage} from "./list-search.js";
+import {bindSearch, matchCount, validPage} from "./list-search.js";
 
 const HISTORY_PAGE_SIZE = 20;
 
@@ -25,6 +25,7 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
   const input = $("history-search");
   const status = $("history-state");
   const clear = $("history-clear");
+  const matches = $("history-matches");
   const search = bindSearch({
     form: $("history-filters"), input,
     edit() { clear.hidden = !input.value && !status.value; },
@@ -55,7 +56,7 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
     $("history-next").disabled = true;
     $("history-range").textContent = "";
     $("history-pages").hidden = true;
-    $("history-matches").textContent = "";
+    if (matches) matches.textContent = "";
     $("history-list").replaceChildren();
   }
 
@@ -95,7 +96,7 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
       $("history-empty").textContent = filtered
         ? "No experiments match these filters." : "Uploaded experiments will appear here.";
       // The pager announces its range only when it is visible.
-      $("history-matches").textContent = singlePage && filtered && items.length ? matchCount(items.length) : "";
+      if (matches) matches.textContent = singlePage && filtered && items.length ? matchCount(items.length) : "";
       $("history-range").textContent = items.length ? `${offset + 1}–${offset + items.length}` : "";
       historyItems = items;
       renderHistory();
@@ -107,7 +108,7 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
         historyOffset = 0;
         historyHasMore = false;
         $("history-pages").hidden = true;
-        $("history-matches").textContent = "";
+        if (matches) matches.textContent = "";
         $("history-range").textContent = "";
       }
       $("history-error").textContent = error.message;
@@ -180,7 +181,7 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
     renderHistory();
     $("history-empty").hidden = true;
     $("history-pages").hidden = true;
-    $("history-matches").textContent = "";
+    if (matches) matches.textContent = "";
     notice();
     return load(0);
   }

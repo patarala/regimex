@@ -1,5 +1,6 @@
 import {$} from "./ui.js";
-import {displayName, setNameSaving} from "./display-name.js";
+import {displayName} from "./display-name.js";
+import {setNameSaving} from "./name-editor.js";
 
 export function createRunNameEditor({session, getRun, applyName}) {
   const form = $("training-name-editor"), input = $("training-edited-name");

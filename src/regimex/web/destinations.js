@@ -1,4 +1,6 @@
-import {$, closeDialog, element, isPlainLinkClick, matchCount, openDialog} from "./ui.js";
+import {$, element, isPlainLinkClick} from "./ui.js";
+import {closeDialog, openDialog} from "./dialog.js";
+import {matchCount} from "./list-search.js";
 
 function visible(target) {
   return target?.getClientRects().length > 0;
@@ -43,6 +45,7 @@ function entryPage(target) {
 
 export function createDestinations(visit) {
   const dialog = $("destinations");
+  if (!dialog) return {close() {}};
   const filter = $("destinations-filter");
   const list = $("destinations-list");
   const status = $("destinations-status");

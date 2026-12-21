@@ -1,4 +1,5 @@
-import {$, closeDialog, notice, openDialog} from "./ui.js";
+import {$, notice} from "./ui.js";
+import {closeDialog, openDialog} from "./dialog.js";
 import {bytes} from "./storage.js";
 import {shortRecordId} from "./record-id.js";
 

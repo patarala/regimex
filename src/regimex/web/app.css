@@ -283,11 +283,8 @@ button:disabled, .button[aria-disabled="true"] {
   }
 }
 @media (721px <= width <= 820px) {
-  .masthead {
-    gap: 8px;
-  }
   .brand {
-    margin-inline-end: 4px;
+    margin-inline-end: 0;
   }
   .workspace-nav a {
     padding-inline: 8px;
@@ -1148,7 +1145,7 @@ iframe {
   .masthead:has(#account:not([hidden])) {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto auto;
-    gap: 4px 8px;
+    gap: 4px 12px;
     padding-bottom: 6px;
   }
   .brand {
@@ -1194,7 +1191,7 @@ iframe {
   }
   #go-to, #logout {
     font-size: 13px;
-    padding-inline: 6px;
+    padding-inline: 5px;
   }
   .workspace-nav a {
     font-size: 13px;
