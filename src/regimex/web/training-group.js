@@ -24,6 +24,8 @@ export function verifyGroup(data, id, size) {
 function createRow(run, selectable, updateLinks) {
   const row = element("tr"), name = element("th"), link = element("a");
   name.scope = "row";
+  const identity = element("div");
+  name.append(identity);
   link.dataset.workspaceLink = "";
   const number = run.training.group.position;
   const checkbox = element("input");
@@ -31,11 +33,11 @@ function createRow(run, selectable, updateLinks) {
     checkbox.type = "checkbox";
     checkbox.setAttribute("aria-label", "Compare run " + number);
     checkbox.addEventListener("change", updateLinks);
-    name.append(checkbox);
+    identity.append(checkbox);
   }
   const description = element("div"), note = element("span", "", "hint");
   description.append(link, note);
-  name.append(description);
+  identity.append(description);
   row.append(name);
   function cell(label) {
     const node = element("td");

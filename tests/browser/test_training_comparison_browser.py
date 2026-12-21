@@ -121,7 +121,9 @@ def test_compare_two_finished_runs_from_history_and_bookmark(browser: Any, match
         challenger["training"]["analysis_profile_id"] = "direction-32/2.1"
     api.runs = [api.run, challenger]
     calls: list[str] = []
-    page = browser.new_page(viewport={"width": 320, "height": 720})
+    page = browser.new_page(
+        viewport={"width": 320, "height": 720}, locale="en-US", timezone_id="UTC"
+    )
     page.route(ORIGIN + "/**", api.dispatch)
 
     def score(route: Any) -> None:
@@ -168,6 +170,14 @@ def test_compare_two_finished_runs_from_history_and_bookmark(browser: Any, match
         expect(results.get_by_role("row", name="Training build").get_by_role("cell")).to_have_text(
             ["regimex-0.9.1" if matched else "—", "regimex-0.10.0"]
         )
+        created = results.get_by_role("row", name="Created").get_by_role("cell").first
+        assert created.evaluate("""cell => {
+            const text = cell.firstChild;
+            const range = document.createRange();
+            range.setStart(text, text.data.indexOf("12:00"));
+            range.setEnd(text, text.length);
+            return text.data.endsWith("PM") && range.getClientRects().length === 1;
+        }""")
         expect(results.get_by_role("row", name="Model fit time")).to_contain_text("1 min 20 s")
         expect(results.get_by_role("rowheader", name="In queue", exact=True)).to_have_count(0)
         diff = page.get_by_role("table", name="Settings that differ")
@@ -175,6 +185,12 @@ def test_compare_two_finished_runs_from_history_and_bookmark(browser: Any, match
         expect(diff.get_by_role("row", name="parameters.hash").get_by_role("cell")).to_have_text(
             ["9007199254740992", "9007199254740993"]
         )
+        for table in (results, diff):
+            assert table.evaluate("""table => [...table.tBodies[0].rows].every(row => {
+                const [label, left, right] = Array.from(row.cells, cell => cell.getBoundingClientRect());
+                return label.width >= table.clientWidth * .9 && label.bottom <= left.top + 1
+                    && Math.abs(left.top - right.top) < 1 && left.right <= right.left + 1;
+            })""")
         note = page.locator("#training-comparison-status")
         if matched:
             expect(note).to_contain_text("B · Candidate scores higher than A · Control (+0.1200)")

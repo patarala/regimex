@@ -30,7 +30,14 @@ export function shortDate(value) {
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return "Unavailable";
   dateFormatter ??= new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "short"});
-  return dateFormatter.format(date);
+  // Keep the day period with the time in locales that use a 12-hour clock.
+  const parts = dateFormatter.formatToParts(date);
+  return parts.map(({type, value}, index) => {
+    if (type !== "literal") return value;
+    const before = parts[index - 1]?.type, after = parts[index + 1]?.type;
+    return (before === "dayPeriod" && after === "hour") ||
+      (before === "minute" && after === "dayPeriod") ? value.replaceAll(" ", "\u00a0") : value;
+  }).join("");
 }
 
 export function notice(message = "", error = false) {

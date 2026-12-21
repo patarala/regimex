@@ -51,6 +51,7 @@ def test_timing_updates_preserve_selected_settings_and_freeze_at_completion(brow
             restored_steps=2,
             train_rows=72,
             validation_rows=24,
+            verification_predict_seconds=0.00024,
         )
         page.clock.fast_forward(TRAINING_POLL_MS)
         expect(page.locator("#training-elapsed")).to_have_text("1 min 8 s")
@@ -64,8 +65,13 @@ def test_timing_updates_preserve_selected_settings_and_freeze_at_completion(brow
             ("Final attempt fit time", "<1 s"),
             ("Training rows", "72"),
             ("Validation rows", "24"),
+            ("Prediction per 1,000 validation steps", "10 ms"),
         ]:
             expect(facts.get_by_text(label, exact=True).locator("+ dd")).to_have_text(value)
+        # A long label can leave a zero-width value without making the page scroll.
+        assert facts.evaluate("""list => [...list.querySelectorAll("dd")].every(value =>
+            value.clientWidth >= list.clientWidth / 2 && value.scrollWidth <= value.clientWidth
+            && value.getBoundingClientRect().right <= list.getBoundingClientRect().right + 1)""")
         assert page.locator("#training-timing").evaluate("n => n.scrollWidth <= n.clientWidth")
         page.clock.fast_forward(60_000)
         expect(page.locator("#training-elapsed")).to_have_text("1 min 8 s")

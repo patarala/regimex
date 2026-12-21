@@ -472,31 +472,36 @@ p {
 #connection-setup, #connection-key-create {
   container-type: inline-size;
 }
-.connection-facts {
+.connection-facts, .training-facts {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: fit-content(43%) minmax(0, 1fr);
   gap: 6px 16px;
 }
-.connection-facts dt {
+.training-facts {
+  margin-block: 18px;
+}
+:is(.connection-facts, .training-facts) dt {
   color: var(--muted);
 }
-.connection-facts dd {
+:is(.connection-facts, .training-facts) dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+.connection-facts dd {
   user-select: all;
 }
 #connection-id, #connection-verify-url {
   font: 13px/1.5 ui-monospace, monospace;
 }
 @container (max-width: 31rem) {
-  .connection-facts {
+  .connection-facts, .training-facts {
     grid-template-columns: minmax(0, 1fr);
     gap: 2px;
   }
-  .connection-facts dt {
+  :is(.connection-facts, .training-facts) dt {
     font-size: 13px;
   }
-  .connection-facts dd + dt {
+  :is(.connection-facts, .training-facts) dd + dt {
     margin-top: 8px;
   }
 }
@@ -1472,7 +1477,7 @@ iframe {
 #training-variants-list .actions {
   margin: 0;
 }
-#training-group {
+#training-group, #training-detail, #training-comparison {
   container-type: inline-size;
 }
 @container (max-width: 26rem) {
@@ -1519,7 +1524,7 @@ iframe {
   text-align: start;
   padding-inline-start: 0;
 }
-#training-group-runs tbody th {
+#training-group-runs tbody th > div {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1587,6 +1592,31 @@ iframe {
 #training-comparison-results .has-scores tbody tr:first-child td {
   color: var(--accent);
   font-weight: 650;
+}
+@container (max-width: 33rem) {
+  #training-comparison-results :is(table, thead, tbody) {
+    display: block;
+  }
+  #training-comparison-results tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 12px;
+    padding-block: 9px;
+    border-bottom: 1px solid var(--border);
+  }
+  #training-comparison-results :is(th, td) {
+    padding: 0;
+    border: 0;
+    font-size: .9rem;
+  }
+  #training-comparison-results thead th:empty {
+    display: none;
+  }
+  #training-comparison-results tbody th {
+    grid-column: 1 / -1;
+    margin-bottom: 3px;
+    font-size: 13px;
+  }
 }
 .training-runs li:has(input) {
   display: grid;
@@ -1927,19 +1957,6 @@ iframe {
   margin: 2px 0 0;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-.training-facts {
-  display: grid;
-  grid-template-columns: minmax(min-content, max-content) minmax(0, 1fr);
-  gap: 8px 18px;
-  margin-block: 18px;
-}
-.training-facts dt {
-  color: var(--muted);
-}
-.training-facts dd {
-  margin: 0;
-  overflow-wrap: anywhere;
 }
 #training-settings,
 .evaluation-fields pre {

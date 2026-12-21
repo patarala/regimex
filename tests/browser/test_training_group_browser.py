@@ -144,6 +144,12 @@ def test_group_editor_replays_the_same_body_and_opens_runs(browser: Any, width: 
         results = page.locator("#training-group-runs")
         expect(results).to_contain_text("250 MiB")
         expect(results).to_contain_text("2 ms")
+        if width == 1280:
+            assert results.locator("tbody tr").evaluate_all("""rows => rows.every(row => {
+                const [name, status] = row.cells;
+                return Math.abs(name.getBoundingClientRect().bottom -
+                    status.getBoundingClientRect().bottom) < .5;
+            })""")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         results.get_by_role("link", name="1. Morning").click()
         expect(page).to_have_url(ORIGIN + "/training/" + RUN_ID)
