@@ -96,6 +96,56 @@ def test_private_evaluation_steps_and_confidence(browser: Any) -> None:
         page.close()
 
 
+def test_review_navigation_keeps_the_interval_and_unit_readable_on_mobile(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.actions.append(completed_run(EVALUATION_ID, "evaluation"))
+    result = report(True)
+    result["model_version_id"] = CANDIDATE
+    data = result["validation_examples"]["review"]
+    first = data["series"][0]
+    first.update(instrument_id="DOGE/USD", price_unit="USD / DOGE", prices=[136.51, 193.52] * 6)
+    data.update(
+        series=[{**first, "experiment_id": f"{i:064x}"} for i in range(50)],
+        total_series=50,
+        outcomes={"matched": 150},
+    )
+    page = browser.new_page(viewport={"width": 320, "height": 720})
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route("**/evaluations/*/result", lambda r: r.fulfill(json=result))
+    try:
+        page.goto(f"{ORIGIN}/training/{RUN_ID}")
+        review = page.get_by_role("region", name="Interval review")
+        filters = review.get_by_label("Intervals to inspect")
+        filters.select_option("All reference intervals")
+        number = review.get_by_role("spinbutton", name="Interval number")
+        expect(number).to_have_attribute("max", "150")
+        number.fill("149")
+        number.press("Enter")
+        expect(review.locator("figcaption")).to_contain_text("decline [4, 8)")
+        expect(number).to_be_focused()
+        number.fill("151")
+        number.press("Enter")
+        expect(number).to_have_value("149")
+        number.press("ArrowUp")
+        expect(review.locator("figcaption")).to_contain_text("sideways [8, 12)")
+        expect(review.get_by_role("button", name="Next interval")).to_be_disabled()
+        for text in ["Reference · sideways [8, 12)", "USD / DOGE"]:
+            assert review.get_by_text(text, exact=True).first.evaluate(
+                """node => {
+                    const range = document.createRange();
+                    range.selectNodeContents(node);
+                    return range.getClientRects().length === 1;
+                }"""
+            )
+        filters.select_option("Sensitive labels")
+        expect(number).to_have_value("1")
+        expect(number).to_have_attribute("max", "50")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize("case", ["paired", "changed_grid", "wrong_model", "legacy"])
 def test_interval_pair_opens_on_demand_and_checks_the_same_price_grid(
     browser: Any, case: str
@@ -104,6 +154,8 @@ def test_interval_pair_opens_on_demand_and_checks_the_same_price_grid(
     api = TrainingAPI()
     other = completed_run(OTHER, "training")
     other["training"]["model_version_id"] = "challenger"
+    api.run["display_name"] = "Short context"
+    other["display_name"] = "Long context"
     api.runs = [api.run, other]
     page = browser.new_page(viewport={"width": 375, "height": 780}, color_scheme="dark")
     page.route(ORIGIN + "/**", api.dispatch)
@@ -170,6 +222,24 @@ def test_interval_pair_opens_on_demand_and_checks_the_same_price_grid(
         expect(review).not_to_be_visible()
         trigger.click()
         expect(review).to_be_visible()
+        review.get_by_label("Intervals to inspect").select_option("All reference intervals")
+        review.get_by_role("button", name="Next interval").click()
+        inspect.fill("7")
+        # A temporary outage when returning to this tab must not discard the selected step.
+        page.route("**/validation-comparison?*", lambda r: r.fulfill(status=503, json={}), times=1)
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        retry = page.locator("#training-comparison-retry")
+        expect(retry).to_be_visible()
+        expect(inspect).to_have_value("7")
+        other["display_name"] = "Extended context"
+        retry.click()
+        expect(review).to_contain_text("A · Short context")
+        expect(review).to_contain_text("B · Extended context")
+        expect(inspect).to_have_value("7")
         assert len(reads) == 2
+        page.route("**/validation-comparison?*", lambda r: r.fulfill(status=403, json={}))
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(review).to_have_count(0)
+        expect(page.get_by_role("table", name="Run results")).to_have_count(0)
     finally:
         page.close()

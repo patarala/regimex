@@ -2046,6 +2046,19 @@ iframe {
   margin: 14px 0;
 }
 .validation-example figcaption { font-weight: 550; }
+.interval-review figcaption, .validation-example > small {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 10px;
+}
+.interval-review figcaption span { font-size: 14px; color: var(--muted); font-weight: 400; }
+.validation-value {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
 .validation-example-grid {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
@@ -2086,7 +2099,7 @@ iframe {
 }
 .review-controls, .review-step { margin-block: 12px; }
 .review-controls { justify-content: space-between; }
-.review-controls :is(button, select), .review-step input {
+.review-controls :is(button, select, input), .review-step input {
   width: auto;
   max-width: 100%;
   min-width: 0;
@@ -2095,12 +2108,15 @@ iframe {
   font-size: 13px;
 }
 .review-controls select { padding-inline-end: 28px; flex: 1 1 220px; max-width: 22rem; }
-.review-controls > div { margin-inline-start: auto; }
-.review-controls output { min-width: 5ch; text-align: center; }
+.review-controls > div { margin-inline-start: auto; gap: 6px; font-size: 13px; flex-wrap: nowrap; max-width: 100%; }
+.review-controls input { width: 9ch; text-align: center; }
+.review-controls > div span { white-space: nowrap; }
 .review-step input { width: 7em; }
 .review-step output { flex: 1 1 260px; }
-.review-controls output, .review-step output, .review-outcomes { font-size: 13px; }
+.review-step output, .review-outcomes { font-size: 13px; }
 .review-outcomes { margin-block: 6px; }
+.review-outcomes > div { display: grid; gap: 2px; min-width: 0; }
+.review-outcomes strong { color: var(--ink); font-weight: 550; }
 .review-step output span, .review-outcomes { color: var(--muted); }
 .review-step output span { white-space: nowrap; }
 .review-calibration { margin-block: 12px; }

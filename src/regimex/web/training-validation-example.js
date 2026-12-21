@@ -31,7 +31,9 @@ function priceLine(sample, description) {
     return chart;
   }
   const low = Math.min(...values), high = Math.max(...values);
-  description.textContent = `Observed price range · ${low}${low === high ? "" : " – " + high} ${sample.price_unit}`;
+  const range = element("span", low === high ? String(low) : `${low} – ${high}`, "validation-value");
+  range.append(" ", element("bdi", sample.price_unit, "validation-value"));
+  description.append(element("span", low === high ? "Observed price" : "Observed price range"), " ", range);
   const points = [];
   sample.prices.forEach((price, index) => {
     if (!Number.isFinite(price)) return;
@@ -65,7 +67,7 @@ function intervalTrack(spans, sample) {
 }
 
 export function validationExample(direction, sample, kind) {
-  const title = `Missed ${direction} interval [${sample.missed_start}, ${sample.missed_stop})`;
+  const title = `Missed ${direction} interval`;
   return validationFigure(sample, title, kind === "human" ? "Human labels" : "Auto labels",
     [["Prediction", sample.prediction]]);
 }
@@ -74,7 +76,9 @@ export function validationFigure(sample, title, reference, predictions, interact
   const figure = element("figure", undefined, "validation-example");
   const start = sample.window_start, stop = start + sample.prices.length;
   const range = span => `[${span.start}, ${span.stop})`;
-  const caption = element("figcaption", `${sample.instrument_id} · ${title}`);
+  const caption = element("figcaption");
+  caption.append(element("bdi", sample.instrument_id), interactive ? " " : " · ");
+  caption.append(element("span", `${title} [${sample.missed_start}, ${sample.missed_stop})`, "validation-value"));
   const description = element("small", "", "hint");
   const grid = element("div", undefined, "validation-example-grid");
   const tracks = [[reference, sample.reference], ...predictions];
@@ -95,8 +99,12 @@ export function validationFigure(sample, title, reference, predictions, interact
   const details = element("details");
   details.append(element("summary", "Interval boundaries"));
   for (const [title, spans] of tracks) {
-    details.append(element("p", title + " · " + spans.map(span =>
-      (labels[span.label] || span.label) + " " + range(span)).join(", ")));
+    const row = element("p", title + " · ");
+    spans.forEach((span, index) => {
+      if (index) row.append(", ");
+      row.append(element("span", (labels[span.label] || span.label) + " " + range(span), "validation-value"));
+    });
+    details.append(row);
   }
   details.append(element("p", "Experiment · " + sample.experiment_id, "hint"));
   const prices = element(interactive ? "div" : "details"), select = element("input");
@@ -118,7 +126,8 @@ export function validationFigure(sample, title, reference, predictions, interact
       return;
     }
     const value = sample.prices[step - start];
-    reading.textContent = Number.isFinite(value) ? `${value} ${sample.price_unit}` : "Unavailable";
+    reading.replaceChildren(Number.isFinite(value)
+      ? element("bdi", `${value} ${sample.price_unit}`, "validation-value") : "Unavailable");
     if (interactive) {
       for (const marker of markers) {
         marker.setAttribute("visibility", "visible");

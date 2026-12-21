@@ -1,5 +1,6 @@
 import {element, option} from "./ui.js";
 import {validationFigure} from "./training-validation-example.js";
+import {setText} from "./training-elements.js";
 
 const reasons = {
   split: "Split across predictions", merged: "Merged with another interval",
@@ -85,7 +86,7 @@ function windowFigure(item, kind, context) {
   };
   const names = second ? ["A", "B"] : ["Prediction"];
   const title = extra == null ? "Reference" : "Extra prediction" + (second ? " in " + names[extra] : "");
-  const caption = `${title} · ${span.label} [${span.start}, ${span.stop})`;
+  const caption = `${title} · ${span.label}`;
   const figure = validationFigure(sample, caption, kind === "human" ? "Human labels" : "Reference",
     tracks.map((track, i) => [names[i], visible(track.prediction)]), true);
   if (extra == null) {
@@ -113,13 +114,18 @@ function totals(outcomes) {
   return `${matched} matched · ${missed} missed · ${extra} extra`;
 }
 
-export function reviewExplorer(referenceKind, first, second = null) {
+export function reviewExplorer(referenceKind, first, second = null, headings = []) {
   const panel = element("section", "", "interval-review");
   panel.setAttribute("aria-label", "Interval review");
   panel.append(element("h3", "Interval review"));
   const summary = element("div", "", "review-outcomes");
-  summary.append(element("span", (second ? "A · " : "") + totals(first.outcomes)));
-  if (second) summary.append(element("span", "B · " + totals(second.outcomes)));
+  if (second) {
+    for (const [i, report] of [first, second].entries()) {
+      const counts = element("div");
+      counts.append(element("strong", headings[i].name), element("span", totals(report.outcomes)));
+      summary.append(counts);
+    }
+  } else summary.textContent = totals(first.outcomes);
   panel.append(summary);
   const pairs = pairedSeries(first, second);
   const groups = categories(pairs);
@@ -140,23 +146,42 @@ export function reviewExplorer(referenceKind, first, second = null) {
   previous.type = next.type = "button";
   previous.setAttribute("aria-label", "Previous interval");
   next.setAttribute("aria-label", "Next interval");
-  const count = element("output");
+  const number = element("input");
+  number.type = "number";
+  number.min = "1";
+  number.setAttribute("aria-label", "Interval number");
+  const count = element("span");
   const toolbar = element("div", "", "review-controls");
   const navigation = element("div");
-  navigation.append(previous, count, next);
+  navigation.append(previous, number, count, next);
   toolbar.append(filter, navigation);
   const content = element("div");
   panel.append(toolbar, content);
+  let current = 0;
   function show(index) {
     const items = groups.get(filter.value);
+    current = index;
     const item = items[index];
     previous.disabled = !index;
     next.disabled = index === items.length - 1;
-    count.textContent = `${index + 1} of ${items.length}`;
+    navigation.hidden = items.length === 1;
+    number.value = String(index + 1);
+    number.max = String(items.length);
+    count.textContent = `of ${items.length}`;
     content.replaceChildren(windowFigure(item, referenceKind, first.context_steps || 32));
-    previous.onclick = () => show(index - 1);
-    next.onclick = () => show(index + 1);
   }
+  function jump() {
+    const index = number.valueAsNumber - 1;
+    if (number.validity.valid && Number.isInteger(index) && index !== current) show(index);
+    else number.value = String(current + 1);
+  }
+  previous.addEventListener("click", () => show(current - 1));
+  next.addEventListener("click", () => show(current + 1));
+  number.addEventListener("change", jump);
+  number.addEventListener("keydown", event => {
+    if (event.key === "Escape") number.value = String(current + 1);
+    if (event.key === "Enter") jump();
+  });
   filter.addEventListener("change", () => show(0));
   show(0);
   return panel;
@@ -185,7 +210,7 @@ export function calibrationDetails(diagnostic) {
   return details;
 }
 
-export function pairedReview(session, ids, runs) {
+export function pairedReview(session, ids, runs, headings) {
   const panel = element("div");
   const button = element("button", "Compare intervals", "quiet");
   button.type = "button";
@@ -224,7 +249,7 @@ export function pairedReview(session, ids, runs) {
         button.hidden = true;
         return;
       }
-      content.append(reviewExplorer(a.reference_kind, left, right));
+      content.append(reviewExplorer(a.reference_kind, left, right, headings));
       status.hidden = true;
       button.textContent = "Hide intervals";
       button.setAttribute("aria-expanded", "true");
@@ -238,5 +263,9 @@ export function pairedReview(session, ids, runs) {
       button.disabled = false;
     }
   });
-  return {panel, dispose() { request?.abort(); panel.remove(); }};
+  function updateHeadings(names) {
+    headings = names;
+    content.querySelectorAll(".review-outcomes strong").forEach((node, i) => setText(node, names[i].name));
+  }
+  return {panel, updateHeadings, dispose() { request?.abort(); panel.remove(); }};
 }

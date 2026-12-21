@@ -171,8 +171,9 @@ paired differences.
 Choose **Compare intervals** to see a price series, the reference and both
 predictions on one step axis. Start with **Only A missed** or **Only B missed**,
 then check **Different boundaries** for matches with different start or stop
-steps. Move the pointer over a track, tap it or change **Step** with the arrow
-keys. Older evaluations may lack the price tracks.
+steps. Enter an **Interval number** to jump within the filtered list. Move the
+pointer over a track, tap it or change **Step** with the arrow keys to inspect
+the price and all three directions. Older evaluations may lack the price tracks.
 
 ## Evaluate and publish
 

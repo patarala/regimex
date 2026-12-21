@@ -8,6 +8,7 @@ import {differentSettings} from "./training-json.js";
 import {isImported} from "./training-import.js";
 import {shortRecordId} from "./record-id.js";
 import {pairedReview} from "./training-interval-review.js";
+import {uuid} from "./workspace-location.js";
 
 function sameValidation(left, right) {
   if (left.analysis_profile_id !== right.analysis_profile_id || !left.analysis_profile_id) return false;
@@ -99,6 +100,7 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
   function updateHeadings() {
     if (!current?.overview) return;
     const headings = runHeadings(current.runs);
+    current.review?.updateHeadings(headings);
     for (const result of [current.overview, current.settings]) {
       if (!result) continue;
       result.tHead.querySelectorAll("a").forEach((link, index) => {
@@ -184,6 +186,22 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
       " than " + left.name + " (" + signed(delta) + ")";
   }
 
+  async function requestPair(runs, signal) {
+    const query = new URLSearchParams({other_run_id: runs[1].run_id});
+    const url = `/api/v1/training-runs/${encodeURIComponent(runs[0].run_id)}/validation-comparison?${query}`;
+    const pair = await session.json(url, {signal});
+    if (!["available", "missing_evaluation", "different_population", "insufficient_evidence"].includes(pair?.status) ||
+        (pair.status === "available" && !completePair(pair)))
+      throw new Error("The service returned an incomplete paired comparison. Refresh to try again.");
+    return pair;
+  }
+
+  function clearEvidence(view) {
+    view.scores = view.pair = view.protocols = null;
+    view.review?.dispose();
+    view.review = null;
+  }
+
   async function refresh(poll = false) {
     clearTimeout(timer);
     const view = current;
@@ -199,32 +217,27 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
       if (poll && view.runs?.some((run, i) => run.job.state !== runs[i].job.state)) onStateChange();
       view.runs = runs;
       retry.hidden = true;
+      const succeeded = runs.every(run => run.job.state === "succeeded");
+      if (!succeeded) clearEvidence(view);
       render(view, runs);
-      if (!runs.every(run => run.job.state === "succeeded")) {
+      if (!succeeded) {
         setText(status, "Both runs must succeed to compare their validation scores.");
         if (runs.some(run => !finished(run.job))) delay = pollInterval;
       } else {
-        if (!view.pair || !poll) {
-          setText(status, "Comparing validation evaluations…");
-          const query = new URLSearchParams({other_run_id: runs[1].run_id});
-          const pair = await session.json(`/api/v1/training-runs/${encodeURIComponent(runs[0].run_id)}/validation-comparison?${query}`,
-            {signal: request.signal});
-          if (current !== view || document.hidden) return;
-          if (!["available", "missing_evaluation", "different_population", "insufficient_evidence"].includes(pair?.status) ||
-              (pair.status === "available" && !completePair(pair)))
-            throw new Error("The service returned an incomplete paired comparison. Refresh to try again.");
-          if (JSON.stringify(view.pair?.evaluation_ids) !== JSON.stringify(pair.evaluation_ids)) {
-            view.review?.dispose();
-            view.review = null;
-          }
-          view.pair = pair;
-        }
+        setText(status, "Comparing validation evaluations…");
+        const pair = await requestPair(runs, request.signal);
+        if (current !== view || document.hidden) return;
+        if (pair.status !== "available" ||
+            view.pair?.evaluation_ids?.some((id, i) => id !== pair.evaluation_ids?.[i]))
+          clearEvidence(view);
+        view.pair = pair;
+        view.retryDelay = pollInterval;
         if (view.pair.status === "available") {
           view.scores = view.pair.scores;
           render(view, runs);
           setText(status, pairedSummary(view, runs));
           if (!view.review && view.pair.evaluation_ids?.length === 2) {
-            view.review = pairedReview(session, view.pair.evaluation_ids, runs);
+            view.review = pairedReview(session, view.pair.evaluation_ids, runs, runHeadings(runs));
             view.overview.after(view.review.panel);
           }
           return;
@@ -274,16 +287,17 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
     } catch (error) {
       request.abort();
       if (current !== view || document.hidden) return;
-      view.scores = view.pair = null;
-      view.review?.dispose();
-      view.review = null;
-      if (error.status === 403 || error.status === 404) {
-        view.runs = view.overview = null;
+      const transient = isTransientRequestError(error);
+      // The selected step belongs to a pair of immutable evaluations. Keep it
+      // through an outage, but never across an access change or a new pair.
+      if (!transient) clearEvidence(view);
+      if ([401, 403, 404].includes(error.status) || error.invalidSession) {
+        view.runs = view.overview = view.settings = null;
         content.replaceChildren();
       } else if (view.runs) render(view, view.runs);
       setText(status, error.message);
       retry.hidden = false;
-      if (isTransientRequestError(error)) {
+      if (transient) {
         delay = Math.max(view.retryDelay, error.retryAfter || 0);
         view.retryDelay = Math.min(view.retryDelay * 2, 30000);
       }
@@ -312,6 +326,9 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
 
 function completePair(pair) {
   const {scores, delta, experiment_count: count, percentile_interval: interval} = pair;
+  const ids = pair.evaluation_ids;
+  if (ids != null && (!Array.isArray(ids) || ids.length !== 2 ||
+      !ids.every(id => typeof id === "string" && uuid.test(id)))) return false;
   return Array.isArray(scores) && scores.length === 2 &&
     scores.every(value => Number.isFinite(value) && value >= 0 && value <= 1) &&
     Number.isFinite(delta) && Math.abs(delta - (scores[1] - scores[0])) <= Number.EPSILON &&
