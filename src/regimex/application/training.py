@@ -69,6 +69,7 @@ from regimex.resource_limits import ResourceBudgetExceeded
 from regimex.score_contracts import scores_agree
 from regimex.segmentation import DecoderGrid
 from regimex.storage import output_directory
+from regimex.training_recovery import TrainingRecovery
 from regimex.training_statistics import TrainingFitStatistics
 from regimex.validation_examples import missed_interval_examples
 from regimex.validation_review import validation_review
@@ -287,6 +288,7 @@ def train_candidate(
     registry: ArchitectureRegistry,
     worker_id: str,
     on_history: HistoryCallback | None = None,
+    recovery: TrainingRecovery | None = None,
 ) -> CandidateTrainingResult:
     """Create a verified candidate using train/validation, without opening final data.
 
@@ -365,6 +367,7 @@ def train_candidate(
         training,
         targets,
         on_history=on_history,
+        recovery=recovery,
         label_weights=(
             stability_weights(data.train)
             if isinstance(parameters, SegmentMoEParameters)
@@ -471,6 +474,7 @@ def train_candidate(
         training_runtime=request.training_runtime,
         verification_runtime=request.verification_runtime,
         fit_statistics=TrainingFitStatistics(
+            restored_steps=recovery.restored_steps if recovery else 0,
             fit_seconds=fit_seconds,
             train_rows=training.row_count,
             validation_rows=validation.row_count,

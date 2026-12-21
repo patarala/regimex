@@ -12,7 +12,7 @@ from pydantic import JsonValue
 from torch import Tensor, nn
 from torch.nn import functional as functional
 
-from regimex.backends.checkpoints import ValidationCheckpoints
+from regimex.backends.neural_training import NeuralTraining
 from regimex.backends.tcn_layout import (
     CONTEXT_SIZES as CONTEXT_SIZES,
 )
@@ -37,6 +37,7 @@ from regimex.prediction_inputs import (
     require_raw_inputs,
 )
 from regimex.torch_runtime import configure_torch_threads
+from regimex.training_recovery import TrainingRecovery
 
 Scorer = SelectionEvaluator
 
@@ -562,6 +563,7 @@ def fit_tcn(
     check_budget: Callable[[], None] | None = None,
     on_history: HistoryCallback | None = None,
     on_repeat_end: Callable[[RepeatOutcome], None] | None = None,
+    recovery: TrainingRecovery | None = None,
 ) -> tuple[TCNClassifier, list[dict[str, JsonValue]], int]:
     """Fit saved numeric inputs with supervision kept outside prediction data."""
     require_prepared_inputs(training)
@@ -579,10 +581,7 @@ def fit_tcn(
     class_weights, interval_weights = temporal_loss_weights(
         targets, training.offsets, parameters.interval_weight_power
     )
-    best_state: dict[str, Tensor] | None = None
-    best_score = -1.0
-    best_seed = policy.seeds[0]
-    history: list[dict[str, JsonValue]] = []
+    fit = NeuralTraining(policy, recovery, on_history, on_repeat_end)
     for seed in policy.seeds:
         if check_budget is not None:
             check_budget()
@@ -591,11 +590,9 @@ def fit_tcn(
         model = TCNClassifier(
             training.values.shape[1], parameters.channels, parameters.dropout, parameters.dilations
         )
-        optimizer = torch.optim.AdamW(
-            model.parameters(), lr=policy.learning_rate, weight_decay=policy.weight_decay
-        )
-        checkpoints = ValidationCheckpoints()
-        for epoch in range(1, policy.epochs + 1):
+        (optimizer,) = fit.start(seed, rng, model)
+        while not fit.finished:
+            epoch = fit.step + 1
             loss = train_tcn_epoch(
                 model,
                 optimizer,
@@ -613,10 +610,7 @@ def fit_tcn(
                 "epoch": epoch,
                 "training_loss": loss,
             }
-            validate = (
-                epoch == 1 or epoch % policy.validation_interval == 0 or epoch == policy.epochs
-            )
-            if validate:
+            if policy.validates(epoch):
                 measurements = score_temporal_checkpoint(model, validation, scorer, check_budget)
                 entry.update(measurements.model_dump())
                 score = measurements.validation_segment_macro_f1
@@ -627,22 +621,6 @@ def fit_tcn(
                     loss,
                     score,
                 )
-                if score > best_score:
-                    best_score, best_seed = score, seed
-                    best_state = {
-                        key: tensor.detach().clone() for key, tensor in model.state_dict().items()
-                    }
-                checkpoints.observe(epoch, score)
-            history.append(entry)
-            reason = checkpoints.epoch_stop_reason(epoch, policy)
-            checkpoints.report(
-                seed, epoch, entry, reason, on_history=on_history, on_repeat_end=on_repeat_end
-            )
-            if reason:
-                break
-    assert best_state is not None
-    best = TCNClassifier(
-        training.values.shape[1], parameters.channels, parameters.dropout, parameters.dilations
-    )
-    best.load_state_dict(best_state)
-    return best, history, best_seed
+            fit.record(entry)
+    fit.select_best()
+    return model, fit.history, fit.best_seed

@@ -3,7 +3,7 @@
 import psycopg
 from psycopg.types.json import Jsonb
 
-from regimex.operations import Operation, OperationFailure
+from regimex.operations import TERMINAL_STATES, Operation, OperationFailure
 
 # The live cursor can cover 64,000 points. Diagnostics keep a sample across the
 # whole attempt, including the first and last observations, for each retry.
@@ -17,6 +17,12 @@ def retire_progress(
 ) -> None:
     if operation.kind != "training" or not operation.attempt:
         return
+    if operation.state in TERMINAL_STATES:
+        # A queued retry can also be cancelled while no worker owns the run.
+        connection.execute(
+            "DELETE FROM regimex_training_checkpoints WHERE operation_id=%s",
+            (operation.operation_id,),
+        )
     attempt = (operation.operation_id, operation.attempt)
     if operation.state == "succeeded":
         # The verified metrics document contains the full history for this fit.

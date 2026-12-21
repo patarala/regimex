@@ -5,24 +5,25 @@ from collections.abc import Callable
 import numpy as np
 import torch
 from pydantic import JsonValue
-from torch import Tensor, nn
+from torch import nn
 
-from regimex.backends.checkpoints import ValidationCheckpoints
+from regimex.backends.neural_training import NeuralTraining
+from regimex.backends.tcn_update_records import UpdateRecord
 from regimex.features import IntArray
-from regimex.model_bundles import RepeatOutcome, RepeatStopReason
+from regimex.model_bundles import RepeatOutcome
 from regimex.model_contracts import HistoryCallback
 from regimex.model_registry import FixedUpdatePolicy, TCNParameters, TrainingRuntime
 from regimex.prediction_inputs import PreparedPredictionInputs, require_prepared_inputs
 from regimex.temporal import (
     Scorer,
     TCNClassifier,
-    _boundary_weights,
-    _interval_weights,
     score_temporal_checkpoint,
     supervised_batch,
+    temporal_loss_weights,
     train_batch,
 )
 from regimex.torch_runtime import configure_torch_threads
+from regimex.training_recovery import TrainingRecovery
 
 
 def fit_tcn_updates(
@@ -37,6 +38,7 @@ def fit_tcn_updates(
     check_budget: Callable[[], None] | None = None,
     on_history: HistoryCallback | None = None,
     on_repeat_end: Callable[[RepeatOutcome], None] | None = None,
+    recovery: TrainingRecovery | None = None,
 ) -> tuple[TCNClassifier, list[dict[str, JsonValue]], int]:
     def build(features: int) -> TCNClassifier:
         return TCNClassifier(
@@ -56,6 +58,7 @@ def fit_tcn_updates(
         check_budget=check_budget,
         on_history=on_history,
         on_repeat_end=on_repeat_end,
+        recovery=recovery,
     )
 
 
@@ -74,6 +77,7 @@ def fit_temporal_updates[Network: nn.Module](
     check_budget: Callable[[], None] | None = None,
     on_history: HistoryCallback | None = None,
     on_repeat_end: Callable[[RepeatOutcome], None] | None = None,
+    recovery: TrainingRecovery | None = None,
 ) -> tuple[Network, list[dict[str, JsonValue]], int]:
     """Use the same batches, loss and validation selection for each sequence classifier."""
     require_prepared_inputs(training)
@@ -88,33 +92,28 @@ def fit_temporal_updates[Network: nn.Module](
         raise ValueError("TCN requires aligned direction targets and prepared features")
     configure_torch_threads(runtime.threads)
     torch.use_deterministic_algorithms(True)
-    labels = targets[targets >= 0]
-    counts = np.bincount(labels, minlength=3)
-    if (counts == 0).any():
-        raise ValueError("TCN requires all three training directions")
-    class_weights = torch.tensor(len(labels) / (3 * counts), dtype=torch.float32)
-    weights = _interval_weights(targets, training.offsets, interval_weight_power)
-    weights *= _boundary_weights(targets, training.offsets)
+    class_weights, weights = temporal_loss_weights(targets, training.offsets, interval_weight_power)
     validation_updates = set(policy.validation_updates)
-    best_state: dict[str, Tensor] | None = None
-    best_score, best_seed = -1.0, policy.seeds[0]
-    history: list[dict[str, JsonValue]] = []
+    fit = NeuralTraining(policy, recovery, on_history, on_repeat_end)
     for seed in policy.seeds:
         if check_budget is not None:
             check_budget()
         torch.default_generator.manual_seed(seed)
         rng = np.random.Generator(np.random.PCG64(seed))
         model = build(training.values.shape[1])
-        optimizer = torch.optim.AdamW(
-            model.parameters(), lr=policy.learning_rate, weight_decay=policy.weight_decay
-        )
-        checkpoints = ValidationCheckpoints()
-        update, pass_index = 0, 0
-        while update < policy.updates:
+        (optimizer,) = fit.start(seed, rng, model)
+        pass_index, consumed = 0, 0
+        if fit.step and not fit.finished:
+            last = UpdateRecord.model_validate(fit.history[-1])
+            pass_index, consumed = last.pass_index - 1, last.batch_in_pass
+        while not fit.finished:
             pass_index += 1
-            before_pass = update
+            before_pass = fit.step
+            fit.start_pass()
             ordering = rng.permutation(len(training.info)).astype(np.int64)
             for batch_index, first in enumerate(range(0, len(ordering), policy.batch_size), 1):
+                if batch_index <= consumed:
+                    continue
                 if check_budget is not None:
                     check_budget()
                 selected: IntArray = ordering[first : first + policy.batch_size]
@@ -123,7 +122,7 @@ def fit_temporal_updates[Network: nn.Module](
                 if not eligible:
                     continue
                 loss = train_batch(model, optimizer, batch, class_weights, smoothing)
-                update += 1
+                update = fit.step + 1
                 real_rows = int(batch.lengths.sum())
                 entry: dict[str, JsonValue] = {
                     "seed": seed,
@@ -141,28 +140,13 @@ def fit_temporal_updates[Network: nn.Module](
                         model, validation, scorer, check_budget
                     )
                     entry.update(measurements.model_dump())
-                    score = measurements.validation_segment_macro_f1
-                    checkpoints.observe(update, score)
-                    if score > best_score:
-                        best_score, best_seed = score, seed
-                        best_state = {
-                            name: tensor.detach().clone()
-                            for name, tensor in model.state_dict().items()
-                        }
-                history.append(entry)
-                reason: RepeatStopReason | None = (
-                    "update_limit" if update == policy.updates else None
-                )
-                checkpoints.report(
-                    seed, update, entry, reason, on_history=on_history, on_repeat_end=on_repeat_end
-                )
-                if reason:
+                fit.record(entry)
+                if update == policy.updates:
                     break
-            if update == before_pass:
+            if fit.step == before_pass and not consumed:
                 raise ValueError("TCN completed a pass without any supervised optimizer update")
+            consumed = 0
     if check_budget is not None:
         check_budget()
-    assert best_state is not None
-    best = build(training.values.shape[1])
-    best.load_state_dict(best_state, strict=True)
-    return best, history, best_seed
+    fit.select_best()
+    return model, fit.history, fit.best_seed

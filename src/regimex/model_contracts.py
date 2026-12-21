@@ -24,6 +24,7 @@ from regimex.model_bundles import CheckpointScores, RepeatOutcome, TrainingEvide
 from regimex.model_registry import InferenceRuntime, TrainingPolicySpec, TrainingRuntime
 from regimex.operations import Sha256
 from regimex.prediction_inputs import PredictionSequenceInfo
+from regimex.training_recovery import TrainingRecovery
 
 HistoryCallback = Callable[[dict[str, JsonValue]], None]
 
@@ -225,6 +226,7 @@ class TrainingInputs:
     on_history: HistoryCallback | None = field(default=None, repr=False, compare=False)
     group_ids: tuple[str, ...] | None = None
     label_weights: DoubleArray | None = field(default=None, repr=False, compare=False)
+    recovery: TrainingRecovery | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         require_observation_inputs(self.observations)

@@ -49,9 +49,15 @@ def _train(
     files: SupervisedFiles,
     snapshots: SnapshotReader,
     root: Path,
+    recovery_bytes: int,
 ) -> dict[str, JsonValue]:
+    import platform
+    from importlib.metadata import version
+
     from regimex.application.training import TrainingRequest, train_candidate
+    from regimex.application.training_checkpoint import CheckpointFiles
     from regimex.application.training_progress import record_training_progress
+    from regimex.storage import content_hash
 
     selected = files.selected_references(spec)
     catalog = TrainingCatalog(
@@ -74,14 +80,34 @@ def _train(
         # The worker may have been upgraded since the API accepted this run.
         build_id=__version__,
     )
+    registry = ArchitectureRegistry.discover()
+    recovery = None
+    descriptor = registry.get(request.architecture_id)
+    if descriptor.trains_by_epoch and recovery_bytes > 0:
+        binding = content_hash(
+            {
+                "request": request.model_dump(mode="json"),
+                "implementation": descriptor.implementation_version,
+                "dataset": catalog.dataset.content_sha256,
+                "labels": catalog.labels.content_sha256,
+                "validation": catalog.validation_references.content_sha256,
+                "machine": platform.machine(),
+                "python": platform.python_version(),
+                "sklearn": version("scikit-learn")
+                if request.architecture_id == "routed-experts"
+                else None,
+            }
+        )
+        recovery = CheckpointFiles(root, binding, max_bytes=recovery_bytes)
     with record_training_progress(root) as record:
         result = train_candidate(
             catalog,
             request,
             root / "output/bundle",
-            registry=ArchitectureRegistry.discover(),
+            registry=registry,
             worker_id="administrative-child",
             on_history=record,
+            recovery=recovery,
         )
     return {"candidate": result.model_dump(mode="json"), "bundle_path": "output/bundle"}
 
@@ -203,7 +229,17 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
         if not isinstance(run_id, str):
             raise ValueError("Training requires a run identity.")
         training = SupervisedFiles.model_validate_json(context)
-        return _train(spec, run_id, training, training.snapshot_reader(root, owner, spec), root)
+        recovery_bytes = payload.get("recovery_bytes", 0)
+        if type(recovery_bytes) is not int or recovery_bytes < 0:
+            raise ValueError("Invalid training recovery budget.")
+        return _train(
+            spec,
+            run_id,
+            training,
+            training.snapshot_reader(root, owner, spec),
+            root,
+            recovery_bytes,
+        )
     if isinstance(spec, EvaluationSpec):
         evaluation = EvaluationFiles.model_validate_json(context)
         return _evaluate(spec, evaluation, evaluation.snapshot_reader(root, owner, spec), root)

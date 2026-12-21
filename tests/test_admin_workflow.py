@@ -243,6 +243,65 @@ def prepared_references(
     return dataset, validation
 
 
+def test_training_retries_on_another_worker_after_an_epoch(
+    admin: tuple[AdminService, Principal], tmp_path: Path
+) -> None:
+    pytest.importorskip("torch")
+    from regimex.application.admin_computation import compute
+    from regimex.application.training_checkpoint import CheckpointFiles
+
+    service, owner = admin
+
+    def local_child(payload: dict[str, Any], root: Path, **options: object) -> dict[str, Any]:
+        return compute(payload, root)
+
+    save = CheckpointFiles.save
+
+    def interrupt(files: CheckpointFiles, data: bytes) -> None:
+        save(files, data)
+        raise OSError("Temporary worker loss")
+
+    with patch("regimex.application.admin_service.supervise_child", side_effect=local_child):
+        dataset, references = prepared_references(service, owner)
+        run = service.submit_training(
+            owner,
+            TrainingSpec(
+                dataset_id=dataset.dataset_id,
+                labels_reference_set_id="fixture-labels",
+                validation_reference_set_id=references.references.reference_set_id,
+                model_version_id="retry-candidate",
+                architecture_id="tcn",
+                parameters={"channels": 4, "dilations": [1, 2]},
+                policy=TrainingPolicy(optimizer="adamw", epochs=3, seeds=(23,)),
+                training_runtime=TrainingRuntime(threads=1, time_budget_seconds=120),
+                inference_runtime=InferenceRuntime(threads=1),
+                analysis_profile_id=DEFAULT_ANALYSIS_PROFILE,
+                build_id="recovery-fixture",
+                benchmark_selection_id="fixture-final-benchmark",
+            ),
+            idempotency_key="interrupt",
+        )
+        with patch.object(CheckpointFiles, "save", interrupt):
+            first = service.run_admin(run.run_id)
+        assert first is not None and first.operation.state == "queued"
+    assert not list(service.analysis_service.work_root.glob("admin-*"))
+    # The second attempt runs in an isolated compute process, with only the
+    # database and immutable input store shared across the worker restart.
+    other = make_admin(service.repository.database, tmp_path)
+    completed(other, run.run_id)
+    result = other.get_run(owner, run.run_id)
+    assert result.operation.attempt == 2 and result.output
+    stats = result.output["fit_statistics"]
+    assert isinstance(stats, dict) and stats["restored_steps"] == 1
+    history = other.training_metrics(owner, run.run_id).history
+    assert isinstance(history, dict)
+    assert isinstance(history["epochs"], list) and len(history["epochs"]) == 3
+    with other.repository.database.connection() as connection:
+        assert connection.execute(
+            "SELECT count(*) FROM regimex_training_checkpoints"
+        ).fetchone() == (0,)
+
+
 @pytest.mark.parametrize("architecture", ["baseline", "tcn"])
 @patch("regimex.application.admin_service.supervise_child", wraps=supervise_child)
 def test_generic_candidate_evaluate_publish_and_saved_analysis(

@@ -41,6 +41,7 @@ def test_timing_updates_preserve_selected_settings_and_freeze_at_completion(brow
             elapsed_seconds=68,
             running_seconds=9,
             fit_seconds=0.5,
+            restored_steps=2,
             train_rows=72,
             validation_rows=24,
         )
@@ -50,7 +51,8 @@ def test_timing_updates_preserve_selected_settings_and_freeze_at_completion(brow
         facts = page.locator("#training-facts")
         for label, value in [
             ("Attempts", "2"),
-            ("Model fit time", "<1 s"),
+            ("Restored progress", "2 epochs"),
+            ("Final attempt fit time", "<1 s"),
             ("Training rows", "72"),
             ("Validation rows", "24"),
         ]:

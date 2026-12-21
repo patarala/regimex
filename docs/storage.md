@@ -290,7 +290,16 @@ completion cannot be established.
 Use PostgreSQL 16 `pg_dump` and `pg_restore`, or the Compose `ops` image.
 Set `PGDUMP_BIN` and `PGRESTORE_BIN` or pass `--pg-dump` and `--pg-restore`
 to select the binaries. Backups require the schema revision supported by the
-running release (currently `0021_workspace_search`).
+running release (currently `0022_training_recovery`).
+
+Allow up to 16 MiB of checkpoint payload in PostgreSQL for each unfinished
+neural training run, plus normal database storage and write-ahead logging
+overhead. Each run retains only its most recent checkpoint. Completion,
+terminal failure and cancellation remove it in the same transaction. A backup
+with unfinished work can contain these private weights.
+Each checkpoint must also fit within one sixth of the scratch space remaining
+after staging the inputs. This leaves space for atomic replacement and the
+final model bundle.
 
 With all writers stopped:
 
@@ -319,7 +328,7 @@ This release restores archives from schemas `0007_resource_deletion`,
 `0011_training_progress`, `0012_training_metrics`, `0013_training_archive`,
 `0014_external_training`, `0015_terminal_activity`, `0016_s3_coordination`,
 `0017_training_preparations`, `0018_imported_publication`, `0019_attempt_history`,
-`0020_benchmark_checkpoint` and `0021_workspace_search`.
+`0020_benchmark_checkpoint`, `0021_workspace_search` and `0022_training_recovery`.
 Point its configuration at a **new, empty database** and a **fresh local object
 root or S3 prefix**. Use the original schema name. Restore checks the target's
 schema inventory and large objects before copying files. Database tools use the

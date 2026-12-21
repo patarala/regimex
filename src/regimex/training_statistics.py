@@ -10,12 +10,14 @@ from regimex.operations import TERMINAL_STATES, Operation
 
 
 class TrainingFitStatistics(StrictModel):
+    restored_steps: int = Field(default=0, ge=0, le=32_000, exclude_if=lambda value: value == 0)
     fit_seconds: Nonnegative
     train_rows: Annotated[int, Field(gt=0)]
     validation_rows: Annotated[int, Field(gt=0)]
 
 
 class TrainingRunStatistics(StrictModel):
+    restored_steps: int = Field(default=0, ge=0, le=32_000, exclude_if=lambda value: value == 0)
     as_of: AwareDatetime
     elapsed_seconds: Nonnegative
     queued_seconds: Nonnegative | None
@@ -39,6 +41,7 @@ class TrainingRunStatistics(StrictModel):
             queued_seconds=queued.total_seconds() if queued is not None else None,
             running_seconds=(elapsed - queued).total_seconds() if queued is not None else None,
             fit_seconds=fit.fit_seconds if fit is not None else None,
+            restored_steps=fit.restored_steps if fit is not None else 0,
             train_rows=fit.train_rows if fit is not None else None,
             validation_rows=fit.validation_rows if fit is not None else None,
         )

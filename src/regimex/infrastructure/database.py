@@ -69,7 +69,7 @@ from regimex.service_contracts import (
 from regimex.storage import json_bytes
 
 _RESULT = TypeAdapter(dict[str, JsonValue])
-_REVISION = "0021_workspace_search"
+_REVISION = "0022_training_recovery"
 
 
 @contextmanager

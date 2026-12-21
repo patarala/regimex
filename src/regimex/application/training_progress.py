@@ -88,6 +88,8 @@ def relay_training_progress(
     root: Path,
     run_id: UUID,
     append: Callable[[int, list[dict[str, JsonValue]]], None],
+    *,
+    checkpoint: Callable[[], None] | None = None,
 ) -> Iterator[None]:
     import psycopg
 
@@ -109,6 +111,11 @@ def relay_training_progress(
             if drain_until is not None and monotonic() >= drain_until:
                 return
             try:
+                if checkpoint is not None:
+                    try:
+                        checkpoint()
+                    except OSError, ValueError:
+                        _LOG.warning("Could not read the training checkpoint for run %s", run_id)
                 if not rows:
                     rows, end = _read_batch(path, offset)
                 if rows:

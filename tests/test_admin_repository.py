@@ -1387,6 +1387,54 @@ def test_training_progress_pages_are_attempt_scoped_and_released(
         )
 
 
+@pytest.mark.parametrize("outcome", ["succeeded", "failed", "cancelled", "queued_cancel"])
+def test_training_checkpoint_follows_retries_and_is_removed_on_every_terminal_path(
+    repository: AdminRepository, outcome: str
+) -> None:
+    _, spec = ready_training(repository)
+    run = repository.submit(principal(), spec, idempotency_key="train")
+    key = run.run_id
+    first = claim(repository, key)
+    recovery = repository.checkpoints
+    with pytest.raises(ValueError, match="checkpoint size"):
+        recovery.save(key, first, b"")
+    recovery.save(key, first, b"old")
+    recovery.save(key, first, b"updated")
+    retry = OperationFailure(code="infrastructure_failure", message="Retry", retryable=True)
+    assert repository.database.fail_operation(key, first, retry).state == "queued"
+    with pytest.raises(StaleAttempt):
+        recovery.save(key, first, b"late")
+    if outcome == "queued_cancel":
+        repository.database.cancel_operation(principal(), key)
+    else:
+        second = claim(repository, key)
+        with pytest.raises(StaleAttempt):
+            recovery.load(key, first)
+        assert recovery.load(key, second) == b"updated"
+        with repository.database.connection() as connection:
+            connection.execute(
+                "UPDATE regimex_training_checkpoints SET payload='damaged' WHERE operation_id=%s",
+                (key,),
+            )
+        assert recovery.load(key, second) is None
+        recovery.save(key, second, b"new")
+        if outcome == "succeeded":
+            repository.complete_training(
+                key, second, candidate(spec), metrics=training_metrics(spec)
+            )
+        else:
+            if outcome == "cancelled":
+                repository.database.cancel_operation(principal(), key)
+                with pytest.raises(StaleAttempt):
+                    recovery.save(key, second, b"cancelled")
+            failure = OperationFailure(code="invalid_data", message="Invalid fixtures")
+            assert repository.database.fail_operation(key, second, failure).state == outcome
+    with repository.database.connection() as connection:
+        assert connection.execute(
+            "SELECT count(*) FROM regimex_training_checkpoints"
+        ).fetchone() == (0,)
+
+
 def test_failed_attempt_retains_sparse_validation_checks(repository: AdminRepository) -> None:
     _, spec = ready_training(repository)
     run = repository.submit(principal(), spec, idempotency_key="sparse-checks")

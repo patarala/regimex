@@ -1,12 +1,11 @@
 """Fit neural experts and calibrate mixture utilities on separate training groups."""
 
-import copy
 import hashlib
 import platform
 import time
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from importlib.metadata import version
 from itertools import pairwise
 
@@ -14,7 +13,7 @@ import numpy as np
 import torch
 from pydantic import JsonValue
 
-from regimex.backends.checkpoints import ValidationCheckpoints
+from regimex.backends.neural_training import NeuralTraining
 from regimex.backends.routed_experts import (
     ExpertPreprocessing,
     InstrumentFeatures,
@@ -262,23 +261,18 @@ def fit(
         analysis=analysis,
         environment=environment,
     )
-    best: RoutedPredictor | None = None
-    best_seed = best_epoch = 0
-    best_score = -1.0
+    best_forest: UtilityForest | None = None
     outcomes: list[RepeatOutcome] = []
-    history: list[dict[str, JsonValue]] = []
+    search = NeuralTraining(policy, training.recovery, training.on_history, outcomes.append)
     for seed in policy.seeds:
         torch.default_generator.manual_seed(seed)
         rng = np.random.default_rng(seed)
         segment_model, temporal_model = SegmentExperts(), temporal_network()
-        segment_optimizer, temporal_optimizer = (
-            torch.optim.AdamW(
-                m.parameters(), lr=policy.learning_rate, weight_decay=policy.weight_decay
-            )
-            for m in (segment_model, temporal_model)
+        segment_optimizer, temporal_optimizer = search.start(
+            seed, rng, segment_model, temporal_model
         )
-        checks = ValidationCheckpoints()
-        for epoch in range(1, policy.epochs + 1):
+        while not search.finished:
+            epoch = search.step + 1
             segment_model.train()
             segment_loss = _train_epoch(
                 segment_model, segment_optimizer, examples, rng, policy.batch_size, check_budget
@@ -300,7 +294,7 @@ def fit(
                 "epoch": epoch,
                 "training_loss": (segment_loss + temporal_loss) / 2,
             }
-            if epoch in (1, policy.epochs) or epoch % policy.validation_interval == 0:
+            if policy.validates(epoch):
                 segment_model.eval()
                 temporal_model.eval()
                 forest = _router(
@@ -324,35 +318,31 @@ def fit(
                     evaluator, predictor.predictions(valid, 128, validation.row_count, check_budget)
                 )
                 row.update(scores.model_dump())
-                score = scores.validation_segment_macro_f1
-                checks.observe(epoch, score)
-                if score > best_score:
-                    best_score, best_epoch, best_seed = score, epoch, seed
-                    best = replace(
-                        predictor,
-                        segment=copy.deepcopy(segment_model).requires_grad_(False),
-                        temporal=copy.deepcopy(temporal_model).requires_grad_(False),
-                    )
-            history.append(row)
-            reason = checks.epoch_stop_reason(epoch, policy)
-            checks.report(
-                seed,
-                epoch,
-                row,
-                reason,
-                on_history=training.on_history,
-                on_repeat_end=outcomes.append,
-            )
-            if reason:
-                break
+                if scores.validation_segment_macro_f1 > search.best_score:
+                    best_forest = forest
+            search.record(row)
     check_budget()
-    assert best is not None
+    search.select_best()
+    if best_forest is None:
+        # A previous attempt held the winning checkpoint. The router is a
+        # deterministic fit on the restored experts and the same calibration groups.
+        best_forest = _router(
+            sources, segment_model, temporal_model, parameters, search.best_seed, check_budget
+        )
+    best = RoutedPredictor(
+        segment_model.requires_grad_(False),
+        temporal_model.requires_grad_(False),
+        transform,
+        best_forest,
+        analysis,
+        config,
+    )
     return RoutedFitResult(
         best,
-        tuple(history),
-        best_seed,
-        best_score,
-        {"epoch": best_epoch},
+        tuple(search.history),
+        search.best_seed,
+        search.best_score,
+        {"epoch": search.best_step},
         environment,
         tuple(outcomes),
         selected_router=best.forest.calibration_summary(len(sources), parameters),

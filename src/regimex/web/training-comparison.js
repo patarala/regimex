@@ -129,8 +129,10 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
       row("Architecture", r => architectureName(r.training.architecture_id, true)),
       row("Analysis profile", r => r.training.analysis_profile_id),
       row("Trainable parameters", r => r.trainable_parameters?.toLocaleString()),
+      row("Restored steps", r => r.statistics?.restored_steps?.toLocaleString()),
       ...[["Elapsed", "elapsed_seconds"], ["In queue", "queued_seconds"],
-        ["With worker", "running_seconds"], ["Model fit time", "fit_seconds"]].map(([name, key]) =>
+        ["With worker", "running_seconds"],
+        [runs.some(r => r.statistics?.restored_steps) ? "Final attempt fit time" : "Model fit time", "fit_seconds"]].map(([name, key]) =>
         row(name, r => r.statistics?.[key] == null || (isImported(r) && key !== "fit_seconds")
           ? null : duration(r.statistics[key]))),
     ];

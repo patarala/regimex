@@ -398,6 +398,12 @@ class AdminResultCommitter:
             bundle_manifest,
             read_history=lambda member: (bundle_root / member.path).read_bytes(),
         )
+        restored = candidate.fit_statistics.restored_steps
+        if restored and (
+            self.run.operation.attempt < 2
+            or restored > sum(repeat.step for repeat in metrics.repeat_outcomes)
+        ):
+            raise ValueError("Restored progress exceeds this run's completed history.")
         model = store_verified_bundle(
             self.analysis_service.store,
             bundle_root,

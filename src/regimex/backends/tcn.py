@@ -516,6 +516,7 @@ class TCNBackend:
                 scorer=evaluator,
                 check_budget=check_budget,
                 on_history=training.on_history,
+                recovery=training.recovery,
                 on_repeat_end=outcomes.append,
             )
         else:
@@ -529,6 +530,7 @@ class TCNBackend:
                 scorer=evaluator,
                 check_budget=check_budget,
                 on_history=training.on_history,
+                recovery=training.recovery,
                 on_repeat_end=outcomes.append,
             )
         check_budget()

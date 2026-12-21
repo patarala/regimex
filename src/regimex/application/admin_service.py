@@ -50,6 +50,7 @@ from regimex.application.model_storage import (
     validate_registered_model,
 )
 from regimex.application.service import AnalysisService
+from regimex.application.training_checkpoint import CheckpointRelay
 from regimex.application.training_metrics import build_training_metrics
 from regimex.application.training_progress import relay_training_progress
 from regimex.benchmark_contracts import FinalEvaluationGrant, require_selection_dataset
@@ -134,6 +135,7 @@ from regimex.service_contracts import (
 )
 from regimex.service_settings import ServiceSettings
 from regimex.storage import json_bytes
+from regimex.training_recovery import MAX_CHECKPOINT_BYTES
 
 if TYPE_CHECKING:
     from regimex.infrastructure.admin_repository import AdminRepository
@@ -1228,7 +1230,7 @@ class AdminService:
 
     def _materialize_inputs(
         self, plan: _InputPlan, payload: dict[str, JsonValue], root: Path, beat: Callable[[], None]
-    ) -> None:
+    ) -> int:
         model_objects = (
             () if plan.model is None else (plan.model.manifest, *plan.model.members.values())
         )
@@ -1267,6 +1269,7 @@ class AdminService:
                 checkpoint=beat,
             )
             beat()
+        return self.settings.admin_scratch_budget_bytes - total
 
     def run_admin(self, operation_id: UUID) -> AdminRunRecord | None:
         operation = self.analysis_service.repository.claim_operation(operation_id, queue="admin")
@@ -1297,12 +1300,15 @@ class AdminService:
                 memory = self.settings.admin_memory_budget_bytes
                 threads = 1
                 initial_threads = None
+                recovery_budget = 0
                 if isinstance(run.spec, TrainingSpec):
                     runtime = run.spec.training_runtime
                     descriptor = _validate_request(
                         self.analysis_service.registry.get, run.spec.architecture_id
                     )
                     self._training_budget(run.spec, trains_by_epoch=descriptor.trains_by_epoch)
+                    if descriptor.trains_by_epoch:
+                        recovery_budget = MAX_CHECKPOINT_BYTES
                     heartbeat.limit_time_budget(runtime.time_budget_seconds)
                     memory = runtime.memory_budget_bytes
                     initial_threads = runtime.threads
@@ -1322,15 +1328,31 @@ class AdminService:
                     "owner_id": principal.owner_id,
                     "inputs": inputs.context,
                 }
-                self._materialize_inputs(inputs, payload, root, beat)
+                if recovery_budget:
+                    payload["recovery_bytes"] = recovery_budget
+                remaining_space = self._materialize_inputs(inputs, payload, root, beat)
                 beat()
                 heartbeat.check("administrative-computation")
                 if isinstance(run.spec, TrainingSpec):
+                    checkpoints = self.repository.checkpoints
+                    relay = CheckpointRelay(root, partial(checkpoints.save, operation_id, token))
+                    if recovery_budget:
+                        # Allow for the incoming checkpoint, the current one and its
+                        # atomic replacement. Keep at least half the space for outputs.
+                        recovery_budget = min(recovery_budget, remaining_space // 6)
+                        payload["recovery_bytes"] = recovery_budget
+                    if operation.attempt > 1 and recovery_budget:
+                        saved = checkpoints.load(operation_id, token)
+                        if saved and len(saved) <= recovery_budget:
+                            relay.stage(saved)
+                        del saved
+                        beat()
                     observers.enter_context(
                         relay_training_progress(
                             root,
                             operation_id,
                             partial(self.repository.append_training_progress, operation_id, token),
+                            checkpoint=relay.flush if recovery_budget else None,
                         )
                     )
                 remaining = heartbeat.remaining_seconds

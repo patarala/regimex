@@ -68,6 +68,7 @@ from regimex.infrastructure.history_search import (
 )
 from regimex.infrastructure.intake_repository import IntakeReceipts, IntakeRequest
 from regimex.infrastructure.object_store import ObjectInfo
+from regimex.infrastructure.training_checkpoints import TrainingCheckpoints, active_training_attempt
 from regimex.infrastructure.training_metrics import read_training_metrics, store_training_metrics
 from regimex.model_registry import canonical_architecture_id
 from regimex.operations import TERMINAL_STATES, LaunchSource, Operation, ResolvedModel, succeed
@@ -79,7 +80,6 @@ from regimex.service_contracts import (
     NotFound,
     Principal,
     SnapshotRecord,
-    StaleAttempt,
     UnsupportedContract,
 )
 from regimex.storage import json_bytes
@@ -201,6 +201,7 @@ def _reference_record(row: tuple[object, ...], *, allow_test: bool) -> Reference
 class AdminRepository:
     def __init__(self, database: DatabaseRepository) -> None:
         self.database = database
+        self.checkpoints = TrainingCheckpoints(database)
 
     @staticmethod
     def _owner(principal: Principal, owner_id: str) -> None:
@@ -715,14 +716,7 @@ class AdminRepository:
             raise ValueError("Training progress batch exceeds the preview limits.")
         points = [progress_measurement(row) for row in rows]
         with self.database.connection(heartbeat=True) as connection:
-            operation = self.database._operation(connection, run_id, lock=True)
-            if (
-                operation.kind != "training"
-                or operation.attempt_token != token
-                or operation.state != "running"
-            ):
-                raise StaleAttempt()
-            key = (run_id, operation.attempt)
+            key = (run_id, active_training_attempt(connection, run_id, token))
             last = connection.execute(
                 "SELECT coalesce(max(position),0) FROM regimex_training_progress "
                 "WHERE operation_id=%s AND attempt=%s",

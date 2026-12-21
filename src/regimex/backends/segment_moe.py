@@ -1,6 +1,5 @@
 """Train and restore Segment MoE from workspace observations."""
 
-import copy
 import platform
 import time
 from collections.abc import Callable
@@ -15,12 +14,12 @@ from pydantic import Field, JsonValue, field_validator
 from torch import Tensor, nn
 
 from regimex.backends import SEGMENT_MOE_VERSION
-from regimex.backends.checkpoints import ValidationCheckpoints
 from regimex.backends.epoch_history import (
     HistoryRecord,
     ValidationRecord,
     validate_epoch_selection,
 )
+from regimex.backends.neural_training import NeuralTraining
 from regimex.backends.segment_moe_features import (
     CURRENT_SEGMENT_FEATURES,
     SegmentFeatureVersion,
@@ -67,6 +66,7 @@ from regimex.probabilities import probabilities_valid
 from regimex.resource_limits import ResourceBudgetExceeded
 from regimex.storage import content_hash, digest, output_directory, write_json
 from regimex.torch_runtime import configure_torch_threads
+from regimex.training_recovery import TrainingRecovery
 
 VERSION = SEGMENT_MOE_VERSION
 PREPROCESSING = "segment-moe-block-standardization/1.0"
@@ -358,50 +358,32 @@ def _select_checkpoint(
     on_history: HistoryCallback | None,
     on_repeat_end: Callable[[RepeatOutcome], None],
     check_budget: Callable[[], None],
+    recovery: TrainingRecovery | None = None,
 ) -> tuple[list[dict[str, JsonValue]], _Checkpoint]:
-    history: list[dict[str, JsonValue]] = []
-    best: _Checkpoint | None = None
+    fit = NeuralTraining(policy, recovery, on_history, on_repeat_end)
     with torch.random.fork_rng(devices=[]):
         for seed in policy.seeds:
             torch.default_generator.manual_seed(seed)
             rng = np.random.default_rng(seed)
             model = SegmentMoE(width).to(device)
-            optimizer = torch.optim.AdamW(
-                model.parameters(), lr=policy.learning_rate, weight_decay=policy.weight_decay
-            )
-            checkpoints = ValidationCheckpoints()
-            for epoch in range(1, policy.epochs + 1):
+            (optimizer,) = fit.start(seed, rng, model)
+            while not fit.finished:
+                epoch = fit.step + 1
                 model.train()
                 loss = _train_epoch(
                     model, optimizer, segments, rng, policy.batch_size, check_budget
                 )
                 row: dict[str, JsonValue] = {"seed": seed, "epoch": epoch, "training_loss": loss}
-                if epoch in (1, policy.epochs) or epoch % policy.validation_interval == 0:
+                if policy.validates(epoch):
                     check_budget()
                     model.eval()
                     measurements = score_checkpoint(
                         evaluator, validation.predict(model, 128, check_budget)
                     )
                     row.update(measurements.model_dump())
-                    score = measurements.validation_segment_macro_f1
-                    if best is None or score > best.score:
-                        best = _Checkpoint(copy.deepcopy(model), seed, epoch, score)
-                    checkpoints.observe(epoch, score)
-                history.append(row)
-                stop_reason = checkpoints.epoch_stop_reason(epoch, policy)
-                checkpoints.report(
-                    seed,
-                    epoch,
-                    row,
-                    stop_reason,
-                    on_history=on_history,
-                    on_repeat_end=on_repeat_end,
-                )
-                if stop_reason:
-                    break
-    # Every seed is evaluated at its first and last epoch.
-    assert best is not None
-    return history, best
+                fit.record(row)
+    fit.select_best()
+    return fit.history, _Checkpoint(model, fit.best_seed, fit.best_step, fit.best_score)
 
 
 class SegmentMoEBackend:
@@ -462,6 +444,7 @@ class SegmentMoEBackend:
             policy=policy,
             evaluator=evaluator,
             on_history=training.on_history,
+            recovery=training.recovery,
             on_repeat_end=outcomes.append,
             check_budget=check_budget,
         )

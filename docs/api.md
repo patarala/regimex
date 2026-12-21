@@ -491,7 +491,8 @@ failure or cancellation time. `job.attempt` counts attempts consumed so far.
 | `elapsed_seconds` | Time since intake, including queue waits and all attempts. |
 | `queued_seconds` | Total time waiting for the first claim and for claims after retries. |
 | `running_seconds` | Total time spent in running or cancellation-requested states, including worker I/O. For a lost worker, this interval ends when the service recovers the attempt. |
-| `fit_seconds` | Time inside the backend's fit call on the successful attempt, including its validation passes. |
+| `fit_seconds` | Fit preparation, training and validation passes on the successful attempt. |
+| `restored_steps` | Completed epochs or optimizer updates reused by the successful attempt across all repeats. Omitted when none were restored. |
 | `train_rows`, `validation_rows` | Input rows for each partition on the successful fit. Each instrument contributes one row per grid step, including steps with missing observations. |
 
 Runs that had already started before timing was recorded return `null` for
@@ -515,7 +516,8 @@ is `equal-source-interval-f1/1.0`, this field averages the exchange and
 controlled-drift scores.
 An empty `history` means there are no new samples. Read the next page immediately
 when `has_more` is true. If the attempt changes, replace your local history
-with the new attempt's points. A successful run serves its saved history from
+with the new attempt's points, which can include a replayed checkpoint prefix.
+A successful run serves its saved history from
 `/metrics`. Backends can record `repeat_outcomes` in the model bundle. Each
 entry identifies the seed, its final `step`, its `best_step` by validation
 score and the stopping `reason` (`early_stopping`, `epoch_limit` or

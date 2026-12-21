@@ -218,6 +218,9 @@ class TrainingPolicy(StrictModel):
     validation_interval: Annotated[int, Field(ge=1)] = 2
     selection_metric: Literal["validation_segment_macro_f1"] = "validation_segment_macro_f1"
 
+    def validates(self, epoch: int) -> bool:
+        return epoch in (1, self.epochs) or epoch % self.validation_interval == 0
+
     @model_validator(mode="after")
     def distinct_seeds(self) -> Self:
         if len(set(self.seeds)) != len(self.seeds):

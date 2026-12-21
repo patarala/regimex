@@ -86,6 +86,7 @@ services, browser tests and proofs.
 | Dataset, fit or evaluation job | [Admin API](../src/regimex/admin_api.py) → [input checks](../src/regimex/application/admin_inputs.py) → [compute](../src/regimex/application/admin_computation.py) → [verify](../src/regimex/application/admin_results.py) | [Worker](../tests/test_admin_worker.py) · [Lifecycle](../tests/test_admin_workflow.py) |
 | Offline fit in Training | [Terminal hook](../src/regimex/terminal_training.py) → [registration](../src/regimex/application/external_training.py) | [Terminal workflows](../tests/test_terminal_training.py) |
 | Training progress | [Progress relay](../src/regimex/application/training_progress.py) → [recorded metrics](../src/regimex/infrastructure/training_metrics.py) | [Relay](../tests/test_training_progress_relay.py) · [Persistence](../tests/test_training_metrics.py) |
+| Training recovery | [Neural training](../src/regimex/backends/neural_training.py) → [checkpoint files](../src/regimex/application/training_checkpoint.py) → [PostgreSQL](../src/regimex/infrastructure/training_checkpoints.py) | [Interrupted fits](../tests/test_neural_recovery.py) · [Attempt fencing](../tests/test_admin_repository.py) |
 
 ### Models and data
 
@@ -126,6 +127,14 @@ settings and the pinned model version. Changing the active model affects future
 submissions that select it. To publish a trained candidate, the administrator
 must supply a completed validation evaluation for the same weights and
 inference policy.
+
+An administrative compute child saves current and selected weights, optimizer
+moments, generator states and history at the first completed step and at most
+once per 30 seconds afterward. The supervisor copies a complete snapshot to
+PostgreSQL under the active attempt token. A retry verifies the run, data,
+labels, settings, build and tensor layout before restoring. It reconstructs
+preprocessing from the training split, replays validation history to recover
+early stopping and, for routed fits, rebuilds the selected router if needed.
 
 At discovery each process records the installed parameter schemas. Before
 prediction the child checks that its architecture descriptor and schema match

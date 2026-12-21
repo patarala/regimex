@@ -67,6 +67,16 @@ to 256 samples across the curve. A successful fit retains its full saved
 history. Runs completed before attempt recording was introduced can have no
 diagnostics.
 
+If a worker stops during a neural fit, the service can retry on another
+worker. TCN, Segment MoE and Routed TCN + Segment MoE restore the latest
+compatible [training checkpoint](architecture.md#where-to-find-the-code).
+**Run details and settings → Restored progress** shows how many completed
+epochs or updates the successful attempt reused across all repeats.
+**Final attempt fit time** excludes earlier attempts. Use **With worker** for
+the total. A fit that exceeds the [checkpoint size or scratch allowance](storage.md#backup-and-restore)
+can still train without saving new checkpoints. If no checkpoint is available, or if you run a forest or logistic
+baseline, a retry starts from scratch. Cancelling a run discards its checkpoint.
+
 | Architecture | What to look for during training |
 | --- | --- |
 | Adaptive direction forest | After fitting the trees, the worker scores forests of increasing size on validation data. The saved model uses all its trees. [Forest features and weights](models.md#adaptive-direction-forest) |

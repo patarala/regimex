@@ -46,7 +46,7 @@ def validate_epoch_selection(
                 raise ValueError(f"{architecture} history continues after its stopping condition")
             if entry.epoch != epoch or epoch > policy.epochs:
                 raise ValueError(f"{architecture} history epochs differ from the configured search")
-            scored = epoch in (1, policy.epochs) or epoch % policy.validation_interval == 0
+            scored = policy.validates(epoch)
             if scored != (entry.validation_segment_macro_f1 is not None):
                 raise ValueError(
                     f"{architecture} validation history differs from the configured interval"

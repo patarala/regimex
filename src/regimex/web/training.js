@@ -611,7 +611,12 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       ["Selection benchmark", spec.benchmark_selection_id], ["Model version", spec.model_version_id]];
     entries.unshift([imported ? "Imported via" : "Started via", launchSourceLabel(run.job.launch_source)]);
     if (!imported && run.job.attempt > 0) entries.push(["Attempts", String(run.job.attempt)]);
-    if (stats?.fit_seconds != null) entries.push(["Model fit time", duration(stats.fit_seconds)]);
+    if (stats?.restored_steps) {
+      const step = spec.policy?.budget === "updates" ? "update" : "epoch";
+      entries.push(["Restored progress", `${stats.restored_steps.toLocaleString()} ${step}${stats.restored_steps === 1 ? "" : "s"}`]);
+    }
+    if (stats?.fit_seconds != null)
+      entries.push([stats.restored_steps ? "Final attempt fit time" : "Model fit time", duration(stats.fit_seconds)]);
     if (stats?.train_rows != null) entries.push(["Training rows", stats.train_rows.toLocaleString()]);
     if (stats?.validation_rows != null) entries.push(["Validation rows", stats.validation_rows.toLocaleString()]);
     if (run.archived_at) entries.push(["Archived", shortDate(run.archived_at)]);
