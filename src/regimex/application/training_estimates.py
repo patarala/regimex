@@ -6,7 +6,7 @@ from typing import Self
 
 from pydantic import Field
 
-from regimex.admin_contracts import AdminRunRecord, TrainingSpec
+from regimex.admin_contracts import AdminRunRecord, TrainingSpec, TrainingVersions
 from regimex.canonical_json import content_hash
 from regimex.contracts import Nonnegative, StrictModel
 from regimex.model_registry import canonical_architecture_id
@@ -29,14 +29,16 @@ class FitEstimate(StrictModel):
         )
 
 
-def _workload(spec: TrainingSpec) -> str:
+def _workload(spec: TrainingSpec, build_id: str) -> str:
     # Vary seed values, but never extrapolate from a different repeat count or
     # substitute another dataset, parameter set, budget or worker thread count.
     return content_hash(
         {
+            "worker_build": build_id,
             "training": spec.model_dump(
                 mode="json",
                 exclude={
+                    "build_id",
                     "group",
                     "model_version_id",
                     "benchmark_selection_id",
@@ -55,7 +57,7 @@ def _workload(spec: TrainingSpec) -> str:
 def estimate_fits(
     requests: tuple[TrainingSpec, ...], history: Iterable[AdminRunRecord]
 ) -> tuple[FitEstimate, ...]:
-    keys = [_workload(spec) for spec in requests]
+    keys = [_workload(spec, spec.build_id) for spec in requests]
     samples: dict[str, list[float]] = {key: [] for key in keys}
     for run in history:
         if (
@@ -64,9 +66,12 @@ def estimate_fits(
             or run.operation.attempt != 1
             or not run.output
             or not (saved := run.output.get("fit_statistics"))
+            or not (versions := run.output.get("versions"))
         ):
             continue
-        times = samples.get(_workload(run.spec))
+        # A queued job may outlive the API build that accepted it.
+        worker = TrainingVersions.model_validate(versions)
+        times = samples.get(_workload(run.spec, worker.build_id))
         if times is not None:
             stats = TrainingFitStatistics.model_validate(saved)
             if not stats.restored_steps and stats.fit_seconds > 0:

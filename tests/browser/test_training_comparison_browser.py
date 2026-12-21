@@ -100,14 +100,23 @@ def test_compare_two_finished_runs_from_history_and_bookmark(browser: Any, match
     api.run["statistics"] = {"elapsed_seconds": 90, "fit_seconds": 80}
     api.run["training"].update(
         architecture_id="persistence",
+        build_id="regimex-0.9.0",
         analysis_profile_id=DEFAULT_ANALYSIS_PROFILE,
         parameters={"hash": 9007199254740992},
     )
     challenger = deepcopy(api.run)
     challenger.update(run_id=OTHER_ID, display_name="Candidate", trainable_parameters=77091)
     challenger["training"]["architecture_id"] = "segment-moe"
+    challenger["training"]["build_id"] = "regimex-0.10.0"
     challenger["training"]["parameters"]["hash"] = 9007199254740993
-    challenger["output"] = {"validation_segment_macro_f1": 0.745}
+    if matched:
+        api.run["output"] = {
+            "versions": {"feature_version": "segment-moe/1.6", "build_id": "regimex-0.9.1"}
+        }
+    challenger["output"] = {
+        "validation_segment_macro_f1": 0.745,
+        "versions": {"feature_version": "segment-moe/1.7", "build_id": "regimex-0.10.0"},
+    }
     if not matched:
         challenger["training"]["analysis_profile_id"] = "direction-32/2.1"
     api.runs = [api.run, challenger]
@@ -152,6 +161,12 @@ def test_compare_two_finished_runs_from_history_and_bookmark(browser: Any, match
         )
         expect(results.get_by_role("row", name="Architecture").get_by_role("cell")).to_have_text(
             ["Segment MoE", "Segment MoE"]
+        )
+        expect(results.get_by_role("row", name="Feature set").get_by_role("cell")).to_have_text(
+            ["segment-moe/1.6" if matched else "—", "segment-moe/1.7"]
+        )
+        expect(results.get_by_role("row", name="Training build").get_by_role("cell")).to_have_text(
+            ["regimex-0.9.1" if matched else "—", "regimex-0.10.0"]
         )
         expect(results.get_by_role("row", name="Model fit time")).to_contain_text("1 min 20 s")
         expect(results.get_by_role("rowheader", name="In queue", exact=True)).to_have_count(0)

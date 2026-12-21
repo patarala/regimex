@@ -21,6 +21,7 @@ from regimex.admin_contracts import (
     ReferenceGenerationSpec,
     ReferenceSetRecord,
     TrainingSpec,
+    TrainingVersions,
 )
 from regimex.application.generation import (
     GeneratedSource,
@@ -388,6 +389,7 @@ class AdminResultCommitter:
             self._token,
             model,
             metrics=metrics,
+            versions=TrainingVersions.from_bundle(bundle_manifest),
             fit_statistics=candidate.fit_statistics,
             trainable_parameters=configured_parameter_count(spec.architecture_id, spec.parameters),
         )

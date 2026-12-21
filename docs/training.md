@@ -69,11 +69,11 @@ fit, give each run a distinct name. Keep the dataset, labels, decoder and
 benchmark the same. **Start 2 runs** (or the number shown) submits the
 whole group. If there are too few queue slots, nothing starts.
 
-**Estimate fit time** looks up previous uninterrupted fits for each
-configuration. It matches the data, service build at submission, model
-parameters, training policy, repeat count and runtime settings. The seeds
-may differ. Queue time, worker startup and bundle verification are excluded.
-Hardware, load and early stopping can change the actual duration.
+**Estimate fit time** uses uninterrupted fits from workers running the
+current service version. It matches the data, model parameters, training
+policy, repeat count and runtime settings. The seeds may differ. The estimate
+excludes queue time, worker startup and bundle verification. Hardware, load
+and early stopping can change the actual duration.
 
 Open **View group** from any member. The chart plots the selected validation
 score against prediction time per 1,000 instrument steps. Higher and farther
@@ -145,6 +145,12 @@ Open the evaluation on the run page to see how closely the predicted periods
 follow the reference. **Interval agreement** gives partial credit as the
 predicted boundaries approach the reference. **Interval macro-F1** counts the
 periods that clear the displayed overlap threshold. [Metric definitions and examples](quality.md#read-the-metrics)
+
+Open **Run details and settings** to check the feature set, label policy and
+training build recorded in the model bundle. Two runs can use the same
+settings but compute different features after an upgrade. **Compare** shows
+the feature sets side by side and lists other version differences.
+Older runs may lack these details.
 
 Choose **Reuse settings** to start a new draft with the same data and settings.
 The original run stays in your history. To compare two runs, choose **Select runs**

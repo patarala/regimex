@@ -10,6 +10,7 @@ pytest.importorskip("psycopg")
 
 from psycopg.types.json import Json
 from test_admin_repository import (
+    TRAINING_VERSIONS,
     candidate,
     claim,
     evaluated,
@@ -54,7 +55,11 @@ def trained_candidate(repository: AdminRepository, tmp_path: Path) -> Candidate:
     weight = store.put("fixture/weights", source, expected_sha256=digest(source))
     model = candidate(spec).model_copy(update={"members": {"nested/weights": weight}})
     repository.complete_training(
-        run.run_id, claim(repository, run.run_id), model, metrics=training_metrics(spec)
+        run.run_id,
+        claim(repository, run.run_id),
+        model,
+        metrics=training_metrics(spec),
+        versions=TRAINING_VERSIONS,
     )
     return Candidate(
         run.run_id,

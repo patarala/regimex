@@ -479,10 +479,16 @@ at least two experiments for resampling. An equal-source score needs at least
 two experiments per source, with labeled intervals in each source in every
 bootstrap draw.
 
-Newly completed training jobs include `validation_segment_macro_f1` in their
-`output`. The validation-score endpoint also identifies the selection protocol
-for an imported fit when its bundle or verified direction report records the
-equal-source weighting.
+Newly completed runs include `output.validation_segment_macro_f1`. The validation-score
+endpoint also identifies the selection protocol for an imported fit when its
+bundle or verified direction report records the equal-source weighting.
+
+For runs completed or imported from 0.10.0 onward, `output.versions` records
+`build_id`, `implementation_version`, `feature_version`, `preprocessing_version`,
+`decoder_version`, `training_label_policy` and `validation_label_policy` from the
+verified bundle. These fields survive weight deletion. On queued runs,
+`training.build_id` identifies the API that accepted the request. Use
+`output.versions.build_id` for the worker that trained the model.
 
 A verified bundle registered from the terminal appears in the same training
 list. Its `training.origin` is `external`, its stage is `imported`, and

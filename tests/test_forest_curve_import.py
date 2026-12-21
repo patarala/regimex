@@ -79,6 +79,17 @@ def test_reimport_adds_one_curve_to_the_same_run(
     curve, register = forest_import(service, principal, root)
     model = register(display_name="Original forest")
     (original_run,) = service.list_runs(principal, kind="training")
+    manifest = json.loads((root / "manifest.json").read_bytes())
+    assert original_run.output is not None
+    assert original_run.output["versions"] == {
+        "build_id": manifest["build_id"],
+        "implementation_version": manifest["implementation_version"],
+        "feature_version": manifest["feature_version"],
+        "preprocessing_version": manifest["preprocessing_version"],
+        "decoder_version": manifest["decoder_version"],
+        "training_label_policy": manifest["training"]["labels"]["policy"],
+        "validation_label_policy": manifest["training"]["validation_references"]["policy"],
+    }
     assert service.list_runs(principal, kind="training", q="Original FOREST") == (original_run,)
     assert service.list_runs(principal, kind="training", q=model.model_version_id) == (
         original_run,

@@ -37,6 +37,13 @@ def test_timing_updates_preserve_selected_settings_and_freeze_at_completion(brow
         assert selected and page.evaluate("getSelection().toString()") == selected
 
         api.run["job"]["state"] = "succeeded"
+        api.run["output"] = {
+            "versions": {
+                "feature_version": "temporal/1.0",
+                "training_label_policy": "exchange-and-drift/2.5",
+                "validation_label_policy": "exchange-and-drift/2.5",
+            }
+        }
         api.run["statistics"].update(
             elapsed_seconds=68,
             running_seconds=9,
@@ -50,6 +57,8 @@ def test_timing_updates_preserve_selected_settings_and_freeze_at_completion(brow
         expect(page.locator("#training-queued")).to_have_text("59 s")
         facts = page.locator("#training-facts")
         for label, value in [
+            ("Feature set", "temporal/1.0"),
+            ("Label policy", "exchange-and-drift/2.5"),
             ("Attempts", "2"),
             ("Restored progress", "2 epochs"),
             ("Final attempt fit time", "<1 s"),

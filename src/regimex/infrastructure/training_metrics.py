@@ -5,18 +5,33 @@ from uuid import UUID
 
 import psycopg
 from psycopg.types.json import Json
+from pydantic import JsonValue
 
 from regimex.admin_contracts import (
     AdminRunRecord,
     ImportedTrainingSpec,
     TrainingMetrics,
+    TrainingVersions,
     legacy_repeat_outcomes,
 )
 from regimex.direction_quality import DirectionQualityEvidence
-from regimex.service_contracts import Conflict, NotFound
+from regimex.service_contracts import Conflict, ModelRecord, NotFound
 from regimex.storage import json_bytes
 
 Connection = psycopg.Connection[tuple[object, ...]]
+
+
+def training_output(
+    model: ModelRecord, metrics: TrainingMetrics, versions: TrainingVersions
+) -> dict[str, JsonValue]:
+    """Publish the same compact, immutable receipt for worker and imported fits."""
+    return {
+        "model_version_id": model.model_version_id,
+        "bundle_sha256": model.bundle_sha256,
+        "quality_status": model.quality_status,
+        "validation_segment_macro_f1": metrics.validation_segment_macro_f1,
+        "versions": versions.model_dump(mode="json"),
+    }
 
 
 def verified_metrics(document: object, committed_model_version_id: object) -> TrainingMetrics:

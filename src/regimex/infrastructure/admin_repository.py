@@ -37,6 +37,7 @@ from regimex.admin_contracts import (
     TrainingProgress,
     TrainingRunName,
     TrainingSpec,
+    TrainingVersions,
     admin_request_hash,
     checked_admin_spec,
     legacy_repeat_outcomes,
@@ -70,7 +71,11 @@ from regimex.infrastructure.history_search import (
 from regimex.infrastructure.intake_repository import IntakeReceipts, IntakeRequest
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.infrastructure.training_checkpoints import TrainingCheckpoints, active_training_attempt
-from regimex.infrastructure.training_metrics import read_training_metrics, store_training_metrics
+from regimex.infrastructure.training_metrics import (
+    read_training_metrics,
+    store_training_metrics,
+    training_output,
+)
 from regimex.model_registry import canonical_architecture_id
 from regimex.operations import TERMINAL_STATES, LaunchSource, Operation, ResolvedModel, succeed
 from regimex.service_contracts import (
@@ -1551,6 +1556,7 @@ class AdminRepository:
         model: ModelRecord,
         *,
         metrics: TrainingMetrics,
+        versions: TrainingVersions,
         trainable_parameters: int | None = None,
         fit_statistics: TrainingFitStatistics | None = None,
     ) -> AdminRunRecord:
@@ -1577,27 +1583,12 @@ class AdminRepository:
                 (model.model_version_id, run_id),
             )
             store_training_metrics(connection, run, metrics)
-            return self._finish(
-                connection,
-                run,
-                token,
-                {
-                    "model_version_id": model.model_version_id,
-                    "bundle_sha256": model.bundle_sha256,
-                    "quality_status": model.quality_status,
-                    "validation_segment_macro_f1": metrics.validation_segment_macro_f1,
-                    **(
-                        {"fit_statistics": fit_statistics.model_dump(mode="json")}
-                        if fit_statistics is not None
-                        else {}
-                    ),
-                    **(
-                        {"trainable_parameters": trainable_parameters}
-                        if trainable_parameters is not None
-                        else {}
-                    ),
-                },
-            )
+            output = training_output(model, metrics, versions)
+            if fit_statistics is not None:
+                output["fit_statistics"] = fit_statistics.model_dump(mode="json")
+            if trainable_parameters is not None:
+                output["trainable_parameters"] = trainable_parameters
+            return self._finish(connection, run, token, output)
 
     def get_evaluation(self, principal: Principal, run_id: UUID) -> EvaluationRecord:
         self.database._admin(principal)
@@ -1754,6 +1745,7 @@ class AdminRepository:
         spec: ImportedTrainingSpec,
         metrics: TrainingMetrics,
         *,
+        versions: TrainingVersions,
         display_name: str | None,
         evaluations: tuple[ExternalEvaluation, ...],
         latency: ExternalLatencyEvidence | None,
@@ -1806,6 +1798,7 @@ class AdminRepository:
                     registered,
                     spec,
                     metrics,
+                    versions,
                     display_name,
                     launch_source,
                 )
@@ -1834,18 +1827,14 @@ class AdminRepository:
         model: ModelRecord,
         spec: ImportedTrainingSpec,
         metrics: TrainingMetrics,
+        versions: TrainingVersions,
         display_name: str | None,
         launch_source: LaunchSource | None,
     ) -> AdminRunRecord:
         now = self.database._now(connection)
         run_id = uuid4()
         request = spec.model_dump(mode="json")
-        output: dict[str, JsonValue] = {
-            "model_version_id": model.model_version_id,
-            "bundle_sha256": model.bundle_sha256,
-            "quality_status": model.quality_status,
-            "validation_segment_macro_f1": metrics.validation_segment_macro_f1,
-        }
+        output = training_output(model, metrics, versions)
         operation = Operation(
             operation_id=run_id,
             kind="training",

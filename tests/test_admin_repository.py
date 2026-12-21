@@ -38,6 +38,7 @@ from regimex.admin_contracts import (
     ReferenceSetRecord,
     TrainingMetrics,
     TrainingSpec,
+    TrainingVersions,
 )
 from regimex.benchmarks import DirectionSemantics
 from regimex.data_catalog import (
@@ -312,6 +313,17 @@ def claim(repository: AdminRepository, run_id: UUID) -> UUID:
     return operation.attempt_token
 
 
+TRAINING_VERSIONS = TrainingVersions(
+    build_id="repository-fixture",
+    implementation_version="1.0",
+    feature_version="features/1.0",
+    preprocessing_version="normalization/1.0",
+    decoder_version="duration-viterbi/1.0",
+    training_label_policy="retrospective-directions/4.4",
+    validation_label_policy="retrospective-directions/4.4",
+)
+
+
 def training_metrics(spec: TrainingSpec) -> TrainingMetrics:
     return TrainingMetrics(
         model_version_id=spec.model_version_id,
@@ -326,7 +338,11 @@ def trained(repository: AdminRepository) -> tuple[DatasetRecord, ModelRecord]:
     run = repository.submit(principal(), spec, idempotency_key="training")
     model = candidate(spec)
     completed = repository.complete_training(
-        run.run_id, claim(repository, run.run_id), model, metrics=training_metrics(spec)
+        run.run_id,
+        claim(repository, run.run_id),
+        model,
+        metrics=training_metrics(spec),
+        versions=TRAINING_VERSIONS,
     )
     assert completed.operation.state == "succeeded"
     return dataset, model
@@ -633,7 +649,11 @@ def test_numeric_requests_documents_metrics_and_output_preserve_identity(
     )
     model = candidate(spec)
     repository.complete_training(
-        run.run_id, claim(repository, run.run_id), model, metrics=training_metrics(spec)
+        run.run_id,
+        claim(repository, run.run_id),
+        model,
+        metrics=training_metrics(spec),
+        versions=TRAINING_VERSIONS,
     )
     record = evaluated(repository, dataset, model, metrics={"zero": -0.0, "large": 1e20})
     assert json_bytes(repository.get_evaluation(principal(), record.run_id).metrics) == json_bytes(
@@ -1378,7 +1398,9 @@ def test_training_progress_pages_are_attempt_scoped_and_released(
     repository.append_training_progress(run_id, second, 2, [fit])
     next_page = repository.training_progress(principal(), run_id, attempt=2, after=1)
     assert next_page.cursor == 2 and next_page.model_dump()["history"] == {"fits": [fit]}
-    repository.complete_training(run_id, second, candidate(spec), metrics=training_metrics(spec))
+    repository.complete_training(
+        run_id, second, candidate(spec), metrics=training_metrics(spec), versions=TRAINING_VERSIONS
+    )
     assert repository.training_attempts(principal(), run_id) == (diagnostic,)
     assert not repository.training_progress(principal(), run_id, attempt=None, after=0).history
     with repository.database.connection() as connection:
@@ -1420,7 +1442,11 @@ def test_training_checkpoint_follows_retries_and_is_removed_on_every_terminal_pa
         recovery.save(key, second, b"new")
         if outcome == "succeeded":
             repository.complete_training(
-                key, second, candidate(spec), metrics=training_metrics(spec)
+                key,
+                second,
+                candidate(spec),
+                metrics=training_metrics(spec),
+                versions=TRAINING_VERSIONS,
             )
         else:
             if outcome == "cancelled":
@@ -1595,7 +1621,11 @@ def test_archive_keeps_terminal_runs_accessible_and_filters_before_pagination(
     queued = submit("queued-model")
     model = candidate(spec)
     result = repository.complete_training(
-        succeeded, claim(repository, succeeded), model, metrics=training_metrics(spec)
+        succeeded,
+        claim(repository, succeeded),
+        model,
+        metrics=training_metrics(spec),
+        versions=TRAINING_VERSIONS,
     )
     repository.database.fail_operation(
         failed, claim(repository, failed), OperationFailure(code="invalid_data", message="Bad data")
@@ -1746,7 +1776,11 @@ def test_queued_segment_moe_run_keeps_its_original_request_after_training(
     queued = repository.submit(principal(), original, idempotency_key="train")
     model = candidate(original).model_copy(update={"architecture_id": "segment-moe"})
     completed = repository.complete_training(
-        queued.run_id, claim(repository, queued.run_id), model, metrics=training_metrics(original)
+        queued.run_id,
+        claim(repository, queued.run_id),
+        model,
+        metrics=training_metrics(original),
+        versions=TRAINING_VERSIONS,
     )
     assert completed.spec == original
     assert completed.operation.request_sha256 == queued.operation.request_sha256
@@ -1770,12 +1804,16 @@ def test_candidate_and_success_rollback_together_and_require_publication(
     with monkeypatch.context() as context:
         context.setattr(repository, "_finish", crash)
         with pytest.raises(RuntimeError, match="Crash"):
-            repository.complete_training(run.run_id, token, model, metrics=training_metrics(spec))
+            repository.complete_training(
+                run.run_id, token, model, metrics=training_metrics(spec), versions=TRAINING_VERSIONS
+            )
     with pytest.raises(NotFound):
         repository.database.get_model(model.model_version_id)
     assert repository.get_run(principal(), run.run_id).operation.state == "running"
     assert repository.get_training_metrics(principal(), run.run_id) is None
-    repository.complete_training(run.run_id, token, model, metrics=training_metrics(spec))
+    repository.complete_training(
+        run.run_id, token, model, metrics=training_metrics(spec), versions=TRAINING_VERSIONS
+    )
     assert repository.get_training_metrics(principal(), run.run_id) == training_metrics(spec)
     with pytest.raises(Conflict, match="publication"):
         repository.database.activate_model(
@@ -1795,7 +1833,11 @@ def test_cancelled_training_cannot_register_candidate(repository: AdminRepositor
         repository.append_training_progress(run.run_id, token, 2, [row])
     with pytest.raises(StaleAttempt):
         repository.complete_training(
-            run.run_id, token, candidate(spec), metrics=training_metrics(spec)
+            run.run_id,
+            token,
+            candidate(spec),
+            metrics=training_metrics(spec),
+            versions=TRAINING_VERSIONS,
         )
     assert not repository.training_progress(principal(), run.run_id, attempt=None, after=0).history
     (attempt,) = repository.training_attempts(principal(), run.run_id)
@@ -1824,8 +1866,12 @@ def test_training_metric_backfill_requires_the_owned_committed_candidate(
     token = claim(repository, run.run_id)
     other_metrics = metrics.model_copy(update={"model_version_id": "another-candidate"})
     with pytest.raises(Conflict, match="different model"):
-        repository.complete_training(run.run_id, token, model, metrics=other_metrics)
-    repository.complete_training(run.run_id, token, model, metrics=metrics)
+        repository.complete_training(
+            run.run_id, token, model, metrics=other_metrics, versions=TRAINING_VERSIONS
+        )
+    repository.complete_training(
+        run.run_id, token, model, metrics=metrics, versions=TRAINING_VERSIONS
+    )
     for identity, error in [(principal("other"), NotFound), (principal(admin=False), Forbidden)]:
         with pytest.raises(error):
             repository.get_training_metrics(identity, run.run_id)
@@ -2203,7 +2249,9 @@ def test_repeated_training_metrics_cannot_change_recorded_scores(
     token = claim(repository, run.run_id)
     model = candidate(spec)
     metrics = training_metrics(spec)
-    repository.complete_training(run.run_id, token, model, metrics=metrics)
+    repository.complete_training(
+        run.run_id, token, model, metrics=metrics, versions=TRAINING_VERSIONS
+    )
     other = metrics.model_copy(
         update={"validation_segment_macro_f1": metrics.validation_segment_macro_f1 / 2}
     )
@@ -2227,7 +2275,13 @@ def test_concurrent_training_curve_cannot_overwrite_committed_evidence(
     run = repository.submit(principal(), spec, idempotency_key="concurrent-evidence")
     model = candidate(spec)
     metrics = training_metrics(spec)
-    repository.complete_training(run.run_id, claim(repository, run.run_id), model, metrics=metrics)
+    repository.complete_training(
+        run.run_id,
+        claim(repository, run.run_id),
+        model,
+        metrics=metrics,
+        versions=TRAINING_VERSIONS,
+    )
 
     def measured(first_score: float) -> TrainingMetrics:
         curve = ForestValidationCurve(

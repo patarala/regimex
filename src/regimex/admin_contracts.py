@@ -52,6 +52,7 @@ from regimex.model_bundles import (
     BundleMember,
     CheckpointMetrics,
     CheckpointScores,
+    ModelBundle,
     RepeatOutcome,
     TrainingEvidence,
 )
@@ -611,6 +612,30 @@ class ForestValidationCurve(StrictModel):
             and fits[0].get("seed") == evidence.selected_seed
             and fits[0].get("validation_segment_macro_f1") == last.validation_segment_macro_f1
             and last.validation_segment_macro_f1 == evidence.validation_segment_macro_f1
+        )
+
+
+class TrainingVersions(StrictModel):
+    """Keep the original fit identifiable after its weights are discarded."""
+
+    build_id: Identifier
+    implementation_version: Identifier
+    feature_version: Identifier
+    preprocessing_version: Identifier
+    decoder_version: Identifier
+    training_label_policy: Identifier
+    validation_label_policy: Identifier
+
+    @classmethod
+    def from_bundle(cls, manifest: ModelBundle) -> Self:
+        return cls(
+            build_id=manifest.build_id,
+            implementation_version=manifest.implementation_version,
+            feature_version=manifest.feature_version,
+            preprocessing_version=manifest.preprocessing_version,
+            decoder_version=manifest.decoder_version,
+            training_label_policy=manifest.training.labels.policy,
+            validation_label_policy=manifest.training.validation_references.policy,
         )
 
 

@@ -5,7 +5,7 @@ import {finished} from "./training-archive.js";
 import {isTransientRequestError} from "./request-retry.js";
 import {architectureName} from "./training-architectures.js";
 import {differentSettings} from "./training-json.js";
-import {isImported} from "./training-import.js";
+import {isImported, versionFacts} from "./training-import.js";
 import {shortRecordId} from "./record-id.js";
 import {pairedReview} from "./training-interval-review.js";
 import {uuid} from "./workspace-location.js";
@@ -127,6 +127,7 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
       row(runs.some(isImported) ? "Recorded" : "Created", r => shortDate(r.job.created_at)),
       row("Dataset", r => isImported(r) ? r.training.evidence.dataset_sha256 : r.training.dataset_id),
       row("Architecture", r => architectureName(r.training.architecture_id, true)),
+      ...versionFacts(runs),
       row("Analysis profile", r => r.training.analysis_profile_id),
       row("Trainable parameters", r => r.trainable_parameters?.toLocaleString()),
       row("Prediction per 1,000 validation steps", r => predictionLabel(r.statistics)),
@@ -157,7 +158,7 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
           view.settings = table("Settings that differ", headings);
           content.append(view.settings);
           updateRows(view.settings, differences);
-        } else content.append(element("p", "Both runs used the same settings.", "hint"));
+        } else content.append(element("p", "The submitted settings match.", "hint"));
       }
     } else updateHeadings();
     view.overview.classList.toggle("has-scores", Boolean(view.scores));

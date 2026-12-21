@@ -626,6 +626,7 @@ def _run(record: AdminRunRecord, *, include_final: bool = False) -> AdminRunView
             else configured_parameter_count(training.architecture_id, training.parameters)
         )
     if training is not None:
+        allowed.add("versions")
         training = training.model_copy(
             update={"architecture_id": canonical_architecture_id(training.architecture_id)}
         )

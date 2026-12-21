@@ -3,13 +3,45 @@ import {bytes} from "./storage.js";
 
 export const isImported = run => run.training.origin === "external";
 
+function fittedVersions(run) {
+  if (run.output?.versions) return run.output.versions;
+  // Older imports recorded the original fit. A queued request only identifies the API build.
+  if (!isImported(run)) return {};
+  const {build_id, implementation_version, evidence} = run.training;
+  return {build_id, implementation_version,
+    training_label_policy: evidence?.labels?.policy,
+    validation_label_policy: evidence?.validation_references?.policy};
+}
+
+export function versionFacts(runs) {
+  const versions = runs.map(fittedVersions);
+  const rows = [];
+  function add(label, key) {
+    const values = versions.map(item => item[key]);
+    if (values.every(value => value == null)) return;
+    if (key !== "feature_version" && runs.length > 1 && new Set(values).size === 1) return;
+    rows.push([label, ...values]);
+  }
+  add("Feature set", "feature_version");
+  add("Training build", "build_id");
+  add("Backend version", "implementation_version");
+  add("Preprocessing", "preprocessing_version");
+  add("Decoder", "decoder_version");
+  if (versions.every(item => item.training_label_policy === item.validation_label_policy)) {
+    add("Label policy", "training_label_policy");
+  } else {
+    add("Training label policy", "training_label_policy");
+    add("Validation label policy", "validation_label_policy");
+  }
+  return rows;
+}
+
 export function importedFacts(run) {
-  const {evidence, weights, model_version_id, build_id, implementation_version, analysis_profile_id} = run.training;
+  const {evidence, weights, model_version_id, analysis_profile_id} = run.training;
   return [
     ["Model version", model_version_id],
     ["Original run", evidence.run_id],
-    ["Training build", build_id],
-    ["Backend version", implementation_version],
+    ...versionFacts([run]),
     ["Analysis profile", analysis_profile_id],
     ["Bundle SHA-256", run.output?.bundle_sha256],
     ["Model weights", weights.path + " · " + bytes(weights.size_bytes) + (run.weights_deletion_id ? " · removed" : " · saved")],

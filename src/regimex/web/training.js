@@ -20,7 +20,7 @@ import {createRunNameEditor} from "./training-name.js";
 import {parameterCountLabel} from "./training-size.js";
 import {queuedStageLabel} from "./queue-status.js";
 import {automaticRetryMessage, isTransientRequestError} from "./request-retry.js";
-import {importedFacts, isImported, showImportedResults} from "./training-import.js";
+import {importedFacts, isImported, showImportedResults, versionFacts} from "./training-import.js";
 import {shortId} from "./choices.js";
 import {shortRecordId} from "./record-id.js";
 import {uuid} from "./workspace-location.js";
@@ -620,7 +620,8 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     showTiming(imported ? null : stats);
     const entries = imported ? importedFacts(run) : [["Run", run.run_id], ["Dataset", spec.dataset_id],
       ["Analysis profile", spec.analysis_profile_id],
-      ["Selection benchmark", spec.benchmark_selection_id], ["Model version", spec.model_version_id]];
+      ["Selection benchmark", spec.benchmark_selection_id], ["Model version", spec.model_version_id],
+      ...versionFacts([run])];
     entries.unshift([imported ? "Imported via" : "Started via", launchSourceLabel(run.job.launch_source)]);
     if (!imported && run.job.attempt > 0) entries.push(["Attempts", String(run.job.attempt)]);
     if (stats?.restored_steps) {

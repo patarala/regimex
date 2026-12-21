@@ -5,7 +5,7 @@ from pathlib import Path
 
 from pydantic import JsonValue, RootModel
 
-from regimex.admin_contracts import ForestValidationCurve, ImportedTrainingSpec
+from regimex.admin_contracts import ForestValidationCurve, ImportedTrainingSpec, TrainingVersions
 from regimex.application.service import AnalysisService
 from regimex.application.training_metrics import build_training_metrics
 from regimex.direction_quality import DirectionQualityEvidence
@@ -69,6 +69,7 @@ def record_external_training(
         model,
         spec,
         metrics,
+        versions=TrainingVersions.from_bundle(manifest),
         display_name=display_name,
         evaluations=evaluations,
         latency=latency,

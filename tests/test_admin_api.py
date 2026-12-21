@@ -767,7 +767,13 @@ def test_training_group_is_atomic_owner_scoped_and_replayable(
 def test_training_estimates_match_own_workload_and_exclude_partial_fits(
     administrative_api: AdministrativeAPI, tmp_path: Path
 ) -> None:
-    from test_admin_repository import candidate, claim, principal, training_metrics
+    from test_admin_repository import (
+        TRAINING_VERSIONS,
+        candidate,
+        claim,
+        principal,
+        training_metrics,
+    )
     from test_benchmark_service import references, reserved, training
 
     from regimex import __version__
@@ -792,14 +798,23 @@ def test_training_estimates_match_own_workload_and_exclude_partial_fits(
             ),
         }
     )
-    for index, seconds in enumerate((5, 50, 8, 1)):
-        trial = spec.model_copy(update={"model_version_id": f"trial-{index}"})
+    for index, seconds in enumerate((5, 50, 8, 1, 120)):
+        # A request can wait across a deployment. Only the fitting worker's build counts.
+        trial = spec.model_copy(
+            update={
+                "model_version_id": f"trial-{index}",
+                "build_id": "older" if index == 1 else __version__,
+            }
+        )
         record = repository.submit(owner, trial, idempotency_key=f"fit-{index}")
         repository.complete_training(
             record.run_id,
             claim(repository, record.run_id),
             candidate(trial),
             metrics=training_metrics(trial),
+            versions=TRAINING_VERSIONS.model_copy(
+                update={"build_id": "older" if index == 4 else __version__}
+            ),
             fit_statistics=TrainingFitStatistics(
                 fit_seconds=seconds,
                 train_rows=100,
@@ -834,7 +849,7 @@ def test_training_estimates_match_own_workload_and_exclude_partial_fits(
         path, headers={"Authorization": f"Bearer {api.user_token}"}, json=request
     )
     assert denied.status_code == 403
-    assert len(api.client.get("/api/v1/training-runs", headers=headers).json()["items"]) == 4
+    assert len(api.client.get("/api/v1/training-runs", headers=headers).json()["items"]) == 5
 
 
 def test_paired_validation_returns_private_artifact_ids_in_request_order(
@@ -843,6 +858,7 @@ def test_paired_validation_returns_private_artifact_ids_in_request_order(
 ) -> None:
     from support.evaluation import evaluation
     from test_admin_repository import (
+        TRAINING_VERSIONS,
         candidate,
         claim,
         evaluated,
@@ -867,7 +883,11 @@ def test_paired_validation_returns_private_artifact_ids_in_request_order(
         run = repository.submit(owner, spec, idempotency_key="train-" + version)
         model = candidate(spec)
         repository.complete_training(
-            run.run_id, claim(repository, run.run_id), model, metrics=training_metrics(spec)
+            run.run_id,
+            claim(repository, run.run_id),
+            model,
+            metrics=training_metrics(spec),
+            versions=TRAINING_VERSIONS,
         )
         record = evaluated(
             repository,
@@ -1280,6 +1300,7 @@ def check_discarded_candidate(
         context.analysis.store.stat_version(weight.key, weight.version_id)
     saved = context.client.get(run_path, headers=context.headers).json()
     assert saved["weights_deletion_id"] == preview["plan_id"]
+    assert saved["output"]["versions"]["feature_version"]
     assert saved["archived_at"] is not None
     restored = context.client.patch(
         "/api/v1/training-runs/archive",
@@ -1878,6 +1899,15 @@ def test_mixed_preparation_trains_and_publishes_routed_experts(
     assert candidate.training.analysis_profile_id == profile
     assert candidate.training.selection_protocol == "equal-source-interval-f1/1.0"
     finish(str(candidate.run_id))
+    run = api.client.get(f"/api/v1/training-runs/{candidate.run_id}", headers=api.headers)
+    versions = run.json()["output"]["versions"]
+    assert versions["feature_version"].startswith("routed-temporal-segment/")
+    assert versions["decoder_version"] == "duration-viterbi/1.1"
+    assert (
+        versions["training_label_policy"]
+        == versions["validation_label_policy"]
+        == "exchange-and-drift/2.5"
+    )
     result = api.client.get(
         f"/api/v1/training-runs/{candidate.run_id}/metrics", headers=api.headers
     )
