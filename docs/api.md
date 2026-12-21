@@ -451,7 +451,7 @@ administrator:
 | `GET /training-runs/{id}/attempts` | Unsuccessful training attempts, newest first, with outcome, end time, failure reason, measurement count and sampled history. |
 | `GET /training-runs/{id}/metrics` | Selected seed, validation interval macro-F1 and the history saved by the backend. Returns `409` until the run succeeds. |
 | `GET /training-runs/{id}/validation-score` | Model version and verified validation interval macro-F1. Mixed fits also identify the checkpoint selection protocol. |
-| `GET /training-runs/{id}/validation-comparison?other_run_id=UUID` | Paired interval macro-F1 difference (other minus first) for the owner's saved validation evaluations. |
+| `GET /training-runs/{id}/validation-comparison?other_run_id=UUID` | Paired interval macro-F1 difference (other minus first). Available comparisons include the owner's two `evaluation_ids` in request order. |
 | `GET /training-runs/{id}/actions` | Paginated validation evaluations on the run's references and publication jobs for its model. An imported run matches the validation population and reference digests recorded in its bundle. `include_final=true` also returns test evaluations of that model on the run's reserved benchmark, identified by `final_benchmark_id`. |
 
 Send `{"run_ids":["RUN_UUID"],"archived":true}` to archive a selection, or
@@ -574,6 +574,15 @@ After the worker saves the candidate, reloads it and verifies its predictions:
    A validation report can include `validation_examples`, keyed by missed
    direction. Each example contains the original step bounds, last prices and
    both sets of intervals. These windows are private to the evaluation owner.
+   The optional `validation_examples.review` contains full validation
+   `outcomes`, step `calibration` and a bounded sample of instrument `series`
+   ordered by experiment digest and instrument. Each reference's `match` is
+   a zero-based prediction index or null. `extras` lists unmatched prediction
+   indices. `price_steps` and `duration_steps` count sensitive exchange labels
+   within the interval. The duration probes move the minimum by one eighth
+   and the price probes use the [training sensitivity checks](models.md#segment-moe).
+   The sample includes up to 256 series, 262,144 steps and 3 MiB. The worker
+   omits charts first when the full report would exceed its byte limit.
 2. To activate the candidate, submit `POST /models/publish?model_version_id=ID`
    with the successful validation `evaluation_run_id` and `expected_previous`.
    The held-out test evaluation remains a separate record.

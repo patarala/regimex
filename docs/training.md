@@ -135,6 +135,12 @@ For equal-source scores, each source needs at least two experiments. The
 [sampling rules](quality.md#read-the-metrics) apply to individual scores and
 paired differences.
 
+Choose **Compare intervals** to see a price series, the reference and both
+predictions on one step axis. Start with **Only A missed** or **Only B missed**,
+then check **Different boundaries** for matches with different start or stop
+steps. Move the pointer over a track, tap it or change **Step** with the arrow
+keys. Older evaluations may lack the price tracks.
+
 ## Evaluate and publish
 
 Under **Model evaluation → Validation**, choose **Evaluate model** to score the saved weights
@@ -147,6 +153,14 @@ Select a count in the **Missed** row to see an example on the original price
 series, with the reference and predicted intervals aligned by step. New validation
 reports save up to one example for each direction when the windows fit the report
 size limit. The owner can also download the windows with the evaluation JSON.
+
+**Interval review** counts matches, misses and extra predictions on the full
+validation set. Its chart filters cover the displayed sample. Choose
+**Sensitive labels** to inspect automatic references that change when the
+annotator uses a coarser price grid, a different movement threshold or a
+different minimum duration. These changes do not affect evaluation scores.
+See [how to interpret the diagnostics](quality.md#read-the-metrics).
+
 When a score has a confidence interval, the range beneath it shows sampling
 uncertainty across experiments. All instruments from one experiment stay together.
 **All fields** opens the evaluation details. **Download JSON** saves them.

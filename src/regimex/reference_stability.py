@@ -6,6 +6,7 @@ from decimal import Decimal, localcontext
 import numpy as np
 from numpy.typing import NDArray
 
+from regimex.contracts import MAX_STEPS
 from regimex.data_catalog import LabeledSnapshot
 from regimex.directions import (
     DirectionInterval,
@@ -53,8 +54,10 @@ def _classes(grid: SnapshotGrid, intervals: tuple[DirectionInterval, ...]) -> ND
     )
 
 
-def disagreement_counts(sample: LabeledSnapshot) -> NDArray[np.uint8] | None:
-    """Count changed labels under a two-tick grid and two nearby movement thresholds.
+def disagreement_counts(
+    sample: LabeledSnapshot, *, duration_only: bool = False
+) -> NDArray[np.uint8] | None:
+    """Count changed labels under price probes or a separate duration diagnostic.
 
     The alternative fits probe sensitivity to a convention. They never supply new
     target classes. Human and known-drift labels have no fitted thresholds to probe.
@@ -74,15 +77,24 @@ def disagreement_counts(sample: LabeledSnapshot) -> NDArray[np.uint8] | None:
     profile = annotations.analysis_profile
     expected = _classes(grid, annotations.intervals)
     counts = np.zeros(expected.shape, dtype=np.uint8)
-    coarser, changed, _ = coarsen_prices(grid)
-    if changed:
-        alternative = annotate(coarser, profile, policy=policy)
-        counts += _classes(grid, alternative.intervals) != expected
-    for factor in (0.9, 1.1):
-        threshold = profile.minimum_relative_change * factor
-        if not 0 < threshold < 1:
-            continue
-        alternate_profile = profile.model_copy(update={"minimum_relative_change": threshold})
+    if duration_only:
+        shift = max(1, round(profile.min_duration / 8))
+        profiles = [
+            profile.model_copy(update={"min_duration": duration})
+            for duration in (profile.min_duration - shift, profile.min_duration + shift)
+            if 2 <= duration <= MAX_STEPS
+        ]
+    else:
+        coarser, changed, _ = coarsen_prices(grid)
+        if changed:
+            alternative = annotate(coarser, profile, policy=policy)
+            counts += _classes(grid, alternative.intervals) != expected
+        profiles = [
+            profile.model_copy(update={"minimum_relative_change": threshold})
+            for factor in (0.9, 1.1)
+            if 0 < (threshold := profile.minimum_relative_change * factor) < 1
+        ]
+    for alternate_profile in profiles:
         alternative = annotate(grid, alternate_profile, policy=policy)
         counts += _classes(grid, alternative.intervals) != expected
     counts[expected < 0] = 0

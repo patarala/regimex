@@ -71,6 +71,7 @@ from regimex.segmentation import DecoderGrid
 from regimex.storage import output_directory
 from regimex.training_statistics import TrainingFitStatistics
 from regimex.validation_examples import missed_interval_examples
+from regimex.validation_review import validation_review
 
 
 class TrainingRequest(StrictModel):
@@ -101,17 +102,12 @@ class CandidateTrainingResult(StrictModel):
     fit_statistics: TrainingFitStatistics
 
 
-def _experiment_id(snapshot: LabeledSnapshot) -> str:
-    # The namespace and revision align evaluation instruments without exposing seed metadata.
-    return content_hash([snapshot.source_namespace, snapshot.snapshot_id])
-
-
 def observation_inputs(
     snapshots: tuple[LabeledSnapshot, ...], *, validation: SnapshotValidation | None = None
 ) -> ObservationInputs:
     """Keep original observations, timing and units; backends construct their features."""
     return ObservationInputs.from_exports(
-        ((_experiment_id(item), item.export) for item in snapshots), validation=validation
+        ((item.experiment_id, item.export) for item in snapshots), validation=validation
     )
 
 
@@ -127,7 +123,7 @@ def mixed_interval_evaluator(
             raise ValueError(
                 "Mixed scoring requires native exchange or controlled-drift experiments."
             )
-        experiment_id = _experiment_id(sample)
+        experiment_id = sample.experiment_id
         for instrument in export.instruments:
             expected.append((experiment_id, instrument.instrument_id, export.time_grid.step_count))
             sources.append("known_direction" if source == DRIFT_SOURCE_ID else "simulator")
@@ -211,6 +207,7 @@ class SharedSelectionEvaluator:
         *,
         bootstrap_repetitions: int = 0,
         include_validation_diagnostics: bool = False,
+        review_samples: tuple[LabeledSnapshot, ...] | None = None,
         equal_source_primary: bool = True,
     ) -> dict[str, JsonValue]:
         offsets, predicted = self._decode(probabilities, with_statistics=False)
@@ -230,9 +227,14 @@ class SharedSelectionEvaluator:
             equal_source_primary=equal_source_primary,
         )
         if include_validation_diagnostics:
-            metrics["validation_examples"] = missed_interval_examples(
+            examples = missed_interval_examples(
                 self.inputs, self.references, predicted, min_duration=self.analysis.min_duration
             )
+            if review_samples is not None:
+                examples["review"] = validation_review(
+                    self.inputs, self.references, predicted, review_samples, labels, probabilities
+                )
+            metrics["validation_examples"] = examples
         return metrics
 
     def checkpoint_scores(self, probabilities: DoubleArray) -> CheckpointScores:

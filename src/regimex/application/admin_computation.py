@@ -133,6 +133,7 @@ def _evaluate(
         predictor.predict(inputs, runtime=model.inference_runtime),
         bootstrap_repetitions=EVALUATION_REPETITIONS,
         include_validation_diagnostics=spec.partition == "validation",
+        review_samples=samples if spec.partition == "validation" else None,
         equal_source_primary=(
             manifest.training.mixed_validation is not None
             or spec.imported_selection_protocol is not None
@@ -165,6 +166,10 @@ def _evaluate(
     )
     (root / "output").mkdir()
     encoded = json_bytes(metrics)
+    examples = metrics.get("validation_examples")
+    if len(encoded) > MAX_REPORT_BYTES and isinstance(examples, dict) and "review" in examples:
+        del examples["review"]
+        encoded = json_bytes(metrics)
     if len(encoded) > MAX_REPORT_BYTES and "validation_examples" in metrics:
         # Reserve the report's size budget for the complete scientific evidence.
         del metrics["validation_examples"]

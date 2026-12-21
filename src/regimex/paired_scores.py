@@ -3,6 +3,7 @@
 from collections.abc import Iterator, Sequence
 from random import Random
 from typing import Annotated, Literal, Self
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -180,6 +181,9 @@ class IntervalEvidence(_Recorded):
 
 
 class PairedValidationScore(StrictModel):
+    evaluation_ids: tuple[UUID, UUID] | None = Field(
+        default=None, exclude_if=lambda ids: ids is None
+    )
     selection_protocol: MixedSelectionProtocol | None = Field(
         default=None, exclude_if=lambda p: p is None
     )

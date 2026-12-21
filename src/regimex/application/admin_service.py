@@ -721,7 +721,10 @@ class AdminService:
         b = self.get_evaluation(principal, second[0])
         if a.report.sha256 != first[1] or b.report.sha256 != second[1]:
             raise Conflict("The saved validation evaluation changed. Refresh the comparison.")
-        return compare_interval_scores(a.metrics, b.metrics)
+        score = compare_interval_scores(a.metrics, b.metrics)
+        if score.status == "available":
+            return score.model_copy(update={"evaluation_ids": (first[0], second[0])})
+        return score
 
     def get_dataset(self, principal: Principal, dataset_id: str) -> DatasetRecord:
         return self.repository.get_dataset(principal, dataset_id)

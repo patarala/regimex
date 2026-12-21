@@ -1943,6 +1943,43 @@ iframe {
   font-size: 13px;
 }
 .validation-example-legend span { gap: 5px; }
+.interval-review {
+  margin-block: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.interval-review h3 { margin: 0 0 6px; }
+.interval-review .validation-example-grid svg { cursor: crosshair; }
+.review-controls, .review-controls > div, .review-step, .review-step label,
+.review-step output, .review-outcomes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-variant-numeric: tabular-nums;
+}
+.review-controls, .review-step { margin-block: 12px; }
+.review-controls { justify-content: space-between; }
+.review-controls :is(button, select), .review-step input {
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+.review-controls select { padding-inline-end: 28px; flex: 1 1 220px; max-width: 22rem; }
+.review-controls > div { margin-inline-start: auto; }
+.review-controls output { min-width: 5ch; text-align: center; }
+.review-step input { width: 7em; }
+.review-step output { flex: 1 1 260px; }
+.review-controls output, .review-step output, .review-outcomes { font-size: 13px; }
+.review-outcomes { margin-block: 6px; }
+.review-step output span, .review-outcomes { color: var(--muted); }
+.review-step output span { white-space: nowrap; }
+.review-calibration { margin-block: 12px; }
+.review-calibration th:first-child { text-align: start; }
 #training-direction-quality small {
   display: block;
   color: var(--muted);

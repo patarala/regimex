@@ -1,6 +1,7 @@
 import {analysisStateLabel, element, launchSourceLabel, shortDate} from "./ui.js";
 import * as trainingJSON from "./training-json.js";
 import {validationExample} from "./training-validation-example.js";
+import {calibrationDetails, reviewExplorer} from "./training-interval-review.js";
 
 const number = new Intl.NumberFormat(undefined, {maximumFractionDigits: 5});
 const small = new Intl.NumberFormat(undefined, {notation: "scientific", maximumSignificantDigits: 3});
@@ -158,6 +159,11 @@ function showReport(content, report) {
     const threshold = percent.format(intervals.iou_threshold);
     content.append(element("p", "The table counts same-direction intervals with at least " + threshold +
       " overlap (intersection over union).", "hint"));
+  }
+  const review = report.validation_examples?.review;
+  if (report.scope === "fixed_model_validation" && review) {
+    content.append(reviewExplorer(report.reference_kind, review));
+    if (review.calibration) content.append(calibrationDetails(review.calibration));
   }
 }
 

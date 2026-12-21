@@ -55,6 +55,21 @@ an IoU of 98/102, about 0.96. For timing in steps, read the boundary F1 with
 its four-step tolerance and the reported early or late transition times.
 Training uses the 0.50 score for selection.
 
+**Interval review** first assigns those same matches. Among the remaining
+references, a split overlaps several predictions of the correct direction.
+A merge overlaps one such prediction that also covers another reference of
+that direction. Low overlap means the only candidate fell short of the
+threshold or was already matched. Other misses have no prediction of the
+right direction. An extra prediction is any classified interval left unmatched.
+
+**Confidence before interval decoding** groups labeled validation steps into
+ten equal-width bins by the largest class probability. Within each bin compare
+the mean probability with the fraction of correct top choices. Calibration
+error averages the absolute gaps, weighted by bin size. The multiclass Brier
+score averages the sum of squared differences from a one-hot target across
+steps. Lower values are better for both. These pooled diagnostics measure the
+raw classifier. The interval decoder can change its decision.
+
 **Interval agreement** gives partial credit for a boundary that lands near the
 reference. For each direction, the evaluator pairs intervals within the same
 instrument series to maximize their total IoU. Each interval can have one

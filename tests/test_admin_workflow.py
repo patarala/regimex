@@ -343,6 +343,11 @@ def test_generic_candidate_evaluate_publish_and_saved_analysis(
     assert "validation_examples" not in metric.metrics
     private_report = service.read_evaluation_report(principal, evaluation.run_id)
     assert isinstance(private_report["validation_examples"], dict)
+    review = private_report["validation_examples"]["review"]
+    assert isinstance(review, dict)
+    assert review["total_series"] == 1
+    assert isinstance(review["series"], list) and len(review["series"]) == 1
+    assert isinstance(review["calibration"], dict) and review["calibration"]["step_count"] == 192
     assert private_report["bundle_sha256"] == candidate.bundle_sha256
     assert metric.metrics["independent"] == validation.references.independent
     assert metric.metrics["blind_review"] == validation.references.blind_review

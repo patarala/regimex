@@ -654,6 +654,58 @@ def test_administrative_intake_is_strict_authenticated_and_bounded(
     )
 
 
+def test_paired_validation_returns_private_artifact_ids_in_request_order(
+    administrative_api: AdministrativeAPI,
+    tmp_path: Path,
+) -> None:
+    from support.evaluation import evaluation
+    from test_admin_repository import (
+        candidate,
+        claim,
+        evaluated,
+        principal,
+        training_metrics,
+    )
+    from test_benchmark_service import references, reserved, training
+
+    repository = administrative_api.service.repository
+    benchmark = administrative_api.benchmark
+    dataset, _ = reserved(benchmark, tmp_path)
+    references(benchmark, tmp_path, dataset, "train")
+    references(benchmark, tmp_path, dataset, "validation")
+    original = training(dataset)
+    owner = principal()
+    benchmark.start_selection(owner, "fresh")
+    token = repository.database.create_token(owner.owner_id, "admin")
+    other = repository.database.create_token("unrelated-admin", "admin")
+    runs, reports = [], []
+    for version in ("first", "second"):
+        spec = original.model_copy(update={"model_version_id": version})
+        run = repository.submit(owner, spec, idempotency_key="train-" + version)
+        model = candidate(spec)
+        repository.complete_training(
+            run.run_id, claim(repository, run.run_id), model, metrics=training_metrics(spec)
+        )
+        record = evaluated(
+            repository,
+            dataset,
+            model,
+            key="evaluate-" + version,
+            metrics=evaluation(version),
+            reference_set_id=spec.validation_reference_set_id,
+        )
+        runs.append(str(run.run_id))
+        reports.append(str(record.run_id))
+
+    for left, right in ((1, 0), (0, 1)):
+        url = f"/api/v1/training-runs/{runs[left]}/validation-comparison?other_run_id={runs[right]}"
+        result = administrative_api.client.get(url, headers={"Authorization": f"Bearer {token}"})
+        assert result.status_code == 200 and result.json()["status"] == "available"
+        assert result.json()["evaluation_ids"] == [reports[left], reports[right]]
+        denied = administrative_api.client.get(url, headers={"Authorization": f"Bearer {other}"})
+        assert denied.status_code == 404 and all(value not in denied.text for value in reports)
+
+
 def test_publish_an_evaluated_model_with_a_path_like_version(
     administrative_api: AdministrativeAPI,
 ) -> None:

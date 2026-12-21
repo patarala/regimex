@@ -407,6 +407,11 @@ class LabeledSnapshot(CatalogRecord):
     export: ExportV2
     annotations: ValidatedAnnotations
 
+    @property
+    def experiment_id(self) -> str:
+        """Align instruments across evaluations without exposing generation metadata."""
+        return content_hash([self.source_namespace, self.snapshot_id])
+
 
 @dataclass(slots=True)
 class _CheckedPartitions(SnapshotValidation):

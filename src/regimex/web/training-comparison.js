@@ -5,6 +5,7 @@ import {architectureName} from "./training-architectures.js";
 import {differentSettings} from "./training-json.js";
 import {isImported} from "./training-import.js";
 import {shortRecordId} from "./record-id.js";
+import {pairedReview} from "./training-interval-review.js";
 
 function sameValidation(left, right) {
   if (left.analysis_profile_id !== right.analysis_profile_id || !left.analysis_profile_id) return false;
@@ -78,6 +79,7 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
   function close() {
     clearTimeout(timer);
     current?.request?.abort();
+    current?.review?.dispose();
     current = null;
     panel.hidden = true;
     content.replaceChildren();
@@ -209,12 +211,20 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
           if (!["available", "missing_evaluation", "different_population", "insufficient_evidence"].includes(pair?.status) ||
               (pair.status === "available" && !completePair(pair)))
             throw new Error("The service returned an incomplete paired comparison. Refresh to try again.");
+          if (JSON.stringify(view.pair?.evaluation_ids) !== JSON.stringify(pair.evaluation_ids)) {
+            view.review?.dispose();
+            view.review = null;
+          }
           view.pair = pair;
         }
         if (view.pair.status === "available") {
           view.scores = view.pair.scores;
           render(view, runs);
           setText(status, pairedSummary(view, runs));
+          if (!view.review && view.pair.evaluation_ids?.length === 2) {
+            view.review = pairedReview(session, view.pair.evaluation_ids, runs);
+            view.overview.after(view.review.panel);
+          }
           return;
         }
         if (!sameValidation(runs[0].training, runs[1].training)) {
@@ -263,6 +273,8 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
       request.abort();
       if (current !== view || document.hidden) return;
       view.scores = view.pair = null;
+      view.review?.dispose();
+      view.review = null;
       if (error.status === 403 || error.status === 404) {
         view.runs = view.overview = null;
         content.replaceChildren();
