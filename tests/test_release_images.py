@@ -1,5 +1,6 @@
 """Registry promotion checks for the images deployed together by Compose."""
 
+import json
 import runpy
 import subprocess
 from pathlib import Path
@@ -13,6 +14,10 @@ ROLES = ("api", "cpu", "ops")
 AMD64 = dict.fromkeys(ROLES, "sha256:" + "a" * 64)
 ARM64 = dict.fromkeys(ROLES, "sha256:" + "b" * 64)
 INDEX = "sha256:" + "c" * 64
+MISSING_MANIFEST = (
+    "ERROR: failed to copy: httpReadSeeker: failed open: content at "
+    f"https://registry.example.org/v2/team/regimex-api/manifests/{INDEX} not found: not found"
+)
 
 
 @pytest.mark.parametrize(
@@ -25,6 +30,7 @@ INDEX = "sha256:" + "c" * 64
         ("denied: permission denied", False),
         ("unauthorized: authentication required", False),
         ("manifest invalid", False),
+        pytest.param(MISSING_MANIFEST, False, id="missing-manifest-during-push"),
     ],
 )
 def test_stage_retries_only_the_failed_platform_push(
@@ -61,8 +67,45 @@ def test_stage_retries_only_the_failed_platform_push(
     assert not output.out and failure in output.err
 
 
+@pytest.mark.parametrize("observed", [INDEX, ARM64["api"]], ids=["published", "replaced"])
+def test_missing_manifest_retries_only_inspect_and_still_verifies_receipt(
+    monkeypatch: pytest.MonkeyPatch, observed: str
+) -> None:
+    stage = runpy.run_path(str(SCRIPT))["stage"]
+    tag = "candidate-45-1-amd64"
+    operations: list[str] = []
+    delays: list[float] = []
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        operations.append(command[1])
+        if command[1] == "tag":
+            return subprocess.CompletedProcess(command, 0)
+        if command[1] == "push":
+            return subprocess.CompletedProcess(command, 0, f"{tag}: digest: {INDEX} size: 2203", "")
+        assert command[1:4] == ["buildx", "imagetools", "inspect"]
+        if operations.count("buildx") == 1:
+            return subprocess.CompletedProcess(command, 1, "", MISSING_MANIFEST)
+        return subprocess.CompletedProcess(command, 0, json.dumps({"digest": observed}), "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("time.sleep", delays.append)
+    if observed == INDEX:
+        assert stage(PREFIX, tag, "amd64") == dict.fromkeys(ROLES, INDEX)
+        assert operations[4:] == ["tag", "push", "buildx"] * 2
+    else:
+        with pytest.raises(ValueError, match="pushed image digest"):
+            stage(PREFIX, tag, "amd64")
+        assert len(operations) == 4
+    assert operations[:4] == ["tag", "push", "buildx", "buildx"]
+    assert len(delays) == 1 and delays[0] > 0
+
+
+@pytest.mark.parametrize(
+    "error", ["error: TLS handshake timeout", MISSING_MANIFEST], ids=["timeout", "not-readable"]
+)
 def test_persistent_registry_failure_has_a_bounded_retry_budget(
     monkeypatch: pytest.MonkeyPatch,
+    error: str,
 ) -> None:
     descriptor = runpy.run_path(str(SCRIPT))["descriptor"]
     calls: list[list[str]] = []
@@ -70,7 +113,7 @@ def test_persistent_registry_failure_has_a_bounded_retry_budget(
 
     def fail(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         calls.append(command)
-        return subprocess.CompletedProcess(command, 1, "", "error: TLS handshake timeout")
+        return subprocess.CompletedProcess(command, 1, "", error)
 
     monkeypatch.setattr(subprocess, "run", fail)
     monkeypatch.setattr("time.sleep", delays.append)

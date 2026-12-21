@@ -137,8 +137,10 @@ the native image jobs, and package and release write access for the publication
 job. Packages must be readable by the target hosts. Protect the release tags
 with the same maintainer policy as `main`.
 
-The image publisher retries a transient registry failure twice, including
-`unknown blob` after a layer upload. If the registry remains unavailable,
+The image publisher retries a failed registry operation twice for transient errors.
+If the registry accepts an upload before the manifest is readable, the publisher
+retries only the read and checks the digest against the upload receipt.
+If the registry remains unavailable,
 use **Re-run failed jobs** once it recovers. The workflow retains successful
 platform builds. If the registry returns a different digest from the push
 receipt, investigate the candidate tag before retrying.

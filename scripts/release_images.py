@@ -21,6 +21,7 @@ TRANSIENT_ERROR = re.compile(
     r"504 Gateway Timeout)\b",
     re.IGNORECASE,
 )
+MISSING_MANIFEST = re.compile(r"/manifests/sha256:[0-9a-f]{64} not found\b")
 
 
 def registry(*args: str) -> str:
@@ -36,7 +37,12 @@ def registry(*args: str) -> str:
         if result.stdout:
             print(result.stdout.rstrip(), file=sys.stderr)
         delay = next(delays, None)
-        if delay is None or not TRANSIENT_ERROR.search(result.stderr + "\n" + result.stdout):
+        error = result.stderr + "\n" + result.stdout
+        # A registry can acknowledge a push before the new manifest is readable.
+        # Retry the read only. A successful response must still match the receipt.
+        inspecting = args[:3] == ("buildx", "imagetools", "inspect")
+        transient = TRANSIENT_ERROR.search(error) or (inspecting and MISSING_MANIFEST.search(error))
+        if delay is None or not transient:
             raise subprocess.CalledProcessError(result.returncode, result.args)
         print(f"Retrying registry operation in {delay}s", file=sys.stderr)
         time.sleep(delay)
