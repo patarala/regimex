@@ -6,6 +6,16 @@ and the API contract version in `info.version`.
 Follow the [deployment procedure](deployment.md#upgrade-an-existing-deployment)
 for backups, migrations and worker restarts.
 
+## From 0.9.0 to 0.9.1
+
+[Update the API](deployment.md#update-individual-components), then reload open
+tabs. The database schema, API contract and job formats are unchanged. Workers
+on 0.9.0 can finish existing jobs and continue accepting new ones.
+
+In **Training**, scroll the run list with the pointer over a row and open that
+run. The preview should leave the row clickable. **Reuse settings** opens a new
+draft with the selected run's settings.
+
 ## From 0.8.0 to 0.9.0
 
 Use the [coordinated upgrade](deployment.md#upgrade-an-existing-deployment).
