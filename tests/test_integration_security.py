@@ -146,7 +146,7 @@ def test_cli_manages_keys_without_printing_or_overwriting_secrets(
     credential.write_text(admin)
     credential.chmod(0o600)
     environment = {
-        "REGIMEX_DATABASE_DSN": os.environ["REGIMEX_TEST_DATABASE_DSN"],
+        "REGIMEX_DATABASE_DSN": context.database._dsn,
         "REGIMEX_DATABASE_SCHEMA": context.database.schema,
     }
     prefix = ["service", "connections", "--token-file", str(credential)]

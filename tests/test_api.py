@@ -3,7 +3,6 @@
 import asyncio
 import hashlib
 import json
-import os
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -15,6 +14,7 @@ from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
+from support.postgres import Postgres
 
 pytest.importorskip("fastapi", reason="install the service extra")
 psycopg = pytest.importorskip("psycopg", reason="install the service extra")
@@ -441,14 +441,8 @@ class PersistentAPI:
 
 
 @pytest.fixture
-def persistent_api(tmp_path: Path) -> Iterator[PersistentAPI]:
-    dsn = os.environ.get("REGIMEX_TEST_DATABASE_DSN")
-    if not dsn:
-        pytest.skip("set REGIMEX_TEST_DATABASE_DSN to a disposable PostgreSQL database")
-    schema = "regimex_api_" + uuid4().hex
-    repository = DatabaseRepository(dsn, schema=schema)
-    try:
-        repository.migrate()
+def persistent_api(tmp_path: Path, postgres: Postgres) -> Iterator[PersistentAPI]:
+    with postgres.database("regimex_api_") as repository:
         tokens = {
             "alice": repository.create_token("alice", "user"),
             "bob": repository.create_token("bob", "user"),
@@ -467,13 +461,6 @@ def persistent_api(tmp_path: Path) -> Iterator[PersistentAPI]:
         )
         with repository.queue_app.open(), TestClient(create_app(service)) as client:
             yield PersistentAPI(repository, service, client, tokens)
-    finally:
-        with psycopg.connect(dsn, autocommit=True) as administration:
-            administration.execute(
-                psycopg.sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(
-                    psycopg.sql.Identifier(schema)
-                )
-            )
 
 
 def register_metadata(api: PersistentAPI, version: str = "http-fixture") -> ModelRecord:

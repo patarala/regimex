@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import pytest
 from support.experiments import export
+from support.postgres import Postgres
 
 from regimex.data_catalog import SnapshotMember, SourceSnapshot, create_snapshot_member
 from regimex.exports import ExportV2
@@ -30,26 +31,9 @@ if TYPE_CHECKING:
 
 
 @pytest.fixture
-def database() -> Iterator[DatabaseRepository]:
-    dsn = os.environ.get("REGIMEX_TEST_DATABASE_DSN")
-    if not dsn:
-        pytest.skip("set REGIMEX_TEST_DATABASE_DSN to a disposable PostgreSQL database")
-    psycopg = pytest.importorskip("psycopg")
-    pytest.importorskip("alembic")
-    pytest.importorskip("procrastinate")
-    from regimex.infrastructure.database import DatabaseRepository
-
-    value = DatabaseRepository(dsn, schema="regimex_storage_quota_" + uuid4().hex)
-    try:
-        value.migrate()
+def database(postgres: Postgres) -> Iterator[DatabaseRepository]:
+    with postgres.database("regimex_storage_quota_") as value:
         yield value
-    finally:
-        with psycopg.connect(dsn, autocommit=True) as connection:
-            connection.execute(
-                psycopg.sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(
-                    psycopg.sql.Identifier(value.schema)
-                )
-            )
 
 
 def principal(owner: str = "alice", *, admin: bool = False) -> Principal:

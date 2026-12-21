@@ -25,6 +25,7 @@ from uuid import uuid4
 import pytest
 from pydantic import SecretStr
 from support.architectures import descriptor_fixture
+from support.postgres import Postgres
 
 np = pytest.importorskip("numpy")
 pytest.importorskip("sklearn")
@@ -66,21 +67,9 @@ from regimex.storage_contracts import StorageBusy
 
 
 @pytest.fixture
-def repository() -> Iterator[DatabaseRepository]:
-    dsn = os.environ.get("REGIMEX_TEST_DATABASE_DSN")
-    if not dsn:
-        pytest.skip("set REGIMEX_TEST_DATABASE_DSN to a disposable PostgreSQL database")
-    schema = "regimex_workflow_" + uuid4().hex
-    repository = DatabaseRepository(dsn, schema=schema)
-    repository.migrate()
-    try:
-        with repository.queue_app.open():
-            yield repository
-    finally:
-        with psycopg.connect(dsn, autocommit=True) as connection:
-            connection.execute(
-                psycopg.sql.SQL("DROP SCHEMA {} CASCADE").format(psycopg.sql.Identifier(schema))
-            )
+def repository(postgres: Postgres) -> Iterator[DatabaseRepository]:
+    with postgres.database("regimex_workflow_") as repository, repository.queue_app.open():
+        yield repository
 
 
 @pytest.fixture

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -11,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 from pydantic import SecretStr, ValidationError
+from support.postgres import Postgres
 
 from regimex.auth_contracts import AuthPolicy
 from regimex.infrastructure.object_store import ObjectInfo
@@ -23,26 +23,9 @@ if TYPE_CHECKING:
 
 
 @pytest.fixture
-def database() -> Iterator[DatabaseRepository]:
-    dsn = os.environ.get("REGIMEX_TEST_DATABASE_DSN")
-    if not dsn:
-        pytest.skip("set REGIMEX_TEST_DATABASE_DSN to a disposable PostgreSQL database")
-    psycopg = pytest.importorskip("psycopg", reason="install the service extra")
-    pytest.importorskip("alembic", reason="install the service extra")
-    pytest.importorskip("procrastinate", reason="install the service extra")
-    from regimex.infrastructure.database import DatabaseRepository
-
-    repository = DatabaseRepository(dsn, schema="regimex_limits_" + uuid4().hex)
-    try:
-        repository.migrate()
+def database(postgres: Postgres) -> Iterator[DatabaseRepository]:
+    with postgres.database("regimex_limits_") as repository:
         yield repository
-    finally:
-        with psycopg.connect(dsn, autocommit=True) as connection:
-            connection.execute(
-                psycopg.sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(
-                    psycopg.sql.Identifier(repository.schema)
-                )
-            )
 
 
 def _identity(

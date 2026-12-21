@@ -11,9 +11,10 @@ from typing import Literal, cast
 from uuid import UUID, uuid4
 
 import pytest
+from support.postgres import Postgres
 
 pytest.importorskip("fastapi")
-psycopg = pytest.importorskip("psycopg")
+pytest.importorskip("psycopg")
 pytest.importorskip("alembic")
 pytest.importorskip("procrastinate")
 
@@ -44,7 +45,6 @@ from regimex.benchmark_api import BenchmarkAPIService
 from regimex.data_catalog import content_hash
 from regimex.directions import DEFAULT_ANALYSIS_PROFILE, AnalysisConfig
 from regimex.infrastructure.admin_repository import AdminRepository
-from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.deletion_repository import DeletionRepository
 from regimex.infrastructure.s3_object_store import S3ObjectStore
 from regimex.model_registry import ArchitectureRegistry, FixedUpdatePolicy, TrainingPolicy
@@ -495,73 +495,62 @@ class AdministrativeAPI:
 
 @pytest.fixture(params=("local", "s3"))
 def administrative_api(
-    request: pytest.FixtureRequest, tmp_path: Path
+    request: pytest.FixtureRequest, tmp_path: Path, postgres: Postgres
 ) -> Iterator[AdministrativeAPI]:
     from test_object_store_contract import cleanup_owned_test_prefix, s3_configuration
 
-    dsn = os.environ.get("REGIMEX_TEST_DATABASE_DSN")
-    if not dsn:
-        pytest.skip("set REGIMEX_TEST_DATABASE_DSN to a disposable PostgreSQL database")
     config = s3_configuration(tmp_path / "coordination") if request.param == "s3" else None
-    schema = "regimex_admin_api_" + uuid4().hex
-    database = DatabaseRepository(dsn, schema=schema)
-    database.migrate()
-    settings = ServiceSettings(
-        database_dsn=SecretStr(dsn),
-        database_schema=schema,
-        object_root=tmp_path / "objects",
-        object_backend="s3" if config is not None else "local",
-        s3=config,
-        work_root=tmp_path / "work",
-        max_object_bytes=16 * 1024**2,
-        max_store_bytes=64 * 1024**2,
-        # A mixed fit trains and calibrates several estimators in one job.
-        admin_time_budget_seconds=180,
-    )
-    objects = create_object_store(settings)
-    analysis = AnalysisService(
-        database,
-        objects,
-        ArchitectureRegistry.discover(),
-        tmp_path / "work",
-        heartbeat_seconds=0.05,
-    )
-    administration = AdminRepository(database)
-    benchmark = BenchmarkService(database, administration, analysis.store, analysis.work_root)
-    admin = AdminService(
-        analysis,
-        administration,
-        settings,
-        authorize_selection=benchmark.authorize_selection,
-        authorize_final_evaluation=benchmark.authorize_final_evaluation,
-    )
-    token = database.create_token("fixture-administrator", "admin")
-    user = database.create_token("fixture-user", "user")
-    try:
-        with TestClient(
-            create_app(
-                analysis,
-                admin_service=admin,
-                benchmark_service=benchmark,
-                deletion_service=DeletionService(DeletionRepository(database), analysis.store),
-            )
-        ) as client:
-            yield AdministrativeAPI(client, admin, analysis, benchmark, token, user)
-    finally:
-        for root, directories, files in os.walk(tmp_path / "work"):
-            Path(root).chmod(0o700)
-            for name in directories:
-                (Path(root) / name).chmod(0o700)
-            for name in files:
-                (Path(root) / name).chmod(0o600)
-        with psycopg.connect(dsn, autocommit=True) as connection:
-            connection.execute(
-                psycopg.sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(
-                    psycopg.sql.Identifier(schema)
+    with postgres.database("regimex_admin_api_") as database:
+        settings = ServiceSettings(
+            database_dsn=SecretStr(database._dsn),
+            database_schema=database.schema,
+            object_root=tmp_path / "objects",
+            object_backend="s3" if config is not None else "local",
+            s3=config,
+            work_root=tmp_path / "work",
+            max_object_bytes=16 * 1024**2,
+            max_store_bytes=64 * 1024**2,
+            # A mixed fit trains and calibrates several estimators in one job.
+            admin_time_budget_seconds=180,
+        )
+        objects = create_object_store(settings)
+        analysis = AnalysisService(
+            database,
+            objects,
+            ArchitectureRegistry.discover(),
+            tmp_path / "work",
+            heartbeat_seconds=0.05,
+        )
+        administration = AdminRepository(database)
+        benchmark = BenchmarkService(database, administration, analysis.store, analysis.work_root)
+        admin = AdminService(
+            analysis,
+            administration,
+            settings,
+            authorize_selection=benchmark.authorize_selection,
+            authorize_final_evaluation=benchmark.authorize_final_evaluation,
+        )
+        token = database.create_token("fixture-administrator", "admin")
+        user = database.create_token("fixture-user", "user")
+        try:
+            with TestClient(
+                create_app(
+                    analysis,
+                    admin_service=admin,
+                    benchmark_service=benchmark,
+                    deletion_service=DeletionService(DeletionRepository(database), analysis.store),
                 )
-            )
-        if isinstance(objects, S3ObjectStore):
-            cleanup_owned_test_prefix(objects)
+            ) as client:
+                yield AdministrativeAPI(client, admin, analysis, benchmark, token, user)
+        finally:
+            for root, directories, files in os.walk(tmp_path / "work"):
+                Path(root).chmod(0o700)
+                for name in directories:
+                    (Path(root) / name).chmod(0o700)
+                for name in files:
+                    (Path(root) / name).chmod(0o600)
+            if isinstance(objects, S3ObjectStore):
+                cleanup_owned_test_prefix(objects)
 
 
 @pytest.mark.parametrize("version", ["2.0", "2.1"])

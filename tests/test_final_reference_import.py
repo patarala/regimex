@@ -1,17 +1,16 @@
 """Artificial human annotations verify sealed ingress, not independent accuracy."""
 
 import json
-import os
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import patch
-from uuid import uuid4
 
 import pytest
 from pydantic import SecretStr, ValidationError
+from support.postgres import Postgres
 
-psycopg = pytest.importorskip("psycopg", reason="install the service extra")
+pytest.importorskip("psycopg", reason="install the service extra")
 pytest.importorskip("procrastinate", reason="install the service extra")
 pytest.importorskip("alembic", reason="install the service extra")
 
@@ -38,7 +37,6 @@ from regimex.directions import (
 )
 from regimex.exports import ExportPayloadV2, seal_export
 from regimex.infrastructure.admin_repository import AdminRepository
-from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.object_store import LocalObjectStore, materialize_object
 from regimex.model_registry import ArchitectureRegistry
 from regimex.service_contracts import Forbidden, NotFound, Principal, ServiceError
@@ -56,16 +54,11 @@ class ImportContext:
 
 
 @pytest.fixture
-def context(tmp_path: Path) -> Iterator[ImportContext]:
-    dsn = os.environ.get("REGIMEX_TEST_DATABASE_DSN")
-    if not dsn:
-        pytest.skip("set REGIMEX_TEST_DATABASE_DSN to a disposable PostgreSQL database")
-    repository = DatabaseRepository(dsn, schema="regimex_human_final_" + uuid4().hex)
-    try:
-        repository.migrate()
+def context(tmp_path: Path, postgres: Postgres) -> Iterator[ImportContext]:
+    with postgres.database("regimex_human_final_") as repository:
         identity, _token = repository.issue_token("final-import-owner", "admin")
         settings = ServiceSettings(
-            database_dsn=SecretStr(dsn),
+            database_dsn=SecretStr(repository._dsn),
             database_schema=repository.schema,
             object_root=tmp_path / "objects",
             work_root=tmp_path / "work",
@@ -101,13 +94,6 @@ def context(tmp_path: Path) -> Iterator[ImportContext]:
             ),
         )
         yield ImportContext(admin, benchmark, identity, dataset)
-    finally:
-        with psycopg.connect(dsn, autocommit=True) as connection:
-            connection.execute(
-                psycopg.sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(
-                    psycopg.sql.Identifier(repository.schema)
-                )
-            )
 
 
 def final_spec(

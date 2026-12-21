@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -17,6 +16,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import pytest
+from support.postgres import Postgres
 from support.previous_schema import before_workspace_search
 
 from regimex.admin_contracts import (
@@ -72,31 +72,15 @@ def principal(owner: str = "administrator", role: str = "admin") -> Principal:
 
 
 @pytest.fixture
-def service(tmp_path: Path) -> Iterator[BenchmarkService]:
-    dsn = os.environ.get("REGIMEX_TEST_DATABASE_DSN")
-    if not dsn:
-        pytest.skip("set REGIMEX_TEST_DATABASE_DSN to a disposable PostgreSQL database")
-    psycopg = pytest.importorskip("psycopg")
-    pytest.importorskip("alembic")
-    pytest.importorskip("procrastinate")
+def service(tmp_path: Path, postgres: Postgres) -> Iterator[BenchmarkService]:
     from regimex.application.benchmark_service import BenchmarkService
     from regimex.infrastructure.admin_repository import AdminRepository
-    from regimex.infrastructure.database import DatabaseRepository
 
-    database = DatabaseRepository(dsn, schema="regimex_benchmark_test_" + uuid4().hex)
     store = LocalObjectStore(
         tmp_path / "objects", max_object_bytes=1024**2, max_total_bytes=16 * 1024**2
     )
-    try:
-        database.migrate()
+    with postgres.database("regimex_benchmark_test_") as database:
         yield BenchmarkService(database, AdminRepository(database), store, tmp_path / "work")
-    finally:
-        with psycopg.connect(dsn, autocommit=True) as connection:
-            connection.execute(
-                psycopg.sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(
-                    psycopg.sql.Identifier(database.schema)
-                )
-            )
 
 
 def put(service: BenchmarkService, tmp_path: Path, key: str, data: bytes) -> ObjectInfo:

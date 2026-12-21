@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import sys
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -21,6 +20,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from pydantic import JsonValue, ValidationError
+from support.postgres import Postgres
 from support.previous_schema import before_workspace_search
 
 from regimex.admin_contracts import (
@@ -88,19 +88,9 @@ def principal(owner: str = "administrator", *, admin: bool = True) -> Principal:
 
 
 @pytest.fixture
-def repository(monkeypatch: pytest.MonkeyPatch) -> Iterator[AdminRepository]:
-    dsn = os.environ.get("REGIMEX_TEST_DATABASE_DSN")
-    if not dsn:
-        pytest.skip("set REGIMEX_TEST_DATABASE_DSN to a disposable PostgreSQL database")
-    psycopg = pytest.importorskip("psycopg", reason="install the service extra")
-    pytest.importorskip("alembic", reason="install the service extra")
-    pytest.importorskip("procrastinate", reason="install the service extra")
+def repository(monkeypatch: pytest.MonkeyPatch, postgres: Postgres) -> Iterator[AdminRepository]:
     from regimex.infrastructure.admin_repository import AdminRepository
     from regimex.infrastructure.benchmark_repository import BenchmarkRepository
-    from regimex.infrastructure.database import DatabaseRepository
-
-    schema = "regimex_admin_test_" + uuid4().hex
-    database = DatabaseRepository(dsn, schema=schema)
 
     def software_transaction_selection(
         _connection: Connection,
@@ -121,16 +111,8 @@ def repository(monkeypatch: pytest.MonkeyPatch) -> Iterator[AdminRepository]:
     monkeypatch.setattr(
         BenchmarkRepository, "validate_selection", staticmethod(software_transaction_selection)
     )
-    try:
-        database.migrate()
+    with postgres.database("regimex_admin_test_") as database:
         yield AdminRepository(database)
-    finally:
-        with psycopg.connect(dsn, autocommit=True) as connection:
-            connection.execute(
-                psycopg.sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(
-                    psycopg.sql.Identifier(schema)
-                )
-            )
 
 
 def object_info(key: str, data: bytes = b"fixture") -> ObjectInfo:

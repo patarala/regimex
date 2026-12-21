@@ -15,6 +15,7 @@ from typing import Never
 from uuid import uuid4
 
 import pytest
+from support.postgres import Postgres
 
 pytest.importorskip("psycopg", reason="install the service extra")
 pytest.importorskip("alembic", reason="install the service extra")
@@ -23,7 +24,6 @@ pytest.importorskip("procrastinate", reason="install the service extra")
 import psycopg
 
 from regimex.application.retention import RetentionLimits, RetentionService
-from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.maintenance import (
     ServicesStoppedAttestation,
     maintenance_lock,
@@ -77,13 +77,8 @@ def stopped() -> ServicesStoppedAttestation:
 
 
 @pytest.fixture
-def context(tmp_path: Path) -> Iterator[Context]:
-    dsn = os.environ.get("REGIMEX_TEST_DATABASE_DSN")
-    if not dsn:
-        pytest.skip("set REGIMEX_TEST_DATABASE_DSN to a disposable PostgreSQL database")
-    database = DatabaseRepository(dsn, schema="regimex_retention_" + uuid4().hex)
-    try:
-        database.migrate()
+def context(tmp_path: Path, postgres: Postgres) -> Iterator[Context]:
+    with postgres.database("regimex_retention_") as database:
         repository = RetentionRepository(database)
         store = LocalObjectStore(
             tmp_path / "objects", max_object_bytes=1024**2, max_total_bytes=8 * 1024**2
@@ -98,13 +93,6 @@ def context(tmp_path: Path) -> Iterator[Context]:
             tmp_path,
             clock,
         )
-    finally:
-        with psycopg.connect(dsn, autocommit=True) as connection:
-            connection.execute(
-                psycopg.sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(
-                    psycopg.sql.Identifier(database.schema)
-                )
-            )
 
 
 def upload(
@@ -409,6 +397,7 @@ service.apply(principal, UUID(os.environ['REGIMEX_GC_TEST_PLAN']),
 """
     environment = dict(os.environ)
     environment.update(
+        REGIMEX_TEST_DATABASE_DSN=context.repository.database._dsn,
         REGIMEX_GC_TEST_SCHEMA=context.repository.database.schema,
         REGIMEX_GC_TEST_ROOT=str(context.store.root),
         REGIMEX_GC_TEST_PRINCIPAL=context.principal.model_dump_json(),

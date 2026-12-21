@@ -1,16 +1,13 @@
 """Connection administration through authenticated HTTP and real PostgreSQL."""
 
-# ruff: noqa: E402
-
-import os
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from uuid import uuid4
 
 import pytest
+from support.postgres import Postgres
 
-psycopg = pytest.importorskip("psycopg", reason="install the service extra")
+pytest.importorskip("psycopg", reason="install the service extra")
 pytest.importorskip("procrastinate", reason="install the service extra")
 pytest.importorskip("fastapi", reason="install the service extra")
 
@@ -53,13 +50,8 @@ class Context:
 
 
 @pytest.fixture
-def context(tmp_path: Path) -> Iterator[Context]:
-    dsn = os.environ.get("REGIMEX_TEST_DATABASE_DSN")
-    if not dsn:
-        pytest.skip("set REGIMEX_TEST_DATABASE_DSN to a disposable PostgreSQL database")
-    database = DatabaseRepository(dsn, schema="regimex_access_api_" + uuid4().hex)
-    try:
-        database.migrate()
+def context(tmp_path: Path, postgres: Postgres) -> Iterator[Context]:
+    with postgres.database("regimex_access_api_") as database:
         admin = database.create_token("administrator", "admin")
         user = database.create_token("researcher", "user")
         auth = AuthService(AuthRepository(database), AuthPolicy(public_origin=ORIGIN))
@@ -73,13 +65,6 @@ def context(tmp_path: Path) -> Iterator[Context]:
         )
         with TestClient(create_app(service, auth_service=auth), base_url=ORIGIN) as client:
             yield Context(client, database, admin, user)
-    finally:
-        with psycopg.connect(dsn, autocommit=True) as connection:
-            connection.execute(
-                psycopg.sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(
-                    psycopg.sql.Identifier(database.schema)
-                )
-            )
 
 
 def test_connection_routes_require_administrator(context: Context) -> None:

@@ -13,9 +13,10 @@ from subprocess import Popen
 from threading import Event
 from typing import Any, cast
 from unittest.mock import DEFAULT, MagicMock, patch
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
+from support.postgres import Postgres
 
 pytest.importorskip("numpy")
 pytest.importorskip("sklearn")
@@ -59,7 +60,6 @@ from regimex.directions import (
 )
 from regimex.exports import ExportV2
 from regimex.external_evaluations import ExternalEvaluation
-from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.object_store import ObjectCapacityError, ObjectInfo
 from regimex.infrastructure.resource_lifecycle import owner_payload_lock
 from regimex.market import VIRTUAL_BASE_ASSETS
@@ -85,23 +85,11 @@ def benchmarks(admin: AdminService) -> BenchmarkService:
 
 
 @pytest.fixture
-def admin(tmp_path: Path) -> Iterator[tuple[AdminService, Principal]]:
-    dsn = os.environ.get("REGIMEX_TEST_DATABASE_DSN")
-    if not dsn:
-        pytest.skip("set REGIMEX_TEST_DATABASE_DSN to a disposable PostgreSQL database")
-    repository = DatabaseRepository(dsn, schema="regimex_admin_workflow_" + uuid4().hex)
-    repository.migrate()
-    token = repository.create_token("fixture-administrator", "admin")
-    try:
+def admin(tmp_path: Path, postgres: Postgres) -> Iterator[tuple[AdminService, Principal]]:
+    with postgres.database("regimex_admin_workflow_") as repository:
+        token = repository.create_token("fixture-administrator", "admin")
         with repository.queue_app.open():
             yield make_admin(repository, tmp_path), repository.authenticate(token)
-    finally:
-        with psycopg.connect(dsn, autocommit=True) as connection:
-            connection.execute(
-                psycopg.sql.SQL("DROP SCHEMA {} CASCADE").format(
-                    psycopg.sql.Identifier(repository.schema)
-                )
-            )
 
 
 def completed(admin: AdminService, run_id: UUID) -> None:
@@ -1098,6 +1086,9 @@ def test_cancelled_child_is_terminated_and_receives_no_credentials(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service, principal = admin
+    # Check for cancellation while generation is running. It can finish within
+    # the default ten-second heartbeat interval even on a busy runner.
+    service.settings = service.settings.model_copy(update={"heartbeat_seconds": 1})
     run = service.submit_generation(
         principal,
         GenerationSpec(
@@ -1123,7 +1114,10 @@ def test_cancelled_child_is_terminated_and_receives_no_credentials(
     monkeypatch.setattr(subprocess, "Popen", launch)
     result = service.run_admin(run.run_id)
     assert result is not None and result.operation.state == "cancelled"
-    assert len(children) == 1 and children[0].poll() is not None
+    (child,) = children
+    # A child can finish before the supervisor sees cancellation. In either
+    # case it must be reaped and the worker must discard its output.
+    assert child.returncode in (0, -signal.SIGTERM, -signal.SIGKILL)
     with pytest.raises(NotFound):
         service.get_dataset(principal, "cancelled-generation")
 

@@ -1,7 +1,6 @@
 """Two nodes with independent staging directories, one PostgreSQL schema and a real S3 prefix."""
 
 import io
-import os
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -13,6 +12,7 @@ from typing import TYPE_CHECKING, BinaryIO
 from uuid import uuid4
 
 import pytest
+from support.postgres import Postgres
 from test_object_store_contract import cleanup_owned_test_prefix, digest, s3_configuration, source
 
 from regimex.infrastructure.object_store import ObjectCapacityError, ObjectConflictError
@@ -31,37 +31,28 @@ class Nodes:
 
 
 @pytest.fixture
-def nodes(tmp_path: Path) -> Iterator[Nodes]:
-    psycopg = pytest.importorskip("psycopg")
-    dsn = os.environ.get("REGIMEX_TEST_DATABASE_DSN")
-    if not dsn:
-        pytest.skip("set REGIMEX_TEST_DATABASE_DSN to a disposable PostgreSQL database")
+def nodes(tmp_path: Path, postgres: Postgres) -> Iterator[Nodes]:
     from regimex.infrastructure.database import DatabaseRepository
     from regimex.infrastructure.s3_coordination import S3Coordinator
 
     config = s3_configuration(tmp_path / "host-a").model_copy(update={"coordination": "postgres"})
-    database = DatabaseRepository(dsn, schema="s3_cluster_" + uuid4().hex)
-    database.migrate()
-    first, second = (
-        S3ObjectStore(
-            config.model_copy(update={"lock_root": tmp_path / host}),
-            coordinator=S3Coordinator(DatabaseRepository(dsn, schema=database.schema)),
-            max_object_bytes=4,
-            max_total_bytes=4,
-        )
-        for host in ("host-a", "host-b")
-    )
-    try:
-        assert first.root != second.root and first.scope_id == second.scope_id
-        yield Nodes(first, second, database)
-    finally:
-        cleanup_owned_test_prefix(first)
-        with psycopg.connect(dsn, autocommit=True) as db:
-            db.execute(
-                psycopg.sql.SQL("DROP SCHEMA {} CASCADE").format(
-                    psycopg.sql.Identifier(database.schema)
-                )
+    with postgres.database("s3_cluster_") as database:
+        first, second = (
+            S3ObjectStore(
+                config.model_copy(update={"lock_root": tmp_path / host}),
+                coordinator=S3Coordinator(
+                    DatabaseRepository(database._dsn, schema=database.schema)
+                ),
+                max_object_bytes=4,
+                max_total_bytes=4,
             )
+            for host in ("host-a", "host-b")
+        )
+        try:
+            assert first.root != second.root and first.scope_id == second.scope_id
+            yield Nodes(first, second, database)
+        finally:
+            cleanup_owned_test_prefix(first)
 
 
 def test_two_uploads_compete_for_the_last_bytes(nodes: Nodes, tmp_path: Path) -> None:

@@ -1,19 +1,17 @@
 """Real PostgreSQL sessions and browser-visible cookie/CSRF behavior."""
 
 import hashlib
-import os
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from uuid import uuid4
 
 import pytest
+from support.postgres import Postgres
 
 pytest.importorskip("psycopg", reason="install the service extra")
 pytest.importorskip("alembic", reason="install the service extra")
 pytest.importorskip("procrastinate", reason="install the service extra")
 
-import psycopg
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
@@ -45,13 +43,8 @@ class AuthContext:
 
 
 @pytest.fixture
-def context() -> Iterator[AuthContext]:
-    dsn = os.environ.get("REGIMEX_TEST_DATABASE_DSN")
-    if not dsn:
-        pytest.skip("set REGIMEX_TEST_DATABASE_DSN to a disposable PostgreSQL database")
-    database = DatabaseRepository(dsn, schema="regimex_auth_" + uuid4().hex)
-    try:
-        database.migrate()
+def context(postgres: Postgres) -> Iterator[AuthContext]:
+    with postgres.database("regimex_auth_") as database:
         principal, token = database.issue_token("browser-owner", "user")
         repository = AuthRepository(database)
         yield AuthContext(
@@ -61,13 +54,6 @@ def context() -> Iterator[AuthContext]:
             principal,
             token,
         )
-    finally:
-        with psycopg.connect(dsn, autocommit=True) as connection:
-            connection.execute(
-                psycopg.sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(
-                    psycopg.sql.Identifier(database.schema)
-                )
-            )
 
 
 def request(method: str = "POST", **headers: str) -> RequestAuth:

@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -14,6 +13,7 @@ from zipfile import ZIP_STORED, ZipFile
 
 import pytest
 from support.experiments import export
+from support.postgres import Postgres
 
 pytest.importorskip("psycopg", reason="install the service extra")
 pytest.importorskip("procrastinate", reason="install the service extra")
@@ -64,13 +64,8 @@ class IntegrationContext:
 
 
 @pytest.fixture
-def context(tmp_path: Path) -> Iterator[IntegrationContext]:
-    dsn = os.environ.get("REGIMEX_TEST_DATABASE_DSN")
-    if not dsn:
-        pytest.skip("set REGIMEX_TEST_DATABASE_DSN to a disposable PostgreSQL database")
-    database = DatabaseRepository(dsn, schema="regimex_scope_" + uuid4().hex)
-    try:
-        database.migrate()
+def context(tmp_path: Path, postgres: Postgres) -> Iterator[IntegrationContext]:
+    with postgres.database("regimex_scope_") as database:
         gateway_token = database.create_token(
             "simulator-account", "integration", source_namespace="test-simulator"
         )
@@ -95,13 +90,6 @@ def context(tmp_path: Path) -> Iterator[IntegrationContext]:
         ):
             yield IntegrationContext(
                 database, authentication, service, client, gateway_token, user_token
-            )
-    finally:
-        with psycopg.connect(dsn, autocommit=True) as connection:
-            connection.execute(
-                psycopg.sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(
-                    psycopg.sql.Identifier(database.schema)
-                )
             )
 
 

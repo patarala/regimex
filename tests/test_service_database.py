@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from pydantic import JsonValue, SecretStr
+from support.postgres import Postgres
 
 from regimex.exports import SourceIdentity
 from regimex.infrastructure.object_store import ObjectInfo
@@ -45,27 +46,9 @@ if TYPE_CHECKING:
 
 
 @pytest.fixture
-def repository() -> Iterator[DatabaseRepository]:
-    dsn = os.environ.get("REGIMEX_TEST_DATABASE_DSN")
-    if not dsn:
-        pytest.skip("set REGIMEX_TEST_DATABASE_DSN to a disposable PostgreSQL database")
-    psycopg = pytest.importorskip("psycopg", reason="install the service extra")
-    pytest.importorskip("alembic", reason="install the service extra")
-    pytest.importorskip("procrastinate", reason="install the service extra")
-    from regimex.infrastructure.database import DatabaseRepository
-
-    schema = "regimex_service_test_" + uuid4().hex
-    repository = DatabaseRepository(dsn, schema=schema)
-    try:
-        repository.migrate()
+def repository(postgres: Postgres) -> Iterator[DatabaseRepository]:
+    with postgres.database("regimex_service_test_") as repository:
         yield repository
-    finally:
-        with psycopg.connect(dsn, autocommit=True) as connection:
-            connection.execute(
-                psycopg.sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(
-                    psycopg.sql.Identifier(schema)
-                )
-            )
 
 
 def _object(key: str, digest: str = "a" * 64) -> ObjectInfo:
@@ -169,6 +152,48 @@ def _counts(repository: DatabaseRepository) -> tuple[int, int]:
         jobs = connection.execute("SELECT count(*) FROM procrastinate_jobs").fetchone()
         assert operations is not None and jobs is not None
         return int(str(operations[0])), int(str(jobs[0]))
+
+
+def test_disposable_databases_isolate_installations_and_clean_up_on_failure(
+    postgres: Postgres,
+) -> None:
+    identity = "SELECT installation_id FROM regimex_maintenance_identity WHERE singleton"
+    with postgres.database("regimex_isolation_") as first:
+        token = first.create_token("first-owner", "user")
+        with first.connection() as connection:
+            original = connection.info.dbname
+            installation = connection.execute(identity).fetchone()
+            can_clone = connection.execute(
+                "SELECT rolcreatedb OR rolsuper FROM pg_roles WHERE rolname=current_user"
+            ).fetchone() == (True,)
+        with (
+            pytest.raises(RuntimeError, match="deliberate fixture failure"),
+            postgres.database("regimex_isolation_") as second,
+        ):
+            assert second.schema != first.schema
+            with pytest.raises(Unauthorized):
+                second.authenticate(token)
+            with second.connection() as connection:
+                disposable = connection.info.dbname
+                assert (disposable != original) == (
+                    can_clone and os.environ.get("REGIMEX_TEST_DATABASE_CLONES") == "1"
+                )
+                assert connection.execute("SELECT current_schema()").fetchone() == (second.schema,)
+                other = connection.execute(identity).fetchone()
+                assert installation is not None and other is not None and installation != other
+            raise RuntimeError("deliberate fixture failure")
+        assert first.authenticate(token).owner_id == "first-owner"
+        with first.connection() as connection:
+            assert connection.execute(
+                "SELECT to_regnamespace(%s)", (second.schema,)
+            ).fetchone() == (None,)
+            if disposable != original:
+                assert (
+                    connection.execute(
+                        "SELECT 1 FROM pg_database WHERE datname=%s", (disposable,)
+                    ).fetchone()
+                    is None
+                )
 
 
 def test_migrations_are_packaged_explicit_and_idempotent(repository: DatabaseRepository) -> None:
