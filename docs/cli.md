@@ -194,7 +194,8 @@ The highest score wins, with ties going to the first run in the plan.
 The test partition stays sealed.
 
 After an interruption, repeat the command with `--resume`. The runner
-checks the plan, code, inputs and completed bundles before continuing.
+checks the plan, code and inputs. It reuses a completed score only when
+the bundle matches the original split, references and validation protocol.
 An unfinished fit starts over. Use a new directory for changed settings.
 
 ## Compare training and independent scores

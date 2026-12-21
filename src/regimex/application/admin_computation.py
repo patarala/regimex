@@ -6,7 +6,6 @@ from pathlib import Path
 
 from pydantic import JsonValue, RootModel
 
-from regimex import __version__
 from regimex.admin_contracts import (
     AdminSpec,
     EvaluationSpec,
@@ -55,7 +54,8 @@ def _train(
     import platform
     from importlib.metadata import version
 
-    from regimex.application.training import TrainingRequest, train_candidate
+    from regimex.application.training import train_candidate
+    from regimex.application.training_candidate import TrainingRequest
     from regimex.application.training_checkpoint import CheckpointFiles
     from regimex.application.training_progress import record_training_progress
     from regimex.storage import content_hash
@@ -68,19 +68,7 @@ def _train(
         snapshot_reader=snapshots.snapshot,
         reference_reader=files.reference_reader(root),
     )
-    request = TrainingRequest(
-        run_id=run_id,
-        model_version_id=spec.model_version_id,
-        architecture_id=spec.architecture_id,
-        parameters=spec.parameters,
-        policy=spec.policy,
-        training_runtime=spec.training_runtime,
-        verification_runtime=spec.inference_runtime,
-        selection_protocol=spec.selection_protocol,
-        analysis_profile_id=spec.analysis_profile_id,
-        # The worker may have been upgraded since the API accepted this run.
-        build_id=__version__,
-    )
+    request = TrainingRequest.for_worker(spec, run_id)
     registry = ArchitectureRegistry.discover()
     recovery = None
     descriptor = registry.get(request.architecture_id)

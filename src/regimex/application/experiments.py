@@ -16,7 +16,12 @@ from regimex.application.experiment_data import (
     require_selection_population,
 )
 from regimex.application.scratch import private_computation_file
-from regimex.application.training import CandidateTrainingResult, TrainingRequest, TrainingSession
+from regimex.application.training import TrainingSession
+from regimex.application.training_candidate import (
+    CandidateInputs,
+    CandidateTrainingResult,
+    TrainingRequest,
+)
 from regimex.contracts import MAX_INPUT_BYTES, Identifier, StrictModel
 from regimex.directions import DEFAULT_ANALYSIS_PROFILE, TRAINING_PROFILES
 from regimex.json_input import check_json
@@ -174,7 +179,7 @@ def _prepare(
 def _read_completed(
     root: Path,
     request: TrainingRequest,
-    data: ExperimentData,
+    inputs: CandidateInputs,
     registry: ArchitectureRegistry,
 ) -> CandidateTrainingResult:
     if root.is_symlink():
@@ -188,23 +193,9 @@ def _read_completed(
         architecture_id=request.architecture_id,
         implementation_version=registry.get(request.architecture_id).implementation_version,
     )
-    evidence = bundle.training
-    if not (
-        result.model_version_id == bundle.model_version_id == request.model_version_id
-        and result.architecture_id == bundle.architecture_id == request.architecture_id
-        and result.training_runtime == request.training_runtime
-        and result.verification_runtime == request.verification_runtime
-        and bundle.build_id == request.build_id
-        and bundle.analysis_profile == request.analysis_profile_id
-        and evidence.run_id == request.run_id
-        and evidence.seeds == request.policy.seeds
-        and evidence.dataset_sha256 == data.dataset.content_sha256 == result.dataset_sha256
-        and evidence.labels == data.labels.identity()
-        and evidence.validation_references == data.validation.identity()
-        and result.validation_reference_sha256 == data.validation.content_sha256
-        and evidence.validation_segment_macro_f1 == result.validation_segment_macro_f1
-    ):
-        raise ValueError("Completed run evidence differs from the requested experiment.")
+    result.verify(request, bundle, inputs)
+    if result.fit_statistics.restored_steps:
+        raise ValueError("Completed run reports a checkpoint outside this experiment.")
     return result
 
 
@@ -240,6 +231,7 @@ def run_experiment(path: Path, output: Path, *, resume: bool) -> ExperimentSumma
     summary = output / "summary.json"
     finished = summary.exists() or summary.is_symlink()
     completed = _completed_count(output, plan, finished=finished)
+    inputs = CandidateInputs.from_catalog(data.dataset, data.labels, data.validation)
     runs: dict[str, CandidateTrainingResult] = {}
     for index, trial in enumerate(plan.runs):
         assert trial.policy is not None
@@ -260,7 +252,7 @@ def run_experiment(path: Path, output: Path, *, resume: bool) -> ExperimentSumma
         dest = output / "runs" / name
         if index < completed:
             log.info("Verifying %s", name)
-            runs[name] = _read_completed(dest, request, data, registry)
+            runs[name] = _read_completed(dest, request, inputs, registry)
             continue
         log.info("Training %s (%s)", name, trial.architecture_id)
         with output_directory(dest) as stage:

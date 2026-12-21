@@ -16,7 +16,7 @@ from regimex.application.generation import generated_snapshot_id
 from regimex.application.training import CandidateTrainingResult, TrainingRequest, TrainingSession
 from regimex.cli import app
 from regimex.model_bundles import BundleIntegrityError, ModelBundle
-from regimex.storage import json_bytes
+from regimex.storage import content_hash, json_bytes
 
 GENERATION = {
     "seed": 41,
@@ -119,6 +119,7 @@ def test_resume_verifies_finished_runs_and_does_not_read_test_inputs(tmp_path: P
         with pytest.raises(ValueError, match="environment or input data"):
             run_experiment(plan, output, resume=True)
         inputs.write_bytes(original)
+        _check_completed_evidence(plan, output, short)
         assert run_experiment(plan, output, resume=True) == report
         (short / "result.json").write_bytes((output / "runs" / "long" / "result.json").read_bytes())
         with pytest.raises(BundleIntegrityError, match="manifest differs"):
@@ -130,6 +131,40 @@ def test_resume_verifies_finished_runs_and_does_not_read_test_inputs(tmp_path: P
         (output / "train" / "output" / "annotation-0.json").write_bytes(b"{}")
         with pytest.raises(ValueError, match="DirectionAnnotations"):
             run_experiment(plan, output, resume=True)
+
+
+def _check_completed_evidence(plan: Path, output: Path, run: Path) -> None:
+    # After an interruption there is no summary to detect a mismatched but
+    # internally consistent pair of result and bundle files.
+    result = run / "result.json"
+    manifest = run / "bundle" / "manifest.json"
+    original_result, original_manifest = result.read_bytes(), manifest.read_bytes()
+    for field in (
+        "split_manifest_sha256",
+        "validation_dataset_sha256",
+        "analysis_profile_sha256",
+        "decoder_version",
+        "mixed_validation",
+        "train_rows",
+        "restored_steps",
+    ):
+        bundle = json.loads(original_manifest)
+        saved = json.loads(original_result)
+        if field in ("train_rows", "restored_steps"):
+            saved["fit_statistics"][field] = 1
+        elif field == "mixed_validation":
+            del bundle["training"][field]
+        elif field in ("decoder_version", "analysis_profile_sha256"):
+            bundle[field] = "a" * 64
+        else:
+            bundle["training"][field] = "a" * 64
+        manifest.write_bytes(json_bytes(bundle))
+        saved["manifest_sha256"] = content_hash(bundle)
+        result.write_bytes(json_bytes(saved))
+        with pytest.raises(ValueError, match=r"Completed run|Candidate row counts"):
+            run_experiment(plan, output, resume=True)
+    result.write_bytes(original_result)
+    manifest.write_bytes(original_manifest)
 
 
 @pytest.mark.parametrize(

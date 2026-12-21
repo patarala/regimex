@@ -10,12 +10,15 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from itertools import accumulate, pairwise
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Literal
 
 import numpy as np
-from pydantic import AfterValidator, Field, JsonValue
+from pydantic import JsonValue
 
-from regimex.contracts import Identifier, StrictModel
+from regimex.application.training_candidate import (
+    CandidateTrainingResult as CandidateTrainingResult,
+)
+from regimex.application.training_candidate import TrainingRequest as TrainingRequest
 from regimex.data_catalog import (
     LabeledSnapshot,
     RawTrainingData,
@@ -56,16 +59,10 @@ from regimex.model_contracts import (
 from regimex.model_errors import NoValidationDirections
 from regimex.model_registry import (
     ArchitectureDescriptor,
-    ArchitectureId,
     ArchitectureRegistry,
-    InferenceRuntime,
     RegistryError,
     SegmentMoEParameters,
-    TrainingPolicySpec,
-    TrainingRuntime,
-    canonical_architecture_id,
 )
-from regimex.operations import Sha256
 from regimex.prediction_inputs import PredictionSequenceInfo
 from regimex.probabilities import probabilities_valid
 from regimex.reference_stability import stability_weights
@@ -77,34 +74,6 @@ from regimex.training_recovery import TrainingRecovery
 from regimex.training_statistics import TrainingFitStatistics
 from regimex.validation_examples import missed_interval_examples
 from regimex.validation_review import validation_review
-
-
-class TrainingRequest(StrictModel):
-    run_id: Identifier
-    model_version_id: Identifier
-    architecture_id: Annotated[ArchitectureId, AfterValidator(canonical_architecture_id)]
-    parameters: dict[str, JsonValue]
-    policy: TrainingPolicySpec
-    training_runtime: TrainingRuntime
-    verification_runtime: InferenceRuntime
-    selection_protocol: MixedSelectionProtocol | None = Field(
-        default=None, exclude_if=lambda p: p is None
-    )
-    analysis_profile_id: Identifier
-    build_id: Identifier
-
-
-class CandidateTrainingResult(StrictModel):
-    model_version_id: Identifier
-    architecture_id: ArchitectureId
-    manifest_sha256: Sha256
-    dataset_sha256: Sha256
-    validation_reference_sha256: Sha256
-    validation_segment_macro_f1: Annotated[float, Field(ge=0, le=1)]
-    quality_status: Literal["validation_only"] = "validation_only"
-    training_runtime: TrainingRuntime
-    verification_runtime: InferenceRuntime
-    fit_statistics: TrainingFitStatistics
 
 
 def observation_inputs(

@@ -30,6 +30,11 @@ from regimex.application.generation import (
 from regimex.application.model_storage import store_verified_bundle
 from regimex.application.scratch import private_computation_file
 from regimex.application.service import AnalysisService
+from regimex.application.training_candidate import (
+    CandidateInputs,
+    CandidateTrainingResult,
+    TrainingRequest,
+)
 from regimex.application.training_metrics import build_training_metrics
 from regimex.contracts import MAX_INPUT_BYTES, StrictModel
 from regimex.data_catalog import (
@@ -336,8 +341,6 @@ class AdminResultCommitter:
         return self.repository.complete_reference(self.run.run_id, self._token, record)
 
     def _training(self, spec: TrainingSpec, result: dict[str, JsonValue]) -> AdminRunRecord:
-        from regimex.application.training import CandidateTrainingResult
-
         candidate = _model(result["candidate"], CandidateTrainingResult)
         bundle_root = _result_path(self.root, "output/bundle/manifest.json").parent
         descriptor = self.analysis_service.registry.get(spec.architecture_id)
@@ -352,47 +355,13 @@ class AdminResultCommitter:
         validation_refs = self.repository.get_reference_set(
             self.principal, spec.validation_reference_set_id
         )
-        evidence = bundle_manifest.training
-        if (
-            candidate.dataset_sha256 != dataset.manifest.content_sha256
-            or candidate.validation_reference_sha256 != validation_refs.references.content_sha256
-            or candidate.training_runtime != spec.training_runtime
-            or candidate.verification_runtime != spec.inference_runtime
-            or evidence.seeds != spec.policy.seeds
-            or evidence.split_manifest_sha256 != dataset.manifest.split_manifest_sha256
-            or evidence.labels != train_refs.references.identity()
-            or evidence.validation_references != validation_refs.references.identity()
-            or evidence.validation_population_sha256 != dataset.manifest.content_sha256
-            or bundle_manifest.analysis_profile != spec.analysis_profile_id
-            or not bundle_manifest.matches_analysis(validation_refs.references.analysis_profile)
-            or bundle_manifest.decoder_version
-            != validation_refs.references.semantics.decoder_version
-            or bundle_manifest.model_version_id != spec.model_version_id
-            or (
-                bundle_manifest.training.mixed_validation.protocol
-                if bundle_manifest.training.mixed_validation
-                else None
-            )
-            != spec.selection_protocol
-            or candidate.validation_segment_macro_f1
-            != bundle_manifest.training.validation_segment_macro_f1
-            or candidate.model_version_id != bundle_manifest.model_version_id
-            or candidate.architecture_id != bundle_manifest.architecture_id
-            or bundle_manifest.training.dataset_sha256 != dataset.manifest.content_sha256
-            or bundle_manifest.training.run_id != str(self.run.run_id)
-        ):
-            raise ValueError("candidate bundle provenance differs from the training operation")
-        row_counts = {"train": 0, "validation": 0}
-        for member in dataset.manifest.members:
-            if member.partition in row_counts:
-                row_counts[member.partition] += member.step_count * len(member.instrument_ids)
-        if (candidate.fit_statistics.train_rows, candidate.fit_statistics.validation_rows) != (
-            row_counts["train"],
-            row_counts["validation"],
-        ):
-            raise ValueError(
-                "Candidate row counts differ from the training and validation partitions."
-            )
+        candidate.verify(
+            TrainingRequest.for_worker(spec, str(self.run.run_id)),
+            bundle_manifest,
+            CandidateInputs.from_catalog(
+                dataset.manifest, train_refs.references, validation_refs.references
+            ),
+        )
         metrics = build_training_metrics(
             spec,
             bundle_manifest,
