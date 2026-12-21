@@ -1,27 +1,22 @@
 """Shared result validation and worker-side self-contained analysis rendering."""
 
-import base64
 import hashlib
 import html
-import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from functools import cache
-from importlib.metadata import version
 from operator import attrgetter
 from typing import Any
 
 from regimex.analysis_result import AnalysisResult
+from regimex.application.report_html import plotly_runtime, render_document
+from regimex.canonical_json import json_bytes, json_fragment, object_chunks
 from regimex.contracts import MAX_INPUT_BYTES, Observation
 from regimex.directions import AnalysisConfig, DirectionInterval, validate_interval_evidence
 from regimex.exports import ExportObservation, ExportV2, SnapshotEncoding, SnapshotGrid
 from regimex.infrastructure.object_store import ObjectCapacityError, ObjectIntegrityError
 from regimex.json_input import decode_json
-from regimex.model_registry import RegistryError
 from regimex.report_assets import report_assets
-from regimex.report_contracts import MAX_REPORT_BYTES, REPORT_RENDERER_VERSION
-from regimex.report_licenses import license_notices
-from regimex.storage import json_bytes
+from regimex.report_contracts import REPORT_RENDERER_VERSION
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,16 +26,14 @@ class RenderedReport:
     plotly_version: str
 
 
-def _json_value(value: object) -> bytes:
-    return json_bytes(value).removesuffix(b"\n")
-
-
-def _object_with_array(fields: Mapping[str, object], name: str, encoded_array: bytes) -> bytes:
-    """Preserve canonical key order when one array is already encoded."""
-    members = {key: _json_value(value) for key, value in fields.items()}
-    members[name] = encoded_array
-    entries = (_json_value(key) + b":" + value for key, value in sorted(members.items()))
-    return b"{" + b",".join(entries) + b"}"
+def _object_with_array(
+    fields: Mapping[str, object], name: str, array: bytes | Iterable[bytes]
+) -> Iterator[bytes]:
+    members: dict[str, bytes | Iterable[bytes]] = {
+        key: json_fragment(value) for key, value in fields.items()
+    }
+    members[name] = array
+    return object_chunks(members)
 
 
 def _compact_intervals(sequence: dict[str, Any]) -> None:
@@ -54,31 +47,27 @@ class EncodedAnalysisResult:
 
     def __init__(self, result: AnalysisResult) -> None:
         self.result = result
-        self._probabilities = tuple(_json_value(item.probabilities) for item in result.sequences)
+        self._probabilities = tuple(json_fragment(item.probabilities) for item in result.sequences)
 
-    def sequences_json(self, *, for_chart: bool) -> bytes:
-        sequences = []
-        for sequence, probabilities in zip(self.result.sequences, self._probabilities, strict=True):
+    def _sequences(self, *, for_chart: bool) -> Iterator[bytes]:
+        yield b"["
+        pairs = zip(self.result.sequences, self._probabilities, strict=True)
+        for index, (sequence, probabilities) in enumerate(pairs):
+            if index:
+                yield b","
             fields = sequence.model_dump(mode="json", exclude={"probabilities"})
             if for_chart:
                 _compact_intervals(fields)
-            sequences.append(_object_with_array(fields, "probabilities", probabilities))
-        return b"[" + b",".join(sequences) + b"]"
+            yield from _object_with_array(fields, "probabilities", probabilities)
+        yield b"]"
+
+    def sequences_json(self, *, for_chart: bool) -> bytes:
+        return b"".join(self._sequences(for_chart=for_chart))
 
     def as_bytes(self) -> bytes:
         header = self.result.model_dump(mode="json", exclude={"sequences"})
-        return _object_with_array(header, "sequences", self.sequences_json(for_chart=False)) + b"\n"
-
-
-def _script_json(data: bytes) -> str:
-    # JSON is inert data, but HTML still recognizes a closing script element.
-    return (
-        data.decode("utf-8").replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026")
-    )
-
-
-def _hash_source(value: str) -> str:
-    return "'sha256-" + base64.b64encode(hashlib.sha256(value.encode()).digest()).decode() + "'"
+        parts = _object_with_array(header, "sequences", self._sequences(for_chart=False))
+        return b"".join((*parts, b"\n"))
 
 
 def report_trend_pauses(
@@ -236,23 +225,6 @@ def render_analysis_report(
     )
 
 
-@cache
-def _plotly_runtime() -> tuple[bytes, str, str]:
-    # Plotly stays optional for CLI/API startup. Missing visualization capability
-    # fails this worker attempt explicitly, before the result is published.
-    try:
-        # Plotly's offline bundle helper does not ship a typed signature.
-        from plotly.offline import get_plotlyjs  # type: ignore[import-untyped]
-    except ImportError:
-        raise RegistryError("The analysis worker requires the visualization extra.") from None
-
-    plotly_js = get_plotlyjs()
-    plotly_version = version("plotly")
-    if "</script" in plotly_js.lower():
-        raise ObjectIntegrityError("embedded plotting runtime contains an unsafe HTML delimiter")
-    return plotly_js.encode("utf-8"), plotly_version, _hash_source(plotly_js)
-
-
 def render_snapshot_report(
     export: ExportV2, result: AnalysisResult | bytes, *, result_sha256: str
 ) -> RenderedReport:
@@ -265,7 +237,7 @@ def render_snapshot_report(
     sequences = document.pop("sequences")
     for sequence in sequences:
         _compact_intervals(sequence)
-    return _render_report(export, verified, result_sha256, document, _json_value(sequences))
+    return _render_report(export, verified, result_sha256, document, json_fragment(sequences))
 
 
 def render_computed_report(
@@ -279,25 +251,14 @@ def render_computed_report(
     )
 
 
-def _render_report(
+def _report_payload(
     export: ExportV2,
     result: AnalysisResult,
     result_sha256: str,
     header: Mapping[str, object],
     sequences: bytes,
-) -> RenderedReport:
-    plotly_js, plotly_version, plotly_hash = _plotly_runtime()
-    template = report_assets("analysis-report.html")
-    css = report_assets("report-theme.css", "analysis-report.css")
-    script = report_assets(
-        "report-theme.js",
-        "plot-colors.js",
-        "instrument-timeline.js",
-        "report-time.js",
-        "trend-pauses.js",
-        "preview-plots.js",
-        "analysis-report.js",
-    )
+    plotly_version: str,
+) -> bytes:
     # Row order is part of the export digest. Use instrument indexes so long
     # identifiers are not repeated in every observation of a multi-instrument run.
     fields = tuple(name for name in ExportObservation.model_fields if name != "instrument_id")
@@ -315,47 +276,55 @@ def _render_report(
         report_trend_pauses(rows, sequence.intervals, result.analysis)
         for rows, sequence in zip(instrument_rows, result.sequences, strict=True)
     ]
-    payload = _script_json(
-        _object_with_array(
-            {
-                "export": export.model_dump(mode="json", exclude={"observations"}),
-                "result": header,
-                "last_bin_fraction": float(export.time_grid.last_bin_fraction),
-                "observation_fields": fields,
-                "observations": observations,
-                "report": {
-                    "renderer_version": REPORT_RENDERER_VERSION,
-                    "plotly_version": plotly_version,
-                    "result_sha256": result_sha256,
-                    "trend_pauses": trend_pauses,
-                    "selection": "whole requested completed snapshot",
-                },
+    parts = _object_with_array(
+        {
+            "export": export.model_dump(mode="json", exclude={"observations"}),
+            "result": header,
+            "last_bin_fraction": float(export.time_grid.last_bin_fraction),
+            "observation_fields": fields,
+            "observations": observations,
+            "report": {
+                "renderer_version": REPORT_RENDERER_VERSION,
+                "plotly_version": plotly_version,
+                "result_sha256": result_sha256,
+                "trend_pauses": trend_pauses,
+                "selection": "whole requested completed snapshot",
             },
-            "sequences",
-            sequences,
-        )
-        + b"\n"
+        },
+        "sequences",
+        sequences,
     )
-    csp = (
-        "default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; "
-        "img-src data: blob:; style-src 'unsafe-inline'; script-src "
-        + " ".join((plotly_hash, _hash_source(payload), _hash_source(script)))
+    return b"".join((*parts, b"\n"))
+
+
+def _render_report(
+    export: ExportV2,
+    result: AnalysisResult,
+    result_sha256: str,
+    header: Mapping[str, object],
+    sequences: bytes,
+) -> RenderedReport:
+    runtime = plotly_runtime()
+    css = report_assets("report-theme.css", "analysis-report.css")
+    script = report_assets(
+        "report-theme.js",
+        "plot-colors.js",
+        "instrument-timeline.js",
+        "report-time.js",
+        "trend-pauses.js",
+        "preview-plots.js",
+        "analysis-report.js",
     )
-    replacements = {
-        "@@LICENSES@@": license_notices(include_plotly=True),
-        "@@CSP@@": html.escape(csp, quote=True),
-        "@@CSS@@": css,
-        "@@TITLE@@": html.escape(str(result.analysis_id)),
-        "@@PAYLOAD@@": payload,
-        "@@SCRIPT@@": script,
-        "@@INTERVALS@@": _interval_table(result),
-        "@@PROVENANCE@@": _provenance(export, result, result_sha256),
-    }
-    # Substitute once: user identifiers may themselves contain template tokens.
-    # Replacing sequentially could otherwise corrupt JSON or inject later assets.
-    assets = {key.encode("ascii"): value.encode("utf-8") for key, value in replacements.items()}
-    assets[b"@@PLOTLY@@"] = plotly_js
-    rendered = re.sub(rb"@@[A-Z_]+@@", lambda match: assets[match[0]], template.encode("utf-8"))
-    if len(rendered) > MAX_REPORT_BYTES:
-        raise ObjectCapacityError("the complete offline report exceeds its 16 MiB object limit")
-    return RenderedReport(rendered, REPORT_RENDERER_VERSION, plotly_version)
+    rendered = render_document(
+        "analysis-report.html",
+        payload=_report_payload(export, result, result_sha256, header, sequences, runtime.version),
+        script=script,
+        css=css,
+        sections={
+            "@@TITLE@@": html.escape(str(result.analysis_id)),
+            "@@INTERVALS@@": _interval_table(result),
+            "@@PROVENANCE@@": _provenance(export, result, result_sha256),
+        },
+        plotly=runtime,
+    )
+    return RenderedReport(rendered, REPORT_RENDERER_VERSION, runtime.version)
