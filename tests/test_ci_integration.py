@@ -10,7 +10,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts/ci/check.sh"
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="the CI entry point uses POSIX sh")
 
 
-@pytest.mark.parametrize("failure", ["mypy", "queue-test", "service", "ml", None])
+@pytest.mark.parametrize("failure", ["mypy", "queue-test", "service", "ml", "playwright", None])
 def test_parallel_checks_gate_the_full_suite(tmp_path: Path, failure: str | None) -> None:
     for command in ("uv", "npm", "node"):
         stub = tmp_path / command
@@ -35,6 +35,7 @@ esac
             "PGDUMP_BIN": "true",
             "PGRESTORE_BIN": "true",
             "REGIMEX_TEST_DATABASE_DSN": "unused",
+            "REGIMEX_TEST_INSTALL_CHROMIUM": "1",
             "REGIMEX_TEST_WORKERS": "auto",
         },
         timeout=10,
@@ -42,6 +43,7 @@ esac
     commands = calls.read_text()
     assert "mypy" in commands
     assert "queue-test" in commands
+    assert commands.count("playwright install --with-deps --no-shell chromium") == 1
     if failure:
         assert failure in commands
         assert result.returncode != 0

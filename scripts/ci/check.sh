@@ -62,6 +62,7 @@ assert np.arange(3).sum() == 3
 print(f"NumPy {np.__version__}, scikit-learn {sklearn.__version__}, PyTorch {torch.__version__}")
 PYTHON
         collecting=
+        installing=
         if [ "$#" -eq 0 ]; then
             work=$(mktemp -d)
             trap 'rm -rf -- "$work"' EXIT
@@ -71,11 +72,17 @@ PYTHON
             else
                 check_isolated_extras
             fi
+            if [ "${REGIMEX_TEST_INSTALL_CHROMIUM:-0}" = 1 ]; then
+                uv run --no-sync playwright install --with-deps --no-shell chromium &
+                installing=$!
+            fi
         fi
-        # Always join the isolated checks before cleaning up their log, even if mypy fails.
+        # Join every prerequisite even if another failed. Only CI installs system packages.
         status=0
         uv run --no-sync mypy || status=$?
-        if [ -n "$collecting" ]; then wait "$collecting"; fi
+        for pid in "$collecting" "$installing"; do
+            if [ -n "$pid" ]; then wait "$pid" || status=$?; fi
+        done
         if [ "$status" -ne 0 ]; then exit "$status"; fi
 
         # Exercise the production modules in the complete browser suite. A

@@ -124,6 +124,9 @@ container and Lean jobs from the changed files. Release branches run the full
 suite. A plain push to a topic branch can be checked locally or with
 **Actions → CI → Run workflow**. Leave **full checks** selected for a release
 candidate. Use the aggregate **CI result** job as the required branch check.
+On a release branch, the summary compares each successful job with the
+corresponding job on the previous tagged release. These wall times overlap
+and can vary with the runner. They do not determine whether CI passes.
 
 On a push to `main`, CI always checks documentation and any changed workflows.
 The first attempt can reuse the other selected jobs if they all passed in
@@ -153,7 +156,8 @@ The fast and full integration suites need Node.js 24, npm and uv. The full
 run checks that pytest can collect tests with `queue-test`, `service` and
 `ml` installed separately. It then builds the workspace with the locked
 dependencies in `deploy/web/` and runs the suite once with all extras,
-using Chromium for the bundled sections. A targeted test
+using Chromium for the bundled sections. On hosted runners, Chromium installs
+alongside the type and dependency checks. A targeted test
 uses the source modules unless `REGIMEX_TEST_WEB_BUNDLE` points to a directory
 made by `build.mjs`.
 

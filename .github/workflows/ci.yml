@@ -110,8 +110,8 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
-          enable-cache: true
-          cache-suffix: scientific
+          # Uploading the unpacked ML wheels costs more than a clean locked sync.
+          enable-cache: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
@@ -123,12 +123,11 @@ jobs:
             sudo apt-get install --no-install-recommends --yes postgresql-client-16
           fi
           dpkg-query -L postgresql-client-16 | sed -n 's|^\(.*\)/pg_dump$|\1|p' >> "$GITHUB_PATH"
-      - name: Install Chromium and its system libraries
-        run: uv run --locked --group browser-test playwright install --with-deps --no-shell chromium
       - name: Run type, PostgreSQL, HTTPS S3 and browser checks
         env:
           REGIMEX_TEST_DATABASE_DSN: postgresql://regimex:regimex-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/regimex_test
           REGIMEX_TEST_DATABASE_CLONES: '1'
+          REGIMEX_TEST_INSTALL_CHROMIUM: '1'
           REGIMEX_TEST_WORKERS: auto
         run: sh scripts/ci/check.sh integration
 
@@ -157,6 +156,9 @@ jobs:
     name: CI result
     if: always()
     needs: [changes, python, scientific, service-container, proofs]
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -175,3 +177,17 @@ jobs:
               *) echo "::error::$job selection and result disagree (${!job})"; exit 1 ;;
             esac
           done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: history
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare full job durations with the previous release
+        if: steps.history.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/report_timings.py >> "$GITHUB_STEP_SUMMARY"
