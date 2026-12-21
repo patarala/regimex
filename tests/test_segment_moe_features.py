@@ -150,11 +150,73 @@ def test_moe_partition_uses_coverage_rule_of_its_bundle() -> None:
         assert segment_features(rows, config, version=version)[0].tolist() == [[0, 200]]
 
 
-def test_moe_uses_the_forest_partition_at_the_profile_penalty() -> None:
+def test_carried_closes_do_not_extend_a_measured_trend() -> None:
+    from test_segmentation import experiment
+
+    from regimex.backends.segment_moe_features import SegmentFeatureVersion, segment_features
+    from regimex.backends.segment_moe_layout import NEIGHBOR_RADIUS
+    from regimex.directions import AnalysisConfig
+
+    trades = (6, 8, 17, 26, 32)
+    last = np.maximum.accumulate([t if t in trades else 0 for t in range(48)])
+    rows = experiment(
+        (100 * np.exp(0.001 * last)).tolist(), [int(t in trades) for t in range(48)]
+    ).observations
+    config = AnalysisConfig()
+    spans, contexts, blocks = segment_features(rows, config)
+    assert spans.tolist() == [[0, 48]]
+    # The five trades are collinear over 26 steps. The other 43 closes still
+    # count towards availability and price changes at fixed lags.
+    np.testing.assert_allclose(contexts[0, NEIGHBOR_RADIUS], [2.6, 1, 2.6, 1])
+    _, previous, old_blocks = segment_features(
+        rows, config, version=SegmentFeatureVersion.PENALIZED_SHIFT
+    )
+    np.testing.assert_array_equal(blocks, old_blocks)
+    np.testing.assert_allclose(
+        previous[0, NEIGHBOR_RADIUS], [4.358582, 0.95214385, 3.8558674, 0.9357338]
+    )
+
+
+def test_sparse_reversals_keep_time_and_assign_a_tied_cut_to_the_earliest_step() -> None:
+    from test_segmentation import experiment
+
+    from regimex.backends.segment_moe_features import segment_features
+    from regimex.directions import AnalysisConfig
+
+    steps = np.arange(321)
+    log_prices = np.interp(steps, [0, 69, 221, 320], [0, 0.069, -0.235, 0.062])
+    log_prices[69:221] += 0.02
+    trades = steps % 6 == 0
+    trades[[69, 70, 221, 222]] = True
+    last = np.maximum.accumulate(np.where(trades, steps, 0))
+    rows = experiment(
+        (100 * np.exp(log_prices[last])).tolist(), trades.astype(int).tolist()
+    ).observations
+    spans, _, _ = segment_features(rows, AnalysisConfig())
+    # Trades at 66 and 216 are followed by carried prices until each turn.
+    # The intervening steps are tied and stay on the original timeline.
+    assert spans.tolist() == [[0, 67], [67, 217], [217, 321]]
+
+
+def test_current_layout_requires_enough_independent_prices_in_each_piece() -> None:
+    from test_segmentation import experiment
+
+    from regimex.backends.segment_moe_features import segment_features
+    from regimex.directions import AnalysisConfig
+
+    prices = [100.0] * 16 + [101.0] * 16 + [104.0] * 16
+    rows = experiment(prices, [int(t % 16 == 0) for t in range(48)]).observations
+    spans, contexts, blocks = segment_features(rows, AnalysisConfig(min_duration=16))
+    assert spans.tolist() == [[0, len(prices)]]
+    assert not contexts.any()
+    assert not blocks.any()
+
+
+def test_layout_1_6_uses_the_forest_partition_at_the_profile_penalty() -> None:
     from test_segmentation import experiment
 
     from regimex.backends import multiscale_segments
-    from regimex.backends.segment_moe_features import segment_features
+    from regimex.backends.segment_moe_features import SegmentFeatureVersion, segment_features
     from regimex.directions import AnalysisConfig
 
     returns = np.random.default_rng(491).normal(0, 0.003, 241)
@@ -166,7 +228,7 @@ def test_moe_uses_the_forest_partition_at_the_profile_penalty() -> None:
         column = multiscale_segments.FEATURE_NAMES.index(f"scale_{scale}_line_movement")
         cuts.append((1 + np.flatnonzero(np.diff(forest[:, column]))).tolist())
     assert cuts[0] != cuts[1] != cuts[2]
-    spans, _, _ = segment_features(rows, config)
+    spans, _, _ = segment_features(rows, config, version=SegmentFeatureVersion.PENALIZED_SHIFT)
     np.testing.assert_array_equal(spans[:, 0], [0, *cuts[1]])
     np.testing.assert_array_equal(spans[:, 1], [*cuts[1], len(rows)])
 

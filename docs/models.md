@@ -297,11 +297,24 @@ missing steps. The gate follows the
 mixture-of-experts principle described by [Jacobs et al. (1991)](https://www.cs.toronto.edu/~hinton/absps/jjnh91.html).
 The segment features and the two expert designs are specific to Regimex.
 
+New fits (`segment-moe/1.7`) choose segment boundaries on the original step
+grid by minimizing line-fit error plus a penalty per split. A carried close
+counts toward coverage and fixed-lag returns. When a step is known to have
+no execution, the experts omit that price from the line fit. They measure
+movement from the first to the last price used in the fit, keeping the time
+between them. For example, prices at steps 6 and 32 are 26 steps apart even
+if there were only three other trades in between.
+
+The boundary search uses the same price-only calculation as the automatic
+labeler. It reads no saved labels or reference boundaries. Check
+[known-direction scores](quality.md#find-the-score-for-a-model) separately
+to see how well the model follows trends specified by the generator.
+
 For each segment, the experts get the slope and goodness of fit of a single
 line and a second estimate that allows a change in price level. Starting with
 feature layout `segment-moe/1.6`, the second estimate uses a separate intercept
 only when the reduction in squared error exceeds `3 log(n) × SSE / n`. Here
-`n` counts observed prices and `SSE` is the residual sum of squares with the
+`n` counts prices used in the fit and `SSE` is the residual sum of squares with the
 extra intercept. This keeps small fluctuations from reversing the fitted
 trend. After choosing a split, the extractor recenters prices on each side so
 a large level change cannot overwhelm a small slope. Loaded bundles select
@@ -351,8 +364,8 @@ intervals with the same direction. A randomized regression forest learns to
 predict those scores from price changes and the two branches' confidence and
 disagreement. Each calibration group contributes equal total weight.
 
-New fits use `routed-temporal-segment/1.3`. Its segment branch uses the same
-cuts and execution evidence as Segment MoE. Since version 1.1 the router
+New fits use `routed-temporal-segment/1.3`. Its segment branch uses the
+partition and price measurements from `segment-moe/1.5`. Since version 1.1 the router
 computes relative log-price changes directly so changing price units preserves
 small movements near its threshold. Bundles with version `1.0`, including
 historical portable imports, retain their original differences of log prices.

@@ -1,6 +1,6 @@
 """Compute Segment MoE features on observed price blocks, on the original time grid."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from enum import StrEnum
 from itertools import pairwise
 from typing import Self
@@ -26,6 +26,7 @@ from regimex.backends.segment_moe_layout import (
 )
 from regimex.contracts import Observation
 from regimex.directions import AnalysisConfig
+from regimex.trend_partition import Partition, partition_trend
 
 type Float32Array = NDArray[np.float32]
 
@@ -38,6 +39,7 @@ class SegmentFeatureVersion(StrEnum):
     BLOCK_GRID = "segment-moe/1.4"
     EXECUTION_SUPPORT = "segment-moe/1.5"
     PENALIZED_SHIFT = "segment-moe/1.6"
+    EXECUTION_GRID = "segment-moe/1.7"
 
     @property
     def partition_policy(self) -> PartitionPolicy:
@@ -58,7 +60,7 @@ class SegmentFeatureVersion(StrEnum):
             raise ValueError(f"unsupported Segment MoE feature layout {value!r}") from exc
 
 
-CURRENT_SEGMENT_FEATURES = SegmentFeatureVersion.PENALIZED_SHIFT
+CURRENT_SEGMENT_FEATURES = SegmentFeatureVersion.EXECUTION_GRID
 
 
 def _block_evidence(values: Floats, version: SegmentFeatureVersion) -> Float32Array:
@@ -112,16 +114,39 @@ def segment_features(
     return segment_features_from_blocks(prices, config, version=version)
 
 
-def segment_features_from_blocks(
+def _execution_pieces(
+    block: PriceBlock, config: AnalysisConfig
+) -> tuple[Partition, Float32Array, Float32Array]:
+    prices = block.prices
+    coverage = np.isfinite(prices)
+    measured = prices
+    if block.no_executions and b"\x01" in block.no_executions:
+        measured = np.where(np.frombuffer(block.no_executions, dtype=np.bool_), np.nan, prices)
+    if np.count_nonzero(np.isfinite(measured)) < config.minimum_observations:
+        return (
+            [(0, len(prices))],
+            np.zeros((1, SEGMENT_FEATURE_COUNT), dtype=np.float32),
+            np.zeros(BLOCK_FEATURE_COUNT, dtype=np.float32),
+        )
+    # A carried close contributes to coverage and fixed-lag returns. Only
+    # independent price observations can support a new line or change its slope.
+    spans = partition_trend(measured, config, price_coverage=coverage)
+    fits = np.asarray(
+        [piece_evidence(measured[a:b], penalize_shift=True, measured_span=True) for a, b in spans],
+        dtype=np.float32,
+    )
+    return spans, fits, _block_evidence(prices, SegmentFeatureVersion.EXECUTION_GRID)
+
+
+def _fitted_blocks(
     price_series: Iterable[PriceBlock],
     config: AnalysisConfig,
-    *,
-    version: SegmentFeatureVersion | str = CURRENT_SEGMENT_FEATURES,
-) -> tuple[NDArray[np.int64], Float32Array, Float32Array]:
-    version = SegmentFeatureVersion(version)
-    spans = []
-    contexts = []
-    blocks = []
+    version: SegmentFeatureVersion,
+) -> Iterator[tuple[int, Partition, Float32Array, Float32Array]]:
+    if version == SegmentFeatureVersion.EXECUTION_GRID:
+        for block in price_series:
+            yield block.start, *_execution_pieces(block, config)
+        return
     penalize_shift = version == SegmentFeatureVersion.PENALIZED_SHIFT
     require_prints = penalize_shift or version == SegmentFeatureVersion.EXECUTION_SUPPORT
     profiles = profile_blocks(price_series, config, require_prints=require_prints)
@@ -133,14 +158,29 @@ def segment_features_from_blocks(
             noise,
             policy=version.partition_policy,
         )
-        pieces = np.array(
-            [piece_evidence(prices[a:b], penalize_shift=penalize_shift) for a, b in pairwise(cuts)],
+        spans = list(pairwise(cuts))
+        fits = np.array(
+            [piece_evidence(prices[a:b], penalize_shift=penalize_shift) for a, b in spans],
             np.float32,
         )
+        yield start, spans, fits, _block_evidence(prices, version)
+
+
+def segment_features_from_blocks(
+    price_series: Iterable[PriceBlock],
+    config: AnalysisConfig,
+    *,
+    version: SegmentFeatureVersion | str = CURRENT_SEGMENT_FEATURES,
+) -> tuple[NDArray[np.int64], Float32Array, Float32Array]:
+    spans = []
+    contexts = []
+    blocks = []
+    for start, intervals, fits, block in _fitted_blocks(
+        price_series, config, SegmentFeatureVersion(version)
+    ):
         # Reset the window at each availability boundary.
-        neighbors = np.pad(pieces, ((NEIGHBOR_RADIUS, NEIGHBOR_RADIUS), (0, 0)))
-        block = _block_evidence(prices, version)
-        for index, (left, right) in enumerate(pairwise(cuts)):
+        neighbors = np.pad(fits, ((NEIGHBOR_RADIUS, NEIGHBOR_RADIUS), (0, 0)))
+        for index, (left, right) in enumerate(intervals):
             spans.append((start + left, start + right))
             contexts.append(neighbors[index : index + CONTEXT_LENGTH])
             blocks.append(block)

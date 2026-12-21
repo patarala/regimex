@@ -142,7 +142,7 @@ def _describe_fit(spread: float, covariance: float, variation: float) -> tuple[f
 
 
 def piece_evidence(
-    values: Floats, *, penalize_shift: bool = False
+    values: Floats, *, penalize_shift: bool = False, measured_span: bool = False
 ) -> tuple[float, float, float, float]:
     """Fit a common slope on either side of a possible price-level change."""
     steps = np.flatnonzero(np.isfinite(values))
@@ -150,7 +150,14 @@ def piece_evidence(
     if len(y) < 2:
         return 0.0, 0.0, 0.0, 0.0
     x = steps.astype(float)
-    x = (x - x.mean()) / (len(values) - 1)
+    if measured_span:
+        # A leading or trailing pause is outside the fitted movement. Internal
+        # gaps still contribute their full duration between measured prices.
+        x -= x[0]
+        width = x[-1]
+    else:
+        width = len(values) - 1
+    x = (x - x.mean()) / width
     if penalize_shift and len(y) >= 4:
         center_level(y)
     else:

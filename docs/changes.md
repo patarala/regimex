@@ -29,6 +29,11 @@ A consistent slope within three price levels can now rule out a trend caused
 by the two shifts between them. Saved preparations retain their policy.
 Use the same validation references when comparing models.
 
+New [Segment MoE](models.md#segment-moe) fits use `segment-moe/1.7`. They
+search the full step grid and exclude known trading pauses from fitted
+slopes. Retrain to use the new features. Loading an existing bundle keeps
+its original layout.
+
 Segment MoE keeps uniform label weighting by default. Choose
 [**Stability**](models.md#segment-moe) to reduce the influence of sensitive
 automatic labels during training. For local comparisons, use
