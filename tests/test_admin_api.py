@@ -348,6 +348,17 @@ def test_openapi_matches_intake_modes_and_delegated_operations(
     monkeypatch.setenv("REGIMEX_WORK_ROOT", str(tmp_path / "work"))
     schema = configured_app().openapi()
     paths = schema["paths"]
+    group = paths["/api/v1/training-groups/{group_id}"]
+    assert set(group) == {"put", "get"}
+    for endpoint, model, minimum in (
+        (group["put"], "TrainingGroupRequest", 2),
+        (paths["/api/v1/training-estimates"]["post"], "TrainingEstimateRequest", 1),
+    ):
+        body = endpoint["requestBody"]["content"]["application/json"]["schema"]
+        assert body == {"$ref": f"#/components/schemas/{model}"}
+        runs = schema["components"]["schemas"][model]["properties"]["runs"]
+        assert runs["minItems"] == minimum and runs["maxItems"] == 8
+        assert runs["items"] == {"$ref": "#/components/schemas/TrainingRunRequest"}
     publication = schema["components"]["schemas"]["PublicationRequest"]
     assert {tuple(choice["required"]) for choice in publication["oneOf"]} == {
         ("evaluation_run_id",),

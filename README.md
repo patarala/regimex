@@ -26,6 +26,7 @@ A successful check prints `Valid snapshot: snapshot-1`.
 
 - [Analyze an experiment and read its report](docs/usage.md)
 - [Train, evaluate and publish a model](docs/training.md)
+- [Compare models offline and resume interrupted experiments](docs/cli.md#compare-models-offline)
 - [Connect a simulator](docs/integration.md)
 - [Deploy across application nodes](docs/multi-host.md)
 - [Version-specific upgrade steps](docs/changes.md)

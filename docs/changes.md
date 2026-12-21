@@ -6,6 +6,29 @@ and the API contract version in `info.version`.
 Follow the [deployment procedure](deployment.md#upgrade-an-existing-deployment)
 for backups, migrations and worker restarts.
 
+## From 0.9.1 to 0.10.0
+
+Use the [coordinated upgrade](deployment.md#upgrade-an-existing-deployment).
+Drain jobs, stop writers and take a backup with 0.9.1. Run migration
+`0022_training_recovery` once before starting the 0.10.0 API and workers.
+Update the operator image too. The new table holds the latest recovery
+checkpoint for each unfinished neural fit. Existing runs, labels and model
+bundles stay unchanged. To roll back, [restore the backup](storage.md#backup-and-restore)
+with 0.9.1.
+
+API contract 1.3 adds `PUT` and `GET /api/v1/training-groups/{group_id}`
+and `POST /api/v1/training-estimates`. Reload open tabs to use the new
+controls. In **Training**, open a previous run, choose **Reuse settings**,
+then [add a second configuration](training.md#compare-several-configurations).
+Check that both runs appear in the group. New validation reports can include
+[interval comparisons](training.md#read-a-run) on the original price series.
+Older reports keep their recorded metrics.
+
+Segment MoE keeps uniform label weighting by default. Choose
+[**Stability**](models.md#segment-moe) to reduce the influence of sensitive
+automatic labels during training. For local comparisons, use
+[`regimex experiment`](cli.md#compare-models-offline).
+
 ## From 0.9.0 to 0.9.1
 
 [Update the API](deployment.md#update-individual-components), then reload open
