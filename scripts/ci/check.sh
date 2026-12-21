@@ -18,6 +18,19 @@ check_isolated_extras() {
     check_collection --extra ml
 }
 
+check_scientific_imports() {
+    uv run --no-sync python - <<'PYTHON'
+import numpy as np
+import sklearn
+import torch
+
+assert torch.version.cuda is None
+assert torch.ones(2, device="cpu").sum().item() == 2
+assert np.arange(3).sum() == 3
+print(f"NumPy {np.__version__}, scikit-learn {sklearn.__version__}, PyTorch {torch.__version__}")
+PYTHON
+}
+
 case "${1:-}" in
     fast)
         command -v node >/dev/null || { echo "Install Node.js 24 and put node on PATH." >&2; exit 1; }
@@ -43,43 +56,43 @@ case "${1:-}" in
         venv/bin/python -I -m regimex --version
         venv/bin/python -I "$source_root/scripts/ci/check_wheel.py"
         ;;
-    integration)
-        : "${REGIMEX_TEST_DATABASE_DSN:?Set REGIMEX_TEST_DATABASE_DSN to a disposable PostgreSQL database}"
+    integration|backend|browser)
+        suite=$1
         shift
+        if [ "$suite" != integration ] && [ "$#" -ne 0 ]; then
+            echo "For targeted tests use: sh scripts/ci/check.sh integration [pytest arguments ...]" >&2
+            exit 2
+        fi
+        : "${REGIMEX_TEST_DATABASE_DSN:?Set REGIMEX_TEST_DATABASE_DSN to a disposable PostgreSQL database}"
         export UV_PROJECT_ENVIRONMENT=${UV_PROJECT_ENVIRONMENT:-"$PWD/var/ci/integration-venv"}
         for client in "${PGDUMP_BIN:-pg_dump}" "${PGRESTORE_BIN:-pg_restore}"; do
             command -v "$client" >/dev/null || { echo "Missing PostgreSQL client: $client" >&2; exit 1; }
         done
         uv sync --locked --all-extras --all-groups
-        uv run --no-sync python - <<'PYTHON'
-import numpy as np
-import sklearn
-import torch
-
-assert torch.version.cuda is None
-assert torch.ones(2, device="cpu").sum().item() == 2
-assert np.arange(3).sum() == 3
-print(f"NumPy {np.__version__}, scikit-learn {sklearn.__version__}, PyTorch {torch.__version__}")
-PYTHON
         collecting=
         installing=
         if [ "$#" -eq 0 ]; then
             work=$(mktemp -d)
             trap 'rm -rf -- "$work"' EXIT
-            if [ "${REGIMEX_TEST_WORKERS:-}" = auto ]; then
-                check_isolated_extras &
-                collecting=$!
-            else
-                check_isolated_extras
+            if [ "$suite" != browser ]; then
+                if [ "${REGIMEX_TEST_WORKERS:-}" = auto ]; then
+                    check_isolated_extras &
+                    collecting=$!
+                else
+                    check_isolated_extras
+                fi
             fi
-            if [ "${REGIMEX_TEST_INSTALL_CHROMIUM:-0}" = 1 ]; then
+            if [ "$suite" != backend ] && [ "${REGIMEX_TEST_INSTALL_CHROMIUM:-0}" = 1 ]; then
                 uv run --no-sync playwright install --with-deps --no-shell chromium &
                 installing=$!
             fi
         fi
         # Join every prerequisite even if another failed. Only CI installs system packages.
         status=0
-        uv run --no-sync mypy || status=$?
+        if [ "$suite" != browser ]; then
+            check_scientific_imports || status=$?
+            uv run --no-sync mypy || status=$?
+        fi
         for pid in "$collecting" "$installing"; do
             if [ -n "$pid" ]; then wait "$pid" || status=$?; fi
         done
@@ -88,11 +101,17 @@ PYTHON
         # Exercise the production modules in the complete browser suite. A
         # targeted test can use the editable sources without running npm.
         if [ "$#" -eq 0 ]; then
-            cp deploy/web/build.mjs deploy/web/package*.json "$work/"
-            npm ci --prefix "$work" --include=dev --omit=optional --ignore-scripts --no-audit --no-fund
-            node "$work/build.mjs" src/regimex/web "$work/bundle"
-            export REGIMEX_TEST_WEB_BUNDLE="$work/bundle"
+            if [ "$suite" != backend ]; then
+                cp deploy/web/build.mjs deploy/web/package*.json "$work/"
+                npm ci --prefix "$work" --include=dev --omit=optional --ignore-scripts --no-audit --no-fund
+                node "$work/build.mjs" src/regimex/web "$work/bundle"
+                export REGIMEX_TEST_WEB_BUNDLE="$work/bundle"
+            fi
             set -- --durations=15 --durations-min=1
+            case "$suite" in
+                browser) set -- "$@" tests/browser ;;
+                backend) set -- "$@" --ignore=tests/browser ;;
+            esac
             if [ -n "${REGIMEX_TEST_WORKERS:-}" ]; then
                 # Each worker can start its own model process and browser.
                 if [ "$REGIMEX_TEST_WORKERS" = auto ]; then
@@ -112,7 +131,7 @@ PYTHON
             "$@"
         ;;
     *)
-        echo "Usage: sh scripts/ci/check.sh fast | integration [pytest arguments ...]" >&2
+        echo "Usage: sh scripts/ci/check.sh fast | integration [pytest arguments ...] | backend | browser" >&2
         exit 2
         ;;
 esac

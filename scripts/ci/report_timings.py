@@ -8,6 +8,9 @@ from typing import Any
 
 from select_checks import JOBS, api
 
+ELAPSED = "Elapsed time across checks"
+RUNNER_TIME = "Combined job time"
+
 
 def previous_release() -> tuple[str, int, int] | None:
     def git(*args: str) -> str:
@@ -27,6 +30,7 @@ def previous_release() -> tuple[str, int, int] | None:
 
 def seconds(jobs: list[dict[str, Any]]) -> dict[str, int]:
     times: dict[str, int] = {}
+    starts, stops = [], []
     for job in jobs:
         name = job["name"]
         if name not in JOBS.values() or job["conclusion"] != "success":
@@ -36,6 +40,12 @@ def seconds(jobs: list[dict[str, Any]]) -> dict[str, int]:
         if start.tzinfo is None or stop.tzinfo is None or start >= stop or name in times:
             raise ValueError(f"Unusable job timing for {name}")
         times[name] = round((stop - start).total_seconds())
+        starts.append(start)
+        stops.append(stop)
+    if len(times) == len(JOBS):
+        # A partial rerun may have only the previously failed jobs.
+        times[RUNNER_TIME] = sum(times.values())
+        times[ELAPSED] = round((max(stops) - min(starts)).total_seconds())
     return times
 
 
@@ -55,12 +65,17 @@ def report() -> None:
     print()
     print("Job | Previous | Current | Change")
     print("---|---:|---:|---:")
-    for name in JOBS.values():
+    for name in (ELAPSED, RUNNER_TIME, *JOBS.values()):
         if name in baseline and name in current:
             before, after = baseline[name], current[name]
             print(f"{name} | {before}s | {after}s | {after - before:+d}s")
     print()
-    print("Only jobs completed successfully in both attempts are shown. Jobs can overlap.")
+    print("Only checks completed successfully in both attempts are shown.")
+    if ELAPSED in baseline and ELAPSED in current:
+        print(
+            "Elapsed time runs from the first check's start to the last finish. "
+            "Combined time adds each job's duration, including overlaps."
+        )
 
 
 if __name__ == "__main__":

@@ -71,30 +71,11 @@ jobs:
     needs: changes
     if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
-        with:
-          enable-cache: true
-          cache-suffix: core
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          package-manager-cache: false
-      - run: sh scripts/ci/check.sh fast
-
-  scientific:
-    name: Scientific and PostgreSQL service checks
-    needs: changes
-    if: needs.changes.outputs.integration == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    services:
+    timeout-minutes: 30
+    services: &test-services
       postgres:
-        image: postgres:16.15-bookworm@sha256:d81f7b51697014367236d07ec58b54153fc28f828b72bf247fe5c7487520bcb0
+        # A quick run only builds and tests the minimal package.
+        image: ${{ needs.changes.outputs.integration == 'true' && 'postgres:16.15-bookworm@sha256:d81f7b51697014367236d07ec58b54153fc28f828b72bf247fe5c7487520bcb0' || '' }}
         env:
           POSTGRES_USER: regimex
           POSTGRES_PASSWORD: regimex-ci
@@ -110,26 +91,54 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
-          # Uploading the unpacked ML wheels costs more than a clean locked sync.
-          enable-cache: false
+          enable-cache: ${{ needs.changes.outputs.integration != 'true' }}
+          cache-suffix: core
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Install the matching PostgreSQL clients
+      - run: sh scripts/ci/check.sh fast
+      - &postgres-clients
+        name: Install the matching PostgreSQL clients
+        if: needs.changes.outputs.integration == 'true'
         run: |
           if ! dpkg-query -L postgresql-client-16 > /dev/null; then
             sudo apt-get update -qq
             sudo apt-get install --no-install-recommends --yes postgresql-client-16
           fi
           dpkg-query -L postgresql-client-16 | sed -n 's|^\(.*\)/pg_dump$|\1|p' >> "$GITHUB_PATH"
-      - name: Run type, PostgreSQL, HTTPS S3 and browser checks
-        env:
+      - name: Test the bundled workspace and offline reports in Chromium
+        if: needs.changes.outputs.integration == 'true'
+        env: &test-environment
           REGIMEX_TEST_DATABASE_DSN: postgresql://regimex:regimex-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/regimex_test
           REGIMEX_TEST_DATABASE_CLONES: '1'
           REGIMEX_TEST_INSTALL_CHROMIUM: '1'
           REGIMEX_TEST_WORKERS: auto
-        run: sh scripts/ci/check.sh integration
+        run: sh scripts/ci/check.sh browser
+
+  scientific:
+    name: Scientific and PostgreSQL service checks
+    needs: changes
+    if: needs.changes.outputs.integration == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services: *test-services
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          # Uploading the unpacked ML wheels costs more than a clean locked sync.
+          enable-cache: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - *postgres-clients
+      - name: Run type, scientific, PostgreSQL and HTTPS S3 checks
+        env: *test-environment
+        run: sh scripts/ci/check.sh backend
 
   service-container:
     name: Compose backup and restore
@@ -171,6 +180,8 @@ jobs:
           PROOFS: ${{ needs.changes.outputs.proofs }}:${{ needs.proofs.result }}
         run: |
           test "$CHANGES" = success
+          # A full suite includes the browser tests in the Python job.
+          if [ "$SCIENTIFIC" = true:success ]; then test "$PYTHON" = true:success; fi
           for job in PYTHON SCIENTIFIC CONTAINER PROOFS; do
             case "${!job}" in
               true:success|false:skipped) ;;

@@ -58,7 +58,7 @@ tests and downstream jobs.
 | Model features, training or inference | Run the affected backend tests, e.g. `uv run --locked --extra ml pytest tests/test_adaptive_backend.py`. The baseline and TCN suites are `tests/test_baseline_backend.py` and `tests/test_tcn_backend.py`. For update-based TCN training, include `tests/test_fixed_update_tcn.py`. |
 | Interval decoding | Run `tests/test_segmentation.py` and `tests/test_deterministic_decoding.py` to check saved profiles against independent path searches. |
 | Python types, including optional dependencies | `uv run --locked --all-extras --all-groups mypy` |
-| Workspace or report controls | `node --experimental-vm-modules --test tests/*.test.cjs`. Run the affected `tests/*_browser.py` suite with Chromium to check layout, navigation or offline reports. |
+| Workspace or report controls | `node --experimental-vm-modules --test tests/*.test.cjs`. Run the affected `tests/browser/` suite with Chromium to check layout, navigation or offline reports. |
 | Analysis API or simulator export | Check the [integration contract](integration.md), `tests/test_simulator_gateway_integration.py` and the adapter in the simulator fork. For intake, polling or result changes, run `node --experimental-vm-modules --test tests/load_analysis.test.cjs` and a [k6 workload](load-testing.md#workloads) on a dedicated test instance. |
 | Workspace startup, request admission or database read pooling | Run the [concurrent workspace workload](load-testing.md#can-100-people-use-the-workspace-at-once) to check cold opens, read latency, submissions and completed results across distinct accounts. |
 | PostgreSQL, queue, backup or object storage | Use the [integration test setup](storage.md#integration-test-setup) for a disposable database, recovery tools and the HTTPS S3 fixture. |
@@ -73,7 +73,7 @@ On Linux with the browser's system libraries installed, run e.g.
 ```sh
 uv run --locked --group browser-test playwright install --no-shell chromium
 REGIMEX_REQUIRE_BROWSER_TESTS=1 uv run --locked --all-extras --group browser-test \
-  pytest tests/test_web_startup_browser.py
+  pytest tests/browser/test_web_startup_browser.py
 ```
 
 ### Check an algorithm proof
@@ -105,9 +105,9 @@ In a Chromium test, hold the first status response, navigate or change the selec
 then release the response. Repeat with a temporary failure and a retry. Check the URL,
 both selected IDs and the controls that are still usable. For owner-scoped views, try
 signing out and signing in as a different owner before the response arrives.
-[Example upload, worker and downloads](../tests/test_analysis_service_browser.py) ·
-[Comparison recovery test](../tests/test_analysis_workspace_browser.py) ·
-[Training preparation tests](../tests/test_training_preparation_browser.py)
+[Example upload, worker and downloads](../tests/browser/test_analysis_service_browser.py) ·
+[Comparison recovery test](../tests/browser/test_analysis_workspace_browser.py) ·
+[Training preparation tests](../tests/browser/test_training_preparation_browser.py)
 
 For a slow read, vary the amount of unrelated history while keeping the requested
 record fixed. In disposable PostgreSQL, compare `EXPLAIN (ANALYZE, BUFFERS)`
@@ -125,8 +125,9 @@ suite. A plain push to a topic branch can be checked locally or with
 **Actions → CI → Run workflow**. Leave **full checks** selected for a release
 candidate. Use the aggregate **CI result** job as the required branch check.
 On a release branch, the summary compares each successful job with the
-corresponding job on the previous tagged release. These wall times overlap
-and can vary with the runner. They do not determine whether CI passes.
+corresponding job on the previous tagged release. For complete runs it shows
+the elapsed time across the parallel checks and the sum of their durations.
+Both figures exclude job selection and the final status check.
 
 On a push to `main`, CI always checks documentation and any changed workflows.
 The first attempt can reuse the other selected jobs if they all passed in
@@ -156,8 +157,14 @@ The fast and full integration suites need Node.js 24, npm and uv. The full
 run checks that pytest can collect tests with `queue-test`, `service` and
 `ml` installed separately. It then builds the workspace with the locked
 dependencies in `deploy/web/` and runs the suite once with all extras,
-using Chromium for the bundled sections. On hosted runners, Chromium installs
-alongside the type and dependency checks. A targeted test
+using Chromium for the bundled sections.
+
+On GitHub the Python job runs `sh scripts/ci/check.sh browser` after packaging.
+It covers `tests/browser/`, including the live training and analysis workflows.
+The scientific job runs `sh scripts/ci/check.sh backend` on the rest of the
+suite in parallel. Each job has its own PostgreSQL and HTTPS S3 fixtures.
+Quick checks stop after the fast suite and need neither service.
+A targeted test
 uses the source modules unless `REGIMEX_TEST_WEB_BUNDLE` points to a directory
 made by `build.mjs`.
 

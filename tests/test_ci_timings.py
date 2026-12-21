@@ -63,3 +63,25 @@ def test_report_uses_tagged_push_and_only_shared_green_jobs(
     assert "owner/project/actions/runs/29/attempts/2" in summary
     assert "Scientific and PostgreSQL service checks | 420s | 345s | -75s" in summary
     assert "Compose" not in summary and "Unknown" not in summary
+    assert "Elapsed time" not in summary and "Combined job time" not in summary
+
+
+def test_parallel_checks_measure_time_waiting_and_time_on_runners_separately(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    module = runpy.run_path(str(SCRIPT))
+    jobs = [
+        {
+            "name": name,
+            "conclusion": "success",
+            "started_at": f"2026-03-04T12:00:0{i}Z",
+            "completed_at": f"2026-03-04T12:01:0{i}Z",
+        }
+        for i, name in enumerate(module["JOBS"].values())
+    ]
+    times = module["seconds"](list(reversed(jobs)))
+    assert times[module["RUNNER_TIME"]] == 60 * len(jobs)
+    assert times[module["ELAPSED"]] == 60 + len(jobs) - 1
+    with pytest.raises(ValueError, match="timing"):
+        module["seconds"]([*jobs, jobs[0]])
