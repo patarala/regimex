@@ -82,6 +82,20 @@ def command(tmp_path: Path, token_file: Path) -> list[str]:
     return ["analyze", "--output", str(tmp_path / "report.html"), "--token-file", str(token_file)]
 
 
+@pytest.fixture
+def delays(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Record the requested polling and retry delays while still yielding to the event loop."""
+    recorded: list[float] = []
+    sleep = asyncio.sleep
+
+    async def record_delay(seconds: float) -> None:
+        recorded.append(seconds)
+        await sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", record_delay)
+    return recorded
+
+
 def mock_http(
     monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx2.Request], httpx2.Response]
 ) -> None:
@@ -102,7 +116,7 @@ def test_directory_input_closes_the_file_descriptor(
 
 
 def test_submit_wait_and_save(
-    tmp_path: Path, command: list[str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, command: list[str], monkeypatch: pytest.MonkeyPatch, delays: list[float]
 ) -> None:
     calls: list[str] = []
     key = str(uuid4())
@@ -149,6 +163,7 @@ def test_submit_wait_and_save(
         ],
     )
     assert result.exit_code == 0, result.output
+    assert delays == [1.5]
     assert key in result.output and ANALYSIS_ID in result.output
     assert f"http://127.0.0.1:8000/?analysis={ANALYSIS_ID}" in result.output
     assert calls == [
@@ -192,6 +207,7 @@ def test_polling_preserves_the_first_observed_model_and_job(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     job_change: dict[str, object],
+    delays: list[float],
 ) -> None:
     responses = iter(
         [
@@ -200,17 +216,14 @@ def test_polling_preserves_the_first_observed_model_and_job(
         ]
     )
 
-    async def skip_delay(_seconds: float) -> None:
-        pass
-
     def service(request: httpx2.Request) -> httpx2.Response:
         assert request.url.path == f"/api/v1/analyses/{ANALYSIS_ID}"
         return reply(200, next(responses))
 
     mock_http(monkeypatch, service)
-    monkeypatch.setattr(asyncio, "sleep", skip_delay)
     result = CliRunner().invoke(app, [*command, "--analysis-id", ANALYSIS_ID])
     assert result.exit_code == 1 and "model changed while waiting" in result.output
+    assert delays == [1.5]
     assert not (tmp_path / "report.html").exists()
 
 
@@ -606,13 +619,9 @@ def test_timeout_prints_resumable_id(command: list[str], monkeypatch: pytest.Mon
 
 
 def test_transient_reads_resume_status_and_download_without_resubmitting(
-    tmp_path: Path, command: list[str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, command: list[str], monkeypatch: pytest.MonkeyPatch, delays: list[float]
 ) -> None:
-    delays: list[float] = []
     calls: list[str] = []
-
-    async def record_delay(seconds: float) -> None:
-        delays.append(seconds)
 
     def service(request: httpx2.Request) -> httpx2.Response:
         assert request.method == "GET"
@@ -627,7 +636,6 @@ def test_transient_reads_resume_status_and_download_without_resubmitting(
         return reply(200, status_for("succeeded"))
 
     mock_http(monkeypatch, service)
-    monkeypatch.setattr(asyncio, "sleep", record_delay)
     result = CliRunner().invoke(app, [*command, "--analysis-id", ANALYSIS_ID])
     assert result.exit_code == 0, result.output
     path = f"/api/v1/analyses/{ANALYSIS_ID}"
@@ -658,11 +666,9 @@ def test_download_preserves_final_error_and_leaves_no_partial_file(
     monkeypatch: pytest.MonkeyPatch,
     status: int,
     expected_calls: int,
+    delays: list[float],
 ) -> None:
     calls = 0
-
-    async def skip_delay(_seconds: float) -> None:
-        pass
 
     def service(request: httpx2.Request) -> httpx2.Response:
         nonlocal calls
@@ -672,15 +678,15 @@ def test_download_preserves_final_error_and_leaves_no_partial_file(
         return reply(200, status_for("succeeded"))
 
     mock_http(monkeypatch, service)
-    monkeypatch.setattr(asyncio, "sleep", skip_delay)
     result = CliRunner().invoke(app, [*command, "--analysis-id", ANALYSIS_ID])
     assert result.exit_code == 1 and f"HTTP {status}. Report unavailable." in result.output
     assert calls == expected_calls
+    assert delays == list(range(1, expected_calls))
     assert not (tmp_path / "report.html").exists()
 
 
 def test_submission_replay_after_lost_response(
-    command: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    command: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, delays: list[float]
 ) -> None:
     keys: list[str] = []
 
@@ -700,6 +706,7 @@ def test_submission_replay_after_lost_response(
     submit = [*command, "--input", str(EXPORT)]
     result = CliRunner().invoke(app, submit)
     assert result.exit_code == 0, result.output
+    assert delays == [1]
     assert keys[0] == keys[1] and (tmp_path / "report.html").read_bytes() == HTML
 
 
@@ -766,6 +773,7 @@ def test_report_download_rejects_an_unrelated_html_page(
 def test_snapshot_intake_retries_the_exact_export_after_replacement(
     command: list[str],
     monkeypatch: pytest.MonkeyPatch,
+    delays: list[float],
 ) -> None:
     uploads: list[bytes] = []
 
@@ -783,6 +791,7 @@ def test_snapshot_intake_retries_the_exact_export_after_replacement(
     result = CliRunner().invoke(app, [*command, "--input", str(EXPORT)])
     assert result.exit_code == 0, result.output
     assert uploads == [EXPORT.read_bytes()] * 2
+    assert delays == [1]
 
 
 @pytest.mark.parametrize("conflict", [False, True])
@@ -790,6 +799,7 @@ def test_mixed_version_replicas_preserve_the_first_known_snapshot_grid(
     command: list[str],
     monkeypatch: pytest.MonkeyPatch,
     conflict: bool,
+    delays: list[float],
 ) -> None:
     legacy = status_for("queued")
     legacy.pop("instrument_ids")
@@ -804,13 +814,10 @@ def test_mixed_version_replicas_preserve_the_first_known_snapshot_grid(
     def service(request: httpx2.Request) -> httpx2.Response:
         return reply(200, HTML if request.url.path.endswith("/report") else next(receipts))
 
-    async def immediate(_seconds: float) -> None:
-        pass
-
-    monkeypatch.setattr(asyncio, "sleep", immediate)
     mock_http(monkeypatch, service)
     result = CliRunner().invoke(app, [*command, "--analysis-id", ANALYSIS_ID])
     assert result.exit_code == int(conflict), result.output
+    assert delays == [1.5, 1.5]
     if conflict:
         assert "grid changed" in result.output
 
@@ -818,6 +825,7 @@ def test_mixed_version_replicas_preserve_the_first_known_snapshot_grid(
 def test_html_polling_checks_the_submitted_grid_after_an_older_intake(
     command: list[str],
     monkeypatch: pytest.MonkeyPatch,
+    delays: list[float],
 ) -> None:
     def service(request: httpx2.Request) -> httpx2.Response:
         if request.url.path.endswith("/snapshots"):
@@ -832,13 +840,10 @@ def test_html_polling_checks_the_submitted_grid_after_an_older_intake(
         assert not request.url.path.endswith("/report")
         return reply(200, status_for("succeeded", step_count=PREDICTION.time_grid.step_count + 1))
 
-    async def immediate(_seconds: float) -> None:
-        pass
-
-    monkeypatch.setattr(asyncio, "sleep", immediate)
     mock_http(monkeypatch, service)
     result = CliRunner().invoke(app, [*command, "--input", str(EXPORT)])
     assert result.exit_code == 1 and "grid changed" in result.output
+    assert delays == [1.5]
 
 
 def test_unreadable_error_details_preserve_http_status(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -890,6 +895,7 @@ def test_interrupted_error_details_preserve_the_rejection_and_retry_policy(
     status: int,
     retry_after: str | None,
     attempts: int,
+    delays: list[float],
 ) -> None:
     class Interrupted(httpx2.AsyncByteStream):
         async def __aiter__(self) -> AsyncIterator[bytes]:
@@ -897,10 +903,6 @@ def test_interrupted_error_details_preserve_the_rejection_and_retry_policy(
             raise httpx2.ReadError("private connection details")
 
     calls: list[str] = []
-    delays: list[float] = []
-
-    async def record_delay(seconds: float) -> None:
-        delays.append(seconds)
 
     def service(request: httpx2.Request) -> httpx2.Response:
         calls.append(request.headers["Idempotency-Key"])
@@ -910,7 +912,6 @@ def test_interrupted_error_details_preserve_the_rejection_and_retry_policy(
         return httpx2.Response(status, headers=headers, stream=Interrupted())
 
     mock_http(monkeypatch, service)
-    monkeypatch.setattr(asyncio, "sleep", record_delay)
     training = tmp_path / "training.json"
     training.write_text("{}")
     result = CliRunner().invoke(
@@ -924,7 +925,7 @@ def test_interrupted_error_details_preserve_the_rejection_and_retry_policy(
 
 
 def test_download_retry_replaces_all_partial_bytes(
-    tmp_path: Path, command: list[str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, command: list[str], monkeypatch: pytest.MonkeyPatch, delays: list[float]
 ) -> None:
     class Interrupted(httpx2.AsyncByteStream):
         async def __aiter__(self) -> AsyncIterator[bytes]:
@@ -948,6 +949,7 @@ def test_download_retry_replaces_all_partial_bytes(
     result = CliRunner().invoke(app, [*command, "--analysis-id", ANALYSIS_ID])
     assert result.exit_code == 0, result.output
     assert reports == 2 and (tmp_path / "report.html").read_bytes() == HTML
+    assert delays == [1]
 
 
 def test_cli_rejects_an_oversized_credential_before_sending_it() -> None:
