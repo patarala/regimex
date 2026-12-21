@@ -1,5 +1,6 @@
 import {analysisStateLabel, isPlainLinkClick, notice, shortDate} from "./ui.js";
 import {displayName} from "./display-name.js";
+import {validPage} from "./list-search.js";
 import {shortRecordId} from "./record-id.js";
 
 const PAGE_SIZE = 20;
@@ -292,10 +293,8 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       const data = await session.json(`/api/v1/analyses?${query}`, {signal: request.signal});
       if (!active()) return;
       // Validate before changing the page or pruning selections from other pages.
-      if (!Array.isArray(data?.items) || data.items.length > PAGE_SIZE + 1 ||
-          (data.offset != null && data.offset !== page) ||
-          !data.items.every(validHistoryAnalysis) ||
-          new Set(data.items.map(item => item.analysis_id)).size !== data.items.length)
+      if (!validPage(data, PAGE_SIZE + 1, page, "analysis_id") ||
+          !data.items.every(validHistoryAnalysis))
         throw new Error("The service returned an inconsistent analysis list. Refresh to try again.");
       if (data.items.some(item => item.snapshot_id !== value.snapshot_id))
         throw new Error("The service returned analyses for a different experiment. Refresh to try again.");

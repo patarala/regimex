@@ -10,6 +10,62 @@ from support.workspace import ORIGIN, RUN_ID, TrainingAPI, completed_run
 from test_connection_workspace_browser import market_connection
 
 
+def test_search_experiments_clears_text_without_losing_status(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    experiment = {
+        "snapshot_id": RUN_ID,
+        "run_id": "morning",
+        "display_name": "Morning session",
+        "instrument_ids": ["BTC/USD"],
+        "created_at": "2026-03-03T08:13:27Z",
+        "analysis_count": 1,
+        "matching_analysis_count": 1,
+    }
+    queries: list[dict[str, list[str]]] = []
+
+    def history(route: Any) -> None:
+        params = parse_qs(urlsplit(route.request.url).query)
+        queries.append(params)
+        items = [experiment] if "q" not in params else []
+        route.fulfill(json={"items": items, "limit": 21, "offset": 0})
+
+    page = browser.new_page(viewport={"width": 320, "height": 720})
+    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
+    page.route("**/api/v1/experiments?*", history)
+    try:
+        page.goto(ORIGIN)
+        row = page.get_by_text("Morning session", exact=True)
+        expect(row).to_be_visible()
+        search = page.get_by_role("searchbox", name="Search experiments")
+        status = page.get_by_role("combobox", name="Status", exact=True)
+        status.select_option("failed")
+        search.fill("Evening")
+        search.press("Enter")
+        empty = page.get_by_text("No experiments match these filters.")
+        expect(empty).to_be_visible()
+        assert queries[-1]["q"] == ["Evening"]
+        search.press("Escape")
+        expect(row).to_be_visible()
+        expect(search).to_be_focused()
+        expect(search).to_have_value("")
+        expect(status).to_have_value("failed")
+        expect(page.get_by_role("status").filter(has_text="1 match")).to_have_count(1)
+        assert "q" not in queries[-1] and queries[-1]["state"] == ["failed"]
+
+        search.fill("東京")
+        expect(empty).to_be_visible()
+        assert queries[-1]["q"] == ["東京"]
+        search.clear()
+        expect(row).to_be_visible()
+        page.get_by_role("button", name="Clear", exact=True).click()
+        expect(search).to_be_focused()
+        expect(status).to_have_value("")
+        expect(page.get_by_role("status").filter(has_text="1 match")).to_have_count(0)
+        expect(page.get_by_role("button", name="Clear", exact=True)).to_be_hidden()
+    finally:
+        page.close()
+
+
 def test_search_runs_across_pages_while_composing_a_new_run(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()

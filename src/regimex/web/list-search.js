@@ -22,45 +22,48 @@ export function markStale(list, stale) {
   else list.removeAttribute("aria-hidden");
 }
 
-// Keep names and account identifiers out of shareable workspace URLs.
-export function createListSearch(prefix, changed) {
-  const form = $(prefix + "-search-form");
-  const input = $(prefix + "-search");
-  const clear = $(prefix + "-search-clear");
-  const summary = $(prefix + "-matches");
-  let query = "", timer, failed = false;
+export function matchCount(count) {
+  return count === 1 ? "1 match" : count + " matches";
+}
+
+// Typing waits for a pause. Enter, Escape and the browser's clear button
+// take effect immediately, including when a previous search is pending.
+export function bindSearch({form, input, edit, submit}) {
+  let timer;
 
   function cancel() {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
   }
 
-  function apply() {
+  function apply(event) {
+    event?.preventDefault();
     cancel();
-    if (!input.reportValidity()) return;
-    const value = input.value.trim();
-    if (value === query && !failed) return;
-    failed = false;
-    query = value;
-    summary.textContent = "";
-    changed();
+    edit();
+    if (input.reportValidity()) return submit(input.value.trim());
   }
 
   function schedule(event) {
     cancel();
-    clear.hidden = !input.value;
+    edit();
     if (event.isComposing) return;
     if (!input.value.trim()) apply();
     else timer = setTimeout(apply, 300);
   }
 
-  function clearSearch() {
-    input.value = "";
-    input.focus();
-    clear.hidden = true;
-    apply();
+  function restore(value) {
+    cancel();
+    input.value = value;
+    edit();
   }
 
+  function clearSearch() {
+    restore("");
+    input.focus();
+    return apply();
+  }
+
+  input.addEventListener("compositionstart", cancel);
   input.addEventListener("input", schedule);
   input.addEventListener("compositionend", schedule);
   input.addEventListener("keydown", event => {
@@ -69,11 +72,28 @@ export function createListSearch(prefix, changed) {
       clearSearch();
     }
   });
-  clear.addEventListener("click", clearSearch);
-  form.addEventListener("submit", event => {
-    event.preventDefault();
-    apply();
+  form.addEventListener("submit", apply);
+  return {apply, clear: clearSearch, restore};
+}
+
+// Keep names and account identifiers out of shareable workspace URLs.
+export function createListSearch(prefix, changed) {
+  const input = $(prefix + "-search");
+  const clear = $(prefix + "-search-clear");
+  const summary = $(prefix + "-matches");
+  let query = "", failed = false;
+  const search = bindSearch({
+    form: $(prefix + "-search-form"), input,
+    edit() { clear.hidden = !input.value; },
+    submit(value) {
+      if (value === query && !failed) return;
+      failed = false;
+      query = value;
+      summary.textContent = "";
+      return changed();
+    },
   });
+  clear.addEventListener("click", search.clear);
 
   return {
     get query() { return query; },
@@ -82,14 +102,12 @@ export function createListSearch(prefix, changed) {
     showPage(offset, count, more) {
       failed = false;
       summary.textContent = query && count
-        ? (more || offset ? `Matches ${offset + 1}–${offset + count}` : count === 1 ? "1 match" : count + " matches")
+        ? (more || offset ? `Matches ${offset + 1}–${offset + count}` : matchCount(count))
         : "";
     },
     reset({keepQuery = false, keepList = false} = {}) {
-      cancel();
       if (!keepQuery) query = "";
-      input.value = query;
-      clear.hidden = !query;
+      search.restore(query);
       if (!keepList) {
         summary.textContent = "";
         failed = false;

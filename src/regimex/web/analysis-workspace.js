@@ -151,6 +151,7 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
     clearSelection: analysis.clearSelection,
     close() {
       if (opened) refreshOnOpen = true;
+      history.close();
       setVisible(false);
     },
     visibilityChanged() {

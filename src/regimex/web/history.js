@@ -1,5 +1,6 @@
 import {$, notice} from "./ui.js";
 import {createExperimentHistory, validHistoryAnalysis} from "./experiment-history.js";
+import {bindSearch, matchCount, validPage} from "./list-search.js";
 
 const HISTORY_PAGE_SIZE = 20;
 
@@ -21,6 +22,20 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
   let historyItems = [];
   let historyPendingOffset = null;
   let records = new Map();
+  const input = $("history-search");
+  const status = $("history-state");
+  const clear = $("history-clear");
+  const search = bindSearch({
+    form: $("history-filters"), input,
+    edit() { clear.hidden = !input.value && !status.value; },
+    submit: applyHistoryFilters,
+  });
+
+  function close() {
+    status.value = historyState;
+    search.restore(historyQuery);
+  }
+
   function reset() {
     pageRequest?.abort();
     pageRequest = null;
@@ -31,9 +46,8 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
     for (const record of records.values()) record.stopReading();
     records = new Map();
     historyPendingOffset = null;
-    $("history-search").value = $("history-state").value = "";
+    close();
     $("history-filters").hidden = false;
-    $("history-clear").hidden = true;
     $("history-loading").hidden = true;
     $("history-error").hidden = $("history-empty").hidden = true;
     $("history-list").setAttribute("aria-busy", "false");
@@ -41,6 +55,7 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
     $("history-next").disabled = true;
     $("history-range").textContent = "";
     $("history-pages").hidden = true;
+    $("history-matches").textContent = "";
     $("history-list").replaceChildren();
   }
 
@@ -63,9 +78,8 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
       if (historyState) query.set("state", historyState);
       const data = await read(`/api/v1/experiments?${query}`, {signal: request.signal});
       if (!current()) return;
-      if (!Array.isArray(data?.items) || data.items.length > HISTORY_PAGE_SIZE + 1 ||
-          (data.offset != null && data.offset !== offset) || !data.items.every(validExperiment) ||
-          new Set(data.items.map(item => item.snapshot_id)).size !== data.items.length)
+      if (!validPage(data, HISTORY_PAGE_SIZE + 1, offset, "snapshot_id") ||
+          !data.items.every(validExperiment))
         throw new Error("The service returned an inconsistent experiment list. Refresh to try again.");
       const items = data.items.slice(0, HISTORY_PAGE_SIZE);
       // Removing the final item can empty a page. Try its neighbor, then the first page.
@@ -73,11 +87,15 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
       if (offset !== historyOffset) $("history-list").scrollTop = 0;
       historyOffset = offset;
       historyHasMore = data.items.length > HISTORY_PAGE_SIZE;
-      $("history-pages").hidden = offset === 0 && !historyHasMore;
+      const singlePage = offset === 0 && !historyHasMore;
+      const filtered = historyQuery || historyState;
+      $("history-pages").hidden = singlePage;
       $("history-empty").hidden = items.length > 0;
-      $("history-filters").hidden = !items.length && !offset && !historyQuery && !historyState;
-      $("history-empty").textContent = historyQuery || historyState
+      $("history-filters").hidden = !items.length && !offset && !filtered && !input.value;
+      $("history-empty").textContent = filtered
         ? "No experiments match these filters." : "Uploaded experiments will appear here.";
+      // The pager announces its range only when it is visible.
+      $("history-matches").textContent = singlePage && filtered && items.length ? matchCount(items.length) : "";
       $("history-range").textContent = items.length ? `${offset + 1}–${offset + items.length}` : "";
       historyItems = items;
       renderHistory();
@@ -89,6 +107,7 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
         historyOffset = 0;
         historyHasMore = false;
         $("history-pages").hidden = true;
+        $("history-matches").textContent = "";
         $("history-range").textContent = "";
       }
       $("history-error").textContent = error.message;
@@ -145,18 +164,17 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
       if (focused && list.contains(focused)) focused.focus({preventScroll: true});
     }
   }
-  function applyHistoryFilters(event) {
-    event?.preventDefault();
-    if (!$("history-search").reportValidity()) return;
-    historyQuery = $("history-search").value.trim();
-    historyState = $("history-state").value;
+  function applyHistoryFilters(query) {
+    if (historyQuery === query && historyState === status.value && $("history-error").hidden) return;
+    historyQuery = query;
+    historyState = status.value;
     historyOffset = 0;
     historyHasMore = false;
     historyItems = [];
     renderHistory();
     $("history-empty").hidden = true;
     $("history-pages").hidden = true;
-    $("history-clear").hidden = !historyQuery && !historyState;
+    $("history-matches").textContent = "";
     notice();
     return load(0);
   }
@@ -190,11 +208,10 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
     const expandedPages = Array.from(records.values(), (record) => record.refreshRuns());
     return Promise.all([load(), ...expandedPages]);
   }
-  $("history-filters").addEventListener("submit", applyHistoryFilters);
-  $("history-state").addEventListener("change", applyHistoryFilters);
-  $("history-clear").addEventListener("click", () => {
-    $("history-search").value = $("history-state").value = "";
-    return applyHistoryFilters();
+  status.addEventListener("change", search.apply);
+  clear.addEventListener("click", () => {
+    status.value = "";
+    return search.clear();
   });
   $("history-previous").addEventListener("click", () =>
     load(Math.max(0, historyOffset - HISTORY_PAGE_SIZE)),
@@ -202,6 +219,6 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
   $("history-next").addEventListener("click", () =>
     load(historyOffset + HISTORY_PAGE_SIZE),
   );
-  return {reset, load, refresh, update: updateHistory,
+  return {reset, close, load, refresh, update: updateHistory,
     markSelected: markSelectedHistory, focusAnalysis, refreshAfterDeletion};
 }

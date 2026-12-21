@@ -14,7 +14,11 @@ text fields, press **Ctrl+K** (**⌘K** on Mac) to open the same menu.
 Type part of a name, use the arrow keys to move through matches and press
 Enter to jump there. Escape returns focus to where you started.
 
-For example, choose **Search experiments** to filter a nonempty history.
+Choose **Search experiments** to find a name, instrument or model in your
+history. Results update as you type. Press Enter to search immediately.
+Escape in the search field clears the text and keeps **Status**.
+Choose **Clear** to reset both filters.
+
 In **Training**, type `eval` while viewing a completed run to reach
 **Model evaluation**. Starting an evaluation takes a separate click.
 
