@@ -38,7 +38,7 @@ from regimex.backends.routed_residual import (
 )
 from regimex.backends.routed_training import calibration_split
 from regimex.backends.segment_moe import BlockScale
-from regimex.backends.segment_moe_layout import BLOCK_FEATURE_COUNT
+from regimex.backends.segment_moe_layout import BLOCK_FEATURE_COUNT, NEIGHBOR_RADIUS
 from regimex.backends.tcn import fit_preprocessing
 from regimex.directions import AnalysisConfig
 from regimex.features import DoubleArray
@@ -194,14 +194,48 @@ def test_routed_grid_follows_the_fitted_experts_on_both_price_paths() -> None:
     temporal, _ = fit_preprocessing(sequence)
     for version in RoutedFeatureVersion:
         expected = (
-            [[33, 65], [65, 97]]
-            if version in (RoutedFeatureVersion.BLOCK_GRID, RoutedFeatureVersion.EXECUTION_SUPPORT)
-            else [[33, 97]]
+            [[33, 97]]
+            if version
+            in (
+                RoutedFeatureVersion.LOG_DIFFERENCES,
+                RoutedFeatureVersion.STABLE_LOG_RATIOS,
+            )
+            else [[33, 65], [65, 97]]
         )
         transform = ExpertPreprocessing(scale, temporal, version)
         for share in (False, True):
             (item,) = transform.instruments(sequence, AnalysisConfig(), share_price_series=share)
             assert item.segments.spans.tolist() == expected
+
+
+@pytest.mark.parametrize(
+    ("layout", "movement"),
+    [("routed-temporal-segment/1.3", 4.358582), ("routed-temporal-segment/1.4", 2.6)],
+)
+def test_routed_segment_measurements_follow_the_fitted_price_layout(
+    layout: str, movement: float
+) -> None:
+    data = inputs("sparse", (48,))
+    trades = (6, 8, 17, 26, 32)
+    last = np.maximum.accumulate([t if t in trades else 0 for t in range(48)])
+    rows = tuple(
+        row.model_copy(
+            update={
+                "last_price": float(100 * np.exp(0.001 * last[t])),
+                "price_state": "observed" if t in trades else "carried",
+                "trade_count": int(t in trades),
+            }
+        )
+        for t, row in enumerate(data.observations[0])
+    )
+    sequence = replace(data, observations=(rows,))
+    scale = BlockScale(mean=(0.0,) * BLOCK_FEATURE_COUNT, scale=(1.0,) * BLOCK_FEATURE_COUNT)
+    temporal, _ = fit_preprocessing(sequence)
+    transform = ExpertPreprocessing(scale, temporal, RoutedFeatureVersion(layout))
+    for share in (False, True):
+        (item,) = transform.instruments(sequence, AnalysisConfig(), share_price_series=share)
+        assert item.segments.spans.tolist() == [[0, 48]]
+        assert item.segments.contexts[0, NEIGHBOR_RADIUS, 0].item() == pytest.approx(movement)
 
 
 def test_router_utility_and_checkpoint_reload(tmp_path: Path) -> None:
@@ -225,6 +259,7 @@ def test_router_utility_and_checkpoint_reload(tmp_path: Path) -> None:
         runtime=TrainingRuntime(threads=1),
         evaluator=evaluate,
     )
+    assert isinstance(fit.predictor, RoutedPredictor)
     fit_provenance = provenance(fit)
     fit_provenance = fit_provenance.model_copy(
         update={
@@ -237,7 +272,7 @@ def test_router_utility_and_checkpoint_reload(tmp_path: Path) -> None:
         fit, tmp_path / "bundle", provenance=fit_provenance, analysis=fit.predictor.analysis
     )
     restored = backend.load_bundle(tmp_path / "bundle", manifest_sha256=digest, runtime=runtime)
-    assert restored.feature_version == RoutedFeatureVersion.EXECUTION_SUPPORT
+    assert restored.feature_version == "routed-temporal-segment/1.4"
     history_path = tmp_path / "bundle/history.json"
     history = json.loads(history_path.read_bytes())
     assert history["selected_router"] == restored.forest.calibration_summary(2, params).model_dump()
@@ -270,7 +305,15 @@ def test_router_utility_and_checkpoint_reload(tmp_path: Path) -> None:
         tmp_path / "bundle", manifest_sha256=rehash(tmp_path / "bundle"), runtime=runtime
     )
     assert previous.feature_version == RoutedFeatureVersion.LOG_DIFFERENCES
-    np.testing.assert_array_equal(previous.predict(validation, runtime=runtime), expected)
+    original = replace(
+        fit.predictor,
+        preprocessing=replace(
+            fit.predictor.preprocessing, feature_version=RoutedFeatureVersion.LOG_DIFFERENCES
+        ),
+    )
+    np.testing.assert_array_equal(
+        previous.predict(validation, runtime=runtime), original.predict(validation, runtime=runtime)
+    )
 
 
 @pytest.mark.parametrize("version", [None, ResidualFeatureVersion.DISTINCT_PRINTS])

@@ -1901,7 +1901,7 @@ def test_mixed_preparation_trains_and_publishes_routed_experts(
     finish(str(candidate.run_id))
     run = api.client.get(f"/api/v1/training-runs/{candidate.run_id}", headers=api.headers)
     versions = run.json()["output"]["versions"]
-    assert versions["feature_version"].startswith("routed-temporal-segment/")
+    assert versions["feature_version"] == "routed-temporal-segment/1.4"
     assert versions["decoder_version"] == "duration-viterbi/1.1"
     assert (
         versions["training_label_policy"]

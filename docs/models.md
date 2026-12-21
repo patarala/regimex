@@ -364,10 +364,14 @@ intervals with the same direction. A randomized regression forest learns to
 predict those scores from price changes and the two branches' confidence and
 disagreement. Each calibration group contributes equal total weight.
 
-New fits use `routed-temporal-segment/1.3`. Its segment branch uses the
-partition and price measurements from `segment-moe/1.5`. Since version 1.1 the router
-computes relative log-price changes directly so changing price units preserves
-small movements near its threshold. Bundles with version `1.0`, including
+New fits use `routed-temporal-segment/1.4`. The segment branch uses the
+same execution times and price measurements as [Segment MoE](#segment-moe)
+layout `1.7`. Routed bundles with layout `1.3` keep the partition and price
+measurements from `segment-moe/1.5`.
+
+Since version 1.1 the router computes relative log-price changes directly
+so changing price units preserves small movements near its threshold.
+Bundles with version `1.0`, including
 historical portable imports, retain their original differences of log prices.
 
 A routed model can include a neural correction fitted to a frozen parent.
