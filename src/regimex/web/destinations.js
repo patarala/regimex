@@ -98,6 +98,7 @@ export function createDestinations(visit) {
     const pages = document.querySelectorAll(".workspace-nav a:not([aria-current=page])");
     const rows = [];
     for (const target of [...local, ...pages]) {
+      if (target.dataset.fallbackFor && available($(target.dataset.fallbackFor))) continue;
       const path = query && entryPage(target);
       if (!path && !available(target)) continue;
       const name = label(target);

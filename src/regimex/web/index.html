@@ -148,11 +148,11 @@
             </div>
             <div id="rerun-controls" class="model-picker rerun-controls" hidden>
               <label for="rerun-model" data-help="Default uses the model active when you submit. Choose a specific version to repeat an analysis with the same model.">Analyze this experiment again</label>
-              <select id="rerun-model" data-destination="Analysis model" data-choice-details disabled></select>
+              <select id="rerun-model" data-destination="Model for rerun" data-choice-details disabled></select>
               <div class="actions">
                 <button id="rerun" type="button" disabled>Run again</button>
-                <button id="rerun-models-previous" type="button" class="quiet" hidden>Previous models</button>
-                <button id="rerun-models-next" type="button" class="quiet" hidden>More models</button>
+                <button id="rerun-models-previous" type="button" class="quiet" aria-label="Previous models for rerun" hidden>Previous models</button>
+                <button id="rerun-models-next" type="button" class="quiet" aria-label="More models for rerun" hidden>More models</button>
               </div>
               <p id="rerun-model-status" class="hint" role="status"></p>
             </div>
@@ -193,7 +193,7 @@
             </details>
           </section>
           <section class="panel upload-panel" aria-labelledby="upload-title">
-            <h2 id="upload-title" data-destination data-entry="analyses" tabindex="-1">New analysis</h2>
+            <h2 id="upload-title" data-destination data-entry="analyses" data-fallback-for="analysis-new" tabindex="-1">New analysis</h2>
             <section id="analysis-unconfirmed" aria-label="Unconfirmed analysis requests" hidden></section>
             <label for="export-file" id="drop-zone" class="drop-zone">
               <strong>Choose JSON files</strong>
@@ -216,10 +216,10 @@
             <button id="retry-validation" class="quiet" type="button" hidden>Retry validation</button>
             <div class="model-picker">
               <label for="upload-model" data-help="Default uses the model active when you submit. Choose a specific version to keep using it if the default changes.">Model</label>
-              <select id="upload-model" data-destination="Analysis model" data-choice-details aria-describedby="model-status" disabled></select>
+              <select id="upload-model" data-destination="Model for new analysis" data-choice-details aria-describedby="model-status" disabled></select>
               <div class="picker-pages">
-                <button id="models-previous" type="button" class="quiet" hidden>Previous models</button>
-                <button id="models-next" type="button" class="quiet" hidden>More models</button>
+                <button id="models-previous" type="button" class="quiet" aria-label="Previous models for new analysis" hidden>Previous models</button>
+                <button id="models-next" type="button" class="quiet" aria-label="More models for new analysis" hidden>More models</button>
               </div>
               <p id="model-status" class="hint" role="status"></p>
             </div>

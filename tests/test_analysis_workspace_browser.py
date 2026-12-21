@@ -274,6 +274,18 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
         page.get_by_text("Details", exact=True).click()
         expect(page.locator("#analysis-identity")).to_contain_text("Launch source: Web interface")
         expect(page.locator("#analysis-identity")).to_contain_text("Model new-default")
+        menu = page.get_by_role("dialog", name="Go to")
+        for label, destination in (
+            ("Model for rerun", "#rerun-model"),
+            ("Model for new analysis", "#upload-model"),
+        ):
+            page.get_by_role("button", name="Go to", exact=True).click()
+            choices = menu.get_by_role("navigation", name="Destinations")
+            names = choices.locator("a,button").all_text_contents()
+            assert len(names) == len(set(names))
+            expect(choices.get_by_role("link", name="New analysis", exact=True)).to_be_visible()
+            choices.get_by_role("button", name=label, exact=True).click()
+            expect(page.locator(destination)).to_be_focused()
         assert posts == [{"snapshot_id": snapshot_id, "model_version_id": "active"}]
         assert status_reads == []
         latest = page.get_by_role("link", name="Open latest analysis of Morning market")
