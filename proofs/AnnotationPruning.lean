@@ -119,4 +119,31 @@ theorem dominatedStart (old chosen penalty left right whole budget : Int)
     (newBound : newLater ≤ chosen + right + penalty + (512 + 64) * budget) :
     newLater < oldLater := by omega
 
+-- A window uses at most 31 new steps. Local coordinates let the suffix use
+-- the same moment budget N³Y²/m as the prefix containing m observations.
+-- A suffix with fewer than two observations has zero residual.
+theorem windowMomentBudget (size samples extra : Nat)
+    (wide : 768 ≤ size) (count : samples ≤ size) (width : extra ≤ 31) :
+    extra ^ 3 * samples ≤ size ^ 3 := by
+  calc
+    _ ≤ 31 ^ 3 * size := Nat.mul_le_mul (Nat.pow_le_pow_left width 3) count
+    _ ≤ size ^ 2 * size := Nat.mul_le_mul_right size
+      (Nat.le_trans (by decide : 31 ^ 3 ≤ 768 ^ 2) (Nat.pow_le_pow_left wide 2))
+    _ = size ^ 3 := (Nat.pow_succ size 2).symm
+
+-- At a later endpoint in the same window, extending the first winner gives
+-- a feasible cost upper. The ceiling bounds upper minus the fitted suffix
+-- over every such endpoint. Only strict losers can be omitted from that window.
+theorem windowDominated (baseCost penalty left right whole budget : Int)
+    (first later suffix upper ceiling threshold : Int)
+    (nonnegative : 0 ≤ budget)
+    (fits : left + right ≤ whole)
+    (firstBound : first ≤ baseCost + left + penalty + (512 + 64) * budget)
+    (laterBound : baseCost + whole + penalty - (512 + 64) * budget ≤ later)
+    (suffixBound : suffix ≤ right + 512 * budget)
+    (ceilingBound : upper - suffix ≤ ceiling + 64 * budget)
+    (guard : ceiling + (1900 - 64) * budget ≤ threshold)
+    (discard : threshold < first) :
+    upper < later := by omega
+
 end Regimex.AnnotationPruning

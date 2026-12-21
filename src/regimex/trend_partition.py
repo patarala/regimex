@@ -17,6 +17,11 @@ type Partition = list[tuple[int, int]]
 
 # Limit each float64 moment matrix to 64 KiB.
 _BATCH_ELEMENTS = 8192
+# Screening a window pays off when an unfiltered batch would need several
+# matrices. Its suffix contains at most 31 steps (see AnnotationPruning.lean).
+_SCREEN_STARTS = 768
+_SCREEN_WINDOW = 32
+_ROUNDING_GUARD = 2048 * float_info.epsilon
 
 
 def _split_penalty(weight: float, size: int, noise: float) -> float:
@@ -37,21 +42,22 @@ def _split_penalty(weight: float, size: int, noise: float) -> float:
         return math.inf
 
 
-def _fit_pruning_slack(centered: Floats, minimum_count: int, penalty: float) -> float:
-    """Keep possible ties when comparing a line fit to two independently fitted lines."""
+def _moment_scale(centered: Floats) -> float:
+    """Bound the size of the moments used to compare nested line fits."""
     # Prefix subtraction can lose precision for short spans far from the origin.
     # The moment and cost bounds for this comparison are in AnnotationPruning.lean.
     size = len(centered)
     if size > 4096:
         return math.inf
     scale = max(float(np.max(np.abs(centered))), float_info.epsilon)
-    return 2048 * float_info.epsilon * (size**3 * scale**2 / minimum_count + penalty)
+    return size**3 * scale**2
 
 
 @dataclass(frozen=True, slots=True)
 class _Grid:
     steps: Indexes
     measured: NDArray[np.bool_]
+    centered: Floats
     width: int
     # Exclusive upper bound on the start of a piece ending at each step.
     limits: Indexes
@@ -66,6 +72,14 @@ class _Grid:
         if self.balance is not None:
             np.copyto(errors, np.inf, where=self.balance[stops] < self.balance[starts])
         return errors
+
+    def suffix_errors(self, stops: Indexes) -> Floats:
+        """Fit each extension of the first endpoint in local step coordinates."""
+        span = slice(stops[0], stops[-1])
+        known, y = self.measured[span], self.centered[span]
+        x = np.arange(len(y), dtype=np.float64) * known
+        moments = (known, x, y, x * x, x * y, y * y)
+        return line_residuals_in_place(*(np.cumsum(a, dtype=np.float64) for a in moments))
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,7 +138,67 @@ def _distinct(stops: Indexes, known: NDArray[np.bool_], cost: Floats) -> Indexes
     return distinct
 
 
-def _optimal_path(grid: _Grid, search: _Search, slack: float) -> Partition:
+@dataclass(slots=True)
+class _Path:
+    grid: _Grid
+    limits: Indexes
+    cost: Floats
+    previous: Indexes
+
+    def score(self, candidates: slice | Indexes, stops: Indexes) -> Floats:
+        """Store the best predecessors, returning all scores at the first endpoint."""
+        starts = self.grid.steps[candidates] if isinstance(candidates, slice) else candidates
+        options = self.grid.errors(candidates, stops[:, None])
+        options += self.cost[candidates]
+        options += self.grid.penalty
+        np.copyto(options, np.inf, where=starts >= self.limits[stops, None])
+        best = np.argmin(options, axis=1)
+        self.cost[stops] = options[np.arange(len(stops)), best]
+        self.previous[stops] = starts[best]
+        first: Floats = options[0]
+        return first
+
+    def score_window(self, starts: Indexes, stops: Indexes) -> Floats:
+        """Discard a start for this window only if it loses at every later endpoint."""
+        grid = self.grid
+        first, rest = stops[0], stops[1:]
+        limit = self.limits[first]
+        region = slice(starts[0], limit)
+        scores = grid.errors(region, stops[:1])
+        scores += self.cost[region]
+        scores += grid.penalty
+        best = int(scores.argmin())
+        winner = starts[best]
+        self.cost[first], self.previous[first] = scores[best], winner
+
+        # Without a coverage mask the first winner can extend to every endpoint.
+        # A longer fit costs at least the two separate fits on the prefix and
+        # suffix. Subtract the common suffix bound from each feasible upper bound.
+        upper = grid.errors(slice(winner, winner + 1), rest)
+        upper += self.cost[winner]
+        upper += grid.penalty
+        ceiling = np.max(upper - grid.suffix_errors(stops))
+        counts = grid.prefix[0]
+        # Every extension has at least as many observations as the first fit.
+        # Only the prefix through this window contributes to its roundoff bound.
+        samples = counts[first] - counts[region]
+        scale = _moment_scale(grid.centered[: stops[-1]])
+        slack = _ROUNDING_GUARD * (scale / samples + grid.penalty)
+        # A start that becomes eligible inside the window has no initial score.
+        keep = np.ones(len(starts), dtype=bool)
+        keep[: len(scores)] = scores <= ceiling + slack
+        keep[best] = True
+        selected = starts[keep]
+        if len(selected) == 1:
+            self.cost[rest], self.previous[rest] = upper, winner
+            return scores
+        batch = max(1, _BATCH_ELEMENTS // len(selected))
+        for offset in range(1, len(stops), batch):
+            self.score(selected, stops[offset : offset + batch])
+        return scores
+
+
+def _optimal_path(grid: _Grid, search: _Search, minimum_count: int) -> Partition:
     """Solve only the remaining prefixes and reuse the scored suffixes."""
     steps, known, balance = grid.steps, grid.measured, grid.balance
     size, width, penalty = len(known), grid.width, grid.penalty
@@ -133,6 +207,8 @@ def _optimal_path(grid: _Grid, search: _Search, slack: float) -> Partition:
     cost[0] = -penalty
     cost[search.splits] = search.prefix_cost
     previous = np.zeros(size + 1, dtype=np.int64)
+    path = _Path(grid, limits, cost, previous)
+    slack = _ROUNDING_GUARD * (_moment_scale(grid.centered) / minimum_count + penalty)
     first = search.begin
     # With a known carried price, neighboring starts can have identical fit
     # moments. Keep the earliest such start when their prefix costs also match:
@@ -150,6 +226,7 @@ def _optimal_path(grid: _Grid, search: _Search, slack: float) -> Partition:
     prune_after = first
     if balance is not None:
         covered_after = permanent_coverage(balance)
+    can_screen = balance is None and retained is None and width >= _SCREEN_WINDOW
     while first < search.end:
         if first >= prune_after:
             earliest = next_earliest
@@ -159,7 +236,14 @@ def _optimal_path(grid: _Grid, search: _Search, slack: float) -> Partition:
             offset = int(retained[:retained_count].searchsorted(earliest))
             max_starts = retained_count - offset
         # Endpoints within one minimum duration cannot depend on one another.
-        batch_size = min(search.end - first, width, max(1, _BATCH_ELEMENTS // max_starts))
+        screen = (
+            can_screen and limits[first] - earliest >= _SCREEN_STARTS and search.end > first + 1
+        )
+        batch_size = min(
+            search.end - first,
+            width,
+            _SCREEN_WINDOW if screen else max(1, _BATCH_ELEMENTS // max_starts),
+        )
         stops = steps[first : first + batch_size]
         limit = limits[stops[-1]]
         candidates: slice | Indexes = slice(earliest, limit)
@@ -167,19 +251,13 @@ def _optimal_path(grid: _Grid, search: _Search, slack: float) -> Partition:
         if retained is not None:
             earlier = retained[offset:retained_count]
             candidates = starts = earlier[: earlier.searchsorted(limit)]
-        options = grid.errors(candidates, stops[:, None])
-        options += cost[candidates]
-        options += penalty
-        np.copyto(options, np.inf, where=starts >= limits[stops, None])
-        best = np.argmin(options, axis=1)
-        cost[stops] = options[np.arange(len(stops)), best]
-        previous[stops] = starts[best]
+        first_scores = path.score_window(starts, stops) if screen else path.score(candidates, stops)
         if first >= prune_after:
             # A single line through a longer span cannot beat separate fits on
             # either side of first. Once first itself is a legal cut, any start
             # already behind by more than one extra penalty can never win again.
             # Drop only a contiguous prefix so dense moments remain cheap slices.
-            keep = options[0] <= (cost[first] + penalty) + slack
+            keep = first_scores <= (cost[first] + penalty) + slack
             after = int(limits.searchsorted(first, side="right"))
             if balance is not None:
                 # A masked cost proves nothing about a longer span. Retain
@@ -273,10 +351,9 @@ def partition_trend(
         if np.any(np.maximum.accumulate(candidate)[limits[reachable] - 1] > candidate[reachable]):
             balance = candidate
 
-    grid = _Grid(steps, known, width, limits, penalty, prefix, balance)
+    grid = _Grid(steps, known, y, width, limits, penalty, prefix, balance)
     search = _search_window(grid)
     if isinstance(search, list):
         return search
     minimum_count = max(config.minimum_observations, width - (size - len(observed)))
-    slack = _fit_pruning_slack(y, minimum_count, penalty)
-    return _optimal_path(grid, search, slack)
+    return _optimal_path(grid, search, minimum_count)

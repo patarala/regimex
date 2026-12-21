@@ -182,6 +182,32 @@ def test_sparse_execution_fits_with_missing_prices_match_unpruned_search(gap: st
     assert exhaustive_pieces(values, config, available) == pruned
 
 
+@pytest.mark.parametrize("pauses", [False, True])
+def test_long_windows_preserve_earliest_cuts_and_newly_eligible_starts(pauses: bool) -> None:
+    from unittest.mock import patch
+
+    from regimex import trend_partition
+
+    config = AnalysisConfig()
+    steps = np.arange(1536)
+    values = np.random.default_rng(117).normal(0, 0.001, len(steps))
+    values[steps > 1152] += 0.15
+    coverage = np.ones(len(values), dtype=bool)
+    if pauses:
+        # Step 1152 has a carried close. The cuts on either side are tied.
+        values[steps % 8 == 0] = np.nan
+    expected = exhaustive_pieces(values, config, coverage)
+    assert len(expected) == 2
+    with patch.object(
+        trend_partition._Path,
+        "score_window",
+        autospec=True,
+        side_effect=trend_partition._Path.score_window,
+    ) as score:
+        assert partition_trend(values, config, price_coverage=coverage) == expected
+        assert score.called
+
+
 def test_small_weight_offsets_an_unrepresentable_noise_variance() -> None:
     values = np.r_[np.linspace(0, 1, 48), np.linspace(1, 0, 48)]
     pieces = partition_trend(values, AnalysisConfig(noise_floor=1e155, boundary_penalty=1e-318))
