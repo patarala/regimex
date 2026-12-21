@@ -9,9 +9,10 @@ from pydantic import JsonValue
 
 from regimex.analysis_result import AnalysisResult, PredictionSequence
 from regimex.application.model_storage import validate_registered_model
+from regimex.application.prediction_guard import guard_verified_inputs
 from regimex.contracts import MAX_INPUT_BYTES
 from regimex.directions import DIRECTION_NAMES
-from regimex.exports import ExportV2, export_content_sha256
+from regimex.exports import ExportV2
 from regimex.model_bundles import ModelBundle, verify_model_bundle
 from regimex.model_contracts import LoadedPredictor, ModelBackend, ObservationInputs
 from regimex.model_registry import ArchitectureRegistry, InferenceRuntime, RegistryError
@@ -195,9 +196,10 @@ def compute(
     reused = resident.loaded is not None
     predictor, manifest = resident.get(Path(bundle_path), model)
     prediction_started = time.perf_counter_ns()
-    result, backend_predict_ms = _predict_analysis(
-        export, inputs, snapshot, analysis, model, predictor, manifest
-    )
+    with guard_verified_inputs(export, inputs):
+        result, backend_predict_ms = _predict_analysis(
+            export, inputs, snapshot, analysis, model, predictor, manifest
+        )
     encoded = EncodedAnalysisResult(result)
     result_bytes = encoded.as_bytes()
     if len(result_bytes) > MAX_INPUT_BYTES:
@@ -207,10 +209,6 @@ def compute(
     # The supervisor uses this private output to observe the handoff to rendering.
     (root / "analysis-result.json").write_bytes(result_bytes)
     report_started = time.perf_counter_ns()
-    # The backend received the observation objects. Bind the report to the snapshot
-    # originally read from storage even if a backend modified one of those rows.
-    if export_content_sha256(export) != snapshot.content_sha256:
-        raise ValueError("the predictor modified the input snapshot")
     # The supervisor independently parses these bytes and checks the intervals and statistics
     # against its own snapshot before publication. Here the exact result is still in hand.
     rendered = render_computed_report(export, encoded, result_sha256=result_sha256)

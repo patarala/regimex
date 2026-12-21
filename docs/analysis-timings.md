@@ -31,9 +31,9 @@ matches that operation ID to the worker log.
 | `worker_occupancy_ms` | PostgreSQL transaction timestamps from `started` through the queue's `succeeded` acknowledgement, including result/report publication and task cleanup. |
 | `child_process_ms` | Parent monotonic clock around child supervision, including scratch I/O and manifest validation, plus process startup or teardown when required. |
 | `model_load_ms` | Child monotonic clock around predictor restoration on a cold request or bundle verification on a warm request. |
-| `prediction_ms` | Child monotonic clock from observation input preparation through prediction, interval decoding, result serialization and digest calculation. |
+| `prediction_ms` | Child monotonic clock around prediction, input mutation checks, interval decoding, result serialization and digest calculation. |
 | `backend_predict_ms` | Child monotonic clock around the loaded backend’s `predict` call. This includes feature preparation performed by the backend and returning the probability array to the caller. |
-| `report_ms` | Child monotonic clock around validation and rendering of the self-contained HTML report in memory. |
+| `report_ms` | Child monotonic clock around rendering the self-contained HTML report in memory. |
 
 Model loading, prediction and rendering are components of `child_process_ms`,
 which is itself part of worker occupancy. `backend_predict_ms` is a component
