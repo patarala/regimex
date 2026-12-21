@@ -105,6 +105,7 @@ In a Chromium test, hold the first status response, navigate or change the selec
 then release the response. Repeat with a temporary failure and a retry. Check the URL,
 both selected IDs and the controls that are still usable. For owner-scoped views, try
 signing out and signing in as a different owner before the response arrives.
+[Example upload, worker and downloads](../tests/test_analysis_service_browser.py) ·
 [Comparison recovery test](../tests/test_analysis_workspace_browser.py) ·
 [Training preparation tests](../tests/test_training_preparation_browser.py)
 
