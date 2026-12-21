@@ -5,7 +5,7 @@ import {createListSearch, markStale, validPage} from "./list-search.js";
 import {createFinalBenchmark} from "./training-benchmark.js";
 import {createTrainingMetrics} from "./training-metrics.js";
 import {createTrainingAttempts} from "./training-attempts.js";
-import {createTrainingSubmissions} from "./training-submission.js";
+import {confirmsRun, createTrainingSubmissions} from "./training-submission.js";
 import {checkSubmissionReady, labelSubmissions, recordSubmissionError} from "./submission-recovery.js";
 import {createTrainingProgress} from "./training-progress.js";
 import {createRunArchive, finished} from "./training-archive.js";
@@ -444,8 +444,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     const key = pending.get(request) || crypto.randomUUID();
     pending.set(request, key);
     const result = await session.json(path, {method: "POST", body, headers: {"Idempotency-Key": key}});
-    if (!uuid.test(result?.run_id) || result.job?.kind !== kind ||
-        (result.job.resource_id != null && result.job.resource_id !== result.run_id))
+    if (!confirmsRun(result, kind))
       throw new Error("The service did not confirm the " + kind + " request. Refresh this run before retrying.");
     if (pending.get(request) === key) pending.delete(request);
     return result;
@@ -1040,8 +1039,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
           record = await readRecords(api + "training-runs", {
             method: "POST", body: submission.body, headers: {"Idempotency-Key": submission.key},
           });
-          if (!uuid.test(record?.run_id) ||
-              (record.job?.resource_id != null && record.job.resource_id !== record.run_id))
+          if (!confirmsRun(record, "training"))
             throw new Error("The service did not confirm the training run.");
         }
         submissions.confirm(owner, submission.key);

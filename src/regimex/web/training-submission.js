@@ -2,6 +2,13 @@ import {uuid} from "./workspace-location.js";
 import {trainingRequestKey} from "./training-json.js";
 import {createSubmissionStore} from "./submission-store.js";
 
+// Keep the replay key until both job identifiers confirm the same run.
+export function confirmsRun(record, kind) {
+  const id = record?.run_id, job = record?.job;
+  return typeof id === "string" && uuid.test(id) && job?.kind === kind &&
+    job.operation_id === id && job.resource_id === id;
+}
+
 // The exact JSON preserves digest-bound numbers on replay. A group uses its
 // client-generated UUID as a resource ID across all retries of the same PUT.
 export function createTrainingSubmissions() {

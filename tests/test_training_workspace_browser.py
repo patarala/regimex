@@ -3681,6 +3681,10 @@ def test_unconfirmed_evaluation_keeps_its_request_key(browser: Any) -> None:
         keys.append(route.request.headers["idempotency-key"])
         if len(keys) == 1:
             route.fulfill(json=completed_run(EVALUATION_ID, "publication"))
+        elif len(keys) == 2:
+            result = completed_run(EVALUATION_ID, "evaluation")
+            result["job"]["operation_id"] = RUN_ID
+            route.fulfill(json=result)
         else:
             api.post(route, "evaluations")
 
@@ -3691,8 +3695,10 @@ def test_unconfirmed_evaluation_keeps_its_request_key(browser: Any) -> None:
         evaluate.click()
         expect(page.locator("#training-notice")).to_contain_text("did not confirm")
         evaluate.click()
+        expect(page.locator("#training-notice")).to_contain_text("did not confirm")
+        evaluate.click()
         expect(page.locator("#training-actions table")).to_be_visible()
-        assert len(keys) == 2 and keys[0] == keys[1]
+        assert len(keys) == 3 and len(set(keys)) == 1
     finally:
         page.close()
 

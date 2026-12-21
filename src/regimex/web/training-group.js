@@ -1,6 +1,6 @@
 import {$, analysisStateLabel, element} from "./ui.js";
 import {setText} from "./training-elements.js";
-import {uuid} from "./workspace-location.js";
+import {confirmsRun} from "./training-submission.js";
 import {automaticRetryMessage, isTransientRequestError} from "./request-retry.js";
 import {finished} from "./training-archive.js";
 import {architectureName} from "./training-architectures.js";
@@ -16,7 +16,7 @@ export function verifyGroup(data, id, size) {
       (size && members.length !== size) || new Set(members.map(r => r?.run_id)).size !== members.length ||
       members.some((run, index) => {
         const membership = run?.training?.group;
-        return !uuid.test(run?.run_id) || run.job?.resource_id !== run.run_id || run.job.kind !== "training" ||
+        return !confirmsRun(run, "training") ||
           membership?.group_id !== id || membership.size !== members.length || membership.position !== index + 1;
       })) throw new Error("The service did not confirm every run in the group.");
 }

@@ -56,7 +56,13 @@ def completed_run(run_id: str, kind: str) -> dict[str, Any]:
         "run_id": run_id,
         "display_name": None,
         "name_revision": 0,
-        "job": {"created_at": "2026-01-01T12:00:00Z", "kind": kind, "state": "succeeded"},
+        "job": {
+            "operation_id": run_id,
+            "resource_id": run_id,
+            "created_at": "2026-01-01T12:00:00Z",
+            "kind": kind,
+            "state": "succeeded",
+        },
         "training": {**SPEC, "model_version_id": CANDIDATE} if kind == "training" else None,
     }
 

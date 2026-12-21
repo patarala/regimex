@@ -23,7 +23,6 @@ def saved_rows(
     rows = []
     for position, body in enumerate(requests, 1):
         row = completed_run(str(UUID(int=position)), "training")
-        row["job"]["resource_id"] = row["run_id"]
         row["training"].update(body)
         row["display_name"] = row["training"].pop("display_name", None)
         row["training"]["group"] = {"group_id": group, "size": len(requests), "position": position}
@@ -59,6 +58,12 @@ def test_group_editor_replays_the_same_body_and_opens_runs(browser: Any, width: 
             if len(submissions) == 1:
                 saved_rows(api, identity, request.post_data_json["runs"])
                 route.abort()
+                return
+            if len(submissions) == 2:
+                # The group ID and positions agree, but a job belongs to another run.
+                a, b = api.runs
+                wrong = {**b, "job": {**b["job"], "operation_id": a["run_id"]}}
+                route.fulfill(json={"group_id": identity, "items": [a, wrong]})
                 return
         route.fulfill(json={"group_id": identity, "items": api.runs})
 
@@ -122,10 +127,14 @@ def test_group_editor_replays_the_same_body_and_opens_runs(browser: Any, width: 
         start.click()
         expect(page.locator("#training-submit-status")).to_contain_text("Could not connect")
         page.reload()
-        page.get_by_role("button", name="Resume submission · Group of 2 runs").click()
+        resume = page.get_by_role("button", name="Resume submission · Group of 2 runs")
+        resume.click()
+        expect(page.locator("#training-submit-status")).to_contain_text("did not confirm")
+        page.reload()
+        resume.click()
         plot = page.locator("#training-group-plot")
         expect(plot.locator("circle")).to_have_count(2)
-        assert submissions[0] == submissions[1]
+        assert len(submissions) == 3 and submissions[0] == submissions[1] == submissions[2]
         group_id, raw = submissions[0]
         assert "9007199254740993" in raw
         assert [row["display_name"] for row in api.runs] == ["Morning", "Afternoon"]
