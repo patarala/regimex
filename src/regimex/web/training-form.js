@@ -70,8 +70,9 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
   const datasetsById = new Map();
   const policy = createTrainingPolicy($("training-policy"));
   const sizePicker = createSizePicker();
-  const variants = createTrainingVariants({
-    currentBody: payload, onEdit() { estimate.reset(); onEdit(); }, onError,
+  // A tab can open Training after an update while its original form is still mounted.
+  const variants = $("training-add-run") && createTrainingVariants({
+    currentBody: payload, onEdit() { estimate?.reset(); onEdit(); }, onError,
     async loadBody(body) {
       if (jsonBase) {
         // The form still holds a different member. Only switch back after
@@ -84,7 +85,9 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
       return stamp === generation;
     },
   });
-  const estimate = createFitEstimate({session, duration, body: variants.payload, onError});
+  const requestBody = variants?.payload ?? payload;
+  const estimateButton = $("training-estimate");
+  const estimate = estimateButton && createFitEstimate({session, duration, body: requestBody, onError});
   const catalog = {session, eachPage};
   const datasetField = $("training-dataset").parentElement;
   const profileField = decoderField("training-profile",
@@ -137,8 +140,8 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     $("training-discard-json").disabled = locked;
     $("training-json").readOnly = locked;
     $("training-submit").disabled = locked || (!jsonBase && selectors.some(id => $(id).disabled || !$(id).value));
-    variants.setLocked(locked || loading);
-    estimate.setLocked($("training-submit").disabled);
+    variants?.setLocked(locked || loading);
+    estimate?.setLocked($("training-submit").disabled);
   }
   function saveArchitecture() {
     if (currentArchitecture) architectureDrafts.set(currentArchitecture, {
@@ -172,7 +175,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     $("training-profile").disabled = profiles.length < 2;
   }
   function setDatasetOptions(options) {
-    estimate.reset();
+    estimate?.reset();
     showProfiles(options);
     for (const id of dependent)
       choices(id, options[id], id === "training-benchmark" ? "No eligible benchmarks" : "No matching references");
@@ -293,8 +296,8 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
         eachPage(api + "datasets?development_only=true", valid,
           page => preparation.setExperimentLimit(page.max_generation_experiments)),
         eachPage(api + "architectures", valid, page => {
-          variants.setLimit(page.max_training_group_size);
-          $("training-estimate").hidden = !page.max_training_group_size;
+          variants?.setLimit(page.max_training_group_size);
+          if (estimateButton) estimateButton.hidden = !page.max_training_group_size;
         }),
       ]);
       if (!valid()) return;
@@ -345,12 +348,12 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     }
   }
   function close(remember = true) {
-    estimate.reset();
-    $("training-estimate").hidden = true;
+    estimate?.reset();
+    if (estimateButton) estimateButton.hidden = true;
     pendingPreparation = null;
     preparation.close();
     if (!remember) {
-      variants.discard();
+      variants?.discard();
       draft = null;
       sourceConfiguration = null;
       architectureDrafts.clear();
@@ -443,7 +446,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     });
   }
   function showEditor(base, text = base ?? "", detached = false) {
-    estimate.reset();
+    estimate?.reset();
     jsonBase = base;
     detachedJSON = detached;
     $("training-fields").hidden = Boolean(base);
@@ -579,7 +582,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     }
   }
   return {
-    open, close, payload: variants.payload, updatePreparationLinks: preparation.updateLinks,
+    open, close, payload: requestBody, updatePreparationLinks: preparation.updateLinks,
     selectPreparation(id) {
       pendingPreparation = null;
       preparation.select(id);

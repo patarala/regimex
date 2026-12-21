@@ -1,4 +1,4 @@
-import {uuid} from "./record-id.js";
+import {canonicalLocation, uuid} from "./workspace-location.js";
 import {$, isPlainLinkClick, notice} from "./ui.js";
 import {createSession} from "./session.js";
 import {createDeletion} from "./deletion.js";
@@ -97,22 +97,6 @@ function rememberComparison(id, replace = false) {
   if (id) url.searchParams.set("compare", id);
   else url.searchParams.delete("compare");
   saveReportLocation(url, replace);
-}
-
-function canonicalLocation(url) {
-  const before = url.href;
-  const route = /^\/(training(?:\/groups)?|connections)\/([^/]+)$/.exec(url.pathname);
-  if (route && uuid.test(route[2])) url.pathname = "/" + route[1] + "/" + route[2].toLowerCase();
-  const ids = url.pathname === "/" ? ["analysis", "compare"] : url.pathname === "/training/compare"
-    ? ["left", "right"] : url.pathname === "/training/new" ? ["preparation"] : [];
-  for (const key of ids) {
-    const id = url.searchParams.get(key);
-    if (id !== null && !uuid.test(id)) url.searchParams.delete(key);
-    else if (id && id !== id.toLowerCase()) url.searchParams.set(key, id.toLowerCase());
-  }
-  if (url.pathname === "/" && !url.searchParams.has("analysis")) url.searchParams.delete("compare");
-  if (url.href !== before) window.history.replaceState(window.history.state, "", url);
-  return url;
 }
 
 async function restoreLocation({signedIn = false, fromHistory = false, onShow} = {}) {

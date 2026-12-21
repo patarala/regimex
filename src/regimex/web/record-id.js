@@ -1,5 +1,3 @@
-export const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-
 // A shortened UUID must still distinguish the records a reader is choosing between.
 export function shortRecordId(id, ids) {
   const tail = id.slice(-8);

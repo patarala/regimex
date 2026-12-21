@@ -1,4 +1,4 @@
-import {uuid} from "./record-id.js";
+import {uuid} from "./workspace-location.js";
 import {retryWait} from "./request-retry.js";
 
 // Allow uploads extra time for the request body and object storage confirmation.

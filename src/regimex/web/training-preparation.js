@@ -1,7 +1,8 @@
 import {$, element, isPlainLinkClick, shortDate} from "./ui.js";
 import {automaticRetryMessage, isTransientRequestError} from "./request-retry.js";
 import {defaultProfile, trainingProfiles} from "./training-data.js";
-import {shortRecordId, uuid} from "./record-id.js";
+import {shortRecordId} from "./record-id.js";
+import {uuid} from "./workspace-location.js";
 
 const api = "/api/v1/training-preparations";
 const options = "/api/v1/training-options/";

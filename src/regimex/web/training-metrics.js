@@ -1,4 +1,5 @@
-import {$, element, option, svgNode} from "./ui.js";
+import {$, element, option} from "./ui.js";
+import {svgNode} from "./training-elements.js";
 
 const decimal = new Intl.NumberFormat(undefined, {maximumSignificantDigits: 5});
 const scientific = new Intl.NumberFormat(undefined, {notation: "scientific", maximumSignificantDigits: 3});

@@ -1,4 +1,4 @@
-import {uuid} from "./record-id.js";
+import {uuid} from "./workspace-location.js";
 import {trainingRequestKey} from "./training-json.js";
 import {createSubmissionStore} from "./submission-store.js";
 

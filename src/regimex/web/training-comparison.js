@@ -1,5 +1,6 @@
 import {peakMemory, predictionLabel} from "./training-performance.js";
-import {$, analysisStateLabel, element, setText, shortDate} from "./ui.js";
+import {$, analysisStateLabel, element, shortDate} from "./ui.js";
+import {setText} from "./training-elements.js";
 import {finished} from "./training-archive.js";
 import {isTransientRequestError} from "./request-retry.js";
 import {architectureName} from "./training-architectures.js";

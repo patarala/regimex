@@ -1,5 +1,6 @@
-import {$, analysisStateLabel, element, setText} from "./ui.js";
-import {uuid} from "./record-id.js";
+import {$, analysisStateLabel, element} from "./ui.js";
+import {setText} from "./training-elements.js";
+import {uuid} from "./workspace-location.js";
 import {automaticRetryMessage, isTransientRequestError} from "./request-retry.js";
 import {finished} from "./training-archive.js";
 import {architectureName} from "./training-architectures.js";

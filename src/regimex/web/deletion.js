@@ -1,7 +1,8 @@
 import {$, notice} from "./ui.js";
 import {closeDialog, openDialog} from "./dialog.js";
 import {bytes} from "./storage.js";
-import {shortRecordId, uuid} from "./record-id.js";
+import {shortRecordId} from "./record-id.js";
+import {uuid} from "./workspace-location.js";
 
 const PAGE_SIZE = 20;
 const ROOT = "/api/v1/deletions";

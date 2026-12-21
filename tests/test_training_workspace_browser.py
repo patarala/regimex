@@ -3611,10 +3611,18 @@ def test_open_tab_can_enter_lazy_sections_with_previous_module_exports(browser: 
         page.locator("#export-file").set_input_files(example)
         expect(page.locator("#classify")).to_be_enabled()
         assert "training.js" not in loaded
+        # A tab opened before group training was introduced has the original
+        # document as well as the original shared module exports.
+        page.evaluate("""() => {
+            for (const id of ["training-group", "training-group-link", "training-variants",
+                    "training-add-run", "training-estimate", "training-estimate-result"])
+                document.getElementById(id).remove();
+        }""")
         page.evaluate("window.originalDocument = document")
         page.get_by_role("link", name="Training", exact=True).click()
         expect(page.get_by_text("No current runs.")).to_be_visible()
         page.get_by_role("link", name="New run", exact=True).click()
+        expect(page.get_by_role("button", name="Start training")).to_be_enabled()
         page.get_by_text("Prepare training data", exact=True).click()
         profile = page.locator("#preparation-profile")
         expect(profile).to_have_value("direction-32/2.2")

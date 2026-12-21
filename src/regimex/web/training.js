@@ -1,4 +1,5 @@
-import {$, analysisStateLabel, bindTooltip, element, isPlainLinkClick, launchSourceLabel, setText, shortDate} from "./ui.js";
+import {$, analysisStateLabel, bindTooltip, element, isPlainLinkClick, launchSourceLabel, shortDate} from "./ui.js";
+import {setText} from "./training-elements.js";
 import {showTrainingActions} from "./training-evaluation.js";
 import {createListSearch, markStale, validPage} from "./list-search.js";
 import {createFinalBenchmark} from "./training-benchmark.js";
@@ -21,7 +22,8 @@ import {queuedStageLabel} from "./queue-status.js";
 import {automaticRetryMessage, isTransientRequestError} from "./request-retry.js";
 import {importedFacts, isImported, showImportedResults} from "./training-import.js";
 import {shortId} from "./choices.js";
-import {shortRecordId, uuid} from "./record-id.js";
+import {shortRecordId} from "./record-id.js";
+import {uuid} from "./workspace-location.js";
 
 const api = "/api/v1/";
 const pageSize = 12;
@@ -190,7 +192,8 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     return "/training" + (id ? "/" + subpath : "") + (query.size ? "?" + query : "");
   }
   const comparison = createTrainingComparison({readRun, session, runPath, duration, onStateChange: list});
-  const group = createTrainingGroup({readRecords, runPath, duration, onStateChange: list});
+  const groupLink = $("training-group-link");
+  const group = $("training-group") && createTrainingGroup({readRecords, runPath, duration, onStateChange: list});
   const pending = new Map();
   const isAdmin = () => session.value?.principal.role === "admin";
   const current = (stamp) => opened && stamp === epoch && isAdmin();
@@ -248,9 +251,11 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     progress.stop();
     metrics.reset();
     comparison.close();
-    group.close();
-    $("training-group-link").hidden = true;
-    $("training-group-link").removeAttribute("href");
+    group?.close();
+    if (groupLink) {
+      groupLink.hidden = true;
+      groupLink.removeAttribute("href");
+    }
     $("training-downstream").hidden = $("training-detail").hidden = true;
     for (const id of ["training-state", "training-stage", "training-settings",
       "training-publication"]) $(id).textContent = "";
@@ -565,7 +570,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   function refreshDetail() {
     benchmark.invalidate();
     if (target === "compare") return comparison.refresh();
-    if (target?.startsWith("groups/")) return group.refresh();
+    if (target?.startsWith("groups/")) return group?.refresh();
     if (run) {
       // Verified evidence can be attached after a run finishes.
       if (run.job.state === "succeeded") metricsLoaded = false;
@@ -597,11 +602,10 @@ export function createTraining({session, navigate, deletion, onPublication}) {
 
   function facts() {
     const spec = run.training;
-    const link = $("training-group-link");
-    link.hidden = !spec.group;
-    if (spec.group) {
-      link.href = runPath(groupPath(spec.group.group_id));
-      setText(link, "View group · Run " + spec.group.position + " of " + spec.group.size);
+    if (groupLink) groupLink.hidden = !spec.group;
+    if (spec.group && groupLink) {
+      groupLink.href = runPath(groupPath(spec.group.group_id));
+      setText(groupLink, "View group · Run " + spec.group.position + " of " + spec.group.size);
     }
     $("training-selection-protocol").hidden = !spec.selection_protocol || run.job.state === "succeeded";
     const stats = run.statistics;
@@ -843,8 +847,8 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     }
     if (!entering && id === target && !pairChanged) {
       if (id === "compare") comparison.updateHeadings();
-      if (id?.startsWith("groups/")) group.updateLinks();
-      if (run?.training.group) $("training-group-link").href = runPath(groupPath(run.training.group.group_id));
+      if (id?.startsWith("groups/")) group?.updateLinks();
+      if (run?.training.group && groupLink) groupLink.href = runPath(groupPath(run.training.group.group_id));
       if (id === "new") form.updatePreparationLinks();
       void list();
       return;
@@ -867,7 +871,10 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       return;
     }
     if (id === "compare") return comparison.show(comparedIds);
-    if (id.startsWith("groups/")) return group.show(id.slice(7));
+    if (id.startsWith("groups/")) {
+      if (!group) return window.location.assign(runPath(id));
+      return group.show(id.slice(7));
+    }
     markCurrent(id);
     return loadRun(id, selection, listed.get(id), !filterFocused);
   }
@@ -1065,7 +1072,9 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       offset = 0;
       search.reset();
       for (const row of members ? record.items : [record]) listed.set(row.run_id, row);
-      navigate(runPath(destination || record.run_id, "active"), true);
+      const path = runPath(destination || record.run_id, "active");
+      if (destination && !group) return window.location.assign(path);
+      navigate(path, true);
       void list();
     }, error => {
       if (!draftIsOpen()) return;
