@@ -43,6 +43,7 @@ from regimex.analysis_process import AnalysisProcess
 from regimex.application import analysis as analysis_worker
 from regimex.application import model_cache
 from regimex.application.analysis_computation import snapshot_inputs
+from regimex.application.attempt_supervision import AttemptSupervisor
 from regimex.application.deletion import DeletionService
 from regimex.application.service import AnalysisService
 from regimex.computation_worker import ComputationFailure, supervise_child
@@ -307,12 +308,15 @@ def test_reclaimed_worker_stops_before_downloading_inputs(
     read_inputs = service.repository.analysis_inputs
 
     def reclaim(operation_id: UUID) -> tuple[AnalysisRecord, SnapshotRecord, ModelRecord]:
-        (requeued,) = service.repository.recover_operations(datetime.now(UTC))
+        (requeued,) = service.repository.recover_operations(stale_after=timedelta())
         assert requeued.operation_id == operation_id
         assert service.repository.claim_operation(operation_id) is not None
         return read_inputs(operation_id)
 
     with (
+        # Lose the first worker's periodic renewals after its synchronous claim
+        # check. Otherwise a 20 ms heartbeat can legitimately prevent recovery.
+        patch.object(AttemptSupervisor, "_run", return_value=None),
         patch.object(service.repository, "analysis_inputs", side_effect=reclaim),
         patch.object(service.store, "materialize") as download,
     ):

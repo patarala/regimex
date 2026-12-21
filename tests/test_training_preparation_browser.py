@@ -813,7 +813,7 @@ def previous_browser_datasets(
     preparation = uuid4()
     if getattr(request, "param", False):
         # Releases before explicit version pinning persisted the generator field as absent.
-        monkeypatch.setattr("regimex.application.admin_service.GENERATOR_VERSION", None)
+        monkeypatch.setattr(GenerationSpec, "pin_versions", lambda spec: spec)
     body = {
         "development": 3,
         "final": 4,
