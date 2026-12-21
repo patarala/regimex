@@ -1253,6 +1253,10 @@ iframe {
   }
 }
 @media (max-width: 350px) {
+  :root {
+    --page-inset: 12px;
+    --pane-padding: var(--page-inset);
+  }
   .masthead {
     padding-inline: 8px;
   }

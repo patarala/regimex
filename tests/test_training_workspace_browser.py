@@ -3118,17 +3118,22 @@ def test_training_choices_fit_on_phone_and_tablet(browser: Any, width: int) -> N
         page.goto(ORIGIN + "/training/new")
         expect(page.get_by_role("button", name="Start training")).to_be_enabled()
         clipped = page.locator("#training-fields select:visible").evaluate_all(
-            """choices => {
-                const context = document.createElement('canvas').getContext('2d');
-                return choices.filter(choice => {
-                    const style = getComputedStyle(choice);
-                    context.font = style.font;
-                    const text = choice.selectedOptions[0].label;
-                    const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
-                    const arrow = 16;
-                    return context.measureText(text).width + padding + arrow > choice.clientWidth;
-                }).map(choice => choice.id);
-            }"""
+            # Measure the selected option with Chromium's own arrow and text insets.
+            """choices => choices.filter(choice => {
+                const probe = choice.cloneNode(false);
+                probe.removeAttribute("id");
+                probe.append(choice.selectedOptions[0].cloneNode(true));
+                const style = getComputedStyle(choice);
+                Object.assign(probe.style, {
+                    position: "absolute", visibility: "hidden", width: "max-content",
+                    maxWidth: "none", font: style.font, padding: style.padding,
+                    letterSpacing: style.letterSpacing,
+                });
+                choice.after(probe);
+                const clipped = probe.clientWidth > choice.clientWidth;
+                probe.remove();
+                return clipped;
+            }).map(choice => choice.id)"""
         )
         assert clipped == []
         assert page.locator("#training-config summary:visible").evaluate_all(
