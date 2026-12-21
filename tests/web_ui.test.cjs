@@ -2030,7 +2030,8 @@ test("invalid analysis pages preserve selections, while withdrawn access clears 
     assert.equal(status.textContent, "No access.");
     assert.equal(list.children.length, 0);
     assert.equal(compare.disabled, true);
-    assert.equal(byClass(card, "experiment-clear-selection").hidden, true);
+    assert.equal(byClass(card, "experiment-clear-selection").disabled, true);
+    assert.equal(byClass(card, "comparison-selection").textContent, "");
     await refresh({items: ui.items.slice(0, 21)});
     assert.equal(list.children.length, 20);
     assert.equal(list.children[0].children[0].checked, false);
@@ -2086,11 +2087,15 @@ test("refreshing history updates the expanded analysis page and its comparison c
   checkbox.checked = true;
   await checkbox.emit("change");
   assert.equal(byClass(card, "experiment-compare").disabled, false);
-  await byClass(card, "experiment-clear-selection").click();
+  const clear = byClass(card, "experiment-clear-selection");
+  assert.equal(clear.disabled, false);
+  await clear.click();
   assert.equal(checkbox.checked, false);
   await byClass(card, "experiment-run-pages").children[0].click();
   assert.equal(runs.children[0].children[0].checked, false);
-  assert.equal(byClass(card, "experiment-clear-selection").hidden, true);
+  assert.equal(clear.hidden, false);
+  assert.equal(clear.disabled, true);
+  assert.equal(byClass(card, "comparison-selection").hidden, true);
 });
 
 test("refresh releases comparison selections deleted in another session", async () => {
@@ -2115,7 +2120,8 @@ test("refresh releases comparison selections deleted in another session", async 
   assert.equal(list.children.length, 1);
   assert.equal(list.children[0].children[0].disabled, false);
   assert.equal(byClass(card, "experiment-compare").disabled, true);
-  assert.equal(byClass(card, "experiment-clear-selection").hidden, true);
+  assert.equal(byClass(card, "experiment-clear-selection").disabled, true);
+  assert.equal(byClass(card, "comparison-selection").textContent, "");
 });
 
 test("group comparison cannot replace an analysis selected while its first result loads", async () => {

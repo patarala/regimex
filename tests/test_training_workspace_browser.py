@@ -204,6 +204,10 @@ def test_hovered_training_help_floats_without_moving_fields(browser: Any) -> Non
         expect(note).to_be_visible()
         expect(note).to_contain_text("Its test labels stay sealed")
         assert [control.evaluate(position) for control in (field, submit)] == initial_positions
+        assert note.evaluate("""tip => {
+            const picker = document.getElementById("training-benchmark");
+            return tip.getBoundingClientRect().bottom <= picker.getBoundingClientRect().top;
+        }""")
         page.clock.install()
         note.hover()
         # Let the pointer's grace period for crossing the gap expire while reading the note.
@@ -221,6 +225,41 @@ def test_hovered_training_help_floats_without_moving_fields(browser: Any) -> Non
         name.click()
         expect(note).to_be_hidden()
         expect(name).to_be_focused()
+    finally:
+        page.close()
+
+
+def test_pinned_help_near_the_top_keeps_its_picker_clickable(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page(viewport={"width": 320, "height": 580}, has_touch=True)
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    try:
+        page.goto(ORIGIN + "/training/new")
+        expect(page.get_by_role("button", name="Start training")).to_be_enabled()
+        page.locator("#training-form-settings-label").click()
+        help_button = page.get_by_role("button", name="Help for Reserved benchmark")
+        help_button.evaluate("node => scrollBy(0, node.getBoundingClientRect().top - 18)")
+        help_button.tap()
+        page.keyboard.press("Tab")
+        picker = page.get_by_label("Reserved benchmark", exact=True)
+        expect(picker).to_be_focused()
+        expect(page.get_by_role("tooltip")).to_be_visible()
+        assert picker.evaluate("""node => {
+            const box = node.getBoundingClientRect();
+            return document.elementFromPoint(box.x + box.width/2, box.y + box.height/2) === node;
+        }""")
+        page.keyboard.press("Escape")
+        page.clock.install()
+        help_button.hover()
+        page.clock.run_for(400)
+        note = page.get_by_role("tooltip")
+        expect(note).to_be_visible()
+        picker.hover()
+        page.clock.run_for(400)
+        expect(note).to_be_visible()
+        note.hover()
+        page.clock.run_for(400)
+        expect(note).to_be_visible()
     finally:
         page.close()
 
@@ -822,7 +861,7 @@ def test_old_segment_moe_run_opens_and_copies_under_its_current_architecture(
         saved = json.loads(page.locator("#training-settings").text_content())
         assert saved["architecture_id"] == "segment-moe"
         assert saved["training_runtime"]["memory_budget_bytes"] == 9007199254740993
-        page.get_by_role("button", name="New run from this run").click()
+        page.get_by_role("button", name="Reuse settings").click()
         picker = page.get_by_label("Architecture")
         expect(picker).to_have_value("segment-moe")
         expect(picker.locator("option")).to_have_text(["Segment MoE"])
@@ -1017,7 +1056,7 @@ def test_copy_opens_unrepresentable_settings_in_json_with_a_working_form(browser
     )
     try:
         page.goto(f"{ORIGIN}/training/{RUN_ID}")
-        page.get_by_role("button", name="New run from this run").click()
+        page.get_by_role("button", name="Reuse settings").click()
         editor = page.get_by_label("Run configuration (JSON)")
         expect(editor).to_be_focused()
         expect(page.locator("#training-prerequisite")).to_contain_text("Number of trees")
@@ -1488,7 +1527,7 @@ def test_explicit_new_run_can_use_the_same_settings_as_a_pending_submission(brow
 def test_invalid_json_draft_survives_back_forward_until_discarded(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
-    page = browser.new_page()
+    page = browser.new_page(viewport={"width": 390, "height": 430})
     page.route(ORIGIN + "/**", api.dispatch)
     try:
         page.goto(ORIGIN + "/training")
@@ -1501,6 +1540,8 @@ def test_invalid_json_draft_survives_back_forward_until_discarded(browser: Any) 
         editor.fill(invalid)
         page.get_by_role("button", name="Use form").click()
         expect(editor).to_be_focused()
+        expect(page.locator("#training-prerequisite")).to_be_in_viewport(ratio=1)
+        expect(editor).to_be_in_viewport()
         page.go_back()
         expect(page.get_by_text("No current runs.")).to_be_visible()
         page.go_forward()
@@ -3068,9 +3109,10 @@ def test_opening_training_preserves_report_and_comparison_history(browser: Any) 
         page.close()
 
 
-def test_training_choices_fit_beside_history_at_tablet_width(browser: Any) -> None:
+@pytest.mark.parametrize("width", [320, 912])
+def test_training_choices_fit_on_phone_and_tablet(browser: Any, width: int) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
-    page = browser.new_page(viewport={"width": 912, "height": 800}, has_touch=True)
+    page = browser.new_page(viewport={"width": width, "height": 800}, has_touch=True)
     page.route(ORIGIN + "/**", TrainingAPI().dispatch)
     try:
         page.goto(ORIGIN + "/training/new")
@@ -3083,7 +3125,8 @@ def test_training_choices_fit_beside_history_at_tablet_width(browser: Any) -> No
                     context.font = style.font;
                     const text = choice.selectedOptions[0].label;
                     const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
-                    return context.measureText(text).width + padding > choice.clientWidth;
+                    const arrow = 16;
+                    return context.measureText(text).width + padding + arrow > choice.clientWidth;
                 }).map(choice => choice.id);
             }"""
         )
@@ -3091,6 +3134,13 @@ def test_training_choices_fit_beside_history_at_tablet_width(browser: Any) -> No
         assert page.locator("#training-config summary:visible").evaluate_all(
             "items => items.length && items.every(el => el.getBoundingClientRect().height >= 32)"
         )
+        dataset = page.get_by_label("Development dataset")
+        dataset.press("Shift+Tab")
+        details = page.locator("#training-dataset-help .choice-details")
+        expect(details).to_be_visible()
+        expect(details).to_contain_text(dataset.input_value())
+        expect(details).to_contain_text("4 train · 2 validation")
+        assert details.evaluate("el => el.scrollWidth <= el.clientWidth")
     finally:
         page.close()
 

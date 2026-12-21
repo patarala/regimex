@@ -149,7 +149,7 @@ def test_imported_model_keeps_its_evidence_and_existing_run_controls(browser: An
         expect(row).to_contain_text("forest-v1")
         expect(row.locator("[data-state]")).to_have_text("Imported")
         page.locator(f'a[data-run-id="{RUN_ID}"]').click()
-        expect(page.get_by_role("button", name="New run from this run")).to_be_visible()
+        expect(page.get_by_role("button", name="Reuse settings")).to_be_visible()
         expect(results).to_be_hidden()
         api.run["external_evaluations"] = api.runs[0]["training"]["external_evaluations"]
         api.run["external_latency"] = api.runs[0]["training"]["external_latency"]

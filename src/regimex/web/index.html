@@ -422,14 +422,14 @@
                   </div>
                 </details>
               </fieldset>
+              <div id="training-prerequisite" class="notice" role="status" hidden></div>
+              <p id="training-submit-status" class="notice" role="status" tabindex="-1" hidden></p>
               <div id="training-json-panel" hidden>
                 <label for="training-json">Run configuration (JSON)</label>
                 <p class="hint" id="training-json-hint">Paste a full run configuration or just the policy for the selected architecture.</p>
                 <textarea id="training-json" data-destination="Run configuration (JSON)" aria-describedby="training-json-hint" rows="16" spellcheck="false" autocapitalize="off"></textarea>
                 <button id="training-discard-json" class="quiet" type="button" hidden>Discard JSON edits</button>
               </div>
-              <div id="training-prerequisite" class="notice" role="status" hidden></div>
-              <p id="training-submit-status" class="notice" role="status" tabindex="-1" hidden></p>
               <button id="training-submit" type="submit" disabled>Start training</button>
             </form>
           </section>
@@ -441,9 +441,11 @@
             <div class="training-run-caption">
               <p id="training-created" class="hint"></p>
               <span id="training-archived" class="hint" hidden>Archived</span>
+            </div>
+            <div class="training-run-tools">
               <button id="training-rename" type="button" class="quiet">Rename</button>
               <button id="training-archive-run" type="button" class="quiet" hidden>Archive run</button>
-              <button id="training-copy-run" type="button" class="quiet">New run from this run</button>
+              <button id="training-copy-run" type="button" class="quiet">Reuse settings</button>
             </div>
             <form id="training-name-editor" aria-label="Rename run" hidden>
               <label for="training-edited-name">Run name</label>

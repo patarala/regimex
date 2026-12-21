@@ -241,6 +241,15 @@ window.addEventListener("popstate", () => {
   return opening;
 });
 window.addEventListener("hashchange", () => restoreLocation());
+// A short list must still let the page scroll. Contain the wheel only when
+// the list has its own scroll range, including when a filter changes its size.
+if (window.ResizeObserver) {
+  const listSizes = new ResizeObserver(entries => {
+    for (const {target} of entries)
+      target.style.overscrollBehaviorY = target.scrollHeight > target.clientHeight ? "contain" : "";
+  });
+  for (const id of ["history-list", "training-runs", "batch-files"]) listSizes.observe($(id));
+}
 // Headings receive focus on route changes. Mark them visually when navigating by keyboard.
 window.addEventListener("keydown", event => {
   if (event.key === "Tab") document.documentElement.setAttribute("data-keyboard-navigation", "");

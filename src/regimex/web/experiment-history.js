@@ -17,6 +17,10 @@ function title(experiment) {
   return experiment.display_name || experiment.instrument_ids.join(", ") || "Market experiment";
 }
 
+function canCompare(item) {
+  return item.job.state === "succeeded" && item.result_available === true;
+}
+
 // Two names can look identical after the browser collapses spaces.
 function visibleText(text) {
   return text.normalize("NFC").trim().replace(/\s+/g, " ");
@@ -69,7 +73,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   const latest = analysisLink("history-entry experiment-open");
   const name = element("strong");
   name.setAttribute("dir", "auto");
-  const model = element("span");
+  const model = element("span", "history-model");
   const instruments = element("span", "history-instruments");
   const context = element("span", "history-run");
   let snapshotLabel = "";
@@ -119,7 +123,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   expand.setAttribute("aria-controls", runs.id);
   expand.setAttribute("aria-expanded", "false");
   const list = element("ul", "experiment-run-list");
-  const runLinks = new Map();
+  let runRows = new Map();
   const runStatus = element("p", "hint");
   runStatus.setAttribute("role", "status");
   const pages = element("div", "experiment-tools experiment-run-pages");
@@ -130,17 +134,23 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   const compare = button("quiet experiment-compare", "Compare selected");
   compare.disabled = true;
   const clear = button("quiet experiment-clear-selection", "Clear selection");
-  clear.hidden = true;
+  clear.disabled = true;
   clear.addEventListener("click", () => {
     selected.clear();
     updateComparison();
-    const available = [...list.children].find(row => !row.children[0].disabled);
-    (available?.children[0] ?? expand).focus();
+    const available = [...runRows.values()].find(row => !row.checkbox.disabled);
+    (available?.checkbox ?? expand).focus();
   });
+  const selectionCount = element("p", "hint comparison-count");
+  selectionCount.setAttribute("aria-live", "polite");
   const chosen = element("p", "hint comparison-selection");
-  const selectionActions = element("div", "experiment-tools");
+  chosen.id = runs.id + "-selection";
+  compare.setAttribute("aria-describedby", chosen.id);
+  const selectionActions = element("div", "experiment-tools comparison-actions");
   selectionActions.append(compare, clear);
-  runs.append(selectionActions, chosen, list, runStatus, pages);
+  // Long model IDs can span several lines. Keep them below the choices so a
+  // selection never moves the next checkbox away from the pointer.
+  runs.append(selectionActions, selectionCount, list, runStatus, pages, chosen);
   node.append(latest, tools, editor, runs);
 
   function labelExperiment(page) {
@@ -197,32 +207,59 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     markSelected();
   }
   function markSelected() {
-    for (const entry of [latest, ...runLinks.values()]) {
-      if (entry.dataset.analysisId === getSelection()?.id) entry.setAttribute("aria-current", "true");
+    const id = getSelection()?.id;
+    function mark(entry) {
+      if (entry.dataset.analysisId === id) entry.setAttribute("aria-current", "true");
       else entry.removeAttribute("aria-current");
     }
+    mark(latest);
+    for (const {entry} of runRows.values()) mark(entry);
   }
   function focusAnalysis(id) {
-    const expanded = runs.hidden ? null : runLinks.get(id);
+    const expanded = runs.hidden ? null : runRows.get(id)?.entry;
     const link = latest.dataset.analysisId === id && !(openedFromRuns && expanded) ? latest : expanded;
     link?.focus();
     return Boolean(link);
   }
   function updateComparison() {
     compare.disabled = selected.size !== 2;
-    clear.hidden = !selected.size;
-    chosen.textContent = selected.size
-      ? `${selected.size} selected · ${[...selected.keys()].map(id => {
-        const {model, date, suffix} = labels.get(id);
-        return `${model} (${date})${suffix}`;
-      }).join(", ")}`
-      : "Select two completed analyses to compare.";
-    for (const row of list.children) {
-      const checkbox = row.children[0];
-      checkbox.checked = selected.has(checkbox.dataset.analysisId);
-      checkbox.disabled = checkbox.dataset.available !== "true"
-        || (selected.size === 2 && !checkbox.checked);
+    clear.disabled = !selected.size;
+    const count = selected.size ? `${selected.size} of 2 selected` : "Select two completed analyses.";
+    if (selectionCount.textContent !== count) selectionCount.textContent = count;
+    chosen.hidden = !selected.size;
+    const descriptions = [...selected.keys()].map(id => {
+      const {model, date, suffix} = labels.get(id);
+      return `${model} (${date})${suffix}`;
+    });
+    chosen.textContent = selected.size ? `${selected.size} selected · ${descriptions.join(", ")}` : "";
+    for (const {checkbox, item} of runRows.values()) {
+      checkbox.checked = selected.has(item.analysis_id);
+      checkbox.disabled = !canCompare(item) || (selected.size === 2 && !checkbox.checked);
     }
+  }
+  function createRunRow(id) {
+    const node = element("li", "experiment-run");
+    const checkbox = element("input");
+    checkbox.type = "checkbox";
+    checkbox.dataset.analysisId = id;
+    checkbox.addEventListener("change", () => {
+      const current = runRows.get(id);
+      if (!isActive() || current?.checkbox !== checkbox) return;
+      if (checkbox.checked && canCompare(current.item) && selected.size < 2) selected.set(id, current.item);
+      else selected.delete(id);
+      updateComparison();
+    });
+    const entry = analysisLink("history-entry");
+    linkToAnalysis(entry, id);
+    const model = element("strong", "history-model");
+    const stamp = element("span", "history-run");
+    const time = element("time");
+    const suffix = element("span");
+    const state = element("span", "history-state");
+    stamp.append(time, suffix);
+    entry.append(model, stamp, state);
+    node.append(checkbox, entry);
+    return {node, checkbox, entry, model, time, suffix, state};
   }
   function renderRuns() {
     const focused = list.contains(document.activeElement) ? document.activeElement : null;
@@ -237,37 +274,25 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       const peers = records.filter(([, other]) => other.model === label.model && other.date === label.date);
       label.suffix = peers.length > 1 ? " #" + shortRecordId(id, peers.map(([key]) => key)) : "";
     }
-    list.replaceChildren();
-    runLinks.clear();
-    items.forEach((item) => {
-      const row = element("li", "experiment-run");
+    // Keep an unchanged row under the pointer when a focus refresh finishes mid-click.
+    const nextRows = new Map();
+    for (const item of items) {
+      const row = runRows.get(item.analysis_id) ?? createRunRow(item.analysis_id);
       const {model, date, suffix} = labels.get(item.analysis_id);
-      const checkbox = element("input");
-      checkbox.type = "checkbox";
-      checkbox.dataset.analysisId = item.analysis_id;
-      checkbox.dataset.available = String(item.job.state === "succeeded" && item.result_available);
-      checkbox.setAttribute("aria-label", `Select ${model}, ${date}${suffix} for comparison`);
-      checkbox.addEventListener("change", () => {
-        if (!isActive()) return;
-        if (checkbox.checked && checkbox.dataset.available === "true" && selected.size < 2)
-          selected.set(item.analysis_id, item);
-        else selected.delete(item.analysis_id);
-        updateComparison();
-      });
-      const entry = analysisLink("history-entry");
-      runLinks.set(item.analysis_id, entry);
-      linkToAnalysis(entry, item.analysis_id);
-      const stamp = element("span", "history-run");
-      stamp.append(element("time", "", date));
-      if (suffix) stamp.append(element("span", "", suffix));
-      entry.append(element("strong", "", model), stamp,
-        element("span", "history-state", analysisStateLabel(item.job.state)));
-      row.append(checkbox, entry);
-      list.append(row);
-      if (focused?.dataset.analysisId === item.analysis_id) {
-        (focused.tagName === "INPUT" ? checkbox : entry).focus({preventScroll: true});
-      }
-    });
+      row.item = item;
+      row.checkbox.setAttribute("aria-label", `Select ${model}, ${date}${suffix} for comparison`);
+      row.model.textContent = model;
+      row.time.textContent = date;
+      row.suffix.textContent = suffix;
+      row.state.textContent = analysisStateLabel(item.job.state);
+      nextRows.set(item.analysis_id, row);
+    }
+    runRows = nextRows;
+    const nodes = Array.from(runRows.values(), row => row.node);
+    if (nodes.length !== list.children.length || nodes.some((node, i) => node !== list.children[i])) {
+      list.replaceChildren(...nodes);
+      if (focused && list.contains(focused)) focused.focus({preventScroll: true});
+    }
     updateComparison();
     markSelected();
   }
@@ -275,6 +300,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     pageRequest?.abort();
     pageRequest = null;
     pendingOffset = null;
+    list.setAttribute("aria-busy", "false");
   }
   function clearRuns() {
     items = [];
@@ -291,7 +317,9 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     const active = () => isActive() && workspace === session.epoch && pageRequest === request;
     pendingOffset = page;
     previous.disabled = next.disabled = reload.disabled = true;
-    runStatus.textContent = "Loading analyses…";
+    list.setAttribute("aria-busy", "true");
+    // A loading line here would also move every expanded experiment below us.
+    if (page !== offset || !items.length) runStatus.textContent = "Loading analyses…";
     try {
       const query = new URLSearchParams({snapshot_id: value.snapshot_id, limit: PAGE_SIZE + 1, offset: page});
       if (filters.q) query.set("q", filters.q);
@@ -316,7 +344,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       }
       for (const item of items) {
         if (selected.has(item.analysis_id)) {
-          if (item.job.state === "succeeded" && item.result_available) selected.set(item.analysis_id, item);
+          if (canCompare(item)) selected.set(item.analysis_id, item);
           else selected.delete(item.analysis_id);
         }
       }
@@ -330,6 +358,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       if (active()) {
         pageRequest = null;
         pendingOffset = null;
+        list.setAttribute("aria-busy", "false");
         previous.hidden = offset === 0;
         next.hidden = !hasMore;
         previous.disabled = offset === 0;
@@ -346,7 +375,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
         (analysis.result_available !== undefined && analysis.result_available !== items[index].result_available))) {
       const merged = {...items[index], ...analysis};
       items[index] = merged;
-      if (merged.job.state !== "succeeded" || !merged.result_available) selected.delete(analysis.analysis_id);
+      if (!canCompare(merged)) selected.delete(analysis.analysis_id);
       renderRuns();
     }
   }

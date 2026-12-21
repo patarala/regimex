@@ -431,6 +431,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     jsonField.setAttribute("aria-invalid", "true");
     jsonField.setAttribute("aria-errormessage", messageId);
     jsonField.focus();
+    if (messageId === hint.id) hint.scrollIntoView({block: "start"});
   }
   async function useForm() {
     if (jsonField.value === jsonBase) {

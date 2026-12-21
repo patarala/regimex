@@ -131,6 +131,12 @@ def test_search_runs_across_pages_while_composing_a_new_run(browser: Any) -> Non
         expect(page.get_by_role("link", name="Morning 12")).to_be_hidden()
         expect(result).to_have_attribute("href", f"/training/{RUN_ID}")
         expect(search).to_be_focused()
+        page.set_viewport_size({"width": 750, "height": 700})
+        expect(page.get_by_role("button", name="Run history")).to_have_attribute(
+            "aria-expanded", "true"
+        )
+        expect(search).to_be_focused()
+        page.set_viewport_size({"width": 1280, "height": 720})
         assert queries[-1]["q"] == ["& 東京"]
         assert queries[-1]["offset"] == ["0"]
         expect(page).to_have_url(url)

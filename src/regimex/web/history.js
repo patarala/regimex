@@ -69,7 +69,8 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
     const current = () => !request.signal.aborted && workspace === session.epoch && session.value;
     historyPendingOffset = offset;
     $("history-previous").disabled = $("history-next").disabled = true;
-    $("history-loading").hidden = false;
+    // Keep an already populated page in place during a refresh.
+    $("history-loading").hidden = offset === historyOffset && historyItems.length > 0;
     $("history-error").hidden = $("history-empty").hidden = true;
     $("history-list").setAttribute("aria-busy", "true");
     try {

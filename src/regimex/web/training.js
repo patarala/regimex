@@ -132,7 +132,7 @@ function appendRunInfo(item, link, row, label) {
   if (row.archivedAt) note.append(element("div", "Archived " + shortDate(row.archivedAt)));
   note.id = "run-info-" + row.id;
   item.append(info, note);
-  bindTooltip(info, note, {trigger: link});
+  bindTooltip(info, note, {trigger: link, beside: $("training-runs")});
 }
 
 // Delayed list and detail responses can predate a rename or weight deletion.
@@ -177,6 +177,9 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   const archive = createRunArchive({session, apply: setArchived, renderRows,
     compare: ids => navigate(runPath("compare", view, ids))});
   const runsToggle = $("training-runs-toggle");
+  // Keep the search field and the current row available when a resize
+  // switches to the collapsible history layout.
+  $("training-history").addEventListener("focusin", () => runsToggle.setAttribute("aria-expanded", "true"));
   const newRun = $("training-new");
   function runPath(id, filter = view, ids = comparedIds, preparation = null) {
     const query = new URLSearchParams();
@@ -215,7 +218,10 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   }
 
   function submissionStatus(value = "", error = false) {
-    message(value, error, $("training-submit-status"));
+    const status = $("training-submit-status");
+    message(value, error, status);
+    if (error && $("training-json").getAttribute("aria-errormessage") === status.id)
+      status.scrollIntoView({block: "start"});
   }
 
   function markCurrent(id) {
@@ -347,7 +353,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
             (focused.runInfo && control.dataset.runInfo === focused.runInfo)) control.focus({preventScroll: true});
   }
 
-  async function list(preselect = false, fallback = Math.max(0, offset - pageSize)) {
+  async function list(preselect = false, {fallback = Math.max(0, offset - pageSize), fromPager = false} = {}) {
     const stamp = epoch, request = ++listRequest;
     const valid = () => current(stamp) && request === listRequest;
     const history = $("training-runs"), empty = $("training-empty");
@@ -376,6 +382,9 @@ export function createTraining({session, navigate, deletion, onPublication}) {
         history.setAttribute("aria-busy", "false");
         prev.disabled = next.disabled = history.inert;
         if (!history.inert) offset = listedOffset;
+        // On a phone the pager can be several screens below the search field.
+        if (fromPager) history.after(empty);
+        else if (empty.previousElementSibling === history) history.before(empty);
         empty.textContent = (history.inert && listed.size ? "Showing previous results. " : "") + error.message;
         empty.classList.add("error");
         empty.hidden = false;
@@ -385,7 +394,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     if (!valid()) return;
     if (!page.items.length && offset > 0) {
       offset = fallback;
-      return list(preselect, 0);
+      return list(preselect, {fallback: 0, fromPager});
     }
     const rows = page.items.slice(0, pageSize).map(row =>
       withSavedChanges(row, run?.run_id === row.run_id ? run : listed.get(row.run_id)));
@@ -1089,7 +1098,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     $(id).addEventListener("click", () => {
       offset = Math.max(0, offset + delta);
       message();
-      void list();
+      void list(false, {fromPager: true});
       if (!delta) void refreshDetail();
     });
 
