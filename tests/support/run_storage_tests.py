@@ -281,6 +281,8 @@ def provider(binary: Path, *, tls: bool) -> Iterator[dict[str, str]]:
         )
         access, secret = secrets.token_hex(12), secrets.token_urlsafe(36)
         bucket = "regimex-test-" + secrets.token_hex(6)
+        # Suspending versioning affects every prefix, including other pytest workers' objects.
+        versioning_bucket = bucket + "-versioning"
         s3_configuration = root / "s3.json"
         _private_file(
             s3_configuration,
@@ -316,7 +318,7 @@ def provider(binary: Path, *, tls: bool) -> Iterator[dict[str, str]]:
             "-s3.autoCreateBucket=false",
             "-s3.allowDeleteBucketNotEmpty=false",
             f"-s3.config={s3_configuration}",
-            f"-bucket={bucket}",
+            f"-bucket={bucket},{versioning_bucket}",
             f"-filer.localSocket={root / 'filer.sock'}",
             f"-s3.localSocket={root / 's3.sock'}",
         ]
@@ -377,7 +379,8 @@ def provider(binary: Path, *, tls: bool) -> Iterator[dict[str, str]]:
                 preexec_fn=lambda: _parent_death_signal(parent),
             )
         try:
-            _ready(process, endpoint, bucket, access, secret, certificate)
+            for name in (bucket, versioning_bucket):
+                _ready(process, endpoint, name, access, secret, certificate)
             environment.update(
                 AWS_ACCESS_KEY_ID=access,
                 AWS_SECRET_ACCESS_KEY=secret,
@@ -385,6 +388,7 @@ def provider(binary: Path, *, tls: bool) -> Iterator[dict[str, str]]:
                 AWS_EC2_METADATA_DISABLED="true",
                 REGIMEX_TEST_S3_ENDPOINT=endpoint,
                 REGIMEX_TEST_S3_BUCKET=bucket,
+                REGIMEX_TEST_S3_VERSIONING_BUCKET=versioning_bucket,
                 REGIMEX_TEST_S3_REGION="us-east-1",
             )
             empty_credentials = root / "empty-credentials"

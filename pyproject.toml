@@ -62,6 +62,7 @@ queue-test = [
 ]
 # Starlette's current TestClient uses the maintained HTTPX2 interface.
 service-test = ["httpx2==2.13.0"]
+parallel-test = ["pytest-xdist>=3.8,<4"]
 
 [tool.uv]
 required-version = "==0.13.0"

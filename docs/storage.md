@@ -425,3 +425,8 @@ authenticated loopback provider, supplies credentials and its private test CA on
 to the test subprocess, and stops its own processes afterward. Without the command
 after `--`, it runs the object-store/S3 tests only. Missing database permissions or
 recovery tools produce skipped tests; those skips do not verify the affected paths.
+
+The helper reserves a separate bucket for the test that suspends versioning.
+If you run pytest workers against an external disposable provider, set
+`REGIMEX_TEST_S3_VERSIONING_BUCKET` to a second, versioned test bucket. Changing
+versioning affects every object prefix in the bucket.

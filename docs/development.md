@@ -170,6 +170,13 @@ uv run --locked --group browser-test playwright install --with-deps --no-shell c
 sh scripts/ci/check.sh integration
 ```
 
+The local command defaults to one process. To use the CI settings on a disposable
+cluster, run `REGIMEX_TEST_WORKERS=2 REGIMEX_TEST_DATABASE_CLONES=1 sh scripts/ci/check.sh integration`.
+Each pytest worker runs whole files and can start Chromium and model processes.
+Reduce the worker count on machines with limited memory. With `CREATEDB`, each
+worker can copy a migrated database for isolated service tests. Without that
+privilege the fixture migrates a fresh schema for each test.
+
 To run a single integration test, append its pytest node ID. The script starts
 its own HTTPS S3 fixture and checks the scientific imports and Python types.
 Use the [Compose smoke test](deployment.md#verify-a-container-installation) for

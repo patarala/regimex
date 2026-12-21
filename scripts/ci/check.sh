@@ -69,6 +69,10 @@ PYTHON
             node "$work/build.mjs" src/regimex/web "$work/bundle"
             export REGIMEX_TEST_WEB_BUNDLE="$work/bundle"
             set -- --durations=15 --durations-min=1
+            if [ -n "${REGIMEX_TEST_WORKERS:-}" ]; then
+                # Keep module fixtures on one worker. A worker crash must fail the run.
+                set -- -n "$REGIMEX_TEST_WORKERS" --dist loadfile --max-worker-restart=0 "$@"
+            fi
         fi
         # The provider validates a supplied binary. Otherwise it downloads the pinned fixture.
         if [ -n "${REGIMEX_TEST_SEAWEEDFS_BIN:-}" ]; then

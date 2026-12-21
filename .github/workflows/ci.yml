@@ -127,6 +127,8 @@ jobs:
       - name: Run type, PostgreSQL, HTTPS S3 and browser checks
         env:
           REGIMEX_TEST_DATABASE_DSN: postgresql://regimex:regimex-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/regimex_test
+          REGIMEX_TEST_DATABASE_CLONES: '1'
+          REGIMEX_TEST_WORKERS: '2'
         run: sh scripts/ci/check.sh integration
 
   service-container:

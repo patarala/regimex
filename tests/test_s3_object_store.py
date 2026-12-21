@@ -59,13 +59,20 @@ class Context:
         return self.objects.config.prefix + "/" + relative
 
 
-@pytest.fixture
-def actual_s3(tmp_path: Path) -> Iterator[Context]:
-    config = s3_configuration(tmp_path / "coordination")
+@contextmanager
+def _actual_s3(config: S3Config) -> Iterator[Context]:
     objects = S3ObjectStore(config, max_object_bytes=1024, max_total_bytes=8192)
     objects.check()
-    yield Context(objects, cast(RawClient, objects._sdk().client))
-    cleanup_owned_test_prefix(objects)
+    try:
+        yield Context(objects, cast(RawClient, objects._sdk().client))
+    finally:
+        cleanup_owned_test_prefix(objects)
+
+
+@pytest.fixture
+def actual_s3(tmp_path: Path) -> Iterator[Context]:
+    with _actual_s3(s3_configuration(tmp_path / "coordination")) as context:
+        yield context
 
 
 def plain_config(root: Path, **values: object) -> S3Config:
@@ -493,20 +500,52 @@ def test_restore_empty_target_check_rejects_local_coordination_leftovers(
         actual_s3.objects.assert_empty_store()
 
 
-def test_bucket_versioning_suspension_fails_closed(actual_s3: Context, tmp_path: Path) -> None:
-    actual_s3.client.put_bucket_versioning(
-        Bucket=actual_s3.bucket, VersioningConfiguration={"Status": "Suspended"}
-    )
-    try:
-        with pytest.raises(ObjectIntegrityError, match="versioning enabled"):
-            actual_s3.objects.put(
-                "uncommitted", source(tmp_path), expected_sha256=digest(b"payload")
-            )
-    finally:
-        actual_s3.client.put_bucket_versioning(
-            Bucket=actual_s3.bucket, VersioningConfiguration={"Status": "Enabled"}
+def _versioning_config(config: S3Config) -> S3Config:
+    bucket = os.environ.get("REGIMEX_TEST_S3_VERSIONING_BUCKET") or config.bucket
+    if bucket == config.bucket and int(os.environ.get("PYTEST_XDIST_WORKER_COUNT", "1")) > 1:
+        pytest.fail(
+            "Set REGIMEX_TEST_S3_VERSIONING_BUCKET to a separate disposable versioned bucket "
+            "or run the versioning suspension test serially"
         )
-    assert actual_s3.objects.inventory() == ()
+    return S3Config.model_validate({**config.model_dump(), "bucket": bucket})
+
+
+def test_parallel_versioning_requires_a_separate_bucket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = plain_config(tmp_path)
+    monkeypatch.delenv("REGIMEX_TEST_S3_VERSIONING_BUCKET", raising=False)
+    monkeypatch.setenv("PYTEST_XDIST_WORKER_COUNT", "1")
+    assert _versioning_config(config) == config
+    monkeypatch.setenv("PYTEST_XDIST_WORKER_COUNT", "2")
+    with pytest.raises(pytest.fail.Exception, match="separate disposable"):
+        _versioning_config(config)
+    monkeypatch.setenv("REGIMEX_TEST_S3_VERSIONING_BUCKET", config.bucket)
+    with pytest.raises(pytest.fail.Exception, match="separate disposable"):
+        _versioning_config(config)
+    monkeypatch.setenv("REGIMEX_TEST_S3_VERSIONING_BUCKET", "versioning-test")
+    assert _versioning_config(config).bucket == "versioning-test"
+
+
+def test_bucket_versioning_suspension_fails_closed(tmp_path: Path) -> None:
+    config = s3_configuration(tmp_path / "coordination")
+    with _actual_s3(_versioning_config(config)) as target:
+        try:
+            target.client.put_bucket_versioning(
+                Bucket=target.bucket, VersioningConfiguration={"Status": "Suspended"}
+            )
+            if target.bucket != config.bucket:
+                status = target.client.get_bucket_versioning(Bucket=config.bucket)
+                assert status["Status"] == "Enabled"
+            with pytest.raises(ObjectIntegrityError, match="versioning enabled"):
+                target.objects.put(
+                    "uncommitted", source(tmp_path), expected_sha256=digest(b"payload")
+                )
+        finally:
+            target.client.put_bucket_versioning(
+                Bucket=target.bucket, VersioningConfiguration={"Status": "Enabled"}
+            )
+        assert target.objects.inventory() == ()
 
 
 def test_new_key_must_fit_s3_version_inventory(tmp_path: Path) -> None:
