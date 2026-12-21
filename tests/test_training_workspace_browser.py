@@ -19,10 +19,12 @@ from support.workspace import (
     RUN_ID,
     SPEC,
     TCN,
+    TRAINING_POLL_MS,
     LiveWorkspace,
     TrainingAPI,
     completed_run,
     evaluation_report,
+    pause_workspace_clock,
 )
 from support.workspace import live_workspace as live_workspace
 
@@ -1754,6 +1756,7 @@ def test_training_metrics_retry_an_interrupted_read(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
     page = browser.new_page()
+    pause_workspace_clock(page)
     page.route(ORIGIN + "/**", api.dispatch)
     page.route(
         ORIGIN + f"/api/v1/training-runs/{RUN_ID}/metrics",
@@ -1763,6 +1766,7 @@ def test_training_metrics_retry_an_interrupted_read(browser: Any) -> None:
     try:
         page.goto(ORIGIN + f"/training/{RUN_ID}")
         expect(page.locator("#training-sync")).to_be_visible()
+        page.clock.fast_forward(TRAINING_POLL_MS)
         expect(page.get_by_role("link", name="Download metric data")).to_be_visible()
         expect(page.locator("#training-sync")).to_be_hidden()
         assert not api.posts
@@ -2437,6 +2441,7 @@ def test_metrics_appear_when_training_finishes_and_seed_changes_stay_local(brows
     api.runs.append(api.run)
     metrics_path = f"training-runs/{RUN_ID}/metrics"
     page = browser.new_page()
+    pause_workspace_clock(page)
     page.route(ORIGIN + "/**", api.dispatch)
     navigations: list[str] = []
     page.on("domcontentloaded", lambda: navigations.append(page.url))
@@ -2449,7 +2454,14 @@ def test_metrics_appear_when_training_finishes_and_seed_changes_stay_local(brows
         assert metrics_path not in api.pages
 
         api.run["job"].update(state="running", stage="training", attempt=1)
-        expect(state).to_have_text("Running", timeout=7000)
+        run_path = f"training-runs/{RUN_ID}"
+        initial_reads = api.pages.count(run_path)
+        page.clock.fast_forward(TRAINING_POLL_MS - 1)
+        expect(state).to_have_text("Queued")
+        assert api.pages.count(run_path) == initial_reads
+        page.clock.fast_forward(1)
+        expect(state).to_have_text("Running")
+        assert api.pages.count(run_path) == initial_reads + 1
         assert metrics_path not in api.pages
 
         page.route(
@@ -2459,10 +2471,10 @@ def test_metrics_appear_when_training_finishes_and_seed_changes_stay_local(brows
         )
         api.run["job"]["state"] = "succeeded"
         loss = page.get_by_role("img", name="Training loss by epoch")
-        expect(page.locator("#training-sync")).to_contain_text(
-            "Retrying automatically", timeout=7000
-        )
-        expect(loss).to_be_visible(timeout=7000)
+        page.clock.fast_forward(TRAINING_POLL_MS)
+        expect(page.locator("#training-sync")).to_contain_text("Retrying automatically")
+        page.clock.fast_forward(TRAINING_POLL_MS)
+        expect(loss).to_be_visible()
         expect(loss.locator("circle title")).to_have_text("Epoch 1: 0.56")
         page.locator('summary[aria-label="Training loss values"]').press("Enter")
         page.get_by_label("Training repeat").select_option("11")
@@ -2593,6 +2605,7 @@ def test_live_updates_preserve_the_selected_repeat_and_open_table(browser: Any) 
 
     api.progress_rows = [point(11, update) for update in range(1, 22)]
     page = browser.new_page()
+    pause_workspace_clock(page)
     page.route(ORIGIN + "/**", api.dispatch)
     try:
         page.goto(f"{ORIGIN}/training/{RUN_ID}")
@@ -2609,7 +2622,8 @@ def test_live_updates_preserve_the_selected_repeat_and_open_table(browser: Any) 
         existing_value = table.get_by_role("rowheader").first.element_handle()
 
         api.progress_rows.append(point(11, 22))
-        expect(table.get_by_role("rowheader")).to_have_text(["21", "22"], timeout=7000)
+        page.clock.fast_forward(TRAINING_POLL_MS)
+        expect(table.get_by_role("rowheader")).to_have_text(["21", "22"])
         assert existing_value and existing_value.evaluate("node => node.isConnected")
         expect(previous).to_be_focused()
         expect(
@@ -2620,7 +2634,8 @@ def test_live_updates_preserve_the_selected_repeat_and_open_table(browser: Any) 
 
         api.progress_rows.append(point(23, 1))
         repeat = page.get_by_label("Training repeat")
-        expect(repeat).to_have_value("23", timeout=7000)
+        page.clock.fast_forward(TRAINING_POLL_MS)
+        expect(repeat).to_have_value("23")
         repeat.select_option("11")
         expect(table.get_by_role("rowheader").first).to_have_text("1")
         svg = loss.element_handle()
@@ -2657,6 +2672,7 @@ def test_live_candidate_chart_recovers_from_errors_and_ignores_a_stale_attempt(
     api.progress_kind = "candidates"
     api.progress_rows = [{"regularization": 1.0, "validation_segment_macro_f1": 0.5}]
     page = browser.new_page()
+    pause_workspace_clock(page)
     page.route(ORIGIN + "/**", api.dispatch)
     progress_url = f"**/training-runs/{RUN_ID}/progress?*"
     page.route(progress_url, lambda route: route.fulfill(status=503, json={}), times=1)
@@ -2664,7 +2680,8 @@ def test_live_candidate_chart_recovers_from_errors_and_ignores_a_stale_attempt(
         page.goto(f"{ORIGIN}/training/{RUN_ID}")
         expect(page.locator("#training-progress-notice")).to_be_visible()
         chart = page.get_by_role("img", name="Validation interval macro-F1 by regularization")
-        expect(chart.locator("circle title")).to_have_text("Regularization 1: 0.5", timeout=7000)
+        page.clock.fast_forward(TRAINING_POLL_MS)
+        expect(chart.locator("circle title")).to_have_text("Regularization 1: 0.5")
         expect(page.locator("#training-progress-notice")).to_be_hidden()
         held: list[Any] = []
         page.route(progress_url, lambda route: held.append(route), times=1)
@@ -3278,6 +3295,7 @@ def test_forest_curve_uses_real_prefix_counts_and_keeps_the_full_model_score(
     page.route(ORIGIN + "/**", api.dispatch)
     try:
         if not supplemental:
+            pause_workspace_clock(page)
             api.run["job"].update(state="running", stage="training", attempt=1)
             api.progress_kind = "fits"
             api.progress_rows = fits[:2]
@@ -3295,7 +3313,8 @@ def test_forest_curve_uses_real_prefix_counts_and_keeps_the_full_model_score(
             expect(chart.locator("[data-last] title")).to_have_text("5 trees: 0.97")
             api.metrics["forest_validation_curve"] = {"points": points}
             api.run["job"]["state"] = "succeeded"
-            expect(page.locator("#training-state")).to_have_text("Complete", timeout=7000)
+            page.clock.fast_forward(TRAINING_POLL_MS)
+            expect(page.locator("#training-state")).to_have_text("Complete")
             expect(page.get_by_text("Measured from saved weights", exact=False)).to_have_count(0)
         expect(score).to_have_text("0.95 validation interval macro-F1 · 40 trees")
         selection = score.get_by_text("· 40 trees", exact=True)
@@ -3430,6 +3449,7 @@ def test_training_bookmark_retries_a_misdirected_detail_response(browser: Any) -
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
     page = browser.new_page()
+    pause_workspace_clock(page)
     page.route(ORIGIN + "/**", api.dispatch)
     page.route(
         f"**/training-runs/{RUN_ID}",
@@ -3442,6 +3462,7 @@ def test_training_bookmark_retries_a_misdirected_detail_response(browser: Any) -
         page.goto(f"{ORIGIN}/training/{RUN_ID}")
         expect(page.locator("#training-sync")).to_contain_text("Retrying automatically")
         expect(page.locator("#training-detail-title")).not_to_have_text("Other run")
+        page.clock.fast_forward(TRAINING_POLL_MS)
         expect(page.locator("#training-score")).to_contain_text("0.72")
     finally:
         page.close()

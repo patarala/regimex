@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 from support.browser import browser as browser
-from support.workspace import ORIGIN, RUN_ID, TrainingAPI
+from support.workspace import ORIGIN, RUN_ID, TRAINING_POLL_MS, TrainingAPI, pause_workspace_clock
 
 
 def test_timing_updates_preserve_selected_settings_and_freeze_at_completion(browser: Any) -> None:
@@ -13,6 +13,7 @@ def test_timing_updates_preserve_selected_settings_and_freeze_at_completion(brow
     api.run["job"].update(state="queued", stage="recovery_pending", attempt=1, max_attempts=3)
     api.run["statistics"] = dict(elapsed_seconds=60, queued_seconds=59, running_seconds=1)
     page = browser.new_page(viewport={"width": 320, "height": 700})
+    pause_workspace_clock(page)
     page.route(ORIGIN + "/**", api.dispatch)
     try:
         page.goto(f"{ORIGIN}/training/{RUN_ID}")
@@ -28,7 +29,8 @@ def test_timing_updates_preserve_selected_settings_and_freeze_at_completion(brow
         selected = page.evaluate("getSelection().toString()")
         api.run["job"].update(state="running", stage="loading", attempt=2)
         api.run["statistics"].update(elapsed_seconds=66, running_seconds=7)
-        expect(page.locator("#training-running")).to_have_text("7 s", timeout=7000)
+        page.clock.fast_forward(TRAINING_POLL_MS)
+        expect(page.locator("#training-running")).to_have_text("7 s")
         expect(page.locator("#training-stage")).to_have_text(
             "Loading training data. Attempt 2 of 3."
         )
@@ -42,7 +44,8 @@ def test_timing_updates_preserve_selected_settings_and_freeze_at_completion(brow
             train_rows=72,
             validation_rows=24,
         )
-        expect(page.locator("#training-elapsed")).to_have_text("1 min 8 s", timeout=7000)
+        page.clock.fast_forward(TRAINING_POLL_MS)
+        expect(page.locator("#training-elapsed")).to_have_text("1 min 8 s")
         expect(page.locator("#training-queued")).to_have_text("59 s")
         facts = page.locator("#training-facts")
         for label, value in [
@@ -53,7 +56,6 @@ def test_timing_updates_preserve_selected_settings_and_freeze_at_completion(brow
         ]:
             expect(facts.get_by_text(label, exact=True).locator("+ dd")).to_have_text(value)
         assert page.locator("#training-timing").evaluate("n => n.scrollWidth <= n.clientWidth")
-        page.clock.install()
         page.clock.fast_forward(60_000)
         expect(page.locator("#training-elapsed")).to_have_text("1 min 8 s")
     finally:

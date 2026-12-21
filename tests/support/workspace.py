@@ -4,6 +4,7 @@ import mimetypes
 import os
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -29,6 +30,7 @@ EVALUATION_ID = str(UUID(int=2))
 PUBLICATION_ID = str(UUID(int=3))
 CANDIDATE = "desk/../tcn+v1"
 PREVIOUS = "model-already-active"
+TRAINING_POLL_MS = 2500
 TCN = tcn_descriptor().describe().model_dump(mode="json")
 BASELINE = baseline_descriptor().describe().model_dump(mode="json")
 POLICY = {**TCN["default_training_policy"], "epochs": 2, "seeds": [11, 23]}
@@ -41,6 +43,12 @@ SPEC = {
     "parameters": {},
     "policy": POLICY,
 }
+
+
+def pause_workspace_clock(page: Any) -> None:
+    """Freeze browser timers before navigation so HTTP and assertions can finish between polls."""
+    page.clock.install()
+    page.clock.pause_at(datetime.now(UTC) + timedelta(minutes=1))
 
 
 def completed_run(run_id: str, kind: str) -> dict[str, Any]:

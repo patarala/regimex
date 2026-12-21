@@ -11,9 +11,11 @@ from support.workspace import (
     EVALUATION_ID,
     ORIGIN,
     RUN_ID,
+    TRAINING_POLL_MS,
     TrainingAPI,
     completed_run,
     evaluation_report,
+    pause_workspace_clock,
 )
 
 BENCHMARK = "market/held out + 1"
@@ -37,6 +39,7 @@ def test_freeze_open_evaluate_and_publish_with_validation_evidence(browser: Any)
     }
     mutations: list[str] = []
     page = browser.new_page(viewport={"width": 390, "height": 844})
+    pause_workspace_clock(page)
     page.route(ORIGIN + "/**", api.dispatch)
 
     def benchmark(route: Any) -> None:
@@ -126,7 +129,8 @@ def test_freeze_open_evaluate_and_publish_with_validation_evidence(browser: Any)
         expect(final).to_contain_text("Queued")
         expect(final.get_by_role("button", name="Evaluate frozen model")).to_be_hidden()
         api.actions[0]["job"]["state"] = "succeeded"
-        expect(final).to_contain_text("15 held-out experiments", timeout=10_000)
+        page.clock.fast_forward(TRAINING_POLL_MS)
+        expect(final).to_contain_text("15 held-out experiments")
         expect(final).to_contain_text("Automatic references")
         expect(final).to_contain_text("0.45")
         validation = page.locator("#training-actions")
