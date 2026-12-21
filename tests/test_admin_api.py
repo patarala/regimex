@@ -533,14 +533,19 @@ def administrative_api(
         token = database.create_token("fixture-administrator", "admin")
         user = database.create_token("fixture-user", "user")
         try:
-            with TestClient(
-                create_app(
-                    analysis,
-                    admin_service=admin,
-                    benchmark_service=benchmark,
-                    deletion_service=DeletionService(DeletionRepository(database), analysis.store),
-                )
-            ) as client:
+            with (
+                database.serve_reads(max_size=settings.database_read_pool_size),
+                TestClient(
+                    create_app(
+                        analysis,
+                        admin_service=admin,
+                        benchmark_service=benchmark,
+                        deletion_service=DeletionService(
+                            DeletionRepository(database), analysis.store
+                        ),
+                    )
+                ) as client,
+            ):
                 yield AdministrativeAPI(client, admin, analysis, benchmark, token, user)
         finally:
             for root, directories, files in os.walk(tmp_path / "work"):

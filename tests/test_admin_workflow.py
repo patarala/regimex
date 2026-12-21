@@ -568,11 +568,20 @@ def test_evaluation_checks_child_provenance_before_upload(
         "missing_class_scores": None,
     }
     returned: set[str] = set()
+    original: bytes | None = None
 
     def incorrect_child(payload: dict[str, Any], root: Path, **kwargs: object) -> dict[str, Any]:
-        files = admin_computation.compute(payload, root)
+        nonlocal original
+        # All mutations start from the same real evaluation. Decode a fresh copy for
+        # each one so a previous rejection cannot conceal a missing parent check.
         path = root / "output/evaluation.json"
-        report = json.loads(path.read_bytes())
+        if original is None:
+            files = admin_computation.compute(payload, root)
+            assert files["report_path"] == "output/evaluation.json"
+            original = path.read_bytes()
+        else:
+            path.parent.mkdir()
+        report = json.loads(original)
         if field in {"experiment_id", "reference_source", "reference_grid_sha256"}:
             report["experiment_statistics"][0][field] = substitutions[field]
         elif field == "summary_f1":
@@ -608,9 +617,8 @@ def test_evaluation_checks_child_provenance_before_upload(
         else:
             report[field] = substitutions[field]
         write_json(path, report)
-        files["report_sha256"] = digest(path)
         returned.add(field)
-        return files
+        return {"report_path": "output/evaluation.json", "report_sha256": digest(path)}
 
     with monkeypatch.context() as patch:
         patch.setattr(admin_service, "supervise_child", incorrect_child)
