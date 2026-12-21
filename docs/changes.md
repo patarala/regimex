@@ -6,17 +6,23 @@ and the API contract version in `info.version`.
 Follow the [deployment procedure](deployment.md#upgrade-an-existing-deployment)
 for backups, migrations and worker restarts.
 
-## From 0.8.0 to the next version
+## From 0.8.0 to 0.9.0
 
 Use the [coordinated upgrade](deployment.md#upgrade-an-existing-deployment).
 After draining jobs and stopping writers, back up with the current release.
 Migration `0021_workspace_search` adds search fields to training runs and
 connections. It reads existing metadata and leaves model weights, training
 requests and credentials unchanged. Run the migration once before starting
-the new API and workers.
+the 0.9.0 API and workers. Update the operator image too. To roll back,
+[restore the pre-upgrade backup](storage.md#backup-and-restore) with 0.8.0.
 
 API contract 1.2 adds the optional `q` parameter to `GET /api/v1/training-runs`
 and `GET /api/v1/admin/integrations`. Older services ignore this parameter.
+
+Reload open tabs. As an administrator, use [**Go to**](usage.md#move-around-the-workspace)
+or **Ctrl+K** (**⌘K** on Mac) to open **Search runs** and find a run created
+before the upgrade. Check that a saved report opens and that a new analysis
+finishes with the active model.
 
 ## From 0.7.0 to 0.8.0
 
