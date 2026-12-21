@@ -17,7 +17,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, ValidationInfo, model_validator
 
-from regimex.canonical_json import json_bytes, json_fragment
+from regimex.canonical_json import json_bytes, json_fragment, object_chunks
 from regimex.contracts import (
     MAX_INPUT_BYTES,
     MAX_STEPS,
@@ -359,24 +359,13 @@ class SnapshotEncoding:
 
     _encoded: tuple[str, dict[str, bytes]] | None = field(default=None, init=False, repr=False)
 
-    @staticmethod
-    def _chunks(values: dict[str, bytes]) -> Iterator[bytes]:
-        yield b"{"
-        for index, key in enumerate(sorted(values)):
-            if index:
-                yield b","
-            yield json_fragment(key)
-            yield b":"
-            yield values[key]
-        yield b"}"
-
     def digest(self, content: dict[str, object]) -> str:
         # The stored document inserts one sorted member into the hashed payload.
         # Retain the encoded values so the observations array is serialized once.
         self._encoded = None
         values = {key: json_fragment(value) for key, value in content.items()}
         digest = hashlib.sha256()
-        for chunk in self._chunks(values):
+        for chunk in object_chunks(values):
             digest.update(chunk)
         computed = digest.hexdigest()
         self._encoded = computed, values
@@ -387,7 +376,7 @@ class SnapshotEncoding:
         if encoded is None or encoded[0] != verified_digest:
             raise ValueError("Snapshot encoding does not match the verified digest.")
         sealed = encoded[1] | {"content_sha256": json_fragment(verified_digest)}
-        return chain(self._chunks(sealed), (b"\n",))
+        return chain(object_chunks(sealed), (b"\n",))
 
     def sealed_size(self, verified_digest: str) -> int:
         return sum(map(len, self.sealed_chunks(verified_digest)))

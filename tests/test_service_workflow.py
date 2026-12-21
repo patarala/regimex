@@ -1191,6 +1191,19 @@ def test_actual_queue_executes_registered_baseline(
     assert report["phases"]["serial"]["median_ms"]["prediction"] == timing["prediction_ms"]
 
 
+def test_supervisor_checks_content_before_delegating(service: AnalysisService) -> None:
+    export = source(2007).export
+    snapshot = service.create_snapshot(principal(service.repository), export)
+    edited = export.model_dump(mode="json")
+    edited["source"]["run_id"] = "changed"
+    data = json.dumps(edited).encode()
+    obj = snapshot.object.model_copy(
+        update={"size_bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    )
+    with pytest.raises(ValueError, match="export content SHA-256 mismatch"):
+        service._parse_stored_snapshot(snapshot.model_copy(update={"object": obj}), data)
+
+
 def test_child_checks_the_materialized_snapshot_even_when_json_values_match(
     service: AnalysisService, tmp_path: Path
 ) -> None:
@@ -1206,7 +1219,7 @@ def test_child_checks_the_materialized_snapshot_even_when_json_values_match(
         compute({"snapshot": snapshot.model_dump(mode="json")}, tmp_path)
 
 
-@pytest.mark.parametrize("damage", ["price", "boolean_step"])
+@pytest.mark.parametrize("damage", ["price", "boolean_step", "replaced_grid", "sequence_identity"])
 def test_backend_cannot_publish_after_changing_the_verified_snapshot(
     service: AnalysisService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
 ) -> None:
@@ -1231,6 +1244,13 @@ def test_backend_cannot_publish_after_changing_the_verified_snapshot(
             row = inputs.observations[0][1]
             assert row.step == 1
             object.__setattr__(row, "step", True)
+        elif damage == "replaced_grid":
+            # Replacing a complete tuple leaves the original export untouched.
+            grid = inputs.time_grids[0]
+            changed = grid.model_copy(update={"origin": grid.origin + 1})
+            object.__setattr__(inputs, "time_grids", (changed, *inputs.time_grids[1:]))
+        elif damage == "sequence_identity":
+            object.__setattr__(inputs.info[0], "experiment_id", "another-experiment")
         else:
             instrument = inputs.instruments[0]
             object.__setattr__(instrument, "initial_price", instrument.initial_price + 1)

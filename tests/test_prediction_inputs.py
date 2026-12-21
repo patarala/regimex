@@ -104,6 +104,56 @@ def test_reopened_worker_rows_match_and_copies_still_validate_every_field() -> N
         replace(inputs, observations=((invalid, *rows[1:]),))
 
 
+def test_prediction_guard_covers_every_scalar_in_the_original_order() -> None:
+    from regimex.application.prediction_guard import guard_verified_inputs
+    from regimex.exports import parse_snapshot_upload
+
+    raw = (Path(__file__).parent / "fixtures" / "experiment-v2.json").read_bytes()
+    _, canonical = parse_snapshot_upload(raw)
+    for data in (raw, canonical):
+        export, inputs = ObservationInputs._from_worker_snapshot(
+            data, size_bytes=len(data), object_sha256=hashlib.sha256(data).hexdigest()
+        )
+        for row in export.observations:
+            for name in ExportObservation.model_fields:
+                before = getattr(row, name)
+                assert type(before) in (str, int, float, type(None))
+                if type(before) is int and before in (0, 1):
+                    replacement: object = bool(before)
+                elif type(before) is float and before == 0:
+                    replacement = -0.0
+                else:
+                    replacement = 0 if before is None else None
+                with (
+                    pytest.raises(ValueError, match="predictor modified"),
+                    guard_verified_inputs(export, inputs),
+                ):
+                    object.__setattr__(row, name, replacement)
+                object.__setattr__(row, name, before)
+        with guard_verified_inputs(export, inputs):
+            assert inputs.observations[0] == export.observations
+
+
+@pytest.mark.parametrize("damage", ["units", "reordered", "truncated", "missing_field"])
+def test_prediction_guard_rejects_row_and_metadata_changes(damage: str) -> None:
+    from regimex.application.prediction_guard import guard_verified_inputs
+
+    export = load_export_v2(Path(__file__).parent / "fixtures" / "experiment-v2.json")
+    inputs = ObservationInputs.from_exports(((export.content_sha256, export),))
+    with (
+        pytest.raises(ValueError, match="predictor modified"),
+        guard_verified_inputs(export, inputs),
+    ):
+        if damage == "units":
+            object.__setattr__(inputs.instruments[0].units, "price_decimal_places", 3)
+        elif damage == "reordered":
+            object.__setattr__(export, "observations", export.observations[::-1])
+        elif damage == "truncated":
+            object.__setattr__(export, "observations", export.observations[:-1])
+        else:
+            object.__delattr__(inputs.observations[0][0], "trade_count")
+
+
 def test_grouping_reuses_only_the_checked_export_and_preserves_selection_order() -> None:
     from unittest.mock import patch
 

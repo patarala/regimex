@@ -139,6 +139,13 @@ An idle child exits after about one minute. External backends, diagnostics and
 administrative jobs use a fresh process. Worker logs record `predictor_reused`
 and `model_load_ms`, which includes integrity checks on a cache hit.
 
+The supervisor validates the snapshot's content digest. The child checks
+the exact stored bytes before decoding them. During prediction it retains
+the immutable scalar fields in row order and checks them, the grouping and
+the metadata before writing a result. The [input guard](../src/regimex/application/prediction_guard.py)
+depends on the [fixed-width row invariant](../proofs/PredictionGuard.lean)
+and applies only to these verified inputs.
+
 Before reserving storage for a generated dataset, the worker derives the
 seeds, split and market settings from the submitted recipe. It checks the
 child's snapshots and settlement records against that plan. It does not need
