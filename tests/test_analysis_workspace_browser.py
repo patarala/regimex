@@ -414,6 +414,76 @@ def test_identical_experiments_remain_distinct_through_deletion_review(
         page.close()
 
 
+@pytest.mark.parametrize("action", ["cancel", "save", "move", "edit", "filtered"])
+def test_experiment_rename_keeps_draft_and_keyboard_position(browser: Any, action: str) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    experiment = {
+        "snapshot_id": RUN_ID,
+        "display_name": "Morning session",
+        "run_id": "morning",
+        "instrument_ids": ["BTC/USD"],
+        "created_at": "2026-03-03T08:13:27Z",
+        "name_revision": 0,
+        "analysis_count": 0,
+        "matching_analysis_count": 0,
+    }
+    held: list[Any] = []
+    path = f"**/experiments/{RUN_ID}/name"
+    page = browser.new_page(viewport={"width": 375, "height": 740})
+    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
+
+    def history(route: Any) -> None:
+        filtered = "q=Morning" in route.request.url and experiment["name_revision"] == 1
+        route.fulfill(json={"items": [] if filtered else [experiment]})
+
+    page.route("**/api/v1/experiments?*", history)
+    page.route(path, lambda r: held.append(r))
+    try:
+        page.goto(ORIGIN)
+        search = page.get_by_role("searchbox", name="Search experiments")
+        if action == "filtered":
+            search.fill("Morning")
+            search.press("Enter")
+            expect(page.get_by_role("status").filter(has_text="1 match")).to_have_count(1)
+        manage = page.locator(".experiment-management > summary")
+        manage.press("Enter")
+        rename = page.get_by_role("button", name="Rename Morning session")
+        rename.press("Enter")
+        editor = page.get_by_role("form", name="Rename Morning session")
+        draft = editor.get_by_role("textbox", name="Experiment name")
+        draft.fill("Closing session")
+        if action == "edit":
+            rename.press("Enter")
+            expect(draft).to_have_value("Closing session")
+            expect(draft).to_be_focused()
+            return
+        manage.press("Enter")
+        cancel = page.get_by_role("button", name="Cancel", exact=True)
+        if action == "cancel":
+            cancel.press("Enter")
+            expect(manage).to_be_focused()
+            return
+        with page.expect_request(path):
+            draft.press("Enter")
+        expect(editor).to_be_focused()
+        expect(cancel).to_be_disabled()
+        if action == "move":
+            search.focus()
+        experiment.update(display_name="Closing session", name_revision=1)
+        held.pop().fulfill(
+            json={"snapshot_id": RUN_ID, "display_name": "Closing session", "revision": 1}
+        )
+        if action == "filtered":
+            expect(page.get_by_text("No experiments match these filters.")).to_be_visible()
+            expect(search).to_be_focused()
+            return
+        expect(manage).to_have_accessible_name("Manage Closing session")
+        expect(page.get_by_role("textbox", name="Experiment name")).to_be_hidden()
+        expect(search if action == "move" else manage).to_be_focused()
+    finally:
+        page.close()
+
+
 def test_unconfirmed_analyses_stay_identifiable_on_a_phone(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     first, second, result = (str(UUID(int=n)) for n in range(90, 93))
@@ -841,7 +911,8 @@ def test_repeated_analyses_have_distinct_history_and_comparison_labels(browser: 
             expect(page.locator(".comparison-selection")).to_contain_text(label)
         compare = page.get_by_role("button", name="Compare selected")
         expect(compare).to_be_enabled()
-        reload = page.locator(".experiment-run-pages").get_by_role("button", name="Refresh")
+        analyses = page.get_by_role("group", name="Analyses of Morning market")
+        reload = analyses.get_by_role("button", name="Refresh analyses of Morning market")
         page.route(
             "**/api/v1/analyses?*",
             lambda r: r.fulfill(json={"items": [runs[0], runs[0]]}),

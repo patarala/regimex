@@ -1,5 +1,5 @@
 import {analysisStateLabel, isPlainLinkClick, notice, shortDate} from "./ui.js";
-import {displayName} from "./display-name.js";
+import {displayName, setNameSaving} from "./display-name.js";
 import {validPage} from "./list-search.js";
 import {shortRecordId} from "./record-id.js";
 
@@ -104,6 +104,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   const save = button("quiet", "Save");
   save.type = "submit";
   const cancel = button("quiet", "Cancel");
+  const editControls = [input, save, cancel, rename];
   const nameActions = element("div", "experiment-tools");
   nameActions.append(save, cancel);
   const nameStatus = element("p", "hint");
@@ -111,6 +112,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   editor.append(label, nameActions, nameStatus);
 
   const runs = element("div", "experiment-runs");
+  runs.setAttribute("role", "group");
   runs.hidden = true;
   runs.id = `experiment-runs-${value.snapshot_id}`;
   expand.setAttribute("aria-controls", runs.id);
@@ -156,6 +158,9 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     latest.setAttribute("aria-label", value.latest_analysis ? `Open latest analysis of ${label}` : label);
     setup.setAttribute("aria-label", "Set up analysis of " + label);
     expand.setAttribute("aria-label", expand.textContent + " for " + label);
+    editor.setAttribute("aria-label", "Rename " + label);
+    runs.setAttribute("aria-label", "Analyses of " + label);
+    reload.setAttribute("aria-label", "Refresh analyses of " + label);
     for (const action of [manage, rename, remove])
       action.setAttribute("aria-label", action.textContent + " " + label);
   }
@@ -367,23 +372,27 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   });
   rename.addEventListener("click", () => {
     if (!isActive()) return;
+    if (!editor.hidden) return input.focus();
     editing++;
     editRevision = value.name_revision;
     originalName = value.display_name ?? null;
     input.value = value.display_name || "";
-    input.disabled = save.disabled = false;
     nameStatus.textContent = "";
     editor.hidden = false;
     input.focus();
   });
+  function closeEditor(restoreFocus) {
+    setNameSaving(editor, editControls, false);
+    editor.hidden = true;
+    if (restoreFocus) (management.open ? rename : manage).focus();
+  }
   cancel.addEventListener("click", () => {
     editing++;
-    editor.hidden = true;
-    rename.focus();
+    closeEditor(true);
   });
   editor.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (save.disabled || !isActive()) return;
+    if (editor.hidden || save.disabled || !isActive()) return;
     let name;
     try { name = displayName(input.value, "experiment"); }
     catch (error) {
@@ -395,7 +404,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     const workspace = session.epoch;
     const active = () => isActive() && workspace === session.epoch && edit === editing;
     const body = {display_name: name, expected_revision: editRevision};
-    input.disabled = save.disabled = true;
+    setNameSaving(editor, editControls, true);
     nameStatus.textContent = "Saving…";
     try {
       const saved = await session.json(`/api/v1/experiments/${value.snapshot_id}/name`, {method: "PATCH", body});
@@ -405,8 +414,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
         throw new Error("The service did not confirm this name. Refresh the experiment history and try again.");
       update({...value, display_name: saved.display_name, name_revision: saved.revision});
       labelExperiments();
-      if (editor.contains(document.activeElement)) rename.focus();
-      editor.hidden = true;
+      closeEditor(editor.contains(document.activeElement));
       await refresh().catch((error) => {
         if (active()) notice(error.message, true);
       });
@@ -426,7 +434,10 @@ export function createExperimentHistory({session, experiment, filters, isActive,
         }
       }
     } finally {
-      if (active()) input.disabled = save.disabled = false;
+      if (active() && !editor.hidden) {
+        setNameSaving(editor, editControls, false);
+        if (editor.contains(document.activeElement)) input.focus();
+      }
     }
   });
   update(value);

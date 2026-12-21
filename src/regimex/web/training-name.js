@@ -1,18 +1,19 @@
 import {$} from "./ui.js";
-import {displayName} from "./display-name.js";
+import {displayName, setNameSaving} from "./display-name.js";
 
 export function createRunNameEditor({session, getRun, applyName}) {
   const form = $("training-name-editor"), input = $("training-edited-name");
   const rename = $("training-rename"), save = $("training-name-save");
+  const cancel = $("training-name-cancel"), controls = [input, save, cancel];
   const status = $("training-name-status");
   let edit = 0, revision = 0, originalName = null;
-  const editorHadFocus = () => form.contains(document.activeElement) || document.activeElement === document.body;
+  const editorHadFocus = () => form.contains(document.activeElement);
 
   function close(focus = false) {
     edit++;
     form.hidden = true;
     rename.hidden = false;
-    input.disabled = save.disabled = false;
+    setNameSaving(form, controls, false);
     input.value = status.textContent = "";
     if (focus) rename.focus();
   }
@@ -28,7 +29,7 @@ export function createRunNameEditor({session, getRun, applyName}) {
     rename.hidden = true;
     input.focus();
   });
-  $("training-name-cancel").addEventListener("click", () => close(true));
+  cancel.addEventListener("click", () => close(true));
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (form.hidden || save.disabled) return;
@@ -45,7 +46,7 @@ export function createRunNameEditor({session, getRun, applyName}) {
     }
     const expectedRevision = submittedRevision + Number(originalName !== expectedName);
     const current = () => stamp === edit && workspace === session.epoch;
-    input.disabled = save.disabled = true;
+    setNameSaving(form, controls, true);
     status.textContent = "Saving…";
     try {
       const result = await session.json(path + "/name", {method: "PATCH",
@@ -72,7 +73,7 @@ export function createRunNameEditor({session, getRun, applyName}) {
       }
     } finally {
       if (current()) {
-        input.disabled = save.disabled = false;
+        setNameSaving(form, controls, false);
         if (editorHadFocus()) input.focus();
       }
     }

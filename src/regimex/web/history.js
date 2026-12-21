@@ -137,8 +137,10 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
     for (const record of records.values()) record.labelExperiment(page);
   }
   function renderHistory() {
+    const list = $("history-list");
     const focused = document.activeElement;
-    const scrollTop = $("history-list").scrollTop;
+    const hadFocus = focused && list.contains(focused);
+    const scrollTop = list.scrollTop;
     const next = new Map();
     for (const item of historyItems) {
       let record = records.get(item.snapshot_id);
@@ -156,12 +158,16 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
     for (const [id, record] of records) if (!next.has(id)) record.stopReading();
     records = next;
     labelExperiments();
-    const list = $("history-list");
     const nodes = [...records.values()].map(record => record.node);
     if (nodes.length !== list.children.length || nodes.some((node, i) => node !== list.children[i])) {
       list.replaceChildren(...nodes);
       list.scrollTop = scrollTop;
-      if (focused && list.contains(focused)) focused.focus({preventScroll: true});
+      if (!hadFocus) return;
+      if (list.contains(focused)) focused.focus({preventScroll: true});
+      // A rename can take the row out of the current search.
+      else if (historyQuery) input.focus();
+      else if (historyState) status.focus();
+      else $("history-title").focus();
     }
   }
   function applyHistoryFilters(query) {

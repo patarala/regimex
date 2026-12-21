@@ -171,7 +171,7 @@
                   <button id="compare" type="button" disabled>Compare</button>
                   <button id="comparison-previous" type="button" class="quiet" hidden>Newer results</button>
                   <button id="comparison-next" type="button" class="quiet" hidden>Earlier results</button>
-                  <button id="comparison-refresh" type="button" class="quiet">Refresh</button>
+                  <button id="comparison-refresh" type="button" class="quiet" aria-label="Refresh comparison choices">Refresh</button>
                 </div>
               </details>
               <div id="comparison-actions" class="actions" hidden>
@@ -251,7 +251,7 @@
               <div class="picker-pages">
                 <button id="pending-deletions-previous" type="button" class="quiet" hidden>Previous</button>
                 <button id="pending-deletions-next" type="button" class="quiet" hidden>Next</button>
-                <button id="pending-deletions-refresh" type="button" class="quiet">Refresh</button>
+                <button id="pending-deletions-refresh" type="button" class="quiet" aria-label="Refresh pending deletions">Refresh</button>
               </div>
             </details>
           </section>
@@ -445,7 +445,7 @@
               <button id="training-archive-run" type="button" class="quiet" hidden>Archive run</button>
               <button id="training-copy-run" type="button" class="quiet">New run from this run</button>
             </div>
-            <form id="training-name-editor" hidden>
+            <form id="training-name-editor" aria-label="Rename run" hidden>
               <label for="training-edited-name">Run name</label>
               <input id="training-edited-name" type="text" dir="auto" autocomplete="off">
               <div class="actions">
