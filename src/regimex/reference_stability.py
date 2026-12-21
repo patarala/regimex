@@ -9,7 +9,7 @@ from numpy.typing import NDArray
 from regimex.contracts import MAX_STEPS
 from regimex.data_catalog import LabeledSnapshot
 from regimex.directions import (
-    DirectionInterval,
+    DirectionSpan,
     exchange_policy,
     is_exchange_direction_policy,
     is_mixed_direction_policy,
@@ -17,7 +17,7 @@ from regimex.directions import (
 from regimex.evaluation import dense_labels
 from regimex.exports import SnapshotGrid
 from regimex.market_identity import DRIFT_SOURCE_ID
-from regimex.segmentation import annotate
+from regimex.segmentation import annotate_spans
 
 
 def coarsen_prices(grid: SnapshotGrid) -> tuple[SnapshotGrid, int, int]:
@@ -41,7 +41,7 @@ def coarsen_prices(grid: SnapshotGrid) -> tuple[SnapshotGrid, int, int]:
     return replace(grid, observations=tuple(rows)), changed, known
 
 
-def _classes(grid: SnapshotGrid, intervals: tuple[DirectionInterval, ...]) -> NDArray[np.int64]:
+def _classes(grid: SnapshotGrid, intervals: tuple[DirectionSpan, ...]) -> NDArray[np.int64]:
     return np.concatenate(
         [
             dense_labels(
@@ -87,16 +87,16 @@ def disagreement_counts(
     else:
         coarser, changed, _ = coarsen_prices(grid)
         if changed:
-            alternative = annotate(coarser, profile, policy=policy)
-            counts += _classes(grid, alternative.intervals) != expected
+            alternative = annotate_spans(coarser, profile, policy=policy)
+            counts += _classes(grid, alternative) != expected
         profiles = [
             profile.model_copy(update={"minimum_relative_change": threshold})
             for factor in (0.9, 1.1)
             if 0 < (threshold := profile.minimum_relative_change * factor) < 1
         ]
     for alternate_profile in profiles:
-        alternative = annotate(grid, alternate_profile, policy=policy)
-        counts += _classes(grid, alternative.intervals) != expected
+        alternative = annotate_spans(grid, alternate_profile, policy=policy)
+        counts += _classes(grid, alternative) != expected
     counts[expected < 0] = 0
     return counts
 

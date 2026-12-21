@@ -10,7 +10,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from regimex.contracts import Observation
-from regimex.directions import AnalysisConfig, Direction, DirectionInterval
+from regimex.directions import AnalysisConfig, Direction, DirectionSpan
 from regimex.evaluation import validate_interval_grid
 from regimex.features import log_price_changes
 
@@ -266,7 +266,7 @@ class PauseScan:
 
     rows: Sequence[Observation]
     config: AnalysisConfig
-    trends: list[tuple[DirectionInterval, list[_Candidate]]]
+    trends: list[tuple[DirectionSpan, list[_Candidate]]]
 
     def select(
         self,
@@ -323,7 +323,7 @@ class PauseScan:
 
 def scan_trend_pauses(
     rows: Sequence[Observation],
-    intervals: Sequence[DirectionInterval],
+    intervals: Sequence[DirectionSpan],
     config: AnalysisConfig,
     *,
     tick_size: float | None = None,
@@ -341,7 +341,7 @@ def scan_trend_pauses(
 
 def scan_validated_trends(
     rows: Sequence[Observation],
-    intervals: Sequence[DirectionInterval],
+    intervals: Sequence[DirectionSpan],
     config: AnalysisConfig,
     *,
     tick_size: float | None = None,
@@ -362,7 +362,7 @@ def scan_validated_trends(
 
 def find_trend_pauses(
     rows: Sequence[Observation],
-    intervals: Sequence[DirectionInterval],
+    intervals: Sequence[DirectionSpan],
     config: AnalysisConfig,
     *,
     tick_size: float | None = None,

@@ -8,7 +8,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from regimex.contracts import Observation
-from regimex.directions import DirectionInterval
+from regimex.directions import DirectionSpan
 from regimex.features import log_price_changes
 from regimex.trend_pauses import PauseScan, TrendPause, _execution_price
 
@@ -54,7 +54,7 @@ def _best_fit(
 
 def _fits(
     rows: Sequence[Observation],
-    parent: DirectionInterval,
+    parent: DirectionSpan,
     pause: TrendPause,
     scale: int,
     settings: Sequence[str],

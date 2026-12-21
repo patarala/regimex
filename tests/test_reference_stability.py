@@ -10,6 +10,36 @@ import pytest
 np = pytest.importorskip("numpy")
 
 
+def test_stability_uses_the_full_partition_without_computing_report_statistics() -> None:
+    from test_segmentation import experiment
+
+    from regimex.directions import (
+        SAVED_DIRECTION_POLICIES,
+        AnalysisConfig,
+        is_exchange_direction_policy,
+        summarize_interval,
+    )
+    from regimex.segmentation import annotate, annotate_spans
+
+    grid = experiment(
+        [100.0 + min(i, 64, 191 - i) for i in range(192)] + [None] * 44 + [100.0] * 44,
+        [1] * 236 + [0] * 44,
+    )
+    profile = AnalysisConfig()
+    for policy in SAVED_DIRECTION_POLICIES:
+        if not is_exchange_direction_policy(policy):
+            continue
+        with patch("regimex.segmentation.summarize_interval", wraps=summarize_interval) as stats:
+            spans = annotate_spans(grid, profile, policy=policy)
+            stats.assert_not_called()
+            intervals = annotate(grid, profile, policy=policy).intervals
+            assert stats.call_count == len(intervals)
+        assert [(s.start, s.stop, s.status, s.direction) for s in spans] == [
+            (s.start, s.stop, s.status, s.direction) for s in intervals
+        ]
+        assert [s.status for s in spans[-2:]] == ["insufficient_data", "no_trades"]
+
+
 def test_coarse_grid_accepts_the_smallest_positive_tick() -> None:
     from test_data_catalog import snapshot
 
@@ -67,7 +97,7 @@ def test_reliability_skips_human_and_controlled_drift_labels() -> None:
             "annotations": auto.annotations.model_copy(update={"policy": MIXED_DIRECTION_POLICY}),
         }
     )
-    with patch("regimex.reference_stability.annotate", side_effect=AssertionError):
+    with patch("regimex.reference_stability.annotate_spans", side_effect=AssertionError):
         np.testing.assert_array_equal(stability_weights((*data.validation, drift)), np.ones(384))
 
 
@@ -82,7 +112,7 @@ def test_training_only_probes_use_saved_policy_and_match_restored_weights(tmp_pa
         TrainingPolicy,
         segment_moe_descriptor,
     )
-    from regimex.segmentation import annotate
+    from regimex.segmentation import annotate_spans
 
     catalog = training_catalog()
     job = request().model_copy(
@@ -92,7 +122,7 @@ def test_training_only_probes_use_saved_policy_and_match_restored_weights(tmp_pa
             "policy": TrainingPolicy(optimizer="adamw", epochs=2, seeds=(11,)),
         }
     )
-    with patch("regimex.reference_stability.annotate", wraps=annotate) as probe:
+    with patch("regimex.reference_stability.annotate_spans", wraps=annotate_spans) as probe:
         train_candidate(
             catalog,
             job,

@@ -28,7 +28,6 @@ from regimex.directions import (
     DirectionInterval,
     DirectionSpan,
     IntervalStatus,
-    ObservationAvailability,
     instrument_observations,
     is_exchange_direction_policy,
     observation_availability,
@@ -167,34 +166,46 @@ def _log_prices(
     return values
 
 
+def _span(
+    rows: tuple[Observation, ...],
+    start: int,
+    stop: int,
+    direction: Direction | None,
+    status: IntervalStatus = "observed",
+) -> DirectionSpan:
+    return DirectionSpan(
+        instrument_id=rows[0].instrument_id,
+        start=start,
+        stop=stop,
+        direction=direction,
+        status=status,
+    )
+
+
 def _interval(
     rows: tuple[Observation, ...],
     start: int,
     stop: int,
     direction: Direction | None,
-    status: str,
+    status: IntervalStatus,
     *,
     policy: AutomaticPolicy = DIRECTION_POLICY,
 ) -> DirectionInterval:
-    if status not in {"observed", "no_trades", "insufficient_data"}:
-        raise ValueError("unknown availability status")
     return DirectionInterval(
         instrument_id=rows[0].instrument_id,
         start=start,
         stop=stop,
         direction=direction,
-        status="observed"
-        if status == "observed"
-        else ("no_trades" if status == "no_trades" else "insufficient_data"),
+        status=status,
         statistics=summarize_interval(rows, start, stop, policy=policy),
     )
 
 
 def _plateaus(
     rows: tuple[Observation, ...],
-    intervals: list[DirectionInterval],
+    intervals: list[DirectionSpan],
     config: AnalysisConfig,
-) -> list[DirectionInterval]:
+) -> list[DirectionSpan]:
     from regimex.pause_shape_confirmation import confirm_pauses
     from regimex.trend_pauses import scan_validated_trends
 
@@ -224,19 +235,17 @@ def _plateaus(
         start = interval.start
         while pause is not None and pause.start < interval.stop:
             if eligible(start, pause.start) and eligible(pause.stop, interval.stop):
-                split.append(_interval(rows, start, pause.start, interval.direction, "observed"))
-                split.append(
-                    _interval(rows, pause.start, pause.stop, Direction.SIDEWAYS, "observed")
-                )
+                split.append(_span(rows, start, pause.start, interval.direction))
+                split.append(_span(rows, pause.start, pause.stop, Direction.SIDEWAYS))
                 start = pause.stop
             pause = next(pauses, None)
         split.append(
             interval
             if start == interval.start
-            else _interval(rows, start, interval.stop, interval.direction, "observed")
+            else _span(rows, start, interval.stop, interval.direction)
         )
 
-    result: list[DirectionInterval] = []
+    result: list[DirectionSpan] = []
     for right in split:
         left = result[-1] if result else None
         if (
@@ -257,9 +266,9 @@ def _plateaus(
             if plateau is not None:
                 a, b = (start + edge for edge in plateau)
                 if eligible(left.start, a) and eligible(a, b) and eligible(b, right.stop):
-                    result[-1] = _interval(rows, left.start, a, left.direction, "observed")
-                    result.append(_interval(rows, a, b, Direction.SIDEWAYS, "observed"))
-                    result.append(_interval(rows, b, right.stop, right.direction, "observed"))
+                    result[-1] = _span(rows, left.start, a, left.direction)
+                    result.append(_span(rows, a, b, Direction.SIDEWAYS))
+                    result.append(_span(rows, b, right.stop, right.direction))
                     continue
         result.append(right)
     return result
@@ -271,7 +280,10 @@ def retrospective_intervals(
     policy: AutomaticPolicy = DIRECTION_POLICY,
 ) -> tuple[DirectionInterval, ...]:
     """Label one complete instrument grid using the specified reference policy."""
-    return _label_blocks(rows, config, policy, observation_availability(rows, config))
+    return tuple(
+        _interval(rows, span.start, span.stop, span.direction, span.status, policy=policy)
+        for span in _retrospective_spans(rows, config, policy)
+    )
 
 
 def _has_two_price_changes(rows: tuple[Observation, ...], measured: NDArray[np.bool_]) -> bool:
@@ -287,14 +299,14 @@ def _has_two_price_changes(rows: tuple[Observation, ...], measured: NDArray[np.b
     return False
 
 
-def _label_blocks(
+def _retrospective_spans(
     rows: tuple[Observation, ...],
     config: AnalysisConfig,
     policy: AutomaticPolicy,
-    availability: ObservationAvailability,
-) -> tuple[DirectionInterval, ...]:
+) -> tuple[DirectionSpan, ...]:
     if not is_exchange_direction_policy(policy):
         raise ValueError("Choose a supported retrospective direction policy")
+    availability = observation_availability(rows, config)
     intervals = []
     execution_aware = policy in (
         DIRECTION_POLICY_4_0,
@@ -310,7 +322,7 @@ def _label_blocks(
     )
     for start, stop, status in availability.blocks:
         if status != "observed":
-            intervals.append(_interval(rows, start, stop, None, status, policy=policy))
+            intervals.append(_span(rows, start, stop, None, status))
             continue
         if (
             execution_aware
@@ -320,9 +332,7 @@ def _label_blocks(
         ):
             # Even if all possible executions have prices, there is too little
             # evidence to fit a directional slope.
-            intervals.append(
-                _interval(rows, start, stop, Direction.SIDEWAYS, status, policy=policy)
-            )
+            intervals.append(_span(rows, start, stop, Direction.SIDEWAYS, status))
             continue
         block = rows[start:stop]
         values = _log_prices(block, config, measured_origin=uses_local_returns(policy))
@@ -339,9 +349,7 @@ def _label_blocks(
             if np.count_nonzero(measured) < config.minimum_observations or (
                 uses_local_returns(policy) and not _has_two_price_changes(block, measured)
             ):
-                intervals.append(
-                    _interval(rows, start, stop, Direction.SIDEWAYS, status, policy=policy)
-                )
+                intervals.append(_span(rows, start, stop, Direction.SIDEWAYS, status))
                 continue
             if policy in (
                 DIRECTION_POLICY_4_1,
@@ -357,14 +365,34 @@ def _label_blocks(
         for left, right, direction in _directions(
             values, config, policy, price_coverage=coverage, original_rows=original_rows
         ):
-            intervals.append(
-                _interval(rows, start + left, start + right, direction, status, policy=policy)
-            )
+            intervals.append(_span(rows, start + left, start + right, direction, status))
     if execution_aware and any(
         i.direction in (Direction.GROWTH, Direction.DECLINE) for i in intervals
     ):
         intervals = _plateaus(rows, intervals, config)
+    validate_interval_partition(intervals, rows, availability.blocks, config)
     return tuple(intervals)
+
+
+def _ordered_rows(experiment: AnnotationGrid) -> Iterator[tuple[Observation, ...]]:
+    for rows in instrument_observations(experiment).values():
+        if len(rows) != experiment.step_count:
+            raise ValueError("observations must cover the complete grid")
+        yield tuple(rows)
+
+
+def annotate_spans(
+    experiment: AnnotationGrid,
+    config: AnalysisConfig,
+    *,
+    policy: AutomaticPolicy = DIRECTION_POLICY,
+) -> tuple[DirectionSpan, ...]:
+    """Fit the same validated partition as annotate, without computing report statistics."""
+    return tuple(
+        span
+        for rows in _ordered_rows(experiment)
+        for span in _retrospective_spans(rows, config, policy)
+    )
 
 
 def annotate(
@@ -375,22 +403,16 @@ def annotate(
 ) -> DirectionAnnotations:
     """Label sustained price movements in each instrument's available blocks."""
     config = config or AnalysisConfig()
-    intervals: list[DirectionInterval] = []
-    for instrument_rows in instrument_observations(experiment).values():
-        if len(instrument_rows) != experiment.step_count:
-            raise ValueError("observations must cover the complete grid")
-        rows = tuple(instrument_rows)
-        availability = observation_availability(rows, config)
-        labeled = _label_blocks(rows, config, policy, availability)
-        # _label_blocks derives statistics from these rows. Imported annotations
-        # recompute them in validate_for; the partition checks apply to both.
-        validate_interval_partition(labeled, rows, availability.blocks, config)
-        intervals.extend(labeled)
+    intervals = tuple(
+        interval
+        for rows in _ordered_rows(experiment)
+        for interval in retrospective_intervals(rows, config, policy)
+    )
     return DirectionAnnotations(
         experiment_id=experiment.experiment_id,
         policy=policy,
         policy_config=config.model_dump(mode="json"),
-        intervals=tuple(intervals),
+        intervals=intervals,
     )
 
 
@@ -432,13 +454,7 @@ class DecoderGrid:
 
     def spans_from_validated(self, scores: NDArray[np.float64]) -> tuple[DirectionSpan, ...]:
         return tuple(
-            DirectionSpan(
-                instrument_id=self.observations[0].instrument_id,
-                start=start,
-                stop=stop,
-                direction=direction,
-                status=status,
-            )
+            _span(self.observations, start, stop, direction, status)
             for start, stop, direction, status in self._ranges(scores)
         )
 

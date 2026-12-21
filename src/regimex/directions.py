@@ -385,7 +385,7 @@ def observation_availability(
 
 
 def _validate_interval_availability(
-    interval: DirectionInterval,
+    interval: DirectionSpan,
     observations: tuple[Observation, ...],
     block: tuple[int, int, str],
     config: AnalysisConfig,
@@ -448,7 +448,7 @@ def _validate_interval_statistics(
 
 
 def validate_interval_partition(
-    intervals: Sequence[DirectionInterval],
+    intervals: Sequence[DirectionSpan],
     observations: tuple[Observation, ...],
     availability: tuple[tuple[int, int, IntervalStatus], ...],
     config: AnalysisConfig,
@@ -457,7 +457,7 @@ def validate_interval_partition(
     step_count = len(observations)
     block_index = 0
     expected_start = 0
-    previous_interval: DirectionInterval | None = None
+    previous_interval: DirectionSpan | None = None
     for interval in intervals:
         if interval.start != expected_start or interval.stop > step_count:
             raise ValueError("intervals must be ordered and cover the complete grid without gaps")
