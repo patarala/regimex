@@ -1,4 +1,4 @@
-import {element} from "./ui.js";
+import {element, svgNode} from "./ui.js";
 
 const labels = {
   growth: "Growth", decline: "Decline", sideways: "Sideways",
@@ -8,12 +8,6 @@ const colors = {
   growth: "var(--success)", decline: "var(--danger)", sideways: "var(--focus)",
   no_trades: "var(--muted)", insufficient_data: "var(--border)",
 };
-
-function svgNode(tag, attributes) {
-  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
-  return node;
-}
 
 function layer(length, height, sample) {
   const chart = svgNode("svg", {

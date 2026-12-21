@@ -254,13 +254,14 @@ class TrainingAPI:
                 ]
             },
             "architectures": {
+                "max_training_group_size": 4,
                 "items": [
                     {**TCN, "architecture_id": "metadata-only", "executable": False},
                     {**TCN, "default_training_policy": POLICY},
                     BASELINE,
                     segment_moe_descriptor().describe().model_dump(mode="json"),
                     {**TCN, "architecture_id": "worker-verified", "executable": True},
-                ]
+                ],
             },
             "reference-sets": {
                 "items": [

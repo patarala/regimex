@@ -9,15 +9,21 @@ from regimex.contracts import Nonnegative, StrictModel
 from regimex.operations import TERMINAL_STATES, Operation
 
 
-class TrainingFitStatistics(StrictModel):
+class _AttemptMeasurements(StrictModel):
     restored_steps: int = Field(default=0, ge=0, le=32_000, exclude_if=lambda value: value == 0)
+    verification_predict_seconds: Nonnegative | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    peak_rss_bytes: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+
+
+class TrainingFitStatistics(_AttemptMeasurements):
     fit_seconds: Nonnegative
     train_rows: Annotated[int, Field(gt=0)]
     validation_rows: Annotated[int, Field(gt=0)]
 
 
-class TrainingRunStatistics(StrictModel):
-    restored_steps: int = Field(default=0, ge=0, le=32_000, exclude_if=lambda value: value == 0)
+class TrainingRunStatistics(_AttemptMeasurements):
     as_of: AwareDatetime
     elapsed_seconds: Nonnegative
     queued_seconds: Nonnegative | None
@@ -42,6 +48,8 @@ class TrainingRunStatistics(StrictModel):
             running_seconds=(elapsed - queued).total_seconds() if queued is not None else None,
             fit_seconds=fit.fit_seconds if fit is not None else None,
             restored_steps=fit.restored_steps if fit is not None else 0,
+            verification_predict_seconds=fit.verification_predict_seconds if fit else None,
+            peak_rss_bytes=fit.peak_rss_bytes if fit else None,
             train_rows=fit.train_rows if fit is not None else None,
             validation_rows=fit.validation_rows if fit is not None else None,
         )

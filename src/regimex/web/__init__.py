@@ -42,6 +42,7 @@ _WORKSPACE_ROUTES = (
     "/training",
     "/training/new",
     "/training/compare",
+    "/training/groups/{group_id:uuid}",
     "/training/{run_id:uuid}",
     "/connections",
     "/connections/{integration_id:uuid}",

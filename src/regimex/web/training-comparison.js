@@ -1,4 +1,5 @@
-import {$, analysisStateLabel, element, shortDate} from "./ui.js";
+import {peakMemory, predictionLabel} from "./training-performance.js";
+import {$, analysisStateLabel, element, setText, shortDate} from "./ui.js";
 import {finished} from "./training-archive.js";
 import {isTransientRequestError} from "./request-retry.js";
 import {architectureName} from "./training-architectures.js";
@@ -23,10 +24,6 @@ function sameValidation(left, right) {
       && a.validation_references.direction_semantics_sha256 === b.validation_references.direction_semantics_sha256;
   }
   return ["dataset_id", "validation_reference_set_id"].every(key => left[key] && left[key] === right[key]);
-}
-
-function setText(node, value) {
-  if (node.textContent !== value) node.textContent = value;
 }
 
 function table(caption, headings) {
@@ -129,6 +126,8 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
       row("Architecture", r => architectureName(r.training.architecture_id, true)),
       row("Analysis profile", r => r.training.analysis_profile_id),
       row("Trainable parameters", r => r.trainable_parameters?.toLocaleString()),
+      row("Prediction per 1,000 validation steps", r => predictionLabel(r.statistics)),
+      row("Peak worker memory", r => peakMemory(r.statistics)),
       row("Restored steps", r => r.statistics?.restored_steps?.toLocaleString()),
       ...[["Elapsed", "elapsed_seconds"], ["In queue", "queued_seconds"],
         ["With worker", "running_seconds"],

@@ -32,6 +32,7 @@ from regimex.admin_contracts import (
     RequestDigest,
     TrainingArchiveFilter,
     TrainingAttempt,
+    TrainingGroupPlan,
     TrainingMetrics,
     TrainingProgress,
     TrainingRunName,
@@ -83,6 +84,7 @@ from regimex.service_contracts import (
     UnsupportedContract,
 )
 from regimex.storage import json_bytes
+from regimex.training_groups import MAX_TRAINING_GROUP_SIZE, TrainingGroupMember
 from regimex.training_statistics import TrainingFitStatistics
 
 _RECORDED_SPEC = RootModel[AdminSpec | ImportedTrainingSpec]
@@ -99,6 +101,10 @@ _RUN_SELECT = (
     "LEFT JOIN regimex_training_runs t ON t.operation_id=r.operation_id "
     "LEFT JOIN regimex_models m ON m.model_version_id=t.committed_model_version_id"
 )
+
+
+def _group_key(group_id: UUID, position: int) -> str:
+    return f"training-group-{group_id.hex}-{position:02d}"
 
 
 class CatalogSnapshot(NamedTuple):
@@ -1068,6 +1074,26 @@ class AdminRepository:
             ).fetchall()
             return tuple(_read_run(row) for row in rows)
 
+    def recent_fits(self, principal: Principal, dataset_id: str) -> tuple[AdminRunRecord, ...]:
+        self.database._admin(principal)
+        with self.database.connection() as connection:
+            rows = connection.execute(
+                _RUN_SELECT + " WHERE o.owner_id=%s AND o.kind='training' "
+                "AND o.state='succeeded' AND t.dataset_id=%s "
+                "ORDER BY (o.document->>'created_at')::timestamptz DESC, r.operation_id DESC "
+                "LIMIT 100",
+                (principal.owner_id, dataset_id),
+            ).fetchall()
+            return tuple(_read_run(row) for row in rows)
+
+    def _require_new_model(self, connection: Connection, model_version_id: str) -> None:
+        self.database.lock_catalog_identity(connection, "model", model_version_id)
+        exists = connection.execute(
+            "SELECT 1 FROM regimex_models WHERE model_version_id=%s", (model_version_id,)
+        ).fetchone()
+        if exists is not None:
+            raise Conflict("Training requires a new immutable model version.")
+
     def _validate_spec(
         self, connection: Connection, owner_id: str, spec: AdminSpec
     ) -> ResolvedModel | None:
@@ -1112,12 +1138,7 @@ class AdminRepository:
             BenchmarkRepository.validate_selection(
                 connection, owner_id, spec, dataset, training_semantics=labels.references.semantics
             )
-            self.database.lock_catalog_identity(connection, "model", spec.model_version_id)
-            exists = connection.execute(
-                "SELECT 1 FROM regimex_models WHERE model_version_id=%s", (spec.model_version_id,)
-            ).fetchone()
-            if exists is not None:
-                raise Conflict("Training requires a new immutable model version.")
+            self._require_new_model(connection, spec.model_version_id)
             return None
         model = self.database._model(connection, spec.model_version_id, lock=True)
         if isinstance(spec, EvaluationSpec):
@@ -1180,6 +1201,8 @@ class AdminRepository:
         if display_name is not None and not isinstance(spec, TrainingSpec):
             raise ValueError("Only training runs can be named.")
         spec = checked_admin_spec(spec)
+        if isinstance(spec, TrainingSpec) and spec.group is not None:
+            raise ValueError("Submit a training group in one transaction.")
         self._bounded(spec.model_dump(mode="json"))
         request = IntakeRequest(
             idempotency_key=idempotency_key,
@@ -1204,15 +1227,114 @@ class AdminRepository:
             )
 
     @staticmethod
-    def _check_capacity(connection: Connection, owner_id: str, max_pending: int) -> None:
+    def _check_capacity(
+        connection: Connection, owner_id: str, max_pending: int, *, slots: int = 1
+    ) -> None:
         count = connection.execute(
             "SELECT count(*) FROM regimex_operations WHERE owner_id=%s "
             "AND state IN ('queued','running','cancel_requested')",
             (owner_id,),
         ).fetchone()
         assert count is not None
-        if cast(int, count[0]) >= max_pending:
+        remaining = max(0, max_pending - cast(int, count[0]))
+        if slots > remaining:
+            if slots > 1:
+                raise CapacityExceeded(
+                    f"This group needs {slots} queue slots. Currently available: {remaining}. "
+                    "Wait for tasks to finish or submit fewer runs."
+                )
             raise CapacityExceeded()
+
+    @staticmethod
+    def _training_group(
+        connection: Connection, owner_id: str, group_id: UUID, expected_hash: str | None
+    ) -> tuple[AdminRunRecord, ...]:
+        # A bounded lookup on the unique owner/kind/key index also finds the
+        # original runs when the caller retries with a different group size.
+        keys = [_group_key(group_id, i + 1) for i in range(MAX_TRAINING_GROUP_SIZE)]
+        rows = connection.execute(
+            _RUN_SELECT + " WHERE o.owner_id=%s AND o.kind='training' "
+            "AND o.idempotency_key=ANY(%s) ORDER BY o.idempotency_key",
+            (owner_id, keys),
+        ).fetchall()
+        members: list[AdminRunRecord] = []
+        size = None
+        for row in rows:
+            run = _read_run(row)
+            group = run.spec.group if isinstance(run.spec, TrainingSpec) else None
+            if group is None:
+                if expected_hash is not None and size is None:
+                    raise Conflict("A training receipt already uses this group identifier.")
+                continue
+            if size is None:
+                size = group.size
+            if (
+                group.group_id != group_id
+                or group.size != size
+                or group.position != len(members) + 1
+                or run.operation.idempotency_key != keys[len(members)]
+                or (members and run.operation.request_sha256 != members[0].operation.request_sha256)
+            ):
+                raise Conflict("The saved training group is inconsistent.")
+            members.append(run)
+        if len(members) != (size or 0):
+            raise Conflict("The saved training group is incomplete.")
+        if members and expected_hash and members[0].operation.request_sha256 != expected_hash:
+            raise Conflict("This group already contains a different sequence of training requests.")
+        return tuple(members)
+
+    def find_training_group(
+        self, principal: Principal, group_id: UUID, *, expected_hash: str | None = None
+    ) -> tuple[AdminRunRecord, ...]:
+        self.database._admin(principal)
+        with self.database.connection() as connection:
+            return self._training_group(connection, principal.owner_id, group_id, expected_hash)
+
+    def submit_training_group(
+        self,
+        principal: Principal,
+        plan: TrainingGroupPlan,
+        *,
+        launch_source: LaunchSource | None,
+        max_pending: int,
+    ) -> tuple[AdminRunRecord, ...]:
+        self.database._admin(principal)
+        plan = TrainingGroupPlan.checked_copy(plan)
+        owner_id = principal.owner_id
+        checksum = plan.request_hash()
+        size = len(plan.runs)
+        with self.database.connection() as connection:
+            self.database._lock(connection, f"owner:{owner_id}")
+            previous = self._training_group(connection, owner_id, plan.group_id, checksum)
+            if previous:
+                return previous
+            self._check_capacity(connection, owner_id, max_pending, slots=size)
+            # The plan guarantees one selection scope. Hold its benchmark lock
+            # until every version, receipt and queue entry has been reserved.
+            self._validate_spec(connection, owner_id, plan.runs[0].spec)
+            records = []
+            for position, run in enumerate(plan.runs, 1):
+                if position > 1:
+                    self._require_new_model(connection, run.spec.model_version_id)
+                membership = TrainingGroupMember(
+                    group_id=plan.group_id, position=position, size=size
+                )
+                spec = run.spec.model_copy(update={"group": membership})
+                self._bounded(spec.model_dump(mode="json"))
+                request = IntakeRequest(
+                    idempotency_key=_group_key(plan.group_id, position), request_sha256=checksum
+                )
+                records.append(
+                    self._insert_run(
+                        connection,
+                        owner_id,
+                        spec,
+                        request,
+                        launch_source,
+                        display_name=run.display_name,
+                    )
+                )
+            return tuple(records)
 
     def _insert_run(
         self,

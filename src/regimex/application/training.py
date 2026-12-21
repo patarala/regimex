@@ -460,7 +460,9 @@ def train_candidate(
         _validate_predictor(
             restored, request, descriptor.implementation_version, data.analysis_profile
         )
+        predict_started = time.perf_counter()
         after = restored.predict(validation, runtime=request.verification_runtime)
+        predict_seconds = time.perf_counter() - predict_started
         evaluator(after)
         if not np.array_equal(before, after):
             raise ValueError("predictions changed after candidate bundle restoration")
@@ -476,6 +478,7 @@ def train_candidate(
         fit_statistics=TrainingFitStatistics(
             restored_steps=recovery.restored_steps if recovery else 0,
             fit_seconds=fit_seconds,
+            verification_predict_seconds=predict_seconds,
             train_rows=training.row_count,
             validation_rows=validation.row_count,
         ),

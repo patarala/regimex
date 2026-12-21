@@ -1,12 +1,17 @@
+import {uuid} from "./record-id.js";
 import {trainingRequestKey} from "./training-json.js";
 import {createSubmissionStore} from "./submission-store.js";
 
-// Only unconfirmed POSTs belong here. The exact JSON preserves digest-bound numbers on replay.
+// The exact JSON preserves digest-bound numbers on replay. A group uses its
+// client-generated UUID as a resource ID across all retries of the same PUT.
 export function createTrainingSubmissions() {
   const store = createSubmissionStore("regimex.training-submissions.v1.", item => {
     try {
-      return typeof item?.key === "string" && typeof item.body === "string" &&
-        typeof JSON.parse(item.body)?.architecture_id === "string";
+      if (typeof item?.key !== "string" || typeof item.body !== "string") return false;
+      const request = JSON.parse(item.body);
+      if (!Array.isArray(request.runs)) return typeof request.architecture_id === "string";
+      return uuid.test(item.key) &&
+        request.runs.length > 1 && request.runs.every(run => typeof run?.architecture_id === "string");
     } catch { return false; }
   });
   function begin(owner, body, previousKey, inFlight) {

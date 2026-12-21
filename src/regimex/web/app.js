@@ -1,9 +1,8 @@
+import {uuid} from "./record-id.js";
 import {$, isPlainLinkClick, notice} from "./ui.js";
 import {createSession} from "./session.js";
 import {createDeletion} from "./deletion.js";
 import {createDestinations} from "./destinations.js";
-
-const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 const destinations = createDestinations((path, onShow) =>
   navigate(path, false, {newAnalysis: path === "/", onShow}));
@@ -102,7 +101,7 @@ function rememberComparison(id, replace = false) {
 
 function canonicalLocation(url) {
   const before = url.href;
-  const route = /^\/(training|connections)\/([^/]+)$/.exec(url.pathname);
+  const route = /^\/(training(?:\/groups)?|connections)\/([^/]+)$/.exec(url.pathname);
   if (route && uuid.test(route[2])) url.pathname = "/" + route[1] + "/" + route[2].toLowerCase();
   const ids = url.pathname === "/" ? ["analysis", "compare"] : url.pathname === "/training/compare"
     ? ["left", "right"] : url.pathname === "/training/new" ? ["preparation"] : [];
@@ -120,7 +119,7 @@ async function restoreLocation({signedIn = false, fromHistory = false, onShow} =
   let url = canonicalLocation(restoreBookmark(new URL(location.href)));
   if (!session.value || lastLocation === url.href) return;
   destinations.close();
-  const match = /^\/(training|connections)(?:\/([^/]+))?$/.exec(url.pathname);
+  const match = /^\/(training|connections)(?:\/((?:groups\/)?[^/]+))?$/.exec(url.pathname);
   const admin = session.value.principal.role === "admin";
   if (match) {
     const home = new URL("/", url), state = window.history.state;
@@ -154,8 +153,9 @@ async function restoreLocation({signedIn = false, fromHistory = false, onShow} =
   screen = section;
   $("workspace-loading").hidden = $("workspace-load-error").hidden = true;
   const heading = $(section + "-title");
-  const subheading = section === "training" && (id === "new" || id === "compare")
-    ? $(id === "new" ? "training-config-title" : "training-comparison-title") : heading;
+  const trainingTitle = id === "new" ? "training-config-title" : id === "compare" ? "training-comparison-title" :
+    id?.startsWith("groups/") ? "training-group-title" : null;
+  const subheading = section === "training" && trainingTitle ? $(trainingTitle) : heading;
   if (!sameTrainingRun) document.title = subheading.textContent + " · Regimex";
   $("workspace").hidden = section !== "analyses" || !analyses;
   for (const name of ["analyses", "training", "connections"]) {

@@ -201,6 +201,7 @@ async def request(
     *,
     expected_status: int = 200,
     content: bytes | None = None,
+    write_method: Literal["POST", "PUT"] = "POST",
     key: UUID | None = None,
     command: Literal["analyze", "submit-training"] | None = None,
     media_type: str = "application/json",
@@ -215,13 +216,13 @@ async def request(
         headers["Idempotency-Key"] = str(key)
     if command is not None:
         headers["X-Regimex-Command"] = command
-    method = "GET" if content is None else "POST"
+    method = "GET" if content is None else write_method
     attempt = 0
     while True:
         attempt += 1
         # Snapshot intake deduplicates the exact export within its owner. Other
         # writes may only be replayed with the original operation key.
-        replayable = method == "GET" or key is not None or path == "snapshots"
+        replayable = method in ("GET", "PUT") or key is not None or path == "snapshots"
         may_retry = replayable and attempt < 3
         delay = float(attempt)
         try:

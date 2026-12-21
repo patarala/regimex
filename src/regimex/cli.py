@@ -224,7 +224,7 @@ def submit_training_command(
         ),
     ] = None,
 ) -> None:
-    """Submit a JSON training request and print its browser link."""
+    """Submit a JSON training request or group and print its browser link."""
     from regimex.training_client import submit_training
 
     def action() -> None:

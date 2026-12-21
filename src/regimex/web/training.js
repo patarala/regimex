@@ -1,4 +1,4 @@
-import {$, analysisStateLabel, bindTooltip, element, isPlainLinkClick, launchSourceLabel, shortDate} from "./ui.js";
+import {$, analysisStateLabel, bindTooltip, element, isPlainLinkClick, launchSourceLabel, setText, shortDate} from "./ui.js";
 import {showTrainingActions} from "./training-evaluation.js";
 import {createListSearch, markStale, validPage} from "./list-search.js";
 import {createFinalBenchmark} from "./training-benchmark.js";
@@ -13,15 +13,15 @@ import {createTrainingForm} from "./training-form.js";
 import {datasetName} from "./training-data.js";
 import {readTrainingRuns, renamedConfiguration, trainingRequestKey} from "./training-json.js";
 import {createTrainingComparison} from "./training-comparison.js";
+import {createTrainingGroup, groupPath, groupRoute, verifyGroup} from "./training-group.js";
+import {peakMemory, predictionLabel} from "./training-performance.js";
 import {createRunNameEditor} from "./training-name.js";
 import {parameterCountLabel} from "./training-size.js";
 import {queuedStageLabel} from "./queue-status.js";
 import {automaticRetryMessage, isTransientRequestError} from "./request-retry.js";
 import {importedFacts, isImported, showImportedResults} from "./training-import.js";
 import {shortId} from "./choices.js";
-import {shortRecordId} from "./record-id.js";
-
-const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+import {shortRecordId, uuid} from "./record-id.js";
 
 const api = "/api/v1/";
 const pageSize = 12;
@@ -43,10 +43,6 @@ function duration(seconds) {
   const minutes = Math.floor(whole / 60);
   if (minutes < 60) return minutes + " min " + whole % 60 + " s";
   return Math.floor(minutes / 60) + " h " + minutes % 60 + " min";
-}
-
-function setText(node, value) {
-  if (node.textContent !== value) node.textContent = value;
 }
 
 function showTiming(statistics) {
@@ -164,7 +160,8 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   });
   const filtersChanged = () => listedView !== view || listedQuery !== search.query;
   let listed = new Map(), preselectedRun = null;
-  const form = createTrainingForm({session, eachPage, navigate, preparationPath(path) {
+  const form = createTrainingForm({session, eachPage, navigate, duration, onEdit: draftEdited,
+    onError: error => submissionStatus(error.message, true), preparationPath(path) {
     const url = new URL(path, location.href);
     return runPath("new", view, [], url.searchParams.get("preparation"));
   }});
@@ -189,9 +186,11 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       query.set("right", ids[1]);
     }
     if (id === "new" && preparation) query.set("preparation", preparation);
-    return "/training" + (id ? "/" + encodeURIComponent(id) : "") + (query.size ? "?" + query : "");
+    const subpath = id?.startsWith("groups/") ? id : encodeURIComponent(id);
+    return "/training" + (id ? "/" + subpath : "") + (query.size ? "?" + query : "");
   }
   const comparison = createTrainingComparison({readRun, session, runPath, duration, onStateChange: list});
+  const group = createTrainingGroup({readRecords, runPath, duration, onStateChange: list});
   const pending = new Map();
   const isAdmin = () => session.value?.principal.role === "admin";
   const current = (stamp) => opened && stamp === epoch && isAdmin();
@@ -249,6 +248,9 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     progress.stop();
     metrics.reset();
     comparison.close();
+    group.close();
+    $("training-group-link").hidden = true;
+    $("training-group-link").removeAttribute("href");
     $("training-downstream").hidden = $("training-detail").hidden = true;
     for (const id of ["training-state", "training-stage", "training-settings",
       "training-publication"]) $(id).textContent = "";
@@ -464,14 +466,14 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       if (!submissions.persistsOnReload(owner)) hint += " Tab storage is unavailable. Resume before reloading.";
       container.append(element("p", hint));
     }
-    const rows = labelSubmissions(records, request =>
-      typeof request.display_name === "string" && request.display_name || request.architecture_id);
+    const rows = labelSubmissions(records, request => request.runs ?
+      "Group of " + request.runs.length + " runs" : request.display_name || request.architecture_id);
     for (const {record, label} of rows) {
       const button = element("button", "Resume submission · " + label, "quiet");
       button.type = "button";
       button.addEventListener("click", () => submitDraft(record));
       container.append(button);
-      if (rows.length > 1) {
+      if (rows.length > 1 || JSON.parse(record.body).runs) {
         const review = element("details");
         const summary = element("summary", "Review settings");
         summary.setAttribute("aria-label", "Review settings for " + label);
@@ -563,6 +565,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   function refreshDetail() {
     benchmark.invalidate();
     if (target === "compare") return comparison.refresh();
+    if (target?.startsWith("groups/")) return group.refresh();
     if (run) {
       // Verified evidence can be attached after a run finishes.
       if (run.job.state === "succeeded") metricsLoaded = false;
@@ -594,6 +597,12 @@ export function createTraining({session, navigate, deletion, onPublication}) {
 
   function facts() {
     const spec = run.training;
+    const link = $("training-group-link");
+    link.hidden = !spec.group;
+    if (spec.group) {
+      link.href = runPath(groupPath(spec.group.group_id));
+      setText(link, "View group · Run " + spec.group.position + " of " + spec.group.size);
+    }
     $("training-selection-protocol").hidden = !spec.selection_protocol || run.job.state === "succeeded";
     const stats = run.statistics;
     showTitle();
@@ -619,6 +628,9 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       entries.push([stats.restored_steps ? "Final attempt fit time" : "Model fit time", duration(stats.fit_seconds)]);
     if (stats?.train_rows != null) entries.push(["Training rows", stats.train_rows.toLocaleString()]);
     if (stats?.validation_rows != null) entries.push(["Validation rows", stats.validation_rows.toLocaleString()]);
+    if (predictionLabel(stats))
+      entries.push(["Prediction per 1,000 validation steps", predictionLabel(stats)]);
+    if (stats?.peak_rss_bytes) entries.push(["Peak worker memory", peakMemory(stats)]);
     if (run.archived_at) entries.push(["Archived", shortDate(run.archived_at)]);
     const content = JSON.stringify(entries);
     if (content !== renderedFacts) {
@@ -831,6 +843,8 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     }
     if (!entering && id === target && !pairChanged) {
       if (id === "compare") comparison.updateHeadings();
+      if (id?.startsWith("groups/")) group.updateLinks();
+      if (run?.training.group) $("training-group-link").href = runPath(groupPath(run.training.group.group_id));
       if (id === "new") form.updatePreparationLinks();
       void list();
       return;
@@ -853,6 +867,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       return;
     }
     if (id === "compare") return comparison.show(comparedIds);
+    if (id.startsWith("groups/")) return group.show(id.slice(7));
     markCurrent(id);
     return loadRun(id, selection, listed.get(id), !filterFocused);
   }
@@ -1007,14 +1022,21 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       inFlight.add(submission.key);
       submittingDraft = revision;
       submissionStatus(submittingMessage);
+      const members = JSON.parse(submission.body).runs;
+      const destination = members ? groupPath(submission.key) : null;
       let record;
       try {
-        record = await readRecords(api + "training-runs", {
-          method: "POST", body: submission.body, headers: {"Idempotency-Key": submission.key},
-        });
-        if (!uuid.test(record?.run_id) ||
-            (record.job?.resource_id != null && record.job.resource_id !== record.run_id))
-          throw new Error("The service did not confirm the training run.");
+        if (members) {
+          record = await readRecords(groupRoute(submission.key), {method: "PUT", body: submission.body});
+          verifyGroup(record, submission.key, members.length);
+        } else {
+          record = await readRecords(api + "training-runs", {
+            method: "POST", body: submission.body, headers: {"Idempotency-Key": submission.key},
+          });
+          if (!uuid.test(record?.run_id) ||
+              (record.job?.resource_id != null && record.job.resource_id !== record.run_id))
+            throw new Error("The service did not confirm the training run.");
+        }
         submissions.confirm(owner, submission.key);
         if (saved && draftRequests.get(fingerprint) === submission.key) draftRequests.delete(fingerprint);
       } catch (error) {
@@ -1036,14 +1058,14 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       if (!saved || !editedDraft) discardDraft();
       if (!opened || target !== "new") {
         // Back to the submitted form should open the accepted run. A new draft starts separately.
-        if (!saved || !editedDraft) acceptedDraftRun = record.run_id;
+        if (!saved || !editedDraft) acceptedDraftRun = destination || record.run_id;
         if (opened) void list();
         return;
       }
       offset = 0;
       search.reset();
-      listed.set(record.run_id, record);
-      navigate(runPath(record.run_id, "active"), true);
+      for (const row of members ? record.items : [record]) listed.set(row.run_id, row);
+      navigate(runPath(destination || record.run_id, "active"), true);
       void list();
     }, error => {
       if (!draftIsOpen()) return;

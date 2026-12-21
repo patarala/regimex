@@ -26,6 +26,7 @@ from regimex.admin_contracts import (
     FinalReferenceImportSpec,
     GenerationSpec,
     ImportedTrainingSpec,
+    PlannedTrainingRun,
     PublicationSpec,
     ReferenceGenerationSpec,
     ReferenceImportSpec,
@@ -34,6 +35,7 @@ from regimex.admin_contracts import (
     RequestFingerprint,
     TrainingArchiveFilter,
     TrainingAttempt,
+    TrainingGroupPlan,
     TrainingMetrics,
     TrainingProgress,
     TrainingRunName,
@@ -51,6 +53,7 @@ from regimex.application.model_storage import (
 )
 from regimex.application.service import AnalysisService
 from regimex.application.training_checkpoint import CheckpointRelay
+from regimex.application.training_estimates import FitEstimate, estimate_fits
 from regimex.application.training_metrics import build_training_metrics
 from regimex.application.training_progress import relay_training_progress
 from regimex.benchmark_contracts import FinalEvaluationGrant, require_selection_dataset
@@ -135,6 +138,7 @@ from regimex.service_contracts import (
 )
 from regimex.service_settings import ServiceSettings
 from regimex.storage import json_bytes
+from regimex.training_groups import MAX_TRAINING_GROUP_SIZE
 from regimex.training_recovery import MAX_CHECKPOINT_BYTES
 
 if TYPE_CHECKING:
@@ -250,7 +254,7 @@ class AdminService:
                         update={"policy": MIXED_DIRECTION_POLICY if has_drift else DIRECTION_POLICY}
                     )
             elif isinstance(spec, TrainingSpec):
-                protocol = self._check_training(principal, spec)
+                protocol = self._check_training(principal, (spec,))
                 spec = spec.model_copy(update={"selection_protocol": protocol})
             elif isinstance(spec, EvaluationSpec):
                 spec = self._check_evaluation(principal, spec, _final_grant)
@@ -272,8 +276,9 @@ class AdminService:
         )
 
     def _check_training(
-        self, principal: Principal, spec: TrainingSpec
+        self, principal: Principal, specs: tuple[TrainingSpec, ...]
     ) -> MixedSelectionProtocol | None:
+        spec = specs[0]
         dataset = self.repository.get_dataset(principal, spec.dataset_id)
         require_selection_dataset(dataset.manifest)
         labels = self.repository.get_reference_set(principal, spec.labels_reference_set_id)
@@ -301,6 +306,21 @@ class AdminService:
             raise ServiceError(
                 "unsupported_configuration", "The decoder must match the training profile.", 422
             )
+        for index, candidate in enumerate(specs, 1):
+            try:
+                self._check_training_configuration(candidate)
+            except ServiceError as exc:
+                if len(specs) == 1:
+                    raise
+                raise ServiceError(exc.code, f"Run {index}: {exc}", exc.status_code) from exc
+        if self.authorize_selection is None:
+            raise Forbidden("Training requires an authorized reserved-benchmark selection scope.")
+        for candidate in specs:
+            self.authorize_selection(principal, candidate, dataset)
+        sources = _mixed_reference_sources(dataset, validation)
+        return MIXED_SELECTION_PROTOCOL if len(sources) == 2 else None
+
+    def _check_training_configuration(self, spec: TrainingSpec) -> None:
         descriptor = _validate_request(
             lambda: self.analysis_service.registry.get(spec.architecture_id)
         )
@@ -309,11 +329,6 @@ class AdminService:
         if spec.training_runtime.memory_budget_bytes < MIN_WORKER_MEMORY_BYTES:
             raise ServiceError("unsupported_configuration", WORKER_MEMORY_REQUIREMENT, 422)
         self._training_budget(spec, trains_by_epoch=descriptor.trains_by_epoch)
-        if self.authorize_selection is None:
-            raise Forbidden("Training requires an authorized reserved-benchmark selection scope.")
-        self.authorize_selection(principal, spec, dataset)
-        sources = _mixed_reference_sources(dataset, validation)
-        return MIXED_SELECTION_PROTOCOL if len(sources) == 2 else None
 
     def _training_budget(self, spec: TrainingSpec, *, trains_by_epoch: bool) -> None:
         if (
@@ -499,6 +514,77 @@ class AdminService:
             launch_source=launch_source,
             request_sha256=request_sha256,
             display_name=display_name,
+        )
+
+    @property
+    def max_training_group_size(self) -> int:
+        return min(MAX_TRAINING_GROUP_SIZE, self.settings.max_admin_pending_per_owner)
+
+    def estimate_training(
+        self, principal: Principal, requests: tuple[TrainingSpec, ...]
+    ) -> tuple[FitEstimate, ...]:
+        self._admin(principal)
+        if (
+            not 1 <= len(requests) <= MAX_TRAINING_GROUP_SIZE
+            or len({spec.selection_inputs() for spec in requests}) != 1
+        ):
+            raise ServiceError("invalid_data", "Estimate runs on the same selection data.", 422)
+        for spec in requests:
+            self._check_training_configuration(spec)
+        return estimate_fits(
+            requests, self.repository.recent_fits(principal, requests[0].dataset_id)
+        )
+
+    def get_training_group(
+        self, principal: Principal, group_id: UUID
+    ) -> tuple[AdminRunRecord, ...]:
+        self._admin(principal)
+        records = self.repository.find_training_group(principal, group_id)
+        if not records:
+            raise NotFound()
+        return records
+
+    def submit_training_group(
+        self,
+        principal: Principal,
+        group_id: UUID,
+        runs: tuple[PlannedTrainingRun, ...],
+        *,
+        launch_source: LaunchSource | None = None,
+    ) -> tuple[AdminRunRecord, ...]:
+        self._admin(principal)
+        plan = _validate_request(TrainingGroupPlan, group_id=group_id, runs=runs)
+        checksum = plan.request_hash()
+        previous = self.repository.find_training_group(principal, group_id, expected_hash=checksum)
+        if previous:
+            return previous
+        try:
+            if len(runs) > self.max_training_group_size:
+                raise ServiceError(
+                    "invalid_data",
+                    f"This service accepts up to {self.max_training_group_size} runs per group.",
+                    422,
+                )
+            protocol = self._check_training(principal, tuple(run.spec for run in runs))
+        except ServiceError:
+            accepted = self.repository.find_training_group(
+                principal, group_id, expected_hash=checksum
+            )
+            if accepted:
+                return accepted
+            raise
+        checked = tuple(
+            PlannedTrainingRun(
+                spec=run.spec.model_copy(update={"selection_protocol": protocol}),
+                display_name=run.display_name,
+            )
+            for run in runs
+        )
+        return self.repository.submit_training_group(
+            principal,
+            TrainingGroupPlan(group_id=group_id, runs=checked),
+            launch_source=launch_source,
+            max_pending=self.settings.max_admin_pending_per_owner,
         )
 
     def submit_evaluation(

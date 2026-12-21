@@ -290,6 +290,62 @@ def test_submit_training_links_the_accepted_run_and_preserves_request_bytes(
     assert "unrelated" not in result.output
 
 
+@pytest.mark.parametrize(
+    "receipt", ["valid", "other_group", "reordered", "incomplete", "duplicate"]
+)
+def test_training_group_client_checks_the_whole_receipt(
+    tmp_path: Path, token_file: Path, monkeypatch: pytest.MonkeyPatch, receipt: str
+) -> None:
+    key = uuid4()
+    path = tmp_path / "training.json"
+    path.write_bytes(b'{"runs":[{"architecture_id":"tcn"}, {"architecture_id":"baseline"}]}')
+
+    def service(request: httpx2.Request) -> httpx2.Response:
+        assert request.url.path == f"/api/v1/training-groups/{key}"
+        assert request.method == "PUT" and request.content == path.read_bytes()
+        assert request.headers["X-Regimex-Command"] == "submit-training"
+        assert "Idempotency-Key" not in request.headers
+        group_id = str(uuid4() if receipt == "other_group" else key)
+        items = []
+        run_id = str(uuid4())
+        for position in (1, 2):
+            if receipt != "duplicate":
+                run_id = str(uuid4())
+            items.append(
+                {
+                    "run_id": run_id,
+                    "job": {"kind": "training", "operation_id": run_id, "resource_id": run_id},
+                    "training": {"group": {"position": position, "size": 2, "group_id": group_id}},
+                }
+            )
+        if receipt == "incomplete":
+            items.pop()
+        if receipt == "reordered":
+            items.reverse()
+        return reply(202, {"group_id": group_id, "items": items})
+
+    mock_http(monkeypatch, service)
+    result = CliRunner().invoke(
+        app,
+        [
+            "submit-training",
+            "--input",
+            str(path),
+            "--token-file",
+            str(token_file),
+            "--origin",
+            "https://regimex.example",
+            "--idempotency-key",
+            str(key),
+        ],
+    )
+    if receipt == "valid":
+        assert result.exit_code == 0, result.output
+        assert f"https://regimex.example/training/groups/{key}" in result.output
+    else:
+        assert result.exit_code == 1 and "Open in browser" not in result.output
+
+
 @pytest.mark.parametrize("issue", ["evaluation_job", "different_operation", "different_resource"])
 def test_submit_training_rejects_a_receipt_for_another_job(
     tmp_path: Path, token_file: Path, monkeypatch: pytest.MonkeyPatch, issue: str

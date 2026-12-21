@@ -103,6 +103,11 @@ as `var/training.json`, including the dataset, references and benchmark IDs.
 The CLI prints the run link as soon as the service accepts it. Reuse the
 printed `--idempotency-key` if the response is lost. [Request example](api.md#3-train-and-publish)
 
+To [compare configurations](training.md#compare-several-configurations),
+put the complete requests in a single JSON object with a `runs` array and
+pass that file to the same command. The printed key is the group UUID.
+Retry with the same file and key to recover the group link.
+
 If the service rejects the configuration, the CLI lists up to five invalid
 fields and the reason for each. Correct those fields in the JSON file and submit it again.
 

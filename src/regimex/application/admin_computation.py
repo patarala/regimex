@@ -1,6 +1,7 @@
 """Dispatch administrative computations in a bounded child without service credentials."""
 
 import hashlib
+import sys
 from pathlib import Path
 
 from pydantic import JsonValue, RootModel
@@ -109,6 +110,20 @@ def _train(
             on_history=record,
             recovery=recovery,
         )
+    # One isolated process per worker attempt. This high-water mark includes
+    # data preparation, fitting and bundle verification, including native allocations.
+    if sys.platform == "linux":
+        import resource
+
+        peak_kib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        if peak_kib > 0:
+            result = result.model_copy(
+                update={
+                    "fit_statistics": result.fit_statistics.model_copy(
+                        update={"peak_rss_bytes": peak_kib * 1024}
+                    )
+                }
+            )
     return {"candidate": result.model_dump(mode="json"), "bundle_path": "output/bundle"}
 
 

@@ -309,6 +309,17 @@
               </nav>
             </div>
           </section>
+          <section id="training-group" class="panel" aria-labelledby="training-group-title" hidden>
+            <div class="section-heading">
+              <h2 id="training-group-title" data-destination tabindex="-1">Training group</h2>
+              <a class="button quiet" id="training-group-compare" data-workspace-link hidden>Compare runs</a>
+            </div>
+            <p class="hint" id="training-group-context" role="status"></p>
+            <p class="notice error" id="training-group-error" role="status" hidden></p>
+            <button type="button" class="quiet" id="training-group-retry" hidden>Retry</button>
+            <div id="training-group-plot"></div>
+            <div id="training-group-runs"></div>
+          </section>
           <section id="training-comparison" class="panel" aria-labelledby="training-comparison-title" hidden>
             <h2 id="training-comparison-title" data-destination tabindex="-1">Compare runs</h2>
             <p id="training-comparison-status" class="hint" role="status"></p>
@@ -364,6 +375,10 @@
             </details>
             <div id="training-unconfirmed" class="notice" hidden></div>
             <form id="training-form" class="training-form">
+              <section id="training-variants" aria-labelledby="training-variants-title" hidden>
+                <h3 id="training-variants-title" tabindex="-1"></h3>
+                <ol id="training-variants-list"></ol>
+              </section>
               <fieldset id="training-fields" aria-label="Training configuration">
                 <label>Run name <span class="field-optional">(optional)</span><input id="training-name" data-destination="Run name" type="text" dir="auto" autocomplete="off"></label>
                 <fieldset class="form-section">
@@ -430,7 +445,12 @@
                 <textarea id="training-json" data-destination="Run configuration (JSON)" aria-describedby="training-json-hint" rows="16" spellcheck="false" autocapitalize="off"></textarea>
                 <button id="training-discard-json" class="quiet" type="button" hidden>Discard JSON edits</button>
               </div>
-              <button id="training-submit" type="submit" disabled>Start training</button>
+              <div class="actions">
+                <button id="training-submit" type="submit" disabled>Start training</button>
+                <button id="training-add-run" type="button" class="quiet" hidden>Add another run</button>
+                <button id="training-estimate" type="button" class="quiet" aria-controls="training-estimate-result" hidden>Estimate fit time</button>
+              </div>
+              <div id="training-estimate-result" class="hint" role="status" hidden></div>
             </form>
           </section>
           <section id="training-detail" class="panel" aria-labelledby="training-detail-title" hidden>
@@ -440,6 +460,7 @@
             </div>
             <div class="training-run-caption">
               <p id="training-created" class="hint"></p>
+              <a id="training-group-link" data-workspace-link hidden></a>
               <span id="training-archived" class="hint" hidden>Archived</span>
             </div>
             <div class="training-run-tools">

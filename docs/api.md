@@ -432,7 +432,17 @@ and all seeds together can use at most 32,000 updates.
 }
 ```
 
-Training returns `202` with the run URL in `Location`. Each training run uses
+To start a group, send `PUT /training-groups/{uuid}` with a `runs` array
+of two or more complete training requests. All members must use the same
+dataset, labels, validation references, analysis profile and benchmark.
+`GET /architectures` returns the administrator's `max_training_group_size`
+(at most eight, or one if groups are disabled). The group UUID identifies
+the request for this owner. Retry with the same UUID and ordered requests
+after a lost response. Changing the requests returns `409`. Intake queues
+every member in one transaction. If too few slots are available, it returns
+`429` and queues none. Afterwards each job can be cancelled independently.
+
+Training returns `202` with the run or group URL in `Location`. Each training run uses
 its job's `operation_id` as its `run_id`. This also applies to imported runs.
 These routes report run status and the choices available to the signed-in
 administrator:
@@ -441,6 +451,8 @@ administrator:
 | --- | --- |
 | `GET /datasets?development_only=true&limit=100&offset=0` | Registered development datasets owned by this account and `max_generation_experiments`, the server limit for each generated dataset |
 | `GET /training-options/benchmarks?dataset_id=ID` | Eligible open reservations in `benchmark_ids` for the returned `analysis_profile_id`. Append `&analysis_profile_id=direction-32%2F2.3` for the exact decoder. |
+| `GET /training-groups/{uuid}` | The owner's `group_id` and ordered `items`. Each run carries its one-based `position`, `size` and `group_id` in `training.group`. |
+| `POST /training-estimates` | Supply a `runs` array of one to eight requests. Returns ordered `items` with `matching_runs`, `median_seconds`, `minimum_seconds` and `maximum_seconds` for [comparable fits](training.md#compare-several-configurations) among the owner's last 100 successful runs on that dataset. Times are null without matches. No jobs are queued. |
 | `GET /training-runs?archive=active&limit=20&offset=0` | Newest training runs first. Choose `active` for unarchived runs, `archived` for the archive, or `all` (the API default). |
 | `GET /training-runs?q=baseline&archive=all` | Search the signed-in administrator's runs by name, run ID, architecture name or ID, model version ID or development dataset ID. |
 | `PATCH /training-runs/archive` | Archive or restore up to 100 completed runs in one request. |
@@ -492,12 +504,15 @@ failure or cancellation time. `job.attempt` counts attempts consumed so far.
 | `queued_seconds` | Total time waiting for the first claim and for claims after retries. |
 | `running_seconds` | Total time spent in running or cancellation-requested states, including worker I/O. For a lost worker, this interval ends when the service recovers the attempt. |
 | `fit_seconds` | Fit preparation, training and validation passes on the successful attempt. |
+| `verification_predict_seconds` | One prediction pass over the validation observations after restoring the bundle. Excludes bundle loading, decoding and scoring. |
+| `peak_rss_bytes` | Peak resident memory of the successful training process on Linux, including setup and verification. |
 | `restored_steps` | Completed epochs or optimizer updates reused by the successful attempt across all repeats. Omitted when none were restored. |
 | `train_rows`, `validation_rows` | Input rows for each partition on the successful fit. Each instrument contributes one row per grid step, including steps with missing observations. |
 
 Runs that had already started before timing was recorded return `null` for
 the queue and running breakdown. Fit time and row counts are `null` until
-a successful fit records them. Archived runs retain the same measurements.
+a successful fit records them. Prediction time and peak memory are omitted
+if unmeasured. Archived runs retain the same measurements.
 
 To follow a running fit, request `/progress`, then pass the returned `attempt`
 and `cursor` as `?attempt=ATTEMPT&after=CURSOR` on the next request. Each page

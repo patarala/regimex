@@ -1,11 +1,10 @@
 import {$, notice} from "./ui.js";
 import {closeDialog, openDialog} from "./dialog.js";
 import {bytes} from "./storage.js";
-import {shortRecordId} from "./record-id.js";
+import {shortRecordId, uuid} from "./record-id.js";
 
 const PAGE_SIZE = 20;
 const ROOT = "/api/v1/deletions";
-const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const count = n => Number.isSafeInteger(n) && n >= 0;
 const targets = {
   analysis: {label: "Analysis", title: "Delete analysis", path: id => `analyses/${id}`},

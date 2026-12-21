@@ -18,7 +18,7 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from psycopg import Error as DatabaseError
-from pydantic import BaseModel, JsonValue, TypeAdapter
+from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Lifespan, Message, Receive, Scope, Send
 
@@ -201,6 +201,7 @@ class ArchitecturePage(StrictModel):
     items: tuple[ArchitectureInfo, ...]
     limit: int
     offset: int
+    max_training_group_size: int | None = Field(default=None, exclude_if=lambda size: size is None)
 
 
 class ValidationDetail(TypedDict):
@@ -895,7 +896,14 @@ def create_app(
         identity: Identity, limit: Limit = 100, offset: Offset = 0
     ) -> ArchitecturePage:
         records = service.list_architectures(identity)
-        return ArchitecturePage(items=records[offset : offset + limit], limit=limit, offset=offset)
+        return ArchitecturePage(
+            items=records[offset : offset + limit],
+            limit=limit,
+            offset=offset,
+            max_training_group_size=admin_service.max_training_group_size
+            if admin_service is not None and identity.role == "admin"
+            else None,
+        )
 
     @app.get("/api/v1/architectures/{architecture_id}")
     def get_architecture(architecture_id: str, identity: Identity) -> ArchitectureInfo:

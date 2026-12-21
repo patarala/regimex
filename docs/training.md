@@ -61,6 +61,29 @@ submission** to send the original settings and request key. A run the service
 already accepted opens under its original ID. This also works after reloading
 the page when tab storage is available.
 
+### Compare several configurations
+
+Choose **Add another run** to keep the current settings and edit a copy.
+Change the architecture, model settings or seeds. To repeat an identical
+fit, give each run a distinct name. Keep the dataset, labels, decoder and
+benchmark the same. **Start 2 runs** (or the number shown) submits the
+whole group. If there are too few queue slots, nothing starts.
+
+**Estimate fit time** looks up previous uninterrupted fits for each
+configuration. It matches the data, service build at submission, model
+parameters, training policy, repeat count and runtime settings. The seeds
+may differ. Queue time, worker startup and bundle verification are excluded.
+Hardware, load and early stopping can change the actual duration.
+
+Open **View group** from any member. The chart plots the selected validation
+score against prediction time per 1,000 instrument steps. Higher and farther
+left means better validation performance and less time. These timings come
+from one validation pass on each worker. Check thread counts and repeat close
+results before deciding. Circle area represents peak memory for the entire
+training attempt. Select two runs to compare their settings and scores.
+
+### Follow progress and retries
+
 After a failed, cancelled or retried fit, **Attempt history** shows the end
 reason and the recorded measurements for each attempt. Long attempts show up
 to 256 samples across the curve. A successful fit retains its full saved

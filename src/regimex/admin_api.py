@@ -37,6 +37,7 @@ from regimex.admin_contracts import (
     HumanAnnotations,
     ImmutableModelVersion,
     ImportedTrainingSpec,
+    PlannedTrainingRun,
     PublicationRequest,
     PublicationSpec,
     RawGenerationPlan,
@@ -56,6 +57,7 @@ from regimex.admin_contracts import (
 )
 from regimex.api_operations import OperationView, submission_source
 from regimex.api_pagination import Limit, Offset, Search
+from regimex.application.training_estimates import FitEstimate
 from regimex.contracts import Identifier, StrictModel
 from regimex.data_catalog import (
     CURRENT_TRAINING_SEMANTICS,
@@ -101,6 +103,7 @@ from regimex.preparation import (
 )
 from regimex.service_contracts import NotFound, Principal, RegistryIdentifier
 from regimex.storage import json_bytes
+from regimex.training_groups import MAX_TRAINING_GROUP_SIZE
 from regimex.training_statistics import TrainingRunStatistics
 
 
@@ -222,6 +225,26 @@ class AdminAPIService(Protocol):
         request_sha256: RequestDigest | None = None,
         display_name: str | None = None,
     ) -> AdminRunRecord: ...
+
+    @property
+    def max_training_group_size(self) -> int: ...
+
+    def estimate_training(
+        self, principal: Principal, requests: tuple[TrainingSpec, ...]
+    ) -> tuple[FitEstimate, ...]: ...
+
+    def get_training_group(
+        self, principal: Principal, group_id: UUID
+    ) -> tuple[AdminRunRecord, ...]: ...
+
+    def submit_training_group(
+        self,
+        principal: Principal,
+        group_id: UUID,
+        runs: tuple[PlannedTrainingRun, ...],
+        *,
+        launch_source: LaunchSource | None = None,
+    ) -> tuple[AdminRunRecord, ...]: ...
 
     def submit_evaluation(
         self,
@@ -397,6 +420,25 @@ class TrainingRunRequest(StrictModel):
             ),
         )
 
+    def new_candidate(self) -> TrainingSpec:
+        return TrainingSpec(
+            **self.model_dump(exclude={"display_name"}),
+            model_version_id=f"model-{uuid4().hex}",
+            build_id=__version__,
+        )
+
+
+class TrainingEstimateRequest(StrictModel):
+    runs: tuple[TrainingRunRequest, ...] = Field(min_length=1, max_length=MAX_TRAINING_GROUP_SIZE)
+
+
+class TrainingEstimates(StrictModel):
+    items: tuple[FitEstimate, ...]
+
+
+class TrainingGroupRequest(StrictModel):
+    runs: tuple[TrainingRunRequest, ...] = Field(min_length=2, max_length=MAX_TRAINING_GROUP_SIZE)
+
 
 class _TrainingRequestDiagnostics(TrainingRunRequest):
     @field_validator("policy", mode="plain")
@@ -476,6 +518,11 @@ class AdminRunView(StrictModel):
     )
     display_name: DisplayName | None = None
     name_revision: Annotated[int, Field(ge=0)] = 0
+
+
+class TrainingGroupView(StrictModel):
+    group_id: UUID
+    items: tuple[AdminRunView, ...]
 
 
 class AdminRunPage(StrictModel):
@@ -667,6 +714,8 @@ def install_admin_routes(
         TrainingRunRequest,
         Depends(json_body(TrainingRunRequest, validate=_validate_training_request)),
     ]
+    GroupBody = Annotated[TrainingGroupRequest, Depends(json_body(TrainingGroupRequest))]
+    EstimateBody = Annotated[TrainingEstimateRequest, Depends(json_body(TrainingEstimateRequest))]
     NameBody = Annotated[DisplayNameUpdate, Depends(json_body(DisplayNameUpdate))]
     ArchiveBody = Annotated[TrainingArchiveUpdate, Depends(json_body(TrainingArchiveUpdate))]
     EvaluationBody = Annotated[EvaluationRequest, Depends(json_body(EvaluationRequest))]
@@ -679,6 +728,8 @@ def install_admin_routes(
         DatasetRequest,
         ReferenceRequest,
         TrainingRunRequest,
+        TrainingGroupRequest,
+        TrainingEstimateRequest,
         DisplayNameUpdate,
         TrainingArchiveUpdate,
         EvaluationRequest,
@@ -897,11 +948,7 @@ def install_admin_routes(
         resolved, fingerprint = intake.resolve()
         record = service.submit_training(
             identity,
-            TrainingSpec(
-                **resolved.model_dump(exclude={"display_name"}),
-                model_version_id=f"model-{uuid4().hex}",
-                build_id=__version__,
-            ),
+            resolved.new_candidate(),
             idempotency_key=idempotency_key,
             request_sha256=fingerprint,
             display_name=intake.display_name,
@@ -911,6 +958,43 @@ def install_admin_routes(
         )
         response.headers["Location"] = f"/api/v1/training-runs/{record.run_id}"
         return _run(record)
+
+    @app.put(
+        "/api/v1/training-groups/{group_id}",
+        status_code=202,
+        openapi_extra=json_body_schema(TrainingGroupRequest),
+    )
+    def submit_group(
+        identity: Identity,
+        group_id: UUID,
+        intake: GroupBody,
+        http_request: Request,
+        response: Response,
+    ) -> TrainingGroupView:
+        runs = tuple(
+            PlannedTrainingRun(spec=run.resolve()[0].new_candidate(), display_name=run.display_name)
+            for run in intake.runs
+        )
+        records = service.submit_training_group(
+            identity,
+            group_id,
+            runs,
+            launch_source=submission_source(
+                http_request, identity, command="regimex submit-training"
+            ),
+        )
+        response.headers["Location"] = f"/api/v1/training-groups/{group_id}"
+        return TrainingGroupView(group_id=group_id, items=tuple(map(_run, records)))
+
+    @app.get("/api/v1/training-groups/{group_id}")
+    def get_group(identity: Identity, group_id: UUID) -> TrainingGroupView:
+        records = service.get_training_group(identity, group_id)
+        return TrainingGroupView(group_id=group_id, items=tuple(map(_run, records)))
+
+    @app.post("/api/v1/training-estimates", openapi_extra=json_body_schema(TrainingEstimateRequest))
+    def estimate_training(identity: Identity, intake: EstimateBody) -> TrainingEstimates:
+        requests = tuple(run.resolve()[0].new_candidate() for run in intake.runs)
+        return TrainingEstimates(items=service.estimate_training(identity, requests))
 
     @app.post(
         "/api/v1/evaluations", status_code=202, openapi_extra=json_body_schema(EvaluationRequest)

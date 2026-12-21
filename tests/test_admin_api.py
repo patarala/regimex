@@ -654,6 +654,173 @@ def test_administrative_intake_is_strict_authenticated_and_bounded(
     )
 
 
+def test_training_group_is_atomic_owner_scoped_and_replayable(
+    administrative_api: AdministrativeAPI, tmp_path: Path
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import DEFAULT, patch
+
+    from test_admin_repository import principal
+    from test_benchmark_service import references, reserved, training
+
+    from regimex.service_contracts import Conflict
+
+    api = administrative_api
+    repository = api.service.repository
+    owner = principal()
+    dataset, _ = reserved(api.benchmark, tmp_path)
+    for partition in ("train", "validation"):
+        references(api.benchmark, tmp_path, dataset, partition)
+    api.benchmark.start_selection(owner, "fresh")
+    token = repository.database.create_token(owner.owner_id, "admin")
+    headers = {"Authorization": f"Bearer {token}", "X-Regimex-Command": "submit-training"}
+    user = {"Authorization": f"Bearer {api.user_token}"}
+    path = f"/api/v1/training-groups/{uuid4()}"
+    first = training(dataset).model_dump(
+        mode="json", exclude={"model_version_id", "build_id", "kind"}
+    )
+    first["training_runtime"] = {"threads": 1, "time_budget_seconds": 90}
+    second = {
+        **first,
+        "architecture_id": "tcn",
+        "parameters": {"channels": 4, "dilations": [1, 2]},
+        "policy": {"optimizer": "adamw", "epochs": 2, "seeds": [11], "validation_interval": 1},
+        "display_name": "Second",
+    }
+    data = {"runs": [first, second]}
+    limits = api.client.get("/api/v1/architectures", headers=headers).json()
+    assert limits["max_training_group_size"] == 4
+    assert api.client.put(path, headers=user, json=data).status_code == 403
+    assert api.client.get(path, headers=user).status_code == 403
+    for invalid in (
+        [first],
+        [first] * 5,
+        [first] * 9,
+        [first, {**second, "dataset_id": "other"}],
+        [first, {**second, "benchmark_selection_id": "other"}],
+        [first, {**second, "parameters": {"not_a_parameter": 0}}],
+        [first, {**second, "group": {}}],
+    ):
+        rejected = api.client.put(path, headers=headers, json={"runs": invalid})
+        assert rejected.status_code == 422, rejected.text
+
+    with patch.object(
+        repository,
+        "_insert_run",
+        wraps=repository._insert_run,
+        side_effect=(DEFAULT, Conflict("Second version is unavailable.")),
+    ) as mocked:
+        failure = api.client.put(path, headers=headers, json=data)
+        assert failure.status_code == 409, failure.text
+        assert mocked.call_count == 2
+    assert api.client.get(path, headers=headers).status_code == 404
+    assert api.client.get("/api/v1/training-runs", headers=headers).json()["items"] == []
+
+    def send() -> list[str]:
+        response = api.client.put(path, headers=headers, json=data)
+        assert response.status_code == 202, response.text
+        assert response.headers["Location"] == path
+        return [row["run_id"] for row in response.json()["items"]]
+
+    with ThreadPoolExecutor(2) as pool:
+        submissions = [pool.submit(send) for _ in range(2)]
+        left, right = (future.result() for future in submissions)
+    assert left == right and len(set(left)) == 2
+    assert api.client.get(path, headers=api.headers).status_code == 404
+    saved = api.client.get(path, headers=headers).json()
+    assert saved["group_id"] == path.split("/")[-1]
+    assert [row["run_id"] for row in saved["items"]] == left
+    for i, row in enumerate(saved["items"], 1):
+        assert row["training"]["group"] == {"group_id": saved["group_id"], "position": i, "size": 2}
+        assert row["job"]["launch_source"]["command"] == "regimex submit-training"
+    for changed in (
+        [second, first],
+        [first, second, first],
+        [first, {**second, "display_name": "New"}],
+    ):
+        assert api.client.put(path, headers=headers, json={"runs": changed}).status_code == 409
+    other_path = f"/api/v1/training-groups/{uuid4()}"
+    full = api.client.put(other_path, headers=headers, json={"runs": [first, second, first]})
+    assert full.status_code == 429
+    assert api.client.get(other_path, headers=headers).status_code == 404
+    assert len(api.client.get("/api/v1/training-runs", headers=headers).json()["items"]) == 2
+    with patch.object(api.service, "_check_training", side_effect=AssertionError):
+        assert send() == left
+
+
+def test_training_estimates_match_own_workload_and_exclude_partial_fits(
+    administrative_api: AdministrativeAPI, tmp_path: Path
+) -> None:
+    from test_admin_repository import candidate, claim, principal, training_metrics
+    from test_benchmark_service import references, reserved, training
+
+    from regimex import __version__
+    from regimex.training_statistics import TrainingFitStatistics
+
+    api = administrative_api
+    repository = api.service.repository
+    dataset, _ = reserved(api.benchmark, tmp_path)
+    for partition in ("train", "validation"):
+        references(api.benchmark, tmp_path, dataset, partition)
+    owner = principal()
+    api.benchmark.start_selection(owner, "fresh")
+    headers = {
+        "Authorization": f"Bearer {repository.database.create_token(owner.owner_id, 'admin')}"
+    }
+    original = training(dataset)
+    spec = original.model_copy(
+        update={
+            "build_id": __version__,
+            "training_runtime": original.training_runtime.model_copy(
+                update={"time_budget_seconds": 90}
+            ),
+        }
+    )
+    for index, seconds in enumerate((5, 50, 8, 1)):
+        trial = spec.model_copy(update={"model_version_id": f"trial-{index}"})
+        record = repository.submit(owner, trial, idempotency_key=f"fit-{index}")
+        repository.complete_training(
+            record.run_id,
+            claim(repository, record.run_id),
+            candidate(trial),
+            metrics=training_metrics(trial),
+            fit_statistics=TrainingFitStatistics(
+                fit_seconds=seconds,
+                train_rows=100,
+                validation_rows=20,
+                restored_steps=int(index == 3),
+            ),
+        )
+    run = spec.model_dump(mode="json", exclude={"model_version_id", "build_id", "kind"})
+    run["policy"]["seeds"] = [214]
+    request = {
+        "runs": [
+            run,
+            {**run, "parameters": {"regularization": [0.1]}},
+            {**run, "training_runtime": {**run["training_runtime"], "threads": 2}},
+        ]
+    }
+    path = "/api/v1/training-estimates"
+    response = api.client.post(path, headers=headers, json=request)
+    assert response.status_code == 200, response.text
+    estimate, parameters, resources = response.json()["items"]
+    assert estimate == {
+        "matching_runs": 3,
+        "minimum_seconds": 5,
+        "median_seconds": 8,
+        "maximum_seconds": 50,
+    }
+    assert parameters == resources
+    assert not parameters["matching_runs"] and parameters["median_seconds"] is None
+    other = api.client.post(path, headers=api.headers, json=request)
+    assert other.json()["items"] == [parameters] * 3
+    denied = api.client.post(
+        path, headers={"Authorization": f"Bearer {api.user_token}"}, json=request
+    )
+    assert denied.status_code == 403
+    assert len(api.client.get("/api/v1/training-runs", headers=headers).json()["items"]) == 4
+
+
 def test_paired_validation_returns_private_artifact_ids_in_request_order(
     administrative_api: AdministrativeAPI,
     tmp_path: Path,
@@ -1402,6 +1569,9 @@ def test_http_lifecycle_trains_evaluates_publishes_and_analyzes(
         stats["queued_seconds"] + stats["running_seconds"]
     )
     assert 0 < stats["fit_seconds"] <= stats["running_seconds"]
+    assert 0 < stats["verification_predict_seconds"] <= stats["running_seconds"]
+    if sys.platform == "linux":
+        assert stats["peak_rss_bytes"] > 0
     assert (stats["train_rows"], stats["validation_rows"]) == (192, 192)
     assert "attempt_token" not in detail["job"] and "fit_statistics" not in detail["output"]
     model_id = completed.output["model_version_id"]

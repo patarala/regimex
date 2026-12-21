@@ -1,3 +1,4 @@
+import {uuid} from "./record-id.js";
 import {retryWait} from "./request-retry.js";
 
 // Allow uploads extra time for the request body and object storage confirmation.
@@ -9,8 +10,6 @@ function timeoutError(method = "GET") {
     ? "The service took too long to respond. Try again."
     : "The service did not confirm the change in time. Check its status before trying again.");
 }
-
-const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 function retryError(error, wait) {
   return Object.assign(new Error(`${error.message} Retry in ${retryWait(wait)}.`), {

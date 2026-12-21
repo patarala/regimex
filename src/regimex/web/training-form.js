@@ -7,6 +7,8 @@ import {createSizePicker, validateModelFields} from "./training-size.js";
 import {createDataPreparation} from "./training-preparation.js";
 import {datasetChoice, datasetOptions, defaultProfile, trainingProfiles} from "./training-data.js";
 import {architectureName, availableArchitectures, canonicalArchitectureId} from "./training-architectures.js";
+import {createTrainingVariants} from "./training-variants.js";
+import {createFitEstimate} from "./training-estimate.js";
 
 const selectionFields = {
   "training-dataset": "dataset_id", "training-architecture": "architecture_id",
@@ -56,11 +58,11 @@ function decoderField(id, help) {
   return field;
 }
 
-export function createTrainingForm({session, eachPage, navigate, preparationPath}) {
+export function createTrainingForm({session, eachPage, navigate, preparationPath, onEdit, onError, duration}) {
   let generation = 0, busy = false, architectures = new Map(), draft = null;
   let currentArchitecture = null;
   let sourceConfiguration = null;
-  let jsonBase = null, importedBody = null;
+  let jsonBase = null, importedBody = null, detachedJSON = false;
   let converting = false, loading = false, catalogReady = false, analysisProfile;
   let pendingPreparation = null;
   const jsonField = $("training-json");
@@ -68,6 +70,21 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
   const datasetsById = new Map();
   const policy = createTrainingPolicy($("training-policy"));
   const sizePicker = createSizePicker();
+  const variants = createTrainingVariants({
+    currentBody: payload, onEdit() { estimate.reset(); onEdit(); }, onError,
+    async loadBody(body) {
+      if (jsonBase) {
+        // The form still holds a different member. Only switch back after
+        // applying the newly selected member, even if its JSON is unchanged.
+        showEditor(body, body, true);
+        return true;
+      }
+      const stamp = generation;
+      await applyRequest(body, body);
+      return stamp === generation;
+    },
+  });
+  const estimate = createFitEstimate({session, duration, body: variants.payload, onError});
   const catalog = {session, eachPage};
   const datasetField = $("training-dataset").parentElement;
   const profileField = decoderField("training-profile",
@@ -120,6 +137,8 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     $("training-discard-json").disabled = locked;
     $("training-json").readOnly = locked;
     $("training-submit").disabled = locked || (!jsonBase && selectors.some(id => $(id).disabled || !$(id).value));
+    variants.setLocked(locked || loading);
+    estimate.setLocked($("training-submit").disabled);
   }
   function saveArchitecture() {
     if (currentArchitecture) architectureDrafts.set(currentArchitecture, {
@@ -153,6 +172,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     $("training-profile").disabled = profiles.length < 2;
   }
   function setDatasetOptions(options) {
+    estimate.reset();
     showProfiles(options);
     for (const id of dependent)
       choices(id, options[id], id === "training-benchmark" ? "No eligible benchmarks" : "No matching references");
@@ -253,7 +273,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
       $("training-advanced-settings").open = Boolean(draft?.advancedExpanded);
       analysisProfile = draft?.analysisProfile;
       importedBody = draft?.importedBody;
-      if (draft?.jsonBase) showEditor(draft.jsonBase, draft.jsonText);
+      if (draft?.jsonBase) showEditor(draft.jsonBase, draft.jsonText, draft.detachedJSON);
     }
     $("training-config").hidden = false;
     preparation.open(preparationId);
@@ -272,7 +292,10 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
       const [datasets, backends] = await Promise.all([
         eachPage(api + "datasets?development_only=true", valid,
           page => preparation.setExperimentLimit(page.max_generation_experiments)),
-        eachPage(api + "architectures", valid),
+        eachPage(api + "architectures", valid, page => {
+          variants.setLimit(page.max_training_group_size);
+          $("training-estimate").hidden = !page.max_training_group_size;
+        }),
       ]);
       if (!valid()) return;
       catalogReady = true;
@@ -322,9 +345,12 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     }
   }
   function close(remember = true) {
+    estimate.reset();
+    $("training-estimate").hidden = true;
     pendingPreparation = null;
     preparation.close();
     if (!remember) {
+      variants.discard();
       draft = null;
       sourceConfiguration = null;
       architectureDrafts.clear();
@@ -346,7 +372,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
       for (const id of runtimes) draft[id] = $(id).value;
       Object.assign(draft, {"training-name": $("training-name").value, analysisProfile,
         policyExpanded: $("training-form-settings").open, advancedExpanded: $("training-advanced-settings").open,
-        importedBody, jsonBase, jsonText: jsonField.value});
+        importedBody, jsonBase, detachedJSON, jsonText: jsonField.value});
     }
     generation++;
     catalogReady = false;
@@ -416,8 +442,10 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
       inference_runtime: readSettings("training-inference"),
     });
   }
-  function showEditor(base, text = base ?? "") {
+  function showEditor(base, text = base ?? "", detached = false) {
+    estimate.reset();
     jsonBase = base;
+    detachedJSON = detached;
     $("training-fields").hidden = Boolean(base);
     $("training-json-panel").hidden = !base;
     $("training-edit-mode").textContent = base ? "Use form" : "Edit JSON";
@@ -434,7 +462,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     if (messageId === hint.id) hint.scrollIntoView({block: "start"});
   }
   async function useForm() {
-    if (jsonField.value === jsonBase) {
+    if (!detachedJSON && jsonField.value === jsonBase) {
       showEditor(null);
       $("training-name").focus();
       return;
@@ -524,6 +552,12 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     feedback();
   });
   $("training-discard-json").addEventListener("click", () => {
+    if (detachedJSON) {
+      showEditor(jsonBase, jsonBase, true);
+      feedback();
+      jsonField.focus();
+      return;
+    }
     showEditor(null);
     feedback();
     $("training-name").focus();
@@ -545,7 +579,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     }
   }
   return {
-    open, close, payload, updatePreparationLinks: preparation.updateLinks,
+    open, close, payload: variants.payload, updatePreparationLinks: preparation.updateLinks,
     selectPreparation(id) {
       pendingPreparation = null;
       preparation.select(id);

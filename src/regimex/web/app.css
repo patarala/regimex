@@ -428,11 +428,11 @@ p {
 }
 /* List routes use the available width until a record or editor is opened. */
 .connections-layout:has(#connection-detail[hidden]),
-.training-layout:not(:has(:is(#training-detail, #training-config, #training-comparison):not([hidden]))) {
+.training-layout:not(:has(:is(#training-detail, #training-config, #training-comparison, #training-group):not([hidden]))) {
   grid-template-columns: minmax(0, 1fr);
 }
 .connections-layout:has(#connection-detail[hidden]) > .panel:first-child,
-.training-layout:not(:has(:is(#training-detail, #training-config, #training-comparison):not([hidden]))) > .panel:first-child {
+.training-layout:not(:has(:is(#training-detail, #training-config, #training-comparison, #training-group):not([hidden]))) > .panel:first-child {
   background: var(--paper);
   border: 0;
   border-radius: inherit;
@@ -1440,6 +1440,131 @@ iframe {
   flex-wrap: wrap;
   align-items: stretch;
   gap: 6px;
+}
+#training-variants {
+  margin-bottom: 20px;
+}
+#training-estimate-result {
+  margin-top: 12px;
+}
+#training-estimate-result p {
+  margin: 0;
+}
+#training-variants-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+#training-variants-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+#training-variants-list li[aria-current] {
+  color: var(--accent);
+  font-weight: 600;
+}
+#training-variants-list .actions {
+  margin: 0;
+}
+#training-group {
+  container-type: inline-size;
+}
+@container (max-width: 26rem) {
+  #training-group .section-heading {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+#training-group-context, #training-group-runs th {
+  overflow-wrap: anywhere;
+}
+#training-group-compare[aria-disabled] {
+  color: var(--muted);
+  cursor: default;
+}
+#training-group-plot {
+  margin-block: 18px 24px;
+  font-variant-numeric: tabular-nums;
+}
+#training-group-plot :is(h3, p) {
+  margin: 6px 0;
+  font-size: .9rem;
+}
+.group-x-axis {
+  text-align: center;
+}
+#training-group-runs table {
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+  border-collapse: collapse;
+}
+#training-group-runs :is(th, td) {
+  text-align: end;
+  padding: 10px 6px;
+  font-weight: 400;
+  font-size: .9rem;
+  border-bottom: 1px solid var(--border);
+}
+#training-group-runs thead th {
+  color: var(--muted);
+  vertical-align: bottom;
+}
+#training-group-runs th:first-child {
+  text-align: start;
+  padding-inline-start: 0;
+}
+#training-group-runs tbody th {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#training-group-runs .hint {
+  display: block;
+  font-size: .825rem;
+}
+#training-group-runs td {
+  white-space: nowrap;
+}
+@container (max-width: 43rem) {
+  #training-group-runs thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  #training-group-runs :is(table, tbody) {
+    display: block;
+  }
+  #training-group-runs tr {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr));
+    gap: 8px 12px;
+    padding-block: 14px;
+    border-top: 1px solid var(--border);
+  }
+  #training-group-runs th {
+    grid-column: 1 / -1;
+  }
+  #training-group-runs :is(th, td) {
+    padding: 0;
+    text-align: start;
+    border: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  #training-group-runs td::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--muted);
+    font-size: .825rem;
+  }
 }
 #training-comparison-results table {
   width: 100%;

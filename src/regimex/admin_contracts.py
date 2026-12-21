@@ -65,6 +65,7 @@ from regimex.model_registry import (
 from regimex.operations import Operation, OperationFailure, Sha256
 from regimex.service_contracts import RegistryIdentifier
 from regimex.storage import json_bytes
+from regimex.training_groups import MAX_TRAINING_GROUP_SIZE, TrainingGroupMember
 
 
 class RequestFingerprint(StrictModel):
@@ -325,9 +326,56 @@ class TrainingSpec(StrictModel):
     analysis_profile_id: Identifier
     build_id: Identifier
     benchmark_selection_id: Identifier | None = None
+    group: TrainingGroupMember | None = Field(default=None, exclude_if=lambda group: group is None)
     selection_protocol: MixedSelectionProtocol | None = Field(
         default=None, exclude_if=lambda p: p is None
     )
+
+    def selection_inputs(self) -> tuple[str | None, ...]:
+        return (
+            self.dataset_id,
+            self.labels_reference_set_id,
+            self.validation_reference_set_id,
+            self.analysis_profile_id,
+            self.benchmark_selection_id,
+            self.selection_protocol,
+        )
+
+
+class PlannedTrainingRun(StrictModel):
+    spec: TrainingSpec
+    display_name: DisplayName | None
+
+
+class TrainingGroupPlan(StrictModel):
+    group_id: UUID
+    runs: tuple[PlannedTrainingRun, ...] = Field(min_length=2, max_length=MAX_TRAINING_GROUP_SIZE)
+
+    @model_validator(mode="after")
+    def common_selection(self) -> Self:
+        if len({run.spec.selection_inputs() for run in self.runs}) != 1:
+            raise ValueError(
+                "Use the same dataset, references, analysis profile and benchmark for every run."
+            )
+        if len({run.spec.model_version_id for run in self.runs}) != len(self.runs):
+            raise ValueError("Each training run needs its own model version.")
+        if any(run.spec.group is not None for run in self.runs):
+            raise ValueError("Group membership is assigned when training is queued.")
+        return self
+
+    def request_hash(self) -> str:
+        # A retry may cross a deploy and generates new candidate IDs. The receipt
+        # binds the original names and ordered settings, including exact JSON numbers.
+        return content_hash(
+            self.model_dump(
+                mode="json",
+                exclude={
+                    "runs": {
+                        "__all__": {"spec": {"model_version_id", "build_id", "selection_protocol"}}
+                    }
+                },
+            )
+        )
 
 
 class EvaluationSpec(StrictModel):

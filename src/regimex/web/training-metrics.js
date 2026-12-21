@@ -1,11 +1,4 @@
-import {$, element, option} from "./ui.js";
-
-function svgNode(tag, attrs, text = "") {
-  const element = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, value);
-  element.textContent = text;
-  return element;
-}
+import {$, element, option, svgNode} from "./ui.js";
 
 const decimal = new Intl.NumberFormat(undefined, {maximumSignificantDigits: 5});
 const scientific = new Intl.NumberFormat(undefined, {notation: "scientific", maximumSignificantDigits: 3});
