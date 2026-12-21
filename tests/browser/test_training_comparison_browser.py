@@ -187,7 +187,9 @@ def test_compare_two_finished_runs_from_history_and_bookmark(browser: Any, match
         )
         for table in (results, diff):
             assert table.evaluate("""table => [...table.tBodies[0].rows].every(row => {
-                const [label, left, right] = Array.from(row.cells, cell => cell.getBoundingClientRect());
+                const [label, left, right] = Array.from(
+                    row.cells, cell => cell.getBoundingClientRect()
+                );
                 return label.width >= table.clientWidth * .9 && label.bottom <= left.top + 1
                     && Math.abs(left.top - right.top) < 1 && left.right <= right.left + 1;
             })""")
