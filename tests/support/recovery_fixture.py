@@ -1,21 +1,20 @@
 """Build a disposable PostgreSQL source and create an archive on demand."""
 
-import os
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 from pydantic import SecretStr
 
-psycopg = pytest.importorskip("psycopg")
+from support.postgres import Postgres
+
+pytest.importorskip("psycopg")
 pytest.importorskip("alembic")
 pytest.importorskip("procrastinate")
-
-from psycopg import sql
-from psycopg.conninfo import make_conninfo
 
 from regimex.application import recovery
 from regimex.application.service import AnalysisService
@@ -25,8 +24,6 @@ from regimex.infrastructure.maintenance import ServicesStoppedAttestation
 from regimex.infrastructure.object_store import LocalObjectStore, ObjectStore
 from regimex.model_registry import ArchitectureRegistry
 from regimex.recovery_contracts import BackupResult, PostgresTools
-
-DatabaseFactory = Callable[[str], DatabaseRepository]
 
 
 def stopped() -> ServicesStoppedAttestation:
@@ -62,35 +59,28 @@ def tools() -> PostgresTools:
         )
 
 
-@pytest.fixture(scope="module")
-def databases() -> Iterator[DatabaseFactory]:
-    maintenance = os.environ.get("REGIMEX_TEST_DATABASE_DSN")
-    if not maintenance:
-        pytest.skip(
-            "set REGIMEX_TEST_DATABASE_DSN to a disposable PostgreSQL cluster with CREATEDB"
+@dataclass(frozen=True)
+class DatabaseFactory:
+    postgres: Postgres
+    cleanup: ExitStack
+
+    def __call__(self, schema: str, *, migrated: bool = False) -> DatabaseRepository:
+        return self.cleanup.enter_context(
+            self.postgres.isolated_database(schema, migrated=migrated)
         )
-    created = []
 
-    def create(schema: str = "public") -> DatabaseRepository:
-        name = "regimex_recovery_" + uuid4().hex
-        with psycopg.connect(maintenance, autocommit=True) as connection:
-            try:
-                connection.execute(
-                    sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(name))
-                )
-            except psycopg.errors.InsufficientPrivilege:
-                pytest.skip("offline restore needs CREATEDB on the disposable test cluster")
-        created.append(name)
-        return DatabaseRepository(make_conninfo(maintenance, dbname=name), schema=schema)
 
-    try:
-        yield create
-    finally:
-        with psycopg.connect(maintenance, autocommit=True) as connection:
-            for name in reversed(created):
-                connection.execute(
-                    sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name))
-                )
+@pytest.fixture
+def databases(postgres: Postgres) -> Iterator[DatabaseFactory]:
+    with ExitStack() as cleanup:
+        yield DatabaseFactory(postgres, cleanup)
+
+
+@pytest.fixture(scope="module")
+def module_databases(postgres: Postgres) -> Iterator[DatabaseFactory]:
+    """Only keep databases needed by shared archives or concurrent transfers."""
+    with ExitStack() as cleanup:
+        yield DatabaseFactory(postgres, cleanup)
 
 
 @dataclass(frozen=True)
@@ -124,8 +114,7 @@ class RecoverySource:
 
 
 def make_source(databases: DatabaseFactory, root: Path) -> RecoverySource:
-    database = databases("recovery_scope")
-    database.migrate()
+    database = databases("recovery_scope", migrated=True)
     store = local(root / "source-objects")
     service = analysis_service(database, store, root / "source-work")
     token = database.create_token("recovery-user", "user")

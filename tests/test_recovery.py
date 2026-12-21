@@ -38,6 +38,7 @@ from support.recovery_fixture import (
 )
 from support.recovery_fixture import databases as databases
 from support.recovery_fixture import minimal as minimal
+from support.recovery_fixture import module_databases as module_databases
 from support.recovery_fixture import tools as tools
 from test_object_store_contract import cleanup_owned_test_prefix, s3_configuration
 
@@ -60,10 +61,12 @@ from regimex.storage import digest, json_bytes
 
 @pytest.fixture(scope="module")
 def archive_template(
-    databases: DatabaseFactory, tools: PostgresTools, tmp_path_factory: pytest.TempPathFactory
+    module_databases: DatabaseFactory,
+    tools: PostgresTools,
+    tmp_path_factory: pytest.TempPathFactory,
 ) -> RecoveryArchive:
     root = tmp_path_factory.mktemp("recovery-template")
-    return make_source(databases, root).archive(root / "backup", tools)
+    return make_source(module_databases, root).archive(root / "backup", tools)
 
 
 @pytest.fixture
@@ -1243,7 +1246,9 @@ class ScientificBackup:
 
 @pytest.fixture(scope="module")
 def scientific_backup(
-    databases: DatabaseFactory, tools: PostgresTools, tmp_path_factory: pytest.TempPathFactory
+    module_databases: DatabaseFactory,
+    tools: PostgresTools,
+    tmp_path_factory: pytest.TempPathFactory,
 ) -> ScientificBackup:
     pytest.importorskip("numpy")
     pytest.importorskip("sklearn")
@@ -1267,7 +1272,7 @@ def scientific_backup(
     from regimex.model_registry import InferenceRuntime, TrainingPolicy, TrainingRuntime
 
     root = tmp_path_factory.mktemp("recovery-science")
-    database = databases("public")
+    database = module_databases("public")
     database.migrate()
     admin_token = database.create_token("recovery-admin", "admin")
     user_token = database.create_token("recovery-user", "user")

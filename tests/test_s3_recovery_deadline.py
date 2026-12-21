@@ -15,6 +15,7 @@ import pytest
 from pydantic import SecretStr
 from support.recovery_fixture import DatabaseFactory, RecoverySource, make_source, stopped
 from support.recovery_fixture import databases as databases
+from support.recovery_fixture import module_databases as module_databases
 from support.recovery_fixture import tools as tools
 
 from regimex.application import recovery
@@ -249,15 +250,15 @@ def selected_stages(request: pytest.FixtureRequest) -> Iterator[str]:
 @pytest.fixture(scope="module")
 def stalled_requests(
     request: pytest.FixtureRequest,
-    databases: DatabaseFactory,
+    module_databases: DatabaseFactory,
     tools: PostgresTools,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Iterator[dict[str, Future[None]]]:
     pytest.importorskip("boto3")
-    # Migrate each source serially. Only overlap the selected cases' independent
+    # Prepare each source serially. Only overlap the selected cases' independent
     # network waits, keeping their databases, server ports and files separate.
     cases = {
-        stage: prepare_request(databases, stage, tmp_path_factory.mktemp(stage))
+        stage: prepare_request(module_databases, stage, tmp_path_factory.mktemp(stage))
         for stage in selected_stages(request)
     }
     with pytest.MonkeyPatch.context() as patch:

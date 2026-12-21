@@ -48,6 +48,7 @@ def _temporary_database(dsn: str, template: str) -> Iterator[tuple[str, str]]:
 @dataclass(frozen=True)
 class Postgres:
     _dsn: str = field(repr=False)
+    _can_create_database: bool
     _template: str | None = None
 
     @contextmanager
@@ -71,8 +72,30 @@ class Postgres:
                     )
             return
 
-        with _temporary_database(self._dsn, self._template) as (_, dsn):
+        with self.isolated_database(schema, migrated=True) as repository:
+            yield repository
+
+    @contextmanager
+    def isolated_database(
+        self, schema: str, *, migrated: bool = False
+    ) -> Iterator[DatabaseRepository]:
+        """Restore targets need a new, empty database even when cloning is enabled."""
+        import psycopg
+        from psycopg import sql
+
+        from regimex.infrastructure.database import DatabaseRepository
+
+        if not self._can_create_database:
+            pytest.skip("offline restore needs CREATEDB on the disposable test cluster")
+        # template0 already has a public schema, so we cannot rename a copy to public.
+        template = self._template if migrated and schema != "public" else None
+        with _temporary_database(self._dsn, template or "template0") as (_, dsn):
             repository = DatabaseRepository(dsn, schema=schema)
+            if template is None:
+                if migrated:
+                    repository.migrate()
+                yield repository
+                return
             with psycopg.connect(dsn) as connection:
                 connection.execute(
                     sql.SQL("ALTER SCHEMA {} RENAME TO {}").format(
@@ -99,14 +122,12 @@ def postgres() -> Iterator[Postgres]:
     pytest.importorskip("alembic", reason="install the service extra")
     pytest.importorskip("procrastinate", reason="install the service extra")
 
-    clone = os.environ.get("REGIMEX_TEST_DATABASE_CLONES") == "1"
-    if clone:
-        with psycopg.connect(dsn) as connection:
-            clone = connection.execute(
-                "SELECT rolcreatedb OR rolsuper FROM pg_roles WHERE rolname=current_user"
-            ).fetchone() == (True,)
-    if not clone:
-        yield Postgres(dsn)
+    with psycopg.connect(dsn) as connection:
+        can_create = connection.execute(
+            "SELECT rolcreatedb OR rolsuper FROM pg_roles WHERE rolname=current_user"
+        ).fetchone() == (True,)
+    if not can_create or os.environ.get("REGIMEX_TEST_DATABASE_CLONES") != "1":
+        yield Postgres(dsn, can_create)
         return
 
     from psycopg import sql
@@ -119,4 +140,4 @@ def postgres() -> Iterator[Postgres]:
             connection.execute(
                 sql.SQL("ALTER DATABASE {} ALLOW_CONNECTIONS false").format(sql.Identifier(name))
             )
-        yield Postgres(dsn, name)
+        yield Postgres(dsn, can_create, name)

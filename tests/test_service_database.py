@@ -196,6 +196,28 @@ def test_disposable_databases_isolate_installations_and_clean_up_on_failure(
                 )
 
 
+def test_restore_fixture_keeps_targets_empty_and_drops_them_on_exit(postgres: Postgres) -> None:
+    import psycopg
+
+    with postgres.isolated_database("recovery_scope", migrated=True) as source:
+        assert source.readiness()
+        with postgres.isolated_database(source.schema) as target:
+            with psycopg.connect(target._dsn) as connection:
+                target_name = connection.info.dbname
+                assert connection.execute(
+                    "SELECT to_regnamespace(%s)", (source.schema,)
+                ).fetchone() == (None,)
+            with source.connection() as connection:
+                assert connection.info.dbname != target_name
+        with source.connection() as connection:
+            assert (
+                connection.execute(
+                    "SELECT 1 FROM pg_database WHERE datname=%s", (target_name,)
+                ).fetchone()
+                is None
+            )
+
+
 def test_migrations_are_packaged_explicit_and_idempotent(repository: DatabaseRepository) -> None:
     assert repository.readiness()
     repository.migrate()
