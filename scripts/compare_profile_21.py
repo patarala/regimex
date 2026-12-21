@@ -16,8 +16,8 @@ from regimex.application.dataset_generation import generate_dataset
 from regimex.application.training import (
     SharedSelectionEvaluator,
     TrainingRequest,
+    TrainingSession,
     observation_inputs,
-    train_candidate,
 )
 from regimex.benchmark_contracts import dataset_identity_keys
 from regimex.benchmarks import DirectionSemantics
@@ -59,7 +59,7 @@ from regimex.model_registry import (
 from regimex.segmentation import DECODER_VERSION, annotate
 from regimex.storage import digest as sha256
 from regimex.storage import json_bytes, write_new_file
-from regimex.terminal_training import register_completed_bundle
+from regimex.terminal_training import fit_and_register
 
 LENGTHS = (256, 512, 1024)
 ARCHITECTURES = ("baseline", "tcn")
@@ -266,17 +266,11 @@ def fit(output):
         },
     )
     data = profile_training_data(corpus, policy=REFERENCE_POLICY)
+    session = TrainingSession(data, registry=ArchitectureRegistry.discover())
     manifests = {}
     for name, req in requests.items():
         print(f"Fitting {name}", flush=True)
-        result = train_candidate(
-            data,
-            req,
-            output / name,
-            registry=ArchitectureRegistry.discover(),
-            worker_id="offline-comparison",
-        )
-        register_completed_bundle(output / name, result.manifest_sha256)
+        result = fit_and_register(session, req, output / name, worker_id="offline-comparison")
         manifests[name] = result.manifest_sha256
         write(output / f"{name}-validation.json", result.model_dump(mode="json"))
         print(

@@ -8,7 +8,7 @@ from compare_profile_21 import REFERENCE_POLICY, RUNTIME, Corpus, sha256, softwa
 
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan, SplitPolicy
 from regimex.application.dataset_generation import generate_dataset
-from regimex.application.training import TrainingRequest, train_candidate
+from regimex.application.training import TrainingRequest, TrainingSession
 from regimex.backends.baseline import BaselineBackend
 from regimex.backends.tcn import TCNBackend
 from regimex.backends.tcn_update_records import UpdateHistoryRecord
@@ -31,7 +31,7 @@ from regimex.model_registry import (
     TrainingRuntime,
 )
 from regimex.storage import json_bytes
-from regimex.terminal_training import register_completed_bundle
+from regimex.terminal_training import fit_and_register
 
 WIDTHS = (16, 32, 48, 64)
 BASELINE_PARAMETERS = LogisticParameters(
@@ -132,9 +132,7 @@ def training_data(
     )
 
 
-def baseline_reference(
-    data: RawTrainingData, output: Path, registry: ArchitectureRegistry, build: str
-) -> None:
+def baseline_reference(session: TrainingSession, output: Path, build: str) -> None:
     request = TrainingRequest(
         run_id="baseline-reference",
         model_version_id="baseline-reference",
@@ -147,10 +145,7 @@ def baseline_reference(
         build_id=build,
     )
     model_dir = output / "baseline"
-    result = train_candidate(
-        data, request, model_dir, registry=registry, worker_id="tcn-width-comparison"
-    )
-    register_completed_bundle(model_dir, result.manifest_sha256)
+    result = fit_and_register(session, request, model_dir, worker_id="tcn-width-comparison")
     model = (
         BaselineBackend()
         .load_bundle(model_dir, manifest_sha256=result.manifest_sha256, runtime=RUNTIME)
@@ -186,7 +181,8 @@ def compare(output: Path) -> None:
     )
     data = training_data(generate(output, POPULATIONS, "tcn-width-comparison", DATASET_SHA256))
     build = "source-" + environment["source_sha256"]
-    baseline_reference(data, output, registry, build)
+    session = TrainingSession(data, registry=registry)
+    baseline_reference(session, output, build)
     results = []
     for width in WIDTHS:
         identifier = f"tcn-{width}-channels"
@@ -202,14 +198,9 @@ def compare(output: Path) -> None:
             build_id=build,
         )
         print(f"Fitting {identifier}", flush=True)
-        fitted = train_candidate(
-            data,
-            req,
-            output / identifier,
-            registry=registry,
-            worker_id="tcn-width-comparison",
+        fitted = fit_and_register(
+            session, req, output / identifier, worker_id="tcn-width-comparison"
         )
-        register_completed_bundle(output / identifier, fitted.manifest_sha256)
         predictor = TCNBackend().load_bundle(
             output / identifier, manifest_sha256=fitted.manifest_sha256, runtime=RUNTIME
         )

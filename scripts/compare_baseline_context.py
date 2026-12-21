@@ -22,7 +22,7 @@ from evaluation_receipts import FrozenInputs, experiment_sources, read_inventory
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
 from regimex.application.analysis_computation import snapshot_inputs
 from regimex.application.dataset_generation import generate_dataset
-from regimex.application.training import train_candidate
+from regimex.application.training import TrainingSession
 from regimex.backends.baseline import BaselineBackend
 from regimex.benchmark_contracts import dataset_identity_keys
 from regimex.data_catalog import (
@@ -39,7 +39,7 @@ from regimex.model_bundles import verify_bundle_manifest
 from regimex.model_registry import ArchitectureRegistry, SummaryMode
 from regimex.segmentation import DecoderGrid, annotate
 from regimex.storage import json_bytes, output_directory
-from regimex.terminal_training import register_completed_bundle
+from regimex.terminal_training import fit_and_register
 
 ORIGINAL = SummaryMode.LOCAL_AND_GLOBAL
 GENERATION = GenerationSpec(
@@ -201,6 +201,7 @@ def fit(corpus_path, output):
         variants.append(create_snapshot_member(source, member.partition))
     record(output / "validation-keys.json", sorted(identity_keys(variants)))
 
+    session = TrainingSession(data, registry=ArchitectureRegistry.discover())
     reports, manifests = {}, {}
     for mode in SummaryMode:
         print(f"Validation: {mode}", flush=True)
@@ -219,15 +220,8 @@ def fit(corpus_path, output):
                     },
                 }
             )
-            fitted = train_candidate(
-                data,
-                req,
-                output / mode,
-                registry=ArchitectureRegistry.discover(),
-                worker_id="baseline-comparison",
-            )
+            fitted = fit_and_register(session, req, output / mode, worker_id="baseline-comparison")
             manifest = fitted.manifest_sha256
-            register_completed_bundle(output / mode, manifest)
         path = model_path(mode, corpus_path, output)
         model = BaselineBackend().load_bundle(path, manifest_sha256=manifest, runtime=RUNTIME)
         evidence = verify_bundle_manifest(path, manifest_sha256=manifest).training

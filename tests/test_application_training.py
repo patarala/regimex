@@ -16,6 +16,7 @@ pytest.importorskip("sklearn")
 from regimex.application.training import (
     SharedSelectionEvaluator,
     TrainingRequest,
+    TrainingSession,
     observation_inputs,
     train_candidate,
 )
@@ -49,7 +50,7 @@ from regimex.evaluation import segment_macro_f1
 from regimex.exports import ExportPayloadV2, seal_export
 from regimex.features import DoubleArray
 from regimex.model_bundles import ModelBundle, verify_model_bundle
-from regimex.model_contracts import FitResult, LoadedPredictor
+from regimex.model_contracts import FitResult, LoadedPredictor, ObservationInputs
 from regimex.model_registry import (
     ArchitectureRegistry,
     InferenceRuntime,
@@ -215,6 +216,75 @@ def test_training_from_catalog_verifies_the_same_bundle_as_standalone_data(tmp_p
         ]
         assert parse.call_count == 0
     assert digests[0] == digests[1]
+
+
+def test_training_session_prepares_once_and_keeps_fits_independent(tmp_path: Path) -> None:
+    from regimex.mixed_scores import MIXED_SELECTION_PROTOCOL
+
+    registry = ArchitectureRegistry((baseline_descriptor(),))
+    with patch(
+        "regimex.application.training.observation_inputs", wraps=observation_inputs
+    ) as group:
+        session = TrainingSession(training_catalog(), registry=registry)
+        first = session.fit(request(), tmp_path / "first", worker_id="local")
+        alternate = request().model_copy(update={"parameters": {"regularization": [0.1]}})
+        changed = session.fit(alternate, tmp_path / "second", worker_id="local")
+        last = session.fit(request(), tmp_path / "last", worker_id="local")
+        assert group.call_count == 2  # Train and validation, independent of the number of fits.
+    assert first.manifest_sha256 == last.manifest_sha256 != changed.manifest_sha256
+    with pytest.raises(ValueError, match="selection protocol"):
+        session.fit(
+            request().model_copy(update={"selection_protocol": MIXED_SELECTION_PROTOCOL}),
+            tmp_path / "mixed",
+            worker_id="local",
+        )
+    assert not (tmp_path / "mixed").exists()
+    with pytest.raises(ValueError, match="analysis profile"):
+        session.fit(
+            request().model_copy(update={"analysis_profile_id": "direction-32/2.3"}),
+            tmp_path / "different-profile",
+            worker_id="local",
+        )
+    assert not (tmp_path / "different-profile").exists()
+
+
+@pytest.mark.parametrize("fault", ["wrong dtype", "different values", "wrong shape"])
+def test_session_verifies_restored_values_without_decoding_them_again(
+    tmp_path: Path, fault: str
+) -> None:
+    original = BaselineBackend.load_bundle
+
+    def broken_load(
+        backend: BaselineBackend, path: Path, *, manifest_sha256: str, runtime: InferenceRuntime
+    ) -> LoadedPredictor:
+        real = original(backend, path, manifest_sha256=manifest_sha256, runtime=runtime)
+        restored = Mock(wraps=real)
+        for field in ("architecture_id", "implementation_version", "class_names", "analysis"):
+            setattr(restored, field, getattr(real, field))
+
+        def faulty_predictions(
+            inputs: ObservationInputs, *, runtime: InferenceRuntime
+        ) -> DoubleArray:
+            values = real.predict(inputs, runtime=runtime)
+            if fault == "wrong dtype":
+                return cast(DoubleArray, values.astype(np.float32))
+            if fault == "wrong shape":
+                return values[:-1]
+            return cast(DoubleArray, np.roll(values, 1, axis=1))
+
+        restored.predict.side_effect = faulty_predictions
+        return restored
+
+    session = TrainingSession(
+        training_catalog(), registry=ArchitectureRegistry((baseline_descriptor(),))
+    )
+    output = tmp_path / "changed"
+    with (
+        patch.object(BaselineBackend, "load_bundle", broken_load),
+        pytest.raises(ValueError, match=r"float64|invalid class scores|predictions changed"),
+    ):
+        session.fit(request(), output, worker_id="local")
+    assert not output.exists()
 
 
 @pytest.mark.parametrize("changed", ["step", "threads"])

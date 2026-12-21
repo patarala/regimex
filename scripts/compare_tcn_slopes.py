@@ -25,7 +25,7 @@ from pydantic import JsonValue, TypeAdapter
 from regimex.admin_contracts import GenerationSpec, RawGenerationPlan
 from regimex.application.analysis_computation import snapshot_inputs
 from regimex.application.dataset_generation import generate_dataset
-from regimex.application.training import TrainingRequest, train_candidate
+from regimex.application.training import TrainingRequest, TrainingSession
 from regimex.backends.tcn import TCNBackend, TCNPredictor
 from regimex.benchmark_contracts import dataset_identity_keys
 from regimex.data_catalog import (
@@ -49,7 +49,7 @@ from regimex.model_registry import ArchitectureRegistry, TCNParameters
 from regimex.operations import Sha256
 from regimex.segmentation import DecoderGrid, annotate
 from regimex.storage import json_bytes
-from regimex.terminal_training import register_completed_bundle
+from regimex.terminal_training import fit_and_register
 
 MODES = ("centered", "with-side-slopes")
 ROOT = Path(__file__).resolve().parents[1]
@@ -252,14 +252,8 @@ def fit(output: Path, corpus: Corpus) -> None:
             "parameters": {**req.parameters, "side_slopes": True},
         }
     )
-    fitted = train_candidate(
-        data,
-        req,
-        output / MODES[1],
-        registry=ArchitectureRegistry.discover(),
-        worker_id="tcn-slope-comparison",
-    )
-    register_completed_bundle(output / MODES[1], fitted.manifest_sha256)
+    session = TrainingSession(data, registry=ArchitectureRegistry.discover())
+    fitted = fit_and_register(session, req, output / MODES[1], worker_id="tcn-slope-comparison")
     manifests = {MODES[0]: plan["centered_manifest"], MODES[1]: fitted.manifest_sha256}
     models = load_models(output, corpus, manifests)
     for name, model in models.items():

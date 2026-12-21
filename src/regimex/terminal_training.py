@@ -6,6 +6,27 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from regimex.application.training import (
+        CandidateTrainingResult,
+        TrainingRequest,
+        TrainingSession,
+    )
+
+
+def fit_and_register(
+    session: TrainingSession,
+    request: TrainingRequest,
+    output: Path,
+    *,
+    worker_id: str,
+) -> CandidateTrainingResult:
+    """Register only a verified bundle at its permanent destination."""
+    result = session.fit(request, output, worker_id=worker_id)
+    register_completed_bundle(output, result.manifest_sha256)
+    return result
 
 
 def register_completed_bundle(
