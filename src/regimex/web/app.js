@@ -5,7 +5,8 @@ import {createDestinations} from "./destinations.js";
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
-const destinations = createDestinations();
+const destinations = createDestinations((path, onShow) =>
+  navigate(path, false, {newAnalysis: path === "/", onShow}));
 const session = createSession({
   onActivate: signedIn => restoreLocation({signedIn}),
   onReset: () => {
@@ -34,13 +35,14 @@ let analyses, integrations, training;
 let screen = null, lastLocation = null;
 let navigationRevision = 0;
 
-function navigate(path, replace = false, state = null) {
+function navigate(path, replace = false, {newAnalysis = false, onShow} = {}) {
   const url = new URL(path, location.href);
   if (url.href !== location.href) {
+    let state = newAnalysis ? {newAnalysis: true} : null;
     if (url.pathname !== "/") state = reportTabState(new URL($("open-analyses").href, url));
     window.history[replace ? "replaceState" : "pushState"](state, "", url);
   }
-  return restoreLocation();
+  return restoreLocation({onShow});
 }
 
 // Keep the Analyses tab on its selected report after a reload without putting
@@ -114,7 +116,7 @@ function canonicalLocation(url) {
   return url;
 }
 
-async function restoreLocation({signedIn = false, fromHistory = false} = {}) {
+async function restoreLocation({signedIn = false, fromHistory = false, onShow} = {}) {
   let url = canonicalLocation(restoreBookmark(new URL(location.href)));
   if (!session.value || lastLocation === url.href) return;
   destinations.close();
@@ -193,22 +195,28 @@ async function restoreLocation({signedIn = false, fromHistory = false} = {}) {
       if (current()) loading.hidden = true;
     }
   }
-  if (section === "connections") return integrations.show(id);
+  // Focus the destination as soon as its controls exist. A slow response
+  // must not take focus back from a user who has already started typing.
+  function shown(opening) {
+    if (onShow && current()) onShow();
+    return opening;
+  }
+  if (section === "connections") return shown(integrations.show(id));
   if (section === "training") {
     const view = url.searchParams.get("view");
     const pair = ["left", "right"].map(key => url.searchParams.get(key)).filter(id => uuid.test(id));
     const preparation = url.searchParams.get("preparation");
-    return training.show(id, ["archived", "all"].includes(view) ? view : "active", pair,
-      id === "new" && uuid.test(preparation) ? preparation : null);
+    return shown(training.show(id, ["archived", "all"].includes(view) ? view : "active", pair,
+      id === "new" && uuid.test(preparation) ? preparation : null));
   }
   $("open-analyses").href = url.href;
   $("workspace").hidden = false;
   if ((previous && previous !== section) || (signedIn === true && document.activeElement === document.body))
     heading.focus();
-  await analyses.show(url, {
+  return shown(analyses.show(url, {
     restoreFocus: fromHistory && previous === section,
     newAnalysis: window.history.state?.newAnalysis === true,
-  });
+  }));
 }
 
 window.addEventListener("click", event => {

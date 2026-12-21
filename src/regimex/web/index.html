@@ -46,7 +46,7 @@
       </div>
       <input id="destinations-filter" type="search" aria-label="Filter destinations" placeholder="Find a page or field"
              aria-controls="destinations-list" autocomplete="off" spellcheck="false" autofocus />
-      <p id="destinations-empty" class="hint" role="status" hidden>No matching destinations.</p>
+      <p id="destinations-status" class="hint visually-hidden" role="status"></p>
       <nav id="destinations-list" aria-label="Destinations"></nav>
     </dialog>
     <main id="main-content" tabindex="-1">
@@ -193,7 +193,7 @@
             </details>
           </section>
           <section class="panel upload-panel" aria-labelledby="upload-title">
-            <h2 id="upload-title" data-destination tabindex="-1">New analysis</h2>
+            <h2 id="upload-title" data-destination data-entry="analyses" tabindex="-1">New analysis</h2>
             <section id="analysis-unconfirmed" aria-label="Unconfirmed analysis requests" hidden></section>
             <label for="export-file" id="drop-zone" class="drop-zone">
               <strong>Choose JSON files</strong>
@@ -268,11 +268,11 @@
                 <span>Runs</span>
                 <button id="training-runs-toggle" class="quiet" type="button" aria-controls="training-history" aria-expanded="true">Run history</button>
               </h2>
-              <a id="training-new" data-destination class="button" href="/training/new">New run</a>
+              <a id="training-new" data-destination data-entry="training" class="button" href="/training/new">New run</a>
             </div>
             <div id="training-history">
               <form id="training-search-form" class="list-search" role="search" aria-label="Training runs">
-                <input id="training-search" data-destination data-reveal="training-runs-toggle" type="search" aria-label="Search runs" placeholder="Search runs"
+                <input id="training-search" data-destination data-entry="training" data-reveal="training-runs-toggle" type="search" aria-label="Search runs" placeholder="Search runs"
                        aria-controls="training-runs" autocomplete="off" spellcheck="false"
                        pattern="[\s\S]{1,128}" title="Search by name, run ID, model or dataset. Use up to 128 characters." />
                 <button id="training-search-clear" type="button" class="quiet" aria-label="Clear run search" hidden>Clear</button>
@@ -523,7 +523,7 @@
               <button id="connections-refresh" type="button" class="quiet">Refresh</button>
             </div>
             <details id="connection-create-details" class="connection-create" aria-labelledby="connection-create-details-label">
-              <summary id="connection-create-details-label" data-destination>Add connection</summary>
+              <summary id="connection-create-details-label" data-destination data-entry="connections">Add connection</summary>
               <form id="connection-create" class="connection-form">
                 <label for="connection-new-name">Name</label>
                 <input id="connection-new-name" pattern=".{1,120}" title="Use up to 120 characters." required />
@@ -535,7 +535,7 @@
               </form>
             </details>
             <form id="connections-search-form" class="list-search" role="search" aria-label="Connections">
-              <input id="connections-search" data-destination type="search" aria-label="Search connections" placeholder="Search connections"
+              <input id="connections-search" data-destination data-entry="connections" type="search" aria-label="Search connections" placeholder="Search connections"
                      aria-controls="connection-list" autocomplete="off" spellcheck="false"
                      pattern="[\s\S]{1,128}" title="Search by name, account, source or connection ID. Use up to 128 characters." />
               <button id="connections-search-clear" type="button" class="quiet" aria-label="Clear connection search" hidden>Clear</button>

@@ -1,4 +1,4 @@
-import {$} from "./ui.js";
+import {$, matchCount} from "./ui.js";
 
 export function validPage(page, limit, offset, id) {
   const rows = page?.items;
@@ -20,10 +20,6 @@ export function markStale(list, stale) {
   list.inert = stale;
   if (stale) list.setAttribute("aria-hidden", "true");
   else list.removeAttribute("aria-hidden");
-}
-
-export function matchCount(count) {
-  return count === 1 ? "1 match" : count + " matches";
 }
 
 // Typing waits for a pause. Enter, Escape and the browser's clear button

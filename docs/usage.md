@@ -14,6 +14,10 @@ text fields, press **Ctrl+K** (**⌘K** on Mac) to open the same menu.
 Type part of a name, use the arrow keys to move through matches and press
 Enter to jump there. Escape returns focus to where you started.
 
+Administrators can type **New run**, **Search runs**, **Add connection** or
+**Search connections** from another page. **New analysis** opens the upload
+form. The menu never submits a form.
+
 Choose **Search experiments** to find a name, instrument or model in your
 history. Results update as you type. Press Enter to search immediately.
 Escape in the search field clears the text and keeps **Status**.

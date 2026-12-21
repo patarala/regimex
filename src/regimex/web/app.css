@@ -302,7 +302,7 @@ button:disabled, .button[aria-disabled="true"] {
   padding: 16px;
   border-radius: 12px;
 }
-#destinations .section-heading, #destinations-empty {
+#destinations .section-heading, #destinations-status {
   margin: 0;
 }
 #destinations-list {

@@ -1,4 +1,4 @@
-import {$, closeDialog, element, isPlainLinkClick, openDialog} from "./ui.js";
+import {$, closeDialog, element, isPlainLinkClick, matchCount, openDialog} from "./ui.js";
 
 function visible(target) {
   return target?.getClientRects().length > 0;
@@ -24,16 +24,35 @@ function rank(name, query) {
   return query.split(/\s+/).every(word => text.includes(word)) ? 2 : -1;
 }
 
-export function createDestinations() {
+// Only controls with a stable entry page can be found before that page loads.
+// The navigation link determines whether the account can open the section.
+function entryPage(target) {
+  const section = target.dataset.entry;
+  if (!section || target.matches("[aria-disabled=true]")) return;
+  const tab = $("open-" + section);
+  if (!tab || tab.hasAttribute("aria-current") || !available(tab)) return;
+  if (section === "analyses") return "/";
+  const path = target.matches("a[href]") ? new URL(target.href).pathname : "/" + section;
+  // Carry the history filter, never the ID of an open run or preparation.
+  if (section === "training") {
+    const view = new URL(tab.href).searchParams.get("view");
+    if (view === "archived" || view === "all") return path + "?view=" + view;
+  }
+  return path;
+}
+
+export function createDestinations(visit) {
   const dialog = $("destinations");
   const filter = $("destinations-filter");
   const list = $("destinations-list");
+  const status = $("destinations-status");
   const trigger = $("go-to");
   if (/Mac|iPhone|iPad/.test(globalThis.navigator?.platform))
     $("go-to-keys").textContent = "⌘ K";
 
   function clear() {
     filter.value = "";
+    status.textContent = "";
     list.replaceChildren();
   }
 
@@ -42,26 +61,33 @@ export function createDestinations() {
     clear();
   }
 
-  function go(target) {
-    // A background refresh can hide a section while the dialog is open.
-    if (!available(target)) return render();
-    close();
-    if (target.matches("a[href]")) return target.click();
+  function reveal(target) {
     if (!visible(target) && target.dataset.reveal) $(target.dataset.reveal).click();
     if (target.matches("summary")) target.parentElement.open = true;
     target.focus({preventScroll: true});
     target.scrollIntoView({block: "center", inline: "nearest"});
   }
 
-  function choice({target, name}) {
-    const link = target.matches("a[href]");
+  function go(target, path) {
+    // A background refresh can hide a section while the dialog is open.
+    if (path ? entryPage(target) !== path : !available(target)) return render();
+    close();
+    if (path) return visit(path, () => {
+      if (canOpen() && !target.matches("a[href]") && available(target)) reveal(target);
+    });
+    if (target.matches("a[href]")) return target.click();
+    reveal(target);
+  }
+
+  function choice({target, name, path}) {
+    const link = target.matches("a[href]") || path === "/";
     const item = element(link ? "a" : "button", name, "button quiet");
-    if (link) item.href = target.href;
+    if (link) item.href = path ? new URL(path, location.href).href : target.href;
     else item.type = "button";
     item.addEventListener("click", event => {
       if (link && !isPlainLinkClick(event)) return;
       event.preventDefault();
-      go(target);
+      go(target, path);
     });
     return item;
   }
@@ -70,13 +96,20 @@ export function createDestinations() {
     const query = filter.value.trim().toLowerCase();
     const local = document.querySelectorAll("main [data-destination]");
     const pages = document.querySelectorAll(".workspace-nav a:not([aria-current=page])");
-    const rows = [...local, ...pages].filter(available).map(target => {
+    const rows = [];
+    for (const target of [...local, ...pages]) {
+      const path = query && entryPage(target);
+      if (!path && !available(target)) continue;
       const name = label(target);
-      return {target, name, order: rank(name, query)};
-    }).filter(row => row.order >= 0).sort((a, b) => a.order - b.order);
+      const order = rank(name, query);
+      if (order >= 0) rows.push({target, name, path, order});
+    }
+    rows.sort((a, b) => a.order - b.order);
     list.replaceChildren(...rows.map(choice));
     list.scrollTop = 0;
-    $("destinations-empty").hidden = rows.length > 0;
+    status.classList.toggle("visually-hidden", rows.length > 0);
+    if (!rows.length) status.textContent = "No matching destinations.";
+    else status.textContent = query ? `${matchCount(rows.length)}. Enter opens ${rows[0].name}.` : "";
   }
 
   function canOpen() {

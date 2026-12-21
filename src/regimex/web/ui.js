@@ -1,5 +1,9 @@
 export const $ = (id) => document.getElementById(id);
 
+export function matchCount(count) {
+  return count === 1 ? "1 match" : count + " matches";
+}
+
 // Some role-based clients traverse the background of a native modal. Hide
 // it only after focus enters the dialog and restore it before focus returns.
 const background = ["skip-link", "workspace-header", "main-content"];
