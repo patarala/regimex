@@ -4,6 +4,9 @@ On a running [Regimex installation](deployment.md#start-the-service), open
 `/docs`, select **Authorize**, enter your token and use **Try it out** to send
 a request. Resource paths in this guide are relative to `/api/v1`. The health
 probes are at `/health/live`, `/health/ready` and `/health/models` on the same host.
+Check `info.version` in `/openapi.json` for the HTTP contract. Contract 2.0
+keeps the `/api/v1` base path. The [upgrade guide](changes.md) lists the
+changes for clients of earlier contracts.
 
 Catalog links carry dataset and reference-set identifiers as query parameters, including
 identifiers containing slashes or other reserved characters. To resolve an identifier directly,
@@ -191,6 +194,11 @@ value for both lookup and publication. For example, look up `desk/A+B` with
 see the quality status and publication evaluation for another accessible version.
 Administrators can download a specific evaluation from `GET /evaluations/{id}/result`
 and inspect installed backend schemas with `GET /architectures`.
+
+The service checks the public scores against the committed evaluation.
+For older evaluations that only recorded a digest of the complete report,
+this can require reading that report. A mismatch returns `409`. Private
+validation examples stay out of `GET /metrics`.
 
 Compare two successful analyses of the same saved snapshot with
 `GET /analyses/{id}/comparison?other=ANALYSIS_UUID`. The HTML attachment
@@ -679,9 +687,9 @@ After the worker saves the candidate, reloads it and verifies its predictions:
    Publication requires a concrete version ID. The alias `active` is invalid.
    To retry, keep the same version ID, body and `Idempotency-Key`.
    Read the current `active_model_version_id` from `GET /models`. Use `null`
-   for the first publication. The worker verifies the package and changes the active model
-   atomically. If another publication changed it first, review the current
-   version before resubmitting.
+   for the first publication. The worker verifies the package and rechecks the
+   approved metrics when it changes the active model. If another publication
+   changed the default first, review the current version before resubmitting.
 
 Publication makes the candidate available for analysis. A candidate
 evaluated on the development validation set has quality status
