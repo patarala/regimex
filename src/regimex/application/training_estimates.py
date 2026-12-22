@@ -8,7 +8,7 @@ from pydantic import Field
 
 from regimex.admin_contracts import AdminRunRecord, TrainingSpec, TrainingVersions
 from regimex.canonical_json import content_hash
-from regimex.contracts import Nonnegative, StrictModel
+from regimex.contracts import Identifier, Nonnegative, StrictModel
 from regimex.model_registry import canonical_architecture_id
 from regimex.training_statistics import TrainingFitStatistics
 
@@ -29,12 +29,21 @@ class FitEstimate(StrictModel):
         )
 
 
-def _workload(spec: TrainingSpec, build_id: str) -> str:
+class TrainingEstimates(StrictModel):
+    """Historical fit times in request order, grouped by worker build."""
+
+    api_build_id: Identifier
+    items: tuple[FitEstimate, ...] = Field(description="Workers matching the API build.")
+    other_worker_builds: dict[Identifier, tuple[FitEstimate, ...]] = Field(
+        description="Separate estimates for each other worker build with matching fits."
+    )
+
+
+def _workload(spec: TrainingSpec) -> str:
     # Vary seed values, but never extrapolate from a different repeat count or
     # substitute another dataset, parameter set, budget or worker thread count.
     return content_hash(
         {
-            "worker_build": build_id,
             "training": spec.model_dump(
                 mode="json",
                 exclude={
@@ -56,9 +65,10 @@ def _workload(spec: TrainingSpec, build_id: str) -> str:
 
 def estimate_fits(
     requests: tuple[TrainingSpec, ...], history: Iterable[AdminRunRecord]
-) -> tuple[FitEstimate, ...]:
-    keys = [_workload(spec, spec.build_id) for spec in requests]
-    samples: dict[str, list[float]] = {key: [] for key in keys}
+) -> TrainingEstimates:
+    (api_build_id,) = {spec.build_id for spec in requests}
+    keys = [_workload(spec) for spec in requests]
+    samples: dict[str, dict[str, list[float]]] = {api_build_id: {}}
     for run in history:
         if (
             not isinstance(run.spec, TrainingSpec)
@@ -67,13 +77,23 @@ def estimate_fits(
             or not run.output
             or not (saved := run.output.get("fit_statistics"))
             or not (versions := run.output.get("versions"))
+            or (key := _workload(run.spec)) not in keys
         ):
             continue
-        # A queued job may outlive the API build that accepted it.
+        stats = TrainingFitStatistics.model_validate(saved)
+        if stats.restored_steps or stats.fit_seconds <= 0:
+            continue
+        # A worker can upgrade independently of the API that accepted the run.
         worker = TrainingVersions.model_validate(versions)
-        times = samples.get(_workload(run.spec, worker.build_id))
-        if times is not None:
-            stats = TrainingFitStatistics.model_validate(saved)
-            if not stats.restored_steps and stats.fit_seconds > 0:
-                times.append(stats.fit_seconds)
-    return tuple(FitEstimate.from_samples(samples[key]) for key in keys)
+        by_workload = samples.setdefault(worker.build_id, {})
+        by_workload.setdefault(key, []).append(stats.fit_seconds)
+
+    estimates = {
+        build: tuple(FitEstimate.from_samples(times.get(key, [])) for key in keys)
+        for build, times in samples.items()
+    }
+    return TrainingEstimates(
+        api_build_id=api_build_id,
+        items=estimates.pop(api_build_id),
+        other_worker_builds=estimates,
+    )

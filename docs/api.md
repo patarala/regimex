@@ -452,7 +452,7 @@ administrator:
 | `GET /datasets?development_only=true&limit=100&offset=0` | Registered development datasets owned by this account and `max_generation_experiments`, the server limit for each generated dataset |
 | `GET /training-options/benchmarks?dataset_id=ID` | Eligible open reservations in `benchmark_ids` for the returned `analysis_profile_id`. Append `&analysis_profile_id=direction-32%2F2.3` for the exact decoder. |
 | `GET /training-groups/{uuid}` | The owner's `group_id` and ordered `items`. Each run carries its one-based `position`, `size` and `group_id` in `training.group`. |
-| `POST /training-estimates` | Supply a `runs` array of one to eight requests. Returns ordered `items` with `matching_runs`, `median_seconds`, `minimum_seconds` and `maximum_seconds` for [comparable fits](training.md#compare-several-configurations) among the owner's last 100 successful runs on that dataset. Times are null without matches. No jobs are queued. |
+| `POST /training-estimates` | Supply a `runs` array of one to eight requests. Returns [fit times by worker build](training.md#compare-several-configurations) among the owner's last 100 successful runs on that dataset. No jobs are queued. |
 | `GET /training-runs?archive=active&limit=20&offset=0` | Newest training runs first. Choose `active` for unarchived runs, `archived` for the archive, or `all` (the API default). |
 | `GET /training-runs?q=baseline&archive=all` | Search the signed-in administrator's runs by name, run ID, architecture name or ID, model version ID or development dataset ID. |
 | `PATCH /training-runs/archive` | Archive or restore up to 100 completed runs in one request. |
@@ -465,6 +465,14 @@ administrator:
 | `GET /training-runs/{id}/validation-score` | Model version and verified validation interval macro-F1. Mixed fits also identify the checkpoint selection protocol. |
 | `GET /training-runs/{id}/validation-comparison?other_run_id=UUID` | Paired interval macro-F1 difference (other minus first). Available comparisons include the owner's two `evaluation_ids` in request order. |
 | `GET /training-runs/{id}/actions` | Paginated validation evaluations on the run's references and publication jobs for its model. An imported run matches the validation population and reference digests recorded in its bundle. `include_final=true` also returns test evaluations of that model on the run's reserved benchmark, identified by `final_benchmark_id`. |
+
+For fit estimates, `items` summarizes fits on workers matching `api_build_id`.
+`other_worker_builds` maps each other worker build with a comparable fit to
+its own array. All arrays follow the request order. Each entry contains
+`matching_runs`, `median_seconds`, `minimum_seconds` and `maximum_seconds`.
+Times are null for zero matches on that build. Check `other_worker_builds`
+even when all counts in `items` are zero. Workers can upgrade independently, and past
+fits do not identify which worker will take the next job.
 
 Send `{"run_ids":["RUN_UUID"],"archived":true}` to archive a selection, or
 set `archived` to `false` to restore it. Success returns `204`. Every ID must

@@ -69,11 +69,15 @@ fit, give each run a distinct name. Keep the dataset, labels, decoder and
 benchmark the same. **Start 2 runs** (or the number shown) submits the
 whole group. If there are too few queue slots, nothing starts.
 
-**Estimate fit time** uses uninterrupted fits from workers running the
-current service version. It matches the data, model parameters, training
-policy, repeat count and runtime settings. The seeds may differ. The estimate
-excludes queue time, worker startup and bundle verification. Hardware, load
-and early stopping can change the actual duration.
+**Estimate fit time** looks for uninterrupted fits among your last 100
+successful runs on this dataset. It matches the references, decoder, model
+parameters, training policy, repeat count and runtime settings. The seeds may
+differ. Times exclude queueing, worker startup and bundle verification.
+
+Each timing identifies the worker build that trained those models. After a
+partial upgrade, the worker and API can run different versions. Compare the
+timings for the build you expect to use. The next worker can differ, and
+hardware, load and early stopping can change the duration.
 
 Open **View group** from any member. The chart plots the selected validation
 score against prediction time per 1,000 instrument steps. Higher and farther
