@@ -182,19 +182,22 @@ def test_sparse_execution_fits_with_missing_prices_match_unpruned_search(gap: st
     assert exhaustive_pieces(values, config, available) == pruned
 
 
+@pytest.mark.parametrize("jump", [640, 1152])
 @pytest.mark.parametrize("pauses", [False, True])
-def test_long_windows_preserve_earliest_cuts_and_newly_eligible_starts(pauses: bool) -> None:
+def test_long_windows_preserve_earliest_cuts_and_newly_eligible_starts(
+    pauses: bool, jump: int
+) -> None:
     from unittest.mock import patch
 
     from regimex import trend_partition
 
     config = AnalysisConfig()
-    steps = np.arange(1536)
+    steps = np.arange(jump + 384)
     values = np.random.default_rng(117).normal(0, 0.001, len(steps))
-    values[steps > 1152] += 0.15
+    values[steps > jump] += 0.15
     coverage = np.ones(len(values), dtype=bool)
     if pauses:
-        # Step 1152 has a carried close. The cuts on either side are tied.
+        # The step before the shift has a carried close. Both adjacent cuts tie.
         values[steps % 8 == 0] = np.nan
     expected = exhaustive_pieces(values, config, coverage)
     assert len(expected) == 2

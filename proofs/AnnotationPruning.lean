@@ -123,12 +123,12 @@ theorem dominatedStart (old chosen penalty left right whole budget : Int)
 -- the same moment budget N³Y²/m as the prefix containing m observations.
 -- A suffix with fewer than two observations has zero residual.
 theorem windowMomentBudget (size samples extra : Nat)
-    (wide : 768 ≤ size) (count : samples ≤ size) (width : extra ≤ 31) :
+    (wide : 512 ≤ size) (count : samples ≤ size) (width : extra ≤ 31) :
     extra ^ 3 * samples ≤ size ^ 3 := by
   calc
     _ ≤ 31 ^ 3 * size := Nat.mul_le_mul (Nat.pow_le_pow_left width 3) count
     _ ≤ size ^ 2 * size := Nat.mul_le_mul_right size
-      (Nat.le_trans (by decide : 31 ^ 3 ≤ 768 ^ 2) (Nat.pow_le_pow_left wide 2))
+      (Nat.le_trans (by decide : 31 ^ 3 ≤ 512 ^ 2) (Nat.pow_le_pow_left wide 2))
     _ = size ^ 3 := (Nat.pow_succ size 2).symm
 
 -- At a later endpoint in the same window, extending the first winner gives

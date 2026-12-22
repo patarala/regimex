@@ -17,10 +17,10 @@ type Partition = list[tuple[int, int]]
 
 # Limit each float64 moment matrix to 64 KiB.
 _BATCH_ELEMENTS = 8192
-# Screening a window pays off when an unfiltered batch would need several
-# matrices. Its suffix contains at most 31 steps (see AnnotationPruning.lean).
-_SCREEN_STARTS = 768
+# Screen a window once its unfiltered scores need two full batches.
+# Its suffix contains at most 31 steps (see AnnotationPruning.lean).
 _SCREEN_WINDOW = 32
+_SCREEN_STARTS = 2 * _BATCH_ELEMENTS // _SCREEN_WINDOW
 _ROUNDING_GUARD = 2048 * float_info.epsilon
 
 
@@ -49,7 +49,7 @@ def _moment_scale(centered: Floats) -> float:
     size = len(centered)
     if size > 4096:
         return math.inf
-    scale = max(float(np.max(np.abs(centered))), float_info.epsilon)
+    scale = max(float(np.abs(centered).max()), float_info.epsilon)
     return size**3 * scale**2
 
 
@@ -65,7 +65,7 @@ class _Grid:
     prefix: list[Floats]
     balance: Indexes | None
 
-    def errors(self, starts: slice | Indexes, stops: Indexes) -> Floats:
+    def errors(self, starts: slice | Indexes, stops: Indexes | tuple[slice, None]) -> Floats:
         """Return the residual sum of squares for each requested line."""
         sums = (array[stops] - array[starts] for array in self.prefix)
         errors = line_residuals_in_place(*sums)
@@ -79,7 +79,7 @@ class _Grid:
         known, y = self.measured[span], self.centered[span]
         x = np.arange(len(y), dtype=np.float64) * known
         moments = (known, x, y, x * x, x * y, y * y)
-        return line_residuals_in_place(*(np.cumsum(a, dtype=np.float64) for a in moments))
+        return line_residuals_in_place(*(a.cumsum(dtype=np.float64) for a in moments))
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,15 +146,21 @@ class _Path:
     previous: Indexes
 
     def score(self, candidates: slice | Indexes, stops: Indexes) -> Floats:
-        """Store the best predecessors, returning all scores at the first endpoint."""
+        """Score consecutive endpoints and return all scores at the first one."""
         starts = self.grid.steps[candidates] if isinstance(candidates, slice) else candidates
-        options = self.grid.errors(candidates, stops[:, None])
+        rows = slice(stops[0], stops[-1] + 1)
+        options = self.grid.errors(candidates, (rows, None))
         options += self.cost[candidates]
         options += self.grid.penalty
-        np.copyto(options, np.inf, where=starts >= self.limits[stops, None])
-        best = np.argmin(options, axis=1)
-        self.cost[stops] = options[np.arange(len(stops)), best]
-        self.previous[stops] = starts[best]
+        # Duration and execution count only increase with the endpoint.
+        # Coverage can fall, so grid.errors checks it for every pair.
+        limits = self.limits[rows, None]
+        if starts[-1] >= limits[0, 0]:
+            tail = starts.searchsorted(limits[0, 0])
+            np.copyto(options[:, tail:], np.inf, where=starts[tail:] >= limits)
+        best = options.argmin(axis=1)
+        self.cost[rows] = options[self.grid.steps[: len(stops)], best]
+        self.previous[rows] = starts[best]
         first: Floats = options[0]
         return first
 
@@ -177,7 +183,7 @@ class _Path:
         upper = grid.errors(slice(winner, winner + 1), rest)
         upper += self.cost[winner]
         upper += grid.penalty
-        ceiling = np.max(upper - grid.suffix_errors(stops))
+        ceiling = (upper - grid.suffix_errors(stops)).max()
         counts = grid.prefix[0]
         # Every extension has at least as many observations as the first fit.
         # Only the prefix through this window contributes to its roundoff bound.
