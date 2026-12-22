@@ -7,9 +7,10 @@ from typing import NamedTuple
 import numpy as np
 from numpy.typing import NDArray
 
+from regimex.backends.price_layout import PriceTransform
 from regimex.contracts import Observation
 from regimex.directions import AnalysisConfig, observation_availability
-from regimex.features import log_price_changes
+from regimex.features import price_path
 from regimex.observation_availability import known_no_executions
 from regimex.price_fits import center_level, line_residuals_in_place, supports_level_shift
 
@@ -22,21 +23,24 @@ class PriceBlock(NamedTuple):
     prices: Floats
     changes: Floats
     no_executions: bytes | None = None
-    legacy_prices: bool = False
+    price_transform: PriceTransform = PriceTransform.STABLE_RATIOS
 
 
 def checked_price_blocks(
-    blocks: Iterable[PriceBlock], *, legacy_prices: bool
+    blocks: Iterable[PriceBlock], *, price_transform: PriceTransform
 ) -> Iterator[PriceBlock]:
     """Log differences and log ratios can diverge after feature standardization."""
     for block in blocks:
-        if block.legacy_prices != legacy_prices:
+        if block.price_transform is not price_transform:
             raise ValueError("prepared prices use a different log transform from the fitted model")
         yield block
 
 
 def observed_prices(
-    rows: tuple[Observation, ...], config: AnalysisConfig, *, legacy_prices: bool = False
+    rows: tuple[Observation, ...],
+    config: AnalysisConfig,
+    *,
+    price_transform: PriceTransform = PriceTransform.STABLE_RATIOS,
 ) -> Iterator[PriceBlock]:
     """Build price channels separately within each observed block."""
     availability = observation_availability(rows, config)
@@ -47,30 +51,23 @@ def observed_prices(
         raw = np.fromiter(
             (row.last_price for row in rows[start:stop]), dtype=np.float64, count=stop - start
         )
-        first = np.isfinite(raw).argmax()
-        if legacy_prices:
-            log_price = np.log(raw)
-            log_price -= log_price[first]
-            diff = np.diff(log_price)
-        else:
-            log_price = log_price_changes(raw, float(raw[first]))
-            diff = log_price_changes(raw[1:], raw[:-1])
+        log_price, diff = price_path(raw, price_transform)
         flags = (
             no_executions[start:stop]
             if no_executions is not None
             else bytes(known_no_executions(row) for row in rows[start:stop])
         )
-        yield PriceBlock(start, log_price, diff, flags, legacy_prices)
+        yield PriceBlock(start, log_price, diff, flags, price_transform)
 
 
 def price_blocks(
     rows: tuple[Observation, ...],
     config: AnalysisConfig,
     *,
-    legacy_prices: bool = False,
+    price_transform: PriceTransform = PriceTransform.STABLE_RATIOS,
     require_prints: bool = False,
 ) -> Iterator[tuple[int, Floats, Floats, float]]:
-    prices = observed_prices(rows, config, legacy_prices=legacy_prices)
+    prices = observed_prices(rows, config, price_transform=price_transform)
     return profile_blocks(prices, config, require_prints=require_prints)
 
 

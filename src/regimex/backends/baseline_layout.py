@@ -1,15 +1,26 @@
 """Observation feature layout and coefficient count for the logistic baseline."""
 
+from enum import StrEnum
 from typing import TYPE_CHECKING
 
+from regimex.backends.price_layout import PriceTransform
 from regimex.directions import DIRECTION_NAMES
 
 if TYPE_CHECKING:
     from regimex.model_registry import LogisticParameters
 
 
-FEATURE_VERSION = "3.1"
-LEGACY_FEATURE_VERSION = "3.0"
+class BaselineLayout(StrEnum):
+    LOG_DIFFERENCES = "3.0"
+    STABLE_LOG_RATIOS = "3.1"
+
+    @property
+    def price_transform(self) -> PriceTransform:
+        if self is self.LOG_DIFFERENCES:
+            return PriceTransform.LOG_DIFFERENCES
+        return PriceTransform.STABLE_RATIOS
+
+
 NUMERIC_NAMES = (
     "relative_log_price",
     "log_return",

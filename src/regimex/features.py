@@ -9,8 +9,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from regimex.backends.baseline_layout import FEATURE_NAMES as FEATURE_NAMES
-from regimex.backends.baseline_layout import FEATURE_VERSION as FEATURE_VERSION
 from regimex.backends.baseline_layout import NUMERIC_NAMES as NUMERIC_NAMES
+from regimex.backends.price_layout import PriceTransform
 from regimex.contracts import Observation
 
 FloatArray = NDArray[np.float32]
@@ -47,27 +47,48 @@ def log_price_changes(prices: DoubleArray, reference: float | DoubleArray) -> Do
     return result
 
 
-def log_price_channels(rows: tuple[Observation, ...], *, legacy_prices: bool = False) -> FloatArray:
+def price_path(prices: DoubleArray, transform: PriceTransform) -> tuple[DoubleArray, DoubleArray]:
+    """Return n relative levels and n - 1 changes on the supplied grid."""
+    first = np.isfinite(prices).argmax()
+    if transform is PriceTransform.STABLE_RATIOS:
+        return (
+            log_price_changes(prices, float(prices[first])),
+            log_price_changes(prices[1:], prices[:-1]),
+        )
+    # Older grid models took scalar logs, then differenced the uncentered values.
+    # Segment models used vector logs and subtracted the origin before differencing.
+    # Swapping these operations can move a value across a learned tree split.
+    if transform is PriceTransform.LOG_DIFFERENCES:
+        logs = np.fromiter((np.log(p) for p in prices), dtype=np.float64, count=len(prices))
+        return logs - logs[first], np.diff(logs)
+    if transform is PriceTransform.CENTERED_LOG_DIFFERENCES:
+        levels = np.log(prices)
+        levels -= levels[first]
+        return levels, np.diff(levels)
+    raise ValueError("Unknown price transform")
+
+
+def log_price_channels(
+    rows: tuple[Observation, ...], *, price_transform: PriceTransform = PriceTransform.STABLE_RATIOS
+) -> FloatArray:
     """Relative log price and adjacent log return on one instrument's original grid."""
     if not rows or any(
         row.instrument_id != rows[0].instrument_id or row.step != i for i, row in enumerate(rows)
     ):
         raise ValueError("features require one ordered contiguous instrument sequence")
     prices = np.fromiter((row.last_price for row in rows), dtype=np.float64, count=len(rows))
-    if legacy_prices:
-        prices = np.fromiter((np.log(price) for price in prices), dtype=np.float64, count=len(rows))
-    known = np.flatnonzero(np.isfinite(prices))
-    reference = float(prices[known[0]]) if len(known) else np.nan
-    if legacy_prices:
-        relative, returns = prices - reference, np.diff(prices, prepend=np.nan)
-    else:
-        relative = log_price_changes(prices, reference)
-        returns = np.r_[np.nan, log_price_changes(prices[1:], prices[:-1])]
-    return np.column_stack((relative, returns)).astype(np.float32)
+    relative, returns = price_path(prices, price_transform)
+    channels = np.empty((len(rows), 2), dtype=np.float32)
+    channels[:, 0] = relative
+    channels[0, 1] = np.nan
+    channels[1:, 1] = returns
+    return channels
 
 
-def compute_features(rows: tuple[Observation, ...], *, legacy_prices: bool = False) -> FloatArray:
-    prices = log_price_channels(rows, legacy_prices=legacy_prices)
+def compute_features(
+    rows: tuple[Observation, ...], *, price_transform: PriceTransform = PriceTransform.STABLE_RATIOS
+) -> FloatArray:
+    prices = log_price_channels(rows, price_transform=price_transform)
     values = np.full((len(rows), len(NUMERIC_NAMES)), np.nan, dtype=np.float64)
     values[:, :2] = prices
     values[:, 11] = np.abs(prices[:, 1])

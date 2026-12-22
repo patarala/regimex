@@ -22,6 +22,7 @@ from regimex.backends.adaptive_forest import (
     max_nodes_per_tree,
     training_rows,
 )
+from regimex.backends.price_layout import PriceTransform
 from regimex.contracts import Observation, Seed, StrictModel
 from regimex.data_catalog import analysis_profile_hash, content_hash
 from regimex.directions import DIRECTION_NAMES, AnalysisConfig
@@ -89,7 +90,7 @@ _FEATURE_SETS = {
 }
 _PREVIOUS_FEATURE_SETS = {
     ("greedy", "adaptive-segments/1.0"): partial(
-        features, legacy_prices=True, require_prints=False
+        features, price_transform=PriceTransform.CENTERED_LOG_DIFFERENCES, require_prints=False
     ),
     ("greedy", "adaptive-segments/1.1"): partial(features, require_prints=False),
     ("multiscale", "adaptive-multiscale/1.3"): partial(
@@ -105,13 +106,13 @@ _PREVIOUS_FEATURE_SETS = {
     ("multiscale", "adaptive-multiscale/1.1"): partial(
         multiscale_segments.features,
         policy=multiscale_segments.PartitionPolicy.ABSOLUTE_GRID,
-        legacy_prices=True,
+        price_transform=PriceTransform.CENTERED_LOG_DIFFERENCES,
         require_prints=False,
     ),
     ("multiscale", multiscale_segments.LEGACY_FEATURE_VERSION): partial(
         multiscale_segments.features,
         policy=multiscale_segments.PartitionPolicy.ROUNDED_COVERAGE,
-        legacy_prices=True,
+        price_transform=PriceTransform.CENTERED_LOG_DIFFERENCES,
         require_prints=False,
     ),
 }

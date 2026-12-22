@@ -15,6 +15,7 @@ from test_tcn_backend import inputs, policy, provenance, rehash
 
 from regimex.backends import routed_experts
 from regimex.backends.epoch_history import EpochRecord
+from regimex.backends.price_layout import PriceTransform
 from regimex.backends.routed_codec import import_residual_bundle
 from regimex.backends.routed_experts import (
     ExpertPreprocessing,
@@ -96,7 +97,9 @@ def test_temporal_expert_does_not_reuse_log_differences_as_log_ratios() -> None:
     scale = BlockScale(mean=(0.0,) * BLOCK_FEATURE_COUNT, scale=(1.0,) * BLOCK_FEATURE_COUNT)
     config = AnalysisConfig()
     instrument = next(ExpertPreprocessing(scale, temporal).instruments(data, config))
-    legacy = tuple(observed_prices(rows, config, legacy_prices=True))
+    legacy = tuple(
+        observed_prices(rows, config, price_transform=PriceTransform.CENTERED_LOG_DIFFERENCES)
+    )
     assert len(legacy) == 1
     reused = replace(instrument, price_series=legacy)
     np.testing.assert_array_equal(reused.temporal.values, instrument.temporal.values)

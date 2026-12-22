@@ -10,6 +10,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from regimex.backends.multiscale_segments import PartitionPolicy, profile_partition
+from regimex.backends.price_layout import PriceTransform
 from regimex.backends.price_segments import (
     Floats,
     PriceBlock,
@@ -44,8 +45,10 @@ class SegmentFeatureVersion(StrEnum):
     EXECUTION_GRID = "segment-moe/1.7"
 
     @property
-    def legacy_prices(self) -> bool:
-        return self != self.EXECUTION_GRID and _PROFILES[self].legacy_prices
+    def price_transform(self) -> PriceTransform:
+        if self is self.EXECUTION_GRID:
+            return PriceTransform.STABLE_RATIOS
+        return _PROFILES[self].price_transform
 
     @classmethod
     def from_bundle(cls, value: str) -> Self:
@@ -64,7 +67,7 @@ CURRENT_SEGMENT_FEATURES = SegmentFeatureVersion.EXECUTION_GRID
 @dataclass(frozen=True)
 class _Profile:
     partition: PartitionPolicy
-    legacy_prices: bool = False
+    price_transform: PriceTransform = PriceTransform.STABLE_RATIOS
     require_prints: bool = False
     penalize_shift: bool = False
 
@@ -73,13 +76,13 @@ class _Profile:
 # directly to independent measurements and bypasses the price profiles.
 _PROFILES = {
     SegmentFeatureVersion.OBSERVED_PRICES: _Profile(
-        PartitionPolicy.ROUNDED_COVERAGE, legacy_prices=True
+        PartitionPolicy.ROUNDED_COVERAGE, price_transform=PriceTransform.CENTERED_LOG_DIFFERENCES
     ),
     SegmentFeatureVersion.ORIGINAL_STEPS: _Profile(
-        PartitionPolicy.ROUNDED_COVERAGE, legacy_prices=True
+        PartitionPolicy.ROUNDED_COVERAGE, price_transform=PriceTransform.CENTERED_LOG_DIFFERENCES
     ),
     SegmentFeatureVersion.INCLUSIVE_COVERAGE: _Profile(
-        PartitionPolicy.ABSOLUTE_GRID, legacy_prices=True
+        PartitionPolicy.ABSOLUTE_GRID, price_transform=PriceTransform.CENTERED_LOG_DIFFERENCES
     ),
     SegmentFeatureVersion.STABLE_LOG_RATIOS: _Profile(PartitionPolicy.ABSOLUTE_GRID),
     SegmentFeatureVersion.BLOCK_GRID: _Profile(PartitionPolicy.BLOCK_GRID),
@@ -134,7 +137,7 @@ def segment_features(
 ) -> tuple[NDArray[np.int64], Float32Array, Float32Array]:
     """Return original-grid spans, adjacent-piece evidence and block evidence per span."""
     version = SegmentFeatureVersion(version)
-    prices = observed_prices(rows, config, legacy_prices=version.legacy_prices)
+    prices = observed_prices(rows, config, price_transform=version.price_transform)
     return segment_features_from_blocks(prices, config, version=version)
 
 
@@ -191,7 +194,7 @@ def segment_features_from_blocks(
 ) -> tuple[NDArray[np.int64], Float32Array, Float32Array]:
     """Reuse blocks only when their log prices match the fitted feature layout."""
     layout = SegmentFeatureVersion(version)
-    prices = checked_price_blocks(price_series, legacy_prices=layout.legacy_prices)
+    prices = checked_price_blocks(price_series, price_transform=layout.price_transform)
     spans = []
     contexts = []
     blocks = []

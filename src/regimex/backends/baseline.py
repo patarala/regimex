@@ -13,14 +13,13 @@ import numpy as np
 from pydantic import Field, JsonValue, model_validator
 
 from regimex.backends import BASELINE_VERSION
-from regimex.backends.baseline_layout import LEGACY_FEATURE_VERSION
+from regimex.backends.baseline_layout import BaselineLayout
 from regimex.baseline import LinearModel, fit_baseline
 from regimex.baseline_windows import AccumulationDtype
 from regimex.contracts import StrictModel
 from regimex.directions import DIRECTION_NAMES, AnalysisConfig
 from regimex.features import (
     FEATURE_NAMES,
-    FEATURE_VERSION,
     NUMERIC_NAMES,
     DoubleArray,
     Preprocessor,
@@ -129,7 +128,7 @@ def _feature_inputs(
     sequences: slice = slice(None),
     *,
     check_budget: Callable[[], None] | None = None,
-    legacy_prices: bool = False,
+    layout: BaselineLayout = BaselineLayout.STABLE_LOG_RATIOS,
 ) -> PredictionInputs:
     info = observations.info[sequences]
     offsets = np.r_[0, np.cumsum([item.step_count for item in info])].astype(np.int64)
@@ -138,7 +137,7 @@ def _feature_inputs(
         if check_budget is not None:
             check_budget()
         values[offsets[index] : offsets[index + 1]] = compute_features(
-            rows, legacy_prices=legacy_prices
+            rows, price_transform=layout.price_transform
         )
     return PredictionInputs(values, offsets, info)
 
@@ -164,9 +163,11 @@ class BaselinePredictor:
     architecture_id: str = ARCHITECTURE_ID
     implementation_version: str = IMPLEMENTATION_VERSION
     class_names: tuple[str, ...] = DIRECTION_NAMES
-    legacy_prices: bool = False
+    layout: BaselineLayout = BaselineLayout.STABLE_LOG_RATIOS
 
     def __post_init__(self) -> None:
+        if not isinstance(self.layout, BaselineLayout):
+            raise ValueError("Invalid baseline feature layout")
         size = len(FEATURE_NAMES)
         parameters = self.configuration.parameters
         width = parameters.summaries.width(size, parameters.context_sizes)
@@ -234,7 +235,7 @@ class BaselinePredictor:
                 features = _feature_inputs(
                     inputs,
                     slice(first, first + runtime.max_batch_size),
-                    legacy_prices=self.legacy_prices,
+                    layout=self.layout,
                 )
                 prepared = PreparedPredictionInputs(
                     self.preprocessor.transform(features.values), features.offsets, features.info
@@ -453,9 +454,7 @@ class BaselineBackend:
                 implementation_version=self.implementation_version,
                 interface_version="1.0",
                 observation_version="2.1",
-                feature_version=LEGACY_FEATURE_VERSION
-                if predictor.legacy_prices
-                else FEATURE_VERSION,
+                feature_version=predictor.layout.value,
                 preprocessing_version=PREPROCESSING_VERSION,
                 decoder_version=analysis.decoder_version,
                 analysis_profile=provenance.analysis_profile,
@@ -500,7 +499,7 @@ class BaselineBackend:
         )
         if (
             bundle.member_paths != _MEMBERS
-            or bundle.feature_version not in (FEATURE_VERSION, LEGACY_FEATURE_VERSION)
+            or bundle.feature_version not in BaselineLayout
             or bundle.preprocessing_version != PREPROCESSING_VERSION
         ):
             raise ValueError("baseline bundle uses an incompatible codec or scientific contract")
@@ -551,7 +550,7 @@ class BaselineBackend:
                 configuration.accumulation_dtype,
             ),
             configuration,
-            legacy_prices=bundle.feature_version == LEGACY_FEATURE_VERSION,
+            layout=BaselineLayout(bundle.feature_version),
         )
 
 

@@ -18,6 +18,7 @@ torch = pytest.importorskip("torch")
 
 from torch import nn
 
+from regimex.backends.price_layout import PriceTransform
 from regimex.backends.tcn import TCNBackend, TCNPredictor, fit_preprocessing, prepare_observations
 from regimex.backends.tcn_layout import TemporalLayout, feature_names, trainable_parameter_count
 from regimex.directions import AnalysisConfig
@@ -294,9 +295,14 @@ def test_fitted_layout_replays_the_original_price_and_regression_rules(
     )
     data = replace(data, observations=(rows,))
     expected = temporal_price_features(
-        log_price_channels(rows, legacy_prices=minor < 2),
+        log_price_channels(
+            rows,
+            price_transform=PriceTransform.LOG_DIFFERENCES
+            if minor < 2
+            else PriceTransform.STABLE_RATIOS,
+        ),
         side_slopes=side_slopes,
-        legacy_regression=minor == 0,
+        layout=layout,
     )
     pre, training = fit_preprocessing(data, side_slopes=side_slopes, layout=layout)
     assert pre.layout is layout
@@ -765,12 +771,10 @@ def test_feature_preparation_stops_at_the_deadline(
 
     extracted = 0
 
-    def extract(channels: FloatArray, *, side_slopes: bool, legacy_regression: bool) -> FloatArray:
+    def extract(channels: FloatArray, *, side_slopes: bool, layout: TemporalLayout) -> FloatArray:
         nonlocal extracted
         extracted += 1
-        return temporal_price_features(
-            channels, side_slopes=side_slopes, legacy_regression=legacy_regression
-        )
+        return temporal_price_features(channels, side_slopes=side_slopes, layout=layout)
 
     monkeypatch.setattr(tcn, "temporal_price_features", extract)
     clock = SimpleNamespace(monotonic=lambda: 1.0 if extracted >= completed_series else 0.0)
