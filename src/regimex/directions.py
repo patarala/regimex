@@ -444,31 +444,6 @@ def _statistic_mismatch(actual: IntervalStatistics, expected: IntervalStatistics
     return None
 
 
-def _validate_interval_statistics(
-    interval: DirectionInterval,
-    observations: tuple[Observation, ...],
-    policy: AutomaticPolicy | None,
-) -> None:
-    def mismatch(arithmetic: AutomaticPolicy) -> str | None:
-        computed = summarize_interval(
-            observations, interval.start, interval.stop, policy=arithmetic
-        )
-        return _statistic_mismatch(interval.statistics, computed)
-
-    name = mismatch(policy or DIRECTION_POLICY)
-    if name is None:
-        return
-    # A saved prediction has no statistics version. Check the entire earlier
-    # formula as a unit so fields from two different calculations cannot mix.
-    if (
-        policy is None
-        and name in ("price_change_percent", "return_std")
-        and mismatch(PREVIOUS_DIRECTION_POLICY) is None
-    ):
-        return
-    raise ValueError(f"interval statistic {name} does not match observations")
-
-
 def validate_interval_partition(
     intervals: Sequence[DirectionSpan],
     observations: tuple[Observation, ...],
@@ -556,20 +531,38 @@ def validate_interval_evidence(
     *,
     statistics_policy: AutomaticPolicy | None,
 ) -> None:
-    """Check parsed intervals. Only saved predictions lack a statistics policy."""
-    grouped = instrument_observations(experiment)
+    """Verify coverage and a single statistics formula across the entire experiment."""
+    grouped = {key: tuple(rows) for key, rows in instrument_observations(experiment).items()}
     by_instrument: dict[str, list[DirectionInterval]] = {}
     for interval in intervals:
         by_instrument.setdefault(interval.instrument_id, []).append(interval)
     if grouped.keys() != by_instrument.keys():
         raise ValueError("intervals must cover every instrument and no unknown instruments")
-    for instrument_id, rows in grouped.items():
-        if len(rows) != experiment.step_count:
+    for instrument_id, observations in grouped.items():
+        if len(observations) != experiment.step_count:
             raise ValueError("observations must cover the complete grid")
-        observations = tuple(rows)
         series = by_instrument[instrument_id]
         validate_interval_partition(
             series, observations, observation_blocks(observations, config), config
         )
-        for interval in series:
-            _validate_interval_statistics(interval, observations, statistics_policy)
+
+    def mismatch(policy: AutomaticPolicy) -> str | None:
+        for interval in intervals:
+            expected = summarize_interval(
+                grouped[interval.instrument_id], interval.start, interval.stop, policy=policy
+            )
+            if name := _statistic_mismatch(interval.statistics, expected):
+                return name
+        return None
+
+    name = mismatch(statistics_policy or DIRECTION_POLICY)
+    if name is None:
+        return
+    # Unversioned reports used one formula for every interval and instrument.
+    if (
+        statistics_policy is None
+        and name in ("price_change_percent", "return_std")
+        and mismatch(PREVIOUS_DIRECTION_POLICY) is None
+    ):
+        return
+    raise ValueError(f"interval statistic {name} does not match observations")

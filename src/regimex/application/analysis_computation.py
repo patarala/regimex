@@ -119,6 +119,7 @@ def _predict_analysis(
     result = AnalysisResult.model_validate(
         {
             "result_version": "2.0",
+            "statistics_version": "1.0",
             "analysis_id": analysis.analysis_id,
             "snapshot_id": snapshot.snapshot_id,
             "snapshot_sha256": export.content_sha256,

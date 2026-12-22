@@ -66,6 +66,10 @@ class AnalysisResult(StrictModel):
     model_config = ConfigDict(revalidate_instances="always")
 
     result_version: Literal["2.0"]
+    # Omit the field when round-tripping a result saved before formula versioning.
+    statistics_version: Literal["1.0"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     analysis_id: UUID
     snapshot_id: UUID
     snapshot_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]

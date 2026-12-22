@@ -11,7 +11,12 @@ from regimex.analysis_result import AnalysisResult
 from regimex.application.report_html import plotly_runtime, render_document
 from regimex.canonical_json import json_bytes, json_fragment, object_chunks
 from regimex.contracts import MAX_INPUT_BYTES, Observation
-from regimex.directions import AnalysisConfig, DirectionInterval, validate_interval_evidence
+from regimex.directions import (
+    DIRECTION_POLICY,
+    AnalysisConfig,
+    DirectionInterval,
+    validate_interval_evidence,
+)
 from regimex.exports import ExportObservation, ExportV2, SnapshotEncoding, SnapshotGrid
 from regimex.infrastructure.object_store import ObjectCapacityError, ObjectIntegrityError
 from regimex.json_input import decode_json
@@ -212,7 +217,7 @@ def verify_result_observations(export: ExportV2, result: AnalysisResult) -> None
         SnapshotGrid.from_export(export),
         tuple(interval for sequence in result.sequences for interval in sequence.intervals),
         result.analysis,
-        statistics_policy=None,
+        statistics_policy=DIRECTION_POLICY if result.statistics_version else None,
     )
 
 

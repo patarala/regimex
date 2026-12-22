@@ -21,6 +21,8 @@ class ComputedResultDocument:
         if len(self.payload) > MAX_INPUT_BYTES:
             raise ValueError("analysis result exceeds the 16 MiB result limit")
         result = AnalysisResult.model_validate_json(self.payload)
+        if result.statistics_version is None:
+            raise ValueError("computed analysis result requires a statistics_version")
         # Exact byte equality also rules out duplicate fields, alternate numeric
         # spellings and values filled from defaults in a malformed child response.
         document = result.model_dump(mode="json")

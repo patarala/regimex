@@ -54,6 +54,12 @@ first and last execution prices in the pause. [Reading the report](usage.md#read
 
 ### Reading interval statistics
 
+New results declare `statistics_version: "1.0"`. A one-tick move at a high
+price can be smaller than the difference between adjacent rounded log prices.
+This version computes the relative move from the price difference first.
+For unversioned results, a single formula must reproduce all intervals across
+all instruments in the result.
+
 - **Price change** is the percentage difference between the first and last
   available prices. Their step numbers show which part of the interval the
   calculation covers. A null with two distinct endpoint steps means the

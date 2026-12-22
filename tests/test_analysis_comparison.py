@@ -190,14 +190,15 @@ def test_comparison_accepts_saved_statistics_from_previous_rounding() -> None:
     assert all(series["differences"] == [] for series in _payload(comparison.html)["series"])
 
 
-def test_saved_statistics_follow_one_complete_price_formula() -> None:
+@pytest.mark.parametrize("index", [0, 1])
+def test_saved_statistics_follow_one_complete_price_formula(index: int) -> None:
     payload = _export().model_dump(mode="json", exclude={"content_sha256"})
     for row in payload["observations"]:
         row["last_price"] = 9_000_000_000_000_000.0 + int(row["step"] == 31)
     export = seal_export(ExportPayloadV2.model_validate_json(json.dumps(payload)))
     current = prediction_for(export)
     saved = current.model_copy(update={"analysis_id": uuid4()}).model_dump(mode="json")
-    values = saved["sequences"][0]["intervals"][0]["statistics"]
+    values = saved["sequences"][index]["intervals"][0]["statistics"]
     change = values["price_change_percent"]
     assert 0 < change < 1e-12
     assert 0 < values["return_std"] < 1e-12
@@ -205,7 +206,16 @@ def test_saved_statistics_follow_one_complete_price_formula() -> None:
     values["return_std"] = 0.0
     values["price_change_percent"] = 100 * (9_000_000_000_000_001 / 9_000_000_000_000_000 - 1)
     assert values["price_change_percent"] != change
+    with pytest.raises(ValueError, match="price_change_percent"):
+        _render(export, current, AnalysisResult.model_validate_json(json.dumps(saved)))
+    # A complete earlier result is valid, in either instrument order.
+    saved["sequences"][1 - index]["intervals"][0]["statistics"] = values.copy()
     _render(export, current, AnalysisResult.model_validate_json(json.dumps(saved)))
+    saved["statistics_version"] = "1.0"
+    with pytest.raises(ValueError, match="price_change_percent"):
+        _render(export, current, AnalysisResult.model_validate_json(json.dumps(saved)))
+    del saved["statistics_version"]
+    values = saved["sequences"][0]["intervals"][0]["statistics"]
     values["price_change_percent"] = change
     with pytest.raises(ValueError, match="return_std"):
         _render(export, current, AnalysisResult.model_validate_json(json.dumps(saved)))
