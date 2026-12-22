@@ -212,6 +212,7 @@ def package(comparison, transfer, train_path, source_path, destination):
     result = fit_result_from_forest(
         source,
         parameters=parameters,
+        feature_version="adaptive-segments/1.0",
         policy=policy,
         analysis=PROFILE,
         runtime=TrainingRuntime(threads=1),

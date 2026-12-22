@@ -39,6 +39,40 @@ def test_offline_candidate_replay_verifies_saved_inputs_before_packaging(
     assert not (tmp_path / "training-candidates").exists()
 
 
+def test_forest_receipt_without_feature_version_is_rejected_before_loading_weights(
+    trial: ModuleType, tmp_path: Path
+) -> None:
+    name = "multiscale-large"
+    population = tmp_path / "reservation.json"
+    training = tmp_path / "train" / "reservation.json"
+    training.parent.mkdir()
+    write_json(population, {"population": "fixture"})
+    write_json(training, {"training": "fixture"})
+    fitted = tmp_path / "fitted"
+    fitted.mkdir()
+    weights = fitted / f"{name}.npz"
+    weights.write_bytes(b"must not be loaded")
+    write_json(
+        fitted / f"{name}.json",
+        {
+            "parameters": trial.CANDIDATES[name].model_dump(mode="json"),
+            "seed": trial.SEED,
+            "weights_sha256": digest(weights),
+            "population_receipt_sha256": digest(population),
+            "training_receipt_sha256": digest(training),
+            "dataset_sha256": "a" * 64,
+            "references_sha256": "b" * 64,
+        },
+    )
+    with pytest.raises(ValueError, match="explicit feature version"):
+        trial.load_fit(
+            tmp_path,
+            name,
+            SimpleNamespace(content_sha256="a" * 64),
+            SimpleNamespace(content_sha256="b" * 64),
+        )
+
+
 def test_frozen_challenger_can_be_measured_when_release_wins_validation(
     trial: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

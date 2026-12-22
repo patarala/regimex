@@ -70,13 +70,13 @@ def _series(prints: set[int], *, counts: bool) -> tuple[ExportObservation, ...]:
 def test_forest_does_not_count_carried_prices_as_trend_support(
     name: str, old_version: str, counts: bool
 ) -> None:
-    from regimex.backends.adaptive import forest_feature_set
+    from regimex.backends.adaptive import current_forest_features, forest_feature_set
 
     config = AnalysisConfig()
     sparse = _series({0, 16, 32}, counts=counts)
     enough = _series({0, 16, 32, 47}, counts=counts)
     prior = forest_feature_set(name, old_version).extract
-    current = forest_feature_set(name).extract
+    current = current_forest_features(name).extract
     np.testing.assert_array_equal(prior(sparse, config), prior(enough, config))
     np.testing.assert_array_equal(current(enough, config), prior(enough, config))
     assert current(enough, config)[0, 0] > 0

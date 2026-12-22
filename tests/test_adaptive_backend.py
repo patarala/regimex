@@ -64,10 +64,10 @@ def blended_bundle(
     if legacy_multiscale:
         from regimex.backends.adaptive import fit_result_from_forest
 
-        # The original offline receipts identified the forest by settings without a feature version.
         multi = fit_result_from_forest(
             multi.predictor.model,
             parameters=multi.predictor.configuration.parameters,
+            feature_version="adaptive-multiscale/1.0",
             policy=config.training_policy,
             analysis=config.analysis,
             runtime=config.training_runtime,
@@ -268,6 +268,38 @@ def fitted() -> tuple[FitResult, ObservationInputs, TrainingInputs]:
     return fitted, valid, data
 
 
+def test_offline_forest_restores_its_recorded_extractor_and_rejects_another_family() -> None:
+    from regimex.backends.adaptive import fit_result_from_forest
+
+    result, validation, _ = fitted()
+    predictor = result.predictor
+    assert isinstance(predictor, AdaptivePredictor)
+    config = predictor.configuration
+
+    def restore(version: str) -> FitResult:
+        return fit_result_from_forest(
+            predictor.model,
+            parameters=config.parameters,
+            policy=config.training_policy,
+            analysis=config.analysis,
+            runtime=config.training_runtime,
+            validation_score=result.validation_score,
+            environment=result.environment,
+            feature_version=version,
+        )
+
+    with pytest.raises(ValueError, match="feature version"):
+        restore("")
+    with pytest.raises(ValueError, match="feature version"):
+        restore("adaptive-multiscale/1.0")
+    restored = restore(predictor.feature_version).predictor
+    runtime = InferenceRuntime(threads=1)
+    np.testing.assert_array_equal(
+        predictor.predict(validation, runtime=runtime),
+        restored.predict(validation, runtime=runtime),
+    )
+
+
 def test_only_training_rows_enter_the_forest_and_every_instrument_keeps_its_grid() -> None:
     result, valid, training = fitted()
     predictor = result.predictor
@@ -304,7 +336,7 @@ def test_unlabeled_sequence_uses_no_forest_workspace_and_partial_labels_keep_the
     first = np.repeat([0, -1, 1], [8, 12, 12]).astype(np.int64)
     last = np.repeat([2, 0, -1, 1], [16, 4, 12, 8]).astype(np.int64)
     targets = np.concatenate((first, np.full(1024, -1, dtype=np.int64), last))
-    feature_set = adaptive.forest_feature_set("multiscale")
+    feature_set = adaptive.current_forest_features("multiscale")
     expected = fit_training_rows(
         [
             training_rows(feature_set.extract(train.observations[0], analysis), first),
@@ -577,13 +609,13 @@ def test_deadline_rejects_training_before_feature_allocation_exceeds_time(
 def test_multiscale_reversal_keeps_both_directions_after_an_odd_gap() -> None:
     from test_segmentation import experiment
 
-    from regimex.backends.adaptive import forest_feature_set
+    from regimex.backends.adaptive import current_forest_features, forest_feature_set
     from regimex.directions import AnalysisConfig
 
     config = AnalysisConfig(min_duration=32)
     prices = [100 + 0.1 * min(i, 63 - i) for i in range(64)]
     shifted = experiment([*([None] * 33), *prices]).observations
-    current = forest_feature_set("multiscale")
+    current = current_forest_features("multiscale")
     previous = forest_feature_set("multiscale", "adaptive-multiscale/1.2")
     old = previous.extract(shifted, config)[33:]
     assert len(np.unique(old, axis=0)) == 1

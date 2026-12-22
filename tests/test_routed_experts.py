@@ -564,7 +564,8 @@ def test_constant_route_matches_full_mixture_and_skips_unused_features(
     for instrument in model.preprocessing.instruments(rows, model.analysis):
         segment = instrument.segment_probabilities(model.segment, runtime.max_batch_size)
         temporal = instrument.temporal_probabilities(model.temporal)
-        assert forest.weight(router_features(instrument.rows, segment, temporal)) == weight
+        route = router_features(instrument.rows, segment, temporal, version=model.feature_version)
+        assert forest.weight(route) == weight
         expected.append((1 - weight) * segment + weight * temporal)
 
     def unused(*args: object, **kwargs: object) -> None:
@@ -645,7 +646,7 @@ def test_router_calibration_requires_aligned_expert_predictions_and_targets() ->
             (refs[0].model_copy(update={"instrument_id": "unrelated"}),), decoder, scores, scores
         )
     with pytest.raises(ValueError, match="class scores"):
-        router_features(rows, scores, scores[:1])
+        router_features(rows, scores, scores[:1], version=RoutedFeatureVersion.EXECUTION_GRID)
 
 
 def test_utility_forest_requires_finite_features_and_positive_group_weights() -> None:

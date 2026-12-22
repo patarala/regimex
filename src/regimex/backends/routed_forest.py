@@ -55,7 +55,7 @@ def router_features(
     segment: DoubleArray,
     temporal: DoubleArray,
     *,
-    version: RoutedFeatureVersion = RoutedFeatureVersion.LOG_DIFFERENCES,
+    version: RoutedFeatureVersion,
 ) -> DoubleArray:
     if not rows:
         raise ValueError("Router features require an instrument grid")

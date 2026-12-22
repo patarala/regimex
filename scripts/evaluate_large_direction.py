@@ -27,7 +27,7 @@ from snapshot_locations import snapshot_locations
 from train_large_direction import CANDIDATES, SEED
 
 from regimex.application.analysis_computation import snapshot_inputs
-from regimex.backends.adaptive import AdaptiveBackend, fit_result_from_forest
+from regimex.backends.adaptive import AdaptiveBackend, fit_result_from_forest, forest_feature_set
 from regimex.backends.adaptive_forest import DirectionContextModel
 from regimex.data_catalog import (
     DatasetManifest,
@@ -250,11 +250,12 @@ def load_fit(data, name, dataset, labels):
         or receipt["references_sha256"] != labels.content_sha256
     ):
         raise ValueError(f"Unexpected training inputs or recipe for {name}")
+    features = forest_feature_set(params.feature_set, receipt.get("feature_version"))
     forest = DirectionContextModel.load(weights, trees=params.trees, max_depth=params.max_depth)
     return {
         "model": forest,
         "parameters": params,
-        "feature_version": receipt.get("feature_version"),
+        "feature_version": features.version,
         "policy": SingleFitPolicy(optimizer="extra_trees", seeds=(receipt["seed"],)),
         "runtime": TrainingRuntime(threads=receipt["threads"]),
         "analysis": PROFILE,
