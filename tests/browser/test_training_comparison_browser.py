@@ -6,7 +6,7 @@ from uuid import UUID
 
 import pytest
 from support.browser import browser as browser
-from support.workspace import ORIGIN, RUN_ID, TrainingAPI
+from support.workspace import ORIGIN, POLICY, RUN_ID, TrainingAPI
 
 from regimex.directions import DEFAULT_ANALYSIS_PROFILE
 
@@ -212,6 +212,7 @@ def test_compare_two_finished_runs_from_history_and_bookmark(browser: Any, match
             )
             expect(results.get_by_role("row", name="Validation interval macro-F1")).to_have_count(0)
             assert not calls
+            assert not any(path.endswith("/metrics") for path in api.pages)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         results.get_by_role("link", name="A · Control").click()
         expect(page.locator("#training-detail-title")).to_have_text("Control")
@@ -268,16 +269,24 @@ def test_comparison_identifies_checkpoint_scores_until_paired_evidence_arrives(
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
     api.run["training"]["analysis_profile_id"] = DEFAULT_ANALYSIS_PROFILE
-    api.run.update(display_name="First", output={"validation_segment_macro_f1": 0.6})
+    api.run["training"]["policy"] = {**POLICY, "epochs": 1}
+    api.run.update(display_name="First", output={"validation_segment_macro_f1": 0.72})
+    api.metrics["model_version_id"] = api.run["training"]["model_version_id"]
     other = deepcopy(api.run)
     other.update(
         run_id=OTHER_ID, display_name="Second", output={"validation_segment_macro_f1": 0.65}
     )
+    other["training"]["policy"]["seeds"] = [11]
     api.runs = [api.run, other]
     page = browser.new_page()
     page.route(ORIGIN + "/**", api.dispatch)
+    history = f"**/training-runs/{RUN_ID}/metrics"
+    held: list[Any] = []
+    page.route(history, lambda route: held.append(route), times=1)
     try:
-        page.goto(f"{ORIGIN}/training/compare?left={RUN_ID}&right={OTHER_ID}")
+        # A pending optional read must leave the selection visible and allow a fresh comparison.
+        with page.expect_request(history):
+            page.goto(f"{ORIGIN}/training/compare?left={RUN_ID}&right={OTHER_ID}")
         table = page.get_by_role("table", name="Run results")
         heading = table.get_by_role("rowheader").first
         expect(heading).to_have_text("Validation interval macro-F1 (checkpoint selection)")
@@ -303,7 +312,104 @@ def test_comparison_identifies_checkpoint_scores_until_paired_evidence_arrives(
         expect(page.locator("#training-comparison-status")).to_contain_text(
             "95% paired interval [+0.049991, +0.050009] across 8 experiments"
         )
+        expect(table.get_by_role("row", name="per training seed").get_by_role("cell")).to_have_text(
+            ["2 seeds · median 0.6850 · range 0.6500 to 0.7200", "—"]
+        )
+        assert f"training-runs/{OTHER_ID}/metrics" not in api.pages
         expect(first).to_be_focused()
+        assert not api.posts
+    finally:
+        page.close()
+
+
+def test_seed_ranges_stay_separate_from_paired_evaluation_and_follow_the_run(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    protocol = "equal-source-interval-f1/1.0"
+    api.run["training"].update(
+        analysis_profile_id=DEFAULT_ANALYSIS_PROFILE,
+        selection_protocol=protocol,
+        policy={**POLICY, "epochs": 1, "seeds": [11, 23, 47]},
+    )
+    api.run.update(display_name="First", output={"validation_segment_macro_f1": 0.8})
+    other = deepcopy(api.run)
+    other.update(
+        run_id=OTHER_ID, display_name="Second", output={"validation_segment_macro_f1": 0.7}
+    )
+    other["training"].update(
+        architecture_id="routed-experts",
+        model_version_id="routed",
+        policy={**POLICY, "epochs": 1},
+    )
+    api.runs = [api.run, other]
+    reads = []
+
+    def metrics(route: Any) -> None:
+        reads.append(route.request.url)
+        run, scores = (api.run, [0.8, 0.3, 0.6]) if RUN_ID in reads[-1] else (other, [0.7, 0.5])
+        route.fulfill(
+            json={
+                **run["output"],
+                "model_version_id": run["training"]["model_version_id"],
+                "selected_seed": 11,
+                "mixed_validation": {
+                    "protocol": protocol,
+                    "simulator": {"group_count": 5, "interval_macro_f1": scores[0]},
+                    "known_direction": {"group_count": 3, "interval_macro_f1": scores[0]},
+                    "equal_source_macro_f1": scores[0],
+                    "pooled_macro_f1": 0.65,
+                },
+                "history": {
+                    "epochs": [
+                        {"seed": seed, "epoch": 1, "validation_segment_macro_f1": score}
+                        for seed, score in zip(
+                            run["training"]["policy"]["seeds"], scores, strict=True
+                        )
+                    ]
+                },
+            }
+        )
+
+    page = browser.new_page(viewport={"width": 320, "height": 720})
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route("**/training-runs/*/metrics", metrics)
+    try:
+        page.goto(f"{ORIGIN}/training/compare?left={RUN_ID}&right={OTHER_ID}")
+        table = page.get_by_role("table", name="Run results")
+        heading = table.get_by_role("rowheader").first
+        expect(heading).to_have_text(
+            "Equal-source validation interval macro-F1 (checkpoint selection)"
+        )
+        row = table.get_by_role("row", name="Best equal-source validation interval macro-F1")
+        labels = [
+            "3 seeds · median 0.6000 · range 0.3000 to 0.8000",
+            "2 seeds · median 0.6000 · range 0.5000 to 0.7000",
+        ]
+        expect(row.get_by_role("cell")).to_have_text(labels)
+        page.route(
+            "**/validation-comparison?*",
+            lambda r: r.fulfill(
+                json={
+                    "status": "available",
+                    "delta": 0.05,
+                    "scores": [0.62, 0.67],
+                    "experiment_count": 8,
+                    "percentile_interval": [-0.01, 0.12],
+                }
+            ),
+        )
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(heading).to_have_text("Pooled validation interval macro-F1 (fixed weights)")
+        expect(page.locator("#training-comparison-status")).to_contain_text(
+            "95% paired interval [-0.0100, +0.1200] across 8 experiments"
+        )
+        expect(row.get_by_role("cell")).to_have_text(labels)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert len(reads) == 2
+        table.get_by_role("link", name="A · First").click()
+        expect(page.locator("#training-score")).to_contain_text(labels[0])
+        page.get_by_label("Training repeat").select_option("23")
+        expect(page.locator("#training-score")).to_contain_text(labels[0])
         assert not api.posts
     finally:
         page.close()
@@ -379,6 +485,7 @@ def test_pending_runs_can_be_compared_without_archiving_or_reading_scores(browse
         page.wait_for_load_state("networkidle")
         assert reads == api.pages.count(f"training-runs/{RUN_ID}")
         assert not any(path.endswith("/validation-score") for path in api.pages)
+        assert not any(path.endswith("/metrics") for path in api.pages)
         assert not api.archive_requests
     finally:
         page.close()
