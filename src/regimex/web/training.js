@@ -241,7 +241,8 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     retryDelay = 2500;
     $("training-sync").hidden = true;
     $("training-metric-error").hidden = true;
-    $("training-delete-weights").hidden = true;
+    $("training-publish").hidden = $("training-delete-weights").hidden = true;
+    $("training-deletion-receipt").hidden = true;
     $("training-run-details").open = false;
     markCurrent(null);
     run = evaluation = null;
@@ -679,21 +680,13 @@ export function createTraining({session, navigate, deletion, onPublication}) {
 
   async function downstream(valid) {
     const imported = isImported(run);
-    const [rows, models] = await Promise.all([
-      eachPage(route(run.run_id) + "/actions" + (imported ? "" : "?include_final=true"), valid),
-      run.weights_deletion_id ? null : session.json(api + "models?published_only=true&limit=1"),
-    ]);
+    const path = route(run.run_id) + "/actions" + (imported ? "" : "?include_final=true");
+    const rows = await eachPage(path, valid);
     if (!valid()) return false;
     // The run and its actions have confirmed access. A slow benchmark is independent.
     if (verifyMetricsAfter !== null && pollRevision > verifyMetricsAfter) {
       verifyMetricsAfter = null;
       chartRead?.resume?.();
-    }
-    if (!run.weights_deletion_id && models?.active_model_version_id !== null &&
-        (typeof models?.active_model_version_id !== "string" || !models.active_model_version_id)) {
-      activeModel = undefined;
-      $("training-publish").hidden = $("training-delete-weights").hidden = $("training-publication").hidden = true;
-      throw new Error("The service did not identify the current default model. Refresh this run.");
     }
     const attempts = rows.filter(row => row.job.kind === "evaluation");
     const validation = currentEvaluation(attempts.filter(row => !row.final_benchmark_id));
@@ -704,38 +697,59 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     showTrainingActions($("training-actions"), validation && !imported ? [validation] : [], session);
     showTrainingActions($("training-publications"), publications, session);
     $("training-downstream").hidden = false;
-    const finalView = benchmark.show(run, final, valid);
+    pendingDownstream = !run.weights_deletion_id &&
+      [validation, final, ...publications].some(row => row && inProgress(row.job));
+    const finalView = benchmark.show(run, final, valid, {pending: pendingDownstream});
     if (run.weights_deletion_id) {
-      pendingDownstream = false;
       showRemovedWeights();
       await finalView;
       return false;
     }
-    const newlyActive = activeModel !== undefined && activeModel !== models.active_model_version_id &&
-      models.active_model_version_id === run.training.model_version_id;
-    activeModel = models.active_model_version_id;
-    if (newlyActive) void onPublication();
-    pendingDownstream = [validation, final, ...publications].some(row => row && inProgress(row.job));
     const evaluate = $("training-evaluate");
     evaluate.hidden = Boolean(validation && (validation.job.state === "succeeded" || inProgress(validation.job)));
     evaluate.textContent = validation ? "Retry evaluation" : "Evaluate model";
     evaluate.disabled = busy || pendingDownstream;
-    const eligible = imported ? run.training.weights && run.output?.bundle_sha256 : evaluation;
-    $("training-publish").hidden = !eligible || activeModel === run.training.model_version_id || activeModel === undefined;
-    $("training-publish").disabled = busy || pendingDownstream;
-    $("training-delete-weights").hidden = activeModel === run.training.model_version_id ||
-      rows.some(row => inProgress(row.job) || (row.job.kind === "publication" && row.job.state === "succeeded"));
-    $("training-delete-weights").disabled = busy || pendingDownstream;
+    // The catalog controls only publication and removal. Neither is available
+    // while an evaluation or publication is pending.
+    $("training-publish").disabled = $("training-delete-weights").disabled = true;
     $("training-deletion-receipt").hidden = true;
+    $("training-final-next").disabled = busy || pendingDownstream;
+    if (pendingDownstream) {
+      $("training-delete-weights").hidden = $("training-publication").hidden = true;
+      await finalView;
+    } else {
+      // Older duplicate evaluations can still hold the weights even when the
+      // selected evaluation is ready for publication.
+      const retained = rows.some(row => inProgress(row.job) ||
+        (row.job.kind === "publication" && row.job.state === "succeeded"));
+      await Promise.all([finalView, publicationControls(valid, validation, retained)]);
+    }
+    return pendingDownstream;
+  }
+
+  async function publicationControls(valid, validation, retained) {
+    const models = await session.json(api + "models?published_only=true&limit=1");
+    if (!valid() || run.weights_deletion_id) return;
+    const current = models?.active_model_version_id;
+    if (current !== null && (typeof current !== "string" || !current)) {
+      activeModel = undefined;
+      $("training-publish").hidden = $("training-delete-weights").hidden = $("training-publication").hidden = true;
+      throw new Error("The service did not identify the current default model. Refresh this run.");
+    }
+    const newlyActive = activeModel !== undefined && activeModel !== current && current === run.training.model_version_id;
+    activeModel = current;
+    if (newlyActive) void onPublication();
+    const imported = isImported(run);
+    const eligible = imported ? run.training.weights && run.output?.bundle_sha256 : evaluation;
+    $("training-publish").hidden = !eligible || activeModel === run.training.model_version_id;
+    $("training-delete-weights").hidden = activeModel === run.training.model_version_id || retained;
+    $("training-publish").disabled = $("training-delete-weights").disabled = busy;
     let nextStep = "";
     if (activeModel === run.training.model_version_id) nextStep = "New analyses use this model by default.";
     else if (imported) nextStep = "Use the weights registered with this run for new analyses.";
     else if (!validation) nextStep = "Evaluate the saved model before making it the default for new analyses.";
     $("training-publication").textContent = nextStep;
     $("training-publication").hidden = !nextStep;
-    await finalView;
-    if (valid()) $("training-final-next").disabled = busy || pendingDownstream;
-    return pendingDownstream;
   }
 
   function lostRunAccess(error) {

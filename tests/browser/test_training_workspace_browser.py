@@ -1820,6 +1820,42 @@ def test_training_bookmark_survives_an_interrupted_first_read(browser: Any, leav
         page.close()
 
 
+def test_evaluation_progress_and_results_do_not_wait_for_the_default_model(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    evaluation = completed_run(EVALUATION_ID, "evaluation")
+    evaluation["job"]["state"] = "queued"
+    api.actions.append(evaluation)
+    held: list[Any] = []
+    page = browser.new_page()
+    pause_workspace_clock(page)
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route("**/api/v1/models?*", lambda route: held.append(route))
+    try:
+        page.goto(f"{ORIGIN}/training/{RUN_ID}")
+        actions = page.locator("#training-actions")
+        expect(actions).to_contain_text("Queued")
+        evaluation["job"]["state"] = "running"
+        page.clock.fast_forward(TRAINING_POLL_MS)
+        expect(actions).to_contain_text("Running")
+        assert not held
+        assert "benchmarks" not in api.pages
+        evaluation["job"]["state"] = "succeeded"
+        with page.expect_request("**/api/v1/models?*"):
+            page.clock.fast_forward(TRAINING_POLL_MS)
+        expect(actions).to_contain_text("3 validation experiments")
+        expect(page.get_by_role("button", name="Freeze this model")).to_be_enabled()
+        expect(page.locator("#training-publish")).to_be_hidden()
+        expect(page.locator("#training-delete-weights")).to_be_hidden()
+        [catalog] = held
+        api.dispatch(catalog)
+        expect(page.get_by_role("button", name="Use as default")).to_be_enabled()
+        assert api.pages.count("benchmarks") == api.pages.count("models") == 1
+        assert not api.posts
+    finally:
+        page.close()
+
+
 def test_slow_training_metrics_leave_evaluation_polling_running(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
@@ -2517,6 +2553,8 @@ def test_duplicate_evaluations_use_one_report_for_display_and_publication(browse
         expect(actions.locator("li")).to_have_count(1)
         expect(page.locator("#training-evaluate")).to_be_hidden()
         publish = page.get_by_role("button", name="Use as default")
+        expect(publish).to_be_enabled()
+        expect(page.locator("#training-delete-weights")).to_be_hidden()
         page.once("dialog", lambda dialog: dialog.accept())
         publish.press("Enter")
         expect(page.get_by_text("New analyses use this model by default.")).to_be_visible()

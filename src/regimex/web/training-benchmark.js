@@ -22,7 +22,7 @@ export function createFinalBenchmark({session, action, refresh}) {
     button.hidden = false;
   }
 
-  async function show(run, attempt, valid) {
+  async function show(run, attempt, valid, {pending = false} = {}) {
     const id = run.training.benchmark_selection_id;
     if (!id) { reset(); return; }
     const query = "?" + new URLSearchParams({benchmark_id: id});
@@ -56,9 +56,9 @@ export function createFinalBenchmark({session, action, refresh}) {
       });
     }
 
-    if (attempt) {
+    if (attempt || pending) {
       status.textContent = "Benchmark: " + id;
-      if (!run.weights_deletion_id && ["failed", "cancelled"].includes(attempt.job.state))
+      if (!run.weights_deletion_id && ["failed", "cancelled"].includes(attempt?.job.state))
         setStep("Retry final evaluation", evaluate);
       return;
     }
