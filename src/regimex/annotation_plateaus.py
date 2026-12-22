@@ -12,6 +12,8 @@ def turning_plateau(
     executions: NDArray[np.float64],
     boundary: int,
     config: AnalysisConfig,
+    *,
+    search_flat_centers: bool = True,
 ) -> tuple[int, int] | None:
     """Compare a sharp peak with a flat top between two independently fitted slopes.
 
@@ -54,10 +56,8 @@ def turning_plateau(
 
     # Centering the two hinge columns removes the common intercept. Compare
     # residual errors for one shared set of prices, independently of tick size.
-    best_turn = math.inf
-    best_plateau = math.inf
-    bounds: tuple[int, int] | None = None
-    weaker_flank = 0.0
+    errors = np.empty(len(left), dtype=np.float64)
+    flanks = np.empty_like(errors)
     energy = float(y @ y)
     batch_size = max(1, 32_768 // len(x))
     for offset in range(0, len(left), batch_size):
@@ -81,23 +81,30 @@ def turning_plateau(
         # Both flanks have at least two distinct execution timestamps.
         rise = (rr * ly - lr * ry) / determinant
         fall = (ll * ry - lr * ly) / determinant
-        error = np.where(
+        errors[offset : offset + len(a)] = np.where(
             (rise > 0) & (fall < 0), np.maximum(0, energy - rise * ly - fall * ry), np.inf
         )
-        best_turn = min(best_turn, float(np.min(error[~flat], initial=np.inf)))
-        if np.any(flat):
-            i = int(np.argmin(np.where(flat, error, np.inf)))
-            if flat[i] and error[i] < best_plateau:
-                best_plateau = float(error[i])
-                bounds = int(a[i]), int(b[i])
-                weaker_flank = min(float(rise[i]), -float(fall[i]))
-    if bounds is None or not math.isfinite(best_turn):
+        flanks[offset : offset + len(a)] = np.minimum(rise, -fall)
+
+    best_turn = float(np.min(errors[left == right]))
+    if not math.isfinite(best_turn):
         return None
-    variance = max(config.noise_floor * config.noise_floor, best_plateau / len(x))
-    if best_turn - best_plateau <= 2 * math.log(len(x)) * variance:
-        return None
-    start, stop = bounds
-    center = (x >= start) & (x < stop)
-    t = x[center] - x[center].mean()
-    slope = float(t @ y[center]) / float(t @ t)
-    return bounds if abs(slope) < weaker_flank / 4 else None
+    # A small shift can yield a flatter center at almost the same residual.
+    # The required gain increases with error, so the first failed gain ends the search.
+    errors[left == right] = np.inf
+    penalty = 2 * math.log(len(x))
+    for i in np.argsort(errors, kind="stable"):
+        error = float(errors[i])
+        variance = max(config.noise_floor * config.noise_floor, error / len(x))
+        if best_turn - error <= penalty * variance:
+            break
+        start, stop = int(left[i]), int(right[i])
+        center = (x >= start) & (x < stop)
+        t = x[center] - x[center].mean()
+        slope = float(t @ y[center]) / float(t @ t)
+        if abs(slope) < flanks[i] / 4:
+            return start, stop
+        if not search_flat_centers:
+            # Saved policies through 4.5 only considered the smallest residual.
+            break
+    return None

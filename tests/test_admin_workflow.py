@@ -1121,6 +1121,7 @@ def test_unversioned_jobs_replay_with_their_original_generator_and_reference_pol
         ("old-labels", None),
         ("pinned-labels", "retrospective-directions/4.1"),
         ("pinned-4-2", "retrospective-directions/4.2"),
+        ("pinned-4-5", "retrospective-directions/4.5"),
     ):
         refs = ReferenceGenerationSpec(
             dataset_id=old.dataset_id, reference_set_id=label_id, partition="train"
@@ -1143,11 +1144,11 @@ def test_unversioned_jobs_replay_with_their_original_generator_and_reference_pol
     )
     submitted = service.generate_references(principal, replacement, idempotency_key="new-labels")
     assert isinstance(submitted.spec, ReferenceGenerationSpec)
-    assert submitted.spec.policy == "retrospective-directions/4.5"
+    assert submitted.spec.policy == "retrospective-directions/4.6"
     completed(service, submitted.run_id)
     assert (
         service.get_reference_set(principal, "new-labels").references.policy
-        == "retrospective-directions/4.5"
+        == "retrospective-directions/4.6"
     )
 
 

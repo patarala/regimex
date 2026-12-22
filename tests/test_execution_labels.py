@@ -114,6 +114,46 @@ def test_sparse_plateau_is_recovered_without_extending_an_observation_gap(
     assert abs(new[1].stop - truth[1].stop) <= 8
 
 
+def test_noisy_recovery_does_not_erase_a_supported_pause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("numpy")
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    audit = importlib.import_module("check_execution_label_quality")
+    rows, truth = next(
+        (rows, truth)
+        for shape, view, rows, truth in audit.stress_paths(2170331, 31, crossed=True)
+        if shape == "plateau-48" and view == "dense"
+    )
+    # Searching for new boundaries on the right flank can isolate 35 noisy
+    # steps even though the full recovery has a well-supported positive slope.
+    actual = audit.label_sequence(rows, "current")
+    assert [s.direction for s in actual] == [s.direction for s in truth]
+    assert (truth[1].start, truth[1].stop) == (105, 153)
+    assert abs(actual[1].start - truth[1].start) <= 4
+    assert abs(actual[1].stop - truth[1].stop) <= 4
+
+
+@pytest.mark.parametrize("view", ["complete", "masked"])
+def test_flat_center_is_a_constraint_when_fitting_a_noisy_turn(
+    monkeypatch: pytest.MonkeyPatch, view: str
+) -> None:
+    pytest.importorskip("numpy")
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    audit = importlib.import_module("check_execution_label_quality")
+    rows, truth = next(
+        (rows, truth)
+        for shape, variant, rows, truth in audit.drift_paths(2170331, 31, 256)
+        if shape == "pause_then_reversal" and variant == view
+    )
+    saved = audit.label_sequence(rows, "retrospective-directions/4.5")
+    assert [s.direction for s in saved[:2]] == ["growth", "decline"]
+    actual = audit.label_sequence(rows, "current")
+    assert [s.direction for s in actual] == [s.direction for s in truth]
+    assert abs(actual[1].start - truth[1].start) <= 4
+    assert abs(actual[1].stop - truth[1].stop) <= 4
+
+
 def test_label_audit_rejects_comparing_current_with_its_version(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -149,6 +189,7 @@ def test_offline_labeler_keeps_the_previous_exchange_policy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pytest.importorskip("numpy")
+    from test_annotation_plateaus import sparse_pause
     from test_segmentation import experiment
 
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -162,3 +203,9 @@ def test_offline_labeler_keeps_the_previous_exchange_policy(
     excursion = experiment([100.0] * 6 + [102.0] * 6 + [100.0] * 20).observations
     assert audit.label_sequence(excursion, "current")[0].direction == "sideways"
     assert audit.label_sequence(excursion, "retrospective-directions/4.3")[0].direction == "decline"
+    sparse = sparse_pause(1, 0.0002).observations
+    assert len(audit.label_sequence(sparse, "retrospective-directions/4.5")) == 3
+    assert audit.label_sequence(sparse, "current") == audit.label_sequence(
+        sparse, "retrospective-directions/4.6"
+    )
+    assert len(audit.label_sequence(sparse, "current")) == 1

@@ -16,11 +16,9 @@ from regimex.directions import (
 )
 from regimex.directions import (
     DIRECTION_POLICY,
+    DIRECTION_POLICY_3_1,
     DIRECTION_POLICY_4_0,
-    DIRECTION_POLICY_4_1,
-    DIRECTION_POLICY_4_2,
-    DIRECTION_POLICY_4_3,
-    DIRECTION_POLICY_4_4,
+    PREVIOUS_DIRECTION_POLICY,
     AnalysisConfig,
     AnnotationGrid,
     AutomaticPolicy,
@@ -221,12 +219,20 @@ def _plateaus(
     rows: tuple[Observation, ...],
     intervals: list[DirectionSpan],
     config: AnalysisConfig,
+    policy: AutomaticPolicy,
 ) -> list[DirectionSpan]:
     from regimex.pause_shape_confirmation import confirm_pauses
     from regimex.trend_pauses import scan_validated_trends
 
-    # These intervals were just fitted on the ordered availability blocks.
-    scan = scan_validated_trends(rows, intervals, config)
+    # A proposal on an inclusive movement threshold must reach the final refit.
+    # Earlier annotations and report markers compare the unrounded threshold.
+    verify_flanks = policy == DIRECTION_POLICY
+    scan = scan_validated_trends(
+        rows,
+        intervals,
+        config,
+        minimum_log_movement=movement_threshold(config, 0.0) if verify_flanks else None,
+    )
     pauses = iter(confirm_pauses(scan, "shape-6"))
     pause = next(pauses, None)
     split = []
@@ -247,10 +253,22 @@ def _plateaus(
             and known / (stop - start) >= config.minimum_price_coverage
         )
 
+    def supported(start: int, stop: int, direction: Direction) -> bool:
+        if not eligible(start, stop):
+            return False
+        if not verify_flanks:
+            return True
+        # A previous cut can shorten a flank. Fit the surviving trend at the
+        # proposed boundaries. Repartitioning would test different boundaries.
+        block = _fit_observed_block(rows[start:stop], config, policy, fixed_span=True)
+        return block is not None and block.directions(config) == [(0, stop - start, direction)]
+
     for interval in intervals:
         start = interval.start
         while pause is not None and pause.start < interval.stop:
-            if eligible(start, pause.start) and eligible(pause.stop, interval.stop):
+            if supported(start, pause.start, pause.direction) and supported(
+                pause.stop, interval.stop, pause.direction
+            ):
                 split.append(_span(rows, start, pause.start, interval.direction))
                 split.append(_span(rows, pause.start, pause.stop, Direction.SIDEWAYS))
                 start = pause.stop
@@ -278,10 +296,16 @@ def _plateaus(
             signal[[known_no_executions(row) for row in block]] = np.nan
             if left.direction == Direction.DECLINE:
                 signal = -signal
-            plateau = turning_plateau(signal, mid - start, config)
+            plateau = turning_plateau(
+                signal, mid - start, config, search_flat_centers=verify_flanks
+            )
             if plateau is not None:
                 a, b = (start + edge for edge in plateau)
-                if eligible(left.start, a) and eligible(a, b) and eligible(b, right.stop):
+                if (
+                    eligible(a, b)
+                    and supported(left.start, a, left.direction)
+                    and supported(b, right.stop, right.direction)
+                ):
                     result[-1] = _span(rows, left.start, a, left.direction)
                     result.append(_span(rows, a, b, Direction.SIDEWAYS))
                     result.append(_span(rows, b, right.stop, right.direction))
@@ -315,68 +339,81 @@ def _has_two_price_changes(rows: tuple[Observation, ...], measured: NDArray[np.b
     return False
 
 
+def _execution_aware(policy: AutomaticPolicy) -> bool:
+    return policy not in (PREVIOUS_DIRECTION_POLICY, DIRECTION_POLICY_3_1)
+
+
+def _fit_observed_block(
+    block: tuple[Observation, ...],
+    config: AnalysisConfig,
+    policy: AutomaticPolicy,
+    no_executions: NDArray[np.bool_] | None = None,
+    *,
+    fixed_span: bool = False,
+) -> _FittedBlock | None:
+    """Fit an available interval or return None for insufficient trend evidence."""
+    values = _log_prices(block, config, measured_origin=uses_local_returns(policy))
+    if not _execution_aware(policy):
+        return fit_price_block(values, config, policy)
+
+    # A carried close is a known price but gives no new evidence about a slope.
+    coverage = np.isfinite(values)
+    if no_executions is None:
+        values[[known_no_executions(row) for row in block]] = np.nan
+    else:
+        values[no_executions] = np.nan
+    measured = np.isfinite(values)
+    if np.count_nonzero(measured) < config.minimum_observations or (
+        uses_local_returns(policy) and not _has_two_price_changes(block, measured)
+    ):
+        return None
+
+    original_rows = None
+    if policy != DIRECTION_POLICY_4_0:
+        filtered = _fit_prices_without_isolated_prints(values, config)
+        # Never reintroduce a removed print during the final refit.
+        if uses_local_returns(policy) and filtered is values:
+            original_rows = block
+        values = filtered
+    if fixed_span:
+        fit = trend_evidence(
+            values, policy, noise_floor=config.noise_floor, original_rows=original_rows
+        )
+        return _FittedBlock(((0, len(block), fit),), policy, execution_aware=True)
+    return fit_price_block(
+        values, config, policy, price_coverage=coverage, original_rows=original_rows
+    )
+
+
 def _fit_blocks(
     rows: tuple[Observation, ...],
     config: AnalysisConfig,
     policy: AutomaticPolicy,
     availability: ObservationAvailability,
-    *,
-    execution_aware: bool,
 ) -> Iterator[DirectionSpan | tuple[int, _FittedBlock]]:
     no_executions = (
         np.frombuffer(availability.no_executions, dtype=np.bool_)
-        if availability.no_executions is not None
+        if _execution_aware(policy) and availability.no_executions is not None
         else None
     )
     for start, stop, status in availability.blocks:
         if status != "observed":
             yield _span(rows, start, stop, None, status)
             continue
+        inactive = no_executions[start:stop] if no_executions is not None else None
         if (
-            execution_aware
-            and no_executions is not None
-            and stop - start - np.count_nonzero(no_executions[start:stop])
-            < config.minimum_observations
+            inactive is not None
+            and stop - start - np.count_nonzero(inactive) < config.minimum_observations
         ):
             # Even if all possible executions have prices, there is too little
             # evidence to fit a directional slope.
             yield _span(rows, start, stop, Direction.SIDEWAYS)
             continue
-        block = rows[start:stop]
-        values = _log_prices(block, config, measured_origin=uses_local_returns(policy))
-        coverage = None
-        original_rows = None
-        if execution_aware:
-            # A carried close is a known price but gives no new evidence about a slope.
-            coverage = np.isfinite(values)
-            if no_executions is None:
-                values[[known_no_executions(row) for row in block]] = np.nan
-            else:
-                values[no_executions[start:stop]] = np.nan
-            measured = np.isfinite(values)
-            if np.count_nonzero(measured) < config.minimum_observations or (
-                uses_local_returns(policy) and not _has_two_price_changes(block, measured)
-            ):
-                yield _span(rows, start, stop, Direction.SIDEWAYS)
-                continue
-            if policy in (
-                DIRECTION_POLICY_4_1,
-                DIRECTION_POLICY_4_2,
-                DIRECTION_POLICY_4_3,
-                DIRECTION_POLICY_4_4,
-                DIRECTION_POLICY,
-            ):
-                filtered = _fit_prices_without_isolated_prints(values, config)
-                # Never reintroduce a removed print during the final refit.
-                if uses_local_returns(policy) and filtered is values:
-                    original_rows = block
-                values = filtered
-        yield (
-            start,
-            fit_price_block(
-                values, config, policy, price_coverage=coverage, original_rows=original_rows
-            ),
-        )
+        fitted = _fit_observed_block(rows[start:stop], config, policy, inactive)
+        if fitted is None:
+            yield _span(rows, start, stop, Direction.SIDEWAYS)
+        else:
+            yield start, fitted
 
 
 @dataclass(frozen=True, slots=True)
@@ -384,7 +421,7 @@ class _FittedInstrument:
     rows: tuple[Observation, ...]
     config: AnalysisConfig
     availability: ObservationAvailability
-    execution_aware: bool
+    policy: AutomaticPolicy
     blocks: tuple[DirectionSpan | tuple[int, _FittedBlock], ...]
 
     def spans(self, threshold: float | None = None) -> tuple[DirectionSpan, ...]:
@@ -401,10 +438,10 @@ class _FittedInstrument:
             start, fitted = block
             for left, right, direction in fitted.directions(profile):
                 intervals.append(_span(self.rows, start + left, start + right, direction))
-        if self.execution_aware and any(
+        if _execution_aware(self.policy) and any(
             i.direction in (Direction.GROWTH, Direction.DECLINE) for i in intervals
         ):
-            intervals = _plateaus(self.rows, intervals, profile)
+            intervals = _plateaus(self.rows, intervals, profile, self.policy)
         validate_interval_partition(intervals, self.rows, self.availability.blocks, profile)
         return tuple(intervals)
 
@@ -417,16 +454,8 @@ def _fit_instrument(
     if not is_exchange_direction_policy(policy):
         raise ValueError("Choose a supported retrospective direction policy")
     availability = observation_availability(rows, config)
-    execution_aware = policy in (
-        DIRECTION_POLICY_4_0,
-        DIRECTION_POLICY_4_1,
-        DIRECTION_POLICY_4_2,
-        DIRECTION_POLICY_4_3,
-        DIRECTION_POLICY_4_4,
-        DIRECTION_POLICY,
-    )
-    blocks = tuple(_fit_blocks(rows, config, policy, availability, execution_aware=execution_aware))
-    return _FittedInstrument(rows, config, availability, execution_aware, blocks)
+    blocks = tuple(_fit_blocks(rows, config, policy, availability))
+    return _FittedInstrument(rows, config, availability, policy, blocks)
 
 
 def _ordered_rows(experiment: AnnotationGrid) -> Iterator[tuple[Observation, ...]]:

@@ -143,7 +143,10 @@ evaluation does not affect the paired interval.
 ## Compare models
 
 Compare candidates on the same experiments, reference labels, analysis profile
-and aggregation. Exchange benchmarks use automatic direction labels. Controlled
+and aggregation. Check the saved reference digest when comparing runs across
+versions. For example, a stricter check on the trends beside a plateau can
+change the number of reference intervals even when prices and predictions
+stay the same. Exchange benchmarks use automatic direction labels. Controlled
 price paths can use their independently specified drift. Neither reference measures
 agreement with human annotators. [Observations and labels](models.md#observations-and-intervals)
 

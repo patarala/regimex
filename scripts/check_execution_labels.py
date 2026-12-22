@@ -2,7 +2,6 @@
 
 import argparse
 from pathlib import Path
-from typing import cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -11,16 +10,13 @@ from regimex.contracts import Observation
 from regimex.data_catalog import SnapshotGrid
 from regimex.directions import (
     DIRECTION_POLICY,
-    DIRECTION_POLICY_3_1,
-    DIRECTION_POLICY_4_0,
     DIRECTION_POLICY_4_1,
-    DIRECTION_POLICY_4_2,
-    DIRECTION_POLICY_4_3,
-    DIRECTION_POLICY_4_4,
+    PREVIOUS_DIRECTION_POLICY,
+    SAVED_DIRECTION_POLICIES,
     AnalysisConfig,
-    AutomaticPolicy,
     DirectionInterval,
     instrument_observations,
+    is_exchange_direction_policy,
     observation_blocks,
 )
 from regimex.exports import load_export_v2
@@ -31,18 +27,13 @@ from regimex.storage import json_bytes, write_new_file
 PROFILE = AnalysisConfig(version="2.2")
 CANDIDATES = ("execution-median", "persistence", "combined")
 ACTIVITY_CAPS = {"activity-20": 0.20, "activity-50": 0.50, "activity-80": 0.80}
-_VERSIONED_METHODS = (
-    DIRECTION_POLICY_3_1,
-    DIRECTION_POLICY_4_0,
-    DIRECTION_POLICY_4_1,
-    DIRECTION_POLICY_4_2,
-    DIRECTION_POLICY_4_3,
-    DIRECTION_POLICY_4_4,
-    DIRECTION_POLICY,
-)
 METHODS = (
     "current",
-    *_VERSIONED_METHODS,
+    *(
+        p
+        for p in SAVED_DIRECTION_POLICIES
+        if is_exchange_direction_policy(p) and p != PREVIOUS_DIRECTION_POLICY
+    ),
     "median9",
     *CANDIDATES,
     *ACTIVITY_CAPS,
@@ -95,8 +86,8 @@ def label_sequence(
         raise ValueError(f"Unknown label method {method!r}")
     if method == "current":
         return retrospective_intervals(rows, config)
-    if method in _VERSIONED_METHODS:
-        return retrospective_intervals(rows, config, cast(AutomaticPolicy, method))
+    if is_exchange_direction_policy(method):
+        return retrospective_intervals(rows, config, method)
     result = []
     for start, stop, status in observation_blocks(rows, config):
         if status != "observed":

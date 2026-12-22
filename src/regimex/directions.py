@@ -22,6 +22,7 @@ type AutomaticPolicy = Literal[
     "retrospective-directions/4.3",
     "retrospective-directions/4.4",
     "retrospective-directions/4.5",
+    "retrospective-directions/4.6",
 ]
 PREVIOUS_DIRECTION_POLICY: Literal["retrospective-directions/3.0"] = "retrospective-directions/3.0"
 DIRECTION_POLICY_3_1: Literal["retrospective-directions/3.1"] = "retrospective-directions/3.1"
@@ -30,7 +31,8 @@ DIRECTION_POLICY_4_1: Literal["retrospective-directions/4.1"] = "retrospective-d
 DIRECTION_POLICY_4_2: Literal["retrospective-directions/4.2"] = "retrospective-directions/4.2"
 DIRECTION_POLICY_4_3: Literal["retrospective-directions/4.3"] = "retrospective-directions/4.3"
 DIRECTION_POLICY_4_4: Literal["retrospective-directions/4.4"] = "retrospective-directions/4.4"
-DIRECTION_POLICY: Literal["retrospective-directions/4.5"] = "retrospective-directions/4.5"
+DIRECTION_POLICY_4_5: Literal["retrospective-directions/4.5"] = "retrospective-directions/4.5"
+DIRECTION_POLICY: Literal["retrospective-directions/4.6"] = "retrospective-directions/4.6"
 type MixedDirectionPolicy = Literal[
     "exchange-and-drift/1.0",
     "exchange-and-drift/1.1",
@@ -40,6 +42,7 @@ type MixedDirectionPolicy = Literal[
     "exchange-and-drift/2.3",
     "exchange-and-drift/2.4",
     "exchange-and-drift/2.5",
+    "exchange-and-drift/2.6",
 ]
 PREVIOUS_MIXED_DIRECTION_POLICY: Literal["exchange-and-drift/1.0"] = "exchange-and-drift/1.0"
 MIXED_DIRECTION_POLICY_1_1: Literal["exchange-and-drift/1.1"] = "exchange-and-drift/1.1"
@@ -48,7 +51,8 @@ MIXED_DIRECTION_POLICY_2_1: Literal["exchange-and-drift/2.1"] = "exchange-and-dr
 MIXED_DIRECTION_POLICY_2_2: Literal["exchange-and-drift/2.2"] = "exchange-and-drift/2.2"
 MIXED_DIRECTION_POLICY_2_3: Literal["exchange-and-drift/2.3"] = "exchange-and-drift/2.3"
 MIXED_DIRECTION_POLICY_2_4: Literal["exchange-and-drift/2.4"] = "exchange-and-drift/2.4"
-MIXED_DIRECTION_POLICY: Literal["exchange-and-drift/2.5"] = "exchange-and-drift/2.5"
+MIXED_DIRECTION_POLICY_2_5: Literal["exchange-and-drift/2.5"] = "exchange-and-drift/2.5"
+MIXED_DIRECTION_POLICY: Literal["exchange-and-drift/2.6"] = "exchange-and-drift/2.6"
 type ReferencePolicy = AutomaticPolicy | MixedDirectionPolicy
 _EXCHANGE_POLICIES = (
     PREVIOUS_DIRECTION_POLICY,
@@ -58,6 +62,7 @@ _EXCHANGE_POLICIES = (
     DIRECTION_POLICY_4_2,
     DIRECTION_POLICY_4_3,
     DIRECTION_POLICY_4_4,
+    DIRECTION_POLICY_4_5,
     DIRECTION_POLICY,
 )
 _MIXED_POLICIES = (
@@ -68,6 +73,7 @@ _MIXED_POLICIES = (
     MIXED_DIRECTION_POLICY_2_2,
     MIXED_DIRECTION_POLICY_2_3,
     MIXED_DIRECTION_POLICY_2_4,
+    MIXED_DIRECTION_POLICY_2_5,
     MIXED_DIRECTION_POLICY,
 )
 SAVED_DIRECTION_POLICIES = (*_EXCHANGE_POLICIES, *_MIXED_POLICIES)
@@ -101,7 +107,9 @@ def exchange_policy(policy: MixedDirectionPolicy) -> AutomaticPolicy:
         case "exchange-and-drift/2.4":
             return DIRECTION_POLICY_4_4
         case "exchange-and-drift/2.5":
-            return "retrospective-directions/4.5"
+            return DIRECTION_POLICY_4_5
+        case "exchange-and-drift/2.6":
+            return DIRECTION_POLICY
         case _:
             assert_never(policy)
 

@@ -15,6 +15,7 @@ from regimex.directions import (
     DIRECTION_POLICY_4_2,
     DIRECTION_POLICY_4_3,
     DIRECTION_POLICY_4_4,
+    DIRECTION_POLICY_4_5,
     PREVIOUS_DIRECTION_POLICY,
     AnalysisConfig,
     AutomaticPolicy,
@@ -56,7 +57,12 @@ def movement_threshold(config: AnalysisConfig, roundoff: float) -> float:
 
 
 def uses_local_returns(policy: AutomaticPolicy) -> bool:
-    return policy in (DIRECTION_POLICY_4_3, DIRECTION_POLICY_4_4, DIRECTION_POLICY)
+    return policy in (
+        DIRECTION_POLICY_4_3,
+        DIRECTION_POLICY_4_4,
+        DIRECTION_POLICY_4_5,
+        DIRECTION_POLICY,
+    )
 
 
 class _Moments(NamedTuple):
@@ -262,7 +268,10 @@ def trend_evidence(
         # A resolved slope can have tiny variance relative to the offset.
         variance_floor = 0.0
     primary = _describe(best, len(y), variance_floor, precise)
-    if policy not in (DIRECTION_POLICY_4_4, DIRECTION_POLICY) or best.residual() <= tolerance:
+    if (
+        policy not in (DIRECTION_POLICY_4_4, DIRECTION_POLICY_4_5, DIRECTION_POLICY)
+        or best.residual() <= tolerance
+    ):
         return TrendEvidence(primary)
 
     cuts = _extra_cuts(steps, y, noise_floor)
@@ -280,9 +289,10 @@ def trend_evidence(
                     # A stricter movement threshold may turn a trend into
                     # sideways. It must not put both opposing offsets back
                     # and reverse a slope confirmed on every price level.
-                    opposing = policy == DIRECTION_POLICY and _opposing_levels(
-                        y, left, right, fit.slope, noise_floor
-                    )
+                    opposing = policy in (
+                        DIRECTION_POLICY_4_5,
+                        DIRECTION_POLICY,
+                    ) and _opposing_levels(y, left, right, fit.slope, noise_floor)
                     return TrendEvidence(primary, fit, opposing)
             return TrendEvidence(fit)
     return TrendEvidence(primary)
