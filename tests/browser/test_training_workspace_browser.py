@@ -1818,23 +1818,124 @@ def test_training_bookmark_survives_an_interrupted_first_read(browser: Any, leav
         page.close()
 
 
-def test_training_metrics_retry_an_interrupted_read(browser: Any) -> None:
+def test_slow_training_metrics_leave_evaluation_polling_running(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.run["training"].pop("benchmark_selection_id")
+    evaluation = completed_run(EVALUATION_ID, "evaluation")
+    evaluation["job"]["state"] = "running"
+    api.actions.append(evaluation)
+    held: list[Any] = []
+    page = browser.new_page()
+    pause_workspace_clock(page)
+    page.route(ORIGIN + "/**", api.dispatch)
+    path = f"training-runs/{RUN_ID}"
+    page.route(f"**/{path}/metrics", lambda route: held.append(route))
+    try:
+        with page.expect_request(f"**/{path}/metrics"):
+            page.goto(f"{ORIGIN}/training/{RUN_ID}")
+        actions = page.locator("#training-actions")
+        expect(actions).to_contain_text("Running")
+        evaluation["job"]["state"] = "succeeded"
+        page.clock.fast_forward(TRAINING_POLL_MS)
+        expect(actions).to_contain_text("3 validation experiments")
+        publish = page.get_by_role("button", name="Use as default")
+        expect(publish).to_be_enabled()
+        publish.focus()
+        assert api.pages.count(path + "/actions") == 2
+        # The poll must neither restart the slow read nor invalidate its eventual response.
+        [request] = held
+        request.fulfill(json=api.metrics)
+        expect(page.locator("#training-score")).to_contain_text("0.72")
+        expect(publish).to_be_focused()
+        assert not api.posts
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("denied", ["", "/actions?*"], ids=["detail", "actions"])
+def test_access_loss_during_polling_discards_late_training_metrics(
+    browser: Any, denied: str
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.run["training"].pop("benchmark_selection_id")
+    evaluation = completed_run(EVALUATION_ID, "evaluation")
+    evaluation["job"]["state"] = "running"
+    api.actions.append(evaluation)
+    held: list[Any] = []
+    page = browser.new_page()
+    pause_workspace_clock(page)
+    # Simulate a transport that finishes delivering the old response despite cancellation.
+    page.add_init_script("""(() => {
+        const original = window.fetch;
+        window.fetch = (path, options) => {
+            if (String(path).endsWith("/metrics")) {
+                window.metricSignal = options.signal;
+                return original(path, {...options, signal: undefined});
+            }
+            return original(path, options);
+        };
+    })();""")
+    page.route(ORIGIN + "/**", api.dispatch)
+    path = f"**/training-runs/{RUN_ID}"
+    page.route(path + "/metrics", lambda route: held.append(route))
+    try:
+        with page.expect_request(path + "/metrics"):
+            page.goto(f"{ORIGIN}/training/{RUN_ID}")
+        expect(page.locator("#training-actions")).to_contain_text("Running")
+        page.route(
+            path + denied,
+            lambda route: route.fulfill(status=403, json={"error": {"message": "Access changed"}}),
+        )
+        page.clock.fast_forward(TRAINING_POLL_MS)
+        expect(page.locator("#training-notice")).to_have_text("Access changed")
+        expect(page.locator("#training-detail")).to_be_hidden()
+        assert page.evaluate("window.metricSignal.aborted")
+        with page.expect_request_finished(lambda request: request.url.endswith("/metrics")):
+            held.pop().fulfill(json=api.metrics)
+        expect(page.locator("#training-score")).to_have_text("")
+        assert page.locator("#training-metric-data").get_attribute("href") is None
+        assert not api.posts
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize(("status", "wait_ms"), [(408, TRAINING_POLL_MS), (503, 7000)])
+def test_training_metrics_retry_an_interrupted_read(
+    browser: Any, status: int, wait_ms: int
+) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
     page = browser.new_page()
     pause_workspace_clock(page)
     page.route(ORIGIN + "/**", api.dispatch)
+    path = f"training-runs/{RUN_ID}"
     page.route(
-        ORIGIN + f"/api/v1/training-runs/{RUN_ID}/metrics",
-        lambda route: route.fulfill(status=408, json={"error": {"message": "Request timeout"}}),
+        f"**/{path}/metrics",
+        lambda route: route.fulfill(
+            status=status,
+            headers={"Retry-After": "7"} if status == 503 else {},
+            json={"error": {"message": "Metrics interrupted."}},
+        ),
         times=1,
     )
     try:
         page.goto(ORIGIN + f"/training/{RUN_ID}")
-        expect(page.locator("#training-sync")).to_be_visible()
-        page.clock.fast_forward(TRAINING_POLL_MS)
-        expect(page.get_by_role("link", name="Download metric data")).to_be_visible()
+        notice = page.locator("#training-metric-error")
+        expect(notice).to_contain_text("Metrics interrupted.")
+        expect(page.get_by_role("button", name="Evaluate model")).to_be_enabled()
         expect(page.locator("#training-sync")).to_be_hidden()
+        reads = {
+            endpoint: api.pages.count(endpoint) for endpoint in (path, path + "/actions", "models")
+        }
+        page.clock.fast_forward(wait_ms - 1)
+        assert path + "/metrics" not in api.pages
+        page.clock.fast_forward(1)
+        expect(page.get_by_role("link", name="Download metric data")).to_be_visible()
+        expect(notice).to_be_hidden()
+        assert api.pages.count(path + "/metrics") == 1
+        assert all(api.pages.count(endpoint) == count for endpoint, count in reads.items())
         assert not api.posts
     finally:
         page.close()
@@ -2538,7 +2639,7 @@ def test_metrics_appear_when_training_finishes_and_seed_changes_stay_local(brows
         api.run["job"]["state"] = "succeeded"
         loss = page.get_by_role("img", name="Training loss by epoch")
         page.clock.fast_forward(TRAINING_POLL_MS)
-        expect(page.locator("#training-sync")).to_contain_text("Retrying automatically")
+        expect(page.locator("#training-metric-error")).to_contain_text("Retrying automatically")
         page.clock.fast_forward(TRAINING_POLL_MS)
         expect(loss).to_be_visible()
         expect(loss.locator("circle title")).to_have_text("Epoch 1: 0.56")

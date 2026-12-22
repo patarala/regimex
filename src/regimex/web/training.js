@@ -147,7 +147,7 @@ function withSavedChanges(row, known) {
 export function createTraining({session, navigate, deletion, onPublication}) {
   let opened = false, epoch = 0, selection = 0, listRequest = 0;
   let offset = 0, timer = null, busy = false, pollRevision = 0;
-  let run = null, evaluation = null, activeModel, metricsLoaded = false;
+  let run = null, evaluation = null, activeModel, chartRead = null;
   let pendingDownstream = false, retryDelay = 2500, target = null, openingRun = null;
   let renderedFacts = null;
   let renderedEvaluations = null;
@@ -247,7 +247,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     archive.showRun(null);
     activeModel = undefined;
     pendingDownstream = false;
-    metricsLoaded = false;
+    stopCompletedMetrics();
     progress.stop();
     metrics.reset();
     comparison.close();
@@ -260,9 +260,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     for (const id of ["training-state", "training-stage", "training-settings",
       "training-publication"]) $(id).textContent = "";
     $("training-detail-title").textContent = "Run";
-    $("training-metric-data").removeAttribute("href");
-    $("training-metric-data").removeAttribute("download");
-    $("training-metric-data").hidden = true;
+    hideMetricDownload();
     $("training-facts").replaceChildren();
     renderedFacts = null;
     renderedEvaluations = null;
@@ -572,7 +570,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     if (target?.startsWith("groups/")) return group?.refresh();
     if (run) {
       // Verified evidence can be attached after a run finishes.
-      if (run.job.state === "succeeded") metricsLoaded = false;
+      if (run.job.state === "succeeded") stopCompletedMetrics();
       return refresh(selection);
     }
     if (target && target !== "new") {
@@ -733,19 +731,74 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     return pendingDownstream;
   }
 
-  async function completedMetrics(valid) {
-    if (metricsLoaded) return;
-    const result = await session.json(route(run.run_id) + "/metrics");
-    if (!valid()) return;
-    if (result.model_version_id != null && result.model_version_id !== run.training.model_version_id)
-      throw new Error("The returned training metrics belong to a different model. Refresh this run.");
-    const policy = isImported(run) ? run.training.configuration?.training_policy : run.training.policy;
-    metrics.show(result.history, result, policy, run.training.architecture_id);
-    $("training-metric-data").href = route(run.run_id) + "/metrics";
-    $("training-metric-data").download = "training-" + run.run_id + "-metrics.json";
-    $("training-metric-data").hidden = false;
-    $("training-metric-error").hidden = true;
-    metricsLoaded = true;
+  function lostRunAccess(error) {
+    deselect();
+    // An action on the previous selection will skip its usual unlock.
+    if (busy) lock(false);
+    message(error.message, true);
+    void list();
+  }
+
+  function hideMetricDownload() {
+    const link = $("training-metric-data");
+    link.removeAttribute("href");
+    link.removeAttribute("download");
+    link.hidden = true;
+  }
+
+  function stopCompletedMetrics() {
+    if (!chartRead) return;
+    clearTimeout(chartRead.timer);
+    chartRead.request.abort();
+    chartRead = null;
+  }
+
+  // A verified history can take longer than several evaluation or publication polls.
+  // Keep one read (including retries) for this selection until an explicit refresh.
+  function completedMetrics(stamp) {
+    const id = run.run_id, model = run.training.model_version_id;
+    if (chartRead?.id === id && chartRead.model === model) return;
+    stopCompletedMetrics();
+    const account = session.epoch, path = route(id) + "/metrics";
+    const state = {id, model, request: new AbortController(), timer: null};
+    chartRead = state;
+    const valid = () => chartRead === state && selected(stamp) && session.epoch === account &&
+      !document.hidden && run?.run_id === id && run.job.state === "succeeded" &&
+      run.training.model_version_id === model;
+    let delay = 2500;
+
+    async function load() {
+      if (!valid()) return;
+      try {
+        const result = await session.json(path, {signal: state.request.signal});
+        if (!valid()) return;
+        if (result.model_version_id != null && result.model_version_id !== model)
+          throw new Error("The returned training metrics belong to a different model. Refresh this run.");
+        const policy = isImported(run) ? run.training.configuration?.training_policy : run.training.policy;
+        metrics.show(result.history, result, policy, run.training.architecture_id);
+        const link = $("training-metric-data");
+        link.href = path;
+        link.download = "training-" + id + "-metrics.json";
+        link.hidden = false;
+        $("training-metric-error").hidden = true;
+      } catch (error) {
+        if (!valid()) return;
+        if (error.status === 403) return lostRunAccess(error);
+        // An older run can outlive its metrics. Keep the rest of the run usable.
+        if (error.status === 404) {
+          metrics.clear();
+          hideMetricDownload();
+        }
+        const retry = isTransientRequestError(error);
+        const detail = retry ? automaticRetryMessage(error) : error.message;
+        message("Could not load training metrics. " + detail, !retry, $("training-metric-error"));
+        if (retry) {
+          state.timer = setTimeout(load, Math.max(delay, error.retryAfter || 0));
+          delay = Math.min(delay * 2, 30000);
+        }
+      }
+    }
+    void load();
   }
 
   function handleRunReadError(error, retry) {
@@ -768,17 +821,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     const before = run.job.state;
     try {
       if (fetchRun) {
-        let next;
-        try { next = await readRun(run.run_id); }
-        catch (error) {
-          if (valid() && (error.status === 404 || error.status === 403)) {
-            deselect();
-            message(error.message, true);
-            void list();
-            return;
-          }
-          throw error;
-        }
+        const next = await readRun(run.run_id);
         if (!valid()) return;
         if (next.name_revision > run.name_revision) applyName(run.run_id, next.display_name, next.name_revision);
         run = withSavedChanges(next, run);
@@ -795,23 +838,17 @@ export function createTraining({session, navigate, deletion, onPublication}) {
         if (run.job.state !== "succeeded") metrics.clear();
       }
       if (run.job.state === "succeeded") {
-        const [charts, actions] = await Promise.allSettled([completedMetrics(valid), downstream(valid)]);
-        if (!valid()) return;
-        if (actions.status === "rejected") throw actions.reason;
-        waiting = actions.value;
-        if (charts.status === "rejected") {
-          const error = charts.reason;
-          if (isTransientRequestError(error)) throw error;
-          setText($("training-metric-error"), "Could not load training metrics. " + error.message);
-          $("training-metric-error").hidden = false;
-        }
-      }
+        completedMetrics(stamp);
+        waiting = await downstream(valid);
+      } else stopCompletedMetrics();
       if (!valid()) return;
       $("training-sync").hidden = true;
       retryDelay = 2500;
       if (waiting) timer = setTimeout(() => refresh(stamp), 2500);
     } catch (error) {
-      if (valid()) handleRunReadError(error, () => refresh(stamp));
+      if (!valid()) return;
+      if (error.status === 403 || error.status === 404) return lostRunAccess(error);
+      handleRunReadError(error, () => refresh(stamp));
     }
   }
 
