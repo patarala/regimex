@@ -660,6 +660,7 @@ test("100 browser sessions each have an independent Plotly cache for their repor
   assert.equal(files.filter(name => name === "plotly.min.js").length, 100);
   assert.equal(metrics.get("workspace_first_preview_ms").length, 100);
   assert.equal(metrics.get("workspace_plotly_downloads").length, 100);
+  assert.equal(metrics.get("workspace_asset_requests").length, files.length);
   assert.equal(metrics.get("workspace_asset_bytes").reduce((a, b) => a + b), 37 * files.length);
   for (const [metric, count] of [["users_completed", 100], ["new_results_verified", 10], ["previews_verified", 110],
       ["visits_completed", 3000]]) {
