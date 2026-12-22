@@ -6,6 +6,17 @@ and the API contract version in `info.version`.
 Follow the [deployment procedure](deployment.md#upgrade-an-existing-deployment)
 for backups, migrations and worker restarts.
 
+## From 0.10.1 to 0.10.2
+
+[Update the API and analysis workers](deployment.md#update-individual-components)
+independently. No database migration or model conversion is needed. Prediction
+validation now checks copied Python objects as strictly as saved results.
+The JSON format is unchanged.
+
+After switching branches, run `uv sync --locked` with the extras you need.
+An editable installation reports the version of the active checkout even if
+its installed metadata still belongs to the previous branch.
+
 ## From 0.10.0 to 0.10.1
 
 [Update the admin workers](deployment.md#update-individual-components)

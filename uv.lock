@@ -890,7 +890,7 @@ wheels = [
 
 [[package]]
 name = "regimex"
-version = "0.10.1"
+version = "0.10.2"
 source = { editable = "." }
 default-groups = ["build", "dev"]
 dependencies = [
