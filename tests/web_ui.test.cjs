@@ -3782,18 +3782,22 @@ test("browsing a vanished model page locks submission and recovers the first pag
 
 test("final benchmark controls reject a mismatched reservation before offering a freeze", async () => {
   const nodes = new Map(), get = id => { if (!nodes.has(id)) nodes.set(id, new Element()); return nodes.get(id); };
-  const {createFinalBenchmark} = await loadWorkspace({document: {getElementById: get}, URLSearchParams}, "training-benchmark.js");
-  let benchmark = "other", reads = 0;
+  const {createFinalBenchmark} = await loadWorkspace({
+    document: {getElementById: get}, URLSearchParams, window: {confirm: () => false},
+  }, "training-benchmark.js");
+  let benchmark = "other", reads = 0, actions = 0;
   const final = createFinalBenchmark({session: {value: {principal: {owner_id: "owner"}}, json: async () => {
     reads++;
     return {binding: {benchmark_id: benchmark, owner_id: "owner", partition: "test"}, reservation: {benchmark_id: benchmark, selection_started_at: "2026-01-01"}};
-  }}, action() {}, refresh() {}});
+  }}, action() { actions++; }, refresh() {}});
   const run = {run_id: "test", training: {benchmark_selection_id: "required", model_version_id: "m"}};
   await final.show(run, null, () => true);
   assert.equal(get("training-final-next").textContent, "Reload benchmark");
   benchmark = "required";
   await final.show(run, null, () => true);
   assert.equal(get("training-final-next").textContent, "Freeze this model");
+  await get("training-final-next").onclick();
+  assert.equal(actions, 0, "dismissing the confirmation must not start a mutation or a refresh");
   await final.show(run, null, () => true);
   assert.equal(reads, 2);
   run.training.benchmark_selection_id = "next";

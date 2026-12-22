@@ -14,9 +14,11 @@ export function createFinalBenchmark({session, action, refresh}) {
     showTrainingActions($("training-final-actions"), [], session);
   }
 
-  function setStep(label, work) {
+  function setStep(label, work, confirmation) {
     button.textContent = label;
-    button.onclick = () => action(work);
+    button.onclick = () => {
+      if (!confirmation || window.confirm(confirmation)) return action(work);
+    };
     button.hidden = false;
   }
 
@@ -91,11 +93,10 @@ export function createFinalBenchmark({session, action, refresh}) {
       const endpoint = frozen ? "/open" : "/freeze";
       status.textContent = frozen ? "This model is frozen. Its test references are sealed." :
         "Test references are sealed. Freeze the model when selection is complete.";
+      const confirmation = frozen
+        ? "Open the held-out test for " + id + "? Its references cannot be sealed again."
+        : "Freeze " + model + " for " + id + "? This closes model selection for all runs using this benchmark.";
       setStep(frozen ? "Open held-out test" : "Freeze this model", async () => {
-        const confirmation = frozen
-          ? "Open the held-out test for " + id + "? Its references cannot be sealed again."
-          : "Freeze " + model + " for " + id + "? This closes model selection for all runs using this benchmark.";
-        if (!window.confirm(confirmation)) return;
         reservation = null;
         button.hidden = true;
         const view = await session.json(api + endpoint + query, {
@@ -105,7 +106,7 @@ export function createFinalBenchmark({session, action, refresh}) {
         checked(view);
         if (view.frozen_choice?.model_version_id !== model || (frozen && !view.reservation.opened_at))
           throw new Error("The service did not confirm the requested benchmark change. Reload its current state.");
-      });
+      }, confirmation);
     } else {
       status.textContent = "Model selection has not started for benchmark " + id + ".";
     }
