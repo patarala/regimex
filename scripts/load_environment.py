@@ -263,6 +263,7 @@ def disposable_services(
     *,
     users: Sequence[str] = (),
     api_processes: int = 1,
+    api_source: Path | None = None,
     http_concurrency_limit: int | None = None,
 ) -> Iterator[tuple[Environment, list[Path], Process]]:
     """Start an isolated PostgreSQL, API and analysis workers on loopback."""
@@ -355,6 +356,8 @@ def disposable_services(
             setup_log,
         )
         api_env = dict(env)
+        if api_source is not None:
+            api_env["PYTHONPATH"] = str(api_source)
         api_env["REGIMEX_API_PROCESSES"] = str(api_processes)
         if http_concurrency_limit is not None:
             api_env["REGIMEX_HTTP_CONCURRENCY_LIMIT"] = str(http_concurrency_limit)

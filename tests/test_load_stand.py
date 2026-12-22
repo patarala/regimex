@@ -22,6 +22,43 @@ def load_script_path(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
 
 
+@pytest.mark.parametrize("complete", [True, False])
+def test_workspace_bundles_only_the_disposable_api(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, complete: bool
+) -> None:
+    scripts = Path(__file__).parents[1] / "scripts"
+    build = runpy.run_path(str(scripts / "load_workspace.py"))["bundled_source"]
+    root = tmp_path / "checkout"
+    web = root / "src/regimex/web"
+    web.mkdir(parents=True)
+    (root / "pyproject.toml").write_text("version marker")
+    (web / "app.js").write_text("source")
+    (web / "ui.js").write_text("shared")
+    scratch = tmp_path / "private"
+    bundle = scratch / "web/bundle"
+    bundle.mkdir(parents=True)
+    (bundle / "app.js").write_text("built")
+    if complete:
+        (bundle / "analysis-workspace.js").write_text("analysis")
+    compile_web = Mock()
+    monkeypatch.setitem(build.__globals__, "ROOT", root)
+    monkeypatch.setitem(build.__globals__, "once", compile_web)
+    monkeypatch.setenv("REGIMEX_DATABASE_DSN", "unrelated")
+    if complete:
+        source = build(scratch, tmp_path)
+        assert (source.parent / "pyproject.toml").read_text() == "version marker"
+        assert (source / "regimex/web/app.js").read_text() == "built"
+        assert (source / "regimex/web/ui.js").read_text() == "shared"
+        assert (source / "regimex/web/analysis-workspace.js").read_text() == "analysis"
+    else:
+        with pytest.raises(RuntimeError, match="entry points"):
+            build(scratch, tmp_path)
+    command, env, _ = compile_web.call_args.args
+    assert command == ["sh", root / "scripts/build_web.sh", scratch / "web"]
+    assert "REGIMEX_DATABASE_DSN" not in env
+    assert (web / "app.js").read_text() == "source"
+
+
 def write_acceptances(path: Path, phase: str, identities: list[int], count: int) -> None:
     records = [{"phase": phase, "analysis_id": str(UUID(int=i))} for i in identities]
     (path / f"{phase}-console.log").write_text(

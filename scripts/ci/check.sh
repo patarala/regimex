@@ -102,10 +102,8 @@ case "${1:-}" in
         # targeted test can use the editable sources without running npm.
         if [ "$#" -eq 0 ]; then
             if [ "$suite" != backend ]; then
-                cp deploy/web/build.mjs deploy/web/package*.json "$work/"
-                npm ci --prefix "$work" --include=dev --omit=optional --ignore-scripts --no-audit --no-fund
-                node "$work/build.mjs" src/regimex/web "$work/bundle"
-                export REGIMEX_TEST_WEB_BUNDLE="$work/bundle"
+                sh scripts/build_web.sh "$work/web"
+                export REGIMEX_TEST_WEB_BUNDLE="$work/web/bundle"
             fi
             set -- --durations=15 --durations-min=1
             case "$suite" in

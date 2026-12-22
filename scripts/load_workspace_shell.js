@@ -7,6 +7,7 @@ import { sameMetadata } from "./load_checks.js";
 
 const [digests] = new SharedArray("installed shell digests", () => [JSON.parse(open(__ENV.REGIMEX_LOAD_ASSETS))]);
 const assetBytes = new Counter("workspace_asset_bytes");
+const assetRequests = new Counter("workspace_asset_requests");
 const plotlyDownloads = new Counter("workspace_plotly_downloads");
 const encodings = { "Accept-Encoding": "gzip" };
 const staticDependencies = /^\s*(?:import\s*|(?:import|export)\b[\w$\s{},*]+\bfrom\s*)["']\.\/([\w-]+\.js)["']/gm;
@@ -22,6 +23,7 @@ function checked(response, name, mime) {
   if (["index.html", "app.js", "app.css", "plotly.min.js"].includes(name) &&
       response.headers["Content-Encoding"] !== "gzip") fail(`Expected gzip for ${name}`);
   assetBytes.add(length);
+  assetRequests.add(1);
 }
 
 // Load static imports by dependency level. A real navigation loads the Analyses

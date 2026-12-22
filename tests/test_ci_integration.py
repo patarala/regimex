@@ -76,7 +76,10 @@ def test_ci_uses_complementary_directories_with_real_storage(tmp_path: Path, sui
         assert "mypy" in commands and commands.count("--collect-only") == 3
 
 
-@pytest.mark.parametrize(("suite", "failure"), [("browser", "playwright"), ("backend", "mypy")])
+@pytest.mark.parametrize(
+    ("suite", "failure"),
+    [("browser", "playwright"), ("browser", "ci"), ("backend", "mypy")],
+)
 def test_ci_cannot_pass_after_a_failed_prerequisite(
     tmp_path: Path, suite: str, failure: str
 ) -> None:

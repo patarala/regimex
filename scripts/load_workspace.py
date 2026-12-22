@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 import time
 from collections import Counter
@@ -25,6 +26,7 @@ from load_environment import (
     installation_config,
     launch,
     loopback_request,
+    once,
     save,
     versions,
 )
@@ -38,6 +40,7 @@ class WorkspacePlan(Installation):
     workers: int
     api_processes: int
     reload_api: bool
+    bundle_web: bool
     duration_seconds: int
     cpu_ids: list[int]
     client_cpu_ids: list[int]
@@ -294,15 +297,40 @@ def api_process_counts(
     return dict(sorted(visits.items()))
 
 
+def bundled_source(scratch: Path, out: Path) -> Path:
+    """Overlay the same JS as the image without changing the editable installation."""
+    build = scratch / "web"
+    once(["sh", ROOT / "scripts/build_web.sh", build], clean_env(), out / "web-build.log")
+    bundle = build / "bundle"
+    if not (bundle / "app.js").is_file() or not (bundle / "analysis-workspace.js").is_file():
+        raise RuntimeError("The web build did not produce both workspace entry points")
+
+    source = scratch / "src"
+    package = source / "regimex"
+    shutil.copyfile(ROOT / "pyproject.toml", scratch / "pyproject.toml")
+    shutil.copytree(
+        ROOT / "src/regimex", package, ignore=shutil.ignore_patterns("__pycache__", "*.pyc")
+    )
+    for entry in bundle.glob("*.js"):
+        shutil.copyfile(entry, package / "web" / entry.name)
+    return source
+
+
 def run_visits(
     out: Path, scratch: Path, config: WorkspacePlan, runtime: PlotRuntime
 ) -> tuple[Path, int, ApiReload | None]:
     users, duration = config["users"], config["duration_seconds"]
+    source = bundled_source(scratch, out) if config["bundle_web"] else ROOT / "src"
     with disposable_services(
-        config, scratch, out, config["workers"], api_processes=config["api_processes"]
+        config,
+        scratch,
+        out,
+        config["workers"],
+        api_processes=config["api_processes"],
+        api_source=source,
     ) as (env, _, api):
         sessions = prepare_users(users, env, scratch, out)
-        assets = ROOT / "src/regimex/web"
+        assets = source / "regimex/web"
         digests = {
             file.name: hashlib.sha256(file.read_bytes()).hexdigest()
             for file in assets.iterdir()
@@ -385,6 +413,9 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--api-processes", type=int, default=1, help="API processes on one port")
     parser.add_argument(
+        "--bundle-web", action="store_true", help="build and serve the container browser modules"
+    )
+    parser.add_argument(
         "--reload-api", action="store_true", help="replace API processes during active browsing"
     )
     parser.add_argument(
@@ -424,6 +455,7 @@ def main() -> None:
         "workers": args.workers,
         "api_processes": args.api_processes,
         "reload_api": args.reload_api,
+        "bundle_web": args.bundle_web,
         "cpu_ids": sorted(os.sched_getaffinity(0)),
         "client_cpu_ids": client_cpus,
     }

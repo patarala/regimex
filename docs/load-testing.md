@@ -18,6 +18,12 @@ sh scripts/load_test.sh --workspace --users 100 --duration-seconds 120 \
   --bundle release/models/tcn
 ```
 
+Add `--bundle-web` to measure the browser modules shipped in the container.
+This needs Node.js 24 and npm. The driver installs the locked build tools and
+overlays the compiled modules in a temporary copy before starting the API.
+The default serves the source modules directly. Check `bundle_web` in
+`run.json` when comparing runs. Both modes use the same latency thresholds.
+
 Each user signs in to a distinct account, uploads the same 256-step,
 two-instrument experiment and submits an analysis. The two workers finish
 these jobs before timing starts. k6 reads one prepared JSON result as the
@@ -48,7 +54,8 @@ the completed jobs.
 `workspace_plotly_downloads` must match the user count.
 `workspace_first_preview_ms` measures the time from the first preview request
 through verification of its HTML, data and library. It excludes browser
-rendering. `workspace_asset_bytes` sums the encoded body lengths of the
+rendering. `workspace_asset_requests` counts verified asset downloads.
+`workspace_asset_bytes` sums the encoded body lengths of the
 workspace HTML, CSS, JavaScript and one Plotly download per user. It excludes
 HTTP headers, API results and report previews.
 
