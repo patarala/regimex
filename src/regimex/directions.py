@@ -2,10 +2,11 @@
 
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from itertools import pairwise
 from types import MappingProxyType
-from typing import Annotated, Final, Literal, NamedTuple, Protocol, Self, TypeIs, assert_never
+from typing import Annotated, Final, Literal, NamedTuple, Protocol, Self, TypeIs
 
 from pydantic import Field, JsonValue, model_validator
 
@@ -24,15 +25,15 @@ type AutomaticPolicy = Literal[
     "retrospective-directions/4.5",
     "retrospective-directions/4.6",
 ]
-PREVIOUS_DIRECTION_POLICY: Literal["retrospective-directions/3.0"] = "retrospective-directions/3.0"
-DIRECTION_POLICY_3_1: Literal["retrospective-directions/3.1"] = "retrospective-directions/3.1"
-DIRECTION_POLICY_4_0: Literal["retrospective-directions/4.0"] = "retrospective-directions/4.0"
-DIRECTION_POLICY_4_1: Literal["retrospective-directions/4.1"] = "retrospective-directions/4.1"
-DIRECTION_POLICY_4_2: Literal["retrospective-directions/4.2"] = "retrospective-directions/4.2"
-DIRECTION_POLICY_4_3: Literal["retrospective-directions/4.3"] = "retrospective-directions/4.3"
-DIRECTION_POLICY_4_4: Literal["retrospective-directions/4.4"] = "retrospective-directions/4.4"
-DIRECTION_POLICY_4_5: Literal["retrospective-directions/4.5"] = "retrospective-directions/4.5"
-DIRECTION_POLICY: Literal["retrospective-directions/4.6"] = "retrospective-directions/4.6"
+PREVIOUS_DIRECTION_POLICY: Final = "retrospective-directions/3.0"
+DIRECTION_POLICY_3_1: Final = "retrospective-directions/3.1"
+DIRECTION_POLICY_4_0: Final = "retrospective-directions/4.0"
+DIRECTION_POLICY_4_1: Final = "retrospective-directions/4.1"
+DIRECTION_POLICY_4_2: Final = "retrospective-directions/4.2"
+DIRECTION_POLICY_4_3: Final = "retrospective-directions/4.3"
+DIRECTION_POLICY_4_4: Final = "retrospective-directions/4.4"
+DIRECTION_POLICY_4_5: Final = "retrospective-directions/4.5"
+DIRECTION_POLICY: Final = "retrospective-directions/4.6"
 type MixedDirectionPolicy = Literal[
     "exchange-and-drift/1.0",
     "exchange-and-drift/1.1",
@@ -44,39 +45,72 @@ type MixedDirectionPolicy = Literal[
     "exchange-and-drift/2.5",
     "exchange-and-drift/2.6",
 ]
-PREVIOUS_MIXED_DIRECTION_POLICY: Literal["exchange-and-drift/1.0"] = "exchange-and-drift/1.0"
-MIXED_DIRECTION_POLICY_1_1: Literal["exchange-and-drift/1.1"] = "exchange-and-drift/1.1"
-MIXED_DIRECTION_POLICY_2_0: Literal["exchange-and-drift/2.0"] = "exchange-and-drift/2.0"
-MIXED_DIRECTION_POLICY_2_1: Literal["exchange-and-drift/2.1"] = "exchange-and-drift/2.1"
-MIXED_DIRECTION_POLICY_2_2: Literal["exchange-and-drift/2.2"] = "exchange-and-drift/2.2"
-MIXED_DIRECTION_POLICY_2_3: Literal["exchange-and-drift/2.3"] = "exchange-and-drift/2.3"
-MIXED_DIRECTION_POLICY_2_4: Literal["exchange-and-drift/2.4"] = "exchange-and-drift/2.4"
-MIXED_DIRECTION_POLICY_2_5: Literal["exchange-and-drift/2.5"] = "exchange-and-drift/2.5"
-MIXED_DIRECTION_POLICY: Literal["exchange-and-drift/2.6"] = "exchange-and-drift/2.6"
+PREVIOUS_MIXED_DIRECTION_POLICY: Final = "exchange-and-drift/1.0"
+MIXED_DIRECTION_POLICY_1_1: Final = "exchange-and-drift/1.1"
+MIXED_DIRECTION_POLICY_2_0: Final = "exchange-and-drift/2.0"
+MIXED_DIRECTION_POLICY_2_1: Final = "exchange-and-drift/2.1"
+MIXED_DIRECTION_POLICY_2_2: Final = "exchange-and-drift/2.2"
+MIXED_DIRECTION_POLICY_2_3: Final = "exchange-and-drift/2.3"
+MIXED_DIRECTION_POLICY_2_4: Final = "exchange-and-drift/2.4"
+MIXED_DIRECTION_POLICY_2_5: Final = "exchange-and-drift/2.5"
+MIXED_DIRECTION_POLICY: Final = "exchange-and-drift/2.6"
 type ReferencePolicy = AutomaticPolicy | MixedDirectionPolicy
-_EXCHANGE_POLICIES = (
-    PREVIOUS_DIRECTION_POLICY,
-    DIRECTION_POLICY_3_1,
-    DIRECTION_POLICY_4_0,
-    DIRECTION_POLICY_4_1,
-    DIRECTION_POLICY_4_2,
-    DIRECTION_POLICY_4_3,
-    DIRECTION_POLICY_4_4,
-    DIRECTION_POLICY_4_5,
-    DIRECTION_POLICY,
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DirectionRules:
+    """Numerical and segmentation choices pinned by an exchange reference."""
+
+    stable_returns: bool = False
+    execution_aware: bool = False
+    filter_isolated_prints: bool = False
+    penalize_offset: bool = False
+    local_returns: bool = False
+    extra_offsets: bool = False
+    opposing_levels: bool = False
+    verify_pause_flanks: bool = False
+
+
+def _direction_rules() -> MappingProxyType[AutomaticPolicy, DirectionRules]:
+    v30 = DirectionRules()
+    v31 = replace(v30, stable_returns=True)
+    v40 = replace(v31, execution_aware=True)
+    v41 = replace(v40, filter_isolated_prints=True)
+    v42 = replace(v41, penalize_offset=True)
+    v43 = replace(v42, local_returns=True)
+    v44 = replace(v43, extra_offsets=True)
+    v45 = replace(v44, opposing_levels=True)
+    v46 = replace(v45, verify_pause_flanks=True)
+    return MappingProxyType(
+        {
+            PREVIOUS_DIRECTION_POLICY: v30,
+            DIRECTION_POLICY_3_1: v31,
+            DIRECTION_POLICY_4_0: v40,
+            DIRECTION_POLICY_4_1: v41,
+            DIRECTION_POLICY_4_2: v42,
+            DIRECTION_POLICY_4_3: v43,
+            DIRECTION_POLICY_4_4: v44,
+            DIRECTION_POLICY_4_5: v45,
+            DIRECTION_POLICY: v46,
+        }
+    )
+
+
+DIRECTION_RULES = _direction_rules()
+_MIXED_EXCHANGE: MappingProxyType[MixedDirectionPolicy, AutomaticPolicy] = MappingProxyType(
+    {
+        PREVIOUS_MIXED_DIRECTION_POLICY: DIRECTION_POLICY_3_1,
+        MIXED_DIRECTION_POLICY_1_1: DIRECTION_POLICY_3_1,
+        MIXED_DIRECTION_POLICY_2_0: DIRECTION_POLICY_4_0,
+        MIXED_DIRECTION_POLICY_2_1: DIRECTION_POLICY_4_1,
+        MIXED_DIRECTION_POLICY_2_2: DIRECTION_POLICY_4_2,
+        MIXED_DIRECTION_POLICY_2_3: DIRECTION_POLICY_4_3,
+        MIXED_DIRECTION_POLICY_2_4: DIRECTION_POLICY_4_4,
+        MIXED_DIRECTION_POLICY_2_5: DIRECTION_POLICY_4_5,
+        MIXED_DIRECTION_POLICY: DIRECTION_POLICY,
+    }
 )
-_MIXED_POLICIES = (
-    PREVIOUS_MIXED_DIRECTION_POLICY,
-    MIXED_DIRECTION_POLICY_1_1,
-    MIXED_DIRECTION_POLICY_2_0,
-    MIXED_DIRECTION_POLICY_2_1,
-    MIXED_DIRECTION_POLICY_2_2,
-    MIXED_DIRECTION_POLICY_2_3,
-    MIXED_DIRECTION_POLICY_2_4,
-    MIXED_DIRECTION_POLICY_2_5,
-    MIXED_DIRECTION_POLICY,
-)
-SAVED_DIRECTION_POLICIES = (*_EXCHANGE_POLICIES, *_MIXED_POLICIES)
+SAVED_DIRECTION_POLICIES = (*DIRECTION_RULES, *_MIXED_EXCHANGE)
 type TrainingProfileId = Literal["direction-32/2.2", "direction-32/2.3"]
 DEFAULT_ANALYSIS_PROFILE: Final = "direction-32/2.2"
 DECODER_VERSION = "duration-viterbi/1.0"
@@ -84,34 +118,16 @@ EXACT_DECODER_VERSION = "duration-viterbi/1.1"
 
 
 def is_exchange_direction_policy(value: str) -> TypeIs[AutomaticPolicy]:
-    return value in _EXCHANGE_POLICIES
+    return value in DIRECTION_RULES
 
 
 def is_mixed_direction_policy(value: str) -> TypeIs[MixedDirectionPolicy]:
-    return value in _MIXED_POLICIES
+    return value in _MIXED_EXCHANGE
 
 
 def exchange_policy(policy: MixedDirectionPolicy) -> AutomaticPolicy:
     """The exchange component is part of the saved mixed policy, including on retries."""
-    match policy:
-        case "exchange-and-drift/1.0" | "exchange-and-drift/1.1":
-            return DIRECTION_POLICY_3_1
-        case "exchange-and-drift/2.0":
-            return DIRECTION_POLICY_4_0
-        case "exchange-and-drift/2.1":
-            return DIRECTION_POLICY_4_1
-        case "exchange-and-drift/2.2":
-            return DIRECTION_POLICY_4_2
-        case "exchange-and-drift/2.3":
-            return DIRECTION_POLICY_4_3
-        case "exchange-and-drift/2.4":
-            return DIRECTION_POLICY_4_4
-        case "exchange-and-drift/2.5":
-            return DIRECTION_POLICY_4_5
-        case "exchange-and-drift/2.6":
-            return DIRECTION_POLICY
-        case _:
-            assert_never(policy)
+    return _MIXED_EXCHANGE[policy]
 
 
 class AnnotationGrid(Protocol):
@@ -263,7 +279,8 @@ def summarize_interval(
     """Summarize an interval in a complete, step-ordered instrument sequence."""
     if not 0 <= start < stop <= len(observations):
         raise ValueError("invalid interval bounds")
-    log_return = _log_return_v3_0 if policy == PREVIOUS_DIRECTION_POLICY else log_price_return
+    stable = DIRECTION_RULES[policy].stable_returns
+    log_return = log_price_return if stable else _log_return_v3_0
     first_price = last_price = previous_price = None
     first_step = last_step = None
     known_prices = known_counts = trades = active = run = longest = 0
@@ -297,9 +314,9 @@ def summarize_interval(
     change = None
     if known_prices >= 2 and first_price is not None and last_price is not None:
         change = (
-            100 * (last_price / first_price - 1)
-            if policy == PREVIOUS_DIRECTION_POLICY
-            else 100 * ((last_price - first_price) / first_price)
+            100 * ((last_price - first_price) / first_price)
+            if stable
+            else 100 * (last_price / first_price - 1)
         )
     try:
         volume = math.fsum(volumes) if volumes else None

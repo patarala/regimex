@@ -16,9 +16,7 @@ from regimex.directions import (
 )
 from regimex.directions import (
     DIRECTION_POLICY,
-    DIRECTION_POLICY_3_1,
-    DIRECTION_POLICY_4_0,
-    PREVIOUS_DIRECTION_POLICY,
+    DIRECTION_RULES,
     AnalysisConfig,
     AnnotationGrid,
     AutomaticPolicy,
@@ -38,7 +36,7 @@ from regimex.directions import (
 from regimex.duration_decoder import decode_block
 from regimex.observation_availability import known_no_executions
 from regimex.probabilities import validated_scores
-from regimex.trend_fit import TrendEvidence, movement_threshold, trend_evidence, uses_local_returns
+from regimex.trend_fit import TrendEvidence, movement_threshold, trend_evidence
 from regimex.trend_partition import partition_trend
 
 
@@ -100,9 +98,10 @@ class _FittedBlock:
 
     def directions(self, config: AnalysisConfig) -> list[tuple[int, int, Direction]]:
         groups: list[_FittedRun] = []
+        precise = DIRECTION_RULES[self.policy].local_returns
         for start, stop, evidence in self.pieces:
             fit = evidence.select(config)
-            sign = fit.sign(config.minimum_directional_fit, self.policy)
+            sign = fit.sign(config.minimum_directional_fit, precise=precise)
             span = fit.support_span if self.execution_aware else stop - start - 1
             movement = fit.slope * span if sign else 0.0
             roundoff = fit.slope_roundoff * span
@@ -226,7 +225,7 @@ def _plateaus(
 
     # A proposal on an inclusive movement threshold must reach the final refit.
     # Earlier annotations and report markers compare the unrounded threshold.
-    verify_flanks = policy == DIRECTION_POLICY
+    verify_flanks = DIRECTION_RULES[policy].verify_pause_flanks
     scan = scan_validated_trends(
         rows,
         intervals,
@@ -339,10 +338,6 @@ def _has_two_price_changes(rows: tuple[Observation, ...], measured: NDArray[np.b
     return False
 
 
-def _execution_aware(policy: AutomaticPolicy) -> bool:
-    return policy not in (PREVIOUS_DIRECTION_POLICY, DIRECTION_POLICY_3_1)
-
-
 def _fit_observed_block(
     block: tuple[Observation, ...],
     config: AnalysisConfig,
@@ -352,8 +347,9 @@ def _fit_observed_block(
     fixed_span: bool = False,
 ) -> _FittedBlock | None:
     """Fit an available interval or return None for insufficient trend evidence."""
-    values = _log_prices(block, config, measured_origin=uses_local_returns(policy))
-    if not _execution_aware(policy):
+    rules = DIRECTION_RULES[policy]
+    values = _log_prices(block, config, measured_origin=rules.local_returns)
+    if not rules.execution_aware:
         return fit_price_block(values, config, policy)
 
     # A carried close is a known price but gives no new evidence about a slope.
@@ -364,15 +360,15 @@ def _fit_observed_block(
         values[no_executions] = np.nan
     measured = np.isfinite(values)
     if np.count_nonzero(measured) < config.minimum_observations or (
-        uses_local_returns(policy) and not _has_two_price_changes(block, measured)
+        rules.local_returns and not _has_two_price_changes(block, measured)
     ):
         return None
 
     original_rows = None
-    if policy != DIRECTION_POLICY_4_0:
+    if rules.filter_isolated_prints:
         filtered = _fit_prices_without_isolated_prints(values, config)
         # Never reintroduce a removed print during the final refit.
-        if uses_local_returns(policy) and filtered is values:
+        if rules.local_returns and filtered is values:
             original_rows = block
         values = filtered
     if fixed_span:
@@ -393,7 +389,7 @@ def _fit_blocks(
 ) -> Iterator[DirectionSpan | tuple[int, _FittedBlock]]:
     no_executions = (
         np.frombuffer(availability.no_executions, dtype=np.bool_)
-        if _execution_aware(policy) and availability.no_executions is not None
+        if DIRECTION_RULES[policy].execution_aware and availability.no_executions is not None
         else None
     )
     for start, stop, status in availability.blocks:
@@ -438,7 +434,7 @@ class _FittedInstrument:
             start, fitted = block
             for left, right, direction in fitted.directions(profile):
                 intervals.append(_span(self.rows, start + left, start + right, direction))
-        if _execution_aware(self.policy) and any(
+        if DIRECTION_RULES[self.policy].execution_aware and any(
             i.direction in (Direction.GROWTH, Direction.DECLINE) for i in intervals
         ):
             intervals = _plateaus(self.rows, intervals, profile, self.policy)
