@@ -73,7 +73,7 @@ def features(inputs, native_preprocessor):
     extras = np.concatenate(
         [
             local_pause_features(
-                log_price_channels(rows, legacy_prices=layout.uses_log_differences)[:, 0]
+                log_price_channels(rows, price_transform=layout.price_transform)[:, 0]
             )
             for rows in inputs.observations
         ]

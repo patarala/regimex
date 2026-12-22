@@ -4,6 +4,7 @@ from enum import Enum
 from math import prod
 from typing import TYPE_CHECKING, Self
 
+from regimex.backends.price_layout import PriceTransform
 from regimex.directions import DIRECTION_NAMES
 
 if TYPE_CHECKING:
@@ -53,8 +54,10 @@ class TemporalLayout(Enum):
         raise ValueError("TCN bundle configuration and manifest disagree on the feature version")
 
     @property
-    def uses_log_differences(self) -> bool:
-        return self in (self.PREFIX_MOMENTS, self.CENTERED_REGRESSION)
+    def price_transform(self) -> PriceTransform:
+        if self is self.STABLE_LOG_RATIOS:
+            return PriceTransform.STABLE_RATIOS
+        return PriceTransform.LOG_DIFFERENCES
 
 
 def feature_names(side_slopes: bool) -> tuple[str, ...]:

@@ -143,9 +143,9 @@ def _feature_inputs(
     values = np.empty((int(offsets[-1]), len(feature_names(side_slopes))), dtype=np.float32)
     for index, rows in enumerate(sequences):
         values[offsets[index] : offsets[index + 1]] = temporal_price_features(
-            log_price_channels(rows, legacy_prices=layout.uses_log_differences),
+            log_price_channels(rows, price_transform=layout.price_transform),
             side_slopes=side_slopes,
-            legacy_regression=layout is TemporalLayout.PREFIX_MOMENTS,
+            layout=layout,
         )
         if check_budget is not None:
             check_budget()

@@ -85,7 +85,7 @@ def _price_context(
     return result
 
 
-def _legacy_contexts(price: DoubleArray, side_slopes: bool) -> list[DoubleArray]:
+def _prefix_contexts(price: DoubleArray, side_slopes: bool) -> list[DoubleArray]:
     prefix = _context_prefix(price)
     positions = np.arange(len(price), dtype=np.int64)
     # Before each boundary, the count indexes the next observed price in the packed array.
@@ -140,7 +140,7 @@ class _WindowMoments:
         )
 
 
-def _contexts(price: DoubleArray, side_slopes: bool) -> list[DoubleArray]:
+def _centered_contexts(price: DoubleArray, side_slopes: bool) -> list[DoubleArray]:
     # All feature windows have power-of-two widths. Padding with zero-weight steps
     # lets the same merges handle instrument edges and missing prices.
     pad = max(CONTEXT_SIZES) // 2
@@ -201,9 +201,14 @@ def _contexts(price: DoubleArray, side_slopes: bool) -> list[DoubleArray]:
 
 
 def temporal_price_features(
-    channels: FloatArray, *, side_slopes: bool, legacy_regression: bool = False
+    channels: FloatArray,
+    *,
+    side_slopes: bool,
+    layout: TemporalLayout = TemporalLayout.STABLE_LOG_RATIOS,
 ) -> FloatArray:
     """Price context for one completed instrument, including centered windows."""
+    if not isinstance(layout, TemporalLayout):
+        raise ValueError("Invalid temporal feature layout")
     price, returns = channels.astype(np.float64).T
     observed = np.isfinite(price)
     if not observed.any() and np.isnan(channels).all():
@@ -221,6 +226,7 @@ def temporal_price_features(
         deviation = float(price[observed].std())
         standardized[observed] = (price[observed] - price[observed].mean()) / max(deviation, 0.001)
         scale[:] = np.log1p(deviation / 0.001)
+    contexts = _prefix_contexts if layout is TemporalLayout.PREFIX_MOMENTS else _centered_contexts
     result = np.column_stack(
         (
             np.arcsinh(price / 0.01),
@@ -228,7 +234,7 @@ def temporal_price_features(
             np.arcsinh(np.abs(returns) / 0.001),
             standardized,
             scale,
-            *(_legacy_contexts if legacy_regression else _contexts)(price, side_slopes),
+            *contexts(price, side_slopes),
         )
     )
     if np.isinf(result).any():

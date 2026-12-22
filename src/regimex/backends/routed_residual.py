@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 from torch import Tensor, nn
 
 from regimex.backends.multiscale_segments import PartitionPolicy, profile_partition
+from regimex.backends.price_layout import PriceTransform
 from regimex.backends.price_segments import (
     PriceBlock,
     block_noise,
@@ -217,7 +218,7 @@ def residual_features(
     features[:, :_CLASSES] = log_odds.clip(-10, 10)
     if price_series is None:
         price_series = observed_prices(rows, analysis)
-    for block in checked_price_blocks(price_series, legacy_prices=False):
+    for block in checked_price_blocks(price_series, price_transform=PriceTransform.STABLE_RATIOS):
         span = slice(block.start, block.start + len(block.prices))
         no_executions = block.no_executions
         if no_executions is None:

@@ -34,6 +34,7 @@ def test_residual_features_preserve_the_original_grid_and_execution_mask() -> No
 def test_residual_blocks_require_the_same_log_ratios_as_direct_extraction() -> None:
     from test_segmentation import experiment
 
+    from regimex.backends.price_layout import PriceTransform
     from regimex.backends.price_segments import observed_prices
     from regimex.backends.routed_residual import residual_features
     from regimex.directions import AnalysisConfig
@@ -51,7 +52,9 @@ def test_residual_blocks_require_the_same_log_ratios_as_direct_extraction() -> N
             rows,
             probabilities,
             config,
-            price_series=observed_prices(rows, config, legacy_prices=True),
+            price_series=observed_prices(
+                rows, config, price_transform=PriceTransform.CENTERED_LOG_DIFFERENCES
+            ),
         )
 
 

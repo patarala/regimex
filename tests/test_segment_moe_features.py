@@ -109,6 +109,7 @@ def test_serialized_and_typed_feature_versions_select_the_same_layout() -> None:
 def test_prepared_blocks_must_use_the_fitted_log_price_calculation() -> None:
     from test_segmentation import experiment
 
+    from regimex.backends.price_layout import PriceTransform
     from regimex.backends.price_segments import observed_prices
     from regimex.backends.segment_moe_features import (
         SegmentFeatureVersion,
@@ -121,7 +122,9 @@ def test_prepared_blocks_must_use_the_fitted_log_price_calculation() -> None:
     rows = experiment([100 * (1 + 1e-14 * i) for i in range(48)]).observations
     config = AnalysisConfig()
     current = tuple(observed_prices(rows, config))
-    legacy = tuple(observed_prices(rows, config, legacy_prices=True))
+    legacy = tuple(
+        observed_prices(rows, config, price_transform=PriceTransform.CENTERED_LOG_DIFFERENCES)
+    )
     assert not np.array_equal(current[0].prices, legacy[0].prices)
     for version in SegmentFeatureVersion:
         old = version in ("segment-moe/1.0", "segment-moe/1.1", "segment-moe/1.2")

@@ -56,6 +56,7 @@ def test_returns_do_not_bridge_missing_observations() -> None:
 def test_price_features_retain_representable_changes_at_large_price_levels() -> None:
     from test_segmentation import experiment
 
+    from regimex.backends.price_layout import PriceTransform
     from regimex.backends.price_segments import price_blocks
     from regimex.directions import AnalysisConfig
     from regimex.features import log_price_channels
@@ -68,8 +69,10 @@ def test_price_features_retain_representable_changes_at_large_price_levels() -> 
     np.testing.assert_allclose(channels[1:4, 1], [up, down, 0], atol=0, rtol=1e-7)
     ((_, levels, _, _),) = price_blocks(rows, AnalysisConfig())
     np.testing.assert_array_equal(levels[:4], [0, up, 0, 0])
-    assert not log_price_channels(rows, legacy_prices=True)[1:].any()
-    ((_, old_levels, _, _),) = price_blocks(rows, AnalysisConfig(), legacy_prices=True)
+    assert not log_price_channels(rows, price_transform=PriceTransform.LOG_DIFFERENCES)[1:].any()
+    ((_, old_levels, _, _),) = price_blocks(
+        rows, AnalysisConfig(), price_transform=PriceTransform.CENTERED_LOG_DIFFERENCES
+    )
     assert not old_levels.any()
 
     # A tick is still visible in the segment coordinates after a twofold price change.
@@ -80,6 +83,26 @@ def test_price_features_retain_representable_changes_at_large_price_levels() -> 
     extreme = log_price_channels((row(0, 5e-324), row(1, 1e308), row(2, 5e-324)))
     expected = np.log(1e308) - np.log(5e-324)
     np.testing.assert_allclose(extreme[1:, 1], [expected, -expected], rtol=1e-7)
+
+
+def test_observation_and_segment_layouts_difference_prices_in_the_recorded_order() -> None:
+    from regimex.backends.price_layout import PriceTransform
+    from regimex.features import price_path
+
+    # Subtracting a distant origin before differencing erases the final small move.
+    raw = np.array([np.nan, 1e100, 2.0, 2.000000000000001])
+    levels, changes = price_path(raw, PriceTransform.LOG_DIFFERENCES)
+    scalar_logs = np.array([np.log(price) for price in raw])
+    np.testing.assert_array_equal(levels, scalar_logs - scalar_logs[1])
+    np.testing.assert_array_equal(changes, np.diff(scalar_logs))
+    assert changes[-1] > 0
+
+    levels, changes = price_path(raw, PriceTransform.CENTERED_LOG_DIFFERENCES)
+    centered = np.log(raw)
+    centered -= centered[1]
+    np.testing.assert_array_equal(levels, centered)
+    np.testing.assert_array_equal(changes, np.diff(centered))
+    assert changes[-1] == 0
 
 
 def test_large_finite_observations_do_not_overflow_ratios() -> None:

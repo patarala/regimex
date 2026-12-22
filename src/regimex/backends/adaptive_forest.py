@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
+from regimex.backends.price_layout import PriceTransform
 from regimex.backends.price_segments import Floats as Floats
 from regimex.backends.price_segments import Ints as Ints
 from regimex.backends.price_segments import line_fit, line_residuals, price_blocks, scaled_movement
@@ -131,13 +132,15 @@ def features(
     config: AnalysisConfig,
     *,
     partition: PartitionRule = _greedy_partitions,
-    legacy_prices: bool = False,
+    price_transform: PriceTransform = PriceTransform.STABLE_RATIOS,
     require_prints: bool = True,
 ) -> Floats:
     """Extract a row at each original step, keeping each available block independent."""
     result = np.zeros((len(rows), _WIDTH))
     scale = float(np.log1p(config.minimum_relative_change))
-    blocks = price_blocks(rows, config, legacy_prices=legacy_prices, require_prints=require_prints)
+    blocks = price_blocks(
+        rows, config, price_transform=price_transform, require_prints=require_prints
+    )
     for start, log_price, prefix, noise in blocks:
         try:
             variance = noise**2

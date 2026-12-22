@@ -6,6 +6,7 @@ from itertools import pairwise
 
 import numpy as np
 
+from regimex.backends.price_layout import PriceTransform
 from regimex.backends.price_segments import (
     Floats,
     Ints,
@@ -383,13 +384,15 @@ def features(
     config: AnalysisConfig,
     *,
     policy: PartitionPolicy = PartitionPolicy.BLOCK_GRID,
-    legacy_prices: bool = False,
+    price_transform: PriceTransform = PriceTransform.STABLE_RATIOS,
     require_prints: bool = True,
 ) -> Floats:
     """Describe each step from observed prices in its own instrument and available block."""
     output = np.zeros((len(rows), len(FEATURE_NAMES)))
     scale = math.log1p(config.minimum_relative_change)
-    blocks = price_blocks(rows, config, legacy_prices=legacy_prices, require_prints=require_prints)
+    blocks = price_blocks(
+        rows, config, price_transform=price_transform, require_prints=require_prints
+    )
     for start, values, prefix, noise in blocks:
         measures = {}
         partitions = _partitions(prefix, start, config, noise, _SCALES, policy=policy)

@@ -12,6 +12,7 @@ from pydantic import JsonValue
 from torch import Tensor, nn
 
 from regimex.backends import ROUTED_EXPERTS_VERSION
+from regimex.backends.price_layout import PriceTransform
 from regimex.backends.price_segments import PriceBlock, observed_prices
 from regimex.backends.routed_forest import (
     CURRENT_ROUTED_FEATURES,
@@ -135,7 +136,11 @@ class InstrumentFeatures:
             and len(self.price_series) == 1
         ):
             (block,) = self.price_series
-            if not block.legacy_prices and block.start == 0 and len(block.prices) == len(self.rows):
+            if (
+                block.price_transform is PriceTransform.STABLE_RATIOS
+                and block.start == 0
+                and len(block.prices) == len(self.rows)
+            ):
                 channels = np.empty((len(self.rows), 2), dtype=np.float32)
                 channels[:, 0] = block.prices
                 channels[0, 1] = np.nan
