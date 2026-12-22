@@ -1111,6 +1111,64 @@ def test_committed_result_survives_application_recreation_and_download_is_privat
         assert inconsistent.json()["error"]["code"] == "incompatible_artifact"
 
 
+def test_old_snapshot_status_recovers_only_a_verified_authorized_result(
+    persistent_api: PersistentAPI, tmp_path: Path
+) -> None:
+    api = persistent_api
+    snapshot_id = upload(api)
+    model = register_metadata(api)
+    api.repository.activate_model(
+        api.repository.authenticate(api.tokens["admin"]),
+        model.model_version_id,
+        expected_previous=None,
+    )
+    with api.repository.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_snapshots SET document=document-'instrument_ids'-'step_count' "
+            "WHERE snapshot_id=%s",
+            (snapshot_id,),
+        )
+    body = {"snapshot_id": str(snapshot_id)}
+    headers = {**api.headers(), "Idempotency-Key": "old-snapshot"}
+    queued = api.client.post("/api/v1/analyses", json=body, headers=headers).json()
+    assert queued["instrument_ids"] == [] and queued["step_count"] is None
+    operation_id = UUID(queued["job"]["operation_id"])
+    claimed = api.repository.claim_operation(operation_id)
+    assert claimed is not None and claimed.attempt_token is not None
+    result = analysis_result_fixture(export_fixture(), snapshot_id, claimed)
+    payload = result.model_dump(mode="json")
+    report = report_metadata_fixture(
+        api,
+        tmp_path,
+        analysis_id=result.analysis_id,
+        snapshot_id=snapshot_id,
+        operation=claimed,
+        result=payload,
+    )
+    api.repository.complete_analysis(operation_id, claimed.attempt_token, payload, report=report)
+    path = queued["polling_url"]
+    with patch.object(
+        api.repository, "result_document", wraps=api.repository.result_document
+    ) as read:
+        assert api.client.get(path, headers=api.headers("bob")).status_code == 404
+        history = api.client.get("/api/v1/analyses", headers=api.headers()).json()["items"][0]
+        assert history["result_available"] and history["instrument_ids"] == []
+        read.assert_not_called()
+        detail = api.client.get(path, headers=api.headers()).json()
+        assert detail == {
+            **history,
+            "instrument_ids": ["A/Q"],
+            "step_count": result.time_grid.step_count,
+        }
+        assert api.client.post("/api/v1/analyses", json=body, headers=headers).json() == detail
+        read.assert_called_once()
+    assert api.client.get(queued["result_url"], headers=api.headers()).content == json_bytes(
+        payload
+    )
+    assert api.client.get(queued["report_url"], headers=api.headers()).status_code == 200
+    assert api.client.get("/api/v1/analyses", headers=api.headers()).json()["items"] == [history]
+
+
 def test_comparison_authorizes_both_saved_analyses_and_serves_offline_html(
     persistent_api: PersistentAPI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1153,10 +1211,24 @@ def test_comparison_authorizes_both_saved_analyses_and_serves_offline_html(
         )
         saved.append(analysis_id)
         digests.append(report.result_sha256)
+    # Both analyses predate stored grid summaries. Comparison must authorize
+    # the pair first, then load each saved result once.
+    with api.repository.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_snapshots SET document=document-'instrument_ids'-'step_count' "
+            "WHERE snapshot_id=%s",
+            (snapshot_id,),
+        )
     path = f"/api/v1/analyses/{saved[0]}/comparison"
-    with patch.object(exports, "_digest_fields", wraps=exports._digest_fields) as hash_export:
+    with (
+        patch.object(exports, "_digest_fields", wraps=exports._digest_fields) as hash_export,
+        patch.object(
+            api.repository, "result_document", wraps=api.repository.result_document
+        ) as read,
+    ):
         download = api.client.get(path, params={"other": str(saved[1])}, headers=api.headers())
         hash_export.assert_called_once()
+        assert [args[1] for args, _ in read.call_args_list] == saved
     assert download.status_code == 200, download.text
     assert "Analysis comparison" in download.text
     assert all(digest in download.text for digest in digests)
@@ -1204,6 +1276,7 @@ def test_comparison_authorizes_both_saved_analyses_and_serves_offline_html(
 
     with monkeypatch.context() as guard:
         guard.setattr(api.service, "read_snapshot", forbidden_read)
+        guard.setattr(api.repository, "result_document", forbidden_read)
         for other, owner, status in (
             (saved[1], "bob", 404),
             (foreign, "alice", 404),
@@ -1274,6 +1347,7 @@ def test_status_and_lists_read_metadata_without_loading_large_committed_results(
         raise AssertionError("A metadata route attempted to load the full JSON result")
 
     monkeypatch.setattr(api.repository, "_analysis", full_result_read)
+    monkeypatch.setattr(api.repository, "result_document", full_result_read)
     replay = api.client.post(
         "/api/v1/analyses",
         json={"snapshot_id": str(snapshot_id)},

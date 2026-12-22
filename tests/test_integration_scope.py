@@ -513,8 +513,13 @@ def test_delivery_distinguishes_successful_analysis_without_html(
     assert operation is not None and operation.attempt_token is not None
     result = analysis_result_fixture(export(), snapshot_id, operation).model_dump(mode="json")
     result["sequences"][0]["probabilities"][0] = [1, 0, 0]
-    # A successful analysis created before report publication has only its JSON.
+    # This analysis predates both stored display metadata and report publication.
     with context.database.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_snapshots SET document=document-'instrument_ids'-'step_count' "
+            "WHERE snapshot_id=%s",
+            (snapshot_id,),
+        )
         context.database._save(
             connection,
             succeed(
@@ -534,6 +539,9 @@ def test_delivery_distinguishes_successful_analysis_without_html(
     response = context.client.get(url, headers=context.headers())
     assert response.status_code == 200
     with ZipFile(BytesIO(response.content)) as archive:
+        detail = json.loads(archive.read("analysis.json"))
+        assert detail["instrument_ids"] == [item["instrument_id"] for item in result["instruments"]]
+        assert detail["step_count"] == result["time_grid"]["step_count"]
         direct = context.client.get(
             PREFIX + f"/analyses/{analysis_id}/result", headers=context.headers()
         )

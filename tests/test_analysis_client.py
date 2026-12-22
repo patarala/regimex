@@ -435,13 +435,12 @@ def test_oversized_error_details_preserve_http_status(
     assert "65,536 bytes" in result.output
 
 
-@pytest.mark.parametrize(("resume", "recorded_grid"), [(False, True), (True, True), (True, False)])
+@pytest.mark.parametrize("resume", [False, True])
 def test_save_json_predictions(
     tmp_path: Path,
     token_file: Path,
     monkeypatch: pytest.MonkeyPatch,
     resume: bool,
-    recorded_grid: bool,
 ) -> None:
     export = load_export_v2(EXPORT)
     input_path = tmp_path / "input.json"
@@ -452,8 +451,6 @@ def test_save_json_predictions(
     body = b" " * (64 * 1024) + json.dumps(payload).encode()
     calls = []
     completed = status_for("succeeded", report_available=False)
-    if not recorded_grid:
-        completed.update(instrument_ids=[], step_count=None)
 
     def service(request: httpx2.Request) -> httpx2.Response:
         path = request.url.path
@@ -562,8 +559,9 @@ def test_rejects_unusable_json_result(
 @pytest.mark.parametrize(
     ("value", "error"),
     [
-        (status_for("cancelled"), "cancelled"),
+        (status_for("cancelled", instrument_ids=[], step_count=None), "cancelled"),
         (status_for("succeeded", instrument_ids=[]), "schema"),
+        (status_for("succeeded", instrument_ids=[], step_count=None), "schema"),
         (status_for("succeeded", result_available="no"), "schema"),
         (status_for("succeeded", report_available=False), "without a saved HTML report"),
         (status_for("running", analysis_id=str(uuid4())), "different analysis ID"),
@@ -850,35 +848,40 @@ def test_snapshot_intake_retries_the_exact_export_after_replacement(
     assert delays == [1]
 
 
-@pytest.mark.parametrize("conflict", [False, True])
-def test_mixed_version_replicas_preserve_the_first_known_snapshot_grid(
+@pytest.mark.parametrize(
+    ("final", "error"),
+    [
+        (status_for("succeeded"), None),
+        (status_for("succeeded", instrument_ids=[], step_count=None), "schema"),
+        (status_for("succeeded", step_count=PREDICTION.time_grid.step_count + 1), "grid changed"),
+    ],
+)
+def test_polling_requires_a_complete_and_consistent_final_grid(
     command: list[str],
     monkeypatch: pytest.MonkeyPatch,
-    conflict: bool,
+    final: dict[str, object],
+    error: str | None,
     delays: list[float],
 ) -> None:
-    legacy = status_for("queued")
-    legacy.pop("instrument_ids")
-    legacy.pop("step_count")
-    current = status_for("running")
-    final = status_for("succeeded", step_count=PREDICTION.time_grid.step_count + 1)
-    if not conflict:
-        final.pop("instrument_ids")
-        final.pop("step_count")
-    receipts = iter([legacy, current, final])
+    receipts = iter(
+        [status_for("queued", instrument_ids=[], step_count=None), status_for("running"), final]
+    )
 
     def service(request: httpx2.Request) -> httpx2.Response:
-        return reply(200, HTML if request.url.path.endswith("/report") else next(receipts))
+        if request.url.path.endswith("/report"):
+            assert error is None
+            return reply(200, HTML)
+        return reply(200, next(receipts))
 
     mock_http(monkeypatch, service)
     result = CliRunner().invoke(app, [*command, "--analysis-id", ANALYSIS_ID])
-    assert result.exit_code == int(conflict), result.output
+    assert result.exit_code == int(error is not None), result.output
     assert delays == [1.5, 1.5]
-    if conflict:
-        assert "grid changed" in result.output
+    if error is not None:
+        assert error in result.output
 
 
-def test_html_polling_checks_the_submitted_grid_after_an_older_intake(
+def test_html_polling_checks_the_submitted_grid_when_intake_lacks_metadata(
     command: list[str],
     monkeypatch: pytest.MonkeyPatch,
     delays: list[float],

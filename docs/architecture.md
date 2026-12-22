@@ -39,9 +39,14 @@ same versioned JSON export, identify it by the digest of its canonical JSON
 and enqueue the same worker task. [Simulator request sequence](integration.md#request-sequence)
 
 Repeating a submission with the same idempotency key returns the original job
-and its pinned model. The API reads job metadata even when the predictions are
-already available. A result download reads the saved JSON, checks its digest
-and validates its snapshot and model identities.
+and its pinned model. Status and history normally read only metadata. For
+snapshots saved before instrument IDs and step counts were recorded, the
+individual successful status and replay recover these fields from the saved
+result. The service checks access before looking up an identity cached by
+the committed result digest. On a cache miss it verifies the result bytes,
+profile, decoder, source, snapshot and model. This leaves saved data and hashes
+unchanged. History never loads predictions to fill missing metadata. Each
+download verifies the saved result bytes again.
 
 When comparing two saved analyses, the API checks access to both and requires
 the same snapshot ID. It reads the shared snapshot once, verifies both results

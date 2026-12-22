@@ -146,7 +146,7 @@ class AnalysisAPIService(Protocol):
 
     def delivery_documents(
         self, principal: Principal, analysis_id: UUID, *, include_report: bool
-    ) -> Iterator[tuple[str, bytes]]: ...
+    ) -> tuple[AnalysisSummary, Iterator[tuple[str, bytes]]]: ...
 
     def compare_analyses(self, principal: Principal, first_id: UUID, second_id: UUID) -> bytes: ...
 
@@ -992,17 +992,9 @@ def create_app(
         def integration_delivery(
             analysis_id: UUID, identity: Identity, include_report: bool = False
         ) -> Response:
-            summary = service.get_analysis_summary(identity, analysis_id)
-            if summary.operation.state != "succeeded" or not summary.result_available:
-                raise ServiceError(
-                    "result_pending", "The analysis has no committed successful result.", 409
-                )
-            if include_report and not summary.report_available:
-                raise ServiceError(
-                    "report_unavailable",
-                    "This saved analysis has no available offline report.",
-                    404,
-                )
+            summary, documents = service.delivery_documents(
+                identity, analysis_id, include_report=include_report
+            )
             analysis = json_bytes(
                 analysis_view(summary, prefix=_prefix(identity)).model_dump(mode="json")
             )
@@ -1012,9 +1004,7 @@ def create_app(
                 # Finish authorization and integrity checks before sending any response bytes.
                 with ZipFile(buffer, "w", compression=ZIP_STORED) as archive:
                     archive.writestr("analysis.json", analysis)
-                    for name, document in service.delivery_documents(
-                        identity, analysis_id, include_report=include_report
-                    ):
+                    for name, document in documents:
                         archive.writestr(name, document)
                         del document
                 return Response(

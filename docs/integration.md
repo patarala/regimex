@@ -95,8 +95,10 @@ In Connections, the last-used timestamp of an integration key updates at most on
 4. Poll `GET /api/v1/integration/analyses/{id}`. The response includes
    `source_id`, `run_id`, `source_snapshot_id` and `snapshot_sha256`. Compare
    them with the saved export on each poll. Stop polling once `job.state` is
-   `succeeded`, `failed` or `cancelled`. Recheck simulator ownership before
-   serving status or downloads.
+   `succeeded`, `failed` or `cancelled`. A successful status includes
+   `instrument_ids` in input order and `step_count`, even for snapshots that
+   predate these fields. Recheck simulator ownership before serving status
+   or downloads.
 5. After success, fetch the committed classification and its binding in one
    `GET /api/v1/integration/analyses/{id}/delivery`. Add `?include_report=true`
    to include the saved HTML. This consumes one request and requires the `read`
@@ -113,8 +115,9 @@ and version `2.3` uses `duration-viterbi/1.1`.
 `result.json` contains the exact canonical bytes of the saved result (up to
 16 MiB). `report.html` is present only when requested and is limited to 16 MiB.
 Verify the analysis ID, snapshot ID, source, run and snapshot digest against the
-selected run before serving the requested content. Match the result's model
-to `analysis.json` and verify its `inference_runtime` against the pinned
+selected run before serving the requested content. Match the result's
+instrument IDs, step count and model to `analysis.json` and verify its
+`inference_runtime` against the pinned
 `inference_policy_sha256`. For this digest, serialize the runtime object with
 sorted keys, compact separators and ASCII escaping, append a newline, then
 hash the UTF-8 bytes with SHA-256. Delivery returns `409 result_pending`

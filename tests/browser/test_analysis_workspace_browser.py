@@ -506,6 +506,7 @@ def test_unconfirmed_analyses_stay_identifiable_on_a_phone(browser: Any) -> None
                 "snapshot_id": snapshots.get(analysis, snapshots[second]),
                 "run_id": title,
                 "instrument_ids": [title],
+                "step_count": 12,
                 "job": {
                     "state": "failed",
                     "model": {"model_version_id": PREVIOUS},
@@ -579,6 +580,7 @@ def test_reload_recovers_only_the_owners_original_analysis(browser: Any) -> None
             "snapshot_id": snapshot,
             "run_id": "Morning market",
             "instrument_ids": ["ETH/USD"],
+            "step_count": 12,
             "job": {"state": "failed", "model": {"model_version_id": models[analysis_id]}},
             "result_available": False,
             "report_available": False,

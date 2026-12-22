@@ -94,7 +94,7 @@ class AnalysisRecord(StrictModel):
 
 
 class AnalysisSummary(StrictModel):
-    """Pollable metadata; result bytes are loaded only by the result endpoint."""
+    """Analysis metadata. History can omit the grid for older snapshots."""
 
     analysis_id: UUID
     snapshot_id: UUID
