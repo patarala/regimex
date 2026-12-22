@@ -120,6 +120,7 @@ def test_resume_verifies_finished_runs_and_does_not_read_test_inputs(tmp_path: P
             run_experiment(plan, output, resume=True)
         inputs.write_bytes(original)
         _check_completed_evidence(plan, output, short)
+        _check_completed_settings(plan, output, short)
         assert run_experiment(plan, output, resume=True) == report
         (short / "result.json").write_bytes((output / "runs" / "long" / "result.json").read_bytes())
         with pytest.raises(BundleIntegrityError, match="manifest differs"):
@@ -165,6 +166,38 @@ def _check_completed_evidence(plan: Path, output: Path, run: Path) -> None:
             run_experiment(plan, output, resume=True)
     result.write_bytes(original_result)
     manifest.write_bytes(original_manifest)
+
+
+def _check_completed_settings(plan: Path, output: Path, run: Path) -> None:
+    # A worker can produce valid checksums for a different configuration.
+    # The independent plan must catch this before its score enters the summary.
+    config = run / "bundle" / "configuration.json"
+    manifest = run / "bundle" / "manifest.json"
+    result = run / "result.json"
+    originals = {path: path.read_bytes() for path in (config, manifest, result)}
+    for section, key, wrong in (
+        ("parameters", "context_sizes", [32]),
+        ("training_policy", "epochs", 1),
+        ("training_runtime", "threads", 2),
+        ("analysis", "min_duration", 16),
+        ("environment", "python", "other-build"),
+    ):
+        settings = json.loads(originals[config])
+        assert settings[section].get(key) != wrong
+        settings[section][key] = wrong
+        config.write_bytes(json_bytes(settings))
+        bundle = json.loads(originals[manifest])
+        member = next(m for m in bundle["members"] if m["role"] == "configuration")
+        member.update(size_bytes=config.stat().st_size, sha256=content_hash(settings))
+        manifest.write_bytes(json_bytes(bundle))
+        saved = json.loads(originals[result])
+        saved["manifest_sha256"] = content_hash(bundle)
+        result.write_bytes(json_bytes(saved))
+        with pytest.raises(ValueError, match="training settings"):
+            run_experiment(plan, output, resume=True)
+        assert not (output / "summary.json").exists()
+    for path, data in originals.items():
+        path.write_bytes(data)
 
 
 @pytest.mark.parametrize(

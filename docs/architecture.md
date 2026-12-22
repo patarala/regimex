@@ -132,13 +132,15 @@ An administrative compute child saves current and selected weights, optimizer
 moments, generator states and history at the first completed step and at most
 once per 30 seconds afterward. The supervisor copies a complete snapshot to
 PostgreSQL under the active attempt token. A retry verifies the run, data,
-labels, settings, build and tensor layout before restoring. It reconstructs
+labels, settings, build, feature version and tensor layout before restoring. It reconstructs
 preprocessing from the training split, replays validation history to recover
 early stopping and, for routed fits, rebuilds the selected router if needed.
 
 At discovery each process records the installed parameter schemas. Before
 prediction the child checks that its architecture descriptor and schema match
 the digest supplied by the worker. The bundle has a separate integrity check.
+Before storing a built-in model, the supervisor also compares the fitted
+parameters, training policy and runtime in its bundle with the submitted job.
 
 A single-slot analysis worker keeps one built-in predictor in a child process.
 Consecutive jobs with the same bundle, inference policy and resource limits

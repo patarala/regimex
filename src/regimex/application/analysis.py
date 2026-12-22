@@ -186,9 +186,7 @@ def run_analysis(
                     service.scratch_budget_bytes,
                     model.inference_runtime.threads,
                 )
-                if process is not None and descriptor.backend_factory.startswith(
-                    "regimex.backends."
-                ):
+                if process is not None and descriptor.is_builtin:
                     computed = process.run(
                         payload,
                         root,

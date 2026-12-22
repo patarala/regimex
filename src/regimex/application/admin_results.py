@@ -54,7 +54,7 @@ from regimex.infrastructure.object_store import (
     upload_objects,
 )
 from regimex.market_identity import DRIFT_SOURCE_ID
-from regimex.model_bundles import verify_bundle_manifest, verify_model_bundle
+from regimex.model_bundles import verify_bundle_manifest
 from regimex.model_registry import configured_parameter_count
 from regimex.report_contracts import MAX_REPORT_BYTES
 from regimex.service_contracts import CapacityExceeded, Principal, SnapshotRecord
@@ -345,11 +345,9 @@ class AdminResultCommitter:
         candidate = _model(result["candidate"], CandidateTrainingResult)
         bundle_root = _result_path(self.root, "output/bundle/manifest.json").parent
         descriptor = self.analysis_service.registry.get(spec.architecture_id)
-        bundle_manifest = verify_model_bundle(
-            bundle_root,
-            manifest_sha256=candidate.manifest_sha256,
-            architecture_id=spec.architecture_id,
-            implementation_version=descriptor.implementation_version,
+        request = TrainingRequest.for_worker(spec, str(self.run.run_id))
+        bundle_manifest = request.verify_fitted_bundle(
+            bundle_root, manifest_sha256=candidate.manifest_sha256, descriptor=descriptor
         )
         dataset = self.repository.get_dataset(self.principal, spec.dataset_id)
         train_refs = self.repository.get_reference_set(self.principal, spec.labels_reference_set_id)
@@ -357,7 +355,7 @@ class AdminResultCommitter:
             self.principal, spec.validation_reference_set_id
         )
         candidate.verify(
-            TrainingRequest.for_worker(spec, str(self.run.run_id)),
+            request,
             bundle_manifest,
             CandidateInputs.from_catalog(
                 dataset.manifest, train_refs.references, validation_refs.references

@@ -243,6 +243,50 @@ def prepared_references(
     return dataset, validation
 
 
+def test_training_rejects_a_valid_fit_for_different_parameters_before_upload(
+    admin: tuple[AdminService, Principal],
+) -> None:
+    from regimex.application.admin_computation import compute
+
+    service, owner = admin
+    dataset, validation = prepared_references(service, owner)
+    spec = TrainingSpec(
+        dataset_id=dataset.dataset_id,
+        labels_reference_set_id="fixture-labels",
+        validation_reference_set_id=validation.references.reference_set_id,
+        model_version_id="different-settings",
+        architecture_id="baseline",
+        parameters={"context_sizes": [32]},
+        policy=TrainingPolicy(optimizer="lbfgs", seeds=(11,)),
+        training_runtime=TrainingRuntime(threads=1, time_budget_seconds=120),
+        inference_runtime=InferenceRuntime(threads=1),
+        analysis_profile_id=DEFAULT_ANALYSIS_PROFILE,
+        build_id="fixture",
+        benchmark_selection_id="fixture-final-benchmark",
+    )
+    run = service.submit_training(owner, spec, idempotency_key="different-settings")
+    original_objects = service.analysis_service.store.inventory()
+    returned = False
+
+    def incorrect_child(payload: dict[str, Any], root: Path, **options: object) -> dict[str, Any]:
+        nonlocal returned
+        # Train and verify a complete bundle on the right data with the wrong context.
+        changed = {**payload["spec"], "parameters": {"context_sizes": [4]}}
+        result = compute({**payload, "spec": changed}, root)
+        returned = True
+        return result
+
+    with patch("regimex.application.admin_service.supervise_child", side_effect=incorrect_child):
+        finished = service.run_admin(run.run_id)
+    assert returned
+    assert finished is not None and finished.operation.state == "failed"
+    failure = finished.operation.failure
+    assert failure is not None and failure.code == "invalid_data" and not failure.retryable
+    with pytest.raises(NotFound):
+        service.analysis_service.repository.get_model(spec.model_version_id)
+    assert service.analysis_service.store.inventory() == original_objects
+
+
 def test_training_retries_on_another_worker_after_an_epoch(
     admin: tuple[AdminService, Principal], tmp_path: Path
 ) -> None:

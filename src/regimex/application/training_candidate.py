@@ -1,17 +1,21 @@
 """Bind a locally fitted candidate to the request and its original selection data."""
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, Field, JsonValue
+from pydantic import AfterValidator, ConfigDict, Field, JsonValue
 
 from regimex import __version__
 from regimex.admin_contracts import TrainingSpec
+from regimex.canonical_json import content_hash
 from regimex.contracts import Identifier, StrictModel
 from regimex.data_catalog import DatasetManifest, ReferenceSet
+from regimex.directions import AnalysisConfig
 from regimex.mixed_scores import MixedSelectionProtocol
-from regimex.model_bundles import ModelBundle
+from regimex.model_bundles import ModelBundle, read_bundle_json, verify_model_bundle
 from regimex.model_registry import (
+    ArchitectureDescriptor,
     ArchitectureId,
     InferenceRuntime,
     TrainingPolicySpec,
@@ -20,6 +24,17 @@ from regimex.model_registry import (
 )
 from regimex.operations import Sha256
 from regimex.training_statistics import TrainingFitStatistics
+
+
+class _FittedSettings(StrictModel):
+    """Fields shared by built-in fits. Each backend validates its own codec on load."""
+
+    model_config = ConfigDict(extra="ignore")
+    parameters: dict[str, JsonValue]
+    training_policy: TrainingPolicySpec
+    training_runtime: TrainingRuntime
+    analysis: AnalysisConfig
+    environment: dict[str, JsonValue]
 
 
 class TrainingRequest(StrictModel):
@@ -35,6 +50,29 @@ class TrainingRequest(StrictModel):
     )
     analysis_profile_id: Identifier
     build_id: Identifier
+
+    def verify_fitted_bundle(
+        self, root: Path, *, manifest_sha256: str, descriptor: ArchitectureDescriptor
+    ) -> ModelBundle:
+        bundle = verify_model_bundle(
+            root,
+            manifest_sha256=manifest_sha256,
+            architecture_id=self.architecture_id,
+            implementation_version=descriptor.implementation_version,
+        )
+        if descriptor.is_builtin:
+            config = read_bundle_json(root / bundle.member_paths["configuration"], _FittedSettings)
+            # Compare resolved parameters. Some codecs omit defaults in saved JSON.
+            if not (
+                descriptor.validate_parameters(config.parameters)
+                == descriptor.validate_parameters(self.parameters)
+                and config.training_policy == self.policy
+                and config.training_runtime == self.training_runtime
+                and bundle.matches_analysis(config.analysis)
+                and content_hash(config.environment) == bundle.environment_sha256
+            ):
+                raise ValueError("Completed run differs from the requested training settings.")
+        return bundle
 
     @classmethod
     def for_worker(cls, spec: TrainingSpec, run_id: str) -> Self:

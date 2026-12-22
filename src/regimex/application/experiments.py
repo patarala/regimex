@@ -26,7 +26,6 @@ from regimex.contracts import MAX_INPUT_BYTES, Identifier, StrictModel
 from regimex.directions import DEFAULT_ANALYSIS_PROFILE, TRAINING_PROFILES
 from regimex.json_input import check_json
 from regimex.mixed_scores import MIXED_SELECTION_PROTOCOL
-from regimex.model_bundles import verify_model_bundle
 from regimex.model_registry import (
     ArchitectureId,
     ArchitectureRegistry,
@@ -187,11 +186,10 @@ def _read_completed(
     raw = _saved(root, "result.json")
     check_json(raw)
     result = CandidateTrainingResult.model_validate_json(raw)
-    bundle = verify_model_bundle(
+    bundle = request.verify_fitted_bundle(
         root / "bundle",
         manifest_sha256=result.manifest_sha256,
-        architecture_id=request.architecture_id,
-        implementation_version=registry.get(request.architecture_id).implementation_version,
+        descriptor=registry.get(request.architecture_id),
     )
     result.verify(request, bundle, inputs)
     if result.fit_statistics.restored_steps:

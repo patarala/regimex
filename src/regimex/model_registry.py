@@ -490,6 +490,12 @@ class ArchitectureDescriptor(StrictModel):
                 )
         return self
 
+    @property
+    def is_builtin(self) -> bool:
+        return self.backend_factory is not None and self.backend_factory.startswith(
+            "regimex.backends."
+        )
+
     def _parameter_schema(self) -> _ParameterSchema:
         # model_copy can replace the parameter class while retaining private fields.
         if self._schema.model is not self.parameters_model:

@@ -46,7 +46,7 @@ from regimex.exports import SnapshotValidation
 from regimex.features import DoubleArray, IntArray
 from regimex.market_identity import DRIFT_SOURCE_ID
 from regimex.mixed_scores import MixedIntervalScores, MixedSelectionProtocol, ReferenceSource
-from regimex.model_bundles import CheckpointScores, TrainingEvidence, verify_model_bundle
+from regimex.model_bundles import CheckpointScores, TrainingEvidence
 from regimex.model_contracts import (
     BundleProvenance,
     FitResult,
@@ -470,11 +470,8 @@ class TrainingSession:
                 provenance=provenance,
                 analysis=data.analysis_profile,
             )
-            bundle = verify_model_bundle(
-                root,
-                manifest_sha256=manifest_sha256,
-                architecture_id=descriptor.architecture_id,
-                implementation_version=descriptor.implementation_version,
+            bundle = request.verify_fitted_bundle(
+                root, manifest_sha256=manifest_sha256, descriptor=descriptor
             )
             bundle_bytes = (root / "manifest.json").stat().st_size + sum(
                 member.size_bytes for member in bundle.members
