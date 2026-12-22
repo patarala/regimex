@@ -295,6 +295,24 @@ def test_saved_results_render_using_their_recorded_availability_profile(
         assert sequence.intervals[0].statistics.trade_count is None
 
 
+def test_container_report_keeps_its_script_version_and_exact_license(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from regimex import plotly_assets
+
+    runtime = plotly_assets.PlotRuntime(
+        b"/* compact runtime */", "plotly.js-basic/4.2.0", "Plotly Basic license fixture"
+    )
+    monkeypatch.setattr(plotly_assets, "plot_runtime", lambda: runtime)
+    export, result = report_inputs()
+    report = render_analysis_report(export, result, result_sha256=digest(result))
+    assert report.plotly_version == runtime.version
+    assert b'"plotly_version":"plotly.js-basic/4.2.0"' in report.html
+    assert b'<script id="plotly-runtime">/* compact runtime */</script>' in report.html
+    assert runtime.integrity.encode("ascii") in report.html
+    assert b"Plotly Basic license fixture" in report.html
+
+
 def test_report_is_offline_escaped_and_preserves_original_zero_and_missing_values() -> None:
     export, result = report_inputs(missing=True, interleaved=True)
     rendered = render_analysis_report(export, result, result_sha256=digest(result))

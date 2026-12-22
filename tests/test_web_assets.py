@@ -16,6 +16,7 @@ pytest.importorskip("fastapi", reason="install the service extra")
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from regimex import plotly_assets
 from regimex.service_logging import install_http_logging
 from regimex.storage import open_binary_input
 from regimex.web import install_web_routes, report_runtime
@@ -326,7 +327,7 @@ def test_plotting_asset_only_serves_an_installed_digest() -> None:
             client.get("/assets/plotly/unknown.js", headers={"If-None-Match": "*"}).status_code
             == 404
         )
-        runtime = report_runtime.plot_runtime()
+        runtime = plotly_assets.plot_runtime()
         if runtime is not None:
             route = f"/assets/plotly/{runtime.digest}.js"
             response = client.get(
@@ -349,15 +350,15 @@ def test_plotting_asset_only_serves_an_installed_digest() -> None:
 def test_preview_preserves_documents_with_other_or_unavailable_runtimes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    runtime = report_runtime.PlotRuntime(b"local", "digest", "integrity")
-    monkeypatch.setattr(report_runtime, "plot_runtime", lambda: runtime)
+    runtime = plotly_assets.PlotRuntime(b"local", "1")
+    monkeypatch.setattr(plotly_assets, "plot_runtime", lambda: runtime)
     for document in (b"no chart", b"\n<script>older</script>", b"\n<script>local-extra</script>"):
         assert report_runtime.preview_html(document) is document
     document = b"\n<script>local</script>"
     tag = (
-        b'<script src="/assets/plotly/digest.js" integrity="integrity" '
-        b'crossorigin="anonymous"></script>'
-    )
+        f'<script src="/assets/plotly/{runtime.digest}.js" integrity="{runtime.integrity}" '
+        'crossorigin="anonymous"></script>'
+    ).encode()
     assert report_runtime.preview_html(document) == b"\n" + tag
     shared = b'\n<script id="plotly-runtime">local</script><script>report()</script>'
     assert report_runtime.preview_html(shared) == (
@@ -366,9 +367,59 @@ def test_preview_preserves_documents_with_other_or_unavailable_runtimes(
     for different in (b"other", b"local-extra"):
         changed = shared.replace(b"local", different)
         assert report_runtime.preview_html(changed) is changed
-    monkeypatch.setattr(report_runtime, "plot_runtime", lambda: None)
+    monkeypatch.setattr(plotly_assets, "plot_runtime", lambda: None)
     assert report_runtime.preview_html(document) is document
     assert report_runtime.preview_html(shared) is shared
+
+
+def test_current_and_earlier_plotting_scripts_each_keep_their_own_digest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    earlier = plotly_assets.PlotRuntime(b"earlier", "1")
+    current = plotly_assets.PlotRuntime(b"current", "2")
+    monkeypatch.setattr(plotly_assets, "plot_runtime", lambda: current)
+    monkeypatch.setattr(plotly_assets, "full_runtime", lambda: earlier)
+    app = FastAPI()
+    install_web_routes(app)
+    with TestClient(app) as client:
+        for runtime in (earlier, current, earlier):
+            payload = b'\n<script id="plotly-runtime">' + runtime.script + b"</script>"
+            path = f"/assets/plotly/{runtime.digest}.js"
+            preview = report_runtime.preview_html(payload)
+            assert path.encode() in preview and runtime.integrity.encode() in preview
+            assert client.get(path).content == runtime.script
+        assert client.get("/assets/plotly/" + "f" * 64 + ".js").status_code == 404
+
+
+@pytest.mark.parametrize("broken_asset", ["metadata", "license"])
+def test_incomplete_basic_runtime_cannot_break_existing_previews(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken_asset: str
+) -> None:
+    metadata = tmp_path / "package.json"
+    metadata.write_text(
+        "[]"
+        if broken_asset == "metadata"
+        else '{"name":"plotly.js-basic-dist-min","version":"1.0.0"}'
+    )
+    (tmp_path / "plotly-basic.min.js").write_bytes(b"partial")
+    monkeypatch.setattr(
+        plotly_assets, "plot_runtime", lambda: plotly_assets.basic_runtime(tmp_path)
+    )
+    with pytest.raises((ValueError, FileNotFoundError)):
+        plotly_assets.plot_runtime()
+
+    earlier = plotly_assets.PlotRuntime(b"earlier", "1")
+    monkeypatch.setattr(plotly_assets, "full_runtime", lambda: earlier)
+    app = FastAPI()
+    install_web_routes(app)
+    document = b'\n<script id="plotly-runtime">earlier</script>'
+    path = f"/assets/plotly/{earlier.digest}.js"
+    with TestClient(app) as client:
+        assert path.encode() in report_runtime.preview_html(document)
+        assert client.get(path).content == earlier.script
+        monkeypatch.setattr(plotly_assets, "full_runtime", lambda: None)
+        assert report_runtime.preview_html(document) is document
+        assert client.get(path).status_code == 404
 
 
 def test_unchanged_browser_module_revalidation_reuses_bytes(
@@ -408,7 +459,7 @@ def test_typo_in_plotting_asset_url_does_not_load_the_plotting_library(
     def unexpected() -> None:
         pytest.fail("Invalid asset names do not need the plotting library")
 
-    monkeypatch.setattr(web, "plot_runtime", unexpected)
+    monkeypatch.setattr(web, "available_runtimes", unexpected)
     app = FastAPI()
     install_web_routes(app)
     with TestClient(app) as client:

@@ -5,10 +5,9 @@ import hashlib
 import html
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
 from functools import cache
-from importlib.metadata import version
 
+from regimex import plotly_assets
 from regimex.infrastructure.object_store import ObjectCapacityError, ObjectIntegrityError
 from regimex.model_registry import RegistryError
 from regimex.report_assets import report_assets
@@ -21,24 +20,18 @@ def _hash_source(script: bytes) -> str:
     return "'sha256-" + base64.b64encode(digest).decode("ascii") + "'"
 
 
-@dataclass(frozen=True, slots=True)
-class PlotlyRuntime:
-    script: bytes
-    version: str
-    hash_source: str
-
-
 @cache
-def plotly_runtime() -> PlotlyRuntime:
-    # Comparisons and service startup must work without the visualization extra.
-    try:
-        from plotly.offline import get_plotlyjs  # type: ignore[import-untyped]
-    except ImportError:
-        raise RegistryError("The analysis worker requires the visualization extra.") from None
-    script = get_plotlyjs().encode("utf-8")
+def _check_script(script: bytes) -> None:
     if b"</script" in script.lower():
         raise ObjectIntegrityError("embedded plotting runtime contains an unsafe HTML delimiter")
-    return PlotlyRuntime(script, version("plotly"), _hash_source(script))
+
+
+def plotly_runtime() -> plotly_assets.PlotRuntime:
+    runtime = plotly_assets.plot_runtime()
+    if runtime is None or not runtime.version:
+        raise RegistryError("The analysis worker requires the visualization extra.")
+    _check_script(runtime.script)
+    return runtime
 
 
 def _assemble(template: bytes, assets: Mapping[bytes, bytes]) -> bytes:
@@ -62,7 +55,7 @@ def render_document(
     script: str,
     css: str,
     sections: Mapping[str, str],
-    plotly: PlotlyRuntime | None = None,
+    plotly: plotly_assets.PlotRuntime | None = None,
 ) -> bytes:
     """Insert escaped HTML sections and canonical JSON under a hash-bound script policy."""
     # The HTML parser recognizes a closing script tag even in inert JSON.
@@ -72,7 +65,7 @@ def render_document(
     images = "data:"
     assets = {name.encode("ascii"): value.encode("utf-8") for name, value in sections.items()}
     if plotly is not None:
-        sources.insert(0, plotly.hash_source)
+        sources.insert(0, f"'{plotly.integrity}'")
         assets[b"@@PLOTLY@@"] = plotly.script
         images += " blob:"
     csp = (
@@ -83,5 +76,8 @@ def render_document(
     assets[b"@@CSS@@"] = css.encode("utf-8")
     assets[b"@@PAYLOAD@@"] = payload
     assets[b"@@SCRIPT@@"] = javascript
-    assets[b"@@LICENSES@@"] = license_notices(include_plotly=plotly is not None).encode("utf-8")
+    assets[b"@@LICENSES@@"] = license_notices(
+        include_plotly=plotly is not None,
+        plotly_license=plotly.license_text if plotly else None,
+    ).encode("utf-8")
     return _assemble(report_assets(template).encode("utf-8"), assets)

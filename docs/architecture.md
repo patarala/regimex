@@ -195,7 +195,10 @@ code it needs. Each in-app preview runs in a separate sandbox. The workspace
 fetches the matching public Plotly library without credentials and shares it
 with the report over a message channel. The report checks the library against
 its own integrity hash and can load it directly if the workspace is unavailable.
-Reports with a different library keep their embedded copy. The CLI can also
+The worker image embeds Plotly Basic. The API image serves both Basic and
+the full library used by source builds and earlier images. It shares a
+script only when the exact bytes match. Reports with a different library
+keep their embedded copy. The CLI can also
 build a [report directory](usage.md#read-a-report) from matching exports and results.
 
 ## Scaling Regimex

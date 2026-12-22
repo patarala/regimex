@@ -845,8 +845,9 @@ def run(
             if (
                 not report.startswith(b"<!doctype html>")
                 or b"whole requested completed snapshot" not in report
+                or b'"plotly_version":"plotly.js-basic/' not in report
             ):
-                raise AssertionError("The actual worker did not produce a complete offline report.")
+                raise AssertionError("The worker did not produce an offline Plotly Basic report.")
             preview = api.raw(text(completed, "report_url") + "/preview")
             if b'<script src="/assets/plotly/' not in preview or len(preview) >= len(report):
                 raise AssertionError("The API image did not serve a compact chart preview.")

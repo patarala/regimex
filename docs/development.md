@@ -30,6 +30,12 @@ them. Node.js runs only during the build. The source checkout and the
 standalone Python wheel serve individual modules. For Compose, follow the
 [component update procedure](deployment.md#update-individual-components).
 
+The same build packages [Plotly Basic](https://github.com/plotly/plotly.js/blob/main/dist/README.md#plotlyjs-basic)
+for the API and worker images. When adding a chart, check its trace types
+against that bundle. The complete browser suite opens two sandboxed reports
+with the packaged library. Standalone Python installations use the full
+library from the `viz` extra.
+
 ## Look up an entry point
 
 [`scripts/locate.py`](../scripts/locate.py) prints checkout paths and line

@@ -1,45 +1,26 @@
 """Share the installed plotting runtime across sandboxed analysis previews."""
 
-import base64
-import hashlib
-from dataclasses import dataclass
-from functools import cache
-from importlib.metadata import PackageNotFoundError, distribution
-from importlib.resources import files
+from collections.abc import Iterator
+
+from regimex import plotly_assets
 
 
-@dataclass(frozen=True, slots=True)
-class PlotRuntime:
-    script: bytes
-    digest: str
-    integrity: str
-
-
-@cache
-def plot_runtime() -> PlotRuntime | None:
-    # The API image contains just the static asset. Source installations with
-    # the visualization extra can use the same file without importing Plotly.
-    bundled = files("regimex.web").joinpath("vendor", "plotly.min.js")
-    if bundled.is_file():
-        script = bundled.read_bytes()
-    else:
+def available_runtimes() -> Iterator[plotly_assets.PlotRuntime]:
+    """Try the current writer first and read the earlier full bundle only on a miss."""
+    current = None
+    for load in (plotly_assets.plot_runtime, plotly_assets.full_runtime):
         try:
-            installed = distribution("plotly")
-        except PackageNotFoundError:
-            return None
-        try:
-            script = installed.locate_file("plotly/package_data/plotly.min.js").read_bytes()
-        except FileNotFoundError:
-            return None
-    digest = hashlib.sha256(script)
-    integrity = "sha256-" + base64.b64encode(digest.digest()).decode("ascii")
-    return PlotRuntime(script, digest.hexdigest(), integrity)
+            runtime = load()
+        except OSError, ValueError:
+            # Sharing is optional. A damaged installation can still serve the
+            # other library or leave the original script inside the document.
+            continue
+        if runtime is not None and runtime is not current:
+            yield runtime
+            current = runtime
 
 
 def preview_html(document: bytes) -> bytes:
-    runtime = plot_runtime()
-    if runtime is None:
-        return document
     opening = b'\n<script id="plotly-runtime">'
     start = document.find(opening)
     shared = start >= 0
@@ -50,9 +31,12 @@ def preview_html(document: bytes) -> bytes:
     if start < 0:
         return document
     body = start + len(opening)
-    end = body + len(runtime.script)
-    # Keep a report with a different renderer/runtime entirely self-contained.
-    if not document.startswith(runtime.script, body) or not document.startswith(b"</script>", end):
+    for runtime in available_runtimes():
+        end = body + len(runtime.script)
+        if document.startswith(runtime.script, body) and document.startswith(b"</script>", end):
+            break
+    else:
+        # Keep a report with a different renderer/runtime entirely self-contained.
         return document
     tag = (
         f'<script src="/assets/plotly/{runtime.digest}.js" '

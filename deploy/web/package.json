@@ -5,6 +5,7 @@
     "node": ">=24"
   },
   "devDependencies": {
-    "@rollup/wasm-node": "4.60.0"
+    "@rollup/wasm-node": "4.60.0",
+    "plotly.js-basic-dist-min": "3.7.0"
   }
 }

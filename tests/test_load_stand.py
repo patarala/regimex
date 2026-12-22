@@ -23,7 +23,7 @@ def load_script_path(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("complete", [True, False])
-def test_workspace_bundles_only_the_disposable_api(
+def test_workspace_bundles_only_the_disposable_services(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, complete: bool
 ) -> None:
     scripts = Path(__file__).parents[1] / "scripts"
@@ -40,6 +40,8 @@ def test_workspace_bundles_only_the_disposable_api(
     (bundle / "app.js").write_text("built")
     if complete:
         (bundle / "analysis-workspace.js").write_text("analysis")
+        (bundle / "vendor/basic").mkdir(parents=True)
+        (bundle / "vendor/basic/LICENSE").write_text("plot notice")
     compile_web = Mock()
     monkeypatch.setitem(build.__globals__, "ROOT", root)
     monkeypatch.setitem(build.__globals__, "once", compile_web)
@@ -50,6 +52,7 @@ def test_workspace_bundles_only_the_disposable_api(
         assert (source / "regimex/web/app.js").read_text() == "built"
         assert (source / "regimex/web/ui.js").read_text() == "shared"
         assert (source / "regimex/web/analysis-workspace.js").read_text() == "analysis"
+        assert (source / "regimex/web/vendor/basic/LICENSE").read_text() == "plot notice"
     else:
         with pytest.raises(RuntimeError, match="entry points"):
             build(scratch, tmp_path)
