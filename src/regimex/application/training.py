@@ -5,6 +5,7 @@ access. Public authorization, durable operation commits and process resource
 limits belong to the persistent service boundary.
 """
 
+import sys
 import time
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -15,6 +16,7 @@ from typing import Literal
 import numpy as np
 from pydantic import JsonValue
 
+from regimex.application.inference_timing import measure_warm_inference, validate_predictions
 from regimex.application.training_candidate import (
     CandidateTrainingResult as CandidateTrainingResult,
 )
@@ -64,14 +66,13 @@ from regimex.model_registry import (
     SegmentMoEParameters,
 )
 from regimex.prediction_inputs import PredictionSequenceInfo
-from regimex.probabilities import probabilities_valid
 from regimex.reference_stability import stability_weights
 from regimex.resource_limits import ResourceBudgetExceeded
 from regimex.score_contracts import scores_agree
 from regimex.segmentation import DecoderGrid
 from regimex.storage import output_directory
 from regimex.training_recovery import TrainingRecovery
-from regimex.training_statistics import TrainingFitStatistics
+from regimex.training_statistics import TrainingFitStatistics, WarmInferenceResult
 from regimex.validation_examples import missed_interval_examples
 from regimex.validation_review import validation_review
 
@@ -159,9 +160,7 @@ class SharedSelectionEvaluator:
         )
 
     def validate_probabilities(self, probabilities: DoubleArray) -> None:
-        if not isinstance(probabilities, np.ndarray) or probabilities.dtype != np.float64:
-            raise ValueError("backend probabilities must be a float64 array")
-        probabilities_valid(probabilities, self._offsets[-1])
+        validate_predictions(probabilities, self._offsets[-1])
 
     def _decode(
         self, probabilities: DoubleArray, *, with_statistics: bool = True
@@ -347,6 +346,7 @@ class TrainingSession:
         worker_id: str,
         on_history: HistoryCallback | None = None,
         recovery: TrainingRecovery | None = None,
+        deadline: float | None = None,
     ) -> CandidateTrainingResult:
         request = TrainingRequest.checked_copy(request)
         if request.selection_protocol != self._protocol:
@@ -358,6 +358,13 @@ class TrainingSession:
         training, targets = self._training, self._targets
         evaluator, validation = self._evaluator, self._evaluator.inputs
         descriptor = registry.get(request.architecture_id)
+        if request.measure_warm_inference:
+            if not descriptor.is_builtin:
+                raise RegistryError("Warm inference timing requires a built-in model.")
+            if deadline is None:
+                deadline = time.monotonic() + min(
+                    sys.maxsize, request.training_runtime.time_budget_seconds
+                )
         parameters = descriptor.validate_parameters(request.parameters)
         descriptor.validate_training_policy(request.policy)
         for item in (*data.train, *data.validation):
@@ -401,8 +408,8 @@ class TrainingSession:
             evaluator=evaluator,
         )
         fit_seconds = time.perf_counter() - fit_started
-        manifest_sha256, verified_score, predict_seconds = self._save_and_verify(
-            output, request, descriptor, backend, fitted
+        manifest_sha256, verified_score, predict_seconds, warm = self._save_and_verify(
+            output, request, descriptor, backend, fitted, deadline
         )
         return CandidateTrainingResult(
             model_version_id=request.model_version_id,
@@ -417,6 +424,7 @@ class TrainingSession:
                 restored_steps=recovery.restored_steps if recovery else 0,
                 fit_seconds=fit_seconds,
                 verification_predict_seconds=predict_seconds,
+                warm_inference=warm,
                 train_rows=training.row_count,
                 validation_rows=validation.row_count,
             ),
@@ -429,7 +437,8 @@ class TrainingSession:
         descriptor: ArchitectureDescriptor,
         backend: ModelBackend,
         fitted: FitResult,
-    ) -> tuple[str, float, float]:
+        deadline: float | None,
+    ) -> tuple[str, float, float, WarmInferenceResult | None]:
         data, evaluator = self._data, self._evaluator
         validation = evaluator.inputs
         _validate_predictor(
@@ -507,7 +516,12 @@ class TrainingSession:
             evaluator.validate_probabilities(after)
             if not np.array_equal(before, after):
                 raise ValueError("predictions changed after candidate bundle restoration")
-        return manifest_sha256, verified_score, predict_seconds
+            warm = None
+            if request.measure_warm_inference and deadline is not None:
+                warm = measure_warm_inference(
+                    restored, validation, request.verification_runtime, deadline=deadline
+                )
+        return manifest_sha256, verified_score, predict_seconds, warm
 
 
 def train_candidate(
@@ -519,6 +533,7 @@ def train_candidate(
     worker_id: str,
     on_history: HistoryCallback | None = None,
     recovery: TrainingRecovery | None = None,
+    deadline: float | None = None,
 ) -> CandidateTrainingResult:
     """Create a verified candidate using train/validation, without opening final data.
 
@@ -529,5 +544,10 @@ def train_candidate(
         data, registry=registry, selection_protocol=request.selection_protocol
     )
     return session.fit(
-        request, output, worker_id=worker_id, on_history=on_history, recovery=recovery
+        request,
+        output,
+        worker_id=worker_id,
+        on_history=on_history,
+        recovery=recovery,
+        deadline=deadline,
     )

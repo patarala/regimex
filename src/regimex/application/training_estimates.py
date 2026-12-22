@@ -45,6 +45,7 @@ def _workload(spec: TrainingSpec, build_id: str) -> str:
                     "selection_protocol",
                     "architecture_id",
                     "policy",
+                    "measure_warm_inference",
                 },
             ),
             "architecture": canonical_architecture_id(spec.architecture_id),

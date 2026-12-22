@@ -54,6 +54,11 @@ applies your JSON edits to the controls. If a value cannot be shown in the
 form, you can correct it in the editor or choose **Discard JSON edits** to
 return to your previous settings. **Start training** submits from either view.
 
+For built-in models, **Advanced settings → Measure warm inference** adds
+a timing check after the worker selects, saves and verifies the model. The
+option starts off. It uses the same worker and resource limits. You can
+also set `"measure_warm_inference": true` in the run JSON.
+
 If the connection drops before you see a run ID, you can retry **Start
 training** with the same settings. If you have edited the form or left the
 page, open **New run** in the same browser tab and account and choose **Resume
@@ -153,6 +158,22 @@ training build recorded in the model bundle. Two runs can use the same
 settings but compute different features after an upgrade. **Compare** shows
 the feature sets side by side and lists other version differences.
 Older runs may lack these details.
+
+**Warm inference** reports milliseconds per prediction on the first complete
+validation instrument in dataset order. The worker uses the restored model
+and your inference settings. It warms up once, then times 20 predictions on
+the same observations. It checks every result against the warm-up. The median
+is the average of the two middle times and p95 is the 19th fastest prediction.
+Compare runs on the same input, hardware and thread count. Worker load can
+also affect timings.
+
+The worker checks the budget between calls. It stops timing after five
+seconds, after half of the remaining time or when only one second remains
+for saving results, whichever comes first. The run's hard time limit still
+applies during a prediction. A failed or incomplete check shows a status
+without partial timings. **Prediction per 1,000 validation steps** still uses one verification
+pass over the entire validation set. Neither timing affects model selection
+or opens the reserved test data.
 
 Choose **Reuse settings** to start a new draft with the same data and settings.
 The original run stays in your history. To compare two runs, choose **Select runs**

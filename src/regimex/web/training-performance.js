@@ -14,6 +14,18 @@ export function predictionLabel(stats) {
   return time === null ? null : milliseconds.format(time) + " ms";
 }
 
+export function warmPredictionLabel(stats) {
+  const warm = stats?.warm_inference;
+  if (warm?.status === "time_budget") return "Insufficient time remaining";
+  if (warm?.status === "failed") return "Measurement failed";
+  if (warm?.status !== "measured" || !Number.isFinite(warm.median_ms) || warm.median_ms < 0 ||
+      !Number.isFinite(warm.p95_ms) || warm.p95_ms < warm.median_ms || warm.timed_passes !== 20 ||
+      warm.warmup_passes !== 1 || !Number.isInteger(warm.sample_rows) || warm.sample_rows < 1) return null;
+  return "Median " + milliseconds.format(warm.median_ms) + " ms · p95 " + milliseconds.format(warm.p95_ms) +
+    " ms · " + warm.timed_passes + " passes after 1 warm-up on the first validation instrument (" +
+    warm.sample_rows.toLocaleString() + " steps)";
+}
+
 export function peakMemory(stats) {
   return stats?.peak_rss_bytes ? Math.ceil(stats.peak_rss_bytes / 2 ** 20).toLocaleString() + " MiB" : null;
 }

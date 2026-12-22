@@ -15,7 +15,7 @@ import {datasetName} from "./training-data.js";
 import {readTrainingRuns, renamedConfiguration, trainingRequestKey} from "./training-json.js";
 import {createTrainingComparison} from "./training-comparison.js";
 import {createTrainingGroup, groupPath, groupRoute, verifyGroup} from "./training-group.js";
-import {peakMemory, predictionLabel} from "./training-performance.js";
+import {peakMemory, predictionLabel, warmPredictionLabel} from "./training-performance.js";
 import {createRunNameEditor} from "./training-name.js";
 import {parameterCountLabel} from "./training-size.js";
 import {queuedStageLabel} from "./queue-status.js";
@@ -634,6 +634,8 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     if (stats?.validation_rows != null) entries.push(["Validation rows", stats.validation_rows.toLocaleString()]);
     if (predictionLabel(stats))
       entries.push(["Prediction per 1,000 validation steps", predictionLabel(stats)]);
+    const warm = !imported && warmPredictionLabel(stats);
+    if (warm) entries.push(["Warm inference", warm]);
     if (stats?.peak_rss_bytes) entries.push(["Peak worker memory", peakMemory(stats)]);
     if (run.archived_at) entries.push(["Archived", shortDate(run.archived_at)]);
     const content = JSON.stringify(entries);

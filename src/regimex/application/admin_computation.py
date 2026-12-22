@@ -1,6 +1,7 @@
 """Dispatch administrative computations in a bounded child without service credentials."""
 
 import hashlib
+import math
 import sys
 from pathlib import Path
 
@@ -50,6 +51,7 @@ def _train(
     snapshots: SnapshotReader,
     root: Path,
     recovery_bytes: int,
+    deadline: float | None,
 ) -> dict[str, JsonValue]:
     import platform
     from importlib.metadata import version
@@ -97,6 +99,7 @@ def _train(
             worker_id="administrative-child",
             on_history=record,
             recovery=recovery,
+            deadline=deadline,
         )
     # One isolated process per worker attempt. This high-water mark includes
     # data preparation, fitting and bundle verification, including native allocations.
@@ -235,6 +238,12 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
         recovery_bytes = payload.get("recovery_bytes", 0)
         if type(recovery_bytes) is not int or recovery_bytes < 0:
             raise ValueError("Invalid training recovery budget.")
+        deadline = None
+        if spec.measure_warm_inference:
+            supplied = payload.get("training_deadline")
+            if type(supplied) is not float or not math.isfinite(supplied):
+                raise ValueError("Warm inference requires the training deadline.")
+            deadline = supplied
         return _train(
             spec,
             run_id,
@@ -242,6 +251,7 @@ def compute(payload: dict[str, JsonValue], root: Path) -> dict[str, JsonValue]:
             training.snapshot_reader(root, owner, spec),
             root,
             recovery_bytes,
+            deadline,
         )
     if isinstance(spec, EvaluationSpec):
         evaluation = EvaluationFiles.model_validate_json(context)

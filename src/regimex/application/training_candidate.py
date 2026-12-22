@@ -23,7 +23,7 @@ from regimex.model_registry import (
     canonical_architecture_id,
 )
 from regimex.operations import Sha256
-from regimex.training_statistics import TrainingFitStatistics
+from regimex.training_statistics import TrainingFitStatistics, WarmInferenceTiming
 
 
 class _FittedSettings(StrictModel):
@@ -45,6 +45,7 @@ class TrainingRequest(StrictModel):
     policy: TrainingPolicySpec
     training_runtime: TrainingRuntime
     verification_runtime: InferenceRuntime
+    measure_warm_inference: bool = Field(default=False, exclude_if=lambda value: value is False)
     selection_protocol: MixedSelectionProtocol | None = Field(
         default=None, exclude_if=lambda p: p is None
     )
@@ -84,6 +85,7 @@ class TrainingRequest(StrictModel):
             policy=spec.policy,
             training_runtime=spec.training_runtime,
             verification_runtime=spec.inference_runtime,
+            measure_warm_inference=spec.measure_warm_inference,
             selection_protocol=spec.selection_protocol,
             analysis_profile_id=spec.analysis_profile_id,
             # The worker may have been upgraded since the API accepted this run.
@@ -99,15 +101,19 @@ class CandidateInputs:
     validation: ReferenceSet
     train_rows: int
     validation_rows: int
+    first_validation_steps: int
 
     @classmethod
     def from_catalog(
         cls, dataset: DatasetManifest, labels: ReferenceSet, validation: ReferenceSet
     ) -> Self:
         rows = {"train": 0, "validation": 0}
+        first_validation_steps = 0
         for member in dataset.members:
             if member.partition in rows:
                 rows[member.partition] += member.step_count * len(member.instrument_ids)
+            if member.partition == "validation" and not first_validation_steps:
+                first_validation_steps = member.step_count
         return cls(
             dataset.content_sha256,
             dataset.split_manifest_sha256,
@@ -115,6 +121,7 @@ class CandidateInputs:
             validation,
             rows["train"],
             rows["validation"],
+            first_validation_steps,
         )
 
 
@@ -174,3 +181,13 @@ class CandidateTrainingResult(StrictModel):
             raise ValueError(
                 "Candidate row counts differ from the training and validation partitions."
             )
+        warm = self.fit_statistics.warm_inference
+        if (
+            (warm is not None) != request.measure_warm_inference
+            or (warm is not None and self.fit_statistics.verification_predict_seconds is None)
+            or (
+                isinstance(warm, WarmInferenceTiming)
+                and warm.sample_rows != inputs.first_validation_steps
+            )
+        ):
+            raise ValueError("Warm inference result differs from the request or validation sample.")

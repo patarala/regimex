@@ -261,6 +261,7 @@ class TrainingAPI:
             },
             "architectures": {
                 "max_training_group_size": 4,
+                "warm_inference_architectures": ["tcn", "baseline", "segment-moe"],
                 "items": [
                     {**TCN, "architecture_id": "metadata-only", "executable": False},
                     {**TCN, "default_training_policy": POLICY},

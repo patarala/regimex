@@ -80,6 +80,40 @@ def test_training_intake_and_queue_roundtrip_keep_budget_type(fixed: bool) -> No
     assert restored == spec
 
 
+def test_optional_timing_preserves_old_retry_and_worker_payloads_when_disabled() -> None:
+    from regimex.application.training_candidate import TrainingRequest
+    from regimex.application.training_estimates import _workload
+
+    body = {
+        "dataset_id": "development",
+        "labels_reference_set_id": "labels",
+        "validation_reference_set_id": "validation",
+        "architecture_id": "tcn",
+        "benchmark_selection_id": "reserved",
+        "parameters": {},
+        "policy": {"optimizer": "adamw", "seeds": [11]},
+        "inference_runtime": {"model_cache_budget_bytes": 9007199254740993},
+    }
+
+    def parse(**options: bool) -> tuple[TrainingRunRequest, RequestFingerprint]:
+        return TrainingRunRequest.model_validate_json(json_bytes({**body, **options})).resolve()
+
+    original, identity = parse()
+    assert parse(measure_warm_inference=False) == (original, identity)
+    assert "measure_warm_inference" not in original.model_dump()
+    old = original.new_candidate()
+    assert "measure_warm_inference" not in old.model_dump()
+    assert "measure_warm_inference" not in TrainingRequest.for_worker(old, "run").model_dump()
+    enabled, changed = parse(measure_warm_inference=True)
+    assert identity.sha256 not in (changed.sha256, *changed.previous_hashes)
+    saved = RootModel[AdminSpec].model_validate_json(enabled.new_candidate().model_dump_json()).root
+    assert isinstance(saved, TrainingSpec)
+    worker = TrainingRequest.for_worker(saved, "run")
+    assert worker.measure_warm_inference
+    assert worker.verification_runtime.model_cache_budget_bytes == 9007199254740993
+    assert _workload(saved, "worker") == _workload(old, "worker")
+
+
 def test_reference_retries_preserve_published_hashes_and_explicit_profile_fields() -> None:
     body = {"mode": "automatic", "dataset_id": "DATASET_ID", "partition": "train"}
     current = "117093ab9a5e7a8aebdca2158c21666c0f23576a32447c93eb40130eb98f7cee"
@@ -200,6 +234,26 @@ def admin_boundary() -> Iterator[TestClient]:
     )
     with TestClient(application) as client:
         yield client
+
+
+@pytest.mark.parametrize("value", [0, 1, None, "false", "true"])
+def test_warm_timing_requires_a_json_boolean(admin_boundary: TestClient, value: object) -> None:
+    response = admin_boundary.post(
+        "/api/v1/training-runs",
+        headers={"Authorization": "Bearer fixture", "Idempotency-Key": "invalid-timing"},
+        json={
+            "dataset_id": "development",
+            "labels_reference_set_id": "labels",
+            "validation_reference_set_id": "validation",
+            "architecture_id": "tcn",
+            "benchmark_selection_id": "reserved",
+            "parameters": {},
+            "policy": {"optimizer": "adamw"},
+            "measure_warm_inference": value,
+        },
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["details"][0]["location"] == ["measure_warm_inference"]
 
 
 @pytest.mark.parametrize(
@@ -702,10 +756,16 @@ def test_training_group_is_atomic_owner_scoped_and_replayable(
         "parameters": {"channels": 4, "dilations": [1, 2]},
         "policy": {"optimizer": "adamw", "epochs": 2, "seeds": [11], "validation_interval": 1},
         "display_name": "Second",
+        "measure_warm_inference": True,
     }
     data = {"runs": [first, second]}
     limits = api.client.get("/api/v1/architectures", headers=headers).json()
     assert limits["max_training_group_size"] == 4
+    assert {"baseline", "tcn"} <= set(limits["warm_inference_architectures"])
+    assert (
+        "warm_inference_architectures"
+        not in api.client.get("/api/v1/architectures", headers=user).json()
+    )
     assert api.client.put(path, headers=user, json=data).status_code == 403
     assert api.client.get(path, headers=user).status_code == 403
     for invalid in (
@@ -747,12 +807,14 @@ def test_training_group_is_atomic_owner_scoped_and_replayable(
     assert saved["group_id"] == path.split("/")[-1]
     assert [row["run_id"] for row in saved["items"]] == left
     for i, row in enumerate(saved["items"], 1):
+        assert row["training"].get("measure_warm_inference", False) is (i == 2)
         assert row["training"]["group"] == {"group_id": saved["group_id"], "position": i, "size": 2}
         assert row["job"]["launch_source"]["command"] == "regimex submit-training"
     for changed in (
         [second, first],
         [first, second, first],
         [first, {**second, "display_name": "New"}],
+        [first, {**second, "measure_warm_inference": False}],
     ):
         assert api.client.put(path, headers=headers, json={"runs": changed}).status_code == 409
     other_path = f"/api/v1/training-groups/{uuid4()}"
@@ -1537,6 +1599,7 @@ def test_http_lifecycle_trains_evaluates_publishes_and_analyzes(
     invalid_policies: tuple[dict[str, object], ...]
     if tcn:
         training["display_name"] = "  Short windows  "
+        training["measure_warm_inference"] = True
         invalid_policies = (
             {"optimizer": "adamw", "epochs": 3},
             {"budget": "updates", "updates": 9, "validation_updates": [9]},
@@ -1568,6 +1631,8 @@ def test_http_lifecycle_trains_evaluates_publishes_and_analyzes(
     assert run.statistics is not None and run.statistics.running_seconds == 0
     assert run.statistics.queued_seconds == run.statistics.elapsed_seconds
     assert run.statistics.fit_seconds is None
+    assert run.training.measure_warm_inference is tcn
+    assert "warm_inference" not in response.json()["statistics"]
     assert run.training.policy.seeds == (11,)
     assert run.trainable_parameters == (363 if tcn else 867)
     assert (run.display_name, run.name_revision) == ("Short windows" if tcn else None, 0)
@@ -1607,6 +1672,13 @@ def test_http_lifecycle_trains_evaluates_publishes_and_analyzes(
     )
     assert 0 < stats["fit_seconds"] <= stats["running_seconds"]
     assert 0 < stats["verification_predict_seconds"] <= stats["running_seconds"]
+    if tcn:
+        warm = stats["warm_inference"]
+        assert warm["status"] == "measured" and warm["sample_rows"] == 192
+        assert warm["warmup_passes"] == 1 and warm["timed_passes"] == 20
+        assert 0 < warm["median_ms"] <= warm["p95_ms"]
+    else:
+        assert "warm_inference" not in stats
     if sys.platform == "linux":
         assert stats["peak_rss_bytes"] > 0
     assert (stats["train_rows"], stats["validation_rows"]) == (192, 192)
