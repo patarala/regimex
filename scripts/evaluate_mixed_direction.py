@@ -8,7 +8,7 @@ import evaluate_large_direction as native
 from check_adaptive_gap_transfer import GATES, gate
 from direction_candidate_bundles import package_candidates
 
-from regimex.backends.adaptive import AdaptiveBackend, fit_result_from_forest
+from regimex.backends.adaptive import AdaptiveBackend, fit_result_from_forest, forest_feature_set
 from regimex.backends.adaptive_forest import DirectionContextModel
 from regimex.model_bundles import AdditionalTrainingSource
 from regimex.model_registry import AdaptiveParameters, SingleFitPolicy, TrainingRuntime
@@ -104,12 +104,13 @@ def read_fit(data, name, dataset, labels):
         or receipt["seed"] != 173
     ):
         raise ValueError(f"Unexpected mixed training inputs or recipe for {name}")
+    features = forest_feature_set(parameters.feature_set, receipt.get("feature_version"))
     return {
         "model": DirectionContextModel.load(
             path, trees=parameters.trees, max_depth=parameters.max_depth
         ),
         "parameters": parameters,
-        "feature_version": receipt.get("feature_version"),
+        "feature_version": features.version,
         "policy": SingleFitPolicy(optimizer="extra_trees", seeds=(receipt["seed"],)),
         "analysis": native.PROFILE,
         "runtime": TrainingRuntime(threads=receipt["threads"]),

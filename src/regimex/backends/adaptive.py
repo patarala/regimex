@@ -117,9 +117,17 @@ _PREVIOUS_FEATURE_SETS = {
 }
 
 
-def forest_feature_set(name: str, version: str | None = None) -> _FeatureSet:
-    current = _FEATURE_SETS[name]
-    if version is None or version == current.version:
+def current_forest_features(name: str) -> _FeatureSet:
+    """Choose an extractor for a new fit."""
+    return _FEATURE_SETS[name]
+
+
+def forest_feature_set(name: str, version: str) -> _FeatureSet:
+    """Resolve the exact transform recorded alongside fitted weights."""
+    if not isinstance(version, str) or not version:
+        raise ValueError("A fitted forest requires an explicit feature version")
+    current = current_forest_features(name)
+    if version == current.version:
         return current
     if (extract := _PREVIOUS_FEATURE_SETS.get((name, version))) is not None:
         return _FeatureSet(version, current.names, extract)
@@ -189,14 +197,15 @@ def environment() -> dict[str, JsonValue]:
 class AdaptivePredictor:
     model: DirectionContextModel
     configuration: AdaptiveConfiguration
-    feature_version: str | None = field(default=None, kw_only=True)
+    feature_version: str = field(kw_only=True)
+    feature_set: _FeatureSet = field(init=False, repr=False, compare=False)
     architecture_id: str = ARCHITECTURE_ID
     implementation_version: str = IMPLEMENTATION_VERSION
     class_names: tuple[str, ...] = DIRECTION_NAMES
 
-    @property
-    def feature_set(self) -> _FeatureSet:
-        return forest_feature_set(self.configuration.parameters.feature_set, self.feature_version)
+    def __post_init__(self) -> None:
+        name = self.configuration.parameters.feature_set
+        object.__setattr__(self, "feature_set", forest_feature_set(name, self.feature_version))
 
     @property
     def analysis(self) -> AnalysisConfig:
@@ -295,7 +304,7 @@ def fit_result_from_forest(
     runtime: TrainingRuntime,
     validation_score: float,
     environment: dict[str, JsonValue],
-    feature_version: str | None = None,
+    feature_version: str,
 ) -> FitResult:
     """Bind an independently evaluated numeric forest to its original fit and selection."""
     config = AdaptiveConfiguration(
@@ -305,13 +314,6 @@ def fit_result_from_forest(
         training_runtime=runtime,
         environment=environment,
     )
-    # Receipts from the first offline fits did not record their feature version.
-    if feature_version is None:
-        feature_version = (
-            multiscale_segments.LEGACY_FEATURE_VERSION
-            if parameters.feature_set == "multiscale"
-            else "adaptive-segments/1.0"
-        )
     return _fit_result(
         AdaptivePredictor(model, config, feature_version=feature_version),
         [
@@ -387,7 +389,7 @@ class AdaptiveBackend:
             raise ValueError("Training requires all three directions")
 
         train_rows = sum(len(rows) for rows, _ in supervised_sequences)
-        feature_set = forest_feature_set(parameters.feature_set)
+        feature_set = current_forest_features(parameters.feature_set)
         width = len(feature_set.names)
         max_nodes = min(max_nodes_per_tree(parameters.max_depth), 2 * train_rows - 1)
         # In the worst case every step has a different feature/target pair. Count the
