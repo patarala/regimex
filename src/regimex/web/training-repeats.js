@@ -1,9 +1,7 @@
-import {canonicalArchitectureId} from "./training-architectures.js";
-
 export function hasTrainingRepeats(policy, architecture) {
   const seeds = policy?.seeds;
   if (policy?.budget === "updates" && architecture !== "tcn") return false;
-  return ["tcn", "segment-moe", "routed-experts"].includes(canonicalArchitectureId(architecture)) &&
+  return ["tcn", "segment-moe", "routed-experts"].includes(architecture) &&
     Array.isArray(seeds) && seeds.length > 1 && new Set(seeds).size === seeds.length &&
     seeds.every(seed => Number.isInteger(seed) && seed >= 0 && seed < 2 ** 32);
 }

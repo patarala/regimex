@@ -1801,6 +1801,7 @@ def test_queued_segment_moe_run_keeps_its_original_request_after_training(
     repository: AdminRepository,
 ) -> None:
     from regimex.admin_api import _run
+    from regimex.application.training_candidate import TrainingRequest
 
     _, template = ready_training(repository)
     original = template.model_copy(
@@ -1811,6 +1812,10 @@ def test_queued_segment_moe_run_keeps_its_original_request_after_training(
         }
     )
     queued = repository.submit(principal(), original, idempotency_key="train")
+    request = TrainingRequest.for_worker(original, str(queued.run_id))
+    assert request.architecture_id == "segment-moe"
+    with pytest.raises(ValidationError, match="segment-moe"):
+        TrainingRequest.model_validate({**request.model_dump(), "architecture_id": "persistence"})
     model = candidate(original).model_copy(update={"architecture_id": "segment-moe"})
     completed = repository.complete_training(
         queued.run_id,
@@ -1824,6 +1829,9 @@ def test_queued_segment_moe_run_keeps_its_original_request_after_training(
     assert repository.database.get_model(original.model_version_id) == model
     public = _run(completed).training
     assert public is not None and public.architecture_id == "segment-moe"
+    historical = completed.model_copy(update={"output": {"architecture_id": "persistence"}})
+    assert _run(historical).output == {"architecture_id": "segment-moe"}
+    assert historical.output == {"architecture_id": "persistence"}
 
 
 def test_candidate_and_success_rollback_together_and_require_publication(

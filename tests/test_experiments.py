@@ -206,6 +206,7 @@ def _check_completed_settings(plan: Path, output: Path, run: Path) -> None:
         ({"name": "short"}, "must be unique"),
         ({"name": "../escape"}, "pattern"),
         ({"architecture_id": "unknown"}, "unknown installed architecture"),
+        ({"architecture_id": "persistence"}, "Use 'segment-moe'"),
         ({"parameters": {"context_sizes": [True]}}, "valid integer"),
         ({"policy": {"optimizer": "adamw"}}, "does not support optimizer"),
     ],

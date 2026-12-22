@@ -27,9 +27,9 @@ from regimex.directions import DEFAULT_ANALYSIS_PROFILE, TRAINING_PROFILES
 from regimex.json_input import check_json
 from regimex.mixed_scores import MIXED_SELECTION_PROTOCOL
 from regimex.model_registry import (
-    ArchitectureId,
     ArchitectureRegistry,
     InferenceRuntime,
+    TrainingArchitectureId,
     TrainingPolicySpec,
     TrainingRuntime,
     resolve_training_policy,
@@ -49,7 +49,7 @@ log = logging.getLogger(__name__)
 
 class Trial(StrictModel):
     name: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,47}$")]
-    architecture_id: ArchitectureId
+    architecture_id: TrainingArchitectureId
     parameters: dict[str, JsonValue] = Field(default_factory=dict)
     policy: TrainingPolicySpec | None = None
 

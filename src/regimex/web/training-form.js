@@ -6,7 +6,7 @@ import {createTrainingPolicy, policyDraft, validateTrainingLimits} from "./train
 import {createSizePicker, validateModelFields} from "./training-size.js";
 import {createDataPreparation} from "./training-preparation.js";
 import {datasetChoice, datasetOptions, defaultProfile, trainingProfiles} from "./training-data.js";
-import {architectureName, availableArchitectures, canonicalArchitectureId} from "./training-architectures.js";
+import {architectureName, availableArchitectures} from "./training-architectures.js";
 import {createTrainingVariants} from "./training-variants.js";
 import {createFitEstimate} from "./training-estimate.js";
 
@@ -119,18 +119,23 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     panel.open = true;
     panel.querySelector("summary").focus();
   });
-  function architectureFor(id) {
-    return architectures.get(canonicalArchitectureId(id));
-  }
-  function resolveArchitectureId(id) {
-    return architectureFor(id)?.architecture_id ?? id;
+  function requestedArchitecture(id) {
+    const architecture = architectures.get(id);
+    if (!architecture) {
+      const ids = [...architectures.keys()];
+      let hint = "";
+      if (ids.length === 1) hint = " Set architecture_id to " + ids[0] + ".";
+      else if (ids.length) hint = " Choose an architecture listed in the form.";
+      throw new Error("The selected architecture is unavailable in this workspace." + hint);
+    }
+    return architecture;
   }
   function checkTiming(request) {
-    if (request.measure_warm_inference && !timingArchitectures.has(canonicalArchitectureId(request.architecture_id)))
+    if (request.measure_warm_inference && !timingArchitectures.has(request.architecture_id))
       throw new Error("Warm inference timing is unavailable for this model. Remove measure_warm_inference to continue.");
   }
   function showTiming(enabled) {
-    timingField.hidden = !timingArchitectures.has(canonicalArchitectureId(currentArchitecture));
+    timingField.hidden = !timingArchitectures.has(currentArchitecture);
     timing.checked = !timingField.hidden && Boolean(enabled);
   }
   function feedback(message = "", ...actions) {
@@ -172,7 +177,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
   }
   function selectArchitecture() {
     saveArchitecture();
-    const architecture = architectureFor($("training-architecture").value);
+    const architecture = architectures.get($("training-architecture").value);
     currentArchitecture = architecture?.architecture_id;
     const saved = architectureDrafts.get(currentArchitecture);
     showTiming(saved?.timing);
@@ -322,7 +327,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
         eachPage(api + "architectures", valid, page => {
           variants?.setLimit(page.max_training_group_size);
           for (const id of page.warm_inference_architectures ?? [])
-            timingArchitectures.add(canonicalArchitectureId(id));
+            timingArchitectures.add(id);
           if (estimateButton) estimateButton.hidden = !page.max_training_group_size;
         }),
       ]);
@@ -338,7 +343,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
       choices("training-architecture", Array.from(architectures.values(),
         row => [row.architecture_id, architectureName(row.architecture_id)]), "No training backends");
       restoreChoice("training-dataset", draft?.["training-dataset"]);
-      restoreChoice("training-architecture", resolveArchitectureId(draft?.["training-architecture"]));
+      restoreChoice("training-architecture", draft?.["training-architecture"]);
       selectArchitecture();
       if (sourceConfiguration) {
         const source = sourceConfiguration;
@@ -454,7 +459,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     sizePicker.validate();
     const parameters = readSettings("training-parameters") ?? "{}";
     try {
-      validateModelFields(architectureFor(currentArchitecture), parameters);
+      validateModelFields(architectures.get(currentArchitecture), parameters);
     } catch (error) {
       $("training-advanced-settings").open = true;
       $("training-parameters").setAttribute("aria-invalid", "true");
@@ -501,11 +506,10 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     await applyRequest(jsonField.value, jsonBase);
   }
   async function applyRequest(text, base, fromRun = false) {
-    const {request, settings, body} = parseTrainingJSON(text, base, {fromRun, resolveArchitectureId});
+    const {request, settings, body} = parseTrainingJSON(text, base, {fromRun});
     checkTiming(request);
     if (/[\r\n]/.test(request.display_name ?? "")) throw new Error("Run name must be on one line.");
-    const architecture = architectureFor(request.architecture_id);
-    if (!architecture) throw new Error("The selected architecture is unavailable in this workspace.");
+    const architecture = requestedArchitecture(request.architecture_id);
     const datasetReady = Array.from($("training-dataset").options).some(item => item.value === request.dataset_id);
     if (!datasetReady && !fromRun)
       throw new Error("Choose a development dataset available in this workspace.");
@@ -603,10 +607,10 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
   function payload() {
     if (!jsonBase) return fieldsBody();
     try {
-      const {request, body} = readTrainingRequest(jsonField.value, jsonBase, {resolveArchitectureId});
+      const {request, body} = readTrainingRequest(jsonField.value, jsonBase);
       checkTiming(request);
-      const architecture = architectureFor(request.architecture_id);
-      if (architecture) validateTrainingLimits(architecture, request.policy);
+      if (catalogReady)
+        validateTrainingLimits(requestedArchitecture(request.architecture_id), request.policy);
       return body;
     } catch (error) {
       markJsonError("training-submit-status");

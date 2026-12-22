@@ -99,7 +99,7 @@ def test_compare_two_finished_runs_from_history_and_bookmark(browser: Any, match
     api.run["trainable_parameters"] = 35011
     api.run["statistics"] = {"elapsed_seconds": 90, "fit_seconds": 80}
     api.run["training"].update(
-        architecture_id="persistence",
+        architecture_id="segment-moe",
         policy={**POLICY, "seeds": [11]},
         build_id="regimex-0.9.0",
         analysis_profile_id=DEFAULT_ANALYSIS_PROFILE,
@@ -107,7 +107,6 @@ def test_compare_two_finished_runs_from_history_and_bookmark(browser: Any, match
     )
     challenger = deepcopy(api.run)
     challenger.update(run_id=OTHER_ID, display_name="Candidate", trainable_parameters=77091)
-    challenger["training"]["architecture_id"] = "segment-moe"
     challenger["training"]["build_id"] = "regimex-0.10.0"
     challenger["training"]["parameters"]["hash"] = 9007199254740993
     if matched:

@@ -9,7 +9,7 @@ const summary = {count: 3, minimum: 0, median: 0.6, maximum: 0.9};
 const metrics = {validation_segment_macro_f1: 0.9, repeat_summary: summary};
 
 test("a compact summary displays without loading the training history", () => {
-  for (const architecture of ["tcn", "segment-moe", "persistence", "routed-experts"]) {
+  for (const architecture of ["tcn", "segment-moe", "routed-experts"]) {
     assert.deepEqual(repeatSummary(metrics, policy, architecture), summary);
     assert.deepEqual(repeatSummary({...metrics, history: {epochs: []}}, policy, architecture), summary);
   }
@@ -27,7 +27,7 @@ test("old responses, unsupported models and inconsistent summaries stay hidden",
   ]) assert.equal(repeatSummary({...metrics, repeat_summary}, policy, "tcn"), null);
   const invalid = {validation_segment_macro_f1: 1.1, repeat_summary: {...summary, maximum: 1.1}};
   assert.equal(repeatSummary(invalid, policy, "tcn"), null);
-  for (const architecture of ["adaptive", "baseline", "custom"])
+  for (const architecture of ["adaptive", "baseline", "custom", "persistence"])
     assert.equal(repeatSummary(metrics, policy, architecture), null);
   for (const seeds of [[23], [11, 23, 11], [11, 23, 47, 53], [11, 23, -1]])
     assert.equal(repeatSummary(metrics, {seeds}, "tcn"), null);

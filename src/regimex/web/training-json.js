@@ -1,6 +1,5 @@
 import {requiresPolicyInteger} from "./training-policy.js";
 import {displayName} from "./display-name.js";
-import {canonicalArchitectureId} from "./training-architectures.js";
 
 const identifiers = [
   "dataset_id", "architecture_id", "labels_reference_set_id",
@@ -16,7 +15,7 @@ function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-export function readTrainingRequest(text, base, {fromRun = false, forForm = false, resolveArchitectureId} = {}) {
+export function readTrainingRequest(text, base, {fromRun = false, forForm = false} = {}) {
   let input;
   try { input = JSON.parse(text); }
   catch { throw new Error("Enter valid JSON for the run configuration or training policy."); }
@@ -47,8 +46,7 @@ export function readTrainingRequest(text, base, {fromRun = false, forForm = fals
     throw new Error("Use null or omit display_name to keep the default run name.");
   const inputTokens = JSON.parse(taggedTokens(text, true));
   checkPolicyNumbers(standalone ? inputTokens : inputTokens.spolicy, forForm);
-  const id = resolveArchitectureId?.(request.architecture_id) ?? request.architecture_id;
-  if (!standalone && id === request.architecture_id && request.measure_warm_inference !== false)
+  if (!standalone && request.measure_warm_inference !== false)
     return {request, body: text};
   const tagged = standalone ? JSON.parse(taggedTokens(base)) : inputTokens;
   if (standalone) tagged.spolicy = inputTokens;
@@ -57,8 +55,6 @@ export function readTrainingRequest(text, base, {fromRun = false, forForm = fals
     delete request.measure_warm_inference;
     delete tagged.smeasure_warm_inference;
   }
-  request.architecture_id = id;
-  tagged.sarchitecture_id = "s" + id;
   return {request, body: formatTagged(tagged)};
 }
 
@@ -107,12 +103,6 @@ export function prettyJSON(text) {
   return formatTagged(JSON.parse(taggedTokens(text)));
 }
 
-function normalizeArchitecture(record) {
-  const id = record.sarchitecture_id;
-  if (typeof id === "string" && id.startsWith("s"))
-    record.sarchitecture_id = "s" + canonicalArchitectureId(id.slice(1));
-}
-
 // Keep the persisted request's number literals when a stored run becomes a new draft.
 function savedConfiguration(row) {
   if (row.straining.sorigin === "sexternal") {
@@ -122,7 +112,6 @@ function savedConfiguration(row) {
   const fields = Object.fromEntries([...requestFields]
     .filter(key => Object.hasOwn(row.straining, "s" + key))
     .map(key => ["s" + key, row.straining["s" + key]]));
-  normalizeArchitecture(fields);
   if (row.sdisplay_name) fields.sdisplay_name = row.sdisplay_name;
   return formatTagged(fields);
 }
@@ -156,11 +145,6 @@ export function renamedConfiguration(text, name) {
 
 export function differentSettings(left, right) {
   const differences = [];
-  function settings(text) {
-    const record = JSON.parse(taggedTokens(text));
-    normalizeArchitecture(record);
-    return record;
-  }
   function compare(a, b, path) {
     if (isObject(a) && isObject(b)) {
       const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
@@ -175,7 +159,7 @@ export function differentSettings(left, right) {
     const second = b === undefined ? "—" : formatTagged(b);
     if (first !== second) differences.push([path.join("."), first, second]);
   }
-  compare(settings(left), settings(right), []);
+  compare(JSON.parse(taggedTokens(left)), JSON.parse(taggedTokens(right)), []);
   return differences;
 }
 
