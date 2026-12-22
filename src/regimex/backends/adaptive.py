@@ -93,7 +93,9 @@ _PREVIOUS_FEATURE_SETS = {
     ),
     ("greedy", "adaptive-segments/1.1"): partial(features, require_prints=False),
     ("multiscale", "adaptive-multiscale/1.3"): partial(
-        multiscale_segments.features, require_prints=False
+        multiscale_segments.features,
+        policy=multiscale_segments.PartitionPolicy.BLOCK_GRID,
+        require_prints=False,
     ),
     ("multiscale", "adaptive-multiscale/1.2"): partial(
         multiscale_segments.features,

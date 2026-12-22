@@ -22,6 +22,17 @@ class PriceBlock(NamedTuple):
     prices: Floats
     changes: Floats
     no_executions: bytes | None = None
+    legacy_prices: bool = False
+
+
+def checked_price_blocks(
+    blocks: Iterable[PriceBlock], *, legacy_prices: bool
+) -> Iterator[PriceBlock]:
+    """Log differences and log ratios can diverge after feature standardization."""
+    for block in blocks:
+        if block.legacy_prices != legacy_prices:
+            raise ValueError("prepared prices use a different log transform from the fitted model")
+        yield block
 
 
 def observed_prices(
@@ -49,7 +60,7 @@ def observed_prices(
             if no_executions is not None
             else bytes(known_no_executions(row) for row in rows[start:stop])
         )
-        yield PriceBlock(start, log_price, diff, flags)
+        yield PriceBlock(start, log_price, diff, flags, legacy_prices)
 
 
 def price_blocks(
@@ -67,7 +78,8 @@ def profile_blocks(
     blocks: Iterable[PriceBlock], config: AnalysisConfig, *, require_prints: bool = False
 ) -> Iterator[tuple[int, Floats, Floats, float]]:
     """Prepare line-fit moments and noise for segment partitioning."""
-    for start, log_price, diff, no_executions in blocks:
+    for block in blocks:
+        log_price, diff, no_executions = block.prices, block.changes, block.no_executions
         present = np.isfinite(log_price)
         if require_prints and no_executions is not None and b"\x01" in no_executions:
             measured = present & ~np.frombuffer(no_executions, dtype=np.bool_)
@@ -87,7 +99,7 @@ def profile_blocks(
         np.multiply(x, y, out=prefix[1:, 4])
         np.multiply(y, y, out=prefix[1:, 5])
         np.cumsum(prefix[1:], axis=0, out=prefix[1:])
-        yield start, log_price, prefix, block_noise(diff, config.noise_floor)
+        yield block.start, log_price, prefix, block_noise(diff, config.noise_floor)
 
 
 def block_noise(changes: Floats, floor: float) -> float:

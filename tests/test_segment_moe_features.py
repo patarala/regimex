@@ -106,6 +106,34 @@ def test_serialized_and_typed_feature_versions_select_the_same_layout() -> None:
         segment_features_from_blocks((), config, version="unknown")
 
 
+def test_prepared_blocks_must_use_the_fitted_log_price_calculation() -> None:
+    from test_segmentation import experiment
+
+    from regimex.backends.price_segments import observed_prices
+    from regimex.backends.segment_moe_features import (
+        SegmentFeatureVersion,
+        segment_features,
+        segment_features_from_blocks,
+    )
+    from regimex.directions import AnalysisConfig
+
+    # Subtracting logarithms rounds these small moves differently from log ratios.
+    rows = experiment([100 * (1 + 1e-14 * i) for i in range(48)]).observations
+    config = AnalysisConfig()
+    current = tuple(observed_prices(rows, config))
+    legacy = tuple(observed_prices(rows, config, legacy_prices=True))
+    assert not np.array_equal(current[0].prices, legacy[0].prices)
+    for version in SegmentFeatureVersion:
+        old = version in ("segment-moe/1.0", "segment-moe/1.1", "segment-moe/1.2")
+        matching, wrong = (legacy, current) if old else (current, legacy)
+        expected = segment_features(rows, config, version=version)
+        actual = segment_features_from_blocks(matching, config, version=version.value)
+        for before, after in zip(expected, actual, strict=True):
+            np.testing.assert_array_equal(before, after)
+        with pytest.raises(ValueError, match="price"):
+            segment_features_from_blocks((*matching, *wrong), config, version=version)
+
+
 def test_geometry_preserves_original_steps_and_resets_at_unavailable_blocks() -> None:
     from test_segmentation import experiment
 

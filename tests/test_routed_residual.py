@@ -31,6 +31,30 @@ def test_residual_features_preserve_the_original_grid_and_execution_mask() -> No
     np.testing.assert_array_equal(masked[:, 66], 31 / 32)
 
 
+def test_residual_blocks_require_the_same_log_ratios_as_direct_extraction() -> None:
+    from test_segmentation import experiment
+
+    from regimex.backends.price_segments import observed_prices
+    from regimex.backends.routed_residual import residual_features
+    from regimex.directions import AnalysisConfig
+
+    rows = experiment([100 * (1 + 1e-14 * i) for i in range(48)]).observations
+    config = AnalysisConfig()
+    probabilities = np.full((len(rows), 3), 1 / 3)
+    expected, _ = residual_features(rows, probabilities, config)
+    shared, _ = residual_features(
+        rows, probabilities, config, price_series=observed_prices(rows, config)
+    )
+    np.testing.assert_array_equal(shared, expected)
+    with pytest.raises(ValueError, match="price"):
+        residual_features(
+            rows,
+            probabilities,
+            config,
+            price_series=observed_prices(rows, config, legacy_prices=True),
+        )
+
+
 def test_residual_numeric_weights_and_mixing() -> None:
     from test_segmentation import experiment
 

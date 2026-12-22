@@ -131,7 +131,7 @@ class InstrumentFeatures:
         # A gap starts a new block origin, while the TCN keeps the instrument origin.
         if not preprocessing.legacy_prices and self.price_series and len(self.price_series) == 1:
             (block,) = self.price_series
-            if block.start == 0 and len(block.prices) == len(self.rows):
+            if not block.legacy_prices and block.start == 0 and len(block.prices) == len(self.rows):
                 channels = np.empty((len(self.rows), 2), dtype=np.float32)
                 channels[:, 0] = block.prices
                 channels[0, 1] = np.nan

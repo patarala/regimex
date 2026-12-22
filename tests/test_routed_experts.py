@@ -82,6 +82,25 @@ def test_shared_temporal_prices_preserve_the_instrument_origin_across_gaps(
         assert actual.temporal.info == expected.temporal.info
 
 
+def test_temporal_expert_does_not_reuse_log_differences_as_log_ratios() -> None:
+    from regimex.backends.price_segments import observed_prices
+
+    data = inputs("shared-tiny-prices", (64,))
+    rows = tuple(
+        row.model_copy(update={"last_price": 100 * (1 + 1e-14 * i), "price_state": "observed"})
+        for i, row in enumerate(data.observations[0])
+    )
+    data = replace(data, observations=(rows,))
+    temporal, _ = fit_preprocessing(data, legacy_prices=False)
+    scale = BlockScale(mean=(0.0,) * BLOCK_FEATURE_COUNT, scale=(1.0,) * BLOCK_FEATURE_COUNT)
+    config = AnalysisConfig()
+    instrument = next(ExpertPreprocessing(scale, temporal).instruments(data, config))
+    legacy = tuple(observed_prices(rows, config, legacy_prices=True))
+    assert len(legacy) == 1
+    reused = replace(instrument, price_series=legacy)
+    np.testing.assert_array_equal(reused.temporal.values, instrument.temporal.values)
+
+
 def test_router_calibration_is_disjoint_by_whole_group() -> None:
     data = sample()
     experts, heldout = calibration_split(data)
@@ -206,6 +225,16 @@ def test_routed_grid_follows_the_fitted_experts_on_both_price_paths() -> None:
         for share in (False, True):
             (item,) = transform.instruments(sequence, AnalysisConfig(), share_price_series=share)
             assert item.segments.spans.tolist() == expected
+
+
+def test_routed_bundles_select_their_original_segment_layout() -> None:
+    assert {version.value: version.segment_version.value for version in RoutedFeatureVersion} == {
+        "routed-temporal-segment/1.0": "segment-moe/1.3",
+        "routed-temporal-segment/1.1": "segment-moe/1.3",
+        "routed-temporal-segment/1.2": "segment-moe/1.4",
+        "routed-temporal-segment/1.3": "segment-moe/1.5",
+        "routed-temporal-segment/1.4": "segment-moe/1.7",
+    }
 
 
 @pytest.mark.parametrize(
