@@ -41,7 +41,7 @@ from regimex.directions import (
 )
 from regimex.exports import ExportPayloadV2, ExportV2, seal_export
 from regimex.market_identity import DRIFT_SOURCE_ID, drift_seed_group, imported_seed_group
-from regimex.preparation import PreparationPlan, PreparationRequest, PreparationSeeds
+from regimex.preparation import PreparationPlan, PreparationRequest
 from regimex.segmentation import annotate
 from regimex.storage import content_hash, json_bytes
 
@@ -134,10 +134,10 @@ def test_mixed_recipe_keeps_snapshots_when_only_the_split_changes(tmp_path: Path
             final=4,
             steps=64,
             population="exchange_and_drift",
-            browser_seeds=PreparationSeeds(development=42, final=85),
         )
     )
     assert plan.mixed_recipe_version == "2.0"
+    plan = plan.model_copy(update={"development_seed": 42, "final_seed": 85})
     old = plan.model_dump(mode="json", exclude={"mixed_recipe_version"})
     saved = PreparationPlan.model_validate_json(json_bytes(old))
     assert saved.model_dump(mode="json") == old
@@ -189,19 +189,14 @@ def test_stored_plan_with_no_request_reports_a_validation_error(pinned: dict[str
         (False, {"mixed_recipe_version": "2.0"}),
         (True, {"policy": DIRECTION_POLICY}),
         (False, {"policy": MIXED_DIRECTION_POLICY}),
-        (True, {"development_seed": 13}),
-        (False, {"final_seed": 31}),
     ],
 )
-def test_stored_plan_agrees_with_its_sources_and_requested_seeds(
-    mixed: bool, override: dict[str, object]
-) -> None:
+def test_stored_plan_agrees_with_its_sources(mixed: bool, override: dict[str, object]) -> None:
     request = PreparationRequest(
         development=12,
         final=8,
         steps=96,
         population="exchange_and_drift" if mixed else "exchange",
-        browser_seeds=PreparationSeeds(development=11, final=43),
     )
     saved = PreparationPlan.create(request).model_dump(mode="json")
     with pytest.raises(ValidationError):
@@ -214,13 +209,17 @@ def test_stored_plan_rejects_reuse_of_the_development_seed_in_the_final_dataset(
         PreparationPlan(request=request, development_seed=11, final_seed=11)
 
 
-@pytest.mark.parametrize("use_browser_seeds", [True, False])
-def test_preparation_keeps_the_selected_decoder_on_every_partition(
-    use_browser_seeds: bool,
-) -> None:
+@pytest.mark.parametrize("seeds", [None, {"development": 43, "final": 79}])
+def test_preparation_requests_cannot_supply_seeds(seeds: object) -> None:
+    request = {"development": 12, "final": 8, "steps": 96, "browser_seeds": seeds}
+    with pytest.raises(ValidationError, match="extra_forbidden"):
+        PreparationRequest.model_validate_json(json_bytes(request))
+    assert "browser_seeds" not in PreparationRequest.model_json_schema()["properties"]
+
+
+def test_preparation_keeps_the_selected_decoder_on_every_partition() -> None:
     fields = {"development": 12, "final": 8, "steps": 96, "analysis_profile_id": "direction-32/2.3"}
-    seeds = {"browser_seeds": {"development": 43, "final": 79}} if use_browser_seeds else {}
-    request = PreparationRequest.model_validate({**fields, **seeds})
+    request = PreparationRequest.model_validate(fields)
     plan = PreparationPlan.create(request)
     saved = PreparationPlan.model_validate_json(plan.model_dump_json())
     assert saved.request == request

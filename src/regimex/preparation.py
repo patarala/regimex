@@ -38,17 +38,6 @@ Stage = Literal["development", "final", "train", "validation", "test"]
 STAGES: tuple[Stage, ...] = ("development", "final", "train", "validation", "test")
 
 
-class PreparationSeeds(StrictModel):
-    development: Seed
-    final: Seed
-
-    @model_validator(mode="after")
-    def independent_seeds(self) -> Self:
-        if self.development == self.final:
-            raise ValueError("development and final generation seeds must differ")
-        return self
-
-
 class PreparationRequest(StrictModel):
     development: Annotated[int, Field(ge=3, le=1000)]
     final: Annotated[int, Field(ge=3, le=1000)]
@@ -58,9 +47,6 @@ class PreparationRequest(StrictModel):
     )
     population: GenerationPopulation = Field(
         default="exchange", exclude_if=lambda value: value == "exchange"
-    )
-    browser_seeds: PreparationSeeds | None = Field(
-        default=None, exclude_if=lambda value: value is None
     )
 
 
@@ -112,11 +98,6 @@ class PreparationPlan(StrictModel):
     def check_generation_settings(self) -> Self:
         if self.development_seed == self.final_seed:
             raise ValueError("development and final generation seeds must differ")
-        requested = self.request.browser_seeds
-        if requested and (
-            self.development_seed != requested.development or self.final_seed != requested.final
-        ):
-            raise ValueError("the preparation seeds differ from the requested seeds")
         mixed = self.request.population == "exchange_and_drift"
         if is_mixed_direction_policy(self.policy) != mixed:
             raise ValueError("the reference policy differs from the requested population")
@@ -144,13 +125,6 @@ class PreparationPlan(StrictModel):
     @classmethod
     def create(cls, request: PreparationRequest) -> PreparationPlan:
         recipe = MIXED_RECIPE_VERSION if request.population == "exchange_and_drift" else None
-        if request.browser_seeds:
-            return cls(
-                request=request,
-                mixed_recipe_version=recipe,
-                development_seed=request.browser_seeds.development,
-                final_seed=request.browser_seeds.final,
-            )
         development = secrets.randbits(32)
         final = secrets.randbelow(2**32 - 1)
         return cls(

@@ -28,9 +28,10 @@ command. [Terminal workflows](cli.md#find-a-run-started-in-the-terminal)
    Opening the matching entry in **Saved preparations** also clears the retry
    prompt. **Retry stage** resumes a failed or cancelled job and keeps the
    completed stages.
-   For a draft saved by an earlier version, review its counts in the original
-   browser and choose **Import browser draft**. Importing reuses matching jobs
-   and can start new generation and labeling jobs.
+   Preparations previously imported into the service stay in **Saved preparations**.
+   This version leaves browser-only drafts untouched. If you have one,
+   [check it before upgrading](deployment.md#check-preparations-before-retiring-browser-drafts)
+   to avoid starting the same work twice.
    Whole experiments stay together in each split. Mixed preparations need at
    least 8 development experiments and 4 final experiments to represent
    both sources in validation and the held-out test.

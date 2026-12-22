@@ -247,8 +247,13 @@ To generate development and final datasets and their automatic labels as one
 background workflow, choose a UUID and send
 `PUT /training-preparations/{uuid}` with, for example,
 `{"development":48,"final":24,"steps":256}`. A successful submission returns
-`202`; replay the same UUID and request if the response is lost. Open the
-returned `workspace_url` in the browser or poll `GET /training-preparations/{uuid}`.
+`202`. Replay the same UUID and request as the same administrator if the response
+is lost. The service returns the current stage, even when the queue is full.
+Changing the request under that UUID returns `409`. The server chooses two
+distinct generation seeds and keeps them for retries. Supplying `browser_seeds`
+returns `422`. Earlier imports remain available by UUID with the same pinned
+plan. The public request in their responses omits the seeds.
+Open the returned `workspace_url` in the browser or poll `GET /training-preparations/{uuid}`.
 The admin worker submits each next stage when it commits the previous result.
 `state` describes the current stage. Once `outputs.test` is present, the
 preparation is ready for inventory review. Confirm the reservation separately
@@ -268,7 +273,9 @@ directly through `POST /datasets`, set the same field inside `plan`.
 `GET /training-preparations?limit=25&offset=0` lists the administrator's
 preparations, newest first. For a failed or cancelled stage send its
 `operation_id` in the JSON body of `POST /training-preparations/{uuid}/retry`.
-Replaying this request keeps the new attempt and the previously completed data.
+Replaying the failed operation's ID keeps the new attempt and the previously
+completed data. The server tracks each stage by operation ID. Idempotency keys
+on standalone dataset and reference requests never attach them to a preparation.
 
 `POST /datasets` either generates observations or combines owned snapshots with
 explicit partitions. Each snapshot ID may appear once in a request. Generation

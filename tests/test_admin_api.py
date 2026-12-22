@@ -7,6 +7,7 @@ import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal, cast
 from uuid import UUID, uuid4
 
@@ -1946,13 +1947,41 @@ def test_http_lifecycle_trains_evaluates_publishes_and_analyzes(
     assert actions[1:] == rows
 
 
+def test_stored_preparation_checks_both_copies_of_imported_seeds() -> None:
+    from regimex.infrastructure.preparation_repository import _stored_plan
+    from regimex.service_contracts import Conflict
+
+    fields = {"development": 12, "final": 8, "steps": 64}
+    seeds = {"development": 1, "final": 43}
+    request = {**fields, "browser_seeds": seeds}
+    raw = {"request": request, "development_seed": 1, "final_seed": 43}
+    plan = _stored_plan(raw)
+    assert plan.request.model_dump() == fields
+    assert (plan.development_seed, plan.final_seed) == (1, 43)
+    assert request["browser_seeds"] == seeds
+    for changed in (
+        {**raw, "development_seed": 13},
+        {**raw, "final_seed": 31},
+        {**raw, "request": {**fields, "browser_seeds": {**seeds, "development": True}}},
+        {**raw, "request": {**fields, "browser_seeds": {**seeds, "other": 1}}},
+        {**raw, "request": {**request, "unexpected": True}},
+    ):
+        with pytest.raises(Conflict, match="settings"):
+            _stored_plan(changed)
+
+
 @pytest.mark.parametrize("administrative_api", ["local"], indirect=True)
 def test_mixed_preparation_trains_and_publishes_routed_experts(
-    administrative_api: AdministrativeAPI,
+    administrative_api: AdministrativeAPI, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     if any(importlib.util.find_spec(module) is None for module in ("torch", "numpy", "sklearn")):
         pytest.skip("routed expert training requires the ML extra")
     api = administrative_api
+    # Keep the same deterministic training and final populations across service runs.
+    monkeypatch.setattr(
+        "regimex.preparation.secrets",
+        SimpleNamespace(randbits=lambda _: 42, randbelow=lambda _: 84),
+    )
     preparation_path = f"/api/v1/training-preparations/{uuid4()}"
     profile = "direction-32/2.3"
     queued = api.client.put(
@@ -1964,7 +1993,6 @@ def test_mixed_preparation_trains_and_publishes_routed_experts(
             "steps": 128,
             "population": "exchange_and_drift",
             "analysis_profile_id": profile,
-            "browser_seeds": {"development": 42, "final": 85},
         },
     )
     assert queued.status_code == 202, queued.text

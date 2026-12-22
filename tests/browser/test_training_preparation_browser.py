@@ -1,6 +1,7 @@
 """Prepare the first training dataset through the live browser, API and worker."""
 
 import re
+from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
@@ -12,12 +13,15 @@ from support.workspace import ORIGIN, TrainingAPI
 from test_admin_api import AdministrativeAPI
 from test_admin_api import administrative_api as administrative_api
 
-from regimex.admin_contracts import GenerationSpec, ReferenceGenerationSpec
+from regimex.admin_contracts import GenerationSpec, ReferenceGenerationSpec, admin_request_hash
 from regimex.api import create_app
 from regimex.application.auth import AuthService
 from regimex.auth_contracts import AuthPolicy
+from regimex.directions import DIRECTION_POLICY, PREVIOUS_DIRECTION_POLICY, ReferencePolicy
 from regimex.infrastructure.auth_repository import AuthRepository
+from regimex.market_config import GENERATOR_VERSION
 from regimex.model_registry import RoutedExpertsParameters
+from regimex.preparation import STAGES, PreparationPlan, PreparationRequest, Stage
 
 
 def test_training_selectors_keep_full_ids_available_on_a_small_screen(browser: Any) -> None:
@@ -341,7 +345,7 @@ def test_using_prepared_data_waits_for_the_catalog_and_respects_newer_choices(
         page.close()
 
 
-def test_legacy_preparation_cannot_unlock_a_later_selection_from_history(browser: Any) -> None:
+def test_delayed_preparation_cannot_unlock_a_later_selection_from_history(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
     api.benchmarks.update({"old": ["old-benchmark"], "new": ["new-benchmark"]})
@@ -378,28 +382,11 @@ def test_legacy_preparation_cannot_unlock_a_later_selection_from_history(browser
     )
     page.route("**/api/v1/datasets/*", hold_dataset)
     try:
-        page.goto(ORIGIN + "/training")
-        page.evaluate(
-            """request => localStorage.setItem("regimex.training-preparation.v1.operator",
-                JSON.stringify(request))""",
-            {
-                "id": previous["preparation_id"],
-                **previous["request"],
-                "devSeed": 20,
-                "finalSeed": 21,
-            },
-        )
-        page.get_by_role("link", name="New run", exact=True).click()
-        page.get_by_text("Prepare training data", exact=True).click()
-        page.get_by_role("button", name="Import browser draft").click()
+        page.goto(ORIGIN + previous["workspace_url"])
         use = page.get_by_role("button", name="Use prepared data")
         start = page.get_by_role("button", name="Start training")
         with page.expect_request("**/datasets/old"):
             use.click()
-        assert (
-            page.evaluate("localStorage.getItem('regimex.training-preparation.v1.operator')")
-            is None
-        )
         page.get_by_text("Saved preparations", exact=True).click()
         page.get_by_role("button", name="Next", exact=True).click()
         page.locator(f'#preparation-list a[href="{latest["workspace_url"]}"]').click()
@@ -422,63 +409,49 @@ def test_legacy_preparation_cannot_unlock_a_later_selection_from_history(browser
         page.close()
 
 
-def test_import_checks_the_browser_draft_before_and_after_the_request(browser: Any) -> None:
+def test_new_preparation_leaves_browser_only_drafts_untouched(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
-    context = browser.new_context(viewport={"width": 320, "height": 720})
-    context.route(ORIGIN + "/**", TrainingAPI().dispatch)
-    writer, page = context.new_page(), context.new_page()
+    page = browser.new_page(viewport={"width": 320, "height": 720})
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
     key = "regimex.training-preparation.v1.operator"
-    previous = _reserved_preparation(1, "old", "old-benchmark")
     draft = {
-        "id": previous["preparation_id"],
-        **previous["request"],
+        "id": str(uuid4()),
+        "development": 12,
+        "final": 5,
+        "steps": 64,
         "devSeed": 20,
         "finalSeed": 21,
     }
-    held: list[Any] = []
-
-    def save(value: dict[str, Any]) -> None:
-        writer.evaluate(
-            "([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [key, value]
-        )
-
-    def import_draft(route: Any) -> None:
-        if route.request.method == "PUT":
-            held.append(route)
-        else:
-            route.fulfill(json=previous)
-
-    page.route("**/training-preparations/*", import_draft)
+    page.route("**/training-preparations/*", lambda route: route.abort())
     try:
-        writer.goto(ORIGIN + "/training")
-        save({**draft, "id": str(UUID(int=2)), "development": 19})
-        page.goto(ORIGIN + "/training/new")
+        page.goto(ORIGIN + "/training")
+        page.evaluate(
+            """([key, value]) => {
+                localStorage.setItem(key, JSON.stringify(value));
+                window.draftReads = 0;
+                const read = Storage.prototype.getItem;
+                Storage.prototype.getItem = function(name) {
+                    if (name === key) window.draftReads++;
+                    return read.call(this, name);
+                };
+            }""",
+            [key, draft],
+        )
+        page.get_by_role("link", name="New run", exact=True).click()
         page.get_by_text("Prepare training data", exact=True).click()
-        action = page.get_by_role("button", name="Import browser draft")
-        hint = page.locator("#preparation-import-hint")
-        expect(hint).to_be_visible()
-        expect(hint).to_contain_text("19 development experiments")
-        expect(hint).to_contain_text("can start new generation and labeling jobs")
+        expect(page.get_by_text("Import browser draft")).to_have_count(0)
+        expect(page.get_by_label("Development experiments")).to_have_value("48")
+        with page.expect_request("**/training-preparations/*") as submitted:
+            page.get_by_role("button", name="Generate datasets").click()
+        expect(page.get_by_role("button", name="Retry request")).to_be_enabled()
+        assert submitted.value.method == "PUT"
+        assert not submitted.value.url.endswith(str(draft["id"]))
+        assert submitted.value.post_data_json == {"development": 48, "final": 24, "steps": 256}
+        assert page.evaluate("window.draftReads") == 0
+        assert page.evaluate("key => JSON.parse(localStorage.getItem(key))", key) == draft
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        save(draft)
-        action.click()
-        expect(page.locator("#preparation-status")).to_contain_text("draft changed")
-        expect(hint).to_contain_text("12 development experiments")
-        assert held == []
-        with page.expect_request("**/training-preparations/" + draft["id"]):
-            action.click()
-        assert held[0].request.post_data_json == {
-            **previous["request"],
-            "browser_seeds": {"development": 20, "final": 21},
-        }
-        # Another tab can even advance the same draft while the import is in flight.
-        updated = {**draft, "job": str(uuid4())}
-        save(updated)
-        held.pop().fulfill(status=202, json=previous)
-        expect(page).to_have_url(ORIGIN + previous["workspace_url"])
-        assert writer.evaluate("key => JSON.parse(localStorage.getItem(key))", key) == updated
     finally:
-        context.close()
+        page.close()
 
 
 def _decoder_catalog(page: Any) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
@@ -823,6 +796,9 @@ def test_preparation_retry_is_scoped_and_keeps_completed_stages(
     ctx.service.settings = ctx.service.settings.model_copy(
         update={"max_generation_experiments": 5, "max_admin_pending_per_owner": 1}
     )
+    old = {**payload, "browser_seeds": {"development": 20, "final": 21}}
+    assert ctx.client.put(path, json=old, headers=ctx.headers).status_code == 422
+    assert ctx.client.get(path, headers=ctx.headers).status_code == 404
     assert (
         ctx.client.put(path, json={**payload, "development": 8}, headers=ctx.headers).status_code
         == 429
@@ -830,6 +806,9 @@ def test_preparation_retry_is_scoped_and_keeps_completed_stages(
     response = ctx.client.put(path, json=payload, headers=ctx.headers)
     assert response.status_code == 202, response.text
     first = response.json()
+    initial = ctx.service.repository.get_run_internal(UUID(first["operation_id"]))
+    assert isinstance(initial.spec, GenerationSpec)
+    assert initial.operation.request_sha256 == admin_request_hash(initial.spec, None)
     assert ctx.client.put(path, json=payload, headers=ctx.headers).json() == first
     assert (
         ctx.client.put(path, json={**payload, "steps": 128}, headers=ctx.headers).status_code == 409
@@ -864,75 +843,125 @@ def test_preparation_retry_is_scoped_and_keeps_completed_stages(
     assert restored["stage"] == second["stage"] and restored["outputs"] == second["outputs"]
     assert restored["state"] == "queued" and restored["operation_id"] != retry["operation_id"]
     assert ctx.client.post(path + "/retry", json=retry, headers=ctx.headers).json() == restored
+    original = ctx.service.repository.get_run_internal(UUID(second["operation_id"]))
+    repeated = ctx.service.repository.get_run_internal(UUID(restored["operation_id"]))
+    assert isinstance(original.spec, GenerationSpec) and isinstance(repeated.spec, GenerationSpec)
+    assert repeated.spec.plan == original.spec.plan
+    assert repeated.spec.plan.seed != initial.spec.plan.seed
+    assert repeated.spec.dataset_id != original.spec.dataset_id
+    assert repeated.operation.request_sha256 == admin_request_hash(repeated.spec, None)
+    assert repeated.operation.request_sha256 != original.operation.request_sha256
 
 
-@pytest.fixture
-def previous_browser_datasets(
-    administrative_api: AdministrativeAPI,
-    request: pytest.FixtureRequest,
-    monkeypatch: pytest.MonkeyPatch,
-) -> tuple[UUID, dict[str, Any], list[str]]:
-    ctx = administrative_api
+def _imported_preparation(
+    ctx: AdministrativeAPI,
+    tracked: Literal["final", "train"] = "final",
+    policy: ReferencePolicy | None = DIRECTION_POLICY,
+) -> tuple[UUID, UUID]:
+    """Recreate a server row already imported by the previous release."""
+    from psycopg.types.json import Jsonb
+
     preparation = uuid4()
-    if getattr(request, "param", False):
-        # Releases before explicit version pinning persisted the generator field as absent.
-        monkeypatch.setattr(GenerationSpec, "pin_versions", lambda spec: spec)
-    body = {
-        "development": 3,
-        "final": 4,
-        "steps": 64,
-        "browser_seeds": {"development": 20, "final": 21},
-    }
-    started = []
-    for stage, count, seed, fractions in (
-        ("development", 3, 20, (0.7, 0.25)),
-        ("final", 4, 21, (0.001, 0.001)),
-    ):
-        response = ctx.client.post(
-            "/api/v1/datasets",
-            json={
-                "mode": "generate",
-                "plan": {"experiment_count": count, "step_count": 64, "seed": seed},
-                "splits": {
-                    "seed": 1729,
-                    "train_fraction": fractions[0],
-                    "validation_fraction": fractions[1],
-                },
-            },
-            headers={**ctx.headers, "Idempotency-Key": f"{preparation}:{stage}:0"},
+    owner = ctx.analysis.authenticate(ctx.token)
+    plan = PreparationPlan(
+        request=PreparationRequest(development=3, final=4, steps=64),
+        development_seed=20,
+        final_seed=21,
+        generator_version=GENERATOR_VERSION if policy else "4.0",
+        policy=policy or PREVIOUS_DIRECTION_POLICY,
+    )
+    outputs: dict[Stage, str] = {}
+    for stage in STAGES:
+        spec = plan.next_job(stage, outputs)
+        if policy is None:
+            # Queued jobs could predate explicit generator and reference versions.
+            field = "generator_version" if isinstance(spec, GenerationSpec) else "policy"
+            spec = spec.model_copy(update={field: None})
+        run = ctx.service.repository.submit(owner, spec, idempotency_key=f"{preparation}:{stage}:0")
+        if stage == tracked:
+            break
+        assert isinstance(spec, GenerationSpec)
+        completed = ctx.service.run_admin(run.run_id)
+        assert completed is not None and completed.operation.state == "succeeded"
+        outputs[stage] = spec.dataset_id
+
+    raw = plan.model_dump(mode="json")
+    raw["request"]["browser_seeds"] = {"development": 20, "final": 21}
+    with ctx.service.repository.database.connection() as connection:
+        connection.execute(
+            "INSERT INTO regimex_training_preparations "
+            "(owner_id,preparation_id,plan,stage,operation_id,outputs) "
+            "VALUES (%s,%s,%s,%s,%s,%s)",
+            (owner.owner_id, preparation, Jsonb(raw), tracked, run.run_id, Jsonb(outputs)),
         )
-        assert response.status_code == 202, response.text
-        started.append(response.json()["run_id"])
-        if stage == "development":
-            completed = ctx.service.run_admin(UUID(started[0]))
-            assert completed is not None and completed.operation.state == "succeeded"
-    return preparation, body, started
+    return preparation, run.run_id
 
 
-def test_adopt_started_browser_preparation_reuses_its_jobs(
+def test_imported_preparation_keeps_its_operation_and_server_history(
     administrative_api: AdministrativeAPI,
-    previous_browser_datasets: tuple[UUID, dict[str, Any], list[str]],
 ) -> None:
     ctx = administrative_api
-    preparation, request, started = previous_browser_datasets
-    path = f"/api/v1/training-preparations/{preparation}"
+    preparation, operation = _imported_preparation(ctx)
+    resource = "/api/v1/training-preparations"
+    path = f"{resource}/{preparation}"
+    request = {"development": 3, "final": 4, "steps": 64}
+    saved = ctx.client.get(path, headers=ctx.headers).json()
+    assert saved["operation_id"] == str(operation)
+    assert saved["request"] == request and list(saved["outputs"]) == ["development"]
+    assert ctx.client.get(resource, headers=ctx.headers).json()["items"] == [saved]
+    assert ctx.client.put(path, json=request, headers=ctx.headers).json() == saved
     mismatch = ctx.client.put(path, json={**request, "development": 4}, headers=ctx.headers)
     assert mismatch.status_code == 409
-    assert ctx.client.get(path, headers=ctx.headers).status_code == 404
-    adopted = ctx.client.put(path, json=request, headers=ctx.headers)
-    assert adopted.status_code == 202, adopted.text
-    assert adopted.json()["operation_id"] == started[1]
-    assert list(adopted.json()["outputs"]) == ["development"]
-    ctx.service.run_admin(UUID(started[1]))
+    completed = ctx.service.run_admin(operation)
+    assert completed is not None and completed.operation.state == "succeeded"
     current = ctx.client.get(path, headers=ctx.headers).json()
     assert current["stage"] == "train" and set(current["outputs"]) == {"development", "final"}
     assert ctx.client.put(path, json=request, headers=ctx.headers).json() == current
+    next_run = ctx.service.repository.get_run_internal(UUID(current["operation_id"]))
+    assert UUID(next_run.operation.idempotency_key).version == 4
 
 
-@pytest.mark.parametrize("damage", ["missing-dataset", "other-dataset", "partition", "input"])
+@pytest.mark.parametrize("administrative_api", ["local"], indirect=True)
+def test_preparation_upgrade_detects_untracked_work_after_a_missed_stage(
+    administrative_api: AdministrativeAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from regimex.infrastructure.preparation_repository import PreparationRepository
+
+    ctx = administrative_api
+    preparation, tracked = _imported_preparation(ctx)
+    owner = ctx.analysis.authenticate(ctx.token)
+    query = (Path(__file__).parents[2] / "scripts/check_preparation_upgrade.sql").read_text()
+
+    def check() -> list[tuple[object, ...]]:
+        with ctx.service.repository.database.connection() as connection:
+            return connection.execute(query).fetchall()
+
+    # The final dataset was committed without linking the next operation.
+    with monkeypatch.context() as old_worker:
+        old_worker.setattr(PreparationRepository, "advance", lambda *_: None)
+        done = ctx.service.run_admin(tracked)
+    assert done is not None and done.operation.state == "succeeded"
+    saved = ctx.service.get_preparation(owner, preparation)
+    assert check() == []
+    unlinked = ctx.service.generate_references(
+        owner,
+        ReferenceGenerationSpec(
+            dataset_id=saved.outputs["development"], reference_set_id="old-train", partition="train"
+        ),
+        idempotency_key=f"{preparation}:train:0",
+    )
+    assert check() == [(preparation, tracked, "train", unlinked.run_id, "queued")]
+    completed = ctx.service.run_admin(unlinked.run_id)
+    assert completed is not None and completed.operation.state == "succeeded"
+    assert check() == [(preparation, tracked, "train", unlinked.run_id, "succeeded")]
+    assert ctx.service.get_preparation(owner, preparation) == saved
+
+
+@pytest.mark.parametrize(
+    "damage", ["missing-dataset", "other-dataset", "partition", "input", "policy"]
+)
 def test_preparation_recovery_verifies_saved_inputs_before_scheduling_references(
     administrative_api: AdministrativeAPI,
-    previous_browser_datasets: tuple[UUID, dict[str, Any], list[str]],
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     damage: str,
@@ -942,20 +971,21 @@ def test_preparation_recovery_verifies_saved_inputs_before_scheduling_references
     from regimex.infrastructure.preparation_repository import PreparationRepository
 
     ctx = administrative_api
-    preparation, request, started = previous_browser_datasets
-    path = f"/api/v1/training-preparations/{preparation}"
-    adopted = ctx.client.put(path, json=request, headers=ctx.headers)
-    assert adopted.status_code == 202
+    preparation, operation = _imported_preparation(ctx)
     owner = ctx.analysis.authenticate(ctx.token)
-    ctx.analysis.cancel_operation(owner, UUID(started[1]))
-    retried = ctx.service.retry_preparation(owner, preparation, UUID(started[1]))
+    ctx.analysis.cancel_operation(owner, operation)
+    retried = ctx.service.retry_preparation(owner, preparation, operation)
+    retry = ctx.service.repository.get_run_internal(retried.operation_id)
+    assert isinstance(retry.spec, GenerationSpec) and retry.spec.plan.seed == 21
+    assert UUID(retry.operation.idempotency_key).version == 4
+    assert ctx.service.retry_preparation(owner, preparation, operation) == retried
     with monkeypatch.context() as old_worker:
         old_worker.setattr(PreparationRepository, "advance", lambda *_: None)
         final = ctx.service.run_admin(retried.operation_id)
     assert final is not None and isinstance(final.spec, GenerationSpec)
     assert final.operation.state == "succeeded"
     preparations = ctx.service.preparations
-    if damage in {"partition", "input"}:
+    if damage in {"partition", "input", "policy"}:
         assert preparations.recover(1) == 1
         training = preparations.get(owner, preparation)
         with monkeypatch.context() as old_worker:
@@ -963,11 +993,11 @@ def test_preparation_recovery_verifies_saved_inputs_before_scheduling_references
             completed = ctx.service.run_admin(training.operation_id)
         assert completed is not None and isinstance(completed.spec, ReferenceGenerationSpec)
         assert completed.operation.state == "succeeded"
-        change = (
-            {"partition": "validation"}
-            if damage == "partition"
-            else {"dataset_id": final.spec.dataset_id}
-        )
+        change = {
+            "partition": {"partition": "validation"},
+            "input": {"dataset_id": final.spec.dataset_id},
+            "policy": {"policy": "retrospective-directions/4.1"},
+        }[damage]
         with preparations.database.connection() as connection:
             connection.execute(
                 "UPDATE regimex_admin_runs SET request=(request::jsonb || %s)::json "
@@ -993,74 +1023,24 @@ def test_preparation_recovery_verifies_saved_inputs_before_scheduling_references
 
 
 @pytest.mark.parametrize(
-    ("previous_browser_datasets", "policy", "conflict"),
-    [
-        (False, "retrospective-directions/4.1", None),
-        (False, "retrospective-directions/4.2", None),
-        (True, None, None),
-        (False, "retrospective-directions/4.1", "policy"),
-        (False, "retrospective-directions/4.1", "dataset"),
-    ],
-    indirect=["previous_browser_datasets"],
-    ids=["pinned-4-1", "pinned-4-2", "unversioned", "different-policy", "different-dataset"],
+    "policy",
+    ["retrospective-directions/4.1", "retrospective-directions/4.2", None],
+    ids=["pinned-4-1", "pinned-4-2", "unversioned"],
 )
-def test_adopt_previous_browser_reference_policy(
+def test_imported_preparation_keeps_the_saved_reference_policy(
     administrative_api: AdministrativeAPI,
-    previous_browser_datasets: tuple[UUID, dict[str, Any], list[str]],
-    policy: Literal["retrospective-directions/4.1", "retrospective-directions/4.2"] | None,
-    conflict: str | None,
+    policy: ReferencePolicy | None,
 ) -> None:
     ctx = administrative_api
-    preparation, request, started = previous_browser_datasets
+    preparation, _ = _imported_preparation(ctx, "train", policy)
     path = f"/api/v1/training-preparations/{preparation}"
-    development = ctx.service.repository.get_run_internal(UUID(started[0]))
-    assert development is not None and isinstance(development.spec, GenerationSpec)
-    final = ctx.service.run_admin(UUID(started[1]))
-    assert final is not None and final.operation.state == "succeeded"
-    assert isinstance(final.spec, GenerationSpec)
-    if policy is None:
-        assert development.spec.generator_version is final.spec.generator_version is None
-    owner = ctx.analysis.authenticate(ctx.token)
-    training = ReferenceGenerationSpec(
-        dataset_id=development.spec.dataset_id,
-        reference_set_id="previous-train",
-        partition="train",
-        policy=policy,
-    )
-    train_run = ctx.service.repository.submit(
-        owner, training, idempotency_key=f"{preparation}:train:0"
-    )
-    if conflict:
-        done = ctx.service.run_admin(train_run.run_id)
-        assert done is not None and done.operation.state == "succeeded"
-        ctx.service.generate_references(
-            owner,
-            training.model_copy(
-                update={
-                    "partition": "validation",
-                    "reference_set_id": "different-policy",
-                    "policy": "retrospective-directions/4.2" if conflict == "policy" else policy,
-                    "dataset_id": final.spec.dataset_id
-                    if conflict == "dataset"
-                    else training.dataset_id,
-                }
-            ),
-            idempotency_key=f"{preparation}:validation:0",
-        )
-        assert ctx.client.put(path, json=request, headers=ctx.headers).status_code == 409
-        assert ctx.client.get(path, headers=ctx.headers).status_code == 404
-        return
-
-    adopted = ctx.client.put(path, json=request, headers=ctx.headers)
-    assert adopted.status_code == 202, adopted.text
-    assert adopted.json()["operation_id"] == str(train_run.run_id)
     for stage in ("train", "validation", "test"):
         progress = ctx.client.get(path, headers=ctx.headers).json()
         assert progress["stage"] == stage
         done = ctx.service.run_admin(UUID(progress["operation_id"]))
         assert done is not None and done.operation.state == "succeeded"
         assert isinstance(done.spec, ReferenceGenerationSpec)
-        assert done.spec.saved_policy == (policy or "retrospective-directions/3.0")
+        assert done.spec.saved_policy == (policy or PREVIOUS_DIRECTION_POLICY)
 
 
 @pytest.mark.parametrize("storage", [True, False], ids=["reload", "navigation-without-storage"])
