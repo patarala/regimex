@@ -57,7 +57,7 @@ from regimex.admin_contracts import (
 )
 from regimex.api_operations import OperationView, submission_source
 from regimex.api_pagination import Limit, Offset, Search
-from regimex.application.training_estimates import FitEstimate
+from regimex.application.training_estimates import TrainingEstimates
 from regimex.contracts import Identifier, StrictModel
 from regimex.data_catalog import (
     CURRENT_TRAINING_SEMANTICS,
@@ -231,7 +231,7 @@ class AdminAPIService(Protocol):
 
     def estimate_training(
         self, principal: Principal, requests: tuple[TrainingSpec, ...]
-    ) -> tuple[FitEstimate, ...]: ...
+    ) -> TrainingEstimates: ...
 
     def get_training_group(
         self, principal: Principal, group_id: UUID
@@ -430,10 +430,6 @@ class TrainingRunRequest(StrictModel):
 
 class TrainingEstimateRequest(StrictModel):
     runs: tuple[TrainingRunRequest, ...] = Field(min_length=1, max_length=MAX_TRAINING_GROUP_SIZE)
-
-
-class TrainingEstimates(StrictModel):
-    items: tuple[FitEstimate, ...]
 
 
 class TrainingGroupRequest(StrictModel):
@@ -995,7 +991,7 @@ def install_admin_routes(
     @app.post("/api/v1/training-estimates", openapi_extra=json_body_schema(TrainingEstimateRequest))
     def estimate_training(identity: Identity, intake: EstimateBody) -> TrainingEstimates:
         requests = tuple(run.resolve()[0].new_candidate() for run in intake.runs)
-        return TrainingEstimates(items=service.estimate_training(identity, requests))
+        return service.estimate_training(identity, requests)
 
     @app.post(
         "/api/v1/evaluations", status_code=202, openapi_extra=json_body_schema(EvaluationRequest)

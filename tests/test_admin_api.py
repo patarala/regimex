@@ -834,6 +834,7 @@ def test_training_estimates_match_own_workload_and_exclude_partial_fits(
     path = "/api/v1/training-estimates"
     response = api.client.post(path, headers=headers, json=request)
     assert response.status_code == 200, response.text
+    assert response.json()["api_build_id"] == __version__
     estimate, parameters, resources = response.json()["items"]
     assert estimate == {
         "matching_runs": 3,
@@ -843,8 +844,21 @@ def test_training_estimates_match_own_workload_and_exclude_partial_fits(
     }
     assert parameters == resources
     assert not parameters["matching_runs"] and parameters["median_seconds"] is None
+    assert response.json()["other_worker_builds"] == {
+        "older": [
+            {
+                "matching_runs": 1,
+                "minimum_seconds": 120,
+                "median_seconds": 120,
+                "maximum_seconds": 120,
+            },
+            parameters,
+            resources,
+        ]
+    }
     other = api.client.post(path, headers=api.headers, json=request)
     assert other.json()["items"] == [parameters] * 3
+    assert other.json()["other_worker_builds"] == {}
     denied = api.client.post(
         path, headers={"Authorization": f"Bearer {api.user_token}"}, json=request
     )

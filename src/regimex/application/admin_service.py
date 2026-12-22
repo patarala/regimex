@@ -53,7 +53,7 @@ from regimex.application.model_storage import (
 )
 from regimex.application.service import AnalysisService
 from regimex.application.training_checkpoint import CheckpointRelay
-from regimex.application.training_estimates import FitEstimate, estimate_fits
+from regimex.application.training_estimates import TrainingEstimates, estimate_fits
 from regimex.application.training_metrics import build_training_metrics
 from regimex.application.training_progress import relay_training_progress
 from regimex.benchmark_contracts import FinalEvaluationGrant, require_selection_dataset
@@ -511,7 +511,7 @@ class AdminService:
 
     def estimate_training(
         self, principal: Principal, requests: tuple[TrainingSpec, ...]
-    ) -> tuple[FitEstimate, ...]:
+    ) -> TrainingEstimates:
         self._admin(principal)
         if (
             not 1 <= len(requests) <= MAX_TRAINING_GROUP_SIZE

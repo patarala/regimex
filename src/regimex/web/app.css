@@ -1451,9 +1451,15 @@ iframe {
 }
 #training-estimate-result {
   margin-top: 12px;
+  overflow-wrap: anywhere;
 }
 #training-estimate-result p {
   margin: 0;
+}
+#training-estimate-result details {
+  margin: 4px 0;
+  padding: 0;
+  border: 0;
 }
 #training-variants-list {
   list-style: none;

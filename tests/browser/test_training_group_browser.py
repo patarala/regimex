@@ -45,6 +45,7 @@ def test_group_editor_replays_the_same_body_and_opens_runs(browser: Any, width: 
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
     submissions: list[tuple[str, str]] = []
+    estimated: list[str] = []
     page = browser.new_page(viewport={"width": width, "height": 900})
     errors: list[str] = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -71,10 +72,26 @@ def test_group_editor_replays_the_same_body_and_opens_runs(browser: Any, width: 
     page.route("**/api/v1/training-groups/*", group)
 
     def estimate(route: Any) -> None:
+        estimated.append(route.request.post_data)
         assert [x["display_name"] for x in route.request.post_data_json["runs"]] == [
             "Morning",
             "Afternoon",
         ]
+        if len(estimated) > 1:
+            route.fulfill(
+                json={
+                    "api_build_id": "0.10.0",
+                    "items": [{"matching_runs": 1, "median_seconds": 55}, {"matching_runs": 0}],
+                    "other_worker_builds": {
+                        "0.10.1": [
+                            {"matching_runs": 1, "median_seconds": 8},
+                            {"matching_runs": 1, "median_seconds": 3},
+                        ]
+                    },
+                }
+            )
+            return
+        # A newer tab can still reach an API that only returns the original items.
         route.fulfill(
             json={
                 "items": [
@@ -109,6 +126,7 @@ def test_group_editor_replays_the_same_body_and_opens_runs(browser: Any, width: 
         estimates = page.locator("#training-estimate-result")
         expect(estimates).to_contain_text("Run 1 · Median fit time 20 s across 3 matching runs")
         expect(estimates).to_contain_text("Run 2 · No matching completed runs.")
+        expect(estimates).to_contain_text("only reports fits from workers on its own build")
         page.get_by_role("button", name="Edit JSON").click()
         expect(estimates).to_be_hidden()
         editor = page.locator("#training-json")
@@ -124,6 +142,16 @@ def test_group_editor_replays_the_same_body_and_opens_runs(browser: Any, width: 
         first = json.loads(editor.input_value())
         first["inference_runtime"] = {"model_cache_budget_bytes": 9007199254740993}
         editor.fill(json.dumps(first))
+        page.get_by_role("button", name="Estimate fit time").click()
+        expect(estimates.locator("p")).to_have_text(
+            [
+                "Run 1 · Worker build 0.10.0 · One matching fit took 55 s.",
+                "Run 1 · Worker build 0.10.1 · One matching fit took 8 s.",
+                "Run 2 · Worker build 0.10.1 · One matching fit took 3 s.",
+                "The API runs 0.10.0. The next worker build may differ.",
+            ]
+        )
+        assert not submissions
         start.click()
         expect(page.locator("#training-submit-status")).to_contain_text("Could not connect")
         page.reload()
@@ -136,6 +164,7 @@ def test_group_editor_replays_the_same_body_and_opens_runs(browser: Any, width: 
         expect(plot.locator("circle")).to_have_count(2)
         assert len(submissions) == 3 and submissions[0] == submissions[1] == submissions[2]
         group_id, raw = submissions[0]
+        assert raw == estimated[-1]
         assert "9007199254740993" in raw
         assert [row["display_name"] for row in api.runs] == ["Morning", "Afternoon"]
         assert [row["training"]["architecture_id"] for row in api.runs] == ["tcn", "baseline"]
@@ -160,6 +189,53 @@ def test_group_editor_replays_the_same_body_and_opens_runs(browser: Any, width: 
         page.go_back()
         expect(results.get_by_role("link", name="2. Afternoon")).to_be_visible()
         assert not errors
+    finally:
+        page.close()
+
+
+def test_fit_estimate_with_only_other_worker_builds(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    page = browser.new_page(viewport={"width": 320, "height": 900})
+    builds: dict[str, list[dict[str, int]]] = {"0.10.1": []}
+
+    def estimate(route: Any) -> None:
+        assert len(route.request.post_data_json["runs"]) == 1
+        route.fulfill(
+            json={
+                "api_build_id": "0.10.0",
+                "items": [{"matching_runs": 0}],
+                "other_worker_builds": builds,
+            }
+        )
+
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route("**/api/v1/training-estimates", estimate)
+    try:
+        page.goto(ORIGIN + "/training/new")
+        button = page.get_by_role("button", name="Estimate fit time")
+        result = page.locator("#training-estimate-result")
+        button.click()
+        expect(result).to_contain_text("incomplete estimate")
+        expect(page.locator("#training-submit-status")).to_be_hidden()
+        builds["0.10.1"] = [{"matching_runs": 1, "median_seconds": 8}]
+        button.click()
+        expect(result.locator("p")).to_have_text(
+            [
+                "Worker build 0.10.1 · One matching fit took 8 s.",
+                "The API runs 0.10.0. The next worker build may differ.",
+            ]
+        )
+        builds["0.9.1"] = [{"matching_runs": 1, "median_seconds": 13}]
+        builds["x" * 128] = [{"matching_runs": 1, "median_seconds": 23}]
+        button.click()
+        hidden = result.get_by_text("One matching fit took 23 s.")
+        expect(result.locator("summary")).to_have_text("More worker builds (1)")
+        expect(hidden).to_be_hidden()
+        result.locator("summary").click()
+        expect(hidden).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert not api.posts
     finally:
         page.close()
 
