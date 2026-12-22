@@ -32,7 +32,7 @@ from regimex.backends.segment_moe_layout import (
 )
 from regimex.backends.segment_moe_network import AccumulationExpert, ContextExpert
 from regimex.backends.tcn import prepare_observations
-from regimex.backends.tcn_layout import DEFAULT_DILATIONS, TEMPORAL_NAMES
+from regimex.backends.tcn_layout import DEFAULT_DILATIONS, TEMPORAL_NAMES, TemporalLayout
 from regimex.contracts import StrictModel
 from regimex.directions import DIRECTION_NAMES, AnalysisConfig
 from regimex.exports import ExportObservation
@@ -129,7 +129,11 @@ class InstrumentFeatures:
         preprocessing = self.preprocessing.temporal
         # A full block shares the TCN's price origin and adjacent-return grid.
         # A gap starts a new block origin, while the TCN keeps the instrument origin.
-        if not preprocessing.legacy_prices and self.price_series and len(self.price_series) == 1:
+        if (
+            preprocessing.layout is TemporalLayout.STABLE_LOG_RATIOS
+            and self.price_series
+            and len(self.price_series) == 1
+        ):
             (block,) = self.price_series
             if not block.legacy_prices and block.start == 0 and len(block.prices) == len(self.rows):
                 channels = np.empty((len(self.rows), 2), dtype=np.float32)

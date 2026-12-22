@@ -12,6 +12,7 @@ pytest.importorskip("sklearn")
 
 from torch import Tensor
 
+from regimex.backends.tcn_layout import TemporalLayout
 from regimex.contracts import Observation
 from regimex.features import DoubleArray, FloatArray, compute_features
 from regimex.model_registry import TCNParameters, TrainingPolicy, TrainingRuntime
@@ -162,8 +163,7 @@ def test_temporal_preprocessing_restores_training_state_and_masks() -> None:
     restored = TemporalPreprocessor(
         preprocessing.fill.copy(), preprocessing.mean.copy(), preprocessing.scale.copy()
     )
-    old = TemporalPreprocessor(restored.fill, restored.mean, restored.scale, legacy_regression=True)
-    assert old.legacy_prices
+    assert restored.layout is preprocessing.layout is TemporalLayout.STABLE_LOG_RATIOS
     np.testing.assert_array_equal(preprocessing.transform(changed), restored.transform(changed))
     np.testing.assert_array_equal(preprocessing.mean, original_mean)
     transformed = preprocessing.transform(values)

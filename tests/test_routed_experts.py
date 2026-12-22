@@ -40,6 +40,7 @@ from regimex.backends.routed_training import calibration_split
 from regimex.backends.segment_moe import BlockScale
 from regimex.backends.segment_moe_layout import BLOCK_FEATURE_COUNT, NEIGHBOR_RADIUS
 from regimex.backends.tcn import fit_preprocessing
+from regimex.backends.tcn_layout import TemporalLayout
 from regimex.directions import AnalysisConfig
 from regimex.features import DoubleArray
 from regimex.model_bundles import ModelBundle, ParentModelEvidence, RepeatOutcome
@@ -56,9 +57,9 @@ def sample() -> TrainingInputs:
     return TrainingInputs(rows, labels, group_ids=tuple(f"group-{i // 2}" for i in range(8)))
 
 
-@pytest.mark.parametrize("legacy_prices", [False, True])
+@pytest.mark.parametrize("layout", TemporalLayout)
 def test_shared_temporal_prices_preserve_the_instrument_origin_across_gaps(
-    legacy_prices: bool,
+    layout: TemporalLayout,
 ) -> None:
     data = inputs("shared-prices", (64, 64, 64))
     gapped = tuple(
@@ -68,7 +69,7 @@ def test_shared_temporal_prices_preserve_the_instrument_origin_across_gaps(
         for row in data.observations[-1]
     )
     data = replace(data, observations=(*data.observations[:-1], gapped))
-    temporal, _ = fit_preprocessing(data, legacy_prices=legacy_prices)
+    temporal, _ = fit_preprocessing(data, layout=layout)
     scale = BlockScale(mean=(0.0,) * BLOCK_FEATURE_COUNT, scale=(1.0,) * BLOCK_FEATURE_COUNT)
     experts = ExpertPreprocessing(scale, temporal)
     config = AnalysisConfig(min_duration=8)
@@ -91,7 +92,7 @@ def test_temporal_expert_does_not_reuse_log_differences_as_log_ratios() -> None:
         for i, row in enumerate(data.observations[0])
     )
     data = replace(data, observations=(rows,))
-    temporal, _ = fit_preprocessing(data, legacy_prices=False)
+    temporal, _ = fit_preprocessing(data)
     scale = BlockScale(mean=(0.0,) * BLOCK_FEATURE_COUNT, scale=(1.0,) * BLOCK_FEATURE_COUNT)
     config = AnalysisConfig()
     instrument = next(ExpertPreprocessing(scale, temporal).instruments(data, config))

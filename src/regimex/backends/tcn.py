@@ -19,7 +19,7 @@ from torch import Tensor, nn
 from regimex.backends import TCN_VERSION
 from regimex.backends.epoch_history import HistoryRecord, ValidationRecord, validate_epoch_selection
 from regimex.backends.neural_checkpoint import NeuralRecovery
-from regimex.backends.tcn_layout import state_shapes, trainable_parameter_count
+from regimex.backends.tcn_layout import TemporalLayout, state_shapes, trainable_parameter_count
 from regimex.backends.tcn_update_records import (
     UpdateHistoryRecord,
     UpdateValidationRecord,
@@ -73,12 +73,6 @@ from regimex.torch_runtime import configure_torch_threads
 
 ARCHITECTURE_ID = "tcn"
 IMPLEMENTATION_VERSION = TCN_VERSION
-FEATURE_VERSION = "temporal-price-shape/1.2"
-SIDE_SLOPE_FEATURE_VERSION = "temporal-price-shape/2.2"
-PREVIOUS_FEATURE_VERSION = "temporal-price-shape/1.1"
-PREVIOUS_SIDE_SLOPE_FEATURE_VERSION = "temporal-price-shape/2.1"
-LEGACY_FEATURE_VERSION = "temporal-price-shape/1.0"
-LEGACY_SIDE_SLOPE_FEATURE_VERSION = "temporal-price-shape/2.0"
 PREPROCESSING_VERSION = "temporal-standardization/1.0"
 CODEC_VERSION: Literal["temporal-tcn/2.0"] = "temporal-tcn/2.0"
 _JSON_LIMIT = 16 * 1024**2
@@ -136,10 +130,9 @@ def _environment() -> dict[str, JsonValue]:
 def _feature_inputs(
     observations: ObservationInputs,
     *,
+    layout: TemporalLayout,
     side_slopes: bool = False,
     selection: slice = slice(None),
-    legacy_regression: bool = False,
-    legacy_prices: bool = False,
     check_budget: Callable[[], None] | None = None,
 ) -> tuple[FloatArray, IntArray]:
     require_observation_inputs(observations)
@@ -150,9 +143,9 @@ def _feature_inputs(
     values = np.empty((int(offsets[-1]), len(feature_names(side_slopes))), dtype=np.float32)
     for index, rows in enumerate(sequences):
         values[offsets[index] : offsets[index + 1]] = temporal_price_features(
-            log_price_channels(rows, legacy_prices=legacy_prices),
+            log_price_channels(rows, legacy_prices=layout.uses_log_differences),
             side_slopes=side_slopes,
-            legacy_regression=legacy_regression,
+            legacy_regression=layout is TemporalLayout.PREFIX_MOMENTS,
         )
         if check_budget is not None:
             check_budget()
@@ -163,25 +156,20 @@ def fit_preprocessing(
     observations: ObservationInputs,
     *,
     side_slopes: bool = False,
-    legacy_regression: bool = False,
-    legacy_prices: bool = False,
+    layout: TemporalLayout = TemporalLayout.STABLE_LOG_RATIOS,
     check_budget: Callable[[], None] | None = None,
 ) -> tuple[TemporalPreprocessor, PreparedPredictionInputs]:
     """Fit on training instruments and transform them with the same statistics."""
-    legacy_prices = legacy_prices or legacy_regression
     values, offsets = _feature_inputs(
         observations,
         side_slopes=side_slopes,
-        legacy_regression=legacy_regression,
-        legacy_prices=legacy_prices,
+        layout=layout,
         check_budget=check_budget,
     )
     preprocessing = TemporalPreprocessor.fit(values, side_slopes=side_slopes)
     if check_budget is not None:
         check_budget()
-    preprocessing = replace(
-        preprocessing, legacy_regression=legacy_regression, legacy_prices=legacy_prices
-    )
+    preprocessing = replace(preprocessing, layout=layout)
     prepared = PreparedPredictionInputs(preprocessing.transform(values), offsets, observations.info)
     return preprocessing, prepared
 
@@ -198,31 +186,12 @@ def prepare_observations(
         observations,
         side_slopes=side_slopes,
         selection=selection,
-        legacy_regression=preprocessing.legacy_regression,
-        legacy_prices=preprocessing.legacy_prices,
+        layout=preprocessing.layout,
         check_budget=check_budget,
     )
     return PreparedPredictionInputs(
         preprocessing.transform(values), offsets, observations.info[selection]
     )
-
-
-def _feature_versions(parameters: TCNParameters) -> tuple[str, str, str]:
-    """Return the original, centered-regression and stable-log-ratio layouts."""
-    if parameters.side_slopes:
-        return (
-            LEGACY_SIDE_SLOPE_FEATURE_VERSION,
-            PREVIOUS_SIDE_SLOPE_FEATURE_VERSION,
-            SIDE_SLOPE_FEATURE_VERSION,
-        )
-    return LEGACY_FEATURE_VERSION, PREVIOUS_FEATURE_VERSION, FEATURE_VERSION
-
-
-def _fitted_feature_version(parameters: TCNParameters, preprocessing: TemporalPreprocessor) -> str:
-    original, centered, current = _feature_versions(parameters)
-    if preprocessing.legacy_regression:
-        return original
-    return centered if preprocessing.legacy_prices else current
 
 
 def _state_bytes(parameters: TCNParameters) -> int:
@@ -305,8 +274,7 @@ class TCNPredictor:
             _freeze(self.preprocessor.fill, width),
             _freeze(self.preprocessor.mean, width),
             _freeze(self.preprocessor.scale, width, positive=True),
-            legacy_regression=self.preprocessor.legacy_regression,
-            legacy_prices=self.preprocessor.legacy_prices,
+            layout=self.preprocessor.layout,
         )
         mask = width // 2
         if (
@@ -361,7 +329,7 @@ class TCNPredictor:
         return result
 
 
-def _read_preprocessing(path: Path, width: int) -> TemporalPreprocessor:
+def _read_preprocessing(path: Path, width: int, layout: TemporalLayout) -> TemporalPreprocessor:
     arrays: dict[str, DoubleArray] = {}
     try:
         with zipfile.ZipFile(path) as archive:
@@ -391,7 +359,7 @@ def _read_preprocessing(path: Path, width: int) -> TemporalPreprocessor:
                     arrays[member.filename[:-4]] = np.frombuffer(data, dtype=np.float64).copy()
     except (OSError, zipfile.BadZipFile, EOFError) as exc:
         raise ValueError("invalid TCN preprocessing archive") from exc
-    return TemporalPreprocessor(arrays["fill"], arrays["mean"], arrays["scale"])
+    return TemporalPreprocessor(arrays["fill"], arrays["mean"], arrays["scale"], layout=layout)
 
 
 def _read_state(path: Path, parameters: TCNParameters) -> dict[str, Tensor]:
@@ -457,8 +425,7 @@ class TCNBackend:
         analysis: AnalysisConfig,
         runtime: TrainingRuntime,
         evaluator: SelectionEvaluator,
-        legacy_regression: bool = False,
-        legacy_prices: bool = False,
+        layout: TemporalLayout = TemporalLayout.STABLE_LOG_RATIOS,
     ) -> FitResult:
         require_observation_inputs(validation)
         if type(training) is not TrainingInputs or type(parameters) is not TCNParameters:
@@ -504,8 +471,7 @@ class TCNBackend:
         preprocessing, prepared_training = fit_preprocessing(
             training.observations,
             side_slopes=parameters.side_slopes,
-            legacy_regression=legacy_regression,
-            legacy_prices=legacy_prices,
+            layout=layout,
             check_budget=check_budget,
         )
         prepared_validation = prepare_observations(
@@ -513,7 +479,7 @@ class TCNBackend:
         )
         check_budget()
         recovery = NeuralRecovery.bind(
-            training.recovery, _fitted_feature_version(parameters, preprocessing)
+            training.recovery, preprocessing.layout.version(side_slopes=parameters.side_slopes)
         )
         outcomes: list[RepeatOutcome] = []
         if isinstance(policy, FixedUpdatePolicy):
@@ -686,8 +652,8 @@ class TCNBackend:
                 implementation_version=self.implementation_version,
                 interface_version="1.0",
                 observation_version="2.1",
-                feature_version=_fitted_feature_version(
-                    configuration.parameters, predictor.preprocessor
+                feature_version=predictor.preprocessor.layout.version(
+                    side_slopes=configuration.parameters.side_slopes
                 ),
                 preprocessing_version=PREPROCESSING_VERSION,
                 decoder_version=analysis.decoder_version,
@@ -743,10 +709,11 @@ class TCNBackend:
             self._validate_selection(
                 configuration, validation, history, bundle.training.repeat_outcomes
             )
-        versions = _feature_versions(configuration.parameters)
+        layout = TemporalLayout.from_version(
+            bundle.feature_version, side_slopes=configuration.parameters.side_slopes
+        )
         if (
-            bundle.feature_version not in versions
-            or configuration.feature_names != feature_names(configuration.parameters.side_slopes)
+            configuration.feature_names != feature_names(configuration.parameters.side_slopes)
             or configuration.context_sizes != CONTEXT_SIZES
             or not bundle.matches_analysis(configuration.analysis)
             or content_hash(configuration.environment) != bundle.environment_sha256
@@ -761,12 +728,7 @@ class TCNBackend:
         ):
             raise ResourceBudgetExceeded("TCN model exceeds the inference model cache budget")
         preprocessing = _read_preprocessing(
-            root / _MEMBERS["preprocessing"], len(configuration.feature_names)
-        )
-        preprocessing = replace(
-            preprocessing,
-            legacy_regression=bundle.feature_version == versions[0],
-            legacy_prices=bundle.feature_version != versions[-1],
+            root / _MEMBERS["preprocessing"], len(configuration.feature_names), layout
         )
         state = _read_state(root / _MEMBERS["weights"], configuration.parameters)
         # Loading restores weights; it must not consume the training RNG stream.
