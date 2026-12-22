@@ -25,9 +25,12 @@ command. [Terminal workflows](cli.md#find-a-run-started-in-the-terminal)
    If the connection drops before you receive confirmation, **Retry request**
    reuses the same preparation ID. Editing the settings switches the button
    to **Generate datasets** and starts a separate preparation when pressed.
-   **Retry stage** resumes a failed or cancelled job and keeps the completed
-   stages. To continue a setup saved by an earlier browser version, select
-   **Resume previous preparation** in the browser where you started it.
+   Opening the matching entry in **Saved preparations** also clears the retry
+   prompt. **Retry stage** resumes a failed or cancelled job and keeps the
+   completed stages.
+   For a draft saved by an earlier version, review its counts in the original
+   browser and choose **Import browser draft**. Importing reuses matching jobs
+   and can start new generation and labeling jobs.
    Whole experiments stay together in each split. Mixed preparations need at
    least 8 development experiments and 4 final experiments to represent
    both sources in validation and the held-out test.

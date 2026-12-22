@@ -391,11 +391,15 @@ def test_legacy_preparation_cannot_unlock_a_later_selection_from_history(browser
         )
         page.get_by_role("link", name="New run", exact=True).click()
         page.get_by_text("Prepare training data", exact=True).click()
-        page.get_by_role("button", name="Resume previous preparation").click()
+        page.get_by_role("button", name="Import browser draft").click()
         use = page.get_by_role("button", name="Use prepared data")
         start = page.get_by_role("button", name="Start training")
         with page.expect_request("**/datasets/old"):
             use.click()
+        assert (
+            page.evaluate("localStorage.getItem('regimex.training-preparation.v1.operator')")
+            is None
+        )
         page.get_by_text("Saved preparations", exact=True).click()
         page.get_by_role("button", name="Next", exact=True).click()
         page.locator(f'#preparation-list a[href="{latest["workspace_url"]}"]').click()
@@ -416,6 +420,65 @@ def test_legacy_preparation_cannot_unlock_a_later_selection_from_history(browser
         assert body["benchmark_selection_id"] == "new-benchmark"
     finally:
         page.close()
+
+
+def test_import_checks_the_browser_draft_before_and_after_the_request(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    context = browser.new_context(viewport={"width": 320, "height": 720})
+    context.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    writer, page = context.new_page(), context.new_page()
+    key = "regimex.training-preparation.v1.operator"
+    previous = _reserved_preparation(1, "old", "old-benchmark")
+    draft = {
+        "id": previous["preparation_id"],
+        **previous["request"],
+        "devSeed": 20,
+        "finalSeed": 21,
+    }
+    held: list[Any] = []
+
+    def save(value: dict[str, Any]) -> None:
+        writer.evaluate(
+            "([key, value]) => localStorage.setItem(key, JSON.stringify(value))", [key, value]
+        )
+
+    def import_draft(route: Any) -> None:
+        if route.request.method == "PUT":
+            held.append(route)
+        else:
+            route.fulfill(json=previous)
+
+    page.route("**/training-preparations/*", import_draft)
+    try:
+        writer.goto(ORIGIN + "/training")
+        save({**draft, "id": str(UUID(int=2)), "development": 19})
+        page.goto(ORIGIN + "/training/new")
+        page.get_by_text("Prepare training data", exact=True).click()
+        action = page.get_by_role("button", name="Import browser draft")
+        hint = page.locator("#preparation-import-hint")
+        expect(hint).to_be_visible()
+        expect(hint).to_contain_text("19 development experiments")
+        expect(hint).to_contain_text("can start new generation and labeling jobs")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        save(draft)
+        action.click()
+        expect(page.locator("#preparation-status")).to_contain_text("draft changed")
+        expect(hint).to_contain_text("12 development experiments")
+        assert held == []
+        with page.expect_request("**/training-preparations/" + draft["id"]):
+            action.click()
+        assert held[0].request.post_data_json == {
+            **previous["request"],
+            "browser_seeds": {"development": 20, "final": 21},
+        }
+        # Another tab can even advance the same draft while the import is in flight.
+        updated = {**draft, "job": str(uuid4())}
+        save(updated)
+        held.pop().fulfill(status=202, json=previous)
+        expect(page).to_have_url(ORIGIN + previous["workspace_url"])
+        assert writer.evaluate("key => JSON.parse(localStorage.getItem(key))", key) == updated
+    finally:
+        context.close()
 
 
 def _decoder_catalog(page: Any) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
@@ -1059,6 +1122,75 @@ def test_unconfirmed_preparation_reuses_its_request_after_reload(
         assert len(attempts) == 3
         assert attempts[2][0] != attempts[0][0]
         assert attempts[2][1] == {**attempts[0][1], "steps": 128}
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("reload", [False, True], ids=["defaults", "mixed-exact-after-reload"])
+def test_opening_saved_preparation_confirms_only_the_matching_lost_request(
+    browser: Any, reload: bool
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    submitted: list[Any] = []
+    saved = _reserved_preparation(1, "prepared", "reserved")
+
+    def preparation(route: Any) -> None:
+        if route.request.method == "PUT":
+            submitted.append(route.request)
+            route.abort()
+        else:
+            route.fulfill(json=saved)
+
+    page.route("**/training-preparations/*", preparation)
+    page.route("**/training-preparations?*", lambda r: r.fulfill(json={"items": [saved]}))
+    try:
+        page.goto(ORIGIN + "/training/new")
+        page.get_by_text("Prepare training data", exact=True).click()
+        if reload:
+            page.get_by_label("Simulation data", exact=True).select_option("exchange_and_drift")
+            page.locator("#preparation-profile").select_option("direction-32/2.3")
+        development = page.get_by_label("Development experiments")
+        development.fill("37")
+        generate = page.get_by_role("button", name="Generate datasets")
+        retry = page.get_by_role("button", name="Retry request")
+        generate.click()
+        expect(retry).to_be_enabled()
+        if reload:
+            page.reload()
+            expect(retry).to_be_enabled()
+        accepted_id = submitted[0].url.rsplit("/", 1)[1]
+        # A read may return explicit defaults or a different JSON key order.
+        request = {
+            "analysis_profile_id": "direction-32/2.2",
+            "population": "exchange",
+            **submitted[0].post_data_json,
+        }
+        for resource_id, settings in [
+            (saved["preparation_id"], request),
+            (accepted_id, {**request, "steps": 128}),
+            (accepted_id, request),
+        ]:
+            saved.update(
+                preparation_id=resource_id,
+                workspace_url="/training/new?preparation=" + resource_id,
+                request=settings,
+            )
+            page.get_by_text("Saved preparations", exact=True).click()
+            page.locator("#preparation-list a").click()
+            expect(page.get_by_role("button", name="Use prepared data")).to_be_enabled()
+            page.get_by_role("link", name="New preparation").click()
+            if resource_id != accepted_id or settings != request:
+                expect(retry).to_be_enabled()
+                expect(development).to_have_value("37")
+        expect(generate).to_be_enabled()
+        expect(development).to_have_value("48")
+        assert len(submitted) == 1
+        assert (
+            page.evaluate("sessionStorage.getItem('regimex.pending-preparation.v1.operator')")
+            is None
+        )
     finally:
         page.close()
 

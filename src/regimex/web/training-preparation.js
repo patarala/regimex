@@ -13,6 +13,23 @@ const labels = {
 };
 const pageSize = 10;
 const mixedDevelopmentExperiments = 128;
+const requestDefaults = {population: "exchange", analysis_profile_id: defaultProfile};
+
+function browserDraft(owner) {
+  try {
+    const key = "regimex.training-preparation.v1." + owner;
+    const stored = localStorage.getItem(key);
+    const saved = JSON.parse(stored);
+    if (uuid.test(saved?.id) && ["development", "final", "steps", "devSeed", "finalSeed"]
+      .every(field => Number.isSafeInteger(saved[field]))) return {key, stored, saved};
+  } catch { /* Older drafts can be unavailable in private sessions. */ }
+  return null;
+}
+
+function confirmsPreparation(record, id) {
+  return record.workspace_url === "/training/new?preparation=" + id &&
+    (record.preparation_id == null || record.preparation_id === id);
+}
 
 function historyIds(page, offset) {
   const invalid = "The preparation history page is inconsistent. Reopen it to try again.";
@@ -33,7 +50,7 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
   const panel = $("data-preparation"), form = $("data-preparation-form");
   const action = $("preparation-action"), status = $("preparation-status"), check = $("preparation-attest");
   const recent = $("preparation-recent");
-  const legacy = $("preparation-resume");
+  const importDraft = $("preparation-resume");
   const population = $("preparation-population");
   const profile = $("preparation-profile");
   const sizes = [$("preparation-development"), $("preparation-final")];
@@ -42,7 +59,7 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
   const pendingByOwner = new Map();
   let id, record, inventory, pending, olderSetup, timer, busy = false, limitReady = false, formReady = false;
   let revision = 0, historyRevision = 0, historyOffset = 0, retryDelay = 1500;
-  let historyRead, progressRead;
+  let historyRead, progressRead, importHint;
   const active = stamp => stamp === revision && session.value?.principal.role === "admin";
 
   function updateDevelopmentDefault() {
@@ -80,7 +97,11 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     for (const field of ["development", "final", "steps"]) $("preparation-" + field).value = request[field];
   }
   function matchesPending(request) {
-    return pending && JSON.stringify(pending.request) === JSON.stringify(request);
+    if (!pending || !request) return false;
+    // The service can omit defaults and serialize the fields in a different order.
+    const saved = {...requestDefaults, ...pending.request}, received = {...requestDefaults, ...request};
+    const keys = Object.keys(saved);
+    return keys.length === Object.keys(received).length && keys.every(key => saved[key] === received[key]);
   }
   function generationLabel() {
     return matchesPending(fields()) ? "Retry request" : "Generate datasets";
@@ -112,6 +133,20 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     if (row.outputs.test) return "Ready for review";
     return labels[row.stage] + " · " + row.state.replaceAll("_", " ");
   }
+  function showBrowserDraft(draft) {
+    olderSetup = draft;
+    importDraft.hidden = !draft;
+    importHint?.remove();
+    if (!draft) return;
+    const {development, final, steps} = draft.saved;
+    const text = `This browser has a draft with ${development} development experiments, ${final} final experiments and ${steps} steps each. ` +
+      "Importing reuses matching jobs and can start new generation and labeling jobs.";
+    importHint = element("p", text, "hint");
+    importHint.id = "preparation-import-hint";
+    importDraft.parentElement.before(importHint);
+    importDraft.setAttribute("aria-describedby", importHint.id);
+    importDraft.textContent = "Import browser draft";
+  }
   function show(message = "", error = false) {
     const ready = Boolean(record?.benchmark_id) && !record.selection_closed;
     const failed = ["failed", "cancelled"].includes(record?.state);
@@ -129,8 +164,7 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     action.textContent = ready ? "Use prepared data" : review ? "Reserve benchmark" : failed ? "Retry stage"
       : id ? "Refresh preparation" : generationLabel();
     $("preparation-new").hidden = !id;
-    legacy.hidden = Boolean(id) || !olderSetup;
-    legacy.disabled = busy;
+    importDraft.disabled = busy;
     status.textContent = message || (record ? [stageLabel(record), record.failure].filter(Boolean).join(". ") : "");
     status.hidden = !status.textContent;
     status.classList.toggle("error", error || failed);
@@ -151,6 +185,9 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
         return;
       }
       record = next;
+      // Opening the accepted request from history also resolves a lost PUT response.
+      if (pending?.id === id && confirmsPreparation(record, id) && matchesPending(record.request))
+        rememberPending(null);
       restoreFields(record.request);
       counts();
       if (record.outputs.test && !record.benchmark_id) {
@@ -192,7 +229,8 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     progressRead?.abort();
     historyRead?.abort();
     retryDelay = 1500;
-    record = id = inventory = pending = olderSetup = null;
+    record = id = inventory = pending = null;
+    showBrowserDraft(null);
     historyOffset = 0;
     $("preparation-list").replaceChildren();
     $("preparation-previous").hidden = $("preparation-next").hidden = true;
@@ -208,20 +246,18 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
   function select(idToShow) {
     close();
     id = idToShow;
-    if (!id && session.value?.principal.role === "admin") {
+    if (session.value?.principal.role === "admin") {
       try {
         const previous = pendingByOwner.get(pendingKey()) ?? JSON.parse(window.sessionStorage.getItem(pendingKey()));
         if (uuid.test(previous?.id) && ["development", "final", "steps"].every(k => Number.isSafeInteger(previous.request?.[k]))) {
           pending = previous;
-          restoreFields(pending.request);
-          panel.open = true;
+          if (!id) {
+            restoreFields(pending.request);
+            panel.open = true;
+          }
         }
       } catch { /* Ignore incomplete local entries. */ }
-      try {
-        const key = "regimex.training-preparation.v1." + session.value.principal.owner_id;
-        const saved = JSON.parse(localStorage.getItem(key));
-        if (uuid.test(saved?.id)) olderSetup = {key, saved};
-      } catch { /* Storage can be unavailable in private sessions. */ }
+      if (!id) showBrowserDraft(browserDraft(session.value.principal.owner_id));
     }
     show();
     counts();
@@ -232,22 +268,35 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
       void refresh();
     }
   }
-  legacy.addEventListener("click", async () => {
-    if (!olderSetup || busy) return;
-    const {key, saved} = olderSetup, stamp = ++revision;
+  importDraft.addEventListener("click", async () => {
+    if (!olderSetup || busy || session.value?.principal.role !== "admin") return;
+    const {key, stored, saved} = olderSetup;
+    const latest = browserDraft(session.value.principal.owner_id);
+    if (latest?.key !== key || latest.stored !== stored) {
+      showBrowserDraft(latest);
+      show(latest ? "The browser draft changed. Review it before importing." : "The browser draft is no longer available.", true);
+      return;
+    }
+    const stamp = ++revision;
     busy = true;
-    show("Restoring the saved preparation…");
+    show("Importing the browser draft…");
     try {
       const accepted = await session.json(api + "/" + encodeURIComponent(saved.id), {
         method: "PUT", body: {development: saved.development, final: saved.final, steps: saved.steps,
           browser_seeds: {development: saved.devSeed, final: saved.finalSeed}},
       });
       if (!active(stamp)) return;
-      if (accepted.workspace_url !== "/training/new?preparation=" + saved.id ||
-          (accepted.preparation_id != null && accepted.preparation_id !== saved.id))
+      if (!confirmsPreparation(accepted, saved.id))
         throw new Error("The service did not confirm the saved preparation. Retry the request.");
-      try { localStorage.removeItem(key); } catch { /* Replaying is idempotent. */ }
-      await navigate(preparationPath(accepted.workspace_url));
+      const clearImported = () => {
+        if (active(stamp) && localStorage.getItem(key) === stored) localStorage.removeItem(key);
+      };
+      try {
+        // Older tabs take this lock when creating a replacement draft.
+        if (globalThis.navigator?.locks) await navigator.locks.request(key, clearImported);
+        else clearImported();
+      } catch { /* Replaying is idempotent. */ }
+      if (active(stamp)) await navigate(preparationPath(accepted.workspace_url));
     } catch (error) {
       if (active(stamp)) { busy = false; show(error.message, true); }
     }
@@ -265,11 +314,10 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
         if (!matchesPending(request)) rememberPending({id: crypto.randomUUID(), request});
         const accepted = await session.json(api + "/" + pending.id, {method: "PUT", body: request});
         if (active(stamp)) {
-          const path = "/training/new?preparation=" + pending.id;
-          if (accepted.workspace_url !== path || (accepted.preparation_id != null && accepted.preparation_id !== pending.id))
+          if (!confirmsPreparation(accepted, pending.id))
             throw new Error("The service did not confirm this preparation. Retry the request.");
           rememberPending(null);
-          await navigate(preparationPath(path));
+          await navigate(preparationPath(accepted.workspace_url));
         }
       } else if (record?.benchmark_id && !record.selection_closed) {
         show("Loading the prepared dataset, labels and benchmark…");
