@@ -15,17 +15,6 @@ const pageSize = 10;
 const mixedDevelopmentExperiments = 128;
 const requestDefaults = {population: "exchange", analysis_profile_id: defaultProfile};
 
-function browserDraft(owner) {
-  try {
-    const key = "regimex.training-preparation.v1." + owner;
-    const stored = localStorage.getItem(key);
-    const saved = JSON.parse(stored);
-    if (uuid.test(saved?.id) && ["development", "final", "steps", "devSeed", "finalSeed"]
-      .every(field => Number.isSafeInteger(saved[field]))) return {key, stored, saved};
-  } catch { /* Older drafts can be unavailable in private sessions. */ }
-  return null;
-}
-
 function confirmsPreparation(record, id) {
   return record.workspace_url === "/training/new?preparation=" + id &&
     (record.preparation_id == null || record.preparation_id === id);
@@ -50,16 +39,15 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
   const panel = $("data-preparation"), form = $("data-preparation-form");
   const action = $("preparation-action"), status = $("preparation-status"), check = $("preparation-attest");
   const recent = $("preparation-recent");
-  const importDraft = $("preparation-resume");
   const population = $("preparation-population");
   const profile = $("preparation-profile");
   const sizes = [$("preparation-development"), $("preparation-final")];
   const defaults = sizes.map(input => input.valueAsNumber);
   const schemaLimit = Number(sizes[0].max);
   const pendingByOwner = new Map();
-  let id, record, inventory, pending, olderSetup, timer, busy = false, limitReady = false, formReady = false;
+  let id, record, inventory, pending, timer, busy = false, limitReady = false, formReady = false;
   let revision = 0, historyRevision = 0, historyOffset = 0, retryDelay = 1500;
-  let historyRead, progressRead, importHint;
+  let historyRead, progressRead;
   const active = stamp => stamp === revision && session.value?.principal.role === "admin";
 
   function updateDevelopmentDefault() {
@@ -133,20 +121,6 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     if (row.outputs.test) return "Ready for review";
     return labels[row.stage] + " · " + row.state.replaceAll("_", " ");
   }
-  function showBrowserDraft(draft) {
-    olderSetup = draft;
-    importDraft.hidden = !draft;
-    importHint?.remove();
-    if (!draft) return;
-    const {development, final, steps} = draft.saved;
-    const text = `This browser has a draft with ${development} development experiments, ${final} final experiments and ${steps} steps each. ` +
-      "Importing reuses matching jobs and can start new generation and labeling jobs.";
-    importHint = element("p", text, "hint");
-    importHint.id = "preparation-import-hint";
-    importDraft.parentElement.before(importHint);
-    importDraft.setAttribute("aria-describedby", importHint.id);
-    importDraft.textContent = "Import browser draft";
-  }
   function show(message = "", error = false) {
     const ready = Boolean(record?.benchmark_id) && !record.selection_closed;
     const failed = ["failed", "cancelled"].includes(record?.state);
@@ -164,7 +138,6 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     action.textContent = ready ? "Use prepared data" : review ? "Reserve benchmark" : failed ? "Retry stage"
       : id ? "Refresh preparation" : generationLabel();
     $("preparation-new").hidden = !id;
-    importDraft.disabled = busy;
     status.textContent = message || (record ? [stageLabel(record), record.failure].filter(Boolean).join(". ") : "");
     status.hidden = !status.textContent;
     status.classList.toggle("error", error || failed);
@@ -230,7 +203,6 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     historyRead?.abort();
     retryDelay = 1500;
     record = id = inventory = pending = null;
-    showBrowserDraft(null);
     historyOffset = 0;
     $("preparation-list").replaceChildren();
     $("preparation-previous").hidden = $("preparation-next").hidden = true;
@@ -257,7 +229,6 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
           }
         }
       } catch { /* Ignore incomplete local entries. */ }
-      if (!id) showBrowserDraft(browserDraft(session.value.principal.owner_id));
     }
     show();
     counts();
@@ -268,39 +239,6 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
       void refresh();
     }
   }
-  importDraft.addEventListener("click", async () => {
-    if (!olderSetup || busy || session.value?.principal.role !== "admin") return;
-    const {key, stored, saved} = olderSetup;
-    const latest = browserDraft(session.value.principal.owner_id);
-    if (latest?.key !== key || latest.stored !== stored) {
-      showBrowserDraft(latest);
-      show(latest ? "The browser draft changed. Review it before importing." : "The browser draft is no longer available.", true);
-      return;
-    }
-    const stamp = ++revision;
-    busy = true;
-    show("Importing the browser draft…");
-    try {
-      const accepted = await session.json(api + "/" + encodeURIComponent(saved.id), {
-        method: "PUT", body: {development: saved.development, final: saved.final, steps: saved.steps,
-          browser_seeds: {development: saved.devSeed, final: saved.finalSeed}},
-      });
-      if (!active(stamp)) return;
-      if (!confirmsPreparation(accepted, saved.id))
-        throw new Error("The service did not confirm the saved preparation. Retry the request.");
-      const clearImported = () => {
-        if (active(stamp) && localStorage.getItem(key) === stored) localStorage.removeItem(key);
-      };
-      try {
-        // Older tabs take this lock when creating a replacement draft.
-        if (globalThis.navigator?.locks) await navigator.locks.request(key, clearImported);
-        else clearImported();
-      } catch { /* Replaying is idempotent. */ }
-      if (active(stamp)) await navigate(preparationPath(accepted.workspace_url));
-    } catch (error) {
-      if (active(stamp)) { busy = false; show(error.message, true); }
-    }
-  });
   async function submit(event) {
     event.preventDefault();
     if (action.disabled || session.value?.principal.role !== "admin") return;

@@ -448,6 +448,41 @@ the primary) before repeating the update. Keep the balancer running throughout.
 Add worker roles to the same command if their code changed. For separate hosts
 use the [multi-host rollout](multi-host.md#route-and-verify-traffic).
 
+### Check preparations before retiring browser drafts
+
+Before upgrading a site that used browser-only drafts, close old training tabs
+and check each original browser profile, site address and administrator account
+on the previous release. In **Training → New run → Prepare training data**,
+open **Saved preparations**. If a draft exists only in that browser, review it
+and use **Import browser draft** on the previous release. This may start jobs.
+Record the preparation URL and verify it in a second session with the same
+account. Check the stage, operation ID and completed datasets with
+[`GET /training-preparations/{uuid}`](api.md#1-create-observations-and-references).
+Resolve any conflict before upgrading. The new browser code leaves local drafts
+untouched and cannot transfer them. Do not clear site data or start a replacement
+to recover a missing preparation.
+
+During the [coordinated upgrade](#upgrade-an-existing-deployment), after intake
+and writers have stopped, check for work an old tab could have submitted
+separately. Use the new checkout, the installation's PostgreSQL connection
+settings and its exact `REGIMEX_DATABASE_SCHEMA` (default `public`). The
+[read-only check](../scripts/check_preparation_upgrade.sql) requires the
+training preparations table from schema revision `0017_training_preparations`.
+
+```sh
+PGOPTIONS="-csearch_path=${REGIMEX_DATABASE_SCHEMA:-public} -cdefault_transaction_read_only=on" \
+  psql -X -v ON_ERROR_STOP=1 -f scripts/check_preparation_upgrade.sql
+```
+
+Zero rows means no candidate jobs were found for unfinished imported stages.
+The query cannot see drafts that never reached the server. For each result,
+compare the tracked and unlinked operations with the administrator's receipts
+and registered outputs before starting workers or retrying. An old request
+key can suggest a match but cannot prove it. If work overlaps, keep the backup
+and pause the upgrade until the operator reconciles the original jobs.
+Do not delete results or reassign jobs based on a key. Existing server plans
+continue with their recorded settings and operation IDs without a data rewrite.
+
 ### Upgrade an existing deployment
 
 Use this coordinated procedure for schema migrations or incompatible changes to

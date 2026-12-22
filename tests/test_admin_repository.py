@@ -1080,6 +1080,40 @@ def _start_preparation(
     )
 
 
+def test_preparation_does_not_adopt_standalone_jobs_by_key(repository: AdminRepository) -> None:
+    from regimex.infrastructure.preparation_repository import PreparationRepository
+    from regimex.preparation import PreparationRequest
+
+    preparations = PreparationRepository(repository)
+    owner = principal()
+    preparation = uuid4()
+    request = PreparationRequest(development=3, final=3, steps=64)
+    standalone = repository.submit(
+        owner,
+        GenerationSpec(
+            dataset_id="standalone",
+            plan=RawGenerationPlan(seed=42, experiment_count=3, step_count=64),
+        ),
+        idempotency_key=f"{preparation}:development:0",
+    )
+
+    def submit(capacity: int) -> PreparationView:
+        return preparations.start(
+            owner, preparation, request, launch_source=None, max_experiments=3, max_pending=capacity
+        )
+
+    with pytest.raises(CapacityExceeded):
+        submit(1)
+    assert preparations.list(owner, 10, 0).items == ()
+    saved = submit(2)
+    assert saved.operation_id != standalone.run_id
+    assert submit(1) == saved
+    assert repository.get_run_internal(standalone.run_id) == standalone
+    new = repository.get_run_internal(saved.operation_id)
+    assert isinstance(new.spec, GenerationSpec) and new.spec.dataset_id != "standalone"
+    assert UUID(new.operation.idempotency_key).version == 4
+
+
 def _publish_preparation_dataset(
     repository: AdminRepository, run: AdminRunRecord, token: UUID
 ) -> None:

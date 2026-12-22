@@ -14,7 +14,6 @@ from regimex.admin_contracts import (
     admin_request_hash,
 )
 from regimex.contracts import Identifier
-from regimex.directions import is_mixed_direction_policy
 from regimex.infrastructure.admin_repository import AdminRepository, Connection
 from regimex.infrastructure.database import _checked_operation, _log_invalid_operation
 from regimex.infrastructure.intake_repository import IntakeRequest
@@ -48,6 +47,17 @@ def _stage_kind(stage: object) -> str:
 
 
 def _stored_plan(raw: object) -> PreparationPlan:
+    # Imported plans duplicated the pinned seeds inside the request. Verify the
+    # stored copy before exposing the current request shape. Never rewrite a plan.
+    if isinstance(raw, dict) and isinstance(raw.get("request"), dict):
+        request = raw["request"]
+        if "browser_seeds" in request:
+            request = request.copy()
+            seeds = request.pop("browser_seeds")
+            expected = {"development": raw.get("development_seed"), "final": raw.get("final_seed")}
+            if seeds != expected or any(type(value) is not int for value in seeds.values()):
+                raise Conflict("The saved preparation settings are inconsistent.")
+            raw = {**raw, "request": request}
     try:
         return PreparationPlan.model_validate(raw)
     except ValidationError:
@@ -79,7 +89,7 @@ def _checked_output(
     published: Mapping[str, object] | None = None,
 ) -> str:
     # Retries generate new target IDs. Compare the pinned settings using the actual target
-    # and resolve version defaults exactly as the worker did for older browser jobs.
+    # and resolve version defaults exactly as the worker did for older jobs.
     actual: GenerationSpec | ReferenceGenerationSpec
     if isinstance(spec, GenerationSpec):
         key, target = "dataset_id", spec.dataset_id
@@ -100,7 +110,6 @@ class _Advance(NamedTuple):
     stage: Stage
     outputs: dict[Stage, str]
     job: GenerationSpec | ReferenceGenerationSpec | None
-    key: str | None
     selection: str | None
 
 
@@ -108,7 +117,7 @@ def _pending_stage(connection: Connection, operation_id: UUID) -> tuple[object, 
     # A previous output must be the owner's published target for that stage. Fetch the
     # small job requests through the target indexes, leaving dataset manifests on disk.
     return connection.execute(
-        """SELECT p.plan,p.stage,p.outputs,p.preparation_id,p.owner_id,
+        """SELECT p.plan,p.stage,p.outputs,p.owner_id,
               (SELECT json_object_agg(prior.stage,r.request)
                FROM (
                    SELECT s.stage,t.operation_id
@@ -132,7 +141,7 @@ def _pending_stage(connection: Connection, operation_id: UUID) -> tuple[object, 
 
 
 def _next_stage(row: tuple[object, ...], run: AdminRunRecord) -> _Advance:
-    raw_plan, raw_stage, raw_outputs, preparation_id, owner, raw_jobs = row
+    raw_plan, raw_stage, raw_outputs, owner, raw_jobs = row
     if owner != run.operation.owner_id or run.operation.state != "succeeded":
         raise Conflict("Only the owner's completed job can advance its preparation.")
     stage = cast(Stage, raw_stage)
@@ -149,10 +158,9 @@ def _next_stage(row: tuple[object, ...], run: AdminRunRecord) -> _Advance:
         selection = selection_id(
             run.operation.owner_id, outputs["development"], outputs["final"], outputs["test"]
         )
-        return _Advance(stage, outputs, None, None, selection)
+        return _Advance(stage, outputs, None, selection)
     stage = STAGES[STAGES.index(stage) + 1]
-    key = f"{preparation_id}:{stage}:0" if plan.request.browser_seeds else None
-    return _Advance(stage, outputs, plan.next_job(stage, outputs), key, None)
+    return _Advance(stage, outputs, plan.next_job(stage, outputs), None)
 
 
 class PreparationRepository:
@@ -237,86 +245,12 @@ class PreparationRepository:
         owner: str,
         spec: GenerationSpec | ReferenceGenerationSpec,
         launch_source: LaunchSource | None,
-        key: str | None = None,
     ) -> UUID:
         request = IntakeRequest(
-            idempotency_key=key or str(uuid4()), request_sha256=admin_request_hash(spec, None)
+            idempotency_key=str(uuid4()), request_sha256=admin_request_hash(spec, None)
         )
         self.admin._validate_spec(connection, owner, spec)
         return self.admin._insert_run(connection, owner, spec, request, launch_source).run_id
-
-    def _browser_job(
-        self,
-        connection: Connection,
-        owner: str,
-        preparation_id: UUID,
-        stage: Stage,
-        plan: PreparationPlan,
-    ) -> tuple[AdminRunRecord | None, PreparationPlan]:
-        # Previous browser versions submitted stages independently with these receipt keys.
-        row = connection.execute(
-            "SELECT operation_id FROM regimex_operations WHERE owner_id=%s AND kind=%s "
-            "AND idempotency_key ~ %s ORDER BY split_part(idempotency_key, ':', 3)::bigint DESC, "
-            "operation_id DESC LIMIT 1 FOR UPDATE",
-            (owner, _stage_kind(stage), f"^{preparation_id}:{stage}:[0-9]{{1,10}}$"),
-        ).fetchone()
-        if row is None:
-            return None, plan
-        run = self.admin._run(connection, cast(UUID, row[0]))
-        if stage == "development" and isinstance(run.spec, GenerationSpec):
-            plan = plan.model_copy(update={"generator_version": run.spec.saved_generator_version})
-        elif stage == "train" and isinstance(run.spec, ReferenceGenerationSpec):
-            policy = run.spec.saved_policy
-            # Later reference stages must use the policy under which training labels were made.
-            if is_mixed_direction_policy(policy) == is_mixed_direction_policy(plan.policy):
-                plan = plan.model_copy(update={"policy": policy})
-        return run, plan
-
-    def _begin(
-        self,
-        connection: Connection,
-        owner: str,
-        preparation_id: UUID,
-        plan: PreparationPlan,
-        launch_source: LaunchSource | None,
-        max_pending: int,
-    ) -> None:
-        outputs: dict[Stage, str] = {}
-        for stage in STAGES:
-            previous = None
-            key = None
-            if plan.request.browser_seeds is not None:
-                previous, plan = self._browser_job(connection, owner, preparation_id, stage, plan)
-                key = f"{preparation_id}:{stage}:0"
-            if previous is None:
-                self.admin._check_capacity(connection, owner, max_pending)
-                spec = plan.next_job(stage, outputs)
-                run_id = self._enqueue(connection, owner, spec, launch_source, key)
-                break
-            target = _checked_output(previous.spec, plan, stage, outputs, previous.output)
-            run_id = previous.run_id
-            if previous.operation.state != "succeeded":
-                break
-            outputs[stage] = target
-        selection = (
-            selection_id(owner, outputs["development"], outputs["final"], outputs["test"])
-            if "test" in outputs
-            else None
-        )
-        connection.execute(
-            "INSERT INTO regimex_training_preparations "
-            "(owner_id,preparation_id,plan,stage,operation_id,outputs,selection_id) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s)",
-            (
-                owner,
-                preparation_id,
-                Jsonb(plan.model_dump(mode="json")),
-                stage,
-                run_id,
-                Jsonb(outputs),
-                selection,
-            ),
-        )
 
     def start(
         self,
@@ -354,13 +288,16 @@ class PreparationRepository:
                     "Mixed preparation requires at least 8 development and 4 final experiments.",
                     422,
                 )
-            self._begin(
-                connection,
-                owner,
-                preparation_id,
-                PreparationPlan.create(request),
-                launch_source,
-                max_pending,
+            self.admin._check_capacity(connection, owner, max_pending)
+            plan = PreparationPlan.create(request)
+            operation_id = self._enqueue(
+                connection, owner, plan.next_job("development", {}), launch_source
+            )
+            connection.execute(
+                "INSERT INTO regimex_training_preparations "
+                "(owner_id,preparation_id,plan,stage,operation_id) "
+                "VALUES (%s,%s,%s,'development',%s)",
+                (owner, preparation_id, Jsonb(plan.model_dump(mode="json")), operation_id),
             )
             return self._read(connection, owner, preparation_id)
 
@@ -374,7 +311,7 @@ class PreparationRepository:
         if change.job is not None:
             # The new job takes the completed job's quota slot in this transaction.
             next_id = self._enqueue(
-                connection, completed.owner_id, change.job, completed.launch_source, change.key
+                connection, completed.owner_id, change.job, completed.launch_source
             )
         connection.execute(
             "UPDATE regimex_training_preparations SET operation_id=%s,stage=%s,outputs=%s,"
@@ -460,16 +397,11 @@ class PreparationRepository:
             self.admin._check_capacity(connection, owner, max_pending)
             plan = _stored_plan(row[2])
             previous = _checked_operation((row[5], *row[9:]))
-            key = None
-            if plan.request.browser_seeds:
-                attempt = int(previous.idempotency_key.rsplit(":", 1)[1]) + 1
-                key = f"{preparation_id}:{current.stage}:{attempt}"
             run_id = self._enqueue(
                 connection,
                 owner,
                 plan.next_job(current.stage, current.outputs),
                 previous.launch_source,
-                key,
             )
             connection.execute(
                 "UPDATE regimex_training_preparations SET operation_id=%s WHERE operation_id=%s",
