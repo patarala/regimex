@@ -486,7 +486,8 @@ async function workspaceFixture(duration = 45) {
   };
   const id = (i, n) => `00000000-0000-4000-8000-${String(i * 5 + n).padStart(12, "0")}`;
   const sessions = Array.from({ length: 100 }, (_, i) => ({
-    owner: `workspace-${i}`, cookie: `session=${i}`, csrf: `csrf${i}`, snapshot: id(i, 0), analysis: id(i, 1), operation: id(i, 2),
+    owner: `workspace-${i}`, cookie: `session=${i}`, csrf: `csrf${i}`, expires_at: "2026-03-01T10:01:00Z",
+    snapshot: id(i, 0), analysis: id(i, 1), operation: id(i, 2),
   }));
   const assets = {
     "index.html": '<script src="/assets/app.js"></script><link rel="stylesheet" href="/assets/app.css">',
@@ -580,19 +581,21 @@ async function workspaceFixture(duration = 45) {
       assert.deepEqual(JSON.parse(body), { snapshot_id: user.snapshot, model_version_id: "fixture-model" });
       submitted = true;
       value = view(newlySubmitted.analysis);
-    } else if (url.endsWith("/session")) {
-      value = { principal: { owner_id: user.owner, role: "user" }, csrf_token: user.csrf };
     } else if (url.endsWith("/service-status")) value = { state: "busy" };
-    else if (url.endsWith("/workspace") || url.includes("/experiments?")) {
+    else if (url.endsWith("/session?include=workspace") || url.includes("/experiments?")) {
       const count = submitted ? 2 : 1;
       value = { items: [{ snapshot_id: user.snapshot, source_id: "feed", run_id: "run", step_count: 2, instrument_ids: ["ETH/USD"],
         analysis_count: count, successful_analysis_count: count, matching_analysis_count: count,
         latest_analysis: view(submitted ? newlySubmitted.analysis : user.analysis) }] };
-      if (url.endsWith("/workspace")) {
+      if (url.endsWith("/session?include=workspace")) {
         assert.equal(name, "workspace");
+        headers["Cache-Control"] = "private, no-store";
         value = {
-          experiments: value, storage: { used_bytes: 420 }, deletions: { items: [] },
-          models: { active_model_version_id: "fixture-model", items: [model] },
+          principal: { owner_id: user.owner, role: "user" }, csrf_token: user.csrf, expires_at: user.expires_at,
+          workspace: {
+            experiments: value, storage: { used_bytes: 420 }, deletions: { items: [] },
+            models: { active_model_version_id: "fixture-model", items: [model] },
+          },
         };
       }
     } else if (url.includes("/analyses?")) {
@@ -633,8 +636,11 @@ test("100 browser sessions each have an independent Plotly cache for their repor
   assert.deepEqual(Array.from(client.options.thresholds.workspace_new_results_verified), ["count==10"]);
   assert.deepEqual(Array.from(client.options.thresholds["workspace_read_ms{name:preview}"]), ["p(95)<1000"]);
   assert.deepEqual(Array.from(client.options.thresholds["workspace_read_ms{name:workspace}"]), ["p(95)<1000"]);
-  assert.deepEqual(Array.from(client.options.thresholds["workspace_read_ms{name:session}"]), ["p(95)<1000"]);
-  for (let i = 0; i < 100; i++) assert.equal(run(i), 45_000);
+  let restores = 0;
+  for (let i = 0; i < 100; i++) assert.equal(run(i, name => {
+    if (name === "workspace") restores++;
+  }), 45_000);
+  assert.equal(restores, 100);
   assert.deepEqual(files.slice(0, 9), [
     "index.html", "app.js", "app.css", "ui.js", "views.js", "colors.js", "analysis-workspace.js", "plotly-cache.js", "plotly.min.js",
   ]);
@@ -669,10 +675,17 @@ test("inconsistent status, history, result and preview responses cannot complete
     ["history", value => { value.items[0].job.state = "failed"; value.items[0].result_available = value.items[0].report_available = false; }, /state/],
     ["experiments", value => { value.items[0].latest_analysis.job.operation_id = "wrong"; }, /Status differs/],
     ["experiments", value => { value.items[0].successful_analysis_count = 0; }, /experiment list/],
-    ["workspace", value => { value.experiments.items[0].snapshot_id = "another-owner"; }, /experiment list/],
-    ["workspace", value => { value.storage.used_bytes = 0; }, /Cold workspace/],
-    ["workspace", value => { value.deletions.items.push({}); }, /Cold workspace/],
-    ["workspace", value => { value.models.active_model_version_id = "unknown"; }, /Cold workspace/],
+    ["workspace", value => { value.principal.owner_id = "another-owner"; }, /different owner/],
+    ["workspace", value => { value.csrf_token = "unknown"; }, /different owner/],
+    ["workspace", value => { value.expires_at = "2026-03-01T10:10:00Z"; }, /expiry/],
+    ["workspace", (_, response) => { delete response.headers["Cache-Control"]; }, /privacy/],
+    ["workspace", (_, response) => { response.headers["Set-Cookie"] = "changed"; }, /privacy/],
+    ["workspace", value => { delete value.workspace; }, /Missing workspace/],
+    ["workspace", value => { value.workspace = null; }, /Missing workspace/],
+    ["workspace", value => { value.workspace.experiments.items[0].snapshot_id = "another-owner"; }, /experiment list/],
+    ["workspace", value => { value.workspace.storage.used_bytes = 0; }, /Cold workspace/],
+    ["workspace", value => { value.workspace.deletions.items.push({}); }, /Cold workspace/],
+    ["workspace", value => { value.workspace.models.active_model_version_id = "unknown"; }, /Cold workspace/],
     ["result", value => { value.analysis_id = "different"; }, /different submission/],
     ["result", value => { value.sequences[0].probabilities[0] = [0, 0, 1]; }, /prepared reference/],
     ["result", (value, _, current) => {

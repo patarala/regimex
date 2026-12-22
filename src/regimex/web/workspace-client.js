@@ -4,6 +4,7 @@ import {retryWait} from "./request-retry.js";
 // Allow uploads extra time for the request body and object storage confirmation.
 const readTimeout = 60_000;
 const writeTimeout = 120_000;
+const isSession = path => path === "/api/v1/session" || path.startsWith("/api/v1/session?");
 
 function timeoutError(method = "GET") {
   return new Error(["GET", "HEAD"].includes(method)
@@ -41,6 +42,12 @@ function requestError(data, status) {
 export function createWorkspaceClient({getEpoch, getCsrf, expire}) {
   // Focus, navigation and poll timers can all retry the same read independently.
   const delayedReads = new Map();
+  function delayRead(path, error, wait) {
+    const now = Date.now();
+    const until = Math.max(now + Math.min(wait, 2147483647), delayedReads.get(path)?.until || 0);
+    delayedReads.set(path, {error, until});
+    return retryError(error, until - now);
+  }
   async function send(path, {method = "GET", body, headers = {}, signal} = {}) {
     const requestEpoch = getEpoch();
     if (method === "GET" && delayedReads.size) {
@@ -83,7 +90,7 @@ export function createWorkspaceClient({getEpoch, getCsrf, expire}) {
       const data = await response.json().catch(() => ({}));
       if (requestEpoch !== getEpoch())
         throw new Error("The workspace changed. Refresh the page to continue.");
-      const expired = response.status === 401 && path !== "/api/v1/session";
+      const expired = response.status === 401 && !isSession(path);
       const error = new Error(expired ? "Your session has expired. Sign in to continue." : requestError(data, response.status));
       error.status = response.status;
       error.busy = response.status === 503 && data?.error?.code === "capacity_limit";
@@ -92,14 +99,8 @@ export function createWorkspaceClient({getEpoch, getCsrf, expire}) {
         if (after) {
           const wait = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
           if (Number.isFinite(wait) && wait > 0) {
-            const delay = Math.min(wait, 2147483647);
-            if (method === "GET") {
-              const now = Date.now();
-              const until = Math.max(now + delay, delayedReads.get(path)?.until || 0);
-              delayedReads.set(path, {error, until});
-              throw retryError(error, until - now);
-            }
-            throw retryError(error, delay);
+            if (method === "GET") throw delayRead(path, error, wait);
+            throw retryError(error, Math.min(wait, 2147483647));
           }
         }
       }
@@ -123,7 +124,7 @@ export function createWorkspaceClient({getEpoch, getCsrf, expire}) {
       const error = new Error("The service returned an unreadable response. Try again.");
       // A complete response containing HTML or malformed JSON is a bad session
       // reply. A dropped connection while reading the body can still recover.
-      if (path === "/api/v1/session" && cause?.name === "SyntaxError")
+      if (isSession(path) && cause?.name === "SyntaxError")
         error.invalidSession = true;
       throw error;
     }
@@ -135,7 +136,7 @@ export function createWorkspaceClient({getEpoch, getCsrf, expire}) {
       if (path === "/api/v1/analyses" && !uuid.test(value?.analysis_id))
         throw new Error("The service did not confirm the analysis.");
     }
-    if (path === "/api/v1/session" && (typeof value?.principal?.owner_id !== "string" ||
+    if (isSession(path) && (typeof value?.principal?.owner_id !== "string" ||
         !value.principal.owner_id.trim() || !["admin", "user"].includes(value.principal.role) ||
         typeof value.csrf_token !== "string" || !value.csrf_token.trim())) {
       const error = new Error("The service returned an incomplete session. Sign in again.");
@@ -145,5 +146,5 @@ export function createWorkspaceClient({getEpoch, getCsrf, expire}) {
     return value;
   }
 
-  return {request, json, reset: () => delayedReads.clear()};
+  return {request, json, delayRead, reset: () => delayedReads.clear()};
 }

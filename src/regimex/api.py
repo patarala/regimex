@@ -546,10 +546,7 @@ def create_app(
         AnalysisRequest,
         ExperimentNameUpdate,
     )
-    if auth_service is not None:
-        from regimex.auth_api import install_session_routes
 
-        install_session_routes(app, auth_service)
     bearer = HTTPBearer(auto_error=False)
     integration_limits = None if auth_service is None else auth_service.integration_limits
 
@@ -922,6 +919,13 @@ def create_app(
             limits = WorkspaceLimits()
             summary = service.workspace(identity, limits)
             return workspace_view(summary, limits, prefix=_prefix(identity))
+
+    if auth_service is not None:
+        from regimex.auth_api import install_session_routes
+
+        install_session_routes(
+            app, auth_service, workspace=workspace if deletion_service is not None else None
+        )
 
     if admin_service is not None:
         from regimex.admin_api import install_admin_routes

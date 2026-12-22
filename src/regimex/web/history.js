@@ -189,10 +189,12 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
 
   function updateHistory(value, changed) {
     const record = records.get(value.snapshot_id);
+    const listed = record?.experiment.latest_analysis;
     record?.observe(value);
     if (changed) void record?.refreshRuns();
     // Refetch after a state transition so an older list response cannot undo it.
     if (changed && (historyState || historyPendingOffset !== null)) void load();
+    return listed?.analysis_id === value.analysis_id ? listed.job.state : undefined;
   }
   function markSelectedHistory() {
     for (const record of records.values()) record.markSelected();

@@ -1,24 +1,37 @@
 """Optional session routes; no global application mutation on import."""
 
 import json
+import logging
+from collections.abc import Callable
 from datetime import UTC
+from typing import Literal
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import Field, SecretStr, ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from regimex.api_workspace import WorkspaceView
 from regimex.application.auth import AuthService
 from regimex.auth_contracts import MAX_LOGIN_BYTES, RequestAuth, SessionView
 from regimex.contracts import StrictModel
 from regimex.http_json import has_json_content_type
-from regimex.service_contracts import ServiceError, Unauthorized
+from regimex.service_contracts import Principal, ServiceError, Unauthorized
 
 _PRIVATE = {"Cache-Control": "private, no-store", "Pragma": "no-cache"}
 
 
 class TokenExchange(StrictModel):
     token: SecretStr = Field(min_length=47, max_length=47)
+
+
+class SessionWithWorkspace(SessionView):
+    """A null workspace means the optional read failed after authentication."""
+
+    workspace: WorkspaceView | None
+    workspace_retry_after_seconds: int | None = Field(
+        default=None, gt=0, exclude_if=lambda value: value is None
+    )
 
 
 def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -59,7 +72,12 @@ def _error(error: ServiceError) -> JSONResponse:
     )
 
 
-def install_session_routes(app: FastAPI, service: AuthService) -> None:
+def install_session_routes(
+    app: FastAPI,
+    service: AuthService,
+    *,
+    workspace: Callable[[Principal], WorkspaceView] | None = None,
+) -> None:
     if hasattr(app.state, "request_models"):
         app.state.request_models += (TokenExchange,)
     request_body = {
@@ -119,12 +137,34 @@ def install_session_routes(app: FastAPI, service: AuthService) -> None:
             _clear(response, service)
         return response
 
-    @app.get("/api/v1/session", response_model=SessionView)
-    def session(request: Request) -> Response:
+    @app.get("/api/v1/session", response_model=SessionView | SessionWithWorkspace)
+    def session(request: Request, include: Literal["workspace"] | None = None) -> Response:
+        """Restore the current cookie session and optionally its first Analyses page."""
         try:
-            view = service.session(request_auth(request))
+            view, principal = service.session_with_principal(request_auth(request))
         except ServiceError as error:
             return session_error(request, error)
+        if include == "workspace" and workspace is not None:
+            retry_after = None
+            try:
+                panels = workspace(principal)
+            except Exception as failure:
+                # This read is optional. Never clear a verified cookie, expose a database
+                # diagnostic or invite an immediate second read of the same panels.
+                logging.getLogger(__name__).warning(
+                    "Could not restore the Analyses panels (%s).", type(failure).__name__
+                )
+                panels = None
+                delay = getattr(failure, "retry_after_seconds", None)
+                if type(delay) is int and delay > 0:
+                    retry_after = delay
+            view = SessionWithWorkspace(
+                principal=view.principal,
+                csrf_token=view.csrf_token,
+                expires_at=view.expires_at,
+                workspace=panels,
+                workspace_retry_after_seconds=retry_after,
+            )
         return JSONResponse(view.model_dump(mode="json"), headers=_PRIVATE)
 
     @app.delete("/api/v1/session", status_code=204)

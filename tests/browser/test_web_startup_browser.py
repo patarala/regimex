@@ -142,7 +142,55 @@ def test_reload_recovers_a_deep_link_after_a_module_fails(browser: Any) -> None:
         page.close()
 
 
-def test_workspace_loads_only_the_section_being_used(browser: Any) -> None:
+@pytest.mark.parametrize("opening", ["ordinary", "change_report", "stale"])
+def test_analyses_restores_all_panels_with_the_session(browser: Any, opening: str) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI(role="user")
+    page = browser.new_page()
+    requests: list[str] = []
+    page.on("request", lambda request: requests.append(request.url))
+    page.route(ORIGIN + "/**", api.dispatch)
+    path = ORIGIN + "/api/v1/session?include=workspace"
+    session = api.read("session", "")
+    assert isinstance(session, dict)
+    session["workspace"] = {
+        name: api.read(name, "") for name in ("experiments", "models", "storage", "deletions")
+    }
+    page.route(path, lambda route: route.fulfill(json=session))
+    try:
+        expected = [path]
+        if opening != "ordinary":
+            page.clock.install()
+            pending: list[Any] = []
+            page.route("**/assets/analysis-workspace.js", lambda route: pending.append(route))
+            with page.expect_request("**/assets/analysis-workspace.js"):
+                page.goto(
+                    ORIGIN + "/?analysis=00000000-0000-0000-0000-000000000001",
+                    wait_until="domcontentloaded",
+                )
+            # Switch to the list while the lazy module is still in flight.
+            page.get_by_role("link", name="Regimex home").click()
+            expect(page).to_have_url(ORIGIN + "/")
+            if opening == "stale":
+                page.clock.fast_forward(5100)
+                expected.append(ORIGIN + "/api/v1/workspace")
+                page.route(expected[-1], lambda route: route.fulfill(json=session["workspace"]))
+            api.dispatch(pending.pop())
+        else:
+            page.goto(ORIGIN)
+        expect(page.locator("#upload-model")).to_be_enabled()
+        expect(page.locator("#history-empty")).to_be_visible()
+        expect(page.locator("#storage-usage")).to_contain_text("0 B")
+        expect(page.locator("#pending-deletions")).to_be_hidden()
+        assert [url for url in requests if "/api/v1/" in url] == expected
+        assert ORIGIN + "/assets/training.js" not in requests
+        assert ORIGIN + "/assets/integrations.js" not in requests
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("entry", ["/connections", "/#connections"])
+def test_workspace_loads_only_the_section_being_used(browser: Any, entry: str) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     page = browser.new_page()
     requests: list[str] = []
@@ -150,8 +198,10 @@ def test_workspace_loads_only_the_section_being_used(browser: Any) -> None:
     page.route(ORIGIN + "/**", TrainingAPI().dispatch)
     page.route("**/api/v1/admin/integrations?*", lambda route: route.fulfill(json={"items": []}))
     try:
-        page.goto(ORIGIN + "/connections")
+        page.goto(ORIGIN + entry)
         expect(page.get_by_text("No connections yet.")).to_be_visible()
+        assert ORIGIN + "/api/v1/session" in requests
+        assert ORIGIN + "/api/v1/session?include=workspace" not in requests
         assert ORIGIN + "/assets/analysis-workspace.js" not in requests
         assert ORIGIN + "/assets/training.js" not in requests
 
@@ -322,7 +372,7 @@ def test_missing_session_confirmation_rechecks_without_repeating_the_change(
             route.fulfill(status=401, json={})
 
     page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
-    page.route("**/api/v1/session", session)
+    page.route("**/api/v1/session*", session)
     try:
         page.goto(ORIGIN)
         token = page.get_by_label("Access token")
@@ -364,7 +414,7 @@ def test_session_changes_reach_another_tab_when_storage_is_full(browser: Any) ->
             route.fulfill(status=401, json={})
 
     context.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
-    context.route("**/api/v1/session", session)
+    context.route("**/api/v1/session*", session)
     first, second = context.new_page(), context.new_page()
     try:
         for page in (first, second):
@@ -386,8 +436,8 @@ def test_session_check_hides_both_the_previous_account_and_sign_in(browser: Any)
     try:
         page.goto(ORIGIN)
         expect(page.locator("#owner")).to_have_text("operator")
-        page.route("**/api/v1/session", lambda route: pending.append(route))
-        with page.expect_request("**/api/v1/session"):
+        page.route("**/api/v1/session*", lambda route: pending.append(route))
+        with page.expect_request("**/api/v1/session*"):
             page.evaluate(
                 """window.dispatchEvent(new StorageEvent("storage", {
                     key: "regimex.session-change",
@@ -415,7 +465,7 @@ def test_unreadable_session_cannot_leave_the_workspace_reconnecting_forever(brow
         attempts.append(route.request.method)
         route.fulfill(status=200, content_type="text/html", body="<p>Service restarting</p>")
 
-    page.route("**/api/v1/session", broken)
+    page.route("**/api/v1/session*", broken)
     try:
         page.clock.install()
         page.goto(ORIGIN)
@@ -440,7 +490,7 @@ def test_rejected_token_explains_the_error_at_the_field(browser: Any) -> None:
         else:
             route.fulfill(status=401, json={})
 
-    page.route("**/api/v1/session", session)
+    page.route("**/api/v1/session*", session)
     try:
         page.goto(ORIGIN)
         token = page.get_by_label("Access token")
