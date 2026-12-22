@@ -49,4 +49,32 @@ theorem hingeReuse {Edge Row Score : Type} (hinge : Edge → Row)
     (square (hinge a), square (hinge b), project (hinge a), project (hinge b),
       cross (hinge a) (hinge b)) := by rw [sameL, sameR]
 
+-- turning_plateau orders candidates by increasing residual. At fixed sample
+-- count a later gain can only decrease and its noise penalty can only rise.
+-- Assume their comparison has this prefix property. Flatness need not be
+-- monotone, so a failed slope test cannot terminate the search.
+def gainPrefix (gain : α → Bool) : List α → Prop
+  | [] => True
+  | x :: xs => (gain x = false → ∀ y ∈ xs, gain y = false) ∧ gainPrefix gain xs
+
+def firstPlateau (gain flat : α → Bool) : List α → Option α
+  | [] => none
+  | x :: xs =>
+    if gain x then (if flat x then some x else firstPlateau gain flat xs) else none
+
+theorem firstPlateau_eq_exhaustive (gain flat : α → Bool) (xs : List α)
+    (sorted : gainPrefix gain xs) :
+    firstPlateau gain flat xs = (xs.filter fun x => gain x && flat x).head? := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    obtain ⟨suffix, rest⟩ := (show _ ∧ _ from sorted)
+    cases hg : gain x with
+    | false =>
+      have empty : (xs.filter fun y => gain y && flat y) = [] :=
+        List.filter_eq_nil.mpr fun y hy => by simp [suffix hg y hy]
+      simp [firstPlateau, hg, List.filter_cons, empty]
+    | true =>
+      cases hf : flat x <;> simp [firstPlateau, hg, hf, List.filter_cons, ih rest]
+
 end Regimex.PauseCandidates

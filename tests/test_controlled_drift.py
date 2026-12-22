@@ -33,6 +33,7 @@ from regimex.directions import (
     MIXED_DIRECTION_POLICY_2_2,
     MIXED_DIRECTION_POLICY_2_3,
     MIXED_DIRECTION_POLICY_2_4,
+    MIXED_DIRECTION_POLICY_2_5,
     PREVIOUS_MIXED_DIRECTION_POLICY,
     AnalysisConfig,
     DirectionAnnotations,
@@ -265,12 +266,13 @@ def test_mixed_preparation_seals_balanced_populations_and_reproducible_reference
     assert isinstance(job, GenerationSpec)
     assert job.plan.population == "exchange_and_drift"
     assert job.drift_generator_version == "1.0"
-    assert plan.policy == MIXED_DIRECTION_POLICY == "exchange-and-drift/2.5"
+    assert plan.policy == MIXED_DIRECTION_POLICY == "exchange-and-drift/2.6"
     for policy in (
         PREVIOUS_MIXED_DIRECTION_POLICY,
         MIXED_DIRECTION_POLICY_2_2,
         MIXED_DIRECTION_POLICY_2_3,
         MIXED_DIRECTION_POLICY_2_4,
+        MIXED_DIRECTION_POLICY_2_5,
     ):
         old_plan = PreparationPlan.model_validate_json(
             json_bytes({**plan.model_dump(mode="json"), "policy": policy})
@@ -405,6 +407,7 @@ def test_each_saved_mixed_reference_replays_its_exchange_rule() -> None:
         "exchange-and-drift/2.3": "retrospective-directions/4.3",
         "exchange-and-drift/2.4": "retrospective-directions/4.4",
         "exchange-and-drift/2.5": "retrospective-directions/4.5",
+        "exchange-and-drift/2.6": "retrospective-directions/4.6",
     }
     assert {p for p in SAVED_DIRECTION_POLICIES if is_mixed_direction_policy(p)} == expected.keys()
     for policy, exchange in expected.items():

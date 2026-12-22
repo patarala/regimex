@@ -317,8 +317,8 @@ Repeat with `partition: "validation"`. To use profile 2.3, pass
 including the sealed test partition. The server supplies the profile settings.
 If you also supply `analysis`, its settings must match the selected profile.
 The automatic policy for exchange-only data is
-`retrospective-directions/4.5`. When the dataset includes controlled-drift
-experiments, `exchange-and-drift/2.5` uses known directions for verified
+`retrospective-directions/4.6`. When the dataset includes controlled-drift
+experiments, `exchange-and-drift/2.6` uses known directions for verified
 drift paths and retrospective labels for the other experiments. Queued jobs
 retain their saved reference policy on retry. Older datasets and reference sets
 can be used with their original labels. To use the [updated exchange

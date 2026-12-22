@@ -117,7 +117,7 @@ These paths expose prices and execution counts. They have no order book.
 
 ## Automatic reference labels
 
-The exchange policy `retrospective-directions/4.5` fits straight lines to log
+The exchange policy `retrospective-directions/4.6` fits straight lines to log
 prices on each available block. The price and activity columns serve different
 purposes. A carried close counts toward price coverage, but contributes no
 additional price measurement to the fit. When activity is unknown, the
@@ -161,7 +161,7 @@ two changes in the same direction can be an ordinary staircase. The fit
 normally keeps those changes unless the movement within the levels meets
 both trend thresholds.
 
-Policy 4.5 handles one exception. Suppose the price rises twice, yet falls
+Since policy 4.5 the annotator handles one exception. Suppose the price rises twice, yet falls
 within each of the three levels. If all three net moves oppose both shifts,
 their combined log movement reaches the noise floor and the opposing slope
 passes the fit threshold, the annotator excludes the shifts before applying
@@ -189,15 +189,28 @@ estimated noise and a middle slope smaller than one quarter of the weaker
 flank. Boundaries remain on the original time grid. Interval statistics use the
 original rows, including carried prices.
 
-New mixed preparations use `exchange-and-drift/2.5`. Exchange snapshots use
-policy 4.5. For a controlled-drift snapshot the service reproduces its latent
+Starting with policy 4.6, the annotator fits one trend on each side of a
+proposed plateau, holding its boundaries fixed. Each side must still support
+its original direction. For example, a 32-step flank with executions from
+step 11 through step 31 has 20 steps of measured movement. Carried closes
+before the first execution contribute to coverage only. The annotator checks
+pauses in time order, so a second pause must leave enough movement since the
+first. At a peak or valley the annotator picks the best fit with a sufficiently
+flat middle that still improves on a sharp turn. If either remaining trend
+lacks support, the previous boundaries stand. Report pause markers follow
+their own policy.
+
+New mixed preparations use `exchange-and-drift/2.6`. Exchange snapshots use
+policy 4.6. For a controlled-drift snapshot the service reproduces its latent
 path from the seed, checks the export digest and projects the known directions
 onto the available grid. The projection preserves duration and price-coverage
 constraints and has zero switch penalty. Exchange scores measure agreement
 with retrospective labels. Controlled-drift scores measure recovery of a
 known synthetic direction.
 
-Saved references retain their policy. Mixed policy 2.3 uses exchange policy
+Saved references retain their policy. Mixed policies 2.5 and 2.4 use exchange
+policies 4.5 and 4.4 respectively. Both preserve the parent directions when
+inserting a plateau. Mixed policy 2.3 uses exchange policy
 4.3, which permits one change with two or more prices on each side.
 Mixed policy 2.2 uses exchange policy
 4.2, which compares the explained fraction exactly and can fit a trend

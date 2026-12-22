@@ -4,11 +4,34 @@ import math
 from dataclasses import replace
 from decimal import localcontext
 from pathlib import Path
+from typing import get_args
 from unittest.mock import patch
 
 import pytest
 
 np = pytest.importorskip("numpy")
+
+
+def test_saved_policy_names_and_runtime_rules_cover_the_same_versions() -> None:
+    from regimex.directions import (
+        DIRECTION_POLICY,
+        DIRECTION_RULES,
+        MIXED_DIRECTION_POLICY,
+        SAVED_DIRECTION_POLICIES,
+        AutomaticPolicy,
+        MixedDirectionPolicy,
+        exchange_policy,
+        is_mixed_direction_policy,
+    )
+
+    automatic = get_args(AutomaticPolicy.__value__)
+    mixed = get_args(MixedDirectionPolicy.__value__)
+    assert tuple(DIRECTION_RULES) == automatic
+    assert automatic + mixed == SAVED_DIRECTION_POLICIES
+    assert exchange_policy(MIXED_DIRECTION_POLICY) == DIRECTION_POLICY
+    for policy in mixed:
+        assert is_mixed_direction_policy(policy)
+        assert exchange_policy(policy) in DIRECTION_RULES
 
 
 def test_stability_uses_the_full_partition_without_computing_report_statistics() -> None:

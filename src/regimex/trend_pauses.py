@@ -92,6 +92,7 @@ def _candidates(
     direction: Direction,
     config: AnalysisConfig,
     tick_size: float | None,
+    minimum_change: float,
 ) -> list[_Candidate]:
     flank = config.min_duration
     size = len(rows)
@@ -114,7 +115,6 @@ def _candidates(
     moments = np.column_stack((executed, x, y, x * x, x * y, y * y))
     prefix = np.vstack((np.zeros(6), np.cumsum(moments, axis=0)))
     available = np.r_[0, np.cumsum([row.last_price is not None for row in rows])]
-    minimum_change = math.log1p(config.minimum_relative_change)
     flank_change = min(minimum_change, config.noise_floor)
     floor_sq = max(config.noise_floor * config.noise_floor, np.finfo(float).tiny)
     # A flank has the same width for every proposed plateau. Evaluate its
@@ -345,8 +345,11 @@ def scan_validated_trends(
     config: AnalysisConfig,
     *,
     tick_size: float | None = None,
+    minimum_log_movement: float | None = None,
 ) -> PauseScan:
     """Scan an ordered grid and its already validated interval partition."""
+    if minimum_log_movement is None:
+        minimum_log_movement = math.log1p(config.minimum_relative_change)
     trends = []
     for interval in intervals:
         if (
@@ -354,7 +357,11 @@ def scan_validated_trends(
             and interval.stop - interval.start >= 3 * config.min_duration
         ):
             windows = _candidates(
-                rows[interval.start : interval.stop], interval.direction, config, tick_size
+                rows[interval.start : interval.stop],
+                interval.direction,
+                config,
+                tick_size,
+                minimum_log_movement,
             )
             trends.append((interval, windows))
     return PauseScan(rows, config, trends)

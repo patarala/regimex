@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from regimex.contracts import Instrument, Observation
 from regimex.directions import (
     DIRECTION_POLICY_4_2,
+    DIRECTION_POLICY_4_5,
     AnalysisConfig,
     Direction,
     DirectionAnnotations,
@@ -233,6 +234,8 @@ def test_higher_movement_threshold_cannot_reverse_a_consistent_within_level_tren
     stairs = Direction.GROWTH if sign > 0 else Direction.DECLINE
     assert segmentation.annotate(data, relaxed).intervals[0].direction == within
     assert segmentation.annotate(data, strict).intervals[0].direction == Direction.SIDEWAYS
+    replay = segmentation.annotate(data, strict, policy=DIRECTION_POLICY_4_5)
+    assert replay.intervals[0].direction == Direction.SIDEWAYS
     saved = segmentation.annotate(data, strict, policy="retrospective-directions/4.4")
     assert saved.intervals[0].direction == stairs
 
@@ -763,7 +766,7 @@ def test_previous_annotation_shape_is_rejected(change: str) -> None:
 @pytest.mark.parametrize("previous", ["1.0", "2.0"])
 def test_previous_automatic_policy_is_not_silently_reinterpreted(previous: str) -> None:
     payload = segmentation.annotate(experiment([100.0] * 32)).model_dump(mode="json")
-    assert payload["policy"] == "retrospective-directions/4.5"
+    assert payload["policy"] == "retrospective-directions/4.6"
     payload["policy"] = f"retrospective-directions/{previous}"
     with pytest.raises(ValidationError, match="automatic policy"):
         DirectionAnnotations.model_validate_json(json.dumps(payload))

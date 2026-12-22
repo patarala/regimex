@@ -11,11 +11,7 @@ from numpy.typing import NDArray
 
 from regimex.contracts import Observation
 from regimex.directions import (
-    DIRECTION_POLICY,
-    DIRECTION_POLICY_4_2,
-    DIRECTION_POLICY_4_3,
-    DIRECTION_POLICY_4_4,
-    PREVIOUS_DIRECTION_POLICY,
+    DIRECTION_RULES,
     AnalysisConfig,
     AutomaticPolicy,
     log_price_return,
@@ -34,8 +30,8 @@ class TrendFit:
     slope_roundoff: float = 0.0
     fit_roundoff: float = 0.0
 
-    def sign(self, minimum_fit: float, policy: AutomaticPolicy) -> int:
-        if uses_local_returns(policy):
+    def sign(self, minimum_fit: float, *, precise: bool) -> int:
+        if precise:
             allowance = max(1024 * float_info.epsilon, self.fit_roundoff)
             minimum_fit -= min(allowance, minimum_fit * 1e-10)
         return int(np.sign(self.slope)) if self.explained >= minimum_fit else 0
@@ -53,10 +49,6 @@ def movement_threshold(config: AnalysisConfig, roundoff: float) -> float:
     if config.version in ("2.0", "2.1"):
         return threshold
     return _rounded_minimum(threshold, roundoff)
-
-
-def uses_local_returns(policy: AutomaticPolicy) -> bool:
-    return policy in (DIRECTION_POLICY_4_3, DIRECTION_POLICY_4_4, DIRECTION_POLICY)
 
 
 class _Moments(NamedTuple):
@@ -195,7 +187,7 @@ class TrendEvidence:
         # A consistent opposing drift can rule out a staircase even if the
         # final direction is sideways.
         fit = self.two_offsets
-        if fit is not None and fit.sign(config.minimum_directional_fit, DIRECTION_POLICY):
+        if fit is not None and fit.sign(config.minimum_directional_fit, precise=True):
             threshold = movement_threshold(config, fit.slope_roundoff * fit.support_span)
             if self.opposing_levels or abs(fit.slope) * fit.support_span >= threshold:
                 return fit
@@ -247,22 +239,21 @@ def trend_evidence(
     y = values[steps]
     y -= np.mean(y)
     straight = _Moments(float(x @ x), float(y @ y), float(x @ y), int(steps[-1] - steps[0]))
-    legacy = policy == PREVIOUS_DIRECTION_POLICY
+    rules = DIRECTION_RULES[policy]
+    legacy = not rules.stable_returns
     tolerance = 64 * float_info.epsilon * (max(straight.yy, 1e-18) if legacy else straight.yy)
     variance_floor = 1e-18 if legacy else tolerance
-    precise = uses_local_returns(policy)
+    precise = rules.local_returns
     if len(y) < 4 or straight.residual() <= tolerance:
         return TrendEvidence(_describe(straight, len(y), variance_floor, precise))
 
-    best, cut = _single_offset(
-        x, y, straight, tolerance, penalize=precise or policy == DIRECTION_POLICY_4_2
-    )
+    best, cut = _single_offset(x, y, straight, tolerance, penalize=rules.penalize_offset)
     if cut and precise:
         best = _refit(x, values, steps, original_rows, (cut,))
         # A resolved slope can have tiny variance relative to the offset.
         variance_floor = 0.0
     primary = _describe(best, len(y), variance_floor, precise)
-    if policy not in (DIRECTION_POLICY_4_4, DIRECTION_POLICY) or best.residual() <= tolerance:
+    if not rules.extra_offsets or best.residual() <= tolerance:
         return TrendEvidence(primary)
 
     cuts = _extra_cuts(steps, y, noise_floor)
@@ -280,7 +271,7 @@ def trend_evidence(
                     # A stricter movement threshold may turn a trend into
                     # sideways. It must not put both opposing offsets back
                     # and reverse a slope confirmed on every price level.
-                    opposing = policy == DIRECTION_POLICY and _opposing_levels(
+                    opposing = rules.opposing_levels and _opposing_levels(
                         y, left, right, fit.slope, noise_floor
                     )
                     return TrendEvidence(primary, fit, opposing)
