@@ -7,10 +7,15 @@ import {createDestinations} from "./destinations.js";
 const destinations = createDestinations((path, onShow) =>
   navigate(path, false, {newAnalysis: path === "/", onShow}));
 const session = createSession({
-  onActivate: signedIn => restoreLocation({signedIn}),
+  includeWorkspace: () => new URL(location.href).pathname === "/",
+  onActivate: (signedIn, initialPanels) => {
+    pendingPanels = initialPanels;
+    return restoreLocation({signedIn});
+  },
   onReset: () => {
     navigationRevision++;
     screen = null;
+    pendingPanels = undefined;
     destinations.close();
     lastLocation = null;
     $("open-analyses").href = "/";
@@ -29,7 +34,7 @@ const deletion = createDeletion({session, onApplied: (target, receipt) => {
   }
   analyses?.deleted(target);
 }});
-let analyses, integrations, training;
+let analyses, integrations, training, pendingPanels;
 
 let screen = null, lastLocation = null;
 let navigationRevision = 0;
@@ -119,6 +124,7 @@ async function restoreLocation({signedIn = false, fromHistory = false, onShow} =
     }
   }
   const section = admin && match ? match[1] : "analyses";
+  if (section !== "analyses") pendingPanels = undefined;
   const id = match?.[2] || null;
   const previous = screen;
   const sameTrainingRun = previous === "training" && section === previous && uuid.test(id) &&
@@ -197,7 +203,12 @@ async function restoreLocation({signedIn = false, fromHistory = false, onShow} =
   $("workspace").hidden = false;
   if ((previous && previous !== section) || (signedIn === true && document.activeElement === document.body))
     heading.focus();
+  // The selected report can change while the section downloads. Only the
+  // navigation that actually opens Analyses consumes this session's panels.
+  const initialPanels = pendingPanels;
+  pendingPanels = undefined;
   return shown(analyses.show(url, {
+    initialPanels,
     restoreFocus: fromHistory && previous === section,
     newAnalysis: window.history.state?.newAnalysis === true,
   }));

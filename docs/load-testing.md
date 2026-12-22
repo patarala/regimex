@@ -28,8 +28,9 @@ The first visits arrive over 1.5 seconds. Each user's window starts at their
 scheduled arrival and includes a cold open of the Analyses page. k6 fetches
 the HTML, CSS and JavaScript dependency graph with up to six simultaneous
 connections per user. It requests gzip, checks the SHA-256 digests after
-decompression, restores the session and checks experiments, models, storage
-usage and pending deletions in the `GET /workspace` response. Users then
+decompression and restores the session with `GET /session?include=workspace`.
+The response must preserve the owner, CSRF token and expiry and contain the
+expected experiments, models, storage usage and pending deletions. Users then
 read history and status, download results and wait 1.5
 seconds between visits. One in ten also submits a job using a session cookie
 and CSRF token.
@@ -53,8 +54,9 @@ HTTP headers, API results and report previews.
 
 A pass requires all users to finish, distinct analysis and operation IDs, zero
 failed HTTP requests and p95 below five seconds for the cold open. The
-session, workspace snapshot, experiments, history, status, result and preview reads
-must each have p95 below one second.
+combined session and workspace read, experiments, history, status, result and preview
+reads must each have p95 below one second. The `workspace_read_ms{name:workspace}`
+metric counts one combined request per user.
 Read latency includes connection waits for requests started in the window.
 Setup and drain reads are excluded. Only fully checked visits completed in
 the window count toward the minimum of one visit per three seconds on average
@@ -68,7 +70,7 @@ records versions, bundle, CPU affinity, worker count, API process count and dura
 To compare API capacity on the same host, run the same command with
 `--api-processes 1` and `--api-processes 2` in different output directories.
 Keep `--workers` fixed so analysis capacity stays the same. The runner
-checks that every configured API process handled a workspace request and
+checks that every configured API process restored a session during the run and
 writes counts by process ID to `api-processes.json`. A process restart or a
 missing response invalidates the run. If k6 reports a latency threshold
 failure, the runner still verifies the completed sessions and saves the

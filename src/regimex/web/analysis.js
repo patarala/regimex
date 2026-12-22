@@ -468,10 +468,11 @@ export function createAnalysis({session, models, history, comparison, onStorageC
         $("analysis-identity").textContent +=
           ` · Failure ${job.failure?.code || "unknown"}${attempts}`;
       }
-      const stateChanged = selection.state !== job.state;
+      const previous = selection.state;
       selection.state = job.state;
-      history.update({...value, analysis_id: id}, stateChanged);
-      if (stateChanged && !pending) onStorageChange();
+      const listed = history.update({...value, analysis_id: id}, previous !== job.state);
+      // On a deep link the first workspace read may already include the completed job.
+      if (!pending && (previous ?? listed) !== job.state) onStorageChange();
       if (job.state === "succeeded" && value.result_available) {
         if (!savedReport) await showResult(selection, value, active, controller.signal);
         if (!active()) return;

@@ -71,15 +71,22 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
     return resumed;
   }
 
-  async function loadInitialPanels() {
+  async function loadInitialPanels({workspace, retryAt} = {}) {
     const epoch = session.epoch;
     initialRead = epoch;
-    const snapshot = session.json("/api/v1/workspace");
+    // Older APIs omit the field. A null value means the server already tried the read.
+    const snapshot = workspace === undefined ? session.json("/api/v1/workspace") : workspace;
     let fallback = Promise.resolve();
 
     // Start each panel's own request guard before waiting for the shared read.
     // A refresh, a submission or a sign-out can supersede individual panels.
     const panel = name => async (path, options) => {
+      if (snapshot === null) {
+        const error = new Error("The Analyses panels are temporarily unavailable.");
+        const wait = retryAt - Date.now();
+        if (wait > 0) throw session.delayRead(path, error, wait);
+        throw error;
+      }
       try {
         return (await snapshot)?.[name];
       } catch (error) {
@@ -125,15 +132,18 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
   });
 
   return {
-    async show(url, {restoreFocus, newAnalysis} = {}) {
+    async show(url, {restoreFocus, newAnalysis, initialPanels} = {}) {
       const previousId = analysis.current?.id;
       const resumed = setVisible(!document.hidden, url.searchParams.get("analysis"));
       let initialHistory;
       if (!opened) {
         opened = true;
         refreshOnOpen = false;
-        lastWorkspaceRead = Date.now();
-        initialHistory = loadInitialPanels();
+        const now = Date.now();
+        if (initialPanels?.workspace && now - initialPanels.receivedAt >= NAVIGATION_FRESH_MS)
+          initialPanels = undefined;
+        lastWorkspaceRead = initialPanels?.receivedAt ?? now;
+        initialHistory = loadInitialPanels(initialPanels);
       } else if (refreshOnOpen) {
         if (Date.now() - lastWorkspaceRead >= NAVIGATION_FRESH_MS) initialHistory = refreshWorkspace(true);
         refreshOnOpen = false;

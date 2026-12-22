@@ -10,6 +10,7 @@ const vm = require("node:vm");
 
 const root = path.resolve(__dirname, "..");
 const markup = fs.readFileSync(path.join(root, "src/regimex/web/index.html"), "utf8");
+const initialSession = "/api/v1/session?include=workspace";
 const session = {principal: {owner_id: "test-owner", role: "user"}, csrf_token: "test-csrf"};
 const id = (number) => `00000000-0000-0000-0000-${String(number).padStart(12, "0")}`;
 const flush = async () => { for (let i = 0; i < 4; i++) await new Promise(setImmediate); };
@@ -305,7 +306,7 @@ test("closing selection in another tab retires the reviewed inventory", async ()
 });
 
 async function workspace(count = 45, {href = "http://localhost/", holdHistory = false, holdWorkspace = false,
-  sessionStorage, abortSignal = AbortSignal} = {}) {
+  sessionStorage, abortSignal = AbortSignal, holdSession = false} = {}) {
   const elements = new Map();
   for (const tag of markup.matchAll(/<[^>]+\bid="([^"]+)"[^>]*>/g)) {
     const node = new Element();
@@ -337,7 +338,7 @@ async function workspace(count = 45, {href = "http://localhost/", holdHistory = 
     },
   };
   const state = {
-    holdHistory, holdModels: false, holdStorage: false, holdDeletions: false, holdSession: false, activeModelId: "tcn-1",
+    holdHistory, holdModels: false, holdStorage: false, holdDeletions: false, holdSession, activeModelId: "tcn-1",
     now: Date.parse("2026-01-01T00:00:30Z"), names: new Map(),
   };
   const models = [{model_version_id: "baseline-1"}, {model_version_id: "tcn-1"}];
@@ -390,7 +391,9 @@ async function workspace(count = 45, {href = "http://localhost/", holdHistory = 
         resolve(response(value, status, headers));
       }};
       calls.push(call);
-      if (url === "/api/v1/session" && !state.holdSession) call.reply(session);
+      if (url === initialSession && !state.holdSession) {
+        call.reply(holdHistory || holdWorkspace ? session : {...session, workspace: firstPage()});
+      } else if (url === "/api/v1/session" && !state.holdSession) call.reply(session);
       else if (url === "/api/v1/workspace" && !holdWorkspace) {
         if (holdHistory) call.reply({error: {message: "Older service."}}, 404);
         else call.reply(firstPage());
@@ -1295,7 +1298,8 @@ test("a history outage leaves the saved analysis open and refresh recovers the l
 test("the first visit checks all four panels in one request and subsequent pages use the list API", async () => {
   const ui = await workspace(32);
   await flush();
-  assert.deepEqual(ui.calls.map(call => call.url), ["/api/v1/session", "/api/v1/workspace"]);
+  assert.deepEqual(ui.calls.map(call => call.url), [initialSession]);
+  assert.equal(ui.calls[0].options.cache, "no-store");
   assert.equal(ui.rows().length, 20);
   assert.ok(ui.get("upload-model").children.length > 1);
   assert.match(ui.get("storage-usage").textContent, /1 KiB/);
@@ -1304,6 +1308,87 @@ test("the first visit checks all four panels in one request and subsequent pages
   await flush();
   assert.equal(ui.calls.at(-1).url, "/api/v1/experiments?limit=21&offset=20");
   assert.equal(ui.rows().length, 12);
+});
+
+test("a failed optional read keeps the account open and respects the panel retry delay", async () => {
+  const ui = await workspace(1, {holdSession: true});
+  ui.pending(initialSession).reply({...session, workspace: null, workspace_retry_after_seconds: 7});
+  await flush();
+  assert.equal(ui.get("owner").textContent, "test-owner");
+  assert.equal(ui.get("login-panel").hidden, true);
+  assert.equal(ui.get("workspace").hidden, false);
+  assert.match(ui.get("history-error").textContent, /Retry in 7 seconds/);
+  await ui.get("refresh-analyses").click();
+  await flush();
+  assert.deepEqual(ui.calls.map(call => call.url), [initialSession]);
+  ui.state.now += 7000;
+  await ui.get("refresh-analyses").click();
+  await flush();
+  assert.equal(ui.rows().length, 1);
+  assert.equal(ui.get("history-error").hidden, true);
+  assert.equal(ui.calls.length, 5);
+});
+
+test("reopening a saved result refreshes storage only if the job finished after the snapshot", async () => {
+  for (const state of ["succeeded", "running"]) {
+    const ui = await workspace(1, {holdSession: true, href: `http://localhost/?analysis=${id(1)}`});
+    ui.items[0].job.state = state;
+    ui.items[0].result_available = state === "succeeded";
+    ui.pending(initialSession).reply({...session, workspace: ui.firstPage()});
+    await flush();
+    const path = "/api/v1/analyses/" + id(1);
+    ui.pending(path).reply(metadata("finished", "succeeded"));
+    await flush();
+    ui.pending(path + "/result").reply(savedResult());
+    await flush();
+    assert.equal(ui.get("report-preview").hidden, false);
+    const storage = ui.calls.filter(call => call.url === "/api/v1/storage");
+    assert.equal(storage.length, state === "running" ? 1 : 0);
+  }
+});
+
+test("a session query rejected by an earlier release falls back once", async () => {
+  const ui = await workspace(1, {holdSession: true});
+  ui.pending(initialSession).reply({}, 422);
+  await flush();
+  ui.pending("/api/v1/session").reply(session);
+  await flush();
+  assert.deepEqual(ui.calls.map(call => call.url), [initialSession, "/api/v1/session", "/api/v1/workspace"]);
+  assert.equal(ui.rows().length, 1);
+});
+
+test("a busy or expired session never triggers a parallel fallback", async () => {
+  for (const status of [401, 429, 503]) {
+    const ui = await workspace(1, {holdSession: true});
+    ui.pending(initialSession).reply({}, status, {"retry-after": "9"});
+    await flush();
+    assert.deepEqual(ui.calls.map(call => call.url), [initialSession]);
+    assert.equal(ui.get("workspace").hidden, true);
+    assert.equal(ui.get("login-panel").hidden, status !== 401);
+    if (status !== 401) {
+      const retry = ui.timers.values().next().value;
+      assert.equal(retry.delay, 9000);
+      ui.state.now += retry.delay;
+      retry();
+      assert.deepEqual(ui.calls.map(call => call.url), [initialSession, initialSession]);
+    }
+  }
+});
+
+test("a late session response cannot replace another tab's account or history", async () => {
+  const ui = await workspace(1, {holdSession: true});
+  const old = ui.pending(initialSession);
+  await ui.window.emit("storage", {key: "regimex.session-change"});
+  const current = ui.calls.at(-1);
+  assert.equal(current.url, initialSession);
+  current.reply({...session, principal: {owner_id: "new", role: "user"},
+    workspace: {...ui.firstPage(), experiments: {items: []}}});
+  await flush();
+  old.reply({...session, workspace: ui.firstPage()});
+  await flush();
+  assert.equal(ui.get("owner").textContent, "new");
+  assert.deepEqual(ui.rows(), []);
+  assert.equal(ui.calls.length, 2);
 });
 
 test("a late first page cannot displace fresher history or storage values", async () => {
@@ -1327,7 +1412,7 @@ test("a capacity rejection does not start four more panel reads", async () => {
   await flush();
   ui.pending("/api/v1/workspace").reply({error: {message: "Try later.", code: "capacity_limit"}}, 503);
   await flush();
-  assert.deepEqual(ui.calls.map(call => call.url), ["/api/v1/session", "/api/v1/workspace"]);
+  assert.deepEqual(ui.calls.map(call => call.url), [initialSession, "/api/v1/workspace"]);
   assert.equal(ui.get("history-error").hidden, false);
   await ui.get("refresh-analyses").click();
   await flush();
@@ -1342,7 +1427,7 @@ test("an older service loads panels in order and an unavailable panel does not b
   const models = "/api/v1/models?published_only=true&limit=51&offset=0";
   const storage = "/api/v1/storage";
   const deletions = "/api/v1/deletions?limit=21&offset=0";
-  assert.deepEqual(ui.calls.slice(0, 2).map(call => call.url), ["/api/v1/session", "/api/v1/workspace"]);
+  assert.deepEqual(ui.calls.slice(0, 2).map(call => call.url), [initialSession, "/api/v1/workspace"]);
   const calls = () => ui.calls.slice(2).map(call => call.url);
   assert.deepEqual(calls(), [history]);
   await ui.window.emit("focus");
@@ -1410,7 +1495,7 @@ test("a cached page rechecks the session before reopening the saved analysis", a
   await ui.window.emit("pagehide", {persisted: true});
   await ui.window.emit("pageshow", {persisted: true});
   assert.equal(ui.get("workspace").hidden, true);
-  ui.pending("/api/v1/session").reply(session);
+  ui.pending(initialSession).reply(session);
   await flush();
   ui.pending(`/api/v1/analyses/${id(1)}`).reply(metadata("finished", "failed"));
   await flush();
@@ -3291,7 +3376,7 @@ test("another tab logging out hides the prior owner's report before rechecking t
   await ui.window.emit("storage", {key: "regimex.session-change"});
   assert.equal(ui.get("analysis-identity").textContent, "");
   assert.equal(ui.get("login-panel").hidden, true);
-  const auth = ui.pending("/api/v1/session");
+  const auth = ui.pending(initialSession);
   auth.reply({}, 401);
   await flush();
   assert.equal(ui.get("login-panel").hidden, false);
@@ -3304,7 +3389,7 @@ test("an incomplete restored session retries without opening a partially signed-
   await ui.window.emit("pagehide", {persisted: true});
   await ui.window.emit("pageshow", {persisted: true});
   assert.equal(ui.get("login-panel").hidden, true);
-  ui.pending("/api/v1/session").reply({principal: {}});
+  ui.pending(initialSession).reply({principal: {}});
   await flush();
   assert.equal(ui.get("workspace").hidden, true);
   assert.match(ui.get("notice").textContent, /Reconnecting/);
@@ -3905,10 +3990,10 @@ test("persistent malformed sessions return to sign-in after the recovery read", 
   ui.state.holdSession = true;
   await ui.window.emit("pagehide", {persisted: true});
   await ui.window.emit("pageshow", {persisted: true});
-  ui.pending("/api/v1/session").reply({principal: {}});
+  ui.pending(initialSession).reply({principal: {}});
   await flush();
   ui.timers.values().next().value();
-  ui.pending("/api/v1/session").reply({principal: {}});
+  ui.pending(initialSession).reply({principal: {}});
   await flush();
   assert.equal(ui.get("login-panel").hidden, false);
   assert.match(ui.get("notice").textContent, /incomplete session/);

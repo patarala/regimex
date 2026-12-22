@@ -13,11 +13,14 @@ from test_api import PersistentAPI, register_metadata, upload
 from test_api import persistent_api as persistent_api
 
 from regimex.api import create_app
+from regimex.application.auth import AuthService
 from regimex.application.deletion import DeletionService
+from regimex.auth_contracts import AuthPolicy
 from regimex.history_contracts import WorkspaceLimits
 from regimex.infrastructure import read_sessions
+from regimex.infrastructure.auth_repository import AuthRepository
 from regimex.infrastructure.deletion_repository import DeletionRepository
-from regimex.service_contracts import Forbidden
+from regimex.service_contracts import Forbidden, ServiceError
 
 
 @pytest.fixture
@@ -119,3 +122,85 @@ def test_workspace_binds_owner_as_data_across_panels(
     panels = response.json()
     assert [row["snapshot_id"] for row in panels["experiments"]["items"]] == [str(own)]
     assert panels["storage"] == client.get("/api/v1/storage", headers=api.headers(owner)).json()
+
+
+def test_restoring_a_session_checks_the_cookie_once_for_all_panels(
+    persistent_api: PersistentAPI,
+) -> None:
+    api = persistent_api
+    own = upload(api)
+    other = upload(api, owner="bob", suffix="-other-owner")
+    origin = "https://regimex.example"
+    auth = AuthService(AuthRepository(api.repository), AuthPolicy(public_origin=origin))
+    deletion = DeletionService(DeletionRepository(api.repository), api.service.store)
+    app = create_app(api.service, auth_service=auth, deletion_service=deletion)
+    session = "/api/v1/session"
+    combined = session + "?include=workspace"
+    with api.repository.serve_reads(max_size=1), TestClient(app, base_url=origin) as browser:
+        with patch.object(api.service, "workspace") as read:
+            anonymous = browser.get(combined)
+            assert anonymous.status_code == 401 and "set-cookie" not in anonymous.headers
+            assert browser.get(combined, headers=api.headers()).status_code == 401
+            login = browser.post(
+                session, headers={"Origin": origin}, json={"token": api.tokens["alice"]}
+            )
+            assert login.status_code == 200 and "workspace" not in login.json()
+            assert browser.get(session).json() == login.json()
+            assert browser.get(combined, headers=api.headers()).status_code == 400
+            assert (
+                browser.get(combined, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+            )
+            assert browser.get(session + "?include=unknown").status_code == 422
+            read.assert_not_called()
+        with patch.object(
+            auth.repository, "authenticate_session", wraps=auth.repository.authenticate_session
+        ) as authenticate:
+            response = browser.get(combined)
+            authenticate.assert_called_once()
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "private, no-store"
+        assert "set-cookie" not in response.headers
+        restored = response.json()
+        assert restored.pop("workspace") == browser.get("/api/v1/workspace").json()
+        assert restored == login.json()
+        assert str(own) in response.text and str(other) not in response.text
+        api.repository.revoke_token(api.repository.authenticate(api.tokens["alice"]).token_id)
+        with patch.object(api.service, "workspace") as read:
+            revoked = browser.get(combined)
+            assert revoked.status_code == 401 and "workspace" not in revoked.json()
+            assert auth.cookie_name not in browser.cookies
+            read.assert_not_called()
+
+
+def test_panel_failures_leave_the_verified_browser_session_available(
+    persistent_api: PersistentAPI, caplog: pytest.LogCaptureFixture
+) -> None:
+    api = persistent_api
+    origin = "https://regimex.example"
+    auth = AuthService(AuthRepository(api.repository), AuthPolicy(public_origin=origin))
+    deletion = DeletionService(DeletionRepository(api.repository), api.service.store)
+    app = create_app(api.service, auth_service=auth, deletion_service=deletion)
+    session = "/api/v1/session"
+
+    class Busy(ServiceError):
+        retry_after_seconds = 7
+
+    with TestClient(app, base_url=origin) as browser:
+        expected = browser.post(
+            session, headers={"Origin": origin}, json={"token": api.tokens["alice"]}
+        ).json()
+        for failure, extra in (
+            (OSError("private diagnostic"), {}),
+            (
+                Busy("capacity_limit", "private diagnostic", 503),
+                {"workspace_retry_after_seconds": 7},
+            ),
+        ):
+            with patch.object(api.service, "workspace", side_effect=failure) as read:
+                response = browser.get(session + "?include=workspace")
+                assert response.status_code == 200 and "set-cookie" not in response.headers
+                assert response.headers["cache-control"] == "private, no-store"
+                assert response.json() == {**expected, "workspace": None, **extra}
+                assert browser.get(session).json() == expected
+                read.assert_called_once()
+        assert "private diagnostic" not in caplog.text

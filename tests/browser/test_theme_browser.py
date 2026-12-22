@@ -96,7 +96,7 @@ def test_theme_follows_os_or_saved_choice_across_sessions(browser: Any, width: i
         else:
             route.fulfill(status=401, json={})
 
-    page.route(ORIGIN + "/api/v1/session", session)
+    page.route(ORIGIN + "/api/v1/session*", session)
     try:
         page.goto(ORIGIN)
         theme = theme_button(page)

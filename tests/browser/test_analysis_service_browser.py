@@ -93,5 +93,27 @@ def test_analyze_example_download_and_reopen_from_history(
             expect(download).to_be_visible()
             page.go_back()
             expect(row).to_be_focused()
+
+            # A reload restores the cookie and the first page in one request. The
+            # selected analysis still loads separately through its owner-scoped URL.
+            page.go_forward()
+            expect(page).to_have_url(selected)
+            expect(download).to_be_visible()
+            reads: list[str] = []
+            page.on("request", lambda request: reads.append(urlsplit(request.url).path))
+            with page.expect_response("**/api/v1/session?include=workspace") as restored:
+                page.reload()
+            assert restored.value.ok
+            expect(page).to_have_url(selected)
+            expect(row).to_be_visible()
+            expect(download).to_be_visible()
+            assert reads.count("/api/v1/session") == 1
+            assert not {
+                "/api/v1/workspace",
+                "/api/v1/experiments",
+                "/api/v1/models",
+                "/api/v1/storage",
+                "/api/v1/deletions",
+            }.intersection(reads)
         finally:
             page.close()
