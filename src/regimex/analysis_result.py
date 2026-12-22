@@ -3,7 +3,7 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field, model_validator
+from pydantic import BeforeValidator, ConfigDict, Field, model_validator
 
 from regimex.contracts import MAX_STEPS, Identifier, StrictModel
 from regimex.directions import PROBABILITY_SUM_TOLERANCE, AnalysisConfig, DirectionInterval
@@ -12,24 +12,45 @@ from regimex.model_registry import InferenceRuntime
 from regimex.operations import ResolvedModel
 
 
+def _metadata_fields(value: object) -> object:
+    # Revalidating a parent does not revalidate nested model_copy updates. Keep
+    # Python types intact so a boolean cannot pass as a step or a count.
+    if isinstance(value, StrictModel):
+        return value.model_dump(round_trip=True, warnings=False)
+    return value
+
+
+_recheck = BeforeValidator(_metadata_fields)
+_Interval = Annotated[DirectionInterval, _recheck]
+_Instrument = Annotated[ExportInstrument, _recheck]
+
+
 class PredictionSequence(StrictModel):
     """Predictions preserve every input bin, including unavailable price periods."""
+
+    # A model_copy update may bypass tuple length, scalar type and finiteness checks.
+    model_config = ConfigDict(revalidate_instances="always")
 
     instrument_id: Identifier
     probabilities: Annotated[
         tuple[tuple[float, float, float], ...], Field(min_length=1, max_length=MAX_STEPS)
     ]
-    intervals: Annotated[tuple[DirectionInterval, ...], Field(min_length=1, max_length=MAX_STEPS)]
+    intervals: Annotated[tuple[_Interval, ...], Field(min_length=1, max_length=MAX_STEPS)]
 
     @model_validator(mode="after")
     def full_grid(self) -> PredictionSequence:
         if not self.probabilities or not self.intervals:
             raise ValueError("predictions require the complete nonempty observation grid")
-        for row in self.probabilities:
+        for sideways, growth, decline in self.probabilities:
             # Match the left-to-right float64 addition in scoring and decoding.
             # Python's compensated sum can round across the tolerance boundary.
-            total = row[0] + row[1] + row[2]
-            if min(row) < 0 or max(row) > 1 or abs(total - 1) > PROBABILITY_SUM_TOLERANCE:
+            total = sideways + growth + decline
+            if not (
+                0.0 <= sideways <= 1.0
+                and 0.0 <= growth <= 1.0
+                and 0.0 <= decline <= 1.0
+                and abs(total - 1.0) <= PROBABILITY_SUM_TOLERANCE
+            ):
                 raise ValueError("probability rows must be normalized and bounded")
         previous = 0
         for interval in self.intervals:
@@ -42,21 +63,23 @@ class PredictionSequence(StrictModel):
 
 
 class AnalysisResult(StrictModel):
+    model_config = ConfigDict(revalidate_instances="always")
+
     result_version: Literal["2.0"]
     analysis_id: UUID
     snapshot_id: UUID
     snapshot_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
-    source: SourceIdentity
-    model: ResolvedModel
+    source: Annotated[SourceIdentity, _recheck]
+    model: Annotated[ResolvedModel, _recheck]
     architecture_id: Identifier
     implementation_version: Identifier
     decoder_version: Identifier
     analysis_profile_id: Identifier
-    analysis: AnalysisConfig
-    inference_runtime: InferenceRuntime
+    analysis: Annotated[AnalysisConfig, _recheck]
+    inference_runtime: Annotated[InferenceRuntime, _recheck]
     class_names: tuple[Literal["sideways"], Literal["growth"], Literal["decline"]]
-    time_grid: ModelTimeGrid
-    instruments: Annotated[tuple[ExportInstrument, ...], Field(min_length=1, max_length=2)]
+    time_grid: Annotated[ModelTimeGrid, _recheck]
+    instruments: Annotated[tuple[_Instrument, ...], Field(min_length=1, max_length=2)]
     sequences: Annotated[tuple[PredictionSequence, ...], Field(min_length=1, max_length=2)]
 
     def matches_inference_policy(self) -> bool:

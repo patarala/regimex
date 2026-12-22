@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 from pydantic import JsonValue
 
-from regimex.analysis_result import AnalysisResult, PredictionSequence
+from regimex.analysis_result import AnalysisResult
 from regimex.application.model_storage import validate_registered_model
 from regimex.application.prediction_guard import guard_verified_inputs
 from regimex.contracts import MAX_INPUT_BYTES
@@ -105,32 +105,36 @@ def _predict_analysis(
         sequence_values = values[start:stop]
         intervals = DecoderGrid(rows, predictor.analysis).intervals_from_validated(sequence_values)
         sideways, growth, decline = sequence_values.T.tolist()
+        # Validate all rows once with their parent grid. Constructing a
+        # PredictionSequence here would repeat that work for every instrument.
         sequences.append(
-            PredictionSequence(
-                instrument_id=info.instrument_id,
-                probabilities=tuple(zip(sideways, growth, decline, strict=True)),
-                intervals=intervals,
-            )
+            {
+                "instrument_id": info.instrument_id,
+                "probabilities": tuple(zip(sideways, growth, decline, strict=True)),
+                "intervals": intervals,
+            }
         )
         start = stop
     assert analysis.operation.model is not None
-    result = AnalysisResult(
-        result_version="2.0",
-        analysis_id=analysis.analysis_id,
-        snapshot_id=snapshot.snapshot_id,
-        snapshot_sha256=export.content_sha256,
-        source=export.source,
-        model=analysis.operation.model,
-        architecture_id=predictor.architecture_id,
-        implementation_version=manifest.implementation_version,
-        decoder_version=manifest.decoder_version,
-        analysis_profile_id=manifest.analysis_profile,
-        analysis=predictor.analysis,
-        inference_runtime=model.inference_runtime,
-        class_names=manifest.class_names,
-        time_grid=export.time_grid,
-        instruments=export.instruments,
-        sequences=tuple(sequences),
+    result = AnalysisResult.model_validate(
+        {
+            "result_version": "2.0",
+            "analysis_id": analysis.analysis_id,
+            "snapshot_id": snapshot.snapshot_id,
+            "snapshot_sha256": export.content_sha256,
+            "source": export.source,
+            "model": analysis.operation.model,
+            "architecture_id": predictor.architecture_id,
+            "implementation_version": manifest.implementation_version,
+            "decoder_version": manifest.decoder_version,
+            "analysis_profile_id": manifest.analysis_profile,
+            "analysis": predictor.analysis,
+            "inference_runtime": model.inference_runtime,
+            "class_names": manifest.class_names,
+            "time_grid": export.time_grid,
+            "instruments": export.instruments,
+            "sequences": tuple(sequences),
+        }
     )
     return result, backend_predict_ms
 
