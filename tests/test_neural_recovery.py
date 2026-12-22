@@ -254,6 +254,46 @@ def test_retry_discards_scores_from_before_an_execution_grid_upgrade(routed: boo
     assert [row["validation_segment_macro_f1"] for row in actual.history] == [0.5, 0.5]
 
 
+def test_retry_restarts_when_routed_calibration_membership_changes() -> None:
+    pytest.importorskip("sklearn")
+    from test_tcn_backend import inputs
+
+    from regimex.backends.routed_experts import RoutedExpertsBackend
+    from regimex.backends.routed_training import calibration_split
+    from regimex.model_contracts import FitResult, TrainingInputs
+
+    state = MemoryCheckpoint(stop_at=1)
+    training = TrainingInputs(
+        inputs("train", (48,) * 8),
+        np.tile(np.repeat(np.arange(3, dtype=np.int64), 16), 8),
+        group_ids=tuple(str(i // 2) for i in range(8)),
+        recovery=state,
+    )
+    # Change which observations train the experts while preserving all tensor shapes.
+    retry = replace(training, group_ids=tuple(str((i // 2 + 1) % 4) for i in range(8)))
+    assert (
+        calibration_split(training)[1].observations.info
+        != calibration_split(retry)[1].observations.info
+    )
+
+    def run(data: TrainingInputs, score: float) -> FitResult:
+        return RoutedExpertsBackend().fit(
+            data,
+            inputs("validation", (48, 48)),
+            parameters=RoutedExpertsParameters(trees=3, min_samples_leaf=1),
+            policy=TrainingPolicy(optimizer="adamw", epochs=2, seeds=(11,)),
+            analysis=AnalysisConfig(),
+            runtime=TrainingRuntime(threads=1),
+            evaluator=lambda _: score,
+        )
+
+    with pytest.raises(WorkerExit):
+        run(training, 0.9)
+    actual = run(retry, 0.5)
+    assert state.restored_steps == 0
+    assert [row["validation_segment_macro_f1"] for row in actual.history] == [0.5, 0.5]
+
+
 def test_checkpoint_files_are_atomic_bound_and_retry_after_lost_acknowledgement(
     tmp_path: Path,
 ) -> None:

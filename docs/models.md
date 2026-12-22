@@ -356,7 +356,11 @@ and decline on the same step grid.
 
 The worker sets aside roughly one fifth of the training groups for
 calibration, keeping every direction in the groups used to fit the neural
-weights and preprocessing. Both neural branches train with AdamW. At each
+weights and preprocessing. Related snapshots stay together. The router
+orders groups by observation fingerprints so that the same dataset and
+seed give the same split across accounts and offline runs.
+
+Both neural branches train with AdamW. At each
 validation check, the worker tries temporal weights of 0%, 25%, 50%, 75%
 and 100% on each calibration instrument. The segment branch supplies the
 remaining weight. It decodes each blend and measures the overlap of matched

@@ -22,14 +22,14 @@ type Optimizers = tuple[torch.optim.AdamW, ...]
 
 @dataclass(frozen=True, slots=True)
 class NeuralRecovery:
-    """Bind the checkpoint store to the feature layout used to prepare the fit."""
+    """Bind the checkpoint store to the features and data selection used for this fit."""
 
     store: TrainingRecovery
-    feature_version: str
+    input_signature: str
 
     @classmethod
-    def bind(cls, store: TrainingRecovery | None, feature_version: str) -> Self | None:
-        return cls(store, feature_version) if store is not None else None
+    def bind(cls, store: TrainingRecovery | None, input_signature: str) -> Self | None:
+        return cls(store, input_signature) if store is not None else None
 
 
 class _Header(StrictModel):
@@ -41,12 +41,12 @@ class _Header(StrictModel):
     has_best: bool
 
 
-def _layout(models: Models, feature_version: str) -> str:
+def _layout(models: Models, input_signature: str) -> str:
     # A new price transform can preserve every tensor shape and still
     # invalidate optimizer moments and previously selected weights.
     return content_hash(
         [
-            feature_version,
+            input_signature,
             sys.byteorder,
             str(torch.__version__),
             np.__version__,
@@ -71,7 +71,7 @@ def encode(
     history: History,
     permutation_state: dict[str, Any],
     *,
-    feature_version: str,
+    input_signature: str,
 ) -> bytes:
     states = [
         optimizer.state.get(parameter)
@@ -79,7 +79,7 @@ def encode(
         for parameter in model.parameters()
     ]
     header = _Header(
-        layout=_layout(models, feature_version),
+        layout=_layout(models, input_signature),
         history=history,
         permutation_state=permutation_state,
         optimizer_steps=[int(state["step"]) if state else None for state in states],
@@ -124,13 +124,13 @@ class SavedTraining:
         torch.default_generator.set_state(self.torch_rng)
 
 
-def decode(payload: bytes, models: Models, *, feature_version: str) -> SavedTraining:
+def decode(payload: bytes, models: Models, *, input_signature: str) -> SavedTraining:
     if len(payload) > MAX_CHECKPOINT_BYTES:
         raise ValueError("Training checkpoint size limit exceeded")
     offset = payload.index(b"\n") + 1
     header = _Header.model_validate_json(payload[:offset])
-    if header.layout != _layout(models, feature_version):
-        raise ValueError("Incompatible checkpoint feature or tensor layout")
+    if header.layout != _layout(models, input_signature):
+        raise ValueError("Incompatible checkpoint inputs or tensor layout")
     view = memoryview(payload)
 
     def read(template: Tensor) -> Tensor:

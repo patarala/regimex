@@ -740,7 +740,10 @@ class TrainingCatalog:
 def _training_groups(dataset: DatasetManifest) -> tuple[str, ...]:
     """Keep connected runs, seeds and duplicate series together during expert calibration."""
     members = [member for member in dataset.members if member.partition == "train"]
-    identities = [content_hash([member.source_namespace, member.snapshot_id]) for member in members]
+    # The router orders groups by this key. An owner or upload ID would change
+    # the calibration split for the same observations. A shared fingerprint
+    # already joins its two snapshots, so distinct groups cannot share a minimum.
+    identities = [min(member.observation_hashes) for member in members]
     parents = list(range(len(members)))
     first: dict[tuple[str, ...], int] = {}
 

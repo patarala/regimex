@@ -32,6 +32,7 @@ from regimex.backends.routed_forest import (
 )
 from regimex.backends.segment_moe import BlockScale, SegmentTable, TrainingSegments, _train_epoch
 from regimex.backends.tcn import _activation_bytes, fit_preprocessing
+from regimex.canonical_json import content_hash
 from regimex.contracts import StrictModel
 from regimex.directions import DIRECTION_NAMES, AnalysisConfig, Direction, DirectionSpan
 from regimex.features import IntArray
@@ -264,7 +265,11 @@ def fit(
     )
     best_forest: UtilityForest | None = None
     outcomes: list[RepeatOutcome] = []
-    recovery = NeuralRecovery.bind(training.recovery, feature_version)
+    # The calibration split determines which rows fit the transforms and experts.
+    held_out = [info.experiment_id for info in calibration.observations.info]
+    recovery = NeuralRecovery.bind(
+        training.recovery, content_hash([feature_version, held_out, calibration.group_ids])
+    )
     search = NeuralTraining(policy, recovery, training.on_history, outcomes.append)
     for seed in policy.seeds:
         torch.default_generator.manual_seed(seed)

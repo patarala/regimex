@@ -305,6 +305,24 @@ def test_expert_calibration_keeps_transitive_training_groups_together() -> None:
     assert independent != first
 
 
+def test_expert_calibration_is_independent_of_upload_identity() -> None:
+    manifest, _ = dataset()
+    members = tuple(
+        create_snapshot_member(snapshot(i, instrument_count=2), "train") for i in range(10, 14)
+    )
+    local = seal_dataset("local", (*members, *manifest.members[1:]))
+    uploaded = tuple(
+        member.model_copy(
+            update={"source_namespace": "another-owner", "snapshot_id": f"upload-{i}"}
+        )
+        for i, member in enumerate(members)
+    )
+    service = seal_dataset("service", (*uploaded, *manifest.members[1:]))
+
+    assert local.content_sha256 != service.content_sha256
+    assert _training_groups(local) == _training_groups(service)
+
+
 @pytest.mark.parametrize("kind", ["run", "group", "seed", "observation", "snapshot"])
 def test_partitions_reject_overlapping_experiments_groups_and_observations(kind: str) -> None:
     manifest, sources = dataset()

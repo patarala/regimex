@@ -101,7 +101,7 @@ class NeuralTraining:
         if data is None:
             return
         try:
-            saved = decode(data, self.models, feature_version=self.recovery.feature_version)
+            saved = decode(data, self.models, input_signature=self.recovery.input_signature)
             _check_prefix(saved, self.policy)
         except ValueError, RuntimeError, TypeError, KeyError, OverflowError:
             _LOG.warning("Ignoring an invalid neural training checkpoint")
@@ -158,7 +158,7 @@ class NeuralTraining:
                 self._best,
                 self.history,
                 self._pass_state or dict(self.rng.bit_generator.state),
-                feature_version=self.recovery.feature_version,
+                input_signature=self.recovery.input_signature,
             )
         except ValueError:
             _LOG.warning("Training state cannot be checkpointed within the recovery limits")
