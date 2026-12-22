@@ -1846,6 +1846,7 @@ def test_evaluation_progress_and_results_do_not_wait_for_the_default_model(brows
         expect(actions).to_contain_text("3 validation experiments")
         expect(page.get_by_role("button", name="Freeze this model")).to_be_enabled()
         expect(page.locator("#training-publish")).to_be_hidden()
+        page.locator("#training-details-label").press("Enter")
         expect(page.locator("#training-delete-weights")).to_be_hidden()
         [catalog] = held
         api.dispatch(catalog)
@@ -2545,6 +2546,7 @@ def test_duplicate_evaluations_use_one_report_for_display_and_publication(browse
     api.actions = [completed_run(str(UUID(int=i)), "evaluation") for i in (5, 4, 2)]
     api.actions[0]["job"]["state"] = "running"
     page = browser.new_page()
+    pause_workspace_clock(page)
     page.route(ORIGIN + "/**", api.dispatch)
     try:
         page.goto(f"{ORIGIN}/training/{RUN_ID}")
@@ -2554,7 +2556,14 @@ def test_duplicate_evaluations_use_one_report_for_display_and_publication(browse
         expect(page.locator("#training-evaluate")).to_be_hidden()
         publish = page.get_by_role("button", name="Use as default")
         expect(publish).to_be_enabled()
-        expect(page.locator("#training-delete-weights")).to_be_hidden()
+        expect(page.get_by_role("button", name="Freeze this model")).to_be_enabled()
+        page.locator("#training-details-label").press("Enter")
+        remove = page.locator("#training-delete-weights")
+        expect(remove).to_be_hidden()
+        api.actions[0]["job"]["state"] = "failed"
+        page.clock.fast_forward(TRAINING_POLL_MS)
+        expect(remove).to_be_visible()
+        expect(publish).to_be_enabled()
         page.once("dialog", lambda dialog: dialog.accept())
         publish.press("Enter")
         expect(page.get_by_text("New analyses use this model by default.")).to_be_visible()

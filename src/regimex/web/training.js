@@ -717,14 +717,14 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     if (pendingDownstream) {
       $("training-delete-weights").hidden = $("training-publication").hidden = true;
       await finalView;
-    } else {
-      // Older duplicate evaluations can still hold the weights even when the
-      // selected evaluation is ready for publication.
-      const retained = rows.some(row => inProgress(row.job) ||
-        (row.job.kind === "publication" && row.job.state === "succeeded"));
-      await Promise.all([finalView, publicationControls(valid, validation, retained)]);
+      return true;
     }
-    return pendingDownstream;
+    // A duplicate evaluation can still hold the weights after the selected
+    // evaluation succeeds. Keep publication usable while waiting for release.
+    const pendingDuplicate = attempts.some(row => inProgress(row.job));
+    const published = publications.some(row => row.job.state === "succeeded");
+    await Promise.all([finalView, publicationControls(valid, validation, pendingDuplicate || published)]);
+    return pendingDuplicate && !published;
   }
 
   async function publicationControls(valid, validation, retained) {
