@@ -155,6 +155,27 @@ test("disambiguating user choices preserves complete Unicode characters and inpu
   assert.deepEqual([...prefixes], ids.map(id => "#" + id.slice("dataset-group-".length)));
 });
 
+test("paired review ranks contiguous observed disagreements and preserves reference boundaries", async () => {
+  const {sharedDisagreements} = await loadWorkspace({}, "training-interval-review.js");
+  const span = (start, stop, label) => ({start, stop, label});
+  const prices = Array(18).fill(1);
+  prices[2] = null;
+  prices[4] = 0;
+  const reference = [span(0, 9, "growth"), span(9, 13, "sideways"), span(13, 15, "decline"),
+    span(15, 16, "no_trades"), span(16, 18, "sideways")];
+  const left = {prices, reference, prediction: [span(0, 8, "sideways"), span(8, 10, "decline"),
+    span(10, 12, "insufficient_data"), span(12, 17, "growth"), span(17, 18, "sideways")]};
+  const right = {prices, reference, prediction: [span(0, 1, "growth"), span(1, 5, "sideways"),
+    span(5, 8, "sideways"), span(8, 10, "decline"), span(10, 12, "insufficient_data"),
+    span(12, 16, "growth"), span(16, 17, "decline"), span(17, 18, "sideways")]};
+  const result = sharedDisagreements([[left, right]]);
+  assert.deepEqual(Array.from(result, ({span, reference}) =>
+    [span.start, span.stop, span.label, reference.label]), [
+    [3, 8, "sideways", "growth"], [13, 15, "growth", "decline"], [1, 2, "sideways", "growth"],
+    [8, 9, "decline", "growth"], [9, 10, "decline", "sideways"], [12, 13, "growth", "sideways"],
+  ]);
+});
+
 test("training checks another reservation only when the current dataset can use it", async () => {
   const {datasetOptions, defaultProfile} = await loadWorkspace({}, "training-data.js");
   const exact = "direction-32/2.3";
