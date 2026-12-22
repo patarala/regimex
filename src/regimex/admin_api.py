@@ -229,6 +229,9 @@ class AdminAPIService(Protocol):
     @property
     def max_training_group_size(self) -> int: ...
 
+    @property
+    def warm_inference_architectures(self) -> tuple[str, ...]: ...
+
     def estimate_training(
         self, principal: Principal, requests: tuple[TrainingSpec, ...]
     ) -> TrainingEstimates: ...
@@ -395,6 +398,7 @@ class TrainingRunRequest(StrictModel):
     policy: TrainingPolicySpec
     training_runtime: TrainingRuntime = Field(default_factory=TrainingRuntime)
     inference_runtime: InferenceRuntime = Field(default_factory=InferenceRuntime)
+    measure_warm_inference: bool = Field(default=False, exclude_if=lambda value: value is False)
     analysis_profile_id: Identifier = DEFAULT_ANALYSIS_PROFILE
     benchmark_selection_id: RegistryIdentifier
 

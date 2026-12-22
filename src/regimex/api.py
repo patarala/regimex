@@ -202,6 +202,9 @@ class ArchitecturePage(StrictModel):
     limit: int
     offset: int
     max_training_group_size: int | None = Field(default=None, exclude_if=lambda size: size is None)
+    warm_inference_architectures: tuple[str, ...] = Field(
+        default=(), exclude_if=lambda ids: not ids
+    )
 
 
 class ValidationDetail(TypedDict):
@@ -900,6 +903,9 @@ def create_app(
             max_training_group_size=admin_service.max_training_group_size
             if admin_service is not None and identity.role == "admin"
             else None,
+            warm_inference_architectures=admin_service.warm_inference_architectures
+            if admin_service is not None and identity.role == "admin"
+            else (),
         )
 
     @app.get("/api/v1/architectures/{architecture_id}")

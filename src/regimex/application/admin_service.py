@@ -313,6 +313,10 @@ class AdminService:
         descriptor = _validate_request(
             lambda: self.analysis_service.registry.get(spec.architecture_id)
         )
+        if spec.measure_warm_inference and not descriptor.is_builtin:
+            raise ServiceError(
+                "unsupported_configuration", "Warm inference timing requires a built-in model.", 422
+            )
         _validate_request(lambda: descriptor.validate_parameters(spec.parameters))
         _validate_request(lambda: descriptor.validate_training_policy(spec.policy))
         if spec.training_runtime.memory_budget_bytes < MIN_WORKER_MEMORY_BYTES:
@@ -508,6 +512,14 @@ class AdminService:
     @property
     def max_training_group_size(self) -> int:
         return min(MAX_TRAINING_GROUP_SIZE, self.settings.max_admin_pending_per_owner)
+
+    @property
+    def warm_inference_architectures(self) -> tuple[str, ...]:
+        return tuple(
+            item.architecture_id
+            for item in self.analysis_service.registry.descriptors
+            if item.is_builtin
+        )
 
     def estimate_training(
         self, principal: Principal, requests: tuple[TrainingSpec, ...]
@@ -1403,6 +1415,9 @@ class AdminService:
                     "owner_id": principal.owner_id,
                     "inputs": inputs.context,
                 }
+                if isinstance(run.spec, TrainingSpec) and run.spec.measure_warm_inference:
+                    # The isolated child shares the supervisor's monotonic clock.
+                    payload["training_deadline"] = heartbeat.deadline
                 if recovery_budget:
                     payload["recovery_bytes"] = recovery_budget
                 remaining_space = self._materialize_inputs(inputs, payload, root, beat)

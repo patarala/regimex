@@ -341,6 +341,7 @@ class TrainingSpec(StrictModel):
     policy: TrainingPolicySpec
     training_runtime: TrainingRuntime
     inference_runtime: InferenceRuntime
+    measure_warm_inference: bool = Field(default=False, exclude_if=lambda value: value is False)
     analysis_profile_id: Identifier
     build_id: Identifier
     benchmark_selection_id: Identifier | None = None

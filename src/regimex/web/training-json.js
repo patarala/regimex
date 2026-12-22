@@ -8,7 +8,7 @@ const identifiers = [
 ];
 const requestFields = new Set([
   ...identifiers, "policy", "parameters", "display_name", "analysis_profile_id",
-  "training_runtime", "inference_runtime",
+  "training_runtime", "inference_runtime", "measure_warm_inference",
 ]);
 const stringsAndNumbers = /"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?/g;
 
@@ -39,6 +39,8 @@ export function readTrainingRequest(text, base, {fromRun = false, forForm = fals
   if (request.analysis_profile_id !== undefined &&
       (typeof request.analysis_profile_id !== "string" || !request.analysis_profile_id.length))
     throw new Error("Provide a nonempty string for analysis_profile_id.");
+  if (request.measure_warm_inference !== undefined && typeof request.measure_warm_inference !== "boolean")
+    throw new Error("Use true or false for measure_warm_inference.");
   if (request.display_name != null && typeof request.display_name !== "string")
     throw new Error("Provide a string or null for display_name.");
   if (request.display_name != null && !displayName(request.display_name, "run"))
@@ -46,9 +48,15 @@ export function readTrainingRequest(text, base, {fromRun = false, forForm = fals
   const inputTokens = JSON.parse(taggedTokens(text, true));
   checkPolicyNumbers(standalone ? inputTokens : inputTokens.spolicy, forForm);
   const id = resolveArchitectureId?.(request.architecture_id) ?? request.architecture_id;
-  if (!standalone && id === request.architecture_id) return {request, body: text};
+  if (!standalone && id === request.architecture_id && request.measure_warm_inference !== false)
+    return {request, body: text};
   const tagged = standalone ? JSON.parse(taggedTokens(base)) : inputTokens;
   if (standalone) tagged.spolicy = inputTokens;
+  // Off is the original request, including its retry identity on older services.
+  if (request.measure_warm_inference === false) {
+    delete request.measure_warm_inference;
+    delete tagged.smeasure_warm_inference;
+  }
   request.architecture_id = id;
   tagged.sarchitecture_id = "s" + id;
   return {request, body: formatTagged(tagged)};

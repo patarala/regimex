@@ -398,6 +398,15 @@ in the reference list means those settings cannot start a new fit.
 Validation needs at least one interval with a known
 direction. The built-in architectures run on CPU. Set `training_runtime` and
 `inference_runtime` to override their default thread counts or budgets.
+
+For administrators, `GET /architectures` lists the built-in models that support
+optional timing in `warm_inference_architectures`. On a supported run, set the
+top-level JSON boolean `measure_warm_inference` to `true` for a [warm inference
+check](training.md#start-training). Omission and `false` keep the original
+request identity. Each group member can opt in separately. The check runs
+after selection and verification, within the existing worker limits. It does
+not affect fit-time estimates.
+
 For a queued fit, `training_runtime.memory_budget_bytes` must be at least
 134217728 (128 MiB). A smaller request returns `422 unsupported_configuration`
 before the service queues a job.
@@ -515,8 +524,8 @@ Registering the exact bundle from a worker run attaches any offline
 measurements to that original run. On worker runs these optional fields are
 `external_evaluations` and `external_latency` on the run object.
 
-Training list and detail responses include a `statistics` object. All
-durations are wall-clock seconds. For active jobs, the values are current as
+Training list and detail responses include a `statistics` object. Fields
+ending in `_seconds` measure wall time. For active jobs, the values are current as
 of `statistics.as_of`. For terminal jobs, that timestamp is the completion,
 failure or cancellation time. `job.attempt` counts attempts consumed so far.
 
@@ -527,6 +536,7 @@ failure or cancellation time. `job.attempt` counts attempts consumed so far.
 | `running_seconds` | Total time spent in running or cancellation-requested states, including worker I/O. For a lost worker, this interval ends when the service recovers the attempt. |
 | `fit_seconds` | Fit preparation, training and validation passes on the successful attempt. |
 | `verification_predict_seconds` | One prediction pass over the validation observations after restoring the bundle. Excludes bundle loading, decoding and scoring. |
+| `warm_inference` | Optional timing on the first validation instrument. Only present on a successful worker fit that requested it. |
 | `peak_rss_bytes` | Peak resident memory of the successful training process on Linux, including setup and verification. |
 | `restored_steps` | Completed epochs or optimizer updates reused by the successful attempt across all repeats. Omitted when none were restored. |
 | `train_rows`, `validation_rows` | Input rows for each partition on the successful fit. Each instrument contributes one row per grid step, including steps with missing observations. |
@@ -535,6 +545,14 @@ Runs that had already started before timing was recorded return `null` for
 the queue and running breakdown. Fit time and row counts are `null` until
 a successful fit records them. Prediction time and peak memory are omitted
 if unmeasured. Archived runs retain the same measurements.
+
+For `statistics.warm_inference.status` equal to `measured`, the result includes
+`sample_rows` (steps for one complete instrument), `warmup_passes` (1),
+`timed_passes` (20), `median_ms` and `p95_ms` (nearest rank). Each time covers
+one call to the restored predictor, including feature preparation. Output
+checks, decoding and model loading are outside the timed interval. If the
+diagnostic runs out of time or fails, the object contains only `status` with
+value `time_budget` or `failed` respectively.
 
 To follow a running fit, request `/progress`, then pass the returned `attempt`
 and `cursor` as `?attempt=ATTEMPT&after=CURSOR` on the next request. Each page

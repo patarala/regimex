@@ -35,6 +35,7 @@ from regimex.model_registry import (
     ArchitectureDescriptor,
     ArchitectureRegistry,
     InferenceRuntime,
+    RegistryError,
     TrainingPolicy,
     TrainingRuntime,
 )
@@ -292,6 +293,7 @@ def test_third_party_backend_trains_and_restores_through_unchanged_application(
         worker_id="fixture-plugin-worker",
     )
     assert result.architecture_id == ARCHITECTURE
+    assert result.fit_statistics.warm_inference is None
     assert result.dataset_sha256 == dataset.content_sha256
     assert result.quality_status == "validation_only"
     assert "test" not in type(data).model_fields
@@ -316,6 +318,21 @@ def test_third_party_backend_trains_and_restores_through_unchanged_application(
     assert manifest.feature_version == "prior-counts/1.0"
     assert manifest.training.labels.kind == "automatic"
     assert manifest.training.validation_references.kind == "human"
+
+
+def test_plugin_timing_is_rejected_before_backend_loading(tmp_path: Path) -> None:
+    configured = request().model_copy(
+        update={"architecture_id": ARCHITECTURE, "parameters": {}, "measure_warm_inference": True}
+    )
+    with pytest.raises(RegistryError, match="built-in"):
+        train_candidate(
+            prepared_data()[0],
+            configured,
+            tmp_path / "candidate",
+            registry=ArchitectureRegistry((prior_descriptor(),)),
+            worker_id="fixture-plugin-worker",
+        )
+    assert not EVENTS
 
 
 def test_fixture_backend_fits_unequal_class_priors_from_training_targets() -> None:
