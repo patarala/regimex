@@ -6,6 +6,26 @@ and the API contract version in `info.version`.
 Follow the [deployment procedure](deployment.md#upgrade-an-existing-deployment)
 for backups, migrations and worker restarts.
 
+## From 0.10.2 to 0.11.0
+
+Use the [coordinated upgrade](deployment.md#upgrade-an-existing-deployment)
+for installations that prepare data or train models. Finish active jobs and
+update the API, workers and operator tools before accepting new training
+requests. Older processes cannot read the new reference policies or the
+optional inference timing setting. No database migration or model conversion
+is needed. Analysis-only deployments can [update individual components](deployment.md#update-individual-components).
+
+New exchange references use `retrospective-directions/4.6`. New mixed
+references use `exchange-and-drift/2.6`. Both check whether a proposed pause
+leaves enough [price movement on each side](models.md#automatic-reference-labels).
+Saved references keep their original rules. To compare models, use the same
+validation set and reference version for both.
+
+API contract 1.4 adds optional workspace data on session reads, training
+time estimates by worker build and validation score summaries across seeds.
+Reload open tabs to use the new [training controls](training.md). Warm
+inference measurements are off by default.
+
 ## From 0.10.1 to 0.10.2
 
 [Update the API and analysis workers](deployment.md#update-individual-components)
