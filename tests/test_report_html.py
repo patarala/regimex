@@ -5,12 +5,16 @@ import hashlib
 import html
 import json
 import re
+from pathlib import Path
 
 import pytest
 
+from regimex import plotly_assets
 from regimex.application import report_html
 from regimex.canonical_json import json_bytes, json_fragment, object_chunks
-from regimex.infrastructure.object_store import ObjectCapacityError
+from regimex.infrastructure.object_store import ObjectCapacityError, ObjectIntegrityError
+from regimex.model_registry import RegistryError
+from regimex.report_licenses import license_notices
 
 
 def test_nested_chunks_preserve_canonical_key_order_and_scalar_spelling() -> None:
@@ -23,6 +27,34 @@ def test_nested_chunks_preserve_canonical_key_order_and_scalar_spelling() -> Non
     assert b"".join(pieces) == json_fragment(expected)
     assert sum(piece is encoded_rows for piece in pieces) == 2
     assert b"".join(object_chunks({})) == b"{}"
+
+
+def test_basic_runtime_binds_the_package_and_rejects_unsafe_inline_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    metadata = tmp_path / "package.json"
+    metadata.write_text('{"name":"plotly.js-basic-dist-min","version":"4.2.0"}')
+    (tmp_path / "LICENSE").write_text("The chart library notice")
+    script = tmp_path / "plotly-basic.min.js"
+    script.write_bytes(b"/* sample */")
+    basic = plotly_assets.basic_runtime(tmp_path)
+    assert basic.version == "plotly.js-basic/4.2.0"
+    assert basic.license_text == "The chart library notice"
+    assert basic.digest == hashlib.sha256(script.read_bytes()).hexdigest()
+    assert (
+        basic.integrity
+        == "sha256-" + base64.b64encode(hashlib.sha256(script.read_bytes()).digest()).decode()
+    )
+    metadata.write_text('{"name":"another-library","version":"4.2.0"}')
+    with pytest.raises(ValueError, match="distribution metadata"):
+        plotly_assets.basic_runtime(tmp_path)
+
+    unsafe = plotly_assets.PlotRuntime(b"</sCript>", "example")
+    monkeypatch.setattr(plotly_assets, "plot_runtime", lambda: unsafe)
+    with pytest.raises(ObjectIntegrityError, match="HTML delimiter"):
+        report_html.plotly_runtime()
+    with pytest.raises(RegistryError, match="HTML comment"):
+        license_notices(include_plotly=True, plotly_license="unsafe -->")
 
 
 def comparison() -> bytes:

@@ -123,6 +123,14 @@ test("only the current report can request a public library and failed fetches ar
     assert.equal(options.mode, "same-origin");
     assert.equal(options.redirect, "error");
   }
+  const alternate = {data: {...data, integrity: integrity.replace("A", "B")}};
+  assert.deepEqual(await ask(alternate), expected);
+  assert.deepEqual(await ask(), expected);
+  assert.equal(calls.length, 3, "Switching back to the full library reuses its own entry");
+  assert.equal(calls[2].options.integrity, alternate.data.integrity);
+  await ask({data: {...data, integrity: integrity.replace("A", "C")}});
+  await ask();
+  assert.equal(calls.length, 5, "A third digest evicts the oldest entry");
 });
 
 test("short labels with the same prefix and suffix still submit the exact choice", async () => {

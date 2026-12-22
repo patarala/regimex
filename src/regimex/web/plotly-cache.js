@@ -1,6 +1,8 @@
 // Opaque report frames can each have a separate HTTP cache. Fetch the public
 // library from the workspace and let each report verify it again before use.
-let cached = null;
+// Keep both installed digests when switching between new and older reports.
+const libraries = new Map();
+const maxLibraries = 2;
 
 async function fetchLibrary(integrity) {
   const bytes = atob(integrity.slice("sha256-".length));
@@ -21,12 +23,15 @@ window.addEventListener("message", async event => {
   const [port] = event.ports;
   if (!port || typeof integrity !== "string" || !/^sha256-[A-Za-z0-9+/]{43}=$/.test(integrity)) return;
   port.postMessage("loading");
-  if (cached?.integrity !== integrity) cached = {integrity, library: fetchLibrary(integrity)};
-  const entry = cached;
+  if (!libraries.has(integrity)) {
+    if (libraries.size >= maxLibraries) libraries.delete(libraries.keys().next().value);
+    libraries.set(integrity, fetchLibrary(integrity));
+  }
+  const entry = libraries.get(integrity);
   try {
-    port.postMessage(await entry.library);
+    port.postMessage(await entry);
   } catch {
-    if (cached === entry) cached = null;
+    if (libraries.get(integrity) === entry) libraries.delete(integrity);
     port.postMessage(null);
   } finally {
     port.close();

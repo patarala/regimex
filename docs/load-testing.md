@@ -20,8 +20,9 @@ sh scripts/load_test.sh --workspace --users 100 --duration-seconds 120 \
 
 Add `--bundle-web` to measure the browser modules shipped in the container.
 This needs Node.js 24 and npm. The driver installs the locked build tools and
-overlays the compiled modules in a temporary copy before starting the API.
-The default serves the source modules directly. Check `bundle_web` in
+overlays the compiled modules and Plotly Basic in a temporary copy used by
+the API and workers. The default serves the source modules and full Plotly
+library. Check `bundle_web` in
 `run.json` when comparing runs. Both modes use the same latency thresholds.
 
 Each user signs in to a distinct account, uploads the same 256-step,

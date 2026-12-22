@@ -11,7 +11,6 @@ from collections import Counter
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
 from urllib.request import Request
 from uuid import UUID
 
@@ -30,9 +29,6 @@ from load_environment import (
     save,
     versions,
 )
-
-if TYPE_CHECKING:
-    from regimex.web.report_runtime import PlotRuntime
 
 
 class WorkspacePlan(Installation):
@@ -311,26 +307,31 @@ def bundled_source(scratch: Path, out: Path) -> Path:
     shutil.copytree(
         ROOT / "src/regimex", package, ignore=shutil.ignore_patterns("__pycache__", "*.pyc")
     )
-    for entry in bundle.glob("*.js"):
-        shutil.copyfile(entry, package / "web" / entry.name)
+    shutil.copytree(bundle, package / "web", dirs_exist_ok=True)
     return source
 
 
 def run_visits(
-    out: Path, scratch: Path, config: WorkspacePlan, runtime: PlotRuntime
+    out: Path, scratch: Path, config: WorkspacePlan
 ) -> tuple[Path, int, ApiReload | None]:
+    from regimex.plotly_assets import basic_runtime, plot_runtime
+
     users, duration = config["users"], config["duration_seconds"]
-    source = bundled_source(scratch, out) if config["bundle_web"] else ROOT / "src"
+    bundled = config["bundle_web"]
+    source = bundled_source(scratch, out) if bundled else ROOT / "src"
+    assets = source / "regimex/web"
+    runtime = basic_runtime(assets / "vendor/basic") if bundled else plot_runtime()
+    if runtime is None:
+        raise RuntimeError("The workspace workload requires the installed Plotly runtime")
     with disposable_services(
         config,
         scratch,
         out,
         config["workers"],
         api_processes=config["api_processes"],
-        api_source=source,
+        service_source=source,
     ) as (env, _, api):
         sessions = prepare_users(users, env, scratch, out)
-        assets = source / "regimex/web"
         digests = {
             file.name: hashlib.sha256(file.read_bytes()).hexdigest()
             for file in assets.iterdir()
@@ -437,11 +438,6 @@ def main() -> None:
     if args.reload_api and args.api_processes < 2:
         parser.error("--reload-api requires at least two API processes")
 
-    from regimex.web.report_runtime import plot_runtime
-
-    runtime = plot_runtime()
-    if runtime is None:
-        parser.error("The workspace workload requires the installed Plotly runtime")
     try:
         with on_cpus(args.client_cpus) as client_cpus:
             installation = installation_config(args.bundle, args.runtime_file)
@@ -469,7 +465,7 @@ def main() -> None:
     print(f"Load artifacts: {out}", flush=True)
     save(out / "run.json", config)
     with tempfile.TemporaryDirectory(prefix="workspace-", dir=out) as directory:
-        sessions, status, reload = run_visits(out, Path(directory), config, runtime)
+        sessions, status, reload = run_visits(out, Path(directory), config)
         finish_workspace(out, sessions, config, status, reload)
     print(
         f"Passed. Open {out / 'summary.json'} for per-route latency and request counts.", flush=True

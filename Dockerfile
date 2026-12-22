@@ -62,6 +62,7 @@ COPY --from=report-assets /opt/venv/lib/python3.14/site-packages/plotly-*.dist-i
 
 FROM service-base AS worker
 COPY --from=cpu-environment /opt/venv /opt/venv
+COPY --from=browser-assets /home/node/dist/vendor/basic/ /opt/venv/lib/python3.14/site-packages/regimex/web/vendor/basic/
 
 # Matching-major native clients come from the exact deployed PostgreSQL image.
 # Their private non-glibc libraries affect only the native tool subprocess.

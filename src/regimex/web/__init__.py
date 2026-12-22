@@ -18,7 +18,7 @@ from starlette.types import Receive, Scope, Send
 
 from regimex.storage import open_binary_input
 from regimex.web.browser_asset import BrowserAsset
-from regimex.web.report_runtime import plot_runtime
+from regimex.web.report_runtime import available_runtimes
 
 _CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -83,7 +83,7 @@ def _installed_asset(path: Path, identity: tuple[int, ...]) -> BrowserAsset:
     return BrowserAsset.prepare(body)
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=2)
 def _plot_asset(script: bytes) -> BrowserAsset:
     return BrowserAsset.prepare(script)
 
@@ -171,8 +171,8 @@ def install_web_routes(app: FastAPI) -> None:
             raise HTTPException(404, "Plotting runtime was not found.")
         # A concurrent cold open should compress the multi-megabyte script once.
         with _PLOT_LOCK:
-            runtime = plot_runtime()
-            if runtime is None or digest != runtime.digest:
+            runtime = next((r for r in available_runtimes() if digest == r.digest), None)
+            if runtime is None:
                 raise HTTPException(404, "Plotting runtime was not found.")
             asset = _plot_asset(runtime.script)
         return asset.response(

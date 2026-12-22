@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -32,7 +33,9 @@ def click_visible_lane(page: Any, selector: str, lane: int) -> None:
     plot.click(position=position)
 
 
-def test_two_sandboxed_previews_share_one_plotting_runtime(browser: Any) -> None:
+def test_two_sandboxed_previews_share_one_plotting_runtime(
+    browser: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     pytest.importorskip("fastapi")
     pytest.importorskip("uvicorn")
     from fastapi import FastAPI, Request, Response
@@ -40,15 +43,19 @@ def test_two_sandboxed_previews_share_one_plotting_runtime(browser: Any) -> None
     from support.tcp_server import tcp_server
     from test_analysis_report import digest, report_inputs
 
+    from regimex import plotly_assets
     from regimex.api import _html_report
     from regimex.application.report import render_analysis_report
     from regimex.web import install_web_routes
-    from regimex.web.report_runtime import plot_runtime, preview_html
+    from regimex.web.report_runtime import preview_html
 
+    if bundle := os.getenv("REGIMEX_TEST_WEB_BUNDLE"):
+        basic = plotly_assets.basic_runtime(Path(bundle) / "vendor/basic")
+        monkeypatch.setattr(plotly_assets, "plot_runtime", lambda: basic)
     export, result = report_inputs()
     saved = render_analysis_report(export, result, result_sha256=digest(result)).html
     preview = preview_html(saved)
-    runtime = plot_runtime()
+    runtime = plotly_assets.plot_runtime()
     assert runtime is not None and len(saved) - len(preview) > 0.99 * len(runtime.script)
     app = FastAPI()
     install_web_routes(app)
