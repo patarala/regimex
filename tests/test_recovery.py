@@ -717,34 +717,29 @@ def test_unrecognized_database_revision_blocks_backup_and_cannot_be_stamped_curr
     )
 
 
-@pytest.mark.parametrize("distributed", [False, True])
 def test_s3_backup_round_trip_into_new_local_storage(
     minimal: RecoverySource,
     databases: DatabaseFactory,
     tools: PostgresTools,
     tmp_path: Path,
-    distributed: bool,
 ) -> None:
     from regimex.infrastructure.s3_coordination import S3Coordinator
 
     archive = minimal.archive(tmp_path / "backup", tools)
     middle = databases(minimal.source.schema)
     config = s3_configuration(tmp_path / "s3-coordination")
-    if distributed:
-        config = config.model_copy(update={"coordination": "postgres"})
     remote = S3ObjectStore(
         config,
-        coordinator=S3Coordinator(middle) if distributed else None,
+        coordinator=S3Coordinator(middle),
         max_object_bytes=16 * 1024**2,
         max_total_bytes=128 * 1024**2,
     )
     try:
         first = restore(archive, middle, remote, tools)
-        if distributed:
-            payload = tmp_path / "small-object"
-            payload.write_bytes(b"verified")
-            version = remote.put("roundtrip", payload, expected_sha256=digest(payload))
-            remote.delete(version)
+        payload = tmp_path / "small-object"
+        payload.write_bytes(b"verified")
+        version = remote.put("roundtrip", payload, expected_sha256=digest(payload))
+        remote.delete(version)
         directory = tmp_path / "s3-source-backup"
         backup = recovery.backup_service(
             SecretStr(middle._dsn),
@@ -1462,7 +1457,7 @@ def scientific_backup(
     )
 
 
-@pytest.mark.parametrize("backend", ("local", "s3", "s3-postgres"))
+@pytest.mark.parametrize("backend", ("local", "s3"))
 def test_full_recovery_reloads_both_models_in_fresh_service_processes(
     scientific_backup: ScientificBackup,
     databases: DatabaseFactory,
@@ -1483,13 +1478,9 @@ def test_full_recovery_reloads_both_models_in_fresh_service_processes(
         from regimex.infrastructure.s3_coordination import S3Coordinator
 
         config = s3_configuration(tmp_path / "s3-coordination")
-        coordinator = None
-        if backend == "s3-postgres":
-            config = config.model_copy(update={"coordination": "postgres"})
-            coordinator = S3Coordinator(target)
         objects = S3ObjectStore(
             config,
-            coordinator=coordinator,
+            coordinator=S3Coordinator(target),
             max_object_bytes=16 * 1024**2,
             max_total_bytes=128 * 1024**2,
         )

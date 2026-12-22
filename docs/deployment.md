@@ -292,9 +292,10 @@ export COMPOSE_FILE=compose.yaml:compose.s3.yaml
 With these variables set, follow [Start the service](#start-the-service).
 Keep `COMPOSE_FILE` set for every service and operator command in this installation.
 The endpoint has no credential, path or query component; the prefix has no leading
-or trailing slash. In this single-host profile writers share the
-`s3-coordination` volume at `/coordination` and use the same namespace, byte limits and
-inventory limit. The extra storage network permits outbound HTTPS. The
+or trailing slash. PostgreSQL reserves space before each upload. The
+`s3-staging` volume at `/coordination` holds temporary files on this host.
+Use the same namespace, byte limits and inventory limit on all hosts.
+The extra storage network permits outbound HTTPS. The
 database migration needs only its DSN and schema. After rotating the credential
 file, recreate the storage clients' containers to remount the file and renew
 their SDK clients.

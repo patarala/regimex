@@ -11,6 +11,7 @@ import psycopg
 
 from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.maintenance import Connection
+from regimex.infrastructure.object_inventory import StoredVersion
 from regimex.infrastructure.object_store import (
     ObjectCapacityError,
     ObjectConflictError,
@@ -59,7 +60,7 @@ class S3Coordinator:
         shared: bool,
         key: str | None = None,
         checkpoint: Callable[[], None] | None = None,
-        verify_namespace: Callable[[], object] | None = None,
+        verify_namespace: Callable[[], tuple[StoredVersion, ...]] | None = None,
     ) -> Iterator[Connection]:
         try:
             with self.database.connection() as db:
@@ -84,7 +85,7 @@ class S3Coordinator:
         scope: str,
         limits: tuple[int, int, int],
         *,
-        verify_namespace: Callable[[], object] | None,
+        verify_namespace: Callable[[], tuple[StoredVersion, ...]] | None,
     ) -> None:
         query = (
             "SELECT n.scope_id,n.object_limit,n.byte_limit,n.entry_limit "
@@ -93,10 +94,20 @@ class S3Coordinator:
         )
         row = connection.execute(query).fetchone()
         if row is None:
+            # A confirmed deletion can only be retried against its original storage.
+            if connection.execute(
+                "SELECT 1 FROM regimex_deletion_plans "
+                "WHERE applied_at IS NOT NULL AND completed_at IS NULL "
+                "AND document->>'store_scope_id' IS DISTINCT FROM %s LIMIT 1",
+                (scope,),
+            ).fetchone():
+                raise ObjectIntegrityError(
+                    "Complete pending deletions on the previous store before switching to S3"
+                )
             if verify_namespace is None:
                 return
-            # A typo in an unreachable endpoint must not permanently bind the database.
-            verify_namespace()
+            # A reachable but empty prefix must not replace an existing installation.
+            S3Coordinator.verify_transition(connection, scope, verify_namespace())
             connection.execute(
                 "INSERT INTO regimex_s3_namespaces(installation_id,scope_id,object_limit,"
                 "byte_limit,entry_limit) SELECT installation_id,%s,%s,%s,%s "
@@ -108,6 +119,46 @@ class S3Coordinator:
             raise ObjectIntegrityError(
                 "S3 nodes have different provider namespaces or capacity settings"
             )
+
+    @staticmethod
+    def verify_transition(
+        connection: Connection, scope: str, versions: tuple[StoredVersion, ...]
+    ) -> None:
+        """Check the previous store during preflight and before the first binding."""
+        existing: dict[tuple[str, str], int] | None = None
+        # A peer may bind and register a new upload during provider enumeration.
+        # Read the binding and the prior generations in the same database snapshot.
+        with connection.cursor() as cursor:
+            for row in cursor.stream(
+                """SELECT object_key,version_id,size_bytes FROM (
+                       SELECT object_key,version_id,size_bytes FROM regimex_objects
+                       UNION ALL
+                       SELECT object_key,version_id,NULL FROM regimex_object_delete_fences
+                       WHERE store_scope_id<>%s
+                   ) AS prior WHERE NOT EXISTS (
+                       SELECT 1 FROM regimex_s3_namespaces
+                       JOIN regimex_maintenance_identity USING (installation_id)
+                       WHERE singleton
+                   )""",
+                (scope,),
+            ):
+                if existing is None:
+                    existing = {
+                        (item.key, item.version_id): item.size_bytes
+                        for item in versions
+                        if not item.is_delete_marker
+                    }
+                key, version, size = cast(tuple[str, str, int | None], row)
+                if size is None:
+                    # Completed cleanups retain their fences indefinitely.
+                    if (key, version) in existing:
+                        raise ObjectIntegrityError(
+                            "Finish orphan cleanup on the previous store before switching to S3"
+                        )
+                elif existing.get((key, version)) != size:
+                    raise ObjectIntegrityError(
+                        "The S3 inventory does not contain every registered object generation"
+                    )
 
     @staticmethod
     def pending(db: Connection, scope: str, key: str) -> PendingWrite | None:

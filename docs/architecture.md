@@ -254,5 +254,5 @@ TCP pass-through load balancer and to place analysis, training and maintenance
 workers on independent machines. PostgreSQL owns sessions, the job queue and
 S3 write reservations. Worker attempts check ownership again before publishing.
 The S3 provider retains immutable versions, while caches and staging stay
-local to the nodes. All writers for a prefix must use the same coordination
-mode, database, schema and limits. [Storage and recovery](storage.md#s3-storage)
+local to the nodes. All writers for a prefix must use the same database,
+schema and limits. [Storage and recovery](storage.md#s3-storage)

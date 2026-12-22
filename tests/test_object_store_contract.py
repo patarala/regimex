@@ -26,7 +26,8 @@ from regimex.infrastructure.object_store import (
     upload_objects,
 )
 from regimex.infrastructure.s3_config import S3Config
-from regimex.infrastructure.s3_object_store import S3ObjectStore, _Client, _rows
+from regimex.infrastructure.s3_object_store import S3ObjectStore
+from regimex.infrastructure.s3_transfer import _Client, _rows
 
 
 def test_recovery_transfer_does_not_initialize_analysis_or_database_clients() -> None:
@@ -116,10 +117,16 @@ def backend(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Backend]
         )
         return
     config = s3_configuration(root)
+    coordinator = request.getfixturevalue("s3_coordinator")
     created: list[S3ObjectStore] = []
 
     def create(object_limit: int, total_limit: int) -> ObjectStore:
-        objects = S3ObjectStore(config, max_object_bytes=object_limit, max_total_bytes=total_limit)
+        objects = S3ObjectStore(
+            config,
+            coordinator=coordinator,
+            max_object_bytes=object_limit,
+            max_total_bytes=total_limit,
+        )
         created.append(objects)
         return objects
 

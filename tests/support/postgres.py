@@ -11,8 +11,17 @@ import pytest
 
 if TYPE_CHECKING:
     from regimex.infrastructure.database import DatabaseRepository
+    from regimex.infrastructure.s3_coordination import S3Coordinator
 
 _TEMPLATE_SCHEMA = "regimex_template"
+
+
+@pytest.fixture
+def s3_coordinator(postgres: Postgres) -> Iterator[S3Coordinator]:
+    from regimex.infrastructure.s3_coordination import S3Coordinator
+
+    with postgres.database("s3_test_") as database:
+        yield S3Coordinator(database)
 
 
 def _drop_database(dsn: str, name: str) -> None:

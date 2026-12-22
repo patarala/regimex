@@ -16,11 +16,13 @@ from support.postgres import Postgres
 from test_object_store_contract import cleanup_owned_test_prefix, digest, s3_configuration, source
 
 from regimex.infrastructure.object_store import ObjectCapacityError, ObjectConflictError
-from regimex.infrastructure.s3_object_store import S3ObjectStore, WriteReconciliation, _Client
+from regimex.infrastructure.s3_object_store import S3ObjectStore, WriteReconciliation
+from regimex.infrastructure.s3_transfer import _Client
 
 if TYPE_CHECKING:
     from regimex.infrastructure.database import DatabaseRepository
     from regimex.infrastructure.maintenance import Connection
+    from regimex.infrastructure.object_inventory import StoredVersion
 
 
 @dataclass
@@ -35,7 +37,7 @@ def nodes(tmp_path: Path, postgres: Postgres) -> Iterator[Nodes]:
     from regimex.infrastructure.database import DatabaseRepository
     from regimex.infrastructure.s3_coordination import S3Coordinator
 
-    config = s3_configuration(tmp_path / "host-a").model_copy(update={"coordination": "postgres"})
+    config = s3_configuration(tmp_path / "host-a")
     with postgres.database("s3_cluster_") as database:
         first, second = (
             S3ObjectStore(
@@ -77,6 +79,117 @@ def test_two_uploads_compete_for_the_last_bytes(nodes: Nodes, tmp_path: Path) ->
     assert len(versions) == 1 and versions[0].size_bytes == 4
     known = nodes.second.stat(versions[0].key)
     assert nodes.first.put(known.key, file, expected_sha256=known.sha256) == known
+
+
+def test_unfinished_deletion_blocks_switching_s3_scope(nodes: Nodes, tmp_path: Path) -> None:
+    from regimex.infrastructure.object_store import ObjectIntegrityError
+
+    plan = uuid4()
+    with nodes.database.connection() as connection:
+        connection.execute(
+            "INSERT INTO regimex_deletion_plans "
+            "(plan_id,owner_id,source_id,run_id,target_kind,target_id,sha256,document,"
+            "created_at,expires_at,applied_at) VALUES "
+            "(%s,'owner','source','run','analysis',%s,%s,"
+            "jsonb_build_object('store_scope_id','old-scope'),now(),now(),now())",
+            (plan, uuid4(), "a" * 64),
+        )
+    file = source(tmp_path, b"abcd")
+    with pytest.raises(ObjectIntegrityError, match="pending deletions"):
+        nodes.first.check()
+    with pytest.raises(ObjectIntegrityError, match="pending deletions"):
+        nodes.second.put("blocked", file, expected_sha256=digest(b"abcd"))
+    with nodes.database.connection() as connection:
+        assert not connection.execute("SELECT 1 FROM regimex_s3_namespaces").fetchone()
+        connection.execute(
+            "UPDATE regimex_deletion_plans SET completed_at=now() WHERE plan_id=%s", (plan,)
+        )
+    assert nodes.first.inventory() == ()
+    delivered = nodes.first.put("ready", file, expected_sha256=digest(b"abcd"))
+    assert nodes.second.stat("ready") == delivered
+
+
+def test_unfinished_orphan_cleanup_blocks_only_retained_fenced_versions(
+    nodes: Nodes, tmp_path: Path
+) -> None:
+    from regimex.infrastructure.object_store import ObjectIntegrityError
+
+    store = nodes.first
+    client = store._sdk().client
+    location = {"Bucket": store.config.bucket, "Key": store.config.prefix + "/orphan"}
+    version = client.put_object(**location, Body=b"old")["VersionId"]
+    plan = uuid4()
+    with nodes.database.connection() as connection:
+        connection.execute(
+            "INSERT INTO regimex_orphan_plans "
+            "(plan_id,installation_id,owner_id,store_scope_id,sha256,document) "
+            "SELECT %s,installation_id,'owner','old-scope',%s,'{}'::jsonb "
+            "FROM regimex_maintenance_identity WHERE singleton",
+            (plan, "a" * 64),
+        )
+        connection.execute(
+            "INSERT INTO regimex_object_delete_fences "
+            "(object_key,version_id,sha256,size_bytes,plan_id,store_scope_id) "
+            "VALUES ('orphan',%s,%s,3,%s,'old-scope')",
+            (version, digest(b"old"), plan),
+        )
+    with pytest.raises(ObjectIntegrityError, match="orphan cleanup"):
+        store.capacity_report()
+    path = source(tmp_path, b"abcd")
+    with pytest.raises(ObjectIntegrityError, match="orphan cleanup"):
+        store.put("ready", path, expected_sha256=digest(b"abcd"))
+    assert len(store.inventory()) == 1
+    client.delete_object(**location, VersionId=version)
+    assert store.capacity_report()["retained_versions"] == 0
+    delivered = nodes.second.put("ready", path, expected_sha256=digest(b"abcd"))
+    assert store.stat("ready") == delivered
+
+
+def test_first_s3_write_must_find_existing_registrations_in_the_prefix(
+    nodes: Nodes, tmp_path: Path
+) -> None:
+    from regimex.infrastructure.object_store import ObjectIntegrityError
+
+    with nodes.database.connection() as connection:
+        connection.execute(
+            "INSERT INTO regimex_objects (object_key,version_id,sha256,size_bytes,document) "
+            "VALUES ('retained','previous-version',%s,3,'{}'::jsonb)",
+            (digest(b"old"),),
+        )
+    with pytest.raises(ObjectIntegrityError, match="registered object generation"):
+        nodes.first.capacity_report()
+    with pytest.raises(ObjectIntegrityError, match="registered object generation"):
+        nodes.second.put("new", source(tmp_path, b"abcd"), expected_sha256=digest(b"abcd"))
+    assert nodes.first.inventory() == ()
+
+
+def test_concurrent_first_writer_can_register_after_another_nodes_inventory(
+    nodes: Nodes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = source(tmp_path, b"ab")
+    inventory = nodes.first._inventory
+    calls = 0
+
+    def interleaved(
+        client: _Client, *, checkpoint: Callable[[], None] | None = None
+    ) -> tuple[StoredVersion, ...]:
+        nonlocal calls
+        versions = inventory(client, checkpoint=checkpoint)
+        calls += 1
+        if calls == 1:
+            written = nodes.second.put("other", file, expected_sha256=digest(b"ab"))
+            with nodes.database.connection() as connection:
+                connection.execute(
+                    "INSERT INTO regimex_objects "
+                    "(object_key,version_id,sha256,size_bytes,document) "
+                    "VALUES ('other',%s,%s,2,'{}'::jsonb)",
+                    (written.version_id, written.sha256),
+                )
+        return versions
+
+    monkeypatch.setattr(nodes.first, "_inventory", interleaved)
+    assert nodes.first.put("first", file, expected_sha256=digest(b"ab")).size_bytes == 2
+    assert nodes.second.capacity_report()["retained_payload_bytes"] == 4
 
 
 def test_independent_uploads_can_fill_reserved_capacity_concurrently(

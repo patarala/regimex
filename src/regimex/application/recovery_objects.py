@@ -21,10 +21,13 @@ from regimex.infrastructure.object_store import (
     ObjectInfo,
     ObjectIntegrityError,
     ObjectStore,
+    ObjectTransfer,
     materialize_object,
 )
 from regimex.infrastructure.s3_config import S3Config
 from regimex.infrastructure.s3_object_store import S3ObjectStore
+from regimex.infrastructure.s3_recovery import RecoveryS3Transfer
+from regimex.infrastructure.s3_transfer import StagingIdentity
 
 Transfer = Literal["backup", "check_empty", "restore"]
 _VERSIONS = TypeAdapter(tuple[Annotated[str, Field(min_length=1, max_length=256)], ...])
@@ -35,6 +38,7 @@ class _TransferRequest(StrictModel):
     operation: Transfer
     config: S3Config
     scope_id: str
+    staging_identity: StagingIdentity
     max_object_bytes: int
     max_total_bytes: int
     objects: tuple[ObjectInfo, ...]
@@ -51,7 +55,7 @@ def check_deadline(deadline: float) -> None:
 
 def _copy(
     operation: Transfer,
-    store: ObjectStore,
+    store: ObjectTransfer,
     objects: tuple[ObjectInfo, ...],
     archive: Path,
     scratch: Path | None,
@@ -119,6 +123,7 @@ def transfer_objects(
             operation=operation,
             config=store.config,
             scope_id=store.scope_id,
+            staging_identity=store.staging_identity,
             max_object_bytes=store.max_object_bytes,
             max_total_bytes=store.max_total_bytes,
             objects=objects,
@@ -195,16 +200,14 @@ def _worker() -> int:
             # POSIX hosts a timer also bounds an orphaned transfer.
             signal.signal(signal.SIGALRM, signal.SIG_DFL)
             signal.setitimer(signal.ITIMER_REAL, max(1, request.deadline - time.monotonic() + 1))
-        store = S3ObjectStore(
+        store = RecoveryS3Transfer(
             request.config,
-            # Offline recovery holds the maintenance lock, quiesces every writer and
-            # restores into a fresh prefix before admitting database connections.
-            _offline_recovery=True,
             max_object_bytes=request.max_object_bytes,
             max_total_bytes=request.max_total_bytes,
+            expected_staging=request.staging_identity,
         )
         if store.scope_id != request.scope_id:
-            raise ObjectIntegrityError("S3 coordination directory identity changed")
+            raise ObjectIntegrityError("S3 storage scope changed before recovery")
         restored = _copy(
             request.operation,
             store,

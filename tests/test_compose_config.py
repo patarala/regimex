@@ -141,7 +141,7 @@ def test_effective_compose_storage(compose: list[str], s3: bool) -> None:
         mounts = {v["target"]: v["source"] for v in service["volumes"] if v["type"] == "volume"}
         secrets = {item["source"] for item in service["secrets"]}
         if s3:
-            assert mounts[settings["REGIMEX_S3_LOCK_ROOT"]] == "s3-coordination"
+            assert mounts[settings["REGIMEX_S3_LOCK_ROOT"]] == "s3-staging"
             assert "objects" not in mounts.values()
             assert {"s3_credentials", "s3_ca"} <= secrets
         else:
@@ -262,5 +262,5 @@ def test_cluster_roles_use_external_state_and_share_one_origin(compose: list[str
             assert mounts["/coordination"] == "node-staging"
             assert {"s3_ca", "s3_credentials"} <= secrets
             assert settings["REGIMEX_OBJECT_BACKEND"] == "s3"
-            assert settings["REGIMEX_S3_COORDINATION"] == "postgres"
+            assert "REGIMEX_S3_COORDINATION" not in settings
             assert settings["REGIMEX_PUBLIC_ORIGIN"] == env["REGIMEX_PUBLIC_ORIGIN"]

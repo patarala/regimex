@@ -221,7 +221,6 @@ class ServiceSettings(StrictModel):
             "bucket",
             "prefix",
             "credential_profile",
-            "coordination",
         }
         paths = {"lock_root", "ca_bundle"}
         integers = {

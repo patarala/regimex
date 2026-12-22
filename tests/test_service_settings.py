@@ -141,7 +141,7 @@ def test_s3_environment_has_explicit_scope_limits_and_external_credentials(
     assert settings.object_backend == "s3" and settings.s3 is not None
     assert settings.s3.lock_root == tmp_path / "work" / "s3-coordination"
     assert settings.s3.read_timeout_seconds == 7
-    assert settings.s3.coordination == "local"
+    assert "coordination" not in settings.s3.model_dump()
     assert "sdk-only-private-key" not in settings.model_dump_json()
     # S3 never reads the local object root. Its coordination directory must leave job
     # inputs outside its own staging tree and avoid the cache's managed entries.
@@ -151,18 +151,15 @@ def test_s3_environment_has_explicit_scope_limits_and_external_credentials(
         with pytest.raises(ValueError, match="S3 coordination"):
             ServiceSettings.from_env()
     monkeypatch.delenv("REGIMEX_S3_LOCK_ROOT")
-    monkeypatch.setenv("REGIMEX_S3_COORDINATION", "postgres")
-    assert ServiceSettings.from_env().s3 == settings.s3.model_copy(
-        update={"coordination": "postgres"}
-    )
     monkeypatch.setenv("REGIMEX_MAX_STORE_BYTES", str(2**63))
     with pytest.raises(ValueError, match="signed 64-bit"):
         ServiceSettings.from_env()
     monkeypatch.setenv("REGIMEX_MAX_STORE_BYTES", str(2**63 - 1))
     assert ServiceSettings.from_env().max_store_bytes == 2**63 - 1
-    monkeypatch.setenv("REGIMEX_S3_COORDINATION", "unknown")
-    with pytest.raises(ValueError, match="Invalid S3"):
-        ServiceSettings.from_env()
+    for mode in ("local", "postgres", "unknown"):
+        monkeypatch.setenv("REGIMEX_S3_COORDINATION", mode)
+        with pytest.raises(ValueError, match="Unknown S3 setting: REGIMEX_S3_COORDINATION"):
+            ServiceSettings.from_env()
 
 
 @pytest.mark.parametrize(
