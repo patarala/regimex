@@ -27,10 +27,14 @@ authentication method per request.
 On Analyses, `GET /session?include=workspace` checks the cookie once and
 returns the [first four panels](#storage-and-history) in `workspace`. It
 preserves the session expiry. Training and Connections use plain `GET /session`.
-If an older server omits `workspace`, request `GET /workspace` separately.
-A null `workspace` means the session is valid but the panels could not load.
-Refresh the panels independently, waiting at least `workspace_retry_after_seconds`
-when supplied.
+When the session omits `workspace`, such as after sign-in, opening Analyses
+requests `GET /workspace` once. A null `workspace` means the session is valid
+but the server already tried to load the panels. If the panels are unavailable,
+including when `GET /workspace` returns HTTP 404, the browser keeps the
+verified session open. A 401 still requires a new sign-in.
+Use **Refresh** to reload the panels independently.
+Wait at least `workspace_retry_after_seconds` or the time specified by
+`Retry-After` when supplied.
 
 Sessions expire 30 minutes after sign-in by default, or earlier if the parent
 token expires. Revoking that token ends access on the next request. Simulator backends use a separate
@@ -141,6 +145,8 @@ the active version ID), `storage` and `deletions` (up to 21 pending receipts).
 Each field has the same shape as its individual endpoint. The extra item on
 each list tells the browser whether another page exists. Use the individual
 endpoints for filters and later pages. Integration keys cannot read this view.
+Applications built without the deletion service return an empty `deletions`
+page in both snapshots and leave the individual deletion routes disabled.
 
 `GET /storage` returns `used_bytes`, `reserved_bytes`, `limit_bytes` and
 `available_bytes`. The last value is the owner's remaining object quota.

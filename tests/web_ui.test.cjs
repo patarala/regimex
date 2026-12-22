@@ -334,7 +334,7 @@ test("closing selection in another tab retires the reviewed inventory", async ()
   assert.equal(get("preparation-attest").checked, false);
 });
 
-async function workspace(count = 45, {href = "http://localhost/", holdHistory = false, holdWorkspace = false,
+async function workspace(count = 45, {href = "http://localhost/", holdWorkspace = false,
   sessionStorage, abortSignal = AbortSignal, holdSession = false} = {}) {
   const elements = new Map();
   for (const tag of markup.matchAll(/<[^>]+\bid="([^"]+)"[^>]*>/g)) {
@@ -367,7 +367,7 @@ async function workspace(count = 45, {href = "http://localhost/", holdHistory = 
     },
   };
   const state = {
-    holdHistory, holdModels: false, holdStorage: false, holdDeletions: false, holdSession, activeModelId: "tcn-1",
+    holdHistory: false, holdModels: false, holdStorage: false, holdDeletions: false, holdSession, activeModelId: "tcn-1",
     now: Date.parse("2026-01-01T00:00:30Z"), names: new Map(),
   };
   const models = [{model_version_id: "baseline-1"}, {model_version_id: "tcn-1"}];
@@ -421,12 +421,9 @@ async function workspace(count = 45, {href = "http://localhost/", holdHistory = 
       }};
       calls.push(call);
       if (url === initialSession && !state.holdSession) {
-        call.reply(holdHistory || holdWorkspace ? session : {...session, workspace: firstPage()});
+        call.reply(holdWorkspace ? session : {...session, workspace: firstPage()});
       } else if (url === "/api/v1/session" && !state.holdSession) call.reply(session);
-      else if (url === "/api/v1/workspace" && !holdWorkspace) {
-        if (holdHistory) call.reply({error: {message: "Older service."}}, 404);
-        else call.reply(firstPage());
-      }
+      else if (url === "/api/v1/workspace" && !holdWorkspace) call.reply(firstPage());
       else if (url.startsWith("/api/v1/deletions?") && !state.holdDeletions) call.reply({items: []});
       else if (url === "/api/v1/storage" && !state.holdStorage) call.reply(usage);
       else if (url.startsWith("/api/v1/models?") && !state.holdModels) {
@@ -1306,11 +1303,11 @@ test("a validation outage can be retried with the original export", async () => 
   assert.equal(ui.calls.some(call => call.url === "/api/v1/snapshots"), false);
 });
 
-test("a history outage leaves the saved analysis open and refresh recovers the list", async () => {
-  const ui = await workspace(1, {href: `http://localhost/?analysis=${id(1)}`, holdHistory: true});
+test("a workspace outage leaves the saved analysis open and refresh recovers the list", async () => {
+  const ui = await workspace(1, {href: `http://localhost/?analysis=${id(1)}`, holdWorkspace: true});
   await flush();
   const selected = ui.pending(`/api/v1/analyses/${id(1)}`);
-  ui.pending("/api/v1/experiments?limit=21&offset=0").reply({error: {message: "History unavailable."}}, 503);
+  ui.pending("/api/v1/workspace").reply({error: {message: "History unavailable."}}, 503);
   await flush();
   selected.reply(metadata("finished", "failed"));
   await flush();
@@ -1319,7 +1316,6 @@ test("a history outage leaves the saved analysis open and refresh recovers the l
   assert.equal(ui.get("job-state").textContent, "Failed");
   assert.equal(ui.get("history-empty").hidden, true);
   assert.equal(ui.get("history-error").textContent, "History unavailable.");
-  ui.state.holdHistory = false;
   await ui.get("refresh-analyses").click();
   assert.equal(ui.get("history-error").hidden, true);
   assert.equal(ui.get("history-list").children.length, 1);
@@ -1450,44 +1446,80 @@ test("a workspace failure does not start four more panel reads", async () => {
   }
 });
 
-test("an older service loads panels in order and an unavailable panel does not block the rest", async () => {
-  const ui = await workspace(1, {holdHistory: true});
+test("a workspace read that loses access returns to sign-in without requesting panels", async () => {
+  const ui = await workspace(1, {holdWorkspace: true});
   await flush();
-  ui.state.holdModels = ui.state.holdStorage = ui.state.holdDeletions = true;
+  ui.pending("/api/v1/workspace").reply({}, 401);
+  await flush();
+  assert.deepEqual(ui.calls.map(call => call.url), [initialSession, "/api/v1/workspace"]);
+  assert.equal(ui.get("workspace").hidden, true);
+  assert.equal(ui.get("login-panel").hidden, false);
+  assert.match(ui.get("notice").textContent, /session has expired/);
+  assert.equal(ui.get("owner").textContent, "");
+  assert.deepEqual(ui.rows(), []);
+});
+
+test("a missing workspace route leaves recovery to Refresh and the panels recover independently", async () => {
+  const ui = await workspace(1, {holdWorkspace: true});
+  await flush();
+  ui.state.holdHistory = ui.state.holdModels = ui.state.holdStorage = ui.state.holdDeletions = true;
   const history = "/api/v1/experiments?limit=21&offset=0";
   const models = "/api/v1/models?published_only=true&limit=51&offset=0";
   const storage = "/api/v1/storage";
   const deletions = "/api/v1/deletions?limit=21&offset=0";
   assert.deepEqual(ui.calls.slice(0, 2).map(call => call.url), [initialSession, "/api/v1/workspace"]);
   const calls = () => ui.calls.slice(2).map(call => call.url);
-  assert.deepEqual(calls(), [history]);
+  assert.deepEqual(calls(), []);
   await ui.window.emit("focus");
   [...ui.timers.values()].find(callback => callback.delay === 80)();
-  assert.deepEqual(calls(), [history]);
-  ui.pending(history).reply({error: {message: "History unavailable."}}, 503);
+  assert.deepEqual(calls(), []);
+  ui.pending("/api/v1/workspace").reply({error: {message: "Unknown route."}}, 404);
   await flush();
-  assert.deepEqual(calls(), [history, models]);
+  assert.deepEqual(calls(), []);
+  assert.equal(ui.get("login-panel").hidden, true);
+  assert.match(ui.get("history-error").textContent, /Use Refresh/);
+  void ui.get("refresh-analyses").click();
+  await flush();
+  assert.deepEqual(calls().sort(), [history, models, storage, deletions].sort());
   ui.pending(models).reply({items: ui.models, active_model_version_id: "tcn-1"});
   await flush();
-  assert.deepEqual(calls(), [history, models, storage]);
   assert.ok(ui.get("upload-model").children.length > 1);
+  ui.pending(history).reply({error: {message: "History unavailable."}}, 503);
   ui.pending(storage).reply({error: {message: "Storage unavailable."}}, 503);
-  await flush();
-  assert.deepEqual(calls(), [history, models, storage, deletions]);
   ui.pending(deletions).reply({items: []});
   await flush();
+  assert.equal(ui.get("pending-deletions").hidden, true);
   assert.equal(ui.get("history-error").textContent, "History unavailable.");
   assert.equal(ui.get("storage-usage").textContent, "Storage usage unavailable.");
 });
 
-test("signing out during cold navigation drops the remaining panel reads", async () => {
-  const ui = await workspace(1, {holdHistory: true});
+test("a separate workspace read shares its retry delay with panel refreshes", async () => {
+  const ui = await workspace(1, {holdWorkspace: true});
   await flush();
-  const history = ui.pending("/api/v1/experiments?limit=21&offset=0");
+  ui.pending("/api/v1/workspace").reply({error: {message: "Busy."}}, 503, {"retry-after": "9"});
+  await flush();
+  assert.equal(ui.get("history-error").textContent, "Busy. Retry in 9 seconds.");
+  ui.state.now += 4000;
+  await ui.get("refresh-analyses").click();
+  await flush();
+  assert.equal(ui.get("history-error").textContent, "Busy. Retry in 5 seconds.");
+  assert.deepEqual(ui.calls.map(call => call.url), [initialSession, "/api/v1/workspace"]);
+  ui.state.now += 5000;
+  await ui.get("refresh-analyses").click();
+  await flush();
+  assert.equal(ui.calls.length, 6);
+  assert.equal(ui.rows().length, 1);
+});
+
+test("signing out during cold navigation discards the late snapshot", async () => {
+  const ui = await workspace(1, {holdWorkspace: true});
+  await flush();
+  const snapshot = ui.pending("/api/v1/workspace");
   await ui.get("logout").click();
-  history.reply({items: []});
+  snapshot.reply(ui.firstPage());
   await flush();
-  assert.equal(ui.calls.some(call => call.url.startsWith("/api/v1/models?") || call.url === "/api/v1/storage"), false);
+  assert.deepEqual(ui.calls.map(call => call.url), [initialSession, "/api/v1/workspace", "/api/v1/session"]);
+  assert.deepEqual(ui.rows(), []);
   assert.equal(ui.get("workspace").hidden, true);
 });
 
