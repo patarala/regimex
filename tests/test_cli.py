@@ -62,6 +62,44 @@ def test_version_and_module_entry_point() -> None:
     assert completed.stdout.strip() == expected
 
 
+@pytest.mark.parametrize(("layout", "expected"), [("src", "1.2.3"), ("site-packages", "0.8.0")])
+def test_version_follows_imported_code_after_switching_branches(
+    tmp_path: Path, layout: str, expected: str
+) -> None:
+    project = tmp_path / "pyproject.toml"
+    project.write_text('[project]\nname = "regimex"\nversion = "1.2.3"\n')
+    packages = tmp_path / layout
+    package = packages / "regimex"
+    package.mkdir(parents=True)
+    original = Path(__file__).parents[1] / "src/regimex/__init__.py"
+    (package / "__init__.py").write_bytes(original.read_bytes())
+    installed = packages / "regimex-0.8.0.dist-info"
+    installed.mkdir()
+    (installed / "METADATA").write_text("Name: regimex\nVersion: 0.8.0\n")
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            dedent(
+                """
+                import sys
+                sys.path.insert(0, sys.argv[1])
+                import regimex
+                print(regimex.__version__)
+                """
+            ),
+            str(packages),
+        ],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.stdout.strip() == expected
+
+
 @pytest.mark.parametrize(
     "command",
     [
