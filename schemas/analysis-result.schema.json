@@ -673,6 +673,11 @@
     "source": {
       "$ref": "#/$defs/SourceIdentity"
     },
+    "statistics_version": {
+      "const": "1.0",
+      "title": "Statistics Version",
+      "type": "string"
+    },
     "time_grid": {
       "$ref": "#/$defs/ModelTimeGrid"
     }

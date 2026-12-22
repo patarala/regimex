@@ -112,6 +112,11 @@ classification returned by the API and the ZIP download. Require an explicit
 `analysis.version`. Versions `2.0` through `2.2` use `duration-viterbi/1.0`,
 and version `2.3` uses `duration-viterbi/1.1`.
 
+New workers write `statistics_version: "1.0"` for interval statistics.
+Older results omit the field. Read them without inserting a default, which
+would change the saved digest. Reject null and unsupported versions. Clients
+that validate all properties must update their schema before the workers.
+
 `result.json` contains the exact canonical bytes of the saved result (up to
 16 MiB). `report.html` is present only when requested and is limited to 16 MiB.
 Verify the analysis ID, snapshot ID, source, run and snapshot digest against the

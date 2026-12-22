@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BeforeValidator, ConfigDict, Field, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from regimex.contracts import MAX_STEPS, Identifier, StrictModel
 from regimex.directions import PROBABILITY_SUM_TOLERANCE, AnalysisConfig, DirectionInterval
@@ -67,8 +68,8 @@ class AnalysisResult(StrictModel):
 
     result_version: Literal["2.0"]
     # Omit the field when round-tripping a result saved before formula versioning.
-    statistics_version: Literal["1.0"] | None = Field(
-        default=None, exclude_if=lambda value: value is None
+    statistics_version: Literal["1.0"] | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None, exclude_if=lambda value: value is None
     )
     analysis_id: UUID
     snapshot_id: UUID
@@ -91,6 +92,8 @@ class AnalysisResult(StrictModel):
 
     @model_validator(mode="after")
     def consistent_prediction(self) -> AnalysisResult:
+        if self.statistics_version is None and "statistics_version" in self.model_fields_set:
+            raise ValueError("statistics_version cannot be null")
         if self.decoder_version != self.analysis.decoder_version:
             raise ValueError("the saved decoder differs from the analysis profile")
         instrument_ids = tuple(item.instrument_id for item in self.instruments)

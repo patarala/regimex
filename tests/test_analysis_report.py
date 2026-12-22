@@ -196,12 +196,14 @@ def test_only_canonical_worker_bytes_are_admitted_for_publication() -> None:
     old = raw.replace(b'"statistics_version":"1.0",', b"")
     restored = AnalysisResult.model_validate_json(old)
     assert json_bytes(restored.model_dump(mode="json")) == old
+    assert AnalysisResult.model_validate(restored) == restored
     with pytest.raises(ValueError, match="statistics_version"):
         ComputedResultDocument(old)
-    with pytest.raises(ValueError, match="statistics_version"):
-        AnalysisResult.model_validate_json(
-            raw.replace(b'"statistics_version":"1.0"', b'"statistics_version":"2.0"')
-        )
+    for unsupported in (b"null", b'"2.0"'):
+        with pytest.raises(ValueError, match="statistics_version"):
+            AnalysisResult.model_validate_json(
+                raw.replace(b'"statistics_version":"1.0"', b'"statistics_version":' + unsupported)
+            )
     for invalid in (b'{"result_version":"2.0",' + raw[1:], raw.rstrip()):
         assert invalid != raw
         with pytest.raises(ValueError, match="canonical representation"):

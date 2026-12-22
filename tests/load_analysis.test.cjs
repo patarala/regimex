@@ -198,6 +198,8 @@ test("a verified result needs the resolved model and a complete classification o
     result => { result.model.bundle_sha256 = "aa".repeat(32); },
     result => { result.model.inference_policy_sha256 = "aa".repeat(32); },
     result => { result.result_version = "1"; },
+    result => { result.statistics_version = null; },
+    result => { result.statistics_version = "2.0"; },
     result => { delete result.analysis; },
     result => { result.analysis.version = "2.3"; },
     result => { result.decoder_version = "unknown"; },
@@ -260,6 +262,7 @@ test("a verified result needs the resolved model and a complete classification o
   assert.deepEqual(metrics.get("analyses_verified"), classifications.map(() => 1));
   assert.equal(metrics.get("analyses_failed").length,
     invalid.length + invalidClassifications.length + 2 * invalidSources.length + changes.length);
+  verify({...valid, statistics_version: "1.0"});
   verify({...valid, analysis: {version: "2.3"}, decoder_version: "duration-viterbi/1.1"});
   snapshot.latest = {id: "previous", time: {millis: Date.parse("2026-01-01T00:00:00Z"), micros: 123}};
   const submittedAt = fraction => verify(valid, apiSource, apiSource, view => {
