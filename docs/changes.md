@@ -6,6 +6,22 @@ and the API contract version in `info.version`.
 Follow the [deployment procedure](deployment.md#upgrade-an-existing-deployment)
 for backups, migrations and worker restarts.
 
+## From 0.10.0 to 0.10.1
+
+[Update the admin workers](deployment.md#update-individual-components)
+and any local training installations. The database, API and model formats
+are unchanged. Existing models keep their predictions.
+
+[Routed training](models.md#routed-tcn--segment-moe) now uses observation
+fingerprints to select calibration groups. Moving the same training data
+between accounts or running it offline preserves the split. Let active
+Routed fits finish before replacing workers to avoid restarting them from
+the first epoch.
+
+Finish interrupted [offline comparisons](cli.md#compare-models-offline) with
+the version that started them. For a new comparison on 0.10.1, reuse the
+plan with a fresh output directory.
+
 ## From 0.9.1 to 0.10.0
 
 Use the [coordinated upgrade](deployment.md#upgrade-an-existing-deployment).
