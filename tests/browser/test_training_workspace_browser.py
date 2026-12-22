@@ -840,25 +840,19 @@ def test_discard_after_invalid_json_import_restores_original_draft(
         page.close()
 
 
-@pytest.mark.parametrize("show_legacy_descriptor", [False, True], ids=["current", "mixed"])
-def test_old_segment_moe_run_opens_and_copies_under_its_current_architecture(
-    browser: Any, show_legacy_descriptor: bool
-) -> None:
+def test_segment_moe_copy_preserves_numbers_and_rejects_retired_id(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
     descriptor = segment_moe_descriptor().describe().model_dump(mode="json")
-    available = [descriptor]
-    if show_legacy_descriptor:
-        available.insert(0, {**descriptor, "architecture_id": "persistence"})
     api.run["training"].update(
-        architecture_id="persistence",
+        architecture_id="segment-moe",
         policy=descriptor["default_training_policy"],
         training_runtime={"memory_budget_bytes": 9007199254740993},
     )
     api.runs.append(api.run)
     page = browser.new_page()
     page.route(ORIGIN + "/**", api.dispatch)
-    page.route(ORIGIN + "/api/v1/architectures*", lambda r: r.fulfill(json={"items": available}))
+    page.route(ORIGIN + "/api/v1/architectures*", lambda r: r.fulfill(json={"items": [descriptor]}))
     try:
         page.goto(f"{ORIGIN}/training/{RUN_ID}")
         expect(page.get_by_role("heading", name="Segment MoE · development")).to_be_visible()
@@ -873,6 +867,11 @@ def test_old_segment_moe_run_opens_and_copies_under_its_current_architecture(
         editor = page.get_by_label("Run configuration (JSON)")
         assert json.loads(editor.input_value()) == saved
         editor.fill(json.dumps({**saved, "architecture_id": "persistence"}))
+        page.get_by_role("button", name="Start training").click()
+        expect(page.locator("#training-submit-status")).to_contain_text("segment-moe")
+        expect(editor).to_be_focused()
+        assert not api.posts
+        editor.fill(json.dumps(saved))
         page.get_by_role("button", name="Start training").click()
         expect(page.locator("#training-detail")).to_be_visible()
         assert api.posts[0][1] == saved

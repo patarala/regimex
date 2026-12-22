@@ -195,27 +195,38 @@ def test_training_replay_fills_only_an_omitted_profile() -> None:
     assert not set(previous).intersection((fingerprint.sha256, *fingerprint.previous_hashes))
 
 
-def test_segment_moe_retries_recognize_original_architecture_and_profile() -> None:
-    legacy = TrainingRunRequest.model_validate_json(
+def test_segment_moe_retries_recognize_original_architecture_and_profile(
+    admin_boundary: TestClient,
+) -> None:
+    request = TrainingRunRequest.model_validate_json(
         json_bytes(
             {
                 "dataset_id": "dataset",
                 "labels_reference_set_id": "train",
                 "validation_reference_set_id": "valid",
-                "architecture_id": "persistence",
+                "architecture_id": "segment-moe",
                 "parameters": {"hidden_width": 32},
                 "policy": {"optimizer": "adamw", "seeds": [11]},
                 "benchmark_selection_id": "bench",
             }
         )
     )
-    resolved, fingerprint = legacy.resolve()
+    legacy = request.model_copy(update={"architecture_id": "persistence"})
+    response = admin_boundary.post(
+        "/api/v1/training-runs",
+        headers={"Authorization": "Bearer fixture", "Idempotency-Key": "old-architecture"},
+        json=legacy.model_dump(mode="json"),
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["details"][0]["location"] == ["architecture_id"]
+    assert "segment-moe" in response.text
+    resolved, fingerprint = request.resolve()
     assert resolved.architecture_id == "segment-moe"
     assert resolved.resolve() == (resolved, fingerprint)
     assert fingerprint.sha256 == content_hash(resolved.model_dump(mode="json"))
     previous = RequestFingerprint.for_profile_request(legacy)
     assert {previous.sha256, *previous.previous_hashes} <= set(fingerprint.previous_hashes)
-    changed = legacy.model_copy(update={"parameters": {"hidden_width": 64}}).resolve()[1]
+    changed = request.model_copy(update={"parameters": {"hidden_width": 64}}).resolve()[1]
     assert previous.sha256 not in (changed.sha256, *changed.previous_hashes)
 
 

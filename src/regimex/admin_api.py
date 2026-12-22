@@ -83,10 +83,10 @@ from regimex.mixed_scores import MixedSelectionProtocol
 from regimex.model_registry import (
     LEGACY_SEGMENT_MOE_ID,
     SEGMENT_MOE_ID,
-    ArchitectureId,
     FixedUpdatePolicy,
     InferenceRuntime,
     SingleFitPolicy,
+    TrainingArchitectureId,
     TrainingPolicy,
     TrainingPolicySpec,
     TrainingRuntime,
@@ -394,7 +394,7 @@ class TrainingRunRequest(StrictModel):
     dataset_id: RegistryIdentifier
     labels_reference_set_id: RegistryIdentifier
     validation_reference_set_id: RegistryIdentifier
-    architecture_id: ArchitectureId
+    architecture_id: TrainingArchitectureId
     parameters: dict[str, JsonValue]
     policy: TrainingPolicySpec
     training_runtime: TrainingRuntime = Field(default_factory=TrainingRuntime)
@@ -404,11 +404,10 @@ class TrainingRunRequest(StrictModel):
     benchmark_selection_id: RegistryIdentifier
 
     def resolve(self) -> tuple[Self, RequestFingerprint]:
-        architecture = canonical_architecture_id(self.architecture_id)
-        policy = resolve_training_policy(architecture, self.policy)
-        resolved = self.model_copy(update={"architecture_id": architecture, "policy": policy})
+        policy = resolve_training_policy(self.architecture_id, self.policy)
+        resolved = self.model_copy(update={"policy": policy})
         fingerprint = RequestFingerprint.for_profile_request(resolved)
-        if architecture == SEGMENT_MOE_ID:
+        if self.architecture_id == SEGMENT_MOE_ID:
             previous = resolved.model_copy(update={"architecture_id": LEGACY_SEGMENT_MOE_ID})
         elif policy is not self.policy:
             # Earlier receipts expanded an omitted baseline seed list to three seeds.
@@ -636,6 +635,13 @@ def _run(record: AdminRunRecord, *, include_final: bool = False) -> AdminRunView
         training = training.model_copy(
             update={"architecture_id": canonical_architecture_id(training.architecture_id)}
         )
+    output = (
+        None
+        if record.output is None
+        else {name: value for name, value in record.output.items() if name in allowed}
+    )
+    if output is not None and isinstance(architecture := output.get("architecture_id"), str):
+        output["architecture_id"] = canonical_architecture_id(architecture)
     return AdminRunView(
         run_id=record.run_id,
         job=OperationView.from_operation(record.operation),
@@ -655,9 +661,7 @@ def _run(record: AdminRunRecord, *, include_final: bool = False) -> AdminRunView
         else None,
         display_name=record.display_name,
         name_revision=record.name_revision,
-        output=None
-        if record.output is None
-        else {name: value for name, value in record.output.items() if name in allowed},
+        output=output,
         weights_deletion_id=record.weights_deletion_id,
         archived_at=record.archived_at,
         polling_url=f"/api/v1/admin-runs/{record.run_id}",

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, ConfigDict, Field, JsonValue
+from pydantic import ConfigDict, Field, JsonValue
 
 from regimex import __version__
 from regimex.admin_contracts import TrainingSpec
@@ -18,6 +18,7 @@ from regimex.model_registry import (
     ArchitectureDescriptor,
     ArchitectureId,
     InferenceRuntime,
+    TrainingArchitectureId,
     TrainingPolicySpec,
     TrainingRuntime,
     canonical_architecture_id,
@@ -40,7 +41,7 @@ class _FittedSettings(StrictModel):
 class TrainingRequest(StrictModel):
     run_id: Identifier
     model_version_id: Identifier
-    architecture_id: Annotated[ArchitectureId, AfterValidator(canonical_architecture_id)]
+    architecture_id: TrainingArchitectureId
     parameters: dict[str, JsonValue]
     policy: TrainingPolicySpec
     training_runtime: TrainingRuntime
@@ -80,7 +81,7 @@ class TrainingRequest(StrictModel):
         return cls(
             run_id=run_id,
             model_version_id=spec.model_version_id,
-            architecture_id=spec.architecture_id,
+            architecture_id=canonical_architecture_id(spec.architecture_id),
             parameters=spec.parameters,
             policy=spec.policy,
             training_runtime=spec.training_runtime,

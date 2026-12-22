@@ -114,8 +114,7 @@ def test_architecture_catalog_reports_applicable_training_limits(
     assert limits["tcn"]["max_training_epochs"] == 2
     assert limits["tcn"]["max_training_updates"] == 24
     assert "persistence" not in limits
-    assert old_name.status_code == 200
-    assert old_name.json() == limits["segment-moe"]
+    assert old_name.status_code == 404
     assert limits["segment-moe"]["max_training_seeds"] == expected_neural_seeds
     assert limits["segment-moe"]["max_training_epochs"] == 2
     assert limits["segment-moe"]["max_training_updates"] is None

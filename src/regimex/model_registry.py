@@ -17,7 +17,15 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Annotated, Literal, NamedTuple, Self, cast
 
-from pydantic import ConfigDict, Field, JsonValue, PrivateAttr, ValidationError, model_validator
+from pydantic import (
+    AfterValidator,
+    ConfigDict,
+    Field,
+    JsonValue,
+    PrivateAttr,
+    ValidationError,
+    model_validator,
+)
 
 from regimex import backends
 from regimex.backends import baseline_layout, segment_moe_layout, tcn_layout
@@ -53,6 +61,20 @@ FactoryReference = Annotated[
 def canonical_architecture_id(architecture_id: str) -> str:
     """Resolve the architecture name recorded in older Segment MoE runs and bundles."""
     return SEGMENT_MOE_ID if architecture_id == LEGACY_SEGMENT_MOE_ID else architecture_id
+
+
+def require_training_architecture(architecture_id: str) -> str:
+    current = canonical_architecture_id(architecture_id)
+    if current != architecture_id:
+        raise ValueError(f"Use '{current}' as the architecture ID for new training runs.")
+    return architecture_id
+
+
+TrainingArchitectureId = Annotated[
+    ArchitectureId,
+    AfterValidator(require_training_architecture),
+    Field(json_schema_extra={"not": {"const": LEGACY_SEGMENT_MOE_ID}}),
+]
 
 
 class SummaryMode(StrEnum):

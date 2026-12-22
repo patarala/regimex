@@ -111,7 +111,7 @@ from regimex.model_registry import (
     FixedUpdatePolicy,
     RegistryError,
     TrainingPolicy,
-    canonical_architecture_id,
+    require_training_architecture,
 )
 from regimex.operations import LaunchSource, OperationFailure, ResolvedModel
 from regimex.paired_scores import PairedValidationScore, compare_interval_scores
@@ -310,9 +310,8 @@ class AdminService:
         return MIXED_SELECTION_PROTOCOL if len(sources) == 2 else None
 
     def _check_training_configuration(self, spec: TrainingSpec) -> None:
-        descriptor = _validate_request(
-            lambda: self.analysis_service.registry.get(spec.architecture_id)
-        )
+        architecture = _validate_request(require_training_architecture, spec.architecture_id)
+        descriptor = _validate_request(self.analysis_service.registry.get, architecture)
         if spec.measure_warm_inference and not descriptor.is_builtin:
             raise ServiceError(
                 "unsupported_configuration", "Warm inference timing requires a built-in model.", 422
@@ -493,14 +492,12 @@ class AdminService:
         display_name: str | None = None,
     ) -> AdminRunRecord:
         display_name = validate_display_name(display_name)
-        if canonical_architecture_id(spec.architecture_id) == SEGMENT_MOE_ID:
-            spec = spec.model_copy(update={"architecture_id": SEGMENT_MOE_ID})
-            if request_sha256 is None:
-                previous = spec.model_copy(update={"architecture_id": LEGACY_SEGMENT_MOE_ID})
-                request_sha256 = RequestFingerprint(
-                    sha256=admin_request_hash(spec, display_name),
-                    previous_hashes=(admin_request_hash(previous, display_name),),
-                )
+        if spec.architecture_id == SEGMENT_MOE_ID and request_sha256 is None:
+            previous = spec.model_copy(update={"architecture_id": LEGACY_SEGMENT_MOE_ID})
+            request_sha256 = RequestFingerprint(
+                sha256=admin_request_hash(spec, display_name),
+                previous_hashes=(admin_request_hash(previous, display_name),),
+            )
         return self._submit(
             principal,
             spec,
