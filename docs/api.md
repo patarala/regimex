@@ -499,6 +499,13 @@ Newly completed runs include `output.validation_segment_macro_f1`. The validatio
 endpoint also identifies the selection protocol for an imported fit when its
 bundle or verified direction report records the equal-source weighting.
 
+The training run's `/validation-score` and `/metrics` responses can include
+`repeat_summary` with `count`, `minimum`, `median` and `maximum` across the
+best validation scores for each seed. This requires at least two seeds and
+a complete history that reproduces the selected checkpoint under the saved
+training policy. Use `/validation-score` to compare runs without downloading
+the histories.
+
 For runs completed or imported from 0.10.0 onward, `output.versions` records
 `build_id`, `implementation_version`, `feature_version`, `preprocessing_version`,
 `decoder_version`, `training_label_policy` and `validation_label_policy` from the

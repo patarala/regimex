@@ -205,6 +205,18 @@ class TrainingAPI:
             }
         if path.endswith("/validation-comparison"):
             return {"status": "missing_evaluation"}
+        if path.endswith("/validation-score"):
+            run = next(
+                row
+                for row in self.runs
+                if path == f"training-runs/{row['run_id']}/validation-score"
+            )
+            return {
+                "model_version_id": run["training"]["model_version_id"],
+                "validation_segment_macro_f1": run.get("output", {}).get(
+                    "validation_segment_macro_f1", 0.72
+                ),
+            }
         if path.endswith("/metrics") and path != f"training-runs/{RUN_ID}/metrics":
             for row in self.runs:
                 if path == f"training-runs/{row['run_id']}/metrics":

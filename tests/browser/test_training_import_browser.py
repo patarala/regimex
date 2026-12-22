@@ -229,23 +229,34 @@ def test_import_comparison_checks_validation_evidence_and_preserves_exact_settin
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
     first = imported_run()
+    first["training"].update(architecture_id="tcn", model_version_id="tcn-v1")
+    first["training"]["configuration"]["training_policy"] = {"seeds": [11, 23], "epochs": 1}
     second = deepcopy(first)
     second["run_id"] = RUN_ID
-    second["training"]["model_version_id"] = "forest-v2"
+    second["training"]["model_version_id"] = "tcn-v2"
     second["training"]["configuration"]["parameters"]["seed"] += 1
     second["output"]["validation_segment_macro_f1"] = 0.7
     api.run, api.runs = second, [first, second]
     page = browser.new_page()
     page.route(ORIGIN + "/**", api.dispatch)
     protocols: dict[str, str] = {}
+    reads: list[str] = []
 
     def score(route: Any) -> None:
         run = first if IMPORTED in route.request.url else second
+        reads.append(run["run_id"])
+        maximum = run["output"]["validation_segment_macro_f1"]
         route.fulfill(
             json={
                 **run["output"],
                 "model_version_id": run["training"]["model_version_id"],
                 "selection_protocol": protocols.get(run["run_id"]),
+                "repeat_summary": {
+                    "count": 2,
+                    "minimum": 0,
+                    "median": maximum / 2,
+                    "maximum": maximum,
+                },
             }
         )
 
@@ -254,6 +265,9 @@ def test_import_comparison_checks_validation_evidence_and_preserves_exact_settin
         page.goto(f"{ORIGIN}/training/compare?left={IMPORTED}&right={RUN_ID}")
         status = page.locator("#training-comparison-status")
         expect(status).to_contain_text("+0.0400")
+        ranges = page.get_by_role("row", name="per training seed")
+        expect(ranges).to_contain_text("median 0.3300")
+        assert sorted(reads) == sorted([IMPORTED, RUN_ID])
         expect(page.get_by_role("row", name="Status")).to_contain_text("Imported")
         expect(page.get_by_role("row", name="parameters.seed")).to_contain_text("9007199254740993")
         protocols[IMPORTED] = "equal-source-interval-f1/1.0"
@@ -264,6 +278,9 @@ def test_import_comparison_checks_validation_evidence_and_preserves_exact_settin
         page.evaluate("window.dispatchEvent(new Event('focus'))")
         expect(status).to_contain_text("Equal-source validation interval macro-F1")
         expect(status).to_contain_text("+0.0400")
+        expect(ranges).to_contain_text("Best equal-source validation interval macro-F1")
+        assert sorted(reads) == sorted([IMPORTED, RUN_ID] * 3)
+        assert not any(path.endswith("/metrics") for path in api.pages)
         first_evidence, second_evidence = (run["training"]["evidence"] for run in (first, second))
         second_evidence["split_manifest_sha256"] = "3" * 64
         page.evaluate("window.dispatchEvent(new Event('focus'))")

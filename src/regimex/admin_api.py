@@ -58,6 +58,7 @@ from regimex.admin_contracts import (
 from regimex.api_operations import OperationView, submission_source
 from regimex.api_pagination import Limit, Offset, Search
 from regimex.application.training_estimates import TrainingEstimates
+from regimex.application.training_metrics import RepeatSummary, repeat_summary
 from regimex.contracts import Identifier, StrictModel
 from regimex.data_catalog import (
     CURRENT_TRAINING_SEMANTICS,
@@ -527,12 +528,17 @@ class AdminRunPage(StrictModel):
     offset: int
 
 
+class TrainingMetricsView(TrainingMetrics):
+    repeat_summary: RepeatSummary | None = Field(default=None, exclude_if=lambda s: s is None)
+
+
 class TrainingValidationScore(StrictModel):
     selection_protocol: MixedSelectionProtocol | None = Field(
         default=None, exclude_if=lambda p: p is None
     )
     model_version_id: Identifier
     validation_segment_macro_f1: Annotated[float, Field(ge=0, le=1)]
+    repeat_summary: RepeatSummary | None = Field(default=None, exclude_if=lambda s: s is None)
 
 
 class TrainingArchiveUpdate(StrictModel):
@@ -1069,17 +1075,27 @@ def install_admin_routes(
     def rename_training_run(run_id: UUID, identity: Identity, edit: NameBody) -> TrainingRunName:
         return service.rename_training_run(identity, run_id, edit)
 
+    def completed_metrics(
+        identity: Principal, run_id: UUID
+    ) -> tuple[TrainingMetrics, RepeatSummary | None]:
+        metrics = service.training_metrics(identity, run_id)
+        summary = repeat_summary(metrics, read_run=lambda: service.get_run(identity, run_id))
+        return metrics, summary
+
     @app.get("/api/v1/training-runs/{run_id}/metrics")
-    def training_metrics(run_id: UUID, identity: Identity) -> TrainingMetrics:
-        return service.training_metrics(identity, run_id)
+    def training_metrics(run_id: UUID, identity: Identity) -> TrainingMetricsView:
+        metrics, summary = completed_metrics(identity, run_id)
+        # Share the already verified history without copying thousands of records.
+        return TrainingMetricsView.model_construct(**dict(metrics), repeat_summary=summary)
 
     @app.get("/api/v1/training-runs/{run_id}/validation-score")
     def training_validation_score(run_id: UUID, identity: Identity) -> TrainingValidationScore:
-        metrics = service.training_metrics(identity, run_id)
+        metrics, summary = completed_metrics(identity, run_id)
         return TrainingValidationScore(
             selection_protocol=metrics.selection_protocol,
             model_version_id=metrics.model_version_id,
             validation_segment_macro_f1=metrics.validation_segment_macro_f1,
+            repeat_summary=summary,
         )
 
     @app.get("/api/v1/training-runs/{run_id}/validation-comparison")
