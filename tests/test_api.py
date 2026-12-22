@@ -663,7 +663,9 @@ def test_models_and_architectures_enforce_role_and_publication_visibility(
     assert api.client.get("/api/v1/models", headers=api.headers()).json()["items"] == []
     assert (
         api.client.get(
-            f"/api/v1/models/{record.model_version_id}", headers=api.headers()
+            "/api/v1/model-versions/resolve",
+            params={"model_version_id": record.model_version_id},
+            headers=api.headers(),
         ).status_code
         == 404
     )
@@ -691,7 +693,7 @@ def test_model_lookup_preserves_opaque_versions_and_publication_visibility(
     admin = api.repository.authenticate(api.tokens["admin"])
     path = "/api/v1/model-versions/resolve"
     previous = None
-    for version in ("/", "..", "desk/東京 + 1", "publish"):
+    for version in ("/", "..", "desk/東京 + 1", "x%2F?#&=y", "publish"):
         register_metadata(api, version)
         query = {"model_version_id": version}
         assert api.client.get(path, params=query, headers=api.headers()).status_code == 404
@@ -700,8 +702,8 @@ def test_model_lookup_preserves_opaque_versions_and_publication_visibility(
         api.repository.activate_model(admin, version, expected_previous=previous)
         assert api.client.get(path, params=query, headers=api.headers()).json() == candidate.json()
         previous = version
-    for legacy_path in ("/api/v1/models/active", "/api/v1/models/publish"):
-        assert api.client.get(legacy_path, headers=api.headers()).json() == candidate.json()
+    active = api.client.get(path, params={"model_version_id": "active"}, headers=api.headers())
+    assert active.status_code == 200 and active.json() == candidate.json()
     missing = api.client.get(
         path, params={"model_version_id": "missing/model"}, headers=api.headers()
     )

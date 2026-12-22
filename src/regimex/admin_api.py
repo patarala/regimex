@@ -1027,11 +1027,6 @@ def install_admin_routes(
         status_code=202,
         openapi_extra=json_body_schema(PublicationRequest),
     )
-    @app.post(
-        "/api/v1/models/{model_version_id}/publish",
-        status_code=202,
-        openapi_extra=json_body_schema(PublicationRequest),
-    )
     def publish(
         model_version_id: ImmutableModelVersion,
         identity: Identity,
