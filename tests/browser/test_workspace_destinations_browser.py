@@ -207,9 +207,6 @@ def test_touch_menu_keeps_the_keyboard_closed_and_preserves_a_draft(browser: Any
 
 def test_user_destinations_and_escape_restore_the_starting_point(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
-    api = TrainingAPI(role="user")
-    page = browser.new_page()
-    page.route(ORIGIN + "/**", api.dispatch)
     experiment = {
         "snapshot_id": RUN_ID,
         "run_id": "morning",
@@ -219,11 +216,13 @@ def test_user_destinations_and_escape_restore_the_starting_point(browser: Any) -
         "analysis_count": 0,
         "matching_analysis_count": 0,
     }
-    page.route("**/experiments?*", lambda r: r.fulfill(json={"items": [experiment]}))
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", TrainingAPI(role="user", experiments=[experiment]).dispatch)
     try:
         page.goto(ORIGIN)
         search = page.get_by_role("searchbox", name="Search experiments")
         expect(search).to_be_visible()
+        expect(page.get_by_text("Morning session", exact=True)).to_be_visible()
         start = page.get_by_role("heading", name="Analyses")
         start.focus()
         page.keyboard.press("Meta+k")
