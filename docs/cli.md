@@ -50,7 +50,9 @@ To use the predictions in another program or a multi-experiment report, choose
 later using the analysis ID printed by the command. Before saving JSON, the CLI
 checks the result version and compares the source run, snapshot and model with
 the job. It verifies the inference settings against the pinned policy digest
-and checks the instruments and step count when the snapshot records them.
+and checks the instruments and step count against the successful status.
+Both download formats require that status to include the complete grid.
+If an older server omits it, upgrade the API and resume with `--analysis-id`.
 With `--input`, the CLI also checks the full source identity, instrument
 definitions, time grid, interval availability and statistics against the
 uploaded export. HTML downloads must identify the requested report attachment

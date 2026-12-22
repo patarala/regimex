@@ -106,6 +106,13 @@ again, submit the same snapshot ID with a new idempotency key. Choose a publishe
 model version to pin it explicitly or use `"active"` for the version active at
 acceptance.
 
+When `result_available` is true, the individual status and a replayed submission
+include `instrument_ids` in input order and `step_count`. The workspace uses
+these fields to display the summary without downloading the predictions.
+For older snapshots, history and jobs without results can return an empty list
+and a null count. Open the individual analysis for the verified grid. An
+unverifiable saved result cannot supply missing metadata and returns HTTP 409.
+
 | Request | Result |
 | --- | --- |
 | `POST /validate` with export JSON | Validates without storing or running a model |

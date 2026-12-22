@@ -53,6 +53,8 @@ class _Analysis(BaseModel):
             raise ValueError("The operation must belong to the analysis.")
         if self.job.state != "succeeded" and (self.report_available or self.result_available):
             raise ValueError("The service advertised output before the analysis succeeded.")
+        if (self.result_available or self.report_available) and self.step_count is None:
+            raise ValueError("Saved analyses require the complete snapshot grid.")
         if bool(self.instrument_ids) != (self.step_count is not None) or len(
             set(self.instrument_ids)
         ) != len(self.instrument_ids):
@@ -110,22 +112,17 @@ async def _submit(
     if model_version != "active" and analysis.job.model.model_version_id != model_version:
         raise ValueError("The service accepted a different model version.")
     analysis.check_snapshot_metadata(export.source, export.instruments, export.time_grid.step_count)
-    if not analysis.instrument_ids:
-        analysis = analysis.model_copy(
-            update={
-                "instrument_ids": tuple(item.instrument_id for item in export.instruments),
-                "step_count": export.time_grid.step_count,
-            }
-        )
     return analysis, export
 
 
 async def _wait_for_success(
-    client: httpx2.AsyncClient, analysis_id: UUID, status: _Analysis | None
+    client: httpx2.AsyncClient,
+    analysis_id: UUID,
+    status: _Analysis | None,
+    expected_grid: tuple[tuple[str, ...], int] | None,
 ) -> _Analysis:
     path = f"analyses/{analysis_id}"
     receipt = status
-    known_grid = None
     while True:
         if status is None:
             status = _Analysis.model_validate_json(await request(client, path))
@@ -141,18 +138,12 @@ async def _wait_for_success(
             or status.job.operation_id != receipt.job.operation_id
         ):
             raise ValueError("The analysis job, snapshot or model changed while waiting.")
-        # Older API replicas can omit the grid. Pin the first grid supplied by
-        # any replica and carry it into the download if the last receipt omits it.
-        if status.instrument_ids:
+        if status.step_count is not None:
             grid = (status.instrument_ids, status.step_count)
-            if known_grid is not None and grid != known_grid:
+            if expected_grid is not None and grid != expected_grid:
                 raise ValueError("The analysis snapshot grid changed while waiting.")
-            known_grid = grid
+            expected_grid = grid
         if status.job.state == "succeeded":
-            if known_grid is not None and not status.instrument_ids:
-                status = status.model_copy(
-                    update={"instrument_ids": known_grid[0], "step_count": known_grid[1]}
-                )
             return status
         if status.job.state == "failed":
             failure = status.job.failure
@@ -255,10 +246,15 @@ async def analyze(
         output.parent.mkdir(parents=True, exist_ok=True)
         status = None
         submitted = None
+        expected_grid = None
         if input_path is not None:
             key = idempotency_key or uuid4()
             progress(f"Idempotency key: {key}")
             status, submitted = await _submit(client, input_path, model_version or "active", key)
+            expected_grid = (
+                tuple(item.instrument_id for item in submitted.instruments),
+                submitted.time_grid.step_count,
+            )
             # Only JSON verification needs the original observations after submission.
             if output_format == "html":
                 submitted = None
@@ -266,5 +262,5 @@ async def analyze(
         progress(f"Analysis ID: {analysis_id}")
         assert analysis_id is not None
         progress(f"Open in browser: {client.base_url.join(f'/?analysis={analysis_id}')}")
-        completed = await _wait_for_success(client, analysis_id, status)
+        completed = await _wait_for_success(client, analysis_id, status, expected_grid)
         await _save_download(client, completed, output_format, submitted, output)

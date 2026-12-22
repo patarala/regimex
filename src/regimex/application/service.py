@@ -118,11 +118,14 @@ class _ResultIdentity:
     def from_document(cls, payload: bytes) -> _ResultIdentity:
         try:
             result = AnalysisResult.model_validate_json(payload)
-        except ValidationError:
-            document = json.loads(payload)
+        except ValidationError as exc:
+            try:
+                document = json.loads(payload)
+            except ValueError, RecursionError:
+                raise ObjectIntegrityError("invalid analysis result document") from exc
             if not isinstance(document, dict) or document.get("result_version") != "2.0":
                 raise UnsupportedContract() from None
-            raise
+            raise ObjectIntegrityError("invalid analysis result document") from exc
         if not result.matches_inference_policy():
             raise ObjectIntegrityError("analysis result identity differs from its resource")
         return cls(
@@ -133,6 +136,13 @@ class _ResultIdentity:
             result.time_grid.step_count,
             tuple(item.instrument_id for item in result.instruments),
             result.source,
+        )
+
+    def with_grid(self, summary: AnalysisSummary) -> AnalysisSummary:
+        if summary.step_count is not None:
+            return summary
+        return summary.model_copy(
+            update={"instrument_ids": self.instrument_ids, "step_count": self.step_count}
         )
 
     def verify_resource(self, analysis_id: UUID, summary: AnalysisSummary) -> None:
@@ -452,13 +462,8 @@ class AnalysisService:
         launch_source: LaunchSource | None = None,
         retry_of: UUID | None = None,
     ) -> AnalysisRecord:
-        receipt = self.accept_analysis(
-            principal,
-            snapshot_id,
-            model_version_id=model_version_id,
-            idempotency_key=idempotency_key,
-            launch_source=launch_source,
-            retry_of=retry_of,
+        receipt = self._accept_analysis(
+            principal, snapshot_id, model_version_id, idempotency_key, launch_source, retry_of
         )
         return self.repository.record_for_receipt(principal, receipt)
 
@@ -471,6 +476,20 @@ class AnalysisService:
         idempotency_key: str,
         launch_source: LaunchSource | None = None,
         retry_of: UUID | None = None,
+    ) -> AnalysisSummary:
+        summary = self._accept_analysis(
+            principal, snapshot_id, model_version_id, idempotency_key, launch_source, retry_of
+        )
+        return self._with_result_grid(principal, summary)
+
+    def _accept_analysis(
+        self,
+        principal: Principal,
+        snapshot_id: UUID,
+        model_version_id: str,
+        idempotency_key: str,
+        launch_source: LaunchSource | None,
+        retry_of: UUID | None,
     ) -> AnalysisSummary:
         # Hash the requested alias, not today's active resolution: a replay must
         # retain the immutable model selected by the first accepted request.
@@ -501,7 +520,18 @@ class AnalysisService:
         return self.repository.get_analysis(principal, analysis_id)
 
     def get_analysis_summary(self, principal: Principal, analysis_id: UUID) -> AnalysisSummary:
-        return self.repository.get_analysis_summary(principal, analysis_id)
+        summary = self.repository.get_analysis_summary(principal, analysis_id)
+        return self._with_result_grid(principal, summary)
+
+    def _with_result_grid(self, principal: Principal, summary: AnalysisSummary) -> AnalysisSummary:
+        # Only individual successful receipts for snapshots saved before grid
+        # metadata was recorded need the result. Never rewrite a saved snapshot.
+        if summary.step_count is not None or not summary.result_available:
+            return summary
+        identity = self._cached_result_identity(summary.analysis_id, summary)
+        if identity is None:
+            identity = self._verified_result(principal, summary.analysis_id, expected=summary)[1]
+        return identity.with_grid(summary)
 
     def list_analysis_summaries(
         self,
@@ -519,8 +549,8 @@ class AnalysisService:
 
     def compare_analyses(self, principal: Principal, first_id: UUID, second_id: UUID) -> bytes:
         # Authorize both resources before loading input or exposing pair compatibility.
-        first = self.get_analysis_summary(principal, first_id)
-        second = self.get_analysis_summary(principal, second_id)
+        first = self.repository.get_analysis_summary(principal, first_id)
+        second = self.repository.get_analysis_summary(principal, second_id)
         if first_id == second_id:
             raise Conflict("Choose two different analyses to compare.")
         if first.snapshot_id != second.snapshot_id:
@@ -569,10 +599,9 @@ class AnalysisService:
     ) -> ExperimentName:
         return HistoryRepository(self.repository).rename(principal, snapshot_id, update)
 
-    def _verified_result(
-        self, principal: Principal, analysis_id: UUID
-    ) -> tuple[bytes, SourceIdentity]:
-        summary, payload = self.repository.result_document(principal, analysis_id)
+    def _cached_result_identity(
+        self, analysis_id: UUID, summary: AnalysisSummary
+    ) -> _ResultIdentity | None:
         digest = summary.operation.result_sha256
         if digest is None:
             raise ObjectIntegrityError("analysis result has no committed digest")
@@ -580,14 +609,28 @@ class AnalysisService:
             identity = self._result_identities.get(digest)
             if identity is not None:
                 self._result_identities.move_to_end(digest)
-        if identity is None:
-            identity = _ResultIdentity.from_document(payload)
-            with self._result_cache_lock:
-                self._result_identities[digest] = identity
-                if len(self._result_identities) > 128:
-                    self._result_identities.popitem(last=False)
+        if identity is not None:
+            identity.verify_resource(analysis_id, summary)
+        return identity
+
+    def _verified_result(
+        self, principal: Principal, analysis_id: UUID, *, expected: AnalysisSummary | None = None
+    ) -> tuple[bytes, _ResultIdentity]:
+        summary, payload = self.repository.result_document(principal, analysis_id)
+        if expected is not None and summary != expected:
+            raise ObjectIntegrityError("analysis metadata changed while reading its result")
+        identity = self._cached_result_identity(analysis_id, summary)
+        if identity is not None:
+            return payload, identity
+        identity = _ResultIdentity.from_document(payload)
         identity.verify_resource(analysis_id, summary)
-        return payload, identity.source
+        digest = summary.operation.result_sha256
+        assert digest is not None
+        with self._result_cache_lock:
+            self._result_identities[digest] = identity
+            if len(self._result_identities) > 128:
+                self._result_identities.popitem(last=False)
+        return payload, identity
 
     def get_result(self, principal: Principal, analysis_id: UUID) -> dict[str, JsonValue]:
         return cast(dict[str, JsonValue], json.loads(self.read_result(principal, analysis_id)))
@@ -629,8 +672,8 @@ class AnalysisService:
             raise Conflict("The analysis has no committed successful report.")
         if report is None:
             raise NotFound("This saved analysis has no available offline report.")
-        source = self._verified_result(principal, analysis_id)[1]
-        return self._read_report_file(report, source)
+        identity = self._verified_result(principal, analysis_id, expected=summary)[1]
+        return self._read_report_file(report, identity.source)
 
     def _read_report_file(self, report: AnalysisReportRecord, source: SourceIdentity) -> bytes:
         if report.source != source:
@@ -641,19 +684,29 @@ class AnalysisService:
 
     def delivery_documents(
         self, principal: Principal, analysis_id: UUID, *, include_report: bool
-    ) -> Iterator[tuple[str, bytes]]:
-        payload, source = self._verified_result(principal, analysis_id)
-        yield "result.json", payload
-        del payload
+    ) -> tuple[AnalysisSummary, Iterator[tuple[str, bytes]]]:
         if include_report:
-            report = self.get_report_metadata(principal, analysis_id)
-            if report is None:
-                raise ServiceError(
-                    "report_unavailable",
-                    "This saved analysis has no available offline report.",
-                    404,
-                )
-            yield "report.html", self._read_report_file(report, source)
+            summary, report = self._report_with_summary(principal, analysis_id)
+        else:
+            summary = self.repository.get_analysis_summary(principal, analysis_id)
+            report = None
+        if summary.operation.state != "succeeded" or not summary.result_available:
+            raise ServiceError(
+                "result_pending", "The analysis has no committed successful result.", 409
+            )
+        if include_report and report is None:
+            raise ServiceError(
+                "report_unavailable", "This saved analysis has no available offline report.", 404
+            )
+        payload, identity = self._verified_result(principal, analysis_id, expected=summary)
+
+        def documents(result: bytes) -> Iterator[tuple[str, bytes]]:
+            yield "result.json", result
+            del result
+            if report is not None:
+                yield "report.html", self._read_report_file(report, identity.source)
+
+        return identity.with_grid(summary), documents(payload)
 
     def get_operation(self, principal: Principal, operation_id: UUID) -> Operation:
         return self.repository.get_operation(principal, operation_id)

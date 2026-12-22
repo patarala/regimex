@@ -90,9 +90,9 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
       try {
         return (await snapshot)?.[name];
       } catch (error) {
-        // A rolling upgrade can still route a request to an older API. Read
-        // panels in order there, and never multiply a capacity or auth error.
-        if (error.status !== 404 && error.status !== 500) throw error;
+        // Only a missing route signals an older API. Retrying a failed
+        // snapshot as four reads would amplify a service outage.
+        if (error.status !== 404) throw error;
         const next = fallback.then(() => {
           if (initialRead !== epoch) throw error;
           if (!isOpen()) {
