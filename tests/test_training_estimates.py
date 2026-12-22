@@ -45,6 +45,13 @@ def test_workers_can_upgrade_without_the_api(spec: TrainingSpec) -> None:
     assert both.other_worker_builds == estimate.other_worker_builds
 
 
+def test_post_fit_timing_does_not_change_the_fit_estimate(spec: TrainingSpec) -> None:
+    timed = spec.model_copy(update={"measure_warm_inference": True})
+    history = [completed(spec, spec.build_id, 6), completed(timed, spec.build_id, 8)]
+    estimate = estimate_fits((spec, timed), history)
+    assert estimate.items == (FitEstimate.from_samples([6, 8]),) * 2
+
+
 def test_other_builds_need_comparable_uninterrupted_fits(spec: TrainingSpec) -> None:
     repeat = spec.model_copy(update={"policy": spec.policy.model_copy(update={"seeds": (1, 2)})})
     shorter = spec.model_copy(update={"policy": spec.policy.model_copy(update={"seeds": (1,)})})

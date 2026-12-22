@@ -384,7 +384,7 @@ def test_openapi_describes_real_json_requests_and_resolves_component_references(
 
     schema = boundary_client.get("/openapi.json").json()
     assert schema["info"]["x-regimex-version"] == __version__
-    assert schema["info"]["version"] == "1.3"
+    assert schema["info"]["version"] == "1.4"
     assert schema["paths"]["/api/v1/snapshots"]["post"]["requestBody"]["required"] is True
     assert schema["paths"]["/api/v1/analyses"]["post"]["security"] == [{"HTTPBearer": []}]
     for resource, method in (("snapshots", "post"), ("validate", "post"), ("models", "get")):

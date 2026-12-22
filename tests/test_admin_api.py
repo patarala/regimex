@@ -82,7 +82,6 @@ def test_training_intake_and_queue_roundtrip_keep_budget_type(fixed: bool) -> No
 
 def test_optional_timing_preserves_old_retry_and_worker_payloads_when_disabled() -> None:
     from regimex.application.training_candidate import TrainingRequest
-    from regimex.application.training_estimates import _workload
 
     body = {
         "dataset_id": "development",
@@ -111,7 +110,6 @@ def test_optional_timing_preserves_old_retry_and_worker_payloads_when_disabled()
     worker = TrainingRequest.for_worker(saved, "run")
     assert worker.measure_warm_inference
     assert worker.verification_runtime.model_cache_budget_bytes == 9007199254740993
-    assert _workload(saved, "worker") == _workload(old, "worker")
 
 
 def test_reference_retries_preserve_published_hashes_and_explicit_profile_fields() -> None:
