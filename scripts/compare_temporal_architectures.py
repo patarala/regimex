@@ -32,13 +32,8 @@ from regimex.application.training import (
     reference_intervals,
 )
 from regimex.backends.baseline import BaselineBackend
-from regimex.backends.tcn import (
-    FEATURE_VERSION,
-    LEGACY_FEATURE_VERSION,
-    PREVIOUS_FEATURE_VERSION,
-    fit_preprocessing,
-    prepare_observations,
-)
+from regimex.backends.tcn import fit_preprocessing, prepare_observations
+from regimex.backends.tcn_layout import TemporalLayout
 from regimex.contracts import Count, Seed
 from regimex.data_catalog import ReferencePartition, content_hash
 from regimex.evaluation import (
@@ -337,7 +332,7 @@ def fit(output, development):
             "plan": reservation["plan"],
             "holdout": reservation["dataset_sha256"],
             "preprocessing": sha256(dest / "preprocessing.npz"),
-            "feature_version": FEATURE_VERSION,
+            "feature_version": pre.layout.version(side_slopes=False),
             "reservation": sha256(output / "reservation.json"),
             "candidates": {},
         }
@@ -425,18 +420,14 @@ def score(output, development):
         or sha256(dest / "preprocessing.npz") != freeze["preprocessing"]
     ):
         raise ValueError("Frozen comparison inputs changed")
-    feature_version = freeze.get("feature_version", LEGACY_FEATURE_VERSION)
-    if feature_version not in (LEGACY_FEATURE_VERSION, PREVIOUS_FEATURE_VERSION, FEATURE_VERSION):
-        raise ValueError("Unrecognized TCN feature version in the frozen comparison")
+    layout = (
+        TemporalLayout.from_version(freeze["feature_version"], side_slopes=False)
+        if "feature_version" in freeze
+        else TemporalLayout.PREFIX_MOMENTS
+    )
     configure_torch_threads(RUNTIME.threads)
     with np.load(dest / "preprocessing.npz", allow_pickle=False) as arrays:
-        pre = TemporalPreprocessor(
-            arrays["fill"],
-            arrays["mean"],
-            arrays["scale"],
-            legacy_regression=feature_version == LEGACY_FEATURE_VERSION,
-            legacy_prices=feature_version != FEATURE_VERSION,
-        )
+        pre = TemporalPreprocessor(arrays["fill"], arrays["mean"], arrays["scale"], layout=layout)
     models = {}
     for candidate in CANDIDATES:
         path = dest / (candidate.name + ".npz")

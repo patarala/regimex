@@ -122,7 +122,7 @@ def load_predictors(output: Path, populations: Path):
 
 
 def check_preprocessing(control: TCNPredictor, fitted: TCNPredictor) -> None:
-    for key in ("legacy_prices", "legacy_regression", "fill", "mean", "scale"):
+    for key in ("layout", "fill", "mean", "scale"):
         np.testing.assert_array_equal(
             getattr(control.preprocessor, key), getattr(fitted.preprocessor, key)
         )
@@ -164,8 +164,7 @@ def fit(output: Path, populations: Path) -> None:
                 analysis=PROFILE,
                 runtime=TRAIN_RUNTIME,
                 evaluator=validation,
-                legacy_regression=control.preprocessor.legacy_regression,
-                legacy_prices=control.preprocessor.legacy_prices,
+                layout=control.preprocessor.layout,
             )
             fitted = result.predictor
             check_preprocessing(control, fitted)

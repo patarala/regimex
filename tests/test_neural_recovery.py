@@ -161,6 +161,7 @@ def test_tcn_retry_restarts_when_only_the_price_transform_changes(fixed_updates:
     from test_tcn_backend import inputs
 
     from regimex.backends.tcn import TCNBackend
+    from regimex.backends.tcn_layout import TemporalLayout
     from regimex.model_contracts import FitResult, TrainingInputs
 
     state = MemoryCheckpoint(stop_at=1)
@@ -176,7 +177,7 @@ def test_tcn_retry_restarts_when_only_the_price_transform_changes(fixed_updates:
         else TrainingPolicy(optimizer="adamw", epochs=2, seeds=(11,))
     )
 
-    def run(*, legacy: bool) -> FitResult:
+    def run(layout: TemporalLayout, score: float) -> FitResult:
         return TCNBackend().fit(
             train,
             validation,
@@ -184,14 +185,14 @@ def test_tcn_retry_restarts_when_only_the_price_transform_changes(fixed_updates:
             policy=policy,
             analysis=AnalysisConfig(),
             runtime=TrainingRuntime(threads=1),
-            legacy_prices=legacy,
-            evaluator=lambda _: 0.9 if legacy else 0.5,
+            layout=layout,
+            evaluator=lambda _: score,
         )
 
     with pytest.raises(WorkerExit):
-        run(legacy=True)
+        run(TemporalLayout.CENTERED_REGRESSION, 0.9)
     assert state.data is not None
-    actual = run(legacy=False)
+    actual = run(TemporalLayout.STABLE_LOG_RATIOS, 0.5)
     assert state.restored_steps == 0
     assert [row["validation_segment_macro_f1"] for row in actual.history] == [0.5, 0.5]
 

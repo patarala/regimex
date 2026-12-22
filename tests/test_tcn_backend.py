@@ -18,11 +18,11 @@ torch = pytest.importorskip("torch")
 
 from torch import nn
 
-from regimex.backends.tcn import TCNBackend, TCNPredictor
-from regimex.backends.tcn_layout import feature_names, trainable_parameter_count
+from regimex.backends.tcn import TCNBackend, TCNPredictor, fit_preprocessing, prepare_observations
+from regimex.backends.tcn_layout import TemporalLayout, feature_names, trainable_parameter_count
 from regimex.directions import AnalysisConfig
 from regimex.exports import ExportInstrument, ExportObservation, InstrumentUnits, ModelTimeGrid
-from regimex.features import FloatArray, compute_features
+from regimex.features import FloatArray, compute_features, log_price_channels
 from regimex.model_bundles import ModelBundle, ReferenceIdentity, TrainingEvidence
 from regimex.model_contracts import BundleProvenance, FitResult, ObservationInputs, TrainingInputs
 from regimex.model_registry import (
@@ -151,8 +151,7 @@ def fit(
     *,
     analysis: AnalysisConfig | None = None,
     side_slopes: bool = False,
-    legacy_regression: bool = False,
-    legacy_prices: bool = False,
+    layout: TemporalLayout = TemporalLayout.STABLE_LOG_RATIOS,
     fit_policy: TrainingPolicy | FixedUpdatePolicy | None = None,
 ) -> tuple[TCNBackend, FitResult, ObservationInputs]:
     backend = TCNBackend()
@@ -167,8 +166,7 @@ def fit(
         analysis=analysis or AnalysisConfig(min_duration=4),
         runtime=TrainingRuntime(threads=1),
         evaluator=lambda probabilities: float(probabilities[:, 0].mean()),
-        legacy_regression=legacy_regression,
-        legacy_prices=legacy_prices,
+        layout=layout,
     )
     return backend, fitted, validation
 
@@ -275,21 +273,53 @@ def test_backend_matches_scientific_fit_and_training_only_preprocessing() -> Non
     np.testing.assert_array_equal(predictor.preprocessor.mean, old_mean)
 
 
+_LAYOUTS = (
+    (0, TemporalLayout.PREFIX_MOMENTS),
+    (1, TemporalLayout.CENTERED_REGRESSION),
+    (2, TemporalLayout.STABLE_LOG_RATIOS),
+)
+
+
 @pytest.mark.parametrize("side_slopes", [False, True])
-@pytest.mark.parametrize("minor", [0, 1, 2])
+@pytest.mark.parametrize(("minor", "layout"), _LAYOUTS)
+def test_fitted_layout_replays_the_original_price_and_regression_rules(
+    minor: int, layout: TemporalLayout, side_slopes: bool
+) -> None:
+    data = inputs("drift", (64,))
+    rows = tuple(
+        row.model_copy(update={"last_price": 100 * (1 + 1e-14 * row.step)})
+        if row.last_price is not None
+        else row
+        for row in data.observations[0]
+    )
+    data = replace(data, observations=(rows,))
+    expected = temporal_price_features(
+        log_price_channels(rows, legacy_prices=minor < 2),
+        side_slopes=side_slopes,
+        legacy_regression=minor == 0,
+    )
+    pre, training = fit_preprocessing(data, side_slopes=side_slopes, layout=layout)
+    assert pre.layout is layout
+    np.testing.assert_array_equal(training.values, pre.transform(expected))
+    replay = prepare_observations(data, pre, side_slopes=side_slopes)
+    np.testing.assert_array_equal(replay.values, training.values)
+
+
+def test_layout_rejects_unknown_versions() -> None:
+    with pytest.raises(ValueError, match="feature version"):
+        TemporalLayout.from_version("temporal-price-shape/1.3", side_slopes=False)
+
+
+@pytest.mark.parametrize("side_slopes", [False, True])
+@pytest.mark.parametrize(("minor", "layout"), _LAYOUTS)
 @pytest.mark.parametrize("fixed", [False, True])
 def test_feature_layout_is_bound_to_the_manifest(
-    tmp_path: Path, side_slopes: bool, minor: int, fixed: bool
+    tmp_path: Path, side_slopes: bool, minor: int, layout: TemporalLayout, fixed: bool
 ) -> None:
     settings = (
         FixedUpdatePolicy(seeds=(11, 23), updates=1, validation_updates=(1,)) if fixed else policy()
     )
-    backend, result, observations = fit(
-        side_slopes=side_slopes,
-        legacy_regression=minor == 0,
-        legacy_prices=minor < 2,
-        fit_policy=settings,
-    )
+    backend, result, observations = fit(side_slopes=side_slopes, layout=layout, fit_policy=settings)
     path = tmp_path / "model"
     sha = backend.write_bundle(
         result, path, provenance=provenance(result), analysis=result.predictor.analysis
@@ -306,8 +336,7 @@ def test_feature_layout_is_bound_to_the_manifest(
         write_json(config_path, config)
         sha = rehash(path)
     restored = backend.load_bundle(path, manifest_sha256=sha, runtime=InferenceRuntime(threads=1))
-    assert restored.preprocessor.legacy_regression == (minor == 0)
-    assert restored.preprocessor.legacy_prices == (minor < 2)
+    assert restored.preprocessor.layout is layout
     np.testing.assert_array_equal(
         restored.predict(observations, runtime=InferenceRuntime(threads=1)), expected
     )

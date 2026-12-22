@@ -481,12 +481,13 @@ def test_probability_scores_reject_unusable_evidence(invalid: str) -> None:
 def test_policy_comparison_requires_same_feature_extraction() -> None:
     import numpy as np
 
+    from regimex.backends.tcn_layout import TemporalLayout
+    from regimex.temporal import TemporalPreprocessor
+
     mod = import_module("fit_pause_targets")
     values = np.array([1.0, 0.4])
-    left = SimpleNamespace(
-        legacy_prices=False, legacy_regression=False, mean=values, scale=values, fill=values
-    )
-    right = SimpleNamespace(**(vars(left) | {"legacy_prices": True}))
+    left = TemporalPreprocessor(values, values, values)
+    right = TemporalPreprocessor(values, values, values, layout=TemporalLayout.CENTERED_REGRESSION)
     with pytest.raises(AssertionError):
         mod.check_preprocessing(
             SimpleNamespace(preprocessor=left), SimpleNamespace(preprocessor=right)

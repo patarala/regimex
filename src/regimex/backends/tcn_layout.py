@@ -1,7 +1,8 @@
 """Feature and tensor layout shared by the TCN codec and architecture catalog."""
 
+from enum import Enum
 from math import prod
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Self
 
 from regimex.directions import DIRECTION_NAMES
 
@@ -31,6 +32,29 @@ TEMPORAL_NAMES = (
     *TEMPORAL_NUMERIC_NAMES,
     *(f"{name}_missing" for name in TEMPORAL_NUMERIC_NAMES),
 )
+
+
+class TemporalLayout(Enum):
+    """Price and regression rules shared by the standard and side-slope channels."""
+
+    PREFIX_MOMENTS = ("temporal-price-shape/1.0", "temporal-price-shape/2.0")
+    CENTERED_REGRESSION = ("temporal-price-shape/1.1", "temporal-price-shape/2.1")
+    STABLE_LOG_RATIOS = ("temporal-price-shape/1.2", "temporal-price-shape/2.2")
+
+    def version(self, *, side_slopes: bool) -> str:
+        standard, extended = self.value
+        return extended if side_slopes else standard
+
+    @classmethod
+    def from_version(cls, version: str, *, side_slopes: bool) -> Self:
+        for layout in cls:
+            if layout.version(side_slopes=side_slopes) == version:
+                return layout
+        raise ValueError("TCN bundle configuration and manifest disagree on the feature version")
+
+    @property
+    def uses_log_differences(self) -> bool:
+        return self in (self.PREFIX_MOMENTS, self.CENTERED_REGRESSION)
 
 
 def feature_names(side_slopes: bool) -> tuple[str, ...]:
