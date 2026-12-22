@@ -1,5 +1,6 @@
 import {$, element, option} from "./ui.js";
 import {svgNode} from "./training-elements.js";
+import {repeatLabel, repeatSummary} from "./training-repeats.js";
 
 const decimal = new Intl.NumberFormat(undefined, {maximumSignificantDigits: 5});
 const scientific = new Intl.NumberFormat(undefined, {notation: "scientific", maximumSignificantDigits: 3});
@@ -525,6 +526,9 @@ export function createTrainingMetrics() {
         (result?.mixed_validation || result?.direction_quality?.validation_aggregation)
           ? " equal-source validation interval macro-F1" : " validation interval macro-F1");
       if (selection) score.append(" ", element("span", "· " + selection));
+      const repeats = repeatSummary(result, policy, architecture);
+      if (repeats) score.append(element("small", "Best checkpoint per training seed · " +
+        repeatLabel(repeats), "metric-sampling"));
       if (historyData?.fits?.length === 1 && Number.isFinite(fit?.validation_interval_agreement)) {
         score.append(" · " + format(fit.validation_interval_agreement) + " validation interval agreement");
       }

@@ -4,6 +4,7 @@ import {setText} from "./training-elements.js";
 import {finished} from "./training-archive.js";
 import {isTransientRequestError} from "./request-retry.js";
 import {architectureName} from "./training-architectures.js";
+import {hasTrainingRepeats, repeatLabel, repeatSummary, scoreLabels} from "./training-repeats.js";
 import {differentSettings} from "./training-json.js";
 import {isImported, versionFacts} from "./training-import.js";
 import {shortRecordId} from "./record-id.js";
@@ -140,12 +141,8 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
           ? null : duration(r.statistics[key]))),
     ];
     if (view.scores) {
-      const [left, right] = view.scores;
-      const rounded = view.scores.map(value => {
-        const label = value.toFixed(4);
-        return (value > 0 && label === "0.0000") || (value < 1 && label === "1.0000") ? String(value) : label;
-      });
-      rows.unshift([scoreLabel(view, runs), ...(left !== right && rounded[0] === rounded[1] ? view.scores.map(String) : rounded)]);
+      if (view.repeats) rows.unshift(view.repeats);
+      rows.unshift([scoreLabel(view, runs), ...scoreLabels(view.scores)]);
     }
     if (!view.overview) {
       const headings = runHeadings(runs);
@@ -198,15 +195,61 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
   }
 
   function clearEvidence(view) {
-    view.scores = view.pair = view.protocols = null;
+    view.scores = view.pair = view.protocols = view.repeats = null;
     view.review?.dispose();
     view.review = null;
+  }
+
+  async function showRepeats(view, runs, signal) {
+    // Paired evaluations can agree on a population even when the checkpoint searches did not.
+    if (!sameValidation(runs[0].training, runs[1].training)) return;
+    const protocols = view.protocols ?? runs.map(run => run.training.selection_protocol ?? null);
+    if (protocols[0] !== protocols[1]) return;
+    view.readingHistory = true;
+    const summaries = await Promise.all(runs.map(async (run, i) => {
+      const spec = run.training;
+      const policy = isImported(run) ? spec.configuration?.training_policy : spec.policy;
+      if (!hasTrainingRepeats(policy, spec.architecture_id)) return null;
+      const saved = view.repeatCache[i];
+      if (saved && saved.model === spec.model_version_id) return saved;
+      const path = "/api/v1/training-runs/" + encodeURIComponent(run.run_id) + "/metrics";
+      let metrics;
+      try {
+        metrics = await session.json(path, {signal});
+      } catch (error) {
+        if ([401, 403, 404].includes(error.status) || error.invalidSession) throw error;
+        // A missing history must not replace the independently verified comparison.
+        return null;
+      }
+      const selected = view.pair.status === "available"
+        ? run.output?.validation_segment_macro_f1 ?? spec.evidence?.validation_segment_macro_f1 : view.scores[i];
+      if (signal.aborted || !metrics?.model_version_id || metrics.model_version_id !== spec.model_version_id ||
+          (selected != null && selected !== metrics.validation_segment_macro_f1)) return null;
+      const equalSource = Boolean(metrics.mixed_validation || metrics.direction_quality?.validation_aggregation);
+      if ((!isImported(run) || view.protocols) && equalSource !== Boolean(protocols[i])) return null;
+      const summary = repeatSummary(metrics, policy, spec.architecture_id);
+      if (!summary) return null;
+      const entry = {model: spec.model_version_id, equalSource, label: repeatLabel(summary)};
+      // Imports can gain selection evidence on a later refresh. Never retain the full histories.
+      if (!isImported(run)) view.repeatCache[i] = entry;
+      return entry;
+    }));
+    if (current !== view || signal.aborted || document.hidden) return;
+    const first = summaries.find(Boolean);
+    if (first && summaries.every(item => !item || item.equalSource === first.equalSource)) {
+      const label = first.equalSource ? "Best equal-source validation interval macro-F1" : "Best validation interval macro-F1";
+      view.repeats = [label + " per training seed", ...summaries.map(item => item?.label)];
+      render(view, runs);
+    }
   }
 
   async function refresh(poll = false) {
     clearTimeout(timer);
     const view = current;
-    if (!view || view.request || document.hidden) return;
+    if (!view || document.hidden || (view.request && !view.readingHistory)) return;
+    // A slow optional history must not block a refresh of the comparison itself.
+    view.request?.abort();
+    view.readingHistory = false;
     const request = new AbortController();
     view.request = request;
     const timeout = setTimeout(() => request.abort(), 30000);
@@ -234,6 +277,7 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
         view.pair = pair;
         view.retryDelay = pollInterval;
         if (view.pair.status === "available") {
+          view.protocols = view.repeats = null;
           view.scores = view.pair.scores;
           render(view, runs);
           setText(status, pairedSummary(view, runs));
@@ -241,6 +285,7 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
             view.review = pairedReview(session, view.pair.evaluation_ids, runs, runHeadings(runs));
             view.overview.after(view.review.panel);
           }
+          await showRepeats(view, runs, request.signal);
           return;
         }
         if (!sameValidation(runs[0].training, runs[1].training)) {
@@ -283,17 +328,19 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
           different_population: "The saved evaluations use different validation data or scoring rules.",
           insufficient_evidence: "The saved evaluations lack comparable per-experiment counts."};
         setText(status, point + " · " + reasons[view.pair.status]);
+        await showRepeats(view, runs, request.signal);
       }
       view.retryDelay = pollInterval;
     } catch (error) {
       request.abort();
-      if (current !== view || document.hidden) return;
+      if (current !== view || view.request !== request || document.hidden) return;
       const transient = isTransientRequestError(error);
       // The selected step belongs to a pair of immutable evaluations. Keep it
       // through an outage, but never across an access change or a new pair.
       if (!transient) clearEvidence(view);
       if ([401, 403, 404].includes(error.status) || error.invalidSession) {
         view.runs = view.overview = view.settings = null;
+        view.repeatCache = [];
         content.replaceChildren();
       } else if (view.runs) render(view, view.runs);
       setText(status, error.message);
@@ -304,7 +351,7 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
       }
     } finally {
       clearTimeout(timeout);
-      view.request = null;
+      if (view.request === request) view.request = null;
       if (current === view && !document.hidden && delay !== null) timer = setTimeout(() => refresh(true), delay);
     }
   }
@@ -317,7 +364,7 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
       status.textContent = "Select two different runs in the history and choose Compare.";
       return;
     }
-    current = {ids, retryDelay: pollInterval};
+    current = {ids, retryDelay: pollInterval, repeatCache: []};
     status.textContent = "Loading runs…";
     return refresh();
   }

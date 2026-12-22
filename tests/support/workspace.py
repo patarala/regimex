@@ -205,6 +205,13 @@ class TrainingAPI:
             }
         if path.endswith("/validation-comparison"):
             return {"status": "missing_evaluation"}
+        if path.endswith("/metrics") and path != f"training-runs/{RUN_ID}/metrics":
+            for row in self.runs:
+                if path == f"training-runs/{row['run_id']}/metrics":
+                    return {
+                        "model_version_id": row["training"]["model_version_id"],
+                        "history": None,
+                    }
         if path.endswith("/actions") and any(
             path == f"training-runs/{row['run_id']}/actions" and row["run_id"] != RUN_ID
             for row in self.runs

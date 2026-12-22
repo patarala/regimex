@@ -140,7 +140,14 @@ updates where a check ran. For repeated fits, **Training repeat** selects a
 curve and **used for this model** identifies the repeat that supplied the saved
 weights. For each repeat, the run shows why training ended and the epoch or
 update with its best validation score when the backend recorded it. Tied scores
-keep the earlier checkpoint for TCN and Segment MoE.
+keep the earlier checkpoint for TCN, Segment MoE and Routed TCN + Segment MoE.
+
+For these models, **Best checkpoint per training seed** summarizes a completed
+run with at least two seeds. Each seed contributes its highest validation
+interval macro-F1 once, even if it stopped early. The median is the middle
+score, or the average of the two middle scores. The range goes from the lowest
+to the highest of these scores. The saved model uses the highest score.
+Older runs need enough saved history to identify every seed's best checkpoint.
 
 For a routed workspace fit that records calibration details, **Training
 metrics** shows how many labeled instruments the selected checkpoint used
@@ -170,6 +177,11 @@ Choose either run's name at the top of the comparison table to inspect its
 checkpoints or freeze the model you selected.
 
 **Checkpoint selection** shows the score recorded during training.
+The **per training seed** row compares the medians, observed ranges and seed
+counts when both runs used the same validation data and scoring rule. A dash
+means a complete repeat history is unavailable or the model trained only once.
+The ranges show how training varied on the same validation experiments. They are separate
+from the confidence interval for the difference between saved models.
 When both models have comparable saved evaluations, **fixed weights** shows
 the score of the saved models and the paired difference. To calculate the 95%
 interval, each bootstrap draw uses the same whole experiments for both models.
