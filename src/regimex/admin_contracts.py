@@ -472,6 +472,15 @@ class PublicationRequest(StrictModel):
 class PublicationSpec(PublicationRequest):
     kind: Literal["publication"] = "publication"
     model_version_id: ImmutableModelVersion
+    approved_metrics_sha256: Sha256 | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def approval_source(self) -> Self:
+        if self.approved_metrics_sha256 is not None and self.evaluation_run_id is None:
+            raise ValueError("A metrics approval requires a validation evaluation.")
+        return self
 
 
 AdminSpec = Annotated[
@@ -757,6 +766,11 @@ class TrainingAttempt(StrictModel):
         ):
             raise ValueError("A retained training measurement belongs to a different series.")
         return self
+
+
+def public_evaluation_metrics(report: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """Keep missed intervals and their price windows in the owner's report."""
+    return {key: value for key, value in report.items() if key != "validation_examples"}
 
 
 class EvaluationRecord(StrictModel):

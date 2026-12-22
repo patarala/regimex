@@ -1141,6 +1141,83 @@ def test_publish_an_evaluated_model_with_a_path_like_version(
     assert corrupted.status_code == 409 and "private-canary" not in corrupted.text
 
 
+def test_report_only_evaluation_verifies_private_report_and_pins_public_metrics(
+    administrative_api: AdministrativeAPI, tmp_path: Path
+) -> None:
+    from test_admin_repository import (
+        candidate,
+        claim,
+        evaluated,
+        principal,
+        ready_training,
+        use_report_only_receipt,
+    )
+
+    from regimex.service_contracts import Conflict
+
+    service = administrative_api.service
+    repository = service.repository
+    owner = principal()
+    report = {"ratio": 1.0, "offset": -0.0, "count": 2**55 + 1, "validation_examples": ["private"]}
+    path = tmp_path / "evaluation.json"
+    path.write_bytes(json_bytes(report))
+    stored = administrative_api.analysis.store.put(
+        "reports/prior.json", path, expected_sha256=content_hash(report)
+    )
+    dataset, training = ready_training(repository)
+    model = candidate(training)
+    repository.database.register_model(owner, model)
+    evaluation = evaluated(
+        repository,
+        dataset,
+        model,
+        report=stored,
+        metrics={"ratio": 1.0, "offset": -0.0, "count": 2**55 + 1},
+    )
+    use_report_only_receipt(repository, evaluation)
+
+    def replace_count(before: int, after: int) -> None:
+        with repository.database.connection() as connection:
+            connection.execute(
+                "UPDATE regimex_evaluation_records SET document=replace(document::text,"
+                "%s,%s)::json WHERE run_id=%s",
+                (str(before), str(after), evaluation.run_id),
+            )
+
+    assert service.read_evaluation_report(owner, evaluation.run_id) == report
+    assert service.get_evaluation(owner, evaluation.run_id) == evaluation
+    spec = PublicationSpec(
+        model_version_id=model.model_version_id, evaluation_run_id=evaluation.run_id
+    )
+    publication = service.submit_publication(owner, spec, idempotency_key="publish")
+    token = claim(repository, publication.run_id)
+    replace_count(2**55 + 1, 2**55)
+    with pytest.raises(Conflict, match="metrics"):
+        service.submit_publication(owner, spec, idempotency_key="recheck")
+    with pytest.raises(Conflict, match="approval"):
+        repository.complete_publication(publication.run_id, token)
+    assert repository.database.get_active_model() is None
+
+    replace_count(2**55, 2**55 + 1)
+    repository.complete_publication(publication.run_id, token)
+    user = {"Authorization": f"Bearer {administrative_api.user_token}"}
+    metrics = administrative_api.client.get("/api/v1/metrics", headers=user)
+    assert metrics.status_code == 200 and "private" not in metrics.text
+    assert json_bytes(metrics.json()["metrics"]) == json_bytes(evaluation.metrics)
+    replace_count(2**55 + 1, 2**55)
+    rejected = administrative_api.client.get("/api/v1/metrics", headers=user)
+    assert rejected.status_code == 409 and "private" not in rejected.text
+    replace_count(2**55, 2**55 + 1)
+    with repository.database.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_admin_runs SET request=jsonb_set(request::jsonb,"
+            "'{approved_metrics_sha256}',to_jsonb(%s::text)) WHERE operation_id=%s",
+            ("a" * 64, publication.run_id),
+        )
+    with pytest.raises(Conflict, match="approved metrics"):
+        service.get_metrics(owner)
+
+
 def test_generation_queues_once_and_uses_server_identity(
     administrative_api: AdministrativeAPI,
 ) -> None:

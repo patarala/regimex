@@ -248,7 +248,7 @@ class AdminService:
             elif isinstance(spec, EvaluationSpec):
                 spec = self._check_evaluation(principal, spec, _final_grant)
             else:
-                self._check_publication(principal, spec)
+                spec = self._check_publication(principal, spec)
         except ServiceError:
             accepted = self.repository.find_replay(principal, spec.kind, idempotency_key, checksum)
             if accepted is not None:
@@ -400,7 +400,7 @@ class AdminService:
             }
         )
 
-    def _check_publication(self, principal: Principal, spec: PublicationSpec) -> None:
+    def _check_publication(self, principal: Principal, spec: PublicationSpec) -> PublicationSpec:
         model = self.analysis_service.get_model(principal, spec.model_version_id)
         if spec.imported_training_run_id is not None:
             run = self.repository.get_run(principal, spec.imported_training_run_id)
@@ -408,15 +408,16 @@ class AdminService:
                 run.spec.model_version_id != model.model_version_id
             ):
                 raise Conflict("Publication requires this model's verified imported run.")
-            return
+            return spec
         assert spec.evaluation_run_id is not None
-        evaluation = self.repository.get_evaluation(principal, spec.evaluation_run_id)
+        evaluation = self.get_evaluation(principal, spec.evaluation_run_id)
         if ResolvedModel.from_record(model) != ResolvedModel.from_record(evaluation):
             raise ServiceError(
                 "invalid_data",
                 "Publication evaluation differs from the immutable model or policy.",
                 422,
             )
+        return spec.model_copy(update={"approved_metrics_sha256": content_hash(evaluation.metrics)})
 
     def start_preparation(
         self,
@@ -882,13 +883,15 @@ class AdminService:
         )
 
     def get_evaluation(self, principal: Principal, run_id: UUID) -> EvaluationRecord:
-        return self.repository.get_evaluation(principal, run_id)
+        return self.repository.get_evaluation(principal, run_id, read_report=self._read_report)
 
     def get_metrics(
         self, principal: Principal, model_version_id: str = "active"
     ) -> dict[str, JsonValue]:
         model = self.analysis_service.get_model(principal, model_version_id)
-        evaluation = self.repository.get_publication_evaluation(model.model_version_id)
+        evaluation = self.repository.get_publication_evaluation(
+            model.model_version_id, read_report=self._read_report
+        )
         return {
             "model_version_id": model.model_version_id,
             "bundle_sha256": model.bundle_sha256,
@@ -1189,6 +1192,9 @@ class AdminService:
 
     def read_evaluation_report(self, principal: Principal, run_id: UUID) -> dict[str, JsonValue]:
         report = self.repository.evaluation_report_object(principal, run_id)
+        return self._read_report(report)
+
+    def _read_report(self, report: ObjectInfo) -> dict[str, JsonValue]:
         if report.size_bytes > MAX_REPORT_BYTES:
             raise ObjectIntegrityError("Stored evaluation report exceeds its size limit.")
         with tempfile.TemporaryDirectory(
