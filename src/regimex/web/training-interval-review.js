@@ -31,7 +31,41 @@ function pairedSeries(first, second) {
   return pairs;
 }
 
-function categories(pairs) {
+// Move forward through each ordered track once, even for many short intervals.
+function trackCursor(spans) {
+  let index = 0;
+  return step => {
+    while (spans[index]?.stop <= step) index++;
+    const span = spans[index];
+    return span?.start <= step ? span : null;
+  };
+}
+
+export function sharedDisagreements(pairs) {
+  const items = [];
+  for (const tracks of pairs) {
+    const [left, right] = tracks;
+    const referenceAt = trackCursor(left.reference);
+    const a = trackCursor(left.prediction), b = trackCursor(right.prediction);
+    let current;
+    for (let step = 0; step < left.prices.length; step++) {
+      if (!Number.isFinite(left.prices[step])) continue;
+      const reference = referenceAt(step), label = a(step)?.label;
+      if (!scored.has(reference?.label) || !scored.has(label) ||
+          label === reference.label || label !== b(step)?.label) continue;
+      if (current?.reference === reference && current.span.label === label && current.span.stop === step) {
+        current.span.stop++;
+      } else {
+        current = {tracks, reference, span: {label, start: step, stop: step + 1}};
+        items.push(current);
+      }
+    }
+  }
+  const duration = item => item.span.stop - item.span.start;
+  return items.sort((a, b) => duration(b) - duration(a));
+}
+
+function categories(pairs, distinctModels) {
   const groups = new Map();
   function add(name, item) {
     if (!groups.has(name)) groups.set(name, []);
@@ -64,6 +98,10 @@ function categories(pairs) {
       }
     });
   }
+  if (distinctModels) {
+    const items = sharedDisagreements(pairs);
+    if (items.length) groups.set("Shared disagreements", items);
+  }
   return groups;
 }
 
@@ -74,7 +112,7 @@ function explain(span, track) {
 }
 
 function windowFigure(item, kind, context) {
-  const {tracks, span, index, extra} = item;
+  const {tracks, span, index, extra, reference} = item;
   const [first, second] = tracks;
   const margin = Math.max(context, Math.ceil((span.stop - span.start) / 2));
   const start = Math.max(0, span.start - margin);
@@ -85,11 +123,19 @@ function windowFigure(item, kind, context) {
     window_start: start, missed_start: span.start, missed_stop: span.stop,
   };
   const names = second ? ["A", "B"] : ["Prediction"];
-  const title = extra == null ? "Reference" : "Extra prediction" + (second ? " in " + names[extra] : "");
+  const title = extra != null ? "Extra prediction" + (second ? " in " + names[extra] : "")
+    : reference ? "A and B" : "Reference";
   const caption = `${title} · ${span.label}`;
   const figure = validationFigure(sample, caption, kind === "human" ? "Human labels" : "Reference",
     tracks.map((track, i) => [names[i], visible(track.prediction)]), true);
-  if (extra == null) {
+  if (reference) {
+    const steps = span.stop - span.start;
+    const summary = element("div", "", "review-outcomes");
+    summary.append(element("span", `Reference · ${reference.label} [${reference.start}, ${reference.stop})`),
+      element("span", `${steps} observed ${steps === 1 ? "step" : "steps"}`));
+    figure.querySelector("figcaption").after(summary);
+    summary.after(element("p", "Longest spans first. Both models can make the same mistake. Check the prices and labeling rules.", "hint"));
+  } else if (extra == null) {
     const outcomes = element("div", "", "review-outcomes");
     const results = tracks.map(track => explain(track.reference[index], track));
     if (second && results[0] === results[1])
@@ -114,7 +160,7 @@ function totals(outcomes) {
   return `${matched} matched · ${missed} missed · ${extra} extra`;
 }
 
-export function reviewExplorer(referenceKind, first, second = null, headings = []) {
+export function reviewExplorer(referenceKind, first, second = null, headings = [], distinctModels = false) {
   const panel = element("section", "", "interval-review");
   panel.setAttribute("aria-label", "Interval review");
   panel.append(element("h3", "Interval review"));
@@ -128,7 +174,7 @@ export function reviewExplorer(referenceKind, first, second = null, headings = [
   } else summary.textContent = totals(first.outcomes);
   panel.append(summary);
   const pairs = pairedSeries(first, second);
-  const groups = categories(pairs);
+  const groups = categories(pairs, distinctModels);
   if (!groups.size) {
     panel.append(element("p", "No intervals available to inspect.", "hint"));
     return panel;
@@ -138,7 +184,7 @@ export function reviewExplorer(referenceKind, first, second = null, headings = [
   const filter = element("select");
   filter.setAttribute("aria-label", "Intervals to inspect");
   const priority = ["Only A missed", "Only B missed", "Different boundaries", "Both missed", "All misses",
-    "Sensitive labels", "Extra predictions", "Extra predictions in A",
+    "Shared disagreements", "Sensitive labels", "Extra predictions", "Extra predictions in A",
     "Extra predictions in B", ...Object.values(reasons), "All reference intervals"];
   for (const name of priority)
     if (groups.has(name)) filter.append(option(name, `${name} (${groups.get(name).length})`));
@@ -239,8 +285,8 @@ export function pairedReview(session, ids, runs, headings) {
         "/api/v1/evaluations/" + encodeURIComponent(id) + "/result", {signal: request.signal})));
       if (!panel.isConnected) return;
       const [a, b] = reports;
-      if (reports.some((report, i) => report.scope !== "fixed_model_validation" ||
-          report.model_version_id !== runs[i].training.model_version_id) ||
+      if (reports.some((report, i) => report.scope !== "fixed_model_validation" || report.benchmark_id != null ||
+          !report.model_version_id || report.model_version_id !== runs[i].training.model_version_id) ||
           ["reference_kind", "dataset_sha256", "reference_sha256"].some(key => !a[key] || a[key] !== b[key]))
         throw new Error("The returned evaluations do not match these runs and validation labels.");
       const left = a.validation_examples?.review, right = b.validation_examples?.review;
@@ -249,7 +295,9 @@ export function pairedReview(session, ids, runs, headings) {
         button.hidden = true;
         return;
       }
-      content.append(reviewExplorer(a.reference_kind, left, right, headings));
+      const distinctModels = a.model_version_id !== b.model_version_id &&
+        (!a.bundle_sha256 || a.bundle_sha256 !== b.bundle_sha256);
+      content.append(reviewExplorer(a.reference_kind, left, right, headings, distinctModels));
       status.hidden = true;
       button.textContent = "Hide intervals";
       button.setAttribute("aria-expanded", "true");

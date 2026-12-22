@@ -34,6 +34,7 @@ def report(challenger: bool = False) -> dict[str, Any]:
     return {
         **evaluation_report(),
         "model_version_id": "challenger" if challenger else CANDIDATE,
+        "bundle_sha256": ("b" if challenger else "a") * 64,
         "dataset_sha256": "1" * 64,
         "reference_sha256": "2" * 64,
         "validation_examples": {
@@ -146,7 +147,20 @@ def test_review_navigation_keeps_the_interval_and_unit_readable_on_mobile(browse
         page.close()
 
 
-@pytest.mark.parametrize("case", ["paired", "changed_grid", "wrong_model", "legacy"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "paired",
+        "shared",
+        "same_model",
+        "same_bundle",
+        "changed_grid",
+        "changed_labels",
+        "wrong_model",
+        "held_out",
+        "legacy",
+    ],
+)
 def test_interval_pair_opens_on_demand_and_checks_the_same_price_grid(
     browser: Any, case: str
 ) -> None:
@@ -172,18 +186,28 @@ def test_interval_pair_opens_on_demand_and_checks_the_same_price_grid(
             }
         ),
     )
-    second = report(True)
+    first, second = report(), report(True)
     if case == "changed_grid":
         second["validation_examples"]["review"]["series"][0]["prices"][2] = 0
+    elif case == "changed_labels":
+        second["reference_sha256"] = "3" * 64
     elif case == "wrong_model":
         second["model_version_id"] = CANDIDATE
+    elif case == "held_out":
+        second["scope"] = "controlled_final_benchmark"
     elif case == "legacy":
         del second["validation_examples"]
+    elif case in {"shared", "same_model", "same_bundle"}:
+        second["validation_examples"] = report()["validation_examples"]
+        if case == "same_model":
+            other["training"]["model_version_id"] = second["model_version_id"] = CANDIDATE
+        if case == "same_bundle":
+            second["bundle_sha256"] = first["bundle_sha256"]
     reads = []
 
     def result(route: Any) -> None:
         reads.append(route.request.url)
-        route.fulfill(json=second if SECOND_EVALUATION in route.request.url else report())
+        route.fulfill(json=second if SECOND_EVALUATION in route.request.url else first)
 
     page.route("**/evaluations/*/result", result)
     try:
@@ -192,17 +216,38 @@ def test_interval_pair_opens_on_demand_and_checks_the_same_price_grid(
         expect(trigger).to_be_enabled()
         assert reads == []
         trigger.press("Enter")
-        if case != "paired":
-            error = {
-                "changed_grid": "recorded prices or labels differ",
-                "wrong_model": "evaluations do not match",
-                "legacy": "saved without interval tracks",
-            }[case]
-            expect(page.locator("#training-comparison-results")).to_contain_text(error)
+        errors = {
+            "changed_grid": "recorded prices or labels differ",
+            "changed_labels": "evaluations do not match",
+            "wrong_model": "evaluations do not match",
+            "held_out": "evaluations do not match",
+            "legacy": "saved without interval tracks",
+        }
+        if case in errors:
+            expect(page.locator("#training-comparison-results")).to_contain_text(errors[case])
             expect(page.locator(".interval-review")).to_have_count(0)
             return
         review = page.get_by_role("region", name="Interval review")
-        expect(review.get_by_label("Intervals to inspect")).to_have_value("Only A missed")
+        filters = review.get_by_label("Intervals to inspect")
+        shared = filters.locator("option", has_text="Shared disagreements")
+        if case == "shared":
+            expect(shared).to_have_text("Shared disagreements (2)")
+            filters.select_option("Shared disagreements")
+            expect(review.locator("figcaption")).to_contain_text("A and B · sideways [0, 2)")
+            expect(review).to_contain_text("Reference · growth [0, 4)")
+            expect(review).to_contain_text("2 observed steps")
+            expect(review).to_contain_text("Both models can make the same mistake")
+            review.get_by_role("button", name="Next interval").click()
+            expect(review.locator("figcaption")).to_contain_text("A and B · sideways [3, 4)")
+            expect(review.get_by_role("spinbutton", name="Step")).to_have_value("3")
+            expect(review).to_contain_text("1 observed step")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert len(reads) == 2
+            return
+        expect(filters).to_have_value("Only A missed" if case == "paired" else "Both missed")
+        expect(shared).to_have_count(0)
+        if case != "paired":
+            return
         expect(review.locator(".validation-example-grid svg")).to_have_count(4)
         expect(review).to_contain_text("A · Different direction")
         expect(review).to_contain_text("B · Matched [0, 4)")

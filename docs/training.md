@@ -183,6 +183,13 @@ steps. Enter an **Interval number** to jump within the filtered list. Move the
 pointer over a track, tap it or change **Step** with the arrow keys to inspect
 the price and all three directions. Older evaluations may lack the price tracks.
 
+Choose **Shared disagreements** to review spans where two different models
+predict the same direction and the reference gives another. The longest spans
+appear first. Each highlight covers consecutive observed steps within one
+reference interval in the shared validation sample. Even a matched interval
+can contain a shorter disagreement. Check the prices and labeling rules before
+questioning a label. Both models can make the same mistake.
+
 ## Evaluate and publish
 
 Under **Model evaluation → Validation**, choose **Evaluate model** to score the saved weights
