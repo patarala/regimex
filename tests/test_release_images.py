@@ -31,6 +31,11 @@ MISSING_MANIFEST = (
         ("unauthorized: authentication required", False),
         ("manifest invalid", False),
         pytest.param(MISSING_MANIFEST, False, id="missing-manifest-during-push"),
+        pytest.param(
+            f"ERROR: {PREFIX}-cpu:candidate-45-1-arm64: not found",
+            False,
+            id="missing-tag-during-push",
+        ),
     ],
 )
 def test_stage_retries_only_the_failed_platform_push(
@@ -67,9 +72,10 @@ def test_stage_retries_only_the_failed_platform_push(
     assert not output.out and failure in output.err
 
 
+@pytest.mark.parametrize("missing", ["manifest", "tag"])
 @pytest.mark.parametrize("observed", [INDEX, ARM64["api"]], ids=["published", "replaced"])
-def test_missing_manifest_retries_only_inspect_and_still_verifies_receipt(
-    monkeypatch: pytest.MonkeyPatch, observed: str
+def test_delayed_visibility_retries_only_inspect_and_still_verifies_receipt(
+    monkeypatch: pytest.MonkeyPatch, missing: str, observed: str
 ) -> None:
     stage = runpy.run_path(str(SCRIPT))["stage"]
     tag = "candidate-45-1-amd64"
@@ -84,7 +90,10 @@ def test_missing_manifest_retries_only_inspect_and_still_verifies_receipt(
             return subprocess.CompletedProcess(command, 0, f"{tag}: digest: {INDEX} size: 2203", "")
         assert command[1:4] == ["buildx", "imagetools", "inspect"]
         if operations.count("buildx") == 1:
-            return subprocess.CompletedProcess(command, 1, "", MISSING_MANIFEST)
+            error = (
+                MISSING_MANIFEST if missing == "manifest" else f"ERROR: {command[-1]}: not found\n"
+            )
+            return subprocess.CompletedProcess(command, 1, "", error)
         return subprocess.CompletedProcess(command, 0, json.dumps({"digest": observed}), "")
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -101,11 +110,19 @@ def test_missing_manifest_retries_only_inspect_and_still_verifies_receipt(
 
 
 @pytest.mark.parametrize(
-    "error", ["error: TLS handshake timeout", MISSING_MANIFEST], ids=["timeout", "not-readable"]
+    ("error", "retries"),
+    [
+        ("error: TLS handshake timeout", 2),
+        pytest.param(MISSING_MANIFEST, 2, id="missing-manifest"),
+        pytest.param(f"ERROR: {PREFIX}-api:v1: not found", 2, id="missing-tag"),
+        pytest.param(f"ERROR: {PREFIX}-api:v2: not found", 0, id="other-tag"),
+        pytest.param(f"ERROR: {PREFIX}-api:v1: denied", 0, id="access-denied"),
+    ],
 )
-def test_persistent_registry_failure_has_a_bounded_retry_budget(
+def test_inspect_retries_only_transient_errors_within_budget(
     monkeypatch: pytest.MonkeyPatch,
     error: str,
+    retries: int,
 ) -> None:
     descriptor = runpy.run_path(str(SCRIPT))["descriptor"]
     calls: list[list[str]] = []
@@ -119,8 +136,10 @@ def test_persistent_registry_failure_has_a_bounded_retry_budget(
     monkeypatch.setattr("time.sleep", delays.append)
     with pytest.raises(subprocess.CalledProcessError):
         descriptor(f"{PREFIX}-api:v1")
-    assert len(calls) == 3 and calls[0] == calls[1] == calls[2]
-    assert len(delays) == 2 and 0 < delays[0] < delays[1]
+    assert calls == [calls[0]] * (1 + retries)
+    assert len(delays) == retries
+    if retries:
+        assert 0 < delays[0] < delays[1]
 
 
 @pytest.mark.parametrize("receipt", ["", f"tag: digest: {INDEX} size: 123"])

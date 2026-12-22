@@ -24,6 +24,19 @@ TRANSIENT_ERROR = re.compile(
 MISSING_MANIFEST = re.compile(r"/manifests/sha256:[0-9a-f]{64} not found\b")
 
 
+def _retryable_error(args: tuple[str, ...], error: str) -> bool:
+    if TRANSIENT_ERROR.search(error):
+        return True
+    if args[:3] != ("buildx", "imagetools", "inspect"):
+        return False
+    # After an acknowledged push, either the tag or its manifest may briefly
+    # be unreadable. Retry only the lookup and still verify the returned digest.
+    return (
+        MISSING_MANIFEST.search(error) is not None
+        or error.strip() == f"ERROR: {args[-1]}: not found"
+    )
+
+
 def registry(*args: str) -> str:
     """Retry a single registry operation with the same tested inputs."""
     delays = iter(RETRY_DELAYS)
@@ -38,11 +51,7 @@ def registry(*args: str) -> str:
             print(result.stdout.rstrip(), file=sys.stderr)
         delay = next(delays, None)
         error = result.stderr + "\n" + result.stdout
-        # A registry can acknowledge a push before the new manifest is readable.
-        # Retry the read only. A successful response must still match the receipt.
-        inspecting = args[:3] == ("buildx", "imagetools", "inspect")
-        transient = TRANSIENT_ERROR.search(error) or (inspecting and MISSING_MANIFEST.search(error))
-        if delay is None or not transient:
+        if delay is None or not _retryable_error(args, error):
             raise subprocess.CalledProcessError(result.returncode, result.args)
         print(f"Retrying registry operation in {delay}s", file=sys.stderr)
         time.sleep(delay)
