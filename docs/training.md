@@ -200,7 +200,9 @@ checkpoints or freeze the model you selected.
 **Checkpoint selection** shows the score recorded during training.
 The **per training seed** row compares the medians, observed ranges and seed
 counts when both runs used the same validation data and scoring rule. A dash
-means a complete repeat history is unavailable or the model trained only once.
+means the repeat summary is unavailable or the model trained only once.
+Compare loads the summaries without downloading the training curves. Open a
+run to inspect its full history, including after deleting its model weights.
 The ranges show how training varied on the same validation experiments. They are separate
 from the confidence interval for the difference between saved models.
 When both models have comparable saved evaluations, **fixed weights** shows

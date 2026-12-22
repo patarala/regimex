@@ -100,6 +100,7 @@ def test_compare_two_finished_runs_from_history_and_bookmark(browser: Any, match
     api.run["statistics"] = {"elapsed_seconds": 90, "fit_seconds": 80}
     api.run["training"].update(
         architecture_id="persistence",
+        policy={**POLICY, "seeds": [11]},
         build_id="regimex-0.9.0",
         analysis_profile_id=DEFAULT_ANALYSIS_PROFILE,
         parameters={"hash": 9007199254740992},
@@ -271,7 +272,6 @@ def test_comparison_identifies_checkpoint_scores_until_paired_evidence_arrives(
     api.run["training"]["analysis_profile_id"] = DEFAULT_ANALYSIS_PROFILE
     api.run["training"]["policy"] = {**POLICY, "epochs": 1}
     api.run.update(display_name="First", output={"validation_segment_macro_f1": 0.72})
-    api.metrics["model_version_id"] = api.run["training"]["model_version_id"]
     other = deepcopy(api.run)
     other.update(
         run_id=OTHER_ID, display_name="Second", output={"validation_segment_macro_f1": 0.65}
@@ -280,12 +280,22 @@ def test_comparison_identifies_checkpoint_scores_until_paired_evidence_arrives(
     api.runs = [api.run, other]
     page = browser.new_page()
     page.route(ORIGIN + "/**", api.dispatch)
-    history = f"**/training-runs/{RUN_ID}/metrics"
+    score = f"**/training-runs/{RUN_ID}/validation-score"
     held: list[Any] = []
-    page.route(history, lambda route: held.append(route), times=1)
+    page.route(
+        score,
+        lambda route: route.fulfill(
+            json={
+                **api.run["output"],
+                "model_version_id": api.run["training"]["model_version_id"],
+                "repeat_summary": {"count": 2, "minimum": 0.65, "median": 0.685, "maximum": 0.72},
+            }
+        ),
+    )
+    page.route(score, lambda route: held.append(route), times=1)
     try:
         # A pending optional read must leave the selection visible and allow a fresh comparison.
-        with page.expect_request(history):
+        with page.expect_request(score):
             page.goto(f"{ORIGIN}/training/compare?left={RUN_ID}&right={OTHER_ID}")
         table = page.get_by_role("table", name="Run results")
         heading = table.get_by_role("rowheader").first
@@ -315,7 +325,8 @@ def test_comparison_identifies_checkpoint_scores_until_paired_evidence_arrives(
         expect(table.get_by_role("row", name="per training seed").get_by_role("cell")).to_have_text(
             ["2 seeds · median 0.6850 · range 0.6500 to 0.7200", "—"]
         )
-        assert f"training-runs/{OTHER_ID}/metrics" not in api.pages
+        assert f"training-runs/{OTHER_ID}/validation-score" not in api.pages
+        assert not any(path.endswith("/metrics") for path in api.pages)
         expect(first).to_be_focused()
         assert not api.posts
     finally:
@@ -342,37 +353,47 @@ def test_seed_ranges_stay_separate_from_paired_evaluation_and_follow_the_run(bro
         policy={**POLICY, "epochs": 1},
     )
     api.runs = [api.run, other]
-    reads = []
+    reads: list[str] = []
+    scores = [0.8, 0.3, 0.6]
+    first = {
+        **api.run["output"],
+        "model_version_id": api.run["training"]["model_version_id"],
+        "selection_protocol": protocol,
+        "repeat_summary": {"count": 3, "minimum": 0.3, "median": 0.6, "maximum": 0.8},
+    }
+    second = {
+        **other["output"],
+        "model_version_id": "routed",
+        "selection_protocol": protocol,
+        "repeat_summary": {"count": 2, "minimum": 0.5, "median": 0.6, "maximum": 0.7},
+    }
+    # The first receipt predates inline scores. One response must supply the score and range.
+    api.run["output"] = {}
+    api.metrics = {
+        **first,
+        "selected_seed": 11,
+        "mixed_validation": {
+            "protocol": protocol,
+            "simulator": {"group_count": 5, "interval_macro_f1": scores[0]},
+            "known_direction": {"group_count": 3, "interval_macro_f1": scores[0]},
+            "equal_source_macro_f1": scores[0],
+            "pooled_macro_f1": 0.65,
+        },
+        "history": {
+            "epochs": [
+                {"seed": seed, "epoch": 1, "validation_segment_macro_f1": value}
+                for seed, value in zip(api.run["training"]["policy"]["seeds"], scores, strict=True)
+            ]
+        },
+    }
 
-    def metrics(route: Any) -> None:
+    def score(route: Any) -> None:
         reads.append(route.request.url)
-        run, scores = (api.run, [0.8, 0.3, 0.6]) if RUN_ID in reads[-1] else (other, [0.7, 0.5])
-        route.fulfill(
-            json={
-                **run["output"],
-                "model_version_id": run["training"]["model_version_id"],
-                "selected_seed": 11,
-                "mixed_validation": {
-                    "protocol": protocol,
-                    "simulator": {"group_count": 5, "interval_macro_f1": scores[0]},
-                    "known_direction": {"group_count": 3, "interval_macro_f1": scores[0]},
-                    "equal_source_macro_f1": scores[0],
-                    "pooled_macro_f1": 0.65,
-                },
-                "history": {
-                    "epochs": [
-                        {"seed": seed, "epoch": 1, "validation_segment_macro_f1": score}
-                        for seed, score in zip(
-                            run["training"]["policy"]["seeds"], scores, strict=True
-                        )
-                    ]
-                },
-            }
-        )
+        route.fulfill(json=first if RUN_ID in reads[-1] else second)
 
     page = browser.new_page(viewport={"width": 320, "height": 720})
     page.route(ORIGIN + "/**", api.dispatch)
-    page.route("**/training-runs/*/metrics", metrics)
+    page.route("**/training-runs/*/validation-score", score)
     try:
         page.goto(f"{ORIGIN}/training/compare?left={RUN_ID}&right={OTHER_ID}")
         table = page.get_by_role("table", name="Run results")
@@ -406,6 +427,7 @@ def test_seed_ranges_stay_separate_from_paired_evaluation_and_follow_the_run(bro
         expect(row.get_by_role("cell")).to_have_text(labels)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert len(reads) == 2
+        assert not any(path.endswith("/metrics") for path in api.pages)
         table.get_by_role("link", name="A · First").click()
         expect(page.locator("#training-score")).to_contain_text(labels[0])
         page.get_by_label("Training repeat").select_option("23")

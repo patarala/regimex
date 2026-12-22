@@ -926,6 +926,65 @@ def test_training_estimates_match_own_workload_and_exclude_partial_fits(
     assert len(api.client.get("/api/v1/training-runs", headers=headers).json()["items"]) == 5
 
 
+def test_training_scores_share_a_verified_summary_without_exposing_the_history(
+    administrative_api: AdministrativeAPI, tmp_path: Path
+) -> None:
+    from test_admin_repository import TRAINING_VERSIONS, candidate, claim, principal
+    from test_benchmark_service import references, reserved, training
+
+    from regimex.admin_contracts import TrainingMetrics
+
+    api = administrative_api
+    repository = api.service.repository
+    dataset, _ = reserved(api.benchmark, tmp_path)
+    references(api.benchmark, tmp_path, dataset, "train")
+    references(api.benchmark, tmp_path, dataset, "validation")
+    owner = principal()
+    api.benchmark.start_selection(owner, "fresh")
+    token = repository.database.create_token(owner.owner_id, "admin")
+    headers = {"Authorization": f"Bearer {token}"}
+    spec = training(dataset).model_copy(
+        update={
+            "architecture_id": "tcn",
+            "parameters": {},
+            "policy": TrainingPolicy(optimizer="adamw", epochs=1, seeds=(11, 23)),
+        }
+    )
+    run = repository.submit(owner, spec, idempotency_key="repeat")
+    path = f"/api/v1/training-runs/{run.run_id}"
+    assert api.client.get(path + "/validation-score", headers=headers).status_code == 409
+    metrics = TrainingMetrics(
+        model_version_id=spec.model_version_id,
+        selected_seed=23,
+        validation_segment_macro_f1=0.75,
+        history={
+            "epochs": [
+                {"seed": 11, "epoch": 1, "training_loss": 0.9, "validation_segment_macro_f1": 0.25},
+                {"seed": 23, "epoch": 1, "training_loss": 0.7, "validation_segment_macro_f1": 0.75},
+            ]
+        },
+    )
+    repository.complete_training(
+        run.run_id,
+        claim(repository, run.run_id),
+        candidate(spec),
+        metrics=metrics,
+        versions=TRAINING_VERSIONS,
+    )
+    expected = {"count": 2, "minimum": 0.25, "median": 0.5, "maximum": 0.75}
+    for endpoint, fields in (
+        ("metrics", metrics.model_dump(mode="json")),
+        (
+            "validation-score",
+            {"model_version_id": spec.model_version_id, "validation_segment_macro_f1": 0.75},
+        ),
+    ):
+        url = f"{path}/{endpoint}"
+        assert api.client.get(url, headers=api.headers).status_code == 404
+        assert api.client.get(url, headers=headers).json() == {**fields, "repeat_summary": expected}
+    assert repository.get_training_metrics(owner, run.run_id) == metrics
+
+
 def test_paired_validation_returns_private_artifact_ids_in_request_order(
     administrative_api: AdministrativeAPI,
     tmp_path: Path,

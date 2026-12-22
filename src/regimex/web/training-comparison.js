@@ -200,44 +200,52 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
     view.review = null;
   }
 
+  async function readScore(view, run, index, signal) {
+    const saved = view.scoreCache[index];
+    if (saved && saved.model_version_id === run.training.model_version_id) return saved;
+    const path = "/api/v1/training-runs/" + encodeURIComponent(run.run_id) + "/validation-score";
+    const measurement = await session.json(path, {signal});
+    if (!measurement?.model_version_id || measurement.model_version_id !== run.training.model_version_id)
+      throw new Error("The returned validation score belongs to a different model. Refresh the comparison.");
+    const value = measurement.validation_segment_macro_f1;
+    if (!Number.isFinite(value) || value < 0 || value > 1)
+      throw new Error("The service returned an invalid checkpoint score. Refresh the comparison.");
+    if (!signal.aborted) view.scoreCache[index] = measurement;
+    return measurement;
+  }
+
   async function showRepeats(view, runs, signal) {
     // Paired evaluations can agree on a population even when the checkpoint searches did not.
     if (!sameValidation(runs[0].training, runs[1].training)) return;
     const protocols = view.protocols ?? runs.map(run => run.training.selection_protocol ?? null);
     if (protocols[0] !== protocols[1]) return;
-    view.readingHistory = true;
+    view.readingRepeats = true;
     const summaries = await Promise.all(runs.map(async (run, i) => {
       const spec = run.training;
       const policy = isImported(run) ? spec.configuration?.training_policy : spec.policy;
       if (!hasTrainingRepeats(policy, spec.architecture_id)) return null;
-      const saved = view.repeatCache[i];
-      if (saved && saved.model === spec.model_version_id) return saved;
-      const path = "/api/v1/training-runs/" + encodeURIComponent(run.run_id) + "/metrics";
-      let metrics;
+      let measurement;
       try {
-        metrics = await session.json(path, {signal});
+        measurement = await readScore(view, run, i, signal);
       } catch (error) {
         if ([401, 403, 404].includes(error.status) || error.invalidSession) throw error;
-        // A missing history must not replace the independently verified comparison.
+        // A missing summary must not replace the independently verified comparison.
         return null;
       }
+      if (current !== view || signal.aborted) return null;
       const selected = view.pair.status === "available"
         ? run.output?.validation_segment_macro_f1 ?? spec.evidence?.validation_segment_macro_f1 : view.scores[i];
-      if (signal.aborted || !metrics?.model_version_id || metrics.model_version_id !== spec.model_version_id ||
-          (selected != null && selected !== metrics.validation_segment_macro_f1)) return null;
-      const equalSource = Boolean(metrics.mixed_validation || metrics.direction_quality?.validation_aggregation);
-      if ((!isImported(run) || view.protocols) && equalSource !== Boolean(protocols[i])) return null;
-      const summary = repeatSummary(metrics, policy, spec.architecture_id);
-      if (!summary) return null;
-      const entry = {model: spec.model_version_id, equalSource, label: repeatLabel(summary)};
-      // Imports can gain selection evidence on a later refresh. Never retain the full histories.
-      if (!isImported(run)) view.repeatCache[i] = entry;
-      return entry;
+      if (selected != null && selected !== measurement.validation_segment_macro_f1) return null;
+      const protocol = measurement.selection_protocol ?? null;
+      if ((!isImported(run) || view.protocols) && protocol !== protocols[i]) return null;
+      const summary = repeatSummary(measurement, policy, spec.architecture_id);
+      // Even an import without a range can establish a different selection protocol.
+      return {protocol, label: summary && repeatLabel(summary)};
     }));
     if (current !== view || signal.aborted || document.hidden) return;
-    const first = summaries.find(Boolean);
-    if (first && summaries.every(item => !item || item.equalSource === first.equalSource)) {
-      const label = first.equalSource ? "Best equal-source validation interval macro-F1" : "Best validation interval macro-F1";
+    const first = summaries.find(item => item?.label);
+    if (first && summaries.every(item => !item || item.protocol === first.protocol)) {
+      const label = first.protocol ? "Best equal-source validation interval macro-F1" : "Best validation interval macro-F1";
       view.repeats = [label + " per training seed", ...summaries.map(item => item?.label)];
       render(view, runs);
     }
@@ -246,10 +254,10 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
   async function refresh(poll = false) {
     clearTimeout(timer);
     const view = current;
-    if (!view || document.hidden || (view.request && !view.readingHistory)) return;
-    // A slow optional history must not block a refresh of the comparison itself.
+    if (!view || document.hidden || (view.request && !view.readingRepeats)) return;
+    // A slow optional summary must not block a refresh of the comparison itself.
     view.request?.abort();
-    view.readingHistory = false;
+    view.readingRepeats = false;
     const request = new AbortController();
     view.request = request;
     const timeout = setTimeout(() => request.abort(), 30000);
@@ -260,6 +268,8 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
       if (current !== view || document.hidden) return;
       if (poll && view.runs?.some((run, i) => run.job.state !== runs[i].job.state)) onStateChange();
       view.runs = runs;
+      // Imports can gain verified selection evidence between refreshes.
+      runs.forEach((run, i) => { if (isImported(run)) view.scoreCache[i] = null; });
       retry.hidden = true;
       const succeeded = runs.every(run => run.job.state === "succeeded");
       if (!succeeded) clearEvidence(view);
@@ -297,16 +307,12 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
         // A later import can attach verified selection evidence to either completed fit.
         if (!view.scores || !poll) {
           setText(status, "Loading validation scores…");
-          const measurements = await Promise.all(runs.map(async run => {
+          const measurements = await Promise.all(runs.map((run, i) => {
             if (!isImported(run) && run.output?.validation_segment_macro_f1 != null) {
               return {validation_segment_macro_f1: run.output.validation_segment_macro_f1,
                 selection_protocol: run.training.selection_protocol};
             }
-            const path = "/api/v1/training-runs/" + encodeURIComponent(run.run_id) + "/validation-score";
-            const measurement = await session.json(path, {signal: request.signal});
-            if (measurement.model_version_id !== run.training.model_version_id)
-              throw new Error("The returned validation score belongs to a different model. Refresh the comparison.");
-            return measurement;
+            return readScore(view, run, i, request.signal);
           }));
           if (current !== view || document.hidden) return;
           if (measurements.some(item => !Number.isFinite(item.validation_segment_macro_f1) ||
@@ -340,7 +346,7 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
       if (!transient) clearEvidence(view);
       if ([401, 403, 404].includes(error.status) || error.invalidSession) {
         view.runs = view.overview = view.settings = null;
-        view.repeatCache = [];
+        view.scoreCache = [];
         content.replaceChildren();
       } else if (view.runs) render(view, view.runs);
       setText(status, error.message);
@@ -364,7 +370,7 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
       status.textContent = "Select two different runs in the history and choose Compare.";
       return;
     }
-    current = {ids, retryDelay: pollInterval, repeatCache: []};
+    current = {ids, retryDelay: pollInterval, scoreCache: []};
     status.textContent = "Loading runs…";
     return refresh();
   }

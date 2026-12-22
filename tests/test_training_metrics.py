@@ -1,21 +1,31 @@
 """A run keeps its selection evidence even when the history cannot be previewed."""
 
 from pathlib import Path
+from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 from pydantic import JsonValue
 from test_model_bundles import bundle
+from test_operations import NOW, queued
 
 from regimex.admin_contracts import (
+    AdminRunRecord,
     EpochProgress,
     ImportedTrainingSpec,
+    TrainingMetrics,
     TrainingSpec,
     legacy_repeat_outcomes,
 )
-from regimex.application.training_metrics import build_training_metrics
+from regimex.application.training_metrics import (
+    RepeatSummary,
+    build_training_metrics,
+    repeat_summary,
+)
 from regimex.backends.epoch_history import EpochRecord
 from regimex.contracts import MAX_INPUT_BYTES
 from regimex.infrastructure.object_store import ObjectIntegrityError
+from regimex.mixed_scores import MIXED_SELECTION_PROTOCOL, MixedIntervalScores, SourceIntervalScore
 from regimex.model_bundles import BundleMember, ModelBundle, RepeatOutcome
 from regimex.model_registry import (
     FixedUpdatePolicy,
@@ -23,6 +33,8 @@ from regimex.model_registry import (
     TrainingPolicy,
     TrainingRuntime,
 )
+from regimex.operations import start_attempt, succeed
+from regimex.service_contracts import Conflict, NotFound
 from regimex.storage import json_bytes
 
 
@@ -191,3 +203,191 @@ def test_incomplete_or_rewound_histories_cannot_invent_stopping_reasons(tmp_path
         epochs: list[JsonValue] = [{"seed": 11, "epoch": step} for step in steps]
         epochs.append({"seed": 23, "epoch": 3})
         assert not legacy_repeat_outcomes(spec, {"epochs": epochs})
+
+
+def completed(spec: TrainingSpec | ImportedTrainingSpec) -> AdminRunRecord:
+    if isinstance(spec, ImportedTrainingSpec):
+        job = queued(
+            kind="training", model=None, stage="imported", state="succeeded", result_sha256="b" * 64
+        )
+    else:
+        token = uuid4()
+        job = succeed(
+            start_attempt(queued(kind="training", model=None), token, NOW), token, "b" * 64, NOW
+        )
+    # Older receipts need not carry the validation score.
+    return AdminRunRecord(run_id=job.operation_id, operation=job, spec=spec, output={})
+
+
+@pytest.fixture
+def epoch_run(spec: TrainingSpec) -> AdminRunRecord:
+    policy = TrainingPolicy(optimizer="adamw", epochs=4, validation_interval=2, patience=1)
+    return completed(spec.model_copy(update={"architecture_id": "tcn", "policy": policy}))
+
+
+def epoch_rows() -> list[dict[str, JsonValue]]:
+    return [
+        {"seed": seed, "epoch": epoch, "validation_segment_macro_f1": value}
+        for seed, scores in ((11, [0.6, 0.5]), (23, [0.7, 0.9, None, 0.8]), (47, [0, 0]))
+        for epoch, value in enumerate(scores, 1)
+    ]
+
+
+@pytest.fixture
+def result(spec: TrainingSpec) -> TrainingMetrics:
+    return TrainingMetrics(
+        model_version_id=spec.model_version_id,
+        selected_seed=23,
+        validation_segment_macro_f1=0.9,
+        history={"epochs": [*epoch_rows()]},
+        repeat_outcomes=(
+            RepeatOutcome(seed=11, step=2, reason="early_stopping", best_step=1),
+            RepeatOutcome(seed=23, step=4, reason="epoch_limit", best_step=2),
+            RepeatOutcome(seed=47, step=2, reason="early_stopping", best_step=1),
+        ),
+    )
+
+
+@pytest.mark.parametrize("architecture", ["tcn", "segment-moe", "persistence", "routed-experts"])
+def test_summary_counts_each_seeds_earliest_best_once_including_zero(
+    epoch_run: AdminRunRecord, result: TrainingMetrics, architecture: str
+) -> None:
+    spec = epoch_run.spec.model_copy(update={"architecture_id": architecture})
+    run = epoch_run.model_copy(update={"spec": spec, "weights_deletion_id": uuid4()})
+    expected = RepeatSummary(count=3, minimum=0, median=0.6, maximum=0.9)
+    assert repeat_summary(result, read_run=lambda: run) == expected
+    # Some earlier runs have stopping reasons without checkpoint steps. Others have neither.
+    legacy = tuple(row.model_copy(update={"best_step": None}) for row in result.repeat_outcomes)
+    for outcomes in (legacy, ()):
+        saved = result.model_copy(update={"repeat_outcomes": outcomes})
+        assert repeat_summary(saved, read_run=lambda: run) == expected
+    assert "repeat_summary" not in result.model_dump()
+
+
+def test_imported_fixed_updates_use_scheduled_checks_and_the_first_winning_seed(
+    tmp_path: Path,
+) -> None:
+    manifest = bundle(tmp_path / "bundle")
+    policy = FixedUpdatePolicy(seeds=(11, 23), updates=3, validation_updates=(2, 3))
+    spec = imported_spec(manifest, "tcn", policy)
+    run = completed(spec)
+    rows: list[dict[str, JsonValue]] = [
+        {"seed": seed, "update": update, "validation_segment_macro_f1": score}
+        for seed, scores in ((11, [None, 0.5, 0.25]), (23, [None, 0, 0.25]))
+        for update, score in enumerate(scores, 1)
+    ]
+    metrics = TrainingMetrics(
+        model_version_id=spec.model_version_id,
+        selected_seed=11,
+        validation_segment_macro_f1=0.5,
+        history={"updates": [*rows]},
+    )
+    assert repeat_summary(metrics, read_run=lambda: run) == RepeatSummary(
+        count=2, minimum=0.25, median=0.375, maximum=0.5
+    )
+    for invalid_spec in (
+        spec.model_copy(update={"configuration": None}),
+        spec.model_copy(update={"configuration": {"training_policy": {}}}),
+        spec.model_copy(update={"architecture_id": "segment-moe"}),
+    ):
+        invalid = run.model_copy(update={"spec": invalid_spec})
+        assert repeat_summary(metrics, read_run=Mock(return_value=invalid)) is None
+    rows[-1]["validation_segment_macro_f1"] = 0.5
+    tied = metrics.model_copy(update={"history": {"updates": rows}})
+    assert repeat_summary(tied, read_run=lambda: run) == RepeatSummary(
+        count=2, minimum=0.5, median=0.5, maximum=0.5
+    )
+    assert (
+        repeat_summary(tied.model_copy(update={"selected_seed": 23}), read_run=lambda: run) is None
+    )
+    truncated = metrics.model_copy(update={"history": {"updates": rows[:-1]}})
+    assert repeat_summary(truncated, read_run=lambda: run) is None
+
+
+@pytest.mark.parametrize("invalid", [None, False, "0", -1, 1.01, float("inf"), float("nan")])
+def test_scheduled_scores_must_be_defined_numbers(
+    epoch_run: AdminRunRecord, result: TrainingMetrics, invalid: JsonValue
+) -> None:
+    rows = epoch_rows()
+    rows[-1]["validation_segment_macro_f1"] = invalid
+    saved = result.model_copy(update={"history": {"epochs": rows}})
+    assert repeat_summary(saved, read_run=lambda: epoch_run) is None
+
+
+def test_partial_or_inconsistent_search_cannot_produce_a_range(
+    epoch_run: AdminRunRecord, result: TrainingMetrics
+) -> None:
+    rows = epoch_rows()
+    for changed in (
+        rows[:-1],
+        [*rows, None],
+        [*rows[:4], *rows[5:]],
+        rows[::-1],
+        [None, *rows[1:]],
+        [*rows[:-1], {"seed": 47, "epoch": 2}],
+        [*rows[:4], {**rows[4], "validation_segment_macro_f1": 0.25}, *rows[5:]],
+        [*rows[:4], {**rows[4], "seed": 11}, *rows[5:]],
+        [rows[0], {**rows[1], "epoch": 1}, *rows[2:]],
+        [{**rows[0], "epoch": True}, *rows[1:]],
+        [{**rows[0], "validation_segment_macro_f1": 0.9}, *rows[1:]],
+    ):
+        saved = result.model_copy(update={"history": {"epochs": changed}})
+        assert repeat_summary(saved, read_run=lambda: epoch_run) is None
+    a, b, c = result.repeat_outcomes
+    for change in (
+        {"repeat_outcomes": (a, b)},
+        {"repeat_outcomes": (a.model_copy(update={"reason": "epoch_limit"}), b, c)},
+        {"repeat_outcomes": (a, b, c.model_copy(update={"best_step": 2}))},
+        {"selected_seed": 11},
+        {"validation_segment_macro_f1": 0.99},
+        {"model_version_id": "different"},
+        {"history": {"epochs": rows, "updates": []}},
+    ):
+        assert repeat_summary(result.model_copy(update=change), read_run=lambda: epoch_run) is None
+    for architecture in ("baseline", "adaptive", "plugin"):
+        spec = epoch_run.spec.model_copy(update={"architecture_id": architecture})
+        run = epoch_run.model_copy(update={"spec": spec})
+        assert repeat_summary(result, read_run=Mock(return_value=run)) is None
+
+
+def test_mixed_summary_requires_the_recorded_protocol_and_equal_source_score(
+    epoch_run: AdminRunRecord, result: TrainingMetrics
+) -> None:
+    spec = epoch_run.spec.model_copy(update={"selection_protocol": MIXED_SELECTION_PROTOCOL})
+    run = epoch_run.model_copy(update={"spec": spec})
+    assert repeat_summary(result, read_run=lambda: run) is None
+    source = SourceIntervalScore(group_count=2, interval_macro_f1=0.9)
+    mixed = MixedIntervalScores(
+        simulator=source, known_direction=source, pooled_macro_f1=0.8, equal_source_macro_f1=0.9
+    )
+    metrics = result.model_copy(update={"mixed_validation": mixed})
+    assert repeat_summary(metrics, read_run=lambda: epoch_run) is None
+    assert repeat_summary(metrics, read_run=lambda: run) == RepeatSummary(
+        count=3, minimum=0, median=0.6, maximum=0.9
+    )
+    unavailable = mixed.model_copy(update={"known_direction": None, "equal_source_macro_f1": None})
+    assert (
+        repeat_summary(
+            result.model_copy(update={"mixed_validation": unavailable}), read_run=lambda: run
+        )
+        is None
+    )
+
+
+def test_optional_summary_skips_unavailable_histories_but_preserves_access_errors(
+    result: TrainingMetrics,
+) -> None:
+    def denied() -> AdminRunRecord:
+        raise NotFound()
+
+    def legacy() -> AdminRunRecord:
+        raise Conflict("Unavailable schedule")
+
+    histories: tuple[JsonValue, ...] = (None, {}, {"fits": []}, {"epochs": [*epoch_rows()[:2]]})
+    for history in histories:
+        assert (
+            repeat_summary(result.model_copy(update={"history": history}), read_run=denied) is None
+        )
+    with pytest.raises(NotFound):
+        repeat_summary(result, read_run=denied)
+    assert repeat_summary(result, read_run=legacy) is None
