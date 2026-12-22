@@ -6,6 +6,7 @@ backend, probe computation dependencies, fit a model, or accept local file paths
 
 import asyncio
 from collections.abc import Iterator
+from dataclasses import replace
 from io import BytesIO
 from typing import TYPE_CHECKING, Annotated, Any, NotRequired, Protocol, TypedDict
 from uuid import UUID
@@ -919,19 +920,20 @@ def create_app(
     if deletion_service is not None:
         install_deletion_routes(app, deletion_service, authenticate=principal)
 
-        @app.get("/api/v1/workspace")
-        def workspace(identity: Identity) -> WorkspaceView:
-            """Load the first Analyses pages together for a user or an administrator."""
-            limits = WorkspaceLimits()
-            summary = service.workspace(identity, limits)
-            return workspace_view(summary, limits, prefix=_prefix(identity))
+    @app.get("/api/v1/workspace")
+    def workspace(identity: Identity) -> WorkspaceView:
+        """Load the first Analyses pages together for a user or an administrator."""
+        limits = WorkspaceLimits()
+        summary = service.workspace(identity, limits)
+        if deletion_service is None:
+            # A partial application must not expose receipts through the combined read.
+            summary = replace(summary, deletions=())
+        return workspace_view(summary, limits, prefix=_prefix(identity))
 
     if auth_service is not None:
         from regimex.auth_api import install_session_routes
 
-        install_session_routes(
-            app, auth_service, workspace=workspace if deletion_service is not None else None
-        )
+        install_session_routes(app, auth_service, workspace=workspace)
 
     if admin_service is not None:
         from regimex.admin_api import install_admin_routes

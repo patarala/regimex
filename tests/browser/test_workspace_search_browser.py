@@ -60,12 +60,13 @@ def test_search_experiments_clears_text_without_losing_status(browser: Any) -> N
         route.fulfill(json={"items": items, "limit": 21, "offset": 0})
 
     page = browser.new_page(viewport={"width": 320, "height": 720})
-    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
+    page.route(ORIGIN + "/**", TrainingAPI(role="user", experiments=[experiment]).dispatch)
     page.route("**/api/v1/experiments?*", history)
     try:
         page.goto(ORIGIN)
         row = page.get_by_text("Morning session", exact=True)
         expect(row).to_be_visible()
+        assert queries == []
         search = page.get_by_role("searchbox", name="Search experiments")
         status = page.get_by_role("combobox", name="Status", exact=True)
         status.select_option("failed")

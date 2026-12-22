@@ -2,7 +2,7 @@
 
 import mimetypes
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -90,7 +90,16 @@ def evaluation_report() -> dict[str, Any]:
 
 
 class TrainingAPI:
-    def __init__(self, role: str = "admin") -> None:
+    def __init__(
+        self,
+        role: str = "admin",
+        *,
+        experiments: Sequence[dict[str, Any]] = (),
+        models: dict[str, Any] | None = None,
+    ) -> None:
+        self.experiments = list(experiments)
+        self.models = models
+        self.deletions: list[dict[str, Any]] = []
         self.run = completed_run(RUN_ID, "training")
         self.runs: list[dict[str, Any]] = []
         self.actions: list[dict[str, Any]] = []
@@ -148,10 +157,6 @@ class TrainingAPI:
             return
         path = url.path.removeprefix("/api/v1/")
         self.pages.append(path)
-        if path == "workspace":
-            # Individual panel routes can be stubbed independently on this API version.
-            route.fulfill(status=404, json={"error": {"message": "Unknown route."}})
-            return
         if route.request.method == "POST":
             self.post(route, path)
             return
@@ -168,6 +173,40 @@ class TrainingAPI:
         route.fulfill(json=self.read(path, url.query))
 
     def read(self, path: str, query: str) -> object:
+        if path == "session":
+            session: dict[str, object] = {
+                "principal": {"owner_id": "operator", "role": self.role},
+                "csrf_token": "test",
+            }
+            if parse_qs(query).get("include") == ["workspace"]:
+                session["workspace"] = self.read("workspace", "")
+            return session
+        if path == "workspace":
+            return {
+                "experiments": self.read("experiments", "limit=21&offset=0"),
+                "models": self.read("models", "published_only=true&limit=51&offset=0"),
+                "storage": self.read("storage", ""),
+                "deletions": self.read("deletions", "limit=21&offset=0"),
+            }
+        if path in {"experiments", "models", "deletions"}:
+            params = parse_qs(query)
+            offset = int(params.get("offset", ["0"])[0])
+            limit = int(params.get("limit", ["100"])[0])
+            if path == "models":
+                data = self.models or {
+                    "active_model_version_id": self.active_model,
+                    "items": [
+                        {"model_version_id": version} for version in sorted(set(self.publications))
+                    ],
+                }
+            else:
+                data = {"items": self.experiments if path == "experiments" else self.deletions}
+            return {
+                **data,
+                "items": data["items"][offset : offset + limit],
+                "offset": offset,
+                "limit": limit,
+            }
         if path == "training-runs":
             params = parse_qs(query)
             start = int(params["offset"][0])
@@ -241,16 +280,6 @@ class TrainingAPI:
         if path == "datasets":
             assert parse_qs(query)["development_only"] == ["true"]
         resources = {
-            "session": {
-                "principal": {"owner_id": "operator", "role": self.role},
-                "csrf_token": "test",
-            },
-            "models": {
-                "active_model_version_id": self.active_model,
-                "items": [
-                    {"model_version_id": version} for version in sorted(set(self.publications))
-                ],
-            },
             "benchmarks": {
                 "binding": {
                     "benchmark_id": parse_qs(query).get("benchmark_id", ["selection-v1"])[0],
@@ -270,8 +299,6 @@ class TrainingAPI:
                 "available_bytes": 1024,
                 "limit_bytes": 1024,
             },
-            "deletions": {"items": []},
-            "experiments": {"items": []},
             "datasets": {
                 "items": [
                     {"dataset_id": dataset, "partitions": {"train": 4, "validation": 2}}
@@ -368,8 +395,6 @@ def live_workspace() -> Iterator[LiveWorkspace]:
 
     @app.get("/api/v1/{path:path}")
     async def read(request: Request, path: str) -> JSONResponse:
-        if path == "workspace":
-            return JSONResponse({"error": {"message": "Unknown route."}}, status_code=404)
         if request.url.path in workspace.responses:
             return JSONResponse(workspace.responses[request.url.path])
         return JSONResponse(workspace.api.read(path, request.url.query))

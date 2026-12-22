@@ -74,36 +74,25 @@ export function createAnalysisWorkspace({session, deletion, navigate, rememberAn
   async function loadInitialPanels({workspace, retryAt} = {}) {
     const epoch = session.epoch;
     initialRead = epoch;
-    // Older APIs omit the field. A null value means the server already tried the read.
+    // A null value means the session endpoint already tried the read.
     const snapshot = workspace === undefined ? session.json("/api/v1/workspace") : workspace;
-    let fallback = Promise.resolve();
 
     // Start each panel's own request guard before waiting for the shared read.
     // A refresh, a submission or a sign-out can supersede individual panels.
-    const panel = name => async (path, options) => {
-      if (snapshot === null) {
-        const error = new Error("The Analyses panels are temporarily unavailable.");
-        const wait = retryAt - Date.now();
-        if (wait > 0) throw session.delayRead(path, error, wait);
-        throw error;
-      }
+    const panel = name => async path => {
+      let data;
       try {
-        return (await snapshot)?.[name];
+        data = (await snapshot)?.[name];
       } catch (error) {
-        // Only a missing route signals an older API. Retrying a failed
-        // snapshot as four reads would amplify a service outage.
+        if (error.retryAfter && session.epoch === epoch)
+          throw session.delayRead(path, {...error, message: error.retryReason}, error.retryAfter);
         if (error.status !== 404) throw error;
-        const next = fallback.then(() => {
-          if (initialRead !== epoch) throw error;
-          if (!isOpen()) {
-            opened = false;
-            throw error;
-          }
-          return session.json(path, options);
-        });
-        fallback = next.catch(() => {});
-        return next;
       }
+      if (data != null) return data;
+      const error = new Error("The Analyses overview is unavailable. Use Refresh to load the panels separately.");
+      const wait = retryAt - Date.now();
+      if (wait > 0 && session.epoch === epoch) throw session.delayRead(path, error, wait);
+      throw error;
     };
     try {
       await Promise.all([

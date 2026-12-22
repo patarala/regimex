@@ -13,7 +13,6 @@ def test_phone_model_choices_identify_architecture_and_reveal_the_pinned_version
 ) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     page = browser.new_page(viewport={"width": 320, "height": 780}, has_touch=True)
-    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
     first, second = ("model-" + "a" * 31 + digit for digit in "12")
     models = {
         "active_model_version_id": first,
@@ -22,7 +21,7 @@ def test_phone_model_choices_identify_architecture_and_reveal_the_pinned_version
             for version in (first, second)
         ],
     }
-    page.route("**/api/v1/models?*", lambda r: r.fulfill(json=models))
+    page.route(ORIGIN + "/**", TrainingAPI(role="user", models=models).dispatch)
     try:
         page.goto(ORIGIN)
         picker = page.locator("#upload-model")
@@ -51,7 +50,10 @@ def test_phone_model_choices_identify_architecture_and_reveal_the_pinned_version
         page.close()
 
 
-def test_workspace_opens_from_one_snapshot_and_refreshes_panels_independently(browser: Any) -> None:
+@pytest.mark.parametrize("status", [200, 404])
+def test_workspace_opens_from_one_snapshot_and_refreshes_panels_independently(
+    browser: Any, status: int
+) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     page = browser.new_page()
     api = TrainingAPI(role="user")
@@ -79,22 +81,38 @@ def test_workspace_opens_from_one_snapshot_and_refreshes_panels_independently(br
         },
         "deletions": {"items": []},
     }
-    page.route("**/api/v1/workspace", lambda r: r.fulfill(json=summary))
+    # A sign-in response can omit the snapshot. Exercise the separate read.
+    page.route(
+        "**/api/v1/session?include=workspace", lambda r: r.fulfill(json=api.read("session", ""))
+    )
+    response = summary if status == 200 else {"error": {"message": "Unknown route."}}
+    page.route("**/api/v1/workspace", lambda r: r.fulfill(json=response, status=status))
     try:
-        page.goto(ORIGIN)
-        expect(page.locator("#history-list")).to_contain_text("Morning session")
-        expect(page.locator("#upload-model")).to_contain_text("new-model")
-        expect(page.locator("#storage-usage")).to_contain_text("2 KiB")
+        with page.expect_response("**/api/v1/workspace"):
+            page.goto(ORIGIN)
+        if status == 200:
+            expect(page.locator("#history-list")).to_contain_text("Morning session")
+            expect(page.locator("#upload-model")).to_contain_text("new-model")
+            expect(page.locator("#storage-usage")).to_contain_text("2 KiB")
+        else:
+            expect(page.locator("#history-error")).to_contain_text("Use Refresh")
+            expect(page.locator("#login-panel")).to_be_hidden()
         panels = {"experiments", "models", "storage", "deletions"}
         assert panels.isdisjoint(api.pages)
         with (
+            page.expect_response("**/api/v1/experiments?*"),
+            page.expect_response("**/api/v1/storage"),
             page.expect_response("**/api/v1/deletions?*"),
             page.expect_response("**/api/v1/models?*"),
         ):
             page.get_by_role("button", name="Refresh", exact=True).click()
         expect(page.locator("#history-empty")).to_be_visible()
+        expect(page.locator("#history-error")).to_be_hidden()
+        expect(page.locator("#upload-model")).to_be_enabled()
+        expect(page.locator("#pending-deletions")).to_be_hidden()
+        expect(page.locator("#storage-usage")).to_contain_text("0 B")
         expect(page.locator("#storage-usage")).not_to_contain_text("2 KiB")
-        assert panels.issubset(api.pages)
+        assert all(api.pages.count(panel) == 1 for panel in panels)
     finally:
         page.close()
 
@@ -102,7 +120,6 @@ def test_workspace_opens_from_one_snapshot_and_refreshes_panels_independently(br
 def test_tab_order_follows_the_analysis_layout_after_resize(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     page = browser.new_page(viewport={"width": 1280, "height": 720})
-    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
     experiment = {
         "snapshot_id": str(UUID(int=81)),
         "run_id": "morning",
@@ -111,7 +128,7 @@ def test_tab_order_follows_the_analysis_layout_after_resize(browser: Any) -> Non
         "analysis_count": 0,
         "matching_analysis_count": 0,
     }
-    page.route("**/api/v1/experiments?*", lambda r: r.fulfill(json={"items": [experiment]}))
+    page.route(ORIGIN + "/**", TrainingAPI(role="user", experiments=[experiment]).dispatch)
     try:
         page.goto(ORIGIN)
         expect(page.locator("#upload-model")).to_be_enabled()
@@ -205,34 +222,27 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
     runs: list[dict[str, Any]] = []
     status_reads: list[str] = []
 
-    def history(route: Any) -> None:
-        count = len(runs)
-        route.fulfill(
-            json={
-                "items": [
-                    {
-                        **experiment,
-                        "analysis_count": count,
-                        "successful_analysis_count": count,
-                        "matching_analysis_count": count,
-                        "latest_analysis": runs[0] if count else None,
-                    },
-                    {
-                        **experiment,
-                        "snapshot_id": str(UUID(int=14)),
-                        "display_name": "Evening market",
-                        "analysis_count": 0,
-                        "successful_analysis_count": 0,
-                        "matching_analysis_count": 0,
-                        "latest_analysis": None,
-                    },
-                ]
-            }
+    saved = {
+        **experiment,
+        "analysis_count": 0,
+        "successful_analysis_count": 0,
+        "matching_analysis_count": 0,
+        "latest_analysis": None,
+    }
+    evening = {**saved, "snapshot_id": str(UUID(int=14)), "display_name": "Evening market"}
+
+    def add_analysis(row: dict[str, Any]) -> None:
+        runs.insert(0, row)
+        saved.update(
+            analysis_count=len(runs),
+            successful_analysis_count=len(runs),
+            matching_analysis_count=len(runs),
+            latest_analysis=runs[0],
         )
 
     def start(route: Any) -> None:
         posts.append(route.request.post_data_json)
-        runs.append(analysis)
+        add_analysis(analysis)
         assert route.request.headers["x-csrf-token"] == "test"
         assert route.request.headers["idempotency-key"]
         route.fulfill(status=202, json=analysis)
@@ -242,8 +252,7 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
         route.fulfill(json=analysis)
 
     page = browser.new_page(viewport={"width": width, "height": 720})
-    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
-    page.route("**/api/v1/experiments?*", history)
+    page.route(ORIGIN + "/**", TrainingAPI(role="user", experiments=[saved, evening]).dispatch)
     page.route("**/api/v1/analyses", start)
     page.route("**/api/v1/analyses?*", lambda route: route.fulfill(json={"items": runs}))
     page.route(f"**/api/v1/analyses/{analysis_id}", status)
@@ -312,9 +321,11 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
         expect(title).to_be_focused()
         selected.focus()
         other = str(UUID(int=13))
-        runs.insert(0, {**analysis, "analysis_id": other})
-        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        add_analysis({**analysis, "analysis_id": other})
+        with page.expect_response("**/api/v1/experiments?*"):
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
         expect(page.get_by_role("button", name="Hide 2 analyses")).to_be_visible()
+        expect(latest).to_have_attribute("href", f"/?analysis={other}")
         expect(page.locator(f'.experiment-run a[data-analysis-id="{other}"]')).to_be_visible()
         expect(selected).to_be_focused()
         expect(page).to_have_url(f"{ORIGIN}/?analysis={analysis_id}")
@@ -362,8 +373,8 @@ def test_identical_experiments_remain_distinct_through_deletion_review(
         for snapshot in (first, second)
     ]
     page = browser.new_page(viewport={"width": width, "height": 720})
-    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
-    page.route("**/api/v1/experiments?*", lambda r: r.fulfill(json={"items": experiments}))
+    api = TrainingAPI(role="user", experiments=experiments)
+    page.route(ORIGIN + "/**", api.dispatch)
     page.route(
         f"**/api/v1/experiments/{second}/deletion-preview",
         lambda r: r.fulfill(
@@ -409,9 +420,11 @@ def test_identical_experiments_remain_distinct_through_deletion_review(
         )
         page.keyboard.press("Escape")
         expect(delete).to_be_focused()
-        experiments.pop(0)
-        page.locator("#refresh-analyses").press("Enter")
+        api.experiments.pop(0)
+        with page.expect_response("**/api/v1/experiments?*"):
+            page.locator("#refresh-analyses").press("Enter")
         expect(cards).to_have_count(1)
+        expect(page.locator(".history-experiment")).to_have_attribute("data-snapshot-id", second)
         expect(setup).to_have_accessible_name("Set up analysis of BTC/USD")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     finally:
@@ -434,7 +447,7 @@ def test_experiment_rename_keeps_draft_and_keyboard_position(browser: Any, actio
     held: list[Any] = []
     path = f"**/experiments/{RUN_ID}/name"
     page = browser.new_page(viewport={"width": 375, "height": 740})
-    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
+    page.route(ORIGIN + "/**", TrainingAPI(role="user", experiments=[experiment]).dispatch)
 
     def history(route: Any) -> None:
         filtered = "q=Morning" in route.request.url and experiment["name_revision"] == 1
@@ -906,8 +919,7 @@ def test_comparison_choices_stay_under_the_pointer_on_refresh(browser: Any, widt
     ]
     history = {"items": [{**experiment, "latest_analysis": runs[0]}]}
     page = browser.new_page(viewport={"width": width, "height": 720}, has_touch=width == 320)
-    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
-    page.route("**/api/v1/experiments?*", lambda r: r.fulfill(json=history))
+    page.route(ORIGIN + "/**", TrainingAPI(role="user", experiments=history["items"]).dispatch)
     page.route("**/api/v1/analyses?*", lambda r: r.fulfill(json={"items": runs}))
     page.route("**/api/v1/analyses/" + runs[0]["analysis_id"], lambda r: r.fulfill(json=runs[0]))
     try:
@@ -993,8 +1005,7 @@ def test_repeated_analyses_have_distinct_history_and_comparison_labels(browser: 
     ]
     experiment.update(analysis_count=3, matching_analysis_count=3, latest_analysis=runs[2])
     page = browser.new_page(viewport={"width": 320, "height": 720})
-    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
-    page.route("**/api/v1/experiments?*", lambda r: r.fulfill(json={"items": [experiment]}))
+    page.route(ORIGIN + "/**", TrainingAPI(role="user", experiments=[experiment]).dispatch)
     page.route("**/api/v1/analyses?*", lambda r: r.fulfill(json={"items": runs}))
     page.route("**/api/v1/analyses/" + ids[2], lambda r: r.fulfill(json=runs[2]))
     try:
@@ -1078,22 +1089,13 @@ def test_compare_selected_keeps_both_runs_through_a_status_retry(browser: Any) -
             route.fulfill(json=runs[0])
 
     page = browser.new_page()
-    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
-    page.route(
-        "**/api/v1/experiments?*",
-        lambda r: r.fulfill(
-            json={
-                "items": [
-                    {
-                        **experiment,
-                        "analysis_count": 2,
-                        "matching_analysis_count": 2,
-                        "latest_analysis": runs[0],
-                    }
-                ]
-            }
-        ),
-    )
+    saved = {
+        **experiment,
+        "analysis_count": 2,
+        "matching_analysis_count": 2,
+        "latest_analysis": runs[0],
+    }
+    page.route(ORIGIN + "/**", TrainingAPI(role="user", experiments=[saved]).dispatch)
     page.route("**/api/v1/analyses?*", lambda r: r.fulfill(json={"items": runs}))
     page.route("**/api/v1/analyses/" + first, first_status)
     page.route("**/api/v1/analyses/" + other, lambda r: r.fulfill(json=runs[1]))

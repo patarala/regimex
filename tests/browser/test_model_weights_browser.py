@@ -63,7 +63,9 @@ def test_discard_weights_and_resume_cleanup_with_metrics_and_evaluation(browser:
             if len(submissions) == 1:
                 api.run["weights_deletion_id"] = deletion_id
                 api.run["archived_at"] = "2026-11-21T12:00:00Z"
+                api.deletions.append(receipt)
             else:
+                api.deletions.clear()
                 receipt.update(
                     state="completed", reclaimed_bytes=8192, pending_bytes=0, pending_objects=0
                 )
@@ -73,12 +75,6 @@ def test_discard_weights_and_resume_cleanup_with_metrics_and_evaluation(browser:
     page.route(ORIGIN + "/**", api.dispatch)
     page.route(f"**/training-runs/{RUN_ID}/weights/deletion-preview", preview)
     page.route(f"**/deletions/{deletion_id}", deletion)
-    page.route(
-        "**/api/v1/deletions?*",
-        lambda route: route.fulfill(
-            json={"items": [receipt] if submissions and receipt["state"] == "pending" else []}
-        ),
-    )
     try:
         page.goto(f"{ORIGIN}/training/{RUN_ID}")
         expect(page.get_by_role("button", name="Use as default")).to_be_visible()
@@ -182,10 +178,6 @@ def test_leaving_run_during_confirmation_keeps_the_receipt_reachable(browser: An
         ),
     )
     page.route(f"**/deletions/{deletion_id}", lambda route: confirmations.append(route))
-    page.route(
-        "**/api/v1/deletions?*",
-        lambda route: route.fulfill(json={"items": [receipt] if confirmations else []}),
-    )
     try:
         page.goto(ORIGIN)
         page.get_by_role("link", name="Training", exact=True).click()
@@ -198,6 +190,7 @@ def test_leaving_run_during_confirmation_keeps_the_receipt_reachable(browser: An
         expect(dialog).to_be_hidden()
         assert confirmations[0].request.post_data_json == {"sha256": receipt["sha256"]}
         api.run["weights_deletion_id"] = deletion_id
+        api.deletions.append(receipt)
         confirmations[0].fulfill(json=receipt)
         page.get_by_text("Pending deletions", exact=True).click()
         expect(

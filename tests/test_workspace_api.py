@@ -75,6 +75,41 @@ def test_workspace_matches_ordinary_scoped_pages(
     assert client.get("/api/v1/workspace", headers=api.headers()).status_code == 401
 
 
+def test_workspace_without_deletion_routes_keeps_receipts_private(
+    persistent_api: PersistentAPI, client: TestClient
+) -> None:
+    api = persistent_api
+    snapshot = upload(api)
+    headers = api.headers()
+    plan = client.post(f"/api/v1/experiments/{snapshot}/deletion-preview", headers=headers).json()
+    with patch.object(api.service.store, "delete_version", side_effect=OSError):
+        pending = client.post(
+            f"/api/v1/deletions/{plan['plan_id']}", headers=headers, json={"sha256": plan["sha256"]}
+        )
+    assert pending.status_code == 202
+    visible = client.get("/api/v1/workspace", headers=headers).json()
+    assert visible["deletions"]["items"] == [pending.json()]
+    partial = {**visible, "deletions": {"items": [], "limit": 21, "offset": 0}}
+    assert api.client.get("/api/v1/deletions", headers=headers).status_code == 404
+    assert api.client.get("/api/v1/workspace", headers=headers).json() == partial
+    assert api.client.get("/api/v1/workspace").status_code == 401
+    assert (
+        api.client.get("/api/v1/workspace", headers=api.headers("integration")).status_code == 403
+    )
+
+    origin = "https://regimex.example"
+    auth = AuthService(AuthRepository(api.repository), AuthPolicy(public_origin=origin))
+    with TestClient(create_app(api.service, auth_service=auth), base_url=origin) as browser:
+        login = browser.post(
+            "/api/v1/session", headers={"Origin": origin}, json={"token": api.tokens["alice"]}
+        )
+        assert login.status_code == 200
+        assert browser.get("/api/v1/session?include=workspace").json() == {
+            **login.json(),
+            "workspace": partial,
+        }
+
+
 def test_workspace_does_not_mix_panels_across_a_publication(
     persistent_api: PersistentAPI, client: TestClient
 ) -> None:

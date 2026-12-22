@@ -151,12 +151,6 @@ def test_analyses_restores_all_panels_with_the_session(browser: Any, opening: st
     page.on("request", lambda request: requests.append(request.url))
     page.route(ORIGIN + "/**", api.dispatch)
     path = ORIGIN + "/api/v1/session?include=workspace"
-    session = api.read("session", "")
-    assert isinstance(session, dict)
-    session["workspace"] = {
-        name: api.read(name, "") for name in ("experiments", "models", "storage", "deletions")
-    }
-    page.route(path, lambda route: route.fulfill(json=session))
     try:
         expected = [path]
         if opening != "ordinary":
@@ -174,7 +168,6 @@ def test_analyses_restores_all_panels_with_the_session(browser: Any, opening: st
             if opening == "stale":
                 page.clock.fast_forward(5100)
                 expected.append(ORIGIN + "/api/v1/workspace")
-                page.route(expected[-1], lambda route: route.fulfill(json=session["workspace"]))
             api.dispatch(pending.pop())
         else:
             page.goto(ORIGIN)
