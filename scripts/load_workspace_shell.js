@@ -66,8 +66,9 @@ export function openShell(origin, user, restoreSession) {
   if (!roots.includes("app.js")) fail("Missing workspace entry module");
   const loaded = new Set();
   fetchGraph(origin, user, roots, loaded);
-  restoreSession();
+  const panels = restoreSession();
   fetchGraph(origin, user, ["analysis-workspace.js"], loaded);
+  return panels;
 }
 
 function gridDigest(fields, rows) {

@@ -46,7 +46,6 @@ export const options = {
     workspace_plotly_downloads: [`count==${owners}`],
     workspace_read_ms: ["p(95)<1000"],
     workspace_cold_open_ms: ["p(95)<5000"],
-    "workspace_read_ms{name:session}": ["p(95)<1000"],
     "workspace_read_ms{name:workspace}": ["p(95)<1000"],
     "workspace_read_ms{name:experiments}": ["p(95)<1000"],
     "workspace_read_ms{name:history}": ["p(95)<1000"],
@@ -157,12 +156,17 @@ function checkExperiments(page, user, latest, count) {
 
 function openWorkspace(user, anchor) {
   const since = Date.now();
-  openShell(origin, user, () => {
-    const session = request(user, "session", "/session").json();
+  const panels = openShell(origin, user, () => {
+    const response = request(user, "workspace", "/session?include=workspace");
+    const session = response.json();
     if (session.principal?.owner_id !== user.owner || session.principal.role !== "user" ||
         session.csrf_token !== user.csrf) fail("The browser session belongs to a different owner");
+    if (response.headers["Cache-Control"] !== "private, no-store" || response.headers["Set-Cookie"] ||
+        session.expires_at !== user.expires_at) fail("Session restore changed its privacy or expiry");
+    if (!session.workspace) fail("Missing workspace in the restored session");
+    return session.workspace;
   });
-  const { experiments, models, storage, deletions } = request(user, "workspace", "/workspace").json();
+  const { experiments, models, storage, deletions } = panels;
   checkExperiments(experiments, user, anchor, 1);
   if (!(storage?.used_bytes > 0) || !Array.isArray(deletions?.items) || deletions.items.length ||
       models?.active_model_version_id !== model || !models.items?.some(item => item.model_version_id === model &&

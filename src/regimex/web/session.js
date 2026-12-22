@@ -53,7 +53,7 @@ function watchSessionChanges(refresh) {
 }
 
 // The epoch invalidates every request started under an earlier session.
-export function createSession({onActivate, onReset}) {
+export function createSession({onActivate, onReset, includeWorkspace = () => false}) {
   let value = null;
   let epoch = 0;
   let restoreTimer;
@@ -112,7 +112,7 @@ export function createSession({onActivate, onReset}) {
     if (wasSignedIn) heading.focus();
   }
 
-  async function activate(next, signedIn = false) {
+  async function activate({workspace, workspace_retry_after_seconds: retryAfter, ...next}, signedIn = false) {
     clearTimeout(restoreTimer);
     client.reset();
     epoch++;
@@ -125,7 +125,9 @@ export function createSession({onActivate, onReset}) {
     $("logout").disabled = false;
     $("logout").hidden = false;
     notice();
-    await onActivate(signedIn);
+    const receivedAt = Date.now();
+    const retryAt = Number.isSafeInteger(retryAfter) && retryAfter > 0 ? receivedAt + retryAfter * 1000 : 0;
+    await onActivate(signedIn, workspace === undefined ? undefined : {workspace, receivedAt, retryAt});
   }
   $("token").addEventListener("input", clearLoginError);
   $("login-form").addEventListener("submit", async (event) => {
@@ -191,12 +193,23 @@ export function createSession({onActivate, onReset}) {
     window.history.replaceState(null, "", new URL("/", location.href));
     notice();
   });
+  async function restore(requestEpoch) {
+    if (includeWorkspace()) {
+      try {
+        return await json("/api/v1/session?include=workspace");
+      } catch (error) {
+        // Some older installations reject an unfamiliar query parameter.
+        if (requestEpoch !== epoch || ![404, 422].includes(error.status)) throw error;
+      }
+    }
+    return json("/api/v1/session");
+  }
   async function start(retryDelay = 1000, retriedSession = false) {
     clearTimeout(restoreTimer);
     const workspace = epoch;
     let next;
     try {
-      next = await json("/api/v1/session");
+      next = await restore(workspace);
     } catch (error) {
       if (workspace !== epoch) return;
       if (isTransientRequestError(error) || (error.invalidSession && !retriedSession)) {
@@ -222,5 +235,6 @@ export function createSession({onActivate, onReset}) {
     if (event.persisted) reset({restoring: true});
   });
   window.addEventListener("pageshow", (event) => { if (event.persisted) void start(); });
-  return {request, json, start, get value() { return value; }, get epoch() { return epoch; }};
+  return {request, json, start, delayRead: client.delayRead,
+    get value() { return value; }, get epoch() { return epoch; }};
 }

@@ -214,10 +214,14 @@ class AuthService:
         )
 
     def session(self, request: RequestAuth) -> SessionView:
+        return self.session_with_principal(request)[0]
+
+    def session_with_principal(self, request: RequestAuth) -> tuple[SessionView, Principal]:
+        """Bind the public view and any owner-scoped reads to one cookie verification."""
         if request.method.upper() not in {"GET", "HEAD"}:
             raise ServiceError("invalid_request", "Session inspection requires GET.", 405)
         raw_session, record = self._cookie_session(request)
-        return self._view(raw_session, record)
+        return self._view(raw_session, record), record.principal
 
     def logout(self, request: RequestAuth) -> None:
         if request.method.upper() != "DELETE":
