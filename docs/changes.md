@@ -6,6 +6,45 @@ and the API contract version in `info.version`.
 Follow the [deployment procedure](deployment.md#upgrade-an-existing-deployment)
 for backups, migrations and worker restarts.
 
+## From 0.11.1 to 0.12.0
+
+Use a [coordinated upgrade](deployment.md#upgrade-an-existing-deployment).
+Before stopping the old installation, [transfer any browser drafts](deployment.md#check-preparations-before-retiring-browser-drafts)
+and finish pending publications. Run the linked read-only check after stopping
+writers. The server now tracks preparation stages by operation ID. The browser
+leaves old drafts alone and can no longer import them.
+
+For S3, [switch to PostgreSQL coordination](storage.md#upgrade-an-existing-s3-installation)
+and remove `REGIMEX_S3_COORDINATION` even if it was set to `postgres`. Keep
+the old staging volume until the upgrade is verified. Local object storage
+is unchanged. No database migration or model conversion is needed.
+
+### Clients
+
+The HTTP contract is **2.0**. Paths below are relative to `/api/v1`.
+Update clients before resuming submissions and reload open browser tabs.
+
+- Replace `GET /models/{id}` with `GET /model-versions/resolve?model_version_id=ID`
+  and `POST /models/{id}/publish` with `POST /models/publish?model_version_id=ID`.
+  [Encode the ID](api.md#choose-a-model-or-compare-results) as one query value.
+- Use `segment-moe` for discovery, training and experiment plans. Saved runs
+  and weights with the old `persistence` identifier still load. Omit
+  `browser_seeds` from preparation requests. Retry with the same preparation UUID.
+- Update strict [result readers](integration.md) to accept the optional
+  `statistics_version` field. New results set it to `"1.0"`. Keep
+  `result_version` at `"2.0"`. The new browser requires `GET /workspace`,
+  and both the browser and CLI expect the grid on successful analysis details.
+
+### Python callers
+
+When fitting a new model, omit the old `legacy_prices` and `legacy_regression`
+flags. To reproduce a historical TCN, pass `layout=TemporalLayout.PREFIX_MOMENTS`
+for the original regression or `TemporalLayout.CENTERED_REGRESSION` for the
+next revision. The baseline uses `BaselineLayout.LOG_DIFFERENCES` for version
+`3.0`. Low-level feature functions take a `PriceTransform`. When rebuilding a
+forest from raw training outputs, supply its recorded `feature_version`.
+Use the saved bundle if that version is unknown.
+
 ## From 0.11.0 to 0.11.1
 
 [Update all API replicas](deployment.md#update-individual-components) before
