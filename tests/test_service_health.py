@@ -1,5 +1,6 @@
 """Real TLS readiness, queue heartbeats, worker death and private operational logs."""
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -498,6 +499,41 @@ def started_api_processes(root: Path) -> set[int]:
     return {event["process_id"] for event in events if event.get("action") == "api_started"}
 
 
+@pytest.mark.parametrize("failure", [None, "serving", "closing"])
+def test_api_stopped_requires_a_normal_lifespan_and_pool_close(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: str | None,
+) -> None:
+    from regimex.service_bootstrap import create_app
+
+    @contextmanager
+    def reads(database: DatabaseRepository, *, max_size: int) -> Iterator[None]:
+        yield
+        if failure == "closing":
+            raise RuntimeError(failure)
+
+    monkeypatch.setattr(DatabaseRepository, "serve_reads", reads)
+    api = create_app(settings=settings(DatabaseRepository("dbname=unused"), tmp_path))
+
+    async def serve() -> None:
+        async with api.router.lifespan_context(api):
+            if failure == "serving":
+                raise RuntimeError(failure)
+
+    with caplog.at_level(logging.INFO, logger="regimex.http"):
+        if failure:
+            with pytest.raises(RuntimeError, match=failure):
+                asyncio.run(serve())
+        else:
+            asyncio.run(serve())
+    actions = [
+        vars(record).get("action") for record in caplog.records if record.name == "regimex.http"
+    ]
+    assert actions == (["api_started"] if failure else ["api_started", "api_stopped"])
+
+
 @pytest.mark.parametrize("processes", [1, 2])
 def test_direct_tls_readiness_sni_ca_origin_and_redacted_request_logs(
     database: DatabaseRepository, tmp_path: Path, processes: int
@@ -634,6 +670,9 @@ def test_api_process_replacement_preserves_an_active_browser_session(
         assert restore(cookie) == csrf
     log = (tmp_path / "service.log").read_text()
     assert token not in log and cookie not in log and csrf not in log
+    events = (json.loads(line) for line in log.splitlines())
+    stopped = [event["process_id"] for event in events if event.get("action") == "api_stopped"]
+    assert len(stopped) == 4 and set(stopped) == started_api_processes(tmp_path)
 
 
 def test_structured_log_redacts_credentials_without_hiding_scientific_warning() -> None:

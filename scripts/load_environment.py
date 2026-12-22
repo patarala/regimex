@@ -264,7 +264,7 @@ def disposable_services(
     users: Sequence[str] = (),
     api_processes: int = 1,
     http_concurrency_limit: int | None = None,
-) -> Iterator[tuple[Environment, list[Path]]]:
+) -> Iterator[tuple[Environment, list[Path], Process]]:
     """Start an isolated PostgreSQL, API and analysis workers on loopback."""
     import psycopg
 
@@ -358,16 +358,14 @@ def disposable_services(
         api_env["REGIMEX_API_PROCESSES"] = str(api_processes)
         if http_concurrency_limit is not None:
             api_env["REGIMEX_HTTP_CONCURRENCY_LIMIT"] = str(http_concurrency_limit)
-        services = [
-            pg,
-            launch(
-                stack,
-                [*service, "serve", "--port", str(api_port)],
-                api_env,
-                cell / "api.log",
-                supervisor=api_processes > 1,
-            ),
-        ]
+        api = launch(
+            stack,
+            [*service, "serve", "--port", str(api_port)],
+            api_env,
+            cell / "api.log",
+            supervisor=api_processes > 1,
+        )
+        services = [pg, api]
         logs = []
         for index in range(1, workers + 1):
             log = cell / f"worker-{index}.log"
@@ -396,4 +394,4 @@ def disposable_services(
             REGIMEX_LOAD_EXPECTED_RUNTIME=json.dumps(config["inference_runtime"]),
         )
 
-        yield env, logs
+        yield env, logs, api

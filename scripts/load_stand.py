@@ -216,7 +216,7 @@ def run_cell(
         workers,
         users=accounts,
         http_concurrency_limit=config["http_concurrency_limit"],
-    ) as (env, logs):
+    ) as (env, logs, _):
         env["REGIMEX_LOAD_TOKEN"] = (scratch / "user").read_text().strip()
         env["REGIMEX_LOAD_DIR"] = str(out / "inputs" / str(steps))
 

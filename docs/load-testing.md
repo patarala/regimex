@@ -71,7 +71,7 @@ To compare API capacity on the same host, run the same command with
 `--api-processes 1` and `--api-processes 2` in different output directories.
 Keep `--workers` fixed so analysis capacity stays the same. The runner
 checks that every configured API process restored a session during the run and
-writes counts by process ID to `api-processes.json`. A process restart or a
+writes counts by process ID to `api-processes.json`. An unplanned restart or a
 missing response invalidates the run. If k6 reports a latency threshold
 failure, the runner still verifies the completed sessions and saves the
 counts when the records agree. The command still exits with an error.
@@ -90,6 +90,35 @@ taskset -c 0-3 sh scripts/load_test.sh --workspace --users 100 --client-cpus 4,5
 processes and k6 respectively. Other programs on the host can use those CPUs,
 so keep their load comparable across runs. Browser rendering and external
 network latency need separate measurements.
+
+### Replace API processes while users browse
+
+Use `--reload-api` with at least two API processes. Reserve capacity for one
+extra process and its database pool during each handover.
+
+```sh
+sh scripts/load_test.sh --workspace --users 100 --duration-seconds 120 \
+  --api-processes 2 --reload-api --bundle release/models/tcn
+```
+
+After the first user completes a visit at least a third of the way through
+their window, the runner sends one `SIGHUP` to the disposable API supervisor.
+The pinned Uvicorn supervisor replaces its children one at a time on the same
+listener. It waits for the new child to finish application startup and begin
+listening before sending `SIGTERM` to its predecessor and waiting for it to
+exit. If startup times out, Uvicorn keeps the old process and aborts the
+reload. This check covers a same-version reload on one host. Listener
+readiness does not probe `/health/ready` or test the database for each child.
+
+All the usual thresholds apply. The original processes must restore the
+sessions. Their counts remain in `api-processes.json`. The runner checks
+the order of `api_started` and `api_stopped` events and requires a completed
+signed-in analysis status read during replacement. Every new process must
+then serve a status read after the last original stops and before the first
+user's window ends. This excludes fixture setup and result draining.
+`api-reload.json` records the timing and counts. A missing handover, a late
+replacement or an incomplete shutdown fails the run. Allow a longer visit
+window when increasing the number of processes.
 
 ## Prepare a resource-limited stand
 

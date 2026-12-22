@@ -125,17 +125,15 @@ def create_app(*, settings: ServiceSettings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[dict[str, object]]:
         # Spawned processes have their own Python logging state and database pools.
-        with (
-            service_logging(settings) if settings.api_processes > 1 else nullcontext(),
-            analysis.repository.serve_reads(max_size=settings.database_read_pool_size),
-        ):
-            logging.getLogger("regimex.http").info(
-                "API process started", extra={"action": "api_started"}
-            )
-            yield http_lifespan_state(
-                header_timeout_seconds=settings.http_header_timeout_seconds,
-                body_timeout_seconds=settings.http_body_timeout_seconds,
-            )
+        with service_logging(settings) if settings.api_processes > 1 else nullcontext():
+            log = logging.getLogger("regimex.http")
+            with analysis.repository.serve_reads(max_size=settings.database_read_pool_size):
+                log.info("API process started", extra={"action": "api_started"})
+                yield http_lifespan_state(
+                    header_timeout_seconds=settings.http_header_timeout_seconds,
+                    body_timeout_seconds=settings.http_body_timeout_seconds,
+                )
+            log.info("API process stopped", extra={"action": "api_stopped"})
 
     app = api_factory(
         analysis,

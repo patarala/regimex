@@ -476,7 +476,7 @@ test("concurrent uploads verify distinct owner/fixture IDs and stable IDs on rep
   }
 });
 
-async function workspaceFixture(duration = 45) {
+async function workspaceFixture(duration = 45, reload = false) {
   const sha256 = value => createHash("sha256").update(value).digest("hex");
   const digest = "ab".repeat(32);
   const input = {
@@ -506,6 +506,7 @@ async function workspaceFixture(duration = 45) {
   const { client, clock, http, metrics, execution, logs } = await loadClient({
     REGIMEX_LOAD_ASSETS: "digests", REGIMEX_LOAD_SESSIONS: "sessions", REGIMEX_LOAD_INPUT: "input",
     REGIMEX_LOAD_DURATION_SECONDS: String(duration), REGIMEX_LOAD_PLOTLY_INTEGRITY: integrity,
+    REGIMEX_LOAD_RELOAD_API: reload ? "1" : "0",
     REGIMEX_LOAD_EXPECTED_BUNDLE_SHA256: digest, REGIMEX_LOAD_EXPECTED_POLICY_SHA256: digest,
   }, "load_workspace.js", { sessions, input, digests });
   const model = { model_version_id: "fixture-model", bundle_sha256: digest, inference_policy_sha256: digest };
@@ -629,6 +630,17 @@ async function workspaceFixture(duration = 45) {
   }
   return { client, clock, metrics, files, run, logs };
 }
+
+test("the first signed-in user signals one API reload after a third of the visit window", async () => {
+  const { run, clock, logs } = await workspaceFixture(30, true);
+  let firstSeen;
+  run(0, () => {
+    if (logs.length) firstSeen ??= clock.now();
+  });
+  run(1);
+  assert.equal(firstSeen, 13_500);
+  assert.deepEqual(logs.filter(line => line.startsWith("REGIMEX_API_RELOAD ")), ["REGIMEX_API_RELOAD 31500"]);
+});
 
 test("100 browser sessions each have an independent Plotly cache for their reports", async () => {
   const { client, metrics, files, run, logs } = await workspaceFixture();

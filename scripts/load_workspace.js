@@ -204,6 +204,7 @@ export default function (reference) {
   let current = null;
   let submittedAt;
   let reads = 0;
+  let reload = index === 0 && __ENV.REGIMEX_LOAD_RELOAD_API === "1";
   let nextQueueCheck = 0;
   function verifyNewResult() {
     if (Date.now() - submittedAt >= drainSeconds * 1000) fail("New analysis exceeded its result deadline");
@@ -242,6 +243,11 @@ export default function (reference) {
     const remaining = user.readUntil - Date.now();
     if (remaining < 0) break;
     reads++;
+    // Signal only after a checked visit, using the earliest end of active browsing.
+    if (reload && remaining > 0 && remaining <= duration * 1000 * 2 / 3) {
+      console.log(`REGIMEX_API_RELOAD ${user.readUntil}`);
+      reload = false;
+    }
     sleep(Math.min(1.5, remaining / 1000));
   }
   if (!anchor.resultDigest || reads < Math.ceil(duration / 3)) fail("The session completed too few reads in its time window");
