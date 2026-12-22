@@ -3,12 +3,15 @@
 import json
 import os
 import runpy
+import signal
 import subprocess
 import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
@@ -897,6 +900,126 @@ def test_workspace_accounts_for_each_configured_api_process(tmp_path: Path) -> N
     write(96, 97, 98)
     with pytest.raises(ValueError, match="API process"):
         counts(log, 2, 3)
+
+
+def test_workspace_requires_multiple_processes_to_reload(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    main = runpy.run_path(str(scripts / "load_workspace.py"))["main"]
+    monkeypatch.setattr(sys, "argv", ["load_workspace.py", "--reload-api"])
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 2 and "at least two API processes" in capsys.readouterr().err
+
+
+def test_workspace_signals_only_the_live_supervisor_in_the_visit_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from load_api_reload import reload_during_visits
+
+    api, k6 = Mock(spec=subprocess.Popen), Mock(spec=subprocess.Popen)
+    api.poll.return_value = k6.poll.return_value = None
+    log = tmp_path / "console.log"
+    deadline = time.monotonic() + 60
+    end = int(time.time() * 1000) + 10_000
+    log.write_text("REGIMEX_API_")
+
+    def finish_marker(delay: float) -> None:
+        api.send_signal.assert_not_called()
+        log.write_text(f"REGIMEX_API_RELOAD {end}\n")
+
+    monkeypatch.setattr(time, "sleep", finish_marker)
+    reload = reload_during_visits(api, k6, log, 30, deadline)
+    assert reload is not None and reload.read_until == datetime.fromtimestamp(end / 1000, UTC)
+    api.send_signal.assert_called_once_with(signal.SIGHUP)
+    api.reset_mock()
+    log.write_text("REGIMEX_WORKSPACE {}\n")
+    assert reload_during_visits(api, k6, log, 30, deadline) is None
+    log.write_text("REGIMEX_API_RELOAD 1\n")
+    with pytest.raises(ValueError, match="outside"):
+        reload_during_visits(api, k6, log, 30, deadline)
+    with pytest.raises(TimeoutError):
+        reload_during_visits(api, k6, log, 30, 0)
+    api.poll.return_value = 1
+    with pytest.raises(RuntimeError, match="supervisor exited"):
+        reload_during_visits(api, k6, log, 30, deadline)
+    k6.poll.return_value = 99
+    assert reload_during_visits(api, k6, log, 30, deadline) is None
+    api.send_signal.assert_not_called()
+    k6.send_signal.assert_not_called()
+
+
+def test_workspace_requires_ordered_handovers_and_live_status_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from load_api_reload import ApiReload
+
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    finish = runpy.run_path(str(scripts / "load_workspace.py"))["finish_workspace"]
+    monkeypatch.setitem(finish.__globals__, "verify_completions", lambda *args: None)
+    config = {"users": 2, "duration_seconds": 30, "api_processes": 2, "reload_api": True}
+
+    def event(second: int, pid: int, action: str) -> dict[str, object]:
+        record: dict[str, object] = {
+            "time": datetime.fromtimestamp(second, UTC).isoformat(),
+            "process_id": pid,
+            "action": action,
+        }
+        if action in ("session", "status"):
+            record.update(
+                action="request",
+                route="/api/v1/session"
+                if action == "session"
+                else "/api/v1/analyses/{analysis_id}",
+                method="GET",
+                status=200,
+                response_complete=True,
+            )
+        return record
+
+    rows = [
+        event(0, 1, "api_started"),
+        event(0, 2, "api_started"),
+        event(1, 1, "session"),
+        event(2, 2, "session"),
+        event(11, 3, "api_started"),
+        event(12, 2, "status"),
+        event(13, 1, "api_stopped"),
+        event(14, 4, "api_started"),
+        event(15, 2, "api_stopped"),
+        event(16, 3, "status"),
+        event(17, 4, "status"),
+        event(31, 3, "api_stopped"),
+        event(31, 4, "api_stopped"),
+    ]
+
+    def check(records: list[dict[str, object]], code: int = 0) -> None:
+        (tmp_path / "api.log").write_text("".join(json.dumps(item) + "\n" for item in records))
+        window = ApiReload(datetime.fromtimestamp(10, UTC), datetime.fromtimestamp(30, UTC))
+        finish(tmp_path, tmp_path / "sessions.json", config, code, window)
+
+    with pytest.raises(RuntimeError, match="k6 exited 99"):
+        check(rows, 99)
+    assert json.loads((tmp_path / "api-processes.json").read_bytes()) == {"1": 1, "2": 1}
+    report = json.loads((tmp_path / "api-reload.json").read_bytes())
+    assert report["status_reads_during"] == 1
+    assert report["status_reads_after"] == {"3": 1, "4": 1}
+    for index, replacement in (
+        (4, event(11, 1, "api_stopped")),
+        (5, {**rows[5], "response_complete": False}),
+        (6, event(13, 2, "status")),
+        (8, event(30, 2, "api_stopped")),
+        (10, event(30, 4, "status")),
+        (11, event(28, 3, "api_stopped")),
+        (12, event(31, 3, "api_stopped")),
+    ):
+        invalid = rows.copy()
+        invalid[index] = replacement
+        with pytest.raises(ValueError, match="API"):
+            check(invalid)
+    with pytest.raises(ValueError, match="Incomplete API"):
+        check(rows[:-1])
 
 
 @pytest.mark.parametrize("processes", [0, 9])

@@ -4,17 +4,17 @@ import argparse
 import hashlib
 import json
 import os
-import subprocess
 import tempfile
 import time
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.request import Request
 from uuid import UUID
 
+from load_api_reload import ApiReload, reload_during_visits
 from load_environment import (
     ROOT,
     Environment,
@@ -23,6 +23,7 @@ from load_environment import (
     disposable_services,
     finish_with,
     installation_config,
+    launch,
     loopback_request,
     save,
     versions,
@@ -36,6 +37,7 @@ class WorkspacePlan(Installation):
     users: int
     workers: int
     api_processes: int
+    reload_api: bool
     duration_seconds: int
     cpu_ids: list[int]
     client_cpu_ids: list[int]
@@ -250,30 +252,43 @@ def verify_completions(out: Path, sessions: Path, duration: int) -> None:
         raise ValueError("Workspace requires a recorded zero HTTP failure count")
 
 
-def api_process_counts(log: Path, expected: int, users: int) -> dict[int, int]:
+def api_process_counts(
+    log: Path, expected: int, users: int, reload: ApiReload | None = None
+) -> dict[int, int]:
     """Verify which API processes answered the timed workspace requests."""
     starts: set[int] = set()
     visits: Counter[int] = Counter()
+    routes = {"/api/v1/session"}
+    if reload:
+        routes.add("/api/v1/analyses/{analysis_id}")
     with log.open(encoding="utf-8") as stream:
         for line in stream:
             record = json.loads(line)
             action = record.get("action")
+            pid = record.get("process_id")
+            route = record.get("route")
             if action == "api_started":
-                pid = record.get("process_id")
                 if type(pid) is not int or pid <= 0 or pid in starts:
                     raise ValueError("Invalid API process start record")
                 starts.add(pid)
-            elif (
-                action == "request"
-                and record.get("route") == "/api/v1/session"
-                and record.get("method") == "GET"
-                and record.get("status") == 200
-                and record.get("response_complete") is True
-            ):
-                pid = record.get("process_id")
-                if type(pid) is not int or pid not in starts:
-                    raise ValueError("Unknown API process for a workspace request")
+            elif action == "request":
+                if (
+                    route not in routes
+                    or record.get("method") != "GET"
+                    or record.get("status") != 200
+                    or record.get("response_complete") is not True
+                ):
+                    continue
+            elif not reload or action != "api_stopped":
+                continue
+            if type(pid) is not int or pid not in starts:
+                raise ValueError("Unknown API process for a workspace request or shutdown")
+            if action == "request" and route == "/api/v1/session":
                 visits[pid] += 1
+            elif reload:
+                reload.observe(action, pid, record["time"], expected)
+    if reload:
+        starts.difference_update(reload.replacements)
     if len(starts) != expected or visits.keys() != starts or visits.total() != users:
         raise ValueError("API process logs disagree with the configured processes or users")
     return dict(sorted(visits.items()))
@@ -281,11 +296,11 @@ def api_process_counts(log: Path, expected: int, users: int) -> dict[int, int]:
 
 def run_visits(
     out: Path, scratch: Path, config: WorkspacePlan, runtime: PlotRuntime
-) -> tuple[Path, int]:
+) -> tuple[Path, int, ApiReload | None]:
     users, duration = config["users"], config["duration_seconds"]
     with disposable_services(
         config, scratch, out, config["workers"], api_processes=config["api_processes"]
-    ) as (env, _):
+    ) as (env, _, api):
         sessions = prepare_users(users, env, scratch, out)
         assets = ROOT / "src/regimex/web"
         digests = {
@@ -307,9 +322,16 @@ def run_visits(
             "REGIMEX_LOAD_DURATION_SECONDS": str(duration),
             "REGIMEX_LOAD_PLOTLY_INTEGRITY": runtime.integrity,
         }
+        reload = None
+        if config["reload_api"]:
+            run_env["REGIMEX_LOAD_RELOAD_API"] = "1"
         # The server, PostgreSQL and workers already inherited the original CPU mask.
-        with on_cpus(config["client_cpu_ids"]), (out / "k6.log").open("wb") as log:
-            result = subprocess.run(
+        with on_cpus(config["client_cpu_ids"]), ExitStack() as processes:
+            # Share the original timeout across the marker wait and the remaining
+            # result drain, graceful stop and summary export.
+            active_deadline = time.monotonic() + 60 + duration + 15
+            k6 = launch(
+                processes,
                 [
                     config["k6"],
                     "run",
@@ -322,20 +344,31 @@ def run_visits(
                     out / "summary.json",
                     ROOT / "scripts/load_workspace.js",
                 ],
-                env=run_env,
-                stdout=log,
-                stderr=log,
-                # k6 allows setup, 15 seconds of arrival slack, the result drain,
-                # graceful stop and time to export the summary.
-                timeout=60 + duration + 15 + 180 + 30 + 30,
+                run_env,
+                out / "k6.log",
             )
-    return sessions, result.returncode
+            if config["reload_api"]:
+                reload = reload_during_visits(
+                    api, k6, out / "console.log", duration, active_deadline
+                )
+            status = k6.wait(timeout=max(0, active_deadline + 180 + 30 + 30 - time.monotonic()))
+            if reload and not status and api.poll() is not None:
+                raise RuntimeError("The API supervisor exited during the workspace run")
+    return sessions, status, reload
 
 
-def finish_workspace(out: Path, sessions: Path, config: WorkspacePlan, status: int) -> None:
+def finish_workspace(
+    out: Path, sessions: Path, config: WorkspacePlan, status: int, reload: ApiReload | None = None
+) -> None:
     def record_evidence() -> None:
         verify_completions(out, sessions, config["duration_seconds"])
-        counts = api_process_counts(out / "api.log", config["api_processes"], config["users"])
+        if config.get("reload_api") and not reload:
+            raise ValueError("k6 exited before signalling the API reload")
+        counts = api_process_counts(
+            out / "api.log", config["api_processes"], config["users"], reload
+        )
+        if reload:
+            save(out / "api-reload.json", reload.report(set(counts)))
         save(out / "api-processes.json", counts)
 
     # A missed latency threshold can leave complete evidence. Reconcile it
@@ -352,6 +385,9 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--api-processes", type=int, default=1, help="API processes on one port")
     parser.add_argument(
+        "--reload-api", action="store_true", help="replace API processes during active browsing"
+    )
+    parser.add_argument(
         "--client-cpus",
         type=cpu_ids,
         metavar="ID,ID",
@@ -367,6 +403,8 @@ def main() -> None:
         parser.error("Use 1-8 analysis workers")
     if not 1 <= args.api_processes <= 8:
         parser.error("Use 1-8 API processes")
+    if args.reload_api and args.api_processes < 2:
+        parser.error("--reload-api requires at least two API processes")
 
     from regimex.web.report_runtime import plot_runtime
 
@@ -385,6 +423,7 @@ def main() -> None:
         "duration_seconds": args.duration_seconds,
         "workers": args.workers,
         "api_processes": args.api_processes,
+        "reload_api": args.reload_api,
         "cpu_ids": sorted(os.sched_getaffinity(0)),
         "client_cpu_ids": client_cpus,
     }
@@ -398,8 +437,8 @@ def main() -> None:
     print(f"Load artifacts: {out}", flush=True)
     save(out / "run.json", config)
     with tempfile.TemporaryDirectory(prefix="workspace-", dir=out) as directory:
-        sessions, status = run_visits(out, Path(directory), config, runtime)
-        finish_workspace(out, sessions, config, status)
+        sessions, status, reload = run_visits(out, Path(directory), config, runtime)
+        finish_workspace(out, sessions, config, status, reload)
     print(
         f"Passed. Open {out / 'summary.json'} for per-route latency and request counts.", flush=True
     )
