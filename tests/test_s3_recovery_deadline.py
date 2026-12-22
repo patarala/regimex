@@ -24,6 +24,7 @@ from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.maintenance import maintenance_lock
 from regimex.infrastructure.object_store import ObjectInfo, ObjectStore
 from regimex.infrastructure.s3_config import S3Config
+from regimex.infrastructure.s3_coordination import S3Coordinator
 from regimex.infrastructure.s3_object_store import S3ObjectStore
 from regimex.recovery_contracts import PostgresTools, RecoveryLimits
 
@@ -177,7 +178,12 @@ def check_stalled_request(
             read_timeout_seconds=60,
             max_attempts=1,
         )
-        store = S3ObjectStore(config, max_object_bytes=len(payload), max_total_bytes=len(payload))
+        store = S3ObjectStore(
+            config,
+            coordinator=S3Coordinator(database),
+            max_object_bytes=len(payload),
+            max_total_bytes=len(payload),
+        )
         try:
             if stage == "download":
                 recovery.backup_service(
@@ -212,7 +218,12 @@ def check_stalled_request(
         # A subsequent maintenance command must be able to acquire both locks.
         with psycopg.connect(database._dsn) as connection:
             maintenance_lock(connection, database.schema)
-        S3ObjectStore(config, max_object_bytes=len(payload), max_total_bytes=len(payload))
+        S3ObjectStore(
+            config,
+            coordinator=S3Coordinator(database),
+            max_object_bytes=len(payload),
+            max_total_bytes=len(payload),
+        )
 
     if stage == "download":
         assert database.readiness()

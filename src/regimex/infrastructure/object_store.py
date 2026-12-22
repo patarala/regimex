@@ -91,15 +91,8 @@ class ObjectInfo(StrictModel):
         return self
 
 
-class ObjectStore(Protocol):
-    @property
-    def max_object_bytes(self) -> int: ...
-
-    @property
-    def max_total_bytes(self) -> int: ...
-
-    @property
-    def scope_id(self) -> str: ...
+class ObjectTransfer(Protocol):
+    """Operations available during an offline backup or restore."""
 
     def put(
         self,
@@ -117,10 +110,6 @@ class ObjectStore(Protocol):
         """Read and hash the current generation, returning its verified identity."""
         ...
 
-    def read_bytes(self, expected: ObjectInfo) -> bytes:
-        """Return the verified contents of the current committed generation."""
-        ...
-
     def materialize(
         self,
         key: str,
@@ -131,6 +120,23 @@ class ObjectStore(Protocol):
         expected_version_id: str | None = None,
         checkpoint: Callable[[], None] | None = None,
     ) -> ObjectInfo: ...
+
+    def assert_empty_store(self) -> None: ...
+
+
+class ObjectStore(ObjectTransfer, Protocol):
+    @property
+    def max_object_bytes(self) -> int: ...
+
+    @property
+    def max_total_bytes(self) -> int: ...
+
+    @property
+    def scope_id(self) -> str: ...
+
+    def read_bytes(self, expected: ObjectInfo) -> bytes:
+        """Return the verified contents of the current committed generation."""
+        ...
 
     def delete(self, expected: ObjectInfo) -> None: ...
 
@@ -147,8 +153,6 @@ class ObjectStore(Protocol):
     def abort_multipart(
         self, expected: IncompleteUpload, *, initiated_before: datetime
     ) -> None: ...
-
-    def assert_empty_store(self) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,7 +205,7 @@ def upload_objects(
 
 
 def materialize_object(
-    store: ObjectStore,
+    store: ObjectTransfer,
     info: ObjectInfo,
     destination: Path,
     *,

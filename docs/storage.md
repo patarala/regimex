@@ -28,8 +28,8 @@ key rotation and interrupted workers do not reset the budget. Failed uploads
 remain reserved because storage may have accepted their bytes before the
 failure became visible. Offline maintenance can release a reservation only
 after proving that its unregistered object is absent.
-In PostgreSQL-coordinated S3 mode, an unresolved provider write keeps the key
-and its owner reservation protected until reconciliation settles the write.
+An unresolved S3 write keeps the key and its owner reservation protected
+until reconciliation settles the write.
 
 Open the workspace to see the current owner's usage. Administrators can see a
 connection's total in **Connections**. A quota refusal during a direct upload
@@ -160,29 +160,21 @@ The endpoint cannot contain credentials, a path, query or
 fragment. HTTP is allowed only for literal loopback with
 `REGIMEX_S3_ALLOW_LOOPBACK_HTTP=true`. The production Compose profile requires HTTPS.
 
-Choose how processes coordinate access to this prefix.
-
-| `REGIMEX_S3_COORDINATION` | Deployment |
-| --- | --- |
-| `local` (default) | Run all API processes, workers and maintenance commands on one host. Mount the same `REGIMEX_S3_LOCK_ROOT` into each process. |
-| `postgres` | Use one PostgreSQL primary and Regimex schema across hosts. Each host can use its own private staging directory at `REGIMEX_S3_LOCK_ROOT`. See [multi-host deployment](multi-host.md). |
-
-By default the staging directory is `s3-coordination` under `REGIMEX_WORK_ROOT`.
+All writers use the same PostgreSQL primary and Regimex schema. Each
+[application host](multi-host.md) can have its own staging directory at
+`REGIMEX_S3_LOCK_ROOT`, by default `s3-coordination` under `REGIMEX_WORK_ROOT`.
 When choosing another location, keep job scratch directories and the model
 cache outside the staging directory, and place staging outside the model cache.
 
 Use the same endpoint URL, bucket, prefix and limits everywhere. Reserve that
 prefix exclusively for this installation. Provider lifecycle rules or tools
-that change its objects bypass service coordination. To switch an installation
-to PostgreSQL coordination, drain and stop all writers, apply the database
-migration, then restart every process with `REGIMEX_S3_COORDINATION=postgres`
-and a fresh staging directory. Existing provider objects stay in place.
+that change its objects bypass service coordination.
 The first operation that writes to the provider records the namespace and
 limits. Subsequent changes to those settings require an
 [offline backup and restore](#backup-and-restore) to a fresh target with the
 new settings. Choose limits that cover every object in the archive.
 
-In PostgreSQL mode, each active storage operation uses a dedicated database
+Each active S3 operation uses a dedicated database
 session. Connect directly to PostgreSQL or configure a pooler in session mode.
 Transaction and statement pooling release the backend holding the advisory locks.
 Concurrent downloads pin and verify a specific object version and its
@@ -200,14 +192,14 @@ the former primary so that only one server can admit writes.
 | `REGIMEX_S3_MAX_INVENTORY_ENTRIES` | 100,000 retained versions and delete markers |
 | `REGIMEX_S3_CONNECT_TIMEOUT_SECONDS` | 5 |
 | `REGIMEX_S3_READ_TIMEOUT_SECONDS` | 10 per blocking read |
-| `REGIMEX_S3_MAX_ATTEMPTS` | 3 (PostgreSQL-coordinated PUTs send one request per reservation) |
+| `REGIMEX_S3_MAX_ATTEMPTS` | 3 for retryable requests. A PUT is sent once per reservation. |
 
 At the entry limit an upload to a new key fails. Existing versions remain
 readable and retrying an identical upload succeeds. Staging an upload requires
 additional local disk space.
 
 Run `storage-check` to check connectivity, versioning, retained versions and
-payload bytes. In PostgreSQL mode it also reports `pending_writes` and
+payload bytes. It also reports `pending_writes` and
 `reserved_payload_bytes`. A write awaiting confirmation can appear in both
 provider usage and reservations. Once confirmed, only the provider charge
 remains. See the [deployment guide](deployment.md#s3-profile) for container
@@ -219,6 +211,35 @@ During these transfers, workers check for cancellation and timeouts between
 reads. A blocked storage call can delay shutdown until it returns. A cancelled
 attempt or one that lost its lease cannot publish a result. A completed upload
 left behind by such an attempt can appear in an orphan cleanup plan.
+
+### Upgrade an existing S3 installation
+
+Use the [coordinated upgrade](deployment.md#upgrade-an-existing-deployment)
+when moving from the single-host S3 writer to PostgreSQL reservations.
+Old and new writers cannot safely share a prefix.
+
+1. On the old release, finish [pending deletions](#delete-saved-resources).
+   [Stop all writers](#stop-writers-before-maintenance) and confirm that the
+   provider has finished processing outstanding requests. Finish any interrupted
+   [orphan cleanup](#orphan-cleanup) using its original plan and volume.
+   Take a [verified backup](#backup-and-restore).
+2. Keep the bucket, endpoint, prefix, database, schema and limits unchanged.
+   Remove `REGIMEX_S3_COORDINATION` on every host, including hosts that set it
+   to `postgres`. An installation previously using local coordination needs a
+   fresh staging directory at `REGIMEX_S3_LOCK_ROOT`. Compose creates the
+   `s3-staging` volume for this purpose. Leave the old volume intact.
+3. After migration, before starting writers, run
+   `docker compose --profile ops run --rm --no-deps ops service storage-check`
+   with the [S3 profile](deployment.md#s3-profile). For a source installation
+   use the command in [S3 storage](#s3-storage).
+
+Before the first write binds the store in PostgreSQL, the check compares
+registered object keys, versions and sizes with the provider inventory.
+It also checks for objects left behind by a cleanup bound to the old store.
+If it fails, keep writers stopped and check the
+prefix, settings and pending work on the old installation. Do not edit
+receipts or remove objects manually. Generate new cleanup previews after
+the switch. The first write binds the installation to the new settings.
 
 ## Audit benchmark history
 

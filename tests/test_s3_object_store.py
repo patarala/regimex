@@ -1,6 +1,7 @@
 """Actual provider invariants and lightweight S3 deployment validation."""
 
 import fcntl
+import json
 import multiprocessing
 import os
 import subprocess
@@ -16,7 +17,7 @@ from importlib import import_module
 from pathlib import Path
 from threading import Event, Thread, current_thread
 from types import SimpleNamespace, TracebackType
-from typing import TYPE_CHECKING, Any, BinaryIO, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from test_object_store_contract import (
@@ -34,12 +35,10 @@ from regimex.infrastructure.object_store import (
     ObjectInfo,
     ObjectIntegrityError,
 )
-from regimex.infrastructure.s3_config import S3Config
-from regimex.infrastructure.s3_object_store import (
-    S3ObjectStore,
-    _Client,
-    _ResponseBody,
-)
+from regimex.infrastructure.s3_config import S3Config, S3MultipartUpload
+from regimex.infrastructure.s3_object_store import S3ObjectStore
+from regimex.infrastructure.s3_recovery import RecoveryS3Transfer
+from regimex.infrastructure.s3_transfer import _Client, _ResponseBody
 from regimex.resource_limits import TimeBudgetExceeded
 
 if TYPE_CHECKING:
@@ -60,8 +59,10 @@ class Context:
 
 
 @contextmanager
-def _actual_s3(config: S3Config) -> Iterator[Context]:
-    objects = S3ObjectStore(config, max_object_bytes=1024, max_total_bytes=8192)
+def _actual_s3(config: S3Config, coordinator: S3Coordinator) -> Iterator[Context]:
+    objects = S3ObjectStore(
+        config, coordinator=coordinator, max_object_bytes=1024, max_total_bytes=8192
+    )
     objects.check()
     try:
         yield Context(objects, cast(RawClient, objects._sdk().client))
@@ -70,8 +71,8 @@ def _actual_s3(config: S3Config) -> Iterator[Context]:
 
 
 @pytest.fixture
-def actual_s3(tmp_path: Path) -> Iterator[Context]:
-    with _actual_s3(s3_configuration(tmp_path / "coordination")) as context:
+def actual_s3(tmp_path: Path, s3_coordinator: S3Coordinator) -> Iterator[Context]:
+    with _actual_s3(s3_configuration(tmp_path / "coordination"), s3_coordinator) as context:
         yield context
 
 
@@ -211,7 +212,7 @@ def test_lost_coordination_session_keeps_verified_download_private(
         return info
 
     objects = S3ObjectStore(
-        plain_config(tmp_path / "coordination", coordination="postgres"),
+        plain_config(tmp_path / "coordination"),
         coordinator=cast("S3Coordinator", SimpleNamespace(session=session)),
         max_object_bytes=4,
         max_total_bytes=4,
@@ -393,40 +394,94 @@ def test_configuration_errors_hide_secret_bearing_endpoint(tmp_path: Path, endpo
     assert endpoint not in str(caught.value)
 
 
+def test_service_store_requires_postgres_and_rejects_an_old_staging_binding(tmp_path: Path) -> None:
+    config = plain_config(tmp_path)
+    with pytest.raises(ValueError, match="PostgreSQL"):
+        S3ObjectStore(
+            config, coordinator=cast("S3Coordinator", None), max_object_bytes=4, max_total_bytes=8
+        )
+    binding = tmp_path / ".regimex-s3-binding.json"
+    previous = json.dumps(
+        {
+            "endpoint": config.endpoint_origin,
+            "region": config.region,
+            "bucket": config.bucket,
+            "prefix": config.prefix,
+            "max_object_bytes": 4,
+            "max_total_bytes": 8,
+        },
+        sort_keys=True,
+    ).encode()
+    binding.write_bytes(previous)
+    with pytest.raises(ValueError, match="different storage settings"):
+        RecoveryS3Transfer(config, max_object_bytes=4, max_total_bytes=8)
+    assert binding.read_bytes() == previous
+
+
+@pytest.mark.parametrize("change", ["binding", "lock", "directory"])
+def test_recovery_must_not_reinitialize_an_existing_staging_area(
+    tmp_path: Path, change: str
+) -> None:
+    config = plain_config(tmp_path / "restore")
+    parent = RecoveryS3Transfer(config, max_object_bytes=4, max_total_bytes=8)
+    if change == "directory":
+        parent.root.rename(tmp_path / "original")
+        parent.root.mkdir()
+    elif change == "binding":
+        (parent.root / ".regimex-s3-binding.json").unlink()
+    else:
+        lock = parent.root / ".regimex-lock"
+        lock.rename(tmp_path / "original-lock")
+        lock.touch(mode=0o600)
+    before = set(parent.root.iterdir())
+    with pytest.raises(ObjectIntegrityError):
+        RecoveryS3Transfer(
+            config,
+            max_object_bytes=4,
+            max_total_bytes=8,
+            expected_staging=parent.staging_identity,
+        )
+    assert set(parent.root.iterdir()) == before
+
+
 def test_scope_and_coordination_binding_are_nonsecret_and_stable(tmp_path: Path) -> None:
-    first = S3ObjectStore(
+    first = RecoveryS3Transfer(
         plain_config(tmp_path / "one", endpoint_url="https://STORAGE.example.invalid:443/"),
         max_object_bytes=4,
         max_total_bytes=8,
     )
-    second = S3ObjectStore(plain_config(tmp_path / "one"), max_object_bytes=4, max_total_bytes=8)
+    second = RecoveryS3Transfer(
+        plain_config(tmp_path / "one"), max_object_bytes=4, max_total_bytes=8
+    )
     assert first.scope_id == second.scope_id
-    other_root = S3ObjectStore(
+    other_root = RecoveryS3Transfer(
         plain_config(tmp_path / "two"), max_object_bytes=4, max_total_bytes=8
     )
-    assert other_root.scope_id != first.scope_id
-    different = S3ObjectStore(
+    assert other_root.scope_id == first.scope_id
+    assert other_root.staging_identity != first.staging_identity
+    different = RecoveryS3Transfer(
         plain_config(tmp_path / "three", prefix="other"), max_object_bytes=4, max_total_bytes=8
     )
     assert different.scope_id != first.scope_id
     with pytest.raises(ValueError, match="different storage settings"):
-        S3ObjectStore(plain_config(tmp_path / "one"), max_object_bytes=4, max_total_bytes=9)
+        RecoveryS3Transfer(plain_config(tmp_path / "one"), max_object_bytes=4, max_total_bytes=9)
 
 
-def test_replacing_coordination_root_changes_scope_and_invalidates_old_instance(
+def test_replacing_staging_root_preserves_provider_scope_but_invalidates_old_instance(
     tmp_path: Path,
 ) -> None:
     config = plain_config(tmp_path / "coordination")
-    previous = S3ObjectStore(config, max_object_bytes=4, max_total_bytes=8)
+    previous = RecoveryS3Transfer(config, max_object_bytes=4, max_total_bytes=8)
     previous.root.rename(tmp_path / "previous-root")
-    replacement = S3ObjectStore(config, max_object_bytes=4, max_total_bytes=8)
-    assert previous.scope_id != replacement.scope_id
+    replacement = RecoveryS3Transfer(config, max_object_bytes=4, max_total_bytes=8)
+    assert previous.scope_id == replacement.scope_id
+    assert previous.staging_identity != replacement.staging_identity
     with pytest.raises(ObjectIntegrityError, match="directory identity changed"):
-        previous.check()
+        previous.stat("never-read")
 
 
 def test_coordination_lock_wait_is_bounded_without_network(tmp_path: Path) -> None:
-    objects = S3ObjectStore(
+    objects = RecoveryS3Transfer(
         plain_config(tmp_path / "coordination"), max_object_bytes=4, max_total_bytes=8
     )
     with (objects.root / ".regimex-lock").open("rb") as lock:
@@ -442,13 +497,15 @@ def test_constructor_is_offline_and_imports_no_sdk_or_science(tmp_path: Path) ->
         (
             "import sys",
             "from pathlib import Path",
-            "from regimex.infrastructure.s3_config import S3Config",
+            "from regimex.infrastructure.s3_config import S3Config, S3MultipartUpload",
             "from regimex.infrastructure.s3_object_store import S3ObjectStore",
+            "from regimex.infrastructure.s3_recovery import RecoveryS3Transfer",
             "config = S3Config(",
             "    endpoint_url='https://unresolvable.invalid', region='us-east-1',",
             "    bucket='private-bucket', prefix='regimex',",
             f"    lock_root=Path({str(tmp_path / 'offline')!r}))",
-            "S3ObjectStore(config, max_object_bytes=4, max_total_bytes=8)",
+            "RecoveryS3Transfer(config, max_object_bytes=4, max_total_bytes=8)",
+            "S3ObjectStore(config, coordinator=object(), max_object_bytes=4, max_total_bytes=8)",
             "assert not any(name in sys.modules for name in",
             "               ('boto3', 'botocore', 'numpy', 'sklearn', 'torch'))",
         )
@@ -527,9 +584,11 @@ def test_parallel_versioning_requires_a_separate_bucket(
     assert _versioning_config(config).bucket == "versioning-test"
 
 
-def test_bucket_versioning_suspension_fails_closed(tmp_path: Path) -> None:
+def test_bucket_versioning_suspension_fails_closed(
+    tmp_path: Path, s3_coordinator: S3Coordinator
+) -> None:
     config = s3_configuration(tmp_path / "coordination")
-    with _actual_s3(_versioning_config(config)) as target:
+    with _actual_s3(_versioning_config(config), s3_coordinator) as target:
         try:
             target.client.put_bucket_versioning(
                 Bucket=target.bucket, VersioningConfiguration={"Status": "Suspended"}
@@ -548,11 +607,15 @@ def test_bucket_versioning_suspension_fails_closed(tmp_path: Path) -> None:
         assert target.objects.inventory() == ()
 
 
-def test_new_key_must_fit_s3_version_inventory(tmp_path: Path) -> None:
+def test_new_key_must_fit_s3_version_inventory(
+    tmp_path: Path, s3_coordinator: S3Coordinator
+) -> None:
     config = s3_configuration(tmp_path / "coordination").model_copy(
         update={"max_inventory_entries": 2}
     )
-    objects = S3ObjectStore(config, max_object_bytes=4, max_total_bytes=8)
+    objects = S3ObjectStore(
+        config, coordinator=s3_coordinator, max_object_bytes=4, max_total_bytes=8
+    )
     upload = source(tmp_path, b"")
     checksum = digest(b"")
     try:
@@ -576,9 +639,11 @@ def test_new_key_must_fit_s3_version_inventory(tmp_path: Path) -> None:
         cleanup_owned_test_prefix(objects)
 
 
-def test_retained_old_versions_consume_quota(tmp_path: Path) -> None:
+def test_retained_old_versions_consume_quota(tmp_path: Path, s3_coordinator: S3Coordinator) -> None:
     config = s3_configuration(tmp_path / "coordination")
-    objects = S3ObjectStore(config, max_object_bytes=4, max_total_bytes=8)
+    objects = S3ObjectStore(
+        config, coordinator=s3_coordinator, max_object_bytes=4, max_total_bytes=8
+    )
     objects.check()
     client = objects._sdk().client
     try:
@@ -640,14 +705,53 @@ def test_ambiguous_upload_reconciles_without_new_version(
             raise TimeoutError("private transport details")
         return original_put(**values)
 
+    objects = actual_s3.objects
+    path = source(tmp_path)
     with monkeypatch.context() as patch:
         patch.setattr(client, "put_object", interrupted)
-        info = actual_s3.objects.put(
-            "recovered", source(tmp_path), expected_sha256=digest(b"payload")
-        )
-    versions = actual_s3.objects.inventory()
-    assert len(versions) == 1 and versions[0].version_id == info.version_id
-    assert calls == (1 if after_commit else 2)
+        with pytest.raises(OSError):
+            objects.put("recovered", path, expected_sha256=digest(b"payload"))
+        assert objects.capacity_report()["pending_writes"] == 1
+        if after_commit:
+            info = objects.put("recovered", path, expected_sha256=digest(b"payload"))
+            assert objects.capacity_report()["pending_writes"] == 0
+            versions = objects.inventory()
+            assert len(versions) == 1 and versions[0].version_id == info.version_id
+        else:
+            with pytest.raises(ObjectConflictError, match="unconfirmed"):
+                objects.put("recovered", path, expected_sha256=digest(b"payload"))
+            assert objects.inventory() == ()
+            assert objects.capacity_report()["pending_writes"] == 1
+    assert calls == 1
+
+
+@pytest.mark.parametrize("after_commit", [False, True])
+def test_restore_never_resends_an_ambiguous_upload(
+    actual_s3: Context, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, after_commit: bool
+) -> None:
+    restore = RecoveryS3Transfer(
+        actual_s3.objects.config, max_object_bytes=1024, max_total_bytes=8192
+    )
+    client = restore._sdk().client
+    put = client.put_object
+    calls = 0
+
+    def interrupted(**values: object) -> dict[str, object]:
+        nonlocal calls
+        calls += 1
+        if after_commit:
+            put(**values)
+        raise TimeoutError("lost response")
+
+    monkeypatch.setattr(client, "put_object", interrupted)
+    if after_commit:
+        restored = restore.put("restored", source(tmp_path), expected_sha256=digest(b"payload"))
+        assert actual_s3.objects.stat("restored") == restored
+    else:
+        with pytest.raises(OSError, match="did not complete"):
+            restore.put("restored", source(tmp_path), expected_sha256=digest(b"payload"))
+        assert actual_s3.objects.inventory() == ()
+    assert calls == 1
 
 
 @pytest.mark.parametrize("phase", ("read", "close"))
@@ -749,26 +853,26 @@ def test_multipart_cleanup_respects_scope_cutoff_and_identity(actual_s3: Context
     assert objects.inventory() == ()
 
 
-def crash_spooling_process(config_json: str, upload: str, ready: str) -> None:
-    class PausedStore(S3ObjectStore):
-        def _put_stable(
-            self,
-            client: _Client,
-            key: str,
-            source: BinaryIO,
-            size: int,
-            checksum: str,
-            *,
-            checkpoint: Callable[[], None] | None = None,
-        ) -> ObjectInfo:
-            Path(ready).touch()
-            while True:
-                time.sleep(1)
+def crash_spooling_process(
+    config_json: str, coordinator: S3Coordinator, upload: str, ready: str
+) -> None:
+    def pause_after_staging() -> None:
+        Path(ready).touch()
+        while True:
+            time.sleep(1)
 
-    objects = PausedStore(
-        S3Config.model_validate_json(config_json), max_object_bytes=1024, max_total_bytes=8192
+    objects = S3ObjectStore(
+        S3Config.model_validate_json(config_json),
+        coordinator=coordinator,
+        max_object_bytes=1024,
+        max_total_bytes=8192,
     )
-    objects.put("never-published", Path(upload), expected_sha256=digest(b"payload"))
+    objects.put(
+        "never-published",
+        Path(upload),
+        expected_sha256=digest(b"payload"),
+        before_publish=pause_after_staging,
+    )
 
 
 @pytest.mark.parametrize("disable_tmpfile", [False, True])
@@ -782,7 +886,7 @@ def test_sigkill_during_upload_releases_staging(
     ready = tmp_path / "child-spooling"
     process = multiprocessing.get_context("fork").Process(
         target=crash_spooling_process,
-        args=(objects.config.model_dump_json(), str(upload), str(ready)),
+        args=(objects.config.model_dump_json(), objects.coordinator, str(upload), str(ready)),
     )
     try:
         process.start()
@@ -804,40 +908,37 @@ def test_sigkill_during_upload_releases_staging(
     objects.assert_empty_store()
 
 
-def test_abandoned_named_spool_can_be_cleaned_by_identity(
-    actual_s3: Context, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_s3_cleanup_cannot_remove_another_nodes_staging_file(
+    actual_s3: Context,
+    tmp_path: Path,
 ) -> None:
     objects = actual_s3.objects
     committed = objects.put("keep", source(tmp_path), expected_sha256=digest(b"payload"))
     leftover = objects.root / (".regimex-temporary-" + "a" * 32)
     leftover.write_bytes(b"payload")
-    uploads = objects.list_multipart_uploads()
-    assert len(uploads) == 1
-    expected = uploads[0]
-    assert expected.upload_id.startswith("local-temporary-v1:")
-    assert expected.key.startswith(".regimex-temporary-")
-    assert (objects.root / expected.key).read_bytes() == b"payload"
-    with pytest.raises(ObjectConflictError, match="newer"):
-        objects.abort_multipart(expected, initiated_before=expected.initiated_at)
+    assert objects.list_multipart_uploads() == ()
     with pytest.raises(ObjectConflictError, match="empty S3 coordination"):
         objects.assert_empty_store()
-    time.sleep(1.1)
-    cutoff = datetime.now(UTC) - timedelta(seconds=1)
-
-    def no_remote_call() -> _Client:
-        raise AssertionError("local spool cleanup must not call the remote provider")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(objects, "_ready", no_remote_call)
-        objects.abort_multipart(expected, initiated_before=cutoff)
-    assert objects.list_multipart_uploads() == ()
+    expected = S3MultipartUpload(
+        key=leftover.name,
+        upload_id="local-temporary-v1:old",
+        initiated_at=datetime.now(UTC) - timedelta(days=1),
+    )
+    with pytest.raises(ObjectConflictError, match="node-local"):
+        objects.abort_multipart(expected, initiated_before=datetime.now(UTC))
+    assert leftover.read_bytes() == b"payload"
     assert objects.stat(committed.key) == committed
     assert {item.key for item in objects.inventory()} == {committed.key}
 
 
-def quota_process(config_json: str, upload: str, result_file: str, start_file: str) -> None:
+def quota_process(
+    config_json: str, coordinator: S3Coordinator, upload: str, result_file: str, start_file: str
+) -> None:
     objects = S3ObjectStore(
-        S3Config.model_validate_json(config_json), max_object_bytes=4, max_total_bytes=4
+        S3Config.model_validate_json(config_json),
+        coordinator=coordinator,
+        max_object_bytes=4,
+        max_total_bytes=4,
     )
     Path(result_file + ".ready").touch()
     deadline = time.monotonic() + 20
@@ -854,19 +955,23 @@ def quota_process(config_json: str, upload: str, result_file: str, start_file: s
     Path(result_file).write_text(outcome)
 
 
-def test_processes_share_one_retained_byte_quota(tmp_path: Path) -> None:
+def test_processes_share_one_retained_byte_quota(
+    tmp_path: Path, s3_coordinator: S3Coordinator
+) -> None:
     config = s3_configuration(tmp_path / "coordination")
-    objects = S3ObjectStore(config, max_object_bytes=4, max_total_bytes=4)
+    objects = S3ObjectStore(
+        config, coordinator=s3_coordinator, max_object_bytes=4, max_total_bytes=4
+    )
     objects.check()
     upload = source(tmp_path, b"four")
     start = tmp_path / "start"
     outputs = (tmp_path / "one", tmp_path / "two")
-    # The supported coordination backend is POSIX; children receive no SDK object.
+    # Each child opens its own database session and SDK client.
     context = multiprocessing.get_context("fork")
     processes = tuple(
         context.Process(
             target=quota_process,
-            args=(config.model_dump_json(), str(upload), str(output), str(start)),
+            args=(config.model_dump_json(), s3_coordinator, str(upload), str(output), str(start)),
         )
         for output in outputs
     )
@@ -908,7 +1013,7 @@ def test_incomplete_listing_cannot_establish_an_empty_namespace(
 ) -> None:
     from types import SimpleNamespace
 
-    objects = S3ObjectStore(
+    objects = RecoveryS3Transfer(
         plain_config(tmp_path / "coordination"), max_object_bytes=4, max_total_bytes=4
     )
     client = cast(
@@ -926,7 +1031,7 @@ def test_listing_stops_at_nonconsecutive_repeated_markers(
 ) -> None:
     from types import SimpleNamespace
 
-    objects = S3ObjectStore(
+    objects = RecoveryS3Transfer(
         plain_config(tmp_path / "coordination"), max_object_bytes=4, max_total_bytes=4
     )
     markers = iter(["a", "b", "a"])
@@ -998,7 +1103,7 @@ def test_cancellation_after_object_head_stops_before_download(
 
 
 def test_existing_writer_refuses_a_lost_coordination_binding(tmp_path: Path) -> None:
-    objects = S3ObjectStore(plain_config(tmp_path), max_object_bytes=4, max_total_bytes=8)
+    objects = RecoveryS3Transfer(plain_config(tmp_path), max_object_bytes=4, max_total_bytes=8)
     binding = objects.root / ".regimex-s3-binding.json"
     binding.unlink()
     with pytest.raises(ObjectIntegrityError, match="binding disappeared"), objects._locked_root():
@@ -1011,6 +1116,7 @@ def test_exact_absence_ignores_prefix_neighbours_even_if_inventory_is_full(
 ) -> None:
     objects = S3ObjectStore(
         plain_config(tmp_path / "coordination", max_inventory_entries=1),
+        coordinator=cast("S3Coordinator", object()),
         max_object_bytes=4,
         max_total_bytes=4,
     )
@@ -1034,7 +1140,10 @@ def test_exact_absence_detects_a_version_behind_a_page_of_delete_markers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     objects = S3ObjectStore(
-        plain_config(tmp_path / "coordination"), max_object_bytes=4, max_total_bytes=4
+        plain_config(tmp_path / "coordination"),
+        coordinator=cast("S3Coordinator", object()),
+        max_object_bytes=4,
+        max_total_bytes=4,
     )
     full_key = objects._full_key("foo")
 

@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 from support.postgres import postgres as postgres
+from support.postgres import s3_coordinator as s3_coordinator
 
 
 @pytest.hookimpl(optionalhook=True)

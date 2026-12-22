@@ -21,22 +21,22 @@ services:
   # Compose 2.24.4 applies !override only when declared on the service itself.
   api:
     <<: *s3-common
-    volumes: !override [s3-coordination:/coordination]
+    volumes: !override [s3-staging:/coordination]
   api-standby:
     <<: *s3-common
-    volumes: !override [s3-coordination:/coordination]
+    volumes: !override [s3-staging:/coordination]
   analysis-worker:
     <<: *s3-common
-    volumes: !override [s3-coordination:/coordination]
+    volumes: !override [s3-staging:/coordination]
   admin-worker:
     <<: *s3-common
-    volumes: !override [s3-coordination:/coordination]
+    volumes: !override [s3-staging:/coordination]
   maintenance-worker:
     <<: *s3-common
-    volumes: !override [s3-coordination:/coordination]
+    volumes: !override [s3-staging:/coordination]
   ops:
     <<: *s3-common
-    volumes: !override [s3-coordination:/coordination, operator-output:/operator-output]
+    volumes: !override [s3-staging:/coordination, operator-output:/operator-output]
 
 secrets:
   s3_credentials:
@@ -48,4 +48,4 @@ networks:
   storage: {}
 
 volumes:
-  s3-coordination:
+  s3-staging:

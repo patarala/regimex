@@ -49,12 +49,9 @@ REGIMEX_S3_BUCKET=regimex
 REGIMEX_S3_PREFIX=production
 ```
 
-The overlay selects PostgreSQL coordination for S3. An individual node can
-have its own staging volume, scratch directory and model cache. Existing
-single-host S3 installations must stop **all** writers before switching
-coordination modes. The overlay mounts a fresh node-local staging volume.
-Leave the previous coordination volume with the stopped installation. Keep the
-same bucket, prefix, database, limits and service identity.
+PostgreSQL coordinates S3 writes across nodes. The overlay gives each node a
+local staging volume, scratch directory and model cache. When adding a node,
+keep the same bucket, prefix, database, limits and service identity.
 Follow the [upgrade procedure](deployment.md#upgrade-an-existing-deployment)
 for backups and migrations. Moving from local objects requires a
 [coordinated restore](storage.md#backup-and-restore).
