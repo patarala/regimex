@@ -1,6 +1,7 @@
 """Compute Segment MoE features on observed price blocks, on the original time grid."""
 
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from enum import StrEnum
 from itertools import pairwise
 from typing import Self
@@ -12,6 +13,7 @@ from regimex.backends.multiscale_segments import PartitionPolicy, profile_partit
 from regimex.backends.price_segments import (
     Floats,
     PriceBlock,
+    checked_price_blocks,
     magnitude_quantiles,
     observed_prices,
     piece_evidence,
@@ -42,12 +44,8 @@ class SegmentFeatureVersion(StrEnum):
     EXECUTION_GRID = "segment-moe/1.7"
 
     @property
-    def partition_policy(self) -> PartitionPolicy:
-        if self in (self.OBSERVED_PRICES, self.ORIGINAL_STEPS):
-            return PartitionPolicy.ROUNDED_COVERAGE
-        if self in (self.INCLUSIVE_COVERAGE, self.STABLE_LOG_RATIOS):
-            return PartitionPolicy.ABSOLUTE_GRID
-        return PartitionPolicy.BLOCK_GRID
+    def legacy_prices(self) -> bool:
+        return self != self.EXECUTION_GRID and _PROFILES[self].legacy_prices
 
     @classmethod
     def from_bundle(cls, value: str) -> Self:
@@ -63,18 +61,48 @@ class SegmentFeatureVersion(StrEnum):
 CURRENT_SEGMENT_FEATURES = SegmentFeatureVersion.EXECUTION_GRID
 
 
+@dataclass(frozen=True)
+class _Profile:
+    partition: PartitionPolicy
+    legacy_prices: bool = False
+    require_prints: bool = False
+    penalize_shift: bool = False
+
+
+# Layouts before 1.7 use the multiscale partitioner. The execution grid fits
+# directly to independent measurements and bypasses the price profiles.
+_PROFILES = {
+    SegmentFeatureVersion.OBSERVED_PRICES: _Profile(
+        PartitionPolicy.ROUNDED_COVERAGE, legacy_prices=True
+    ),
+    SegmentFeatureVersion.ORIGINAL_STEPS: _Profile(
+        PartitionPolicy.ROUNDED_COVERAGE, legacy_prices=True
+    ),
+    SegmentFeatureVersion.INCLUSIVE_COVERAGE: _Profile(
+        PartitionPolicy.ABSOLUTE_GRID, legacy_prices=True
+    ),
+    SegmentFeatureVersion.STABLE_LOG_RATIOS: _Profile(PartitionPolicy.ABSOLUTE_GRID),
+    SegmentFeatureVersion.BLOCK_GRID: _Profile(PartitionPolicy.BLOCK_GRID),
+    SegmentFeatureVersion.EXECUTION_SUPPORT: _Profile(
+        PartitionPolicy.BLOCK_GRID, require_prints=True
+    ),
+    SegmentFeatureVersion.PENALIZED_SHIFT: _Profile(
+        PartitionPolicy.BLOCK_GRID, require_prints=True, penalize_shift=True
+    ),
+}
+
+
 def _block_evidence(values: Floats, version: SegmentFeatureVersion) -> Float32Array:
     """Describe the size and consistency of changes, independent of their direction."""
     # The first feature version measured lags in observations even across missing steps.
-    prices = (
-        values[np.isfinite(values)] if version == SegmentFeatureVersion.OBSERVED_PRICES else values
-    )
+    observed_lags = version == SegmentFeatureVersion.OBSERVED_PRICES
+    prices = values[np.isfinite(values)] if observed_lags else values
     if len(prices) < 3 or np.all(prices == prices[0]):
         return np.zeros(BLOCK_FEATURE_COUNT, dtype=np.float32)
     features: list[float] = []
     for lag in RETURN_LAGS:
         changes = prices[lag:] - prices[:-lag]
-        if version != SegmentFeatureVersion.OBSERVED_PRICES:
+        if not observed_lags:
             changes = changes[np.isfinite(changes)]
         if len(changes) < 2:
             features.extend([0.0] * 7)
@@ -105,12 +133,8 @@ def segment_features(
     version: SegmentFeatureVersion | str = CURRENT_SEGMENT_FEATURES,
 ) -> tuple[NDArray[np.int64], Float32Array, Float32Array]:
     """Return original-grid spans, adjacent-piece evidence and block evidence per span."""
-    legacy_prices = version in (
-        SegmentFeatureVersion.OBSERVED_PRICES,
-        SegmentFeatureVersion.ORIGINAL_STEPS,
-        SegmentFeatureVersion.INCLUSIVE_COVERAGE,
-    )
-    prices = observed_prices(rows, config, legacy_prices=legacy_prices)
+    version = SegmentFeatureVersion(version)
+    prices = observed_prices(rows, config, legacy_prices=version.legacy_prices)
     return segment_features_from_blocks(prices, config, version=version)
 
 
@@ -147,20 +171,13 @@ def _fitted_blocks(
         for block in price_series:
             yield block.start, *_execution_pieces(block, config)
         return
-    penalize_shift = version == SegmentFeatureVersion.PENALIZED_SHIFT
-    require_prints = penalize_shift or version == SegmentFeatureVersion.EXECUTION_SUPPORT
-    profiles = profile_blocks(price_series, config, require_prints=require_prints)
+    profile = _PROFILES[version]
+    profiles = profile_blocks(price_series, config, require_prints=profile.require_prints)
     for start, prices, prefix, noise in profiles:
-        cuts = profile_partition(
-            prefix,
-            start,
-            config,
-            noise,
-            policy=version.partition_policy,
-        )
+        cuts = profile_partition(prefix, start, config, noise, policy=profile.partition)
         spans = list(pairwise(cuts))
         fits = np.array(
-            [piece_evidence(prices[a:b], penalize_shift=penalize_shift) for a, b in spans],
+            [piece_evidence(prices[a:b], penalize_shift=profile.penalize_shift) for a, b in spans],
             np.float32,
         )
         yield start, spans, fits, _block_evidence(prices, version)
@@ -172,12 +189,13 @@ def segment_features_from_blocks(
     *,
     version: SegmentFeatureVersion | str = CURRENT_SEGMENT_FEATURES,
 ) -> tuple[NDArray[np.int64], Float32Array, Float32Array]:
+    """Reuse blocks only when their log prices match the fitted feature layout."""
+    layout = SegmentFeatureVersion(version)
+    prices = checked_price_blocks(price_series, legacy_prices=layout.legacy_prices)
     spans = []
     contexts = []
     blocks = []
-    for start, intervals, fits, block in _fitted_blocks(
-        price_series, config, SegmentFeatureVersion(version)
-    ):
+    for start, intervals, fits, block in _fitted_blocks(prices, config, layout):
         # Reset the window at each availability boundary.
         neighbors = np.pad(fits, ((NEIGHBOR_RADIUS, NEIGHBOR_RADIUS), (0, 0)))
         for index, (left, right) in enumerate(intervals):

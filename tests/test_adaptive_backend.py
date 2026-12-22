@@ -589,6 +589,8 @@ def test_multiscale_reversal_keeps_both_directions_after_an_odd_gap() -> None:
     assert len(np.unique(old, axis=0)) == 1
     features = current.extract(shifted, config)[33:]
     assert features[0, 0] > 0 > features[-1, 0]
+    block_grid = forest_feature_set("multiscale", "adaptive-multiscale/1.3")
+    np.testing.assert_array_equal(features, block_grid.extract(shifted, config)[33:])
     np.testing.assert_array_equal(
         features, current.extract(experiment(prices).observations, config)
     )

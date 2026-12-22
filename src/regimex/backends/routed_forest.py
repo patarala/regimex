@@ -37,15 +37,16 @@ class RoutedFeatureVersion(StrEnum):
 
     @property
     def segment_version(self) -> SegmentFeatureVersion:
-        if self == self.EXECUTION_GRID:
-            return SegmentFeatureVersion.EXECUTION_GRID
-        if self == self.EXECUTION_SUPPORT:
-            return SegmentFeatureVersion.EXECUTION_SUPPORT
-        if self == self.BLOCK_GRID:
-            return SegmentFeatureVersion.BLOCK_GRID
-        return SegmentFeatureVersion.STABLE_LOG_RATIOS
+        return _SEGMENT_VERSIONS[self]
 
 
+_SEGMENT_VERSIONS = {
+    RoutedFeatureVersion.LOG_DIFFERENCES: SegmentFeatureVersion.STABLE_LOG_RATIOS,
+    RoutedFeatureVersion.STABLE_LOG_RATIOS: SegmentFeatureVersion.STABLE_LOG_RATIOS,
+    RoutedFeatureVersion.BLOCK_GRID: SegmentFeatureVersion.BLOCK_GRID,
+    RoutedFeatureVersion.EXECUTION_SUPPORT: SegmentFeatureVersion.EXECUTION_SUPPORT,
+    RoutedFeatureVersion.EXECUTION_GRID: SegmentFeatureVersion.EXECUTION_GRID,
+}
 CURRENT_ROUTED_FEATURES = RoutedFeatureVersion.EXECUTION_GRID
 
 

@@ -15,6 +15,7 @@ from regimex.backends.multiscale_segments import PartitionPolicy, profile_partit
 from regimex.backends.price_segments import (
     PriceBlock,
     block_noise,
+    checked_price_blocks,
     magnitude_quantiles,
     observed_prices,
     piece_evidence,
@@ -216,7 +217,7 @@ def residual_features(
     features[:, :_CLASSES] = log_odds.clip(-10, 10)
     if price_series is None:
         price_series = observed_prices(rows, analysis)
-    for block in price_series:
+    for block in checked_price_blocks(price_series, legacy_prices=False):
         span = slice(block.start, block.start + len(block.prices))
         no_executions = block.no_executions
         if no_executions is None:
