@@ -148,6 +148,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   let opened = false, epoch = 0, selection = 0, listRequest = 0;
   let offset = 0, timer = null, busy = false, pollRevision = 0;
   let run = null, evaluation = null, activeModel, chartRead = null;
+  let verifyMetricsAfter = null;
   let pendingDownstream = false, retryDelay = 2500, target = null, openingRun = null;
   let renderedFacts = null;
   let renderedEvaluations = null;
@@ -247,6 +248,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     archive.showRun(null);
     activeModel = undefined;
     pendingDownstream = false;
+    verifyMetricsAfter = null;
     stopCompletedMetrics();
     progress.stop();
     metrics.reset();
@@ -564,13 +566,13 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     await Promise.all([detail, list()]);
   }
 
-  function refreshDetail() {
+  function refreshDetail({forceMetrics = false} = {}) {
     benchmark.invalidate();
     if (target === "compare") return comparison.refresh();
     if (target?.startsWith("groups/")) return group?.refresh();
     if (run) {
-      // Verified evidence can be attached after a run finishes.
-      if (run.job.state === "succeeded") stopCompletedMetrics();
+      // Check for new evidence on return, but let a pending history finish.
+      if (forceMetrics || chartRead?.done) stopCompletedMetrics();
       return refresh(selection);
     }
     if (target && target !== "new") {
@@ -682,6 +684,11 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       run.weights_deletion_id ? null : session.json(api + "models?published_only=true&limit=1"),
     ]);
     if (!valid()) return false;
+    // The run and its actions have confirmed access. A slow benchmark is independent.
+    if (verifyMetricsAfter !== null && pollRevision > verifyMetricsAfter) {
+      verifyMetricsAfter = null;
+      chartRead?.resume?.();
+    }
     if (!run.weights_deletion_id && models?.active_model_version_id !== null &&
         (typeof models?.active_model_version_id !== "string" || !models.active_model_version_id)) {
       activeModel = undefined;
@@ -750,8 +757,16 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     if (!chartRead) return;
     clearTimeout(chartRead.timer);
     chartRead.request.abort();
+    chartRead.resume?.();
     chartRead = null;
   }
+
+  // Hold a late response even during the short delay before the return refresh.
+  function pauseCompletedMetrics() {
+    if (run) verifyMetricsAfter = pollRevision;
+  }
+  window.addEventListener("focus", pauseCompletedMetrics);
+  document.addEventListener("visibilitychange", pauseCompletedMetrics);
 
   // A verified history can take longer than several evaluation or publication polls.
   // Keep one read (including retries) for this selection until an explicit refresh.
@@ -760,17 +775,25 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     if (chartRead?.id === id && chartRead.model === model) return;
     stopCompletedMetrics();
     const account = session.epoch, path = route(id) + "/metrics";
-    const state = {id, model, request: new AbortController(), timer: null};
+    const state = {id, model, request: new AbortController(), timer: null, done: false, resume: null};
     chartRead = state;
     const valid = () => chartRead === state && selected(stamp) && session.epoch === account &&
-      !document.hidden && run?.run_id === id && run.job.state === "succeeded" &&
+      run?.run_id === id && run.job.state === "succeeded" &&
       run.training.model_version_id === model;
     let delay = 2500;
 
+    async function waitForAccess() {
+      while (valid() && (document.hidden || verifyMetricsAfter !== null))
+        await new Promise(resolve => { state.resume = resolve; });
+    }
+
     async function load() {
+      // Fetch alongside the actions, but do not start a background retry while away.
+      if (state.timer !== null) await waitForAccess();
       if (!valid()) return;
       try {
         const result = await session.json(path, {signal: state.request.signal});
+        await waitForAccess();
         if (!valid()) return;
         if (result.model_version_id != null && result.model_version_id !== model)
           throw new Error("The returned training metrics belong to a different model. Refresh this run.");
@@ -781,15 +804,19 @@ export function createTraining({session, navigate, deletion, onPublication}) {
         link.download = "training-" + id + "-metrics.json";
         link.hidden = false;
         $("training-metric-error").hidden = true;
+        state.done = true;
       } catch (error) {
         if (!valid()) return;
         if (error.status === 403) return lostRunAccess(error);
+        await waitForAccess();
+        if (!valid()) return;
         // An older run can outlive its metrics. Keep the rest of the run usable.
         if (error.status === 404) {
           metrics.clear();
           hideMetricDownload();
         }
         const retry = isTransientRequestError(error);
+        state.done = !retry;
         const detail = retry ? automaticRetryMessage(error) : error.message;
         message("Could not load training metrics. " + detail, !retry, $("training-metric-error"));
         if (retry) {
@@ -1144,21 +1171,23 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       reference_set_id: spec.validation_reference_set_id, partition: "validation"}, "evaluation");
     if (selected(stamp)) pendingDownstream = true;
   }));
-  $("training-publish").addEventListener("click", () => action(async (stamp) => {
-    if (!run || run.weights_deletion_id || activeModel === undefined || pendingDownstream) return;
+  $("training-publish").addEventListener("click", () => {
+    if (!opened || busy || !run || run.weights_deletion_id || activeModel === undefined || pendingDownstream) return;
     const imported = isImported(run), id = run.training.model_version_id;
     if (imported ? !run.training.weights || !run.output?.bundle_sha256 : !evaluation) return;
     const confirmation = "Use " + (imported ? "imported model " : "") + id + " as the default for new analyses?" +
       (activeModel ? "\nThis replaces " + activeModel + "." : "");
     if (!window.confirm(confirmation)) return;
-    const evidence = imported ? {imported_training_run_id: run.run_id} : {evaluation_run_id: evaluation.run_id};
-    await post(api + "models/publish?" + new URLSearchParams({model_version_id: id}),
-      {...evidence, expected_previous: activeModel}, "publication");
-    if (selected(stamp)) {
-      pendingDownstream = true;
-      message("Publication queued.");
-    }
-  }));
+    return action(async stamp => {
+      const evidence = imported ? {imported_training_run_id: run.run_id} : {evaluation_run_id: evaluation.run_id};
+      await post(api + "models/publish?" + new URLSearchParams({model_version_id: id}),
+        {...evidence, expected_previous: activeModel}, "publication");
+      if (selected(stamp)) {
+        pendingDownstream = true;
+        message("Publication queued.");
+      }
+    });
+  });
   $("training-delete-weights").addEventListener("click", () => {
     if (run && !run.weights_deletion_id)
       void deletion.open("model_weights", run.run_id, run.display_name || run.training.model_version_id,
@@ -1173,7 +1202,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       offset = Math.max(0, offset + delta);
       message();
       void list(false, {fromPager: true});
-      if (!delta) void refreshDetail();
+      if (!delta) void refreshDetail({forceMetrics: true});
     });
 
   function refreshAfterReturn() {

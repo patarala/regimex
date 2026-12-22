@@ -161,9 +161,11 @@ def test_admin_trains_evaluates_and_publishes_with_keyboard(browser: Any, width:
                 "partition": "validation",
             },
         )
+        detail_reads = api.pages.count(f"training-runs/{RUN_ID}")
         page.once("dialog", lambda dialog: dialog.dismiss())
         publish.press("Enter")
         expect(publish).to_be_enabled()
+        assert api.pages.count(f"training-runs/{RUN_ID}") == detail_reads
         assert len(api.posts) == 3
         page.once("dialog", lambda dialog: dialog.accept())
         publish.press("Enter")
@@ -1849,6 +1851,120 @@ def test_slow_training_metrics_leave_evaluation_polling_running(browser: Any) ->
         expect(page.locator("#training-score")).to_contain_text("0.72")
         expect(publish).to_be_focused()
         assert not api.posts
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("arrival", ["hidden", "focus", "checking", "denied"])
+def test_slow_training_metrics_wait_for_access_on_return(browser: Any, arrival: str) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.run["training"].pop("benchmark_selection_id")
+    page = browser.new_page()
+    pause_workspace_clock(page)
+    page.route(ORIGIN + "/**", api.dispatch)
+    path = f"**/training-runs/{RUN_ID}"
+    metrics: list[Any] = []
+    checks: list[Any] = []
+    page.route(path + "/metrics", lambda route: metrics.append(route))
+    try:
+        with page.expect_request(path + "/metrics"):
+            page.goto(f"{ORIGIN}/training/{RUN_ID}")
+        expect(page.get_by_role("button", name="Evaluate model")).to_be_visible()
+        score = page.locator("#training-score")
+        download = page.locator("#training-metric-data")
+        # A first return must not cancel the original read, even if it is still
+        # pending when the user switches windows a second time.
+        with page.expect_response(path + "/actions?*"):
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+            page.clock.fast_forward(100)
+        page.route(path + "/actions?*", lambda route: checks.append(route))
+        if arrival == "hidden":
+            page.evaluate("""() => {
+                Object.defineProperty(document, 'hidden', {value: true, configurable: true});
+                document.dispatchEvent(new Event('visibilitychange'));
+            }""")
+        else:
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+        if arrival in {"checking", "denied"}:
+            with page.expect_request(path + "/actions?*"):
+                page.clock.fast_forward(100)
+        [request] = metrics
+        with page.expect_request_finished(lambda request: request.url.endswith("/metrics")):
+            request.fulfill(json=api.metrics)
+        expect(score).to_have_text("")
+        assert download.get_attribute("href") is None
+        if arrival == "hidden":
+            page.evaluate("""() => {
+                delete document.hidden;
+                document.dispatchEvent(new Event('visibilitychange'));
+            }""")
+        if arrival in {"hidden", "focus"}:
+            with page.expect_request(path + "/actions?*"):
+                page.clock.fast_forward(100)
+        expect(score).to_have_text("")
+        [check] = checks
+        if arrival == "denied":
+            check.fulfill(status=403, json={"error": {"message": "Access changed"}})
+            expect(page.locator("#training-notice")).to_have_text("Access changed")
+            expect(score).to_have_text("")
+            assert download.get_attribute("href") is None
+        else:
+            api.dispatch(check)
+            expect(score).to_contain_text("0.72")
+            expect(download).to_be_visible()
+        assert len(metrics) == 1
+        assert not api.posts
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("change", ["run", "account"])
+def test_slow_training_metrics_cannot_follow_a_change_of_run_or_account(
+    browser: Any, change: str
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    other_id = str(UUID(int=81))
+    api.runs = [api.run, completed_run(other_id, "training")]
+    page = browser.new_page()
+    pause_workspace_clock(page)
+    page.route(ORIGIN + "/**", api.dispatch)
+    held: list[Any] = []
+    path = "**/training-runs/*/metrics"
+    page.route(path, lambda route: held.append(route))
+    try:
+        with page.expect_request(path):
+            page.goto(f"{ORIGIN}/training/{RUN_ID}")
+        expect(page.get_by_role("button", name="Evaluate model")).to_be_visible()
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        # The old response has already arrived when the selection changes.
+        with page.expect_request_finished(lambda request: request.url.endswith("/metrics")):
+            held.pop().fulfill(json=api.metrics)
+        score = page.locator("#training-score")
+        expect(score).to_have_text("")
+        with page.expect_request(path):
+            if change == "run":
+                page.locator(f'a[data-run-id="{other_id}"]').click()
+            else:
+                page.route(
+                    "**/api/v1/session*",
+                    lambda route: route.fulfill(
+                        json={
+                            "principal": {"owner_id": "new-owner", "role": "admin"},
+                            "csrf_token": "new",
+                        }
+                    ),
+                )
+                page.evaluate("""window.dispatchEvent(new StorageEvent("storage", {
+                    key: "regimex.session-change",
+                }))""")
+                expect(page.locator("#owner")).to_have_text("new-owner")
+        expect(score).to_have_text("")
+        assert page.locator("#training-metric-data").get_attribute("href") is None
+        [current] = held
+        current.fulfill(json={"validation_segment_macro_f1": 0.41})
+        expect(score).to_contain_text("0.41")
     finally:
         page.close()
 

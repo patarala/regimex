@@ -111,8 +111,11 @@ def test_freeze_open_evaluate_and_publish_with_validation_evidence(browser: Any)
         status = final.get_by_role("status").bounding_box()
         action = freeze.bounding_box()
         assert action and status and action["y"] - (status["y"] + status["height"]) >= 8
+        detail_reads = api.pages.count(f"training-runs/{RUN_ID}")
         page.once("dialog", lambda dialog: dialog.dismiss())
         freeze.click()
+        expect(freeze).to_be_enabled()
+        assert api.pages.count(f"training-runs/{RUN_ID}") == detail_reads
         assert not mutations
         page.once("dialog", lambda dialog: dialog.accept())
         freeze.click()
@@ -121,8 +124,11 @@ def test_freeze_open_evaluate_and_publish_with_validation_evidence(browser: Any)
         assert mutations == ["freeze"]
         page.reload()
         expect(unseal).to_be_enabled()
+        detail_reads = api.pages.count(f"training-runs/{RUN_ID}")
         page.once("dialog", lambda dialog: dialog.dismiss())
         unseal.click()
+        expect(unseal).to_be_enabled()
+        assert api.pages.count(f"training-runs/{RUN_ID}") == detail_reads
         assert mutations == ["freeze"]
         page.once("dialog", lambda dialog: dialog.accept())
         unseal.click()

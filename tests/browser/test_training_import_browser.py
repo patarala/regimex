@@ -204,9 +204,11 @@ def test_set_imported_model_as_default_requires_confirmation_and_tracks_publicat
         page.goto(f"{ORIGIN}/training/{IMPORTED}")
         button = page.get_by_role("button", name="Use as default")
         expect(button).to_be_enabled()
+        detail_reads = api.pages.count(f"training-runs/{IMPORTED}")
         page.once("dialog", lambda dialog: dialog.dismiss())
         button.click()
         expect(button).to_be_enabled()
+        assert api.pages.count(f"training-runs/{IMPORTED}") == detail_reads
         assert not requests
         page.once("dialog", lambda dialog: dialog.accept())
         button.click()
