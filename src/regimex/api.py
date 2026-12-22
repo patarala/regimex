@@ -887,7 +887,6 @@ def create_app(
         )
 
     @app.get("/api/v1/model-versions/resolve")
-    @app.get("/api/v1/models/{model_version_id}")
     def get_model(model_version_id: RegistryIdentifier, identity: Identity) -> ModelView:
         return model_view(service.get_model(identity, model_version_id))
 

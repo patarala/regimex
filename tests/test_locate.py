@@ -63,6 +63,23 @@ def test_delegated_request_and_query_use_the_registered_handler(tmp_path: Path) 
     assert "private" not in output
 
 
+@pytest.mark.parametrize(
+    ("method", "path", "handler"),
+    [
+        ("GET", "model-versions/resolve", "AnalysisService.get_model"),
+        ("POST", "models/publish", "AdminService.submit_publication"),
+    ],
+)
+def test_model_version_queries_locate_the_handler_without_printing_the_id(
+    tmp_path: Path, method: str, path: str, handler: str
+) -> None:
+    pytest.importorskip("fastapi")
+    pytest.importorskip("psycopg")
+    output = locate(tmp_path, method, f"/api/v1/{path}?model_version_id=desk%2FA%2BB")
+    assert f"{method} /api/v1/{path} " in output
+    assert handler in output and "desk" not in output
+
+
 def test_http_method_filters_routes_on_the_same_path(tmp_path: Path) -> None:
     pytest.importorskip("fastapi")
     pytest.importorskip("psycopg")

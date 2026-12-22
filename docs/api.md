@@ -166,12 +166,14 @@ and attempt counts. Once it reaches `failed`, automatic retries have ended.
 `GET /models?published_only=true` lists published versions and the active
 model ID. Administrators can omit the filter to see unpublished candidates.
 `GET /model-versions/resolve?model_version_id=ID` returns one version's metadata.
-URL-encode the ID as a query value to preserve slashes and other path characters.
-`GET /models/{id}` also accepts single-segment version names. `GET /metrics`
-defaults to the active version. Pass `?model_version_id=ID` to see the quality status and
-publication evaluation for another accessible version. An administrator can
-download a specific evaluation from `GET /evaluations/{id}/result`. Use
-`GET /architectures` as an administrator to inspect installed backend schemas.
+Use `active` to look up the current default. URL-encode the version as a query
+value for both lookup and publication. For example, look up `desk/A+B` with
+`GET /model-versions/resolve?model_version_id=desk%2FA%2BB`.
+
+`GET /metrics` defaults to the active version. Pass `?model_version_id=ID` to
+see the quality status and publication evaluation for another accessible version.
+Administrators can download a specific evaluation from `GET /evaluations/{id}/result`
+and inspect installed backend schemas with `GET /architectures`.
 
 Compare two successful analyses of the same saved snapshot with
 `GET /analyses/{id}/comparison?other=ANALYSIS_UUID`. The HTML attachment
@@ -650,8 +652,8 @@ After the worker saves the candidate, reloads it and verifies its predictions:
 2. To activate the candidate, submit `POST /models/publish?model_version_id=ID`
    with the successful validation `evaluation_run_id` and `expected_previous`.
    The held-out test evaluation remains a separate record.
-   The single-segment form
-   `POST /models/{model_version_id}/publish` shares the same idempotency key.
+   Publication requires a concrete version ID. The alias `active` is invalid.
+   To retry, keep the same version ID, body and `Idempotency-Key`.
    Read the current `active_model_version_id` from `GET /models`. Use `null`
    for the first publication. The worker verifies the package and changes the active model
    atomically. If another publication changed it first, review the current

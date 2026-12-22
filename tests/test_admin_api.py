@@ -292,7 +292,17 @@ def test_training_policy_errors_identify_only_the_submitted_budget(
 @pytest.mark.parametrize(
     ("method", "path", "body"),
     [
-        ("POST", "/api/v1/models/{identifier}/publish", {"evaluation_run_id": str(uuid4())}),
+        ("POST", "/api/v1/models/publish", {"evaluation_run_id": str(uuid4())}),
+        (
+            "POST",
+            "/api/v1/models/publish?model_version_id={identifier}",
+            {"evaluation_run_id": str(uuid4())},
+        ),
+        (
+            "POST",
+            "/api/v1/models/publish?model_version_id=desk%00north",
+            {"evaluation_run_id": str(uuid4())},
+        ),
         ("GET", "/api/v1/datasets/{identifier}", None),
         ("GET", "/api/v1/training-options/benchmarks?dataset_id={identifier}", None),
         ("GET", "/api/v1/training-options/benchmarks?dataset_id=desk%00north", None),
@@ -305,6 +315,8 @@ def test_training_policy_errors_identify_only_the_submitted_budget(
             {"benchmark_id": "desk\x00north", "dataset_id": "dataset", "reference_set_id": "set"},
         ),
         ("GET", "/api/v1/metrics?model_version_id={identifier}", None),
+        ("GET", "/api/v1/model-versions/resolve", None),
+        ("GET", "/api/v1/model-versions/resolve?model_version_id={identifier}", None),
         ("GET", "/api/v1/model-versions/resolve?model_version_id=desk%00north", None),
         ("GET", "/api/v1/reference-sets?dataset_id=desk%00north", None),
         ("GET", "/api/v1/training-runs?q={identifier}", None),
@@ -323,6 +335,23 @@ def test_invalid_resource_identifiers_fail_at_http_boundary_before_application_c
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "invalid_data"
     assert "x" * 129 not in response.text
+
+
+def test_model_versions_are_no_longer_routed_by_path(admin_boundary: TestClient) -> None:
+    headers = {"Authorization": "Bearer fixture", "Idempotency-Key": "old-route"}
+    for version in ("candidate", "active"):
+        lookup = admin_boundary.get(f"/api/v1/models/{version}", headers=headers)
+        publication = admin_boundary.post(
+            f"/api/v1/models/{version}/publish",
+            json={"evaluation_run_id": str(uuid4())},
+            headers=headers,
+        )
+        for response in (lookup, publication):
+            assert response.status_code == 404
+            assert response.json()["error"]["code"] == "not_found"
+    # "publish" remains a valid version name, but this URL only accepts publication.
+    method = admin_boundary.get("/api/v1/models/publish", headers=headers)
+    assert method.status_code == 405 and method.headers["Allow"] == "POST"
 
 
 def test_scientific_intake_rejects_duplicate_snapshots_and_active_model_alias(
@@ -359,7 +388,11 @@ def test_scientific_intake_rejects_duplicate_snapshots_and_active_model_alias(
             {"model_version_id": "active", "dataset_id": "dataset", "reference_set_id": "set"},
             "model_version_id",
         ),
-        ("models/active/publish", {"evaluation_run_id": str(uuid4())}, "model_version_id"),
+        (
+            "models/publish?model_version_id=active",
+            {"evaluation_run_id": str(uuid4())},
+            "model_version_id",
+        ),
     )
     for route, body, field in requests:
         response = admin_boundary.post(
@@ -411,6 +444,14 @@ def test_openapi_matches_intake_modes_and_delegated_operations(
         runs = schema["components"]["schemas"][model]["properties"]["runs"]
         assert runs["minItems"] == minimum and runs["maxItems"] == 8
         assert runs["items"] == {"$ref": "#/components/schemas/TrainingRunRequest"}
+    assert "/api/v1/models/{model_version_id}" not in paths
+    assert "/api/v1/models/{model_version_id}/publish" not in paths
+    for operation in (
+        paths["/api/v1/model-versions/resolve"]["get"],
+        paths["/api/v1/models/publish"]["post"],
+    ):
+        (version,) = [p for p in operation["parameters"] if p["name"] == "model_version_id"]
+        assert version["in"] == "query" and version["required"] is True
     publication = schema["components"]["schemas"]["PublicationRequest"]
     assert {tuple(choice["required"]) for choice in publication["oneOf"]} == {
         ("evaluation_run_id",),
@@ -484,7 +525,8 @@ from regimex.service_bootstrap import create_app
 app=create_app()
 schema=app.openapi()
 assert '/api/v1/training-runs' in schema['paths']
-assert '/api/v1/models/{model_version_id}/publish' in schema['paths']
+assert '/api/v1/model-versions/resolve' in schema['paths']
+assert '/api/v1/models/publish' in schema['paths']
 def check(value):
     if isinstance(value,dict):
         for key,item in value.items():
@@ -1068,6 +1110,19 @@ def test_publish_an_evaluated_model_with_a_path_like_version(
     assert denied.status_code == 403
     response = administrative_api.client.post(path, params=query, json=body, headers=headers)
     assert response.status_code == 202, response.text
+    replay = administrative_api.client.post(path, params=query, json=body, headers=headers)
+    assert replay.status_code == 202 and replay.json() == response.json()
+    other_owner = administrative_api.client.post(
+        path,
+        params=query,
+        json=body,
+        headers={**headers, "Authorization": f"Bearer {administrative_api.token}"},
+    )
+    assert other_owner.status_code == 404 and response.json()["run_id"] not in other_owner.text
+    conflict = administrative_api.client.post(
+        path, params={"model_version_id": "different"}, json=body, headers=headers
+    )
+    assert conflict.status_code == 409
     run = repository.get_run(owner, UUID(response.json()["run_id"]))
     assert isinstance(run.spec, PublicationSpec)
     assert (run.spec.model_version_id, run.spec.evaluation_run_id) == (version, evaluation.run_id)
@@ -1445,7 +1500,12 @@ def check_discarded_candidate(
     assert replay.status_code == 200, replay.text
     assert context.client.get(run_path, headers=context.headers).json()["archived_at"] is None
     assert (
-        context.client.get(f"/api/v1/models/{model_id}", headers=context.headers).status_code == 404
+        context.client.get(
+            "/api/v1/model-versions/resolve",
+            params={"model_version_id": model_id},
+            headers=context.headers,
+        ).status_code
+        == 404
     )
     with monkeypatch.context() as patch:
         load = Mock(side_effect=AssertionError("Saved metrics must not open the model bundle."))
@@ -1778,7 +1838,9 @@ def test_http_lifecycle_trains_evaluates_publishes_and_analyzes(
         assert context.client.get(run_path + "/" + part, headers=user_headers).status_code == 403
     assert (
         context.client.get(
-            f"/api/v1/models/{model_id}", headers={"Authorization": f"Bearer {context.user_token}"}
+            "/api/v1/model-versions/resolve",
+            params={"model_version_id": model_id},
+            headers=user_headers,
         ).status_code
         == 404
     )
@@ -1821,7 +1883,10 @@ def test_http_lifecycle_trains_evaluates_publishes_and_analyzes(
     )
     assert response.status_code == 202, response.text
     retried = context.client.post(
-        f"/api/v1/models/{model_id}/publish", json=publish_body, headers=publication_headers
+        "/api/v1/models/publish",
+        params={"model_version_id": model_id},
+        json=publish_body,
+        headers=publication_headers,
     )
     assert retried.status_code == 202 and retried.json() == response.json()
     publication = AdminRunView.model_validate_json(response.content)
@@ -2098,7 +2163,8 @@ def test_mixed_preparation_trains_and_publishes_routed_experts(
     assert metrics["confidence_intervals"]["equal_source_macro_f1_percentile_interval"] is None
     assert 0.0 <= metrics["segment_macro_f1"] <= 1.0
     publication = api.client.post(
-        f"/api/v1/models/{model_id}/publish",
+        "/api/v1/models/publish",
+        params={"model_version_id": model_id},
         headers=api.headers,
         json={"evaluation_run_id": evaluation_id},
     )

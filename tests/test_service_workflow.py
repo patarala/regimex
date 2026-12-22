@@ -1567,14 +1567,17 @@ def test_verified_external_fit_is_visible_in_training_and_replays_without_upload
         with pytest.raises(NotFound):
             runs.submit_publication(other, spec, idempotency_key="publish-other-import")
         with TestClient(create_app(service, admin_service=runs)) as client:
-            path = f"/api/v1/models/{model.model_version_id}/publish"
+            path = "/api/v1/models/publish"
+            query = {"model_version_id": model.model_version_id}
             headers["Idempotency-Key"] = "publish-verified-import"
             body = {"imported_training_run_id": str(run.run_id), "expected_previous": None}
             for ambiguous in ({}, {**body, "evaluation_run_id": str(uuid4())}):
-                assert client.post(path, headers=headers, json=ambiguous).status_code == 422
-            queued = client.post(path, headers=headers, json=body)
+                invalid = client.post(path, params=query, headers=headers, json=ambiguous)
+                assert invalid.status_code == 422
+            queued = client.post(path, params=query, headers=headers, json=body)
             assert queued.status_code == 202
-            assert client.post(path, headers=headers, json=body).json() == queued.json()
+            replay = client.post(path, params=query, headers=headers, json=body)
+            assert replay.status_code == 202 and replay.json() == queued.json()
         publication = runs.submit_publication(
             admin, spec, idempotency_key="publish-verified-import"
         )
