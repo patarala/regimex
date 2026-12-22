@@ -6,6 +6,17 @@ and the API contract version in `info.version`.
 Follow the [deployment procedure](deployment.md#upgrade-an-existing-deployment)
 for backups, migrations and worker restarts.
 
+## From 0.11.0 to 0.11.1
+
+[Update all API replicas](deployment.md#update-individual-components) before
+the analysis workers. New worker images embed a smaller plotting library in
+offline reports. Every API replica should be able to serve that library when
+the browser opens a preview. Existing reports still work.
+
+Reload open training tabs to keep an in-flight chart download when switching
+windows. No database migration or model conversion is needed. The feature
+checks preserve the price calculations used by each saved model.
+
 ## From 0.10.2 to 0.11.0
 
 Use the [coordinated upgrade](deployment.md#upgrade-an-existing-deployment)
