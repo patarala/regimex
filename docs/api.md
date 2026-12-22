@@ -161,6 +161,10 @@ never been analyzed appear with zero counts and `latest_analysis: null` unless
 a state filter is set. A failed job reports `failure.code`, `failure.message`
 and attempt counts. Once it reaches `failed`, automatic retries have ended.
 
+The saved result includes `statistics_version` for newly computed
+[interval statistics](models.md#reading-interval-statistics). An older
+result can omit this field. Keep the original result bytes for digest checks.
+
 ### Choose a model or compare results
 
 `GET /models?published_only=true` lists published versions and the active
