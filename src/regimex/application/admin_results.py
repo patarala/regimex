@@ -22,6 +22,7 @@ from regimex.admin_contracts import (
     ReferenceSetRecord,
     TrainingSpec,
     TrainingVersions,
+    public_evaluation_metrics,
 )
 from regimex.application.generation import (
     GeneratedSource,
@@ -521,7 +522,7 @@ class AdminResultCommitter:
             reference_sha256=references.content_sha256,
             partition=spec.partition,
             report=info,
-            metrics={key: value for key, value in metrics.items() if key != "validation_examples"},
+            metrics=public_evaluation_metrics(metrics),
             created_at=datetime.now(UTC),
         )
         self.heartbeat()

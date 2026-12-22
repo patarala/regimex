@@ -1,13 +1,15 @@
 """Reconcile saved metrics, the private report and the operation that produced them."""
 
 import hashlib
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import cast
 from uuid import UUID
 
 import psycopg
 from pydantic import JsonValue, ValidationError
 
-from regimex.admin_contracts import EvaluationRecord
+from regimex.admin_contracts import EvaluationRecord, public_evaluation_metrics
 from regimex.canonical_json import content_hash, json_bytes
 from regimex.infrastructure.database import _checked_operation
 from regimex.infrastructure.object_store import ObjectInfo
@@ -16,6 +18,30 @@ from regimex.report_contracts import MAX_REPORT_BYTES
 from regimex.service_contracts import CapacityExceeded, Conflict, NotFound
 
 Connection = psycopg.Connection[tuple[object, ...]]
+type ReportReader = Callable[[ObjectInfo], dict[str, JsonValue]]
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationReceipt:
+    record: EvaluationRecord
+    metrics_sha256: str
+    needs_report: bool
+
+    def verified(self, read_report: ReportReader | None) -> EvaluationRecord:
+        """Check report-only receipts after the database connection has been released."""
+        if self.needs_report:
+            if read_report is None:
+                raise Conflict("The stored metrics require verification against the report.")
+            metrics = public_evaluation_metrics(read_report(self.record.report))
+            if content_hash(metrics) != self.metrics_sha256:
+                raise Conflict("The stored metrics differ from the committed evaluation report.")
+        return self.record
+
+    def approved(self, digest: str | None) -> EvaluationRecord:
+        """Recheck the approval inside the publication transaction without storage I/O."""
+        if (digest is not None or self.needs_report) and digest != self.metrics_sha256:
+            raise Conflict("The evaluation metrics do not match the publication approval.")
+        return self.record
 
 
 def _check_public_metrics(record: EvaluationRecord) -> None:
@@ -120,7 +146,7 @@ _RECORD = f"""
 """
 
 
-def _read_record(row: tuple[object, ...]) -> EvaluationRecord:
+def _read_record(row: tuple[object, ...]) -> EvaluationReceipt:
     document, requested, model, dataset, data_hash, references, ref_hash, partition, *receipt = row
     try:
         record = EvaluationRecord.model_validate_json(cast(str, document))
@@ -129,6 +155,7 @@ def _read_record(row: tuple[object, ...]) -> EvaluationRecord:
     operation, output = _check_receipt(record.report, tuple(receipt))
     if (
         requested is not True
+        or output.get("quality_status") != record.quality_status
         or record.run_id != operation.operation_id
         or record.owner_id != operation.owner_id
         or model != [record.model_version_id, record.bundle_sha256, record.inference_policy_sha256]
@@ -139,13 +166,15 @@ def _read_record(row: tuple[object, ...]) -> EvaluationRecord:
     ):
         raise Conflict("The stored evaluation differs from its registered identity.")
     _check_public_metrics(record)
-    # Older receipts only bound the complete report. Always check their original output digest.
-    if "metrics_sha256" in output and output["metrics_sha256"] != content_hash(record.metrics):
+    digest = content_hash(record.metrics)
+    if "metrics_sha256" in output and output["metrics_sha256"] != digest:
         raise Conflict("The stored metrics differ from the committed evaluation.")
-    return record
+    # A report without private examples has exactly the public metrics digest.
+    needs_report = "metrics_sha256" not in output and record.report.sha256 != digest
+    return EvaluationReceipt(record, digest, needs_report)
 
 
-def read_evaluation(connection: Connection, owner_id: str, run_id: UUID) -> EvaluationRecord:
+def read_evaluation(connection: Connection, owner_id: str, run_id: UUID) -> EvaluationReceipt:
     row = connection.execute(
         f"SELECT {_RECORD} {_REPORT_SOURCE}WHERE e.run_id=%s AND e.owner_id=%s", (run_id, owner_id)
     ).fetchone()
@@ -154,7 +183,7 @@ def read_evaluation(connection: Connection, owner_id: str, run_id: UUID) -> Eval
     return _read_record(row)
 
 
-def published_evaluation(connection: Connection, model_version_id: str) -> EvaluationRecord | None:
+def published_evaluation(connection: Connection, model_version_id: str) -> EvaluationReceipt | None:
     # Choose the latest publication first. An activation without an evaluation must never
     # inherit an older publication's scores.
     row = connection.execute(
@@ -171,6 +200,8 @@ def published_evaluation(connection: Connection, model_version_id: str) -> Evalu
                     AND pa.request->>'model_version_id'=e.model_version_id
                  FROM regimex_admin_runs pa WHERE pa.operation_id=p.operation_id)
         ) AS approved,
+        (SELECT pa.request->>'approved_metrics_sha256'
+         FROM regimex_admin_runs pa WHERE pa.operation_id=p.operation_id),
         {_RECORD}
         {_REPORT_SOURCE}
         JOIN (
@@ -185,4 +216,7 @@ def published_evaluation(connection: Connection, model_version_id: str) -> Evalu
         return None
     if row[0] is not True:
         raise Conflict("The publication audit differs from the approved evaluation.")
-    return _read_record(row[1:])
+    receipt = _read_record(row[2:])
+    if row[1] is not None and row[1] != receipt.metrics_sha256:
+        raise Conflict("The publication audit differs from the approved metrics.")
+    return receipt

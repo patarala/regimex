@@ -384,6 +384,7 @@ def evaluated(
     key: str = "evaluation",
     reference_set_id: str = "references-validation",
     metrics: dict[str, JsonValue] | None = None,
+    report: ObjectInfo | None = None,
 ) -> EvaluationRecord:
     spec = EvaluationSpec(
         model_version_id=model.model_version_id,
@@ -394,6 +395,8 @@ def evaluated(
     record = evaluation_record(
         repository, dataset, model, run.run_id, reference_set_id=reference_set_id, metrics=metrics
     )
+    if report is not None:
+        record = record.model_copy(update={"report": report})
     repository.complete_evaluation(run.run_id, claim(repository, run.run_id), record)
     return record
 
@@ -2473,13 +2476,8 @@ def test_publication_cannot_substitute_another_successful_evaluation(
         repository.get_publication_evaluation(model.model_version_id)
 
 
-def test_legacy_publication_preserves_numbers_and_rejects_private_examples(
-    repository: AdminRepository,
-) -> None:
-    dataset, model = trained(repository)
-    evaluation = evaluated(
-        repository, dataset, model, metrics={"ratio": 1.0, "offset": -0.0, "count": 2**55 + 1}
-    )
+def use_report_only_receipt(repository: AdminRepository, evaluation: EvaluationRecord) -> None:
+    """Recreate a committed evaluation that predates separate public metrics digests."""
     output = {
         "evaluation_run_id": str(evaluation.run_id),
         "report_sha256": evaluation.report.sha256,
@@ -2495,10 +2493,35 @@ def test_legacy_publication_preserves_numbers_and_rejects_private_examples(
             "to_jsonb(%s::text)) WHERE operation_id=%s",
             (hashlib.sha256(json_bytes(output)).hexdigest(), evaluation.run_id),
         )
+
+
+def test_legacy_publication_preserves_numbers_and_rejects_private_examples(
+    repository: AdminRepository,
+) -> None:
+    dataset, model = trained(repository)
+    metrics: dict[str, JsonValue] = {"ratio": 1.0, "offset": -0.0, "count": 2**55 + 1}
+    evaluation = evaluated(
+        repository,
+        dataset,
+        model,
+        metrics=metrics,
+        report=object_info("prior.json", json_bytes(metrics)),
+    )
+    use_report_only_receipt(repository, evaluation)
     publication = request_publication(repository, evaluation)
     repository.complete_publication(publication, claim(repository, publication))
     saved = repository.get_publication_evaluation(model.model_version_id)
     assert saved is not None and json_bytes(saved.metrics) == json_bytes(evaluation.metrics)
+    with repository.database.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_evaluation_records SET document=replace(document::text,"
+            "'-0.0','0.0')::json WHERE run_id=%s",
+            (evaluation.run_id,),
+        )
+    with pytest.raises(Conflict, match="metrics"):
+        repository.get_publication_evaluation(model.model_version_id)
+    with pytest.raises(Conflict, match="metrics"):
+        repository.get_evaluation(principal(), evaluation.run_id)
     with repository.database.connection() as connection:
         connection.execute(
             "UPDATE regimex_evaluation_records SET document=jsonb_set(document::jsonb,"

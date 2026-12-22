@@ -57,6 +57,7 @@ from regimex.infrastructure.database import (
     stream_rows,
 )
 from regimex.infrastructure.evaluation_records import (
+    ReportReader,
     evaluation_output,
     published_evaluation,
     read_evaluation,
@@ -1183,7 +1184,8 @@ class AdminRepository:
                 raise NotFound("Verified imported run for this model was not found.")
         else:
             assert spec.evaluation_run_id is not None
-            evaluation = read_evaluation(connection, owner_id, spec.evaluation_run_id)
+            receipt = read_evaluation(connection, owner_id, spec.evaluation_run_id)
+            evaluation = receipt.approved(spec.approved_metrics_sha256)
             if evaluation.partition != "validation":
                 raise Conflict("Publication requires validation evidence, never final-test tuning.")
             if ResolvedModel.from_record(evaluation) != ResolvedModel.from_record(model):
@@ -1590,19 +1592,25 @@ class AdminRepository:
                 output["trainable_parameters"] = trainable_parameters
             return self._finish(connection, run, token, output)
 
-    def get_evaluation(self, principal: Principal, run_id: UUID) -> EvaluationRecord:
+    def get_evaluation(
+        self, principal: Principal, run_id: UUID, *, read_report: ReportReader | None = None
+    ) -> EvaluationRecord:
         self.database._admin(principal)
         with self.database.connection() as connection:
-            return read_evaluation(connection, principal.owner_id, run_id)
+            receipt = read_evaluation(connection, principal.owner_id, run_id)
+        return receipt.verified(read_report)
 
     def evaluation_report_object(self, principal: Principal, run_id: UUID) -> ObjectInfo:
         self.database._admin(principal)
         with self.database.connection() as connection:
             return read_report_object(connection, principal.owner_id, run_id)
 
-    def get_publication_evaluation(self, model_version_id: str) -> EvaluationRecord | None:
+    def get_publication_evaluation(
+        self, model_version_id: str, *, read_report: ReportReader | None = None
+    ) -> EvaluationRecord | None:
         with self.database.connection() as connection:
-            return published_evaluation(connection, model_version_id)
+            receipt = published_evaluation(connection, model_version_id)
+        return receipt.verified(read_report) if receipt is not None else None
 
     def saved_validation_identity(
         self, principal: Principal, training: TrainingSpec | ImportedTrainingSpec
