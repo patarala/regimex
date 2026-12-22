@@ -416,12 +416,9 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       if (!selection.metadata && models.ready)
         models.fillSelect("rerun-model", job.model?.model_version_id);
       const savedReport = result && selection.metadata?.report_available === value.report_available;
-      selection.metadata = value;
+      setMetadata(selection, value);
       selection.lastRead = Date.now();
       models.updateActions();
-      $("analysis-title").textContent = value.instrument_ids?.length
-        ? value.instrument_ids.join(", ") : "Analysis";
-      if (visible) updateTitle();
       $("analysis-identity").textContent =
         `${id} · Model ${job.model?.model_version_id || "pending"}` +
         (value.run_id ? ` · Run ${value.run_id}` : "") +
@@ -537,7 +534,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       steps = data.time_grid?.step_count;
       if (!validStepCount(steps) || !validInstruments(instruments) || !consistentGrid(metadata, instruments, steps))
         throw new Error("The saved result has an inconsistent observation grid.");
-      selection.metadata = {...metadata, instrument_ids: instruments, step_count: steps};
+      setMetadata(selection, {...metadata, instrument_ids: instruments, step_count: steps});
     }
     result = metadata.result_available;
     $("result-summary").replaceChildren();
@@ -659,6 +656,12 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       rememberAnalysis(null);
     } else if (target.kind === "analysis") comparison.forgetAnalysis(target.id);
   }
+  function setMetadata(selection, metadata) {
+    selection.metadata = metadata;
+    $("analysis-title").textContent = metadata.instrument_ids?.join(", ") || "Analysis";
+    if (visible) updateTitle();
+  }
+
   function updateTitle() {
     document.title = (current?.metadata?.run_id || $("analysis-title").textContent) + " · Analyses · Regimex";
   }

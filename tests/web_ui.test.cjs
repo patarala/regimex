@@ -974,6 +974,17 @@ async function openSavedAnalysis(grid, result) {
   return ui;
 }
 
+test("the recovered instruments identify the open analysis and its deletion preview", async () => {
+  const result = savedResult();
+  result.instruments.push({instrument_id: "ETH/USD"});
+  const ui = await openSavedAnalysis({}, result);
+  assert.equal(ui.get("analysis-title").textContent, "BTC/USD, ETH/USD");
+  void ui.get("delete-analysis").click();
+  ui.pending(`/api/v1/analyses/${id(1)}/deletion-preview`).reply(deletionPlan("analysis", id(1)));
+  await flush();
+  assert.match(ui.get("deletion-summary").textContent, /BTC\/USD, ETH\/USD/);
+});
+
 test("the saved grid cannot come from an unrelated result when status omits it", async () => {
   for (const change of [
     result => { delete result.analysis_id; },
@@ -1436,16 +1447,18 @@ test("a late first page cannot displace fresher history or storage values", asyn
   assert.ok(ui.get("upload-model").children.length > 1);
 });
 
-test("a capacity rejection does not start four more panel reads", async () => {
-  const ui = await workspace(1, {holdWorkspace: true});
-  await flush();
-  ui.pending("/api/v1/workspace").reply({error: {message: "Try later.", code: "capacity_limit"}}, 503);
-  await flush();
-  assert.deepEqual(ui.calls.map(call => call.url), [initialSession, "/api/v1/workspace"]);
-  assert.equal(ui.get("history-error").hidden, false);
-  await ui.get("refresh-analyses").click();
-  await flush();
-  assert.equal(ui.rows().length, 1);
+test("a workspace failure does not start four more panel reads", async () => {
+  for (const [status, code] of [[500, "internal_error"], [503, "capacity_limit"]]) {
+    const ui = await workspace(1, {holdWorkspace: true});
+    await flush();
+    ui.pending("/api/v1/workspace").reply({error: {message: "Try later.", code}}, status);
+    await flush();
+    assert.deepEqual(ui.calls.map(call => call.url), [initialSession, "/api/v1/workspace"]);
+    assert.equal(ui.get("history-error").hidden, false);
+    await ui.get("refresh-analyses").click();
+    await flush();
+    assert.equal(ui.rows().length, 1);
+  }
 });
 
 test("an older service loads panels in order and an unavailable panel does not block the rest", async () => {
