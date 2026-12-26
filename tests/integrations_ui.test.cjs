@@ -27,6 +27,10 @@ class Element {
   get lastElementChild() { return this.children.at(-1); }
   get childElementCount() { return this.children.length; }
   append(...children) { this.children.push(...children); }
+  insertBefore(child, reference) {
+    if (this.children.includes(child)) this.removeChild(child);
+    this.children.splice(this.children.indexOf(reference), 0, child);
+  }
   replaceChildren(...children) {
     this.children = children.filter(child => typeof child !== "string");
     this.textContent = children.map(child => typeof child === "string" ? child : child.textContent).join("");
@@ -99,7 +103,7 @@ async function workspace(role = "admin") {
       if (state.denyCopy) throw new Error("Clipboard disabled");
       copied.push(value);
     }}},
-    Date, console,
+    Date, console, AbortController,
   });
   const modules = new Map();
   function load(filename) {
@@ -194,6 +198,18 @@ test("background refresh keeps unchanged rows stable and exposes read failures",
   assert.equal(status.hidden, false);
   assert.match(status.textContent, /Service unavailable/);
   assert.equal(list["aria-busy"], "false");
+});
+
+test("a rename or pause during a list refresh keeps the same connection link", async () => {
+  const page = await workspace();
+  await page.controller.show();
+  const link = page.get("connection-list").firstElementChild.firstElementChild;
+  page.state.connections[0] = {...connection("one"), display_name: "New name", revision: 1, enabled: false};
+  await page.controller.refreshAfterReturn();
+  assert.equal(page.get("connection-list").firstElementChild.firstElementChild, link);
+  assert.equal(link.children[0].textContent, "New name");
+  assert.equal(link.children[1].textContent, "Paused");
+  assert.equal(link.children[1].dataset.state, "paused");
 });
 
 test("overlapping list and detail reads display the latest connection revision in both panes", async () => {
@@ -331,6 +347,7 @@ test("paging handles exact boundaries, retries the same offset, and ignores a st
   page.state.delayList = false;
   page.get("connections-refresh").fire("click");
   await flush();
+  assert.equal(stale.options.signal.aborted, true);
   stale.resolve({items: []});
   await flush();
   assert.equal(page.get("connections-range").textContent, "1–20");
@@ -444,6 +461,19 @@ test("a pending key cannot reappear after leaving the document", async () => {
   await flush();
   assert.equal(page.get("connection-secret-value").value, "");
   assert.equal(page.get("connection-secret").hidden, true);
+});
+
+test("a full connection reports the shared quota even when its limit has been lowered", async () => {
+  const page = await workspace();
+  await page.open();
+  page.state.delayStorage = true;
+  page.get("connection-refresh").fire("click");
+  await flush();
+  const storage = page.calls.filter(call => call.url.endsWith("/one/storage")).at(-1);
+  storage.resolve({used_bytes: 4096, reserved_bytes: 0, limit_bytes: 2048, available_bytes: 0});
+  await flush();
+  assert.match(page.get("connection-storage-available").textContent, /shared quota/);
+  assert.equal(page.get("connection-storage-status").dataset.full, "");
 });
 
 test("connection storage follows selection and is cleared when signing out", async () => {

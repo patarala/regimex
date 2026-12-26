@@ -1,7 +1,8 @@
 import {$, element, isPlainLinkClick} from "./ui.js";
+import {setText} from "./elements.js";
 import {clearStorage, renderStorage, storageError} from "./storage.js";
 import {createListSearch} from "./list-search.js";
-import {markStale, validPage} from "./list-page.js";
+import {markStale, syncRows, validPage} from "./list-page.js";
 
 const ROOT = "/api/v1/admin/integrations";
 const PAGE_SIZE = 20;
@@ -12,6 +13,12 @@ const eventNames = {
   "key.created": "Service key created",
   "key.revoked": "Service key revoked",
 };
+
+function showConnectionState(node, enabled) {
+  const state = enabled ? "active" : "paused";
+  if (node.dataset.state !== state) node.dataset.state = state;
+  setText(node, enabled ? "Active" : "Paused");
+}
 
 function date(value, fallback = "Never") {
   if (!value) return fallback;
@@ -31,7 +38,7 @@ export function createIntegrations({session, navigate}) {
   let returnRead = null;
   let returnError = false;
   let issuedKeyId = null;
-  const connectionList = new Map();
+  let connectionList = new Map();
   const search = createListSearch("connections", () => {
     pages.connections.offset = 0;
     pages.connections.hasMore = false;
@@ -40,7 +47,7 @@ export function createIntegrations({session, navigate}) {
   const pages = {
     connections: {
       prefix: "connections", list: "connection-list", label: "connections", empty: "No connections yet.",
-      url: () => ROOT, render: renderConnection, id: "integration_id",
+      url: () => ROOT, id: "integration_id",
     },
     keys: {
       prefix: "connection-keys", list: "connection-keys", label: "service keys", empty: "No service keys.",
@@ -51,7 +58,7 @@ export function createIntegrations({session, navigate}) {
       url: () => `${ROOT}/${selection.integration_id}/events`, render: renderEvent, id: "event_id",
     },
   };
-  for (const page of Object.values(pages)) page.request = page.offset = 0;
+  for (const page of Object.values(pages)) page.offset = 0;
 
   function message(text = "", error = false) {
     returnError = false;
@@ -126,7 +133,7 @@ export function createIntegrations({session, navigate}) {
       if (page === pages.connections && keepList) continue;
       page.offset = 0;
       page.hasMore = page.loading = page.loaded = false;
-      page.request++;
+      page.request?.abort();
       $(page.list).replaceChildren();
       markStale($(page.list), false);
       page.query = "";
@@ -147,12 +154,7 @@ export function createIntegrations({session, navigate}) {
     const hasDraft = selection && name.value !== selection.display_name;
     const renamed = selection && selection.display_name !== next.display_name;
     selection = next;
-    if (listed) {
-      listed.record = next;
-      const {link} = listed;
-      link.children[0].textContent = next.display_name;
-      link.children[1].textContent = next.enabled ? "Active" : "Paused";
-    }
+    listed?.update(next);
     $("connection-detail").hidden = false;
     $("connection-title").textContent = selection.display_name;
     document.title = selection.display_name + " · Connections · Regimex";
@@ -160,7 +162,7 @@ export function createIntegrations({session, navigate}) {
     if (name.value === selection.display_name) editStatus();
     else if (renamed)
       editStatus(`The saved name is now “${selection.display_name}”. Review your entry before saving.`);
-    $("connection-state").textContent = selection.enabled ? "Active" : "Paused";
+    showConnectionState($("connection-state"), selection.enabled);
     $("connection-owner").textContent = selection.owner_id;
     $("connection-source").textContent = selection.source_namespace;
     $("connection-id").textContent = selection.integration_id;
@@ -174,8 +176,10 @@ export function createIntegrations({session, navigate}) {
     const stamp = mark();
     if (!current(stamp)) return;
     const page = pages[name];
-    const request = ++page.request;
-    const active = () => current(stamp) && request === page.request;
+    page.request?.abort();
+    const request = new AbortController();
+    page.request = request;
+    const active = () => current(stamp) && !request.signal.aborted;
     const status = $(`${page.prefix}-status`), list = $(page.list);
     const filter = name === "connections" ? search.query : "";
     page.loading = true;
@@ -187,7 +191,8 @@ export function createIntegrations({session, navigate}) {
     controls();
     try {
       const suffix = name === "connections" ? search.parameter : "";
-      const data = await session.json(`${page.url()}?limit=${PAGE_SIZE + 1}&offset=${offset}${suffix}`);
+      const url = `${page.url()}?limit=${PAGE_SIZE + 1}&offset=${offset}${suffix}`;
+      const data = await session.json(url, {signal: request.signal});
       if (!active()) return;
       if (!validPage(data, PAGE_SIZE + 1, offset, page.id))
         throw new Error("The service returned an inconsistent page. Refresh to try again.");
@@ -197,37 +202,24 @@ export function createIntegrations({session, navigate}) {
       const items = data.items.slice(0, PAGE_SIZE);
       if (name === "keys" && items.some(key => key.token_id === issuedKeyId && key.revoked_at)) clearSecret();
       const focusedKey = name === "keys" && document.activeElement?.dataset?.revokeKey;
-      const focusedLink = name === "connections"
-        && [...connectionList].find(([, item]) => item.link === document.activeElement);
       if (name === "connections") {
-        const index = items.findIndex(item => item.integration_id === selectedId);
-        const updated = items[index];
-        if (selection && updated && updated.revision > selection.revision) {
-          const stateChanged = updated.enabled !== selection.enabled;
-          renderSelection(updated);
-          if (stateChanged) void loadPage("keys");
-        }
-        if (selection && updated && selection.revision > updated.revision) items[index] = selection;
+        renderConnections(list, items);
+        search.showPage(offset, items.length, data.items.length > PAGE_SIZE);
+      } else {
+        const previous = new Map(Array.from(list.children, row => [row.dataset.id, row]));
+        syncRows(list, items.map(item => {
+          const row = page.render(item);
+          row.dataset.id = item[page.id];
+          const saved = previous.get(row.dataset.id);
+          return saved?.isEqualNode(row) ? saved : row;
+        }));
       }
-      updateRows(list, items.map(page.render));
       markStale(list, false);
       page.query = filter;
-      if (name === "connections") {
-        search.showPage(offset, items.length, data.items.length > PAGE_SIZE);
-        connectionList.clear();
-        items.forEach((record, index) => {
-          connectionList.set(record.integration_id, {link: list.children[index].firstElementChild, record});
-        });
-      }
       if (focusedKey) {
         const replacement = [...list.querySelectorAll("button")]
           .find(button => button.dataset.revokeKey === focusedKey);
         (replacement || $("connection-refresh")).focus({preventScroll: true});
-      }
-      if (focusedLink) {
-        const replacement = connectionList.get(focusedLink[0])?.link;
-        if (replacement) replacement.focus({preventScroll: true});
-        else $("connections-refresh").focus();
       }
       page.loaded = true;
       page.offset = offset;
@@ -246,6 +238,7 @@ export function createIntegrations({session, navigate}) {
       status.hidden = false;
     } finally {
       if (active()) {
+        page.request = null;
         page.loading = false;
         list.setAttribute("aria-busy", "false");
         controls();
@@ -253,33 +246,56 @@ export function createIntegrations({session, navigate}) {
     }
   }
 
-  function updateRows(list, rows) {
-    // Replacing an unchanged target between pointerdown and pointerup cancels the click.
-    rows.forEach((row, index) => {
-      const current = list.children[index];
-      if (!current) list.append(row);
-      else if (!current.isEqualNode(row)) list.replaceChild(row, current);
-    });
-    while (list.childElementCount > rows.length) list.removeChild(list.lastElementChild);
+  function renderConnections(list, items) {
+    const previousFocus = [...connectionList.values()].find(row => row.link === document.activeElement);
+    const next = new Map();
+    for (let item of items) {
+      const id = item.integration_id;
+      const row = connectionList.get(id) ?? createConnection(id);
+      if (id === selectedId && selection) {
+        if (item.revision > selection.revision) {
+          const stateChanged = item.enabled !== selection.enabled;
+          renderSelection(item);
+          if (stateChanged) void loadPage("keys");
+        }
+        if (selection.revision > item.revision) item = selection;
+      }
+      row.update(item);
+      next.set(id, row);
+    }
+    connectionList = next;
+    syncRows(list, Array.from(next.values(), row => row.node));
+    if (previousFocus && !next.has(previousFocus.record.integration_id)) $("connections-refresh").focus();
   }
 
-  function renderConnection(item) {
-    const row = element("li", "");
+  function createConnection(id) {
+    const node = element("li");
     const link = element("a", "", "button quiet");
-    link.href = "/connections/" + encodeURIComponent(item.integration_id);
+    link.href = "/connections/" + encodeURIComponent(id);
     link.setAttribute("data-workspace-link", "");
     link.addEventListener("click", event => {
-      if (item.integration_id !== selectedId || !isPlainLinkClick(event)) return;
+      if (id !== selectedId || !isPlainLinkClick(event)) return;
       event.preventDefault();
       if (selection) return $("connection-title").focus();
       // The URL already matches this row after a failed read, so navigation alone cannot retry.
       $("connections-title").focus();
       if (!busy) void loadDetails(selectedId, true);
     });
-    if (item.integration_id === selectedId) link.setAttribute("aria-current", "page");
-    link.append(element("strong", item.display_name), element("span", item.enabled ? "Active" : "Paused", "hint"),
-      element("small", `${item.owner_id} / ${item.source_namespace}`));
-    row.append(link);
+    if (id === selectedId) link.setAttribute("aria-current", "page");
+    const name = element("strong");
+    const state = element("span", "", "job-state");
+    const source = element("small");
+    link.append(name, state, source);
+    node.append(link);
+    const row = {node, link, update, record: null};
+
+    function update(record) {
+      row.record = record;
+      setText(name, record.display_name);
+      showConnectionState(state, record.enabled);
+      setText(source, record.owner_id + " / " + record.source_namespace);
+    }
+
     return row;
   }
 
@@ -350,7 +366,7 @@ export function createIntegrations({session, navigate}) {
       selection = null;
       storageRequest++;
       for (const page of [pages.keys, pages.events]) {
-        page.request++;
+        page.request?.abort();
         page.loaded = page.loading = false;
         $(page.list).replaceChildren();
       }

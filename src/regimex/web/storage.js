@@ -14,26 +14,44 @@ export function bytes(value) {
 }
 
 export function clearStorage(prefix) {
-  $(`${prefix}-status`).hidden = true;
+  const status = $(`${prefix}-status`);
+  status.hidden = true;
+  delete status.dataset.full;
   for (const name of ["usage", "available", "reserved"])
     $(`${prefix}-${name}`).textContent = "";
   $(`${prefix}-reserved`).hidden = true;
 }
 
+function validUsage(usage) {
+  if (!usage) return false;
+  const {used_bytes, reserved_bytes, limit_bytes, available_bytes} = usage;
+  const values = [used_bytes, reserved_bytes, limit_bytes, available_bytes];
+  return values.every(value => Number.isSafeInteger(value) && value >= 0)
+    && limit_bytes > 0
+    && available_bytes === Math.max(0, limit_bytes - used_bytes - reserved_bytes);
+}
+
 export function renderStorage(prefix, usage) {
-  if (!usage || !["used_bytes", "reserved_bytes", "limit_bytes", "available_bytes"]
-    .every(key => Number.isSafeInteger(usage[key]) && usage[key] >= 0) ||
-      usage.limit_bytes === 0 || usage.available_bytes !== Math.max(0, usage.limit_bytes - usage.used_bytes - usage.reserved_bytes))
-    return storageError(prefix);
-  $(`${prefix}-status`).hidden = false;
+  if (!validUsage(usage)) return storageError(prefix);
+  const {used_bytes, reserved_bytes, limit_bytes, available_bytes} = usage;
+  const status = $(`${prefix}-status`);
+  status.hidden = false;
+  if (available_bytes === 0) status.dataset.full = "";
+  else delete status.dataset.full;
   $(`${prefix}-usage`).textContent =
-    `Storage: ${bytes(usage.used_bytes + usage.reserved_bytes)} of ${bytes(usage.limit_bytes)}`;
-  $(`${prefix}-available`).textContent = usage.available_bytes > 0
-    ? `${bytes(usage.available_bytes)} available`
-    : "Storage limit reached. Delete unneeded experiments or contact your administrator.";
-  $(`${prefix}-reserved`).hidden = usage.reserved_bytes === 0;
-  $(`${prefix}-reserved`).textContent = usage.reserved_bytes > 0
-    ? `${bytes(usage.used_bytes)} saved · ${bytes(usage.reserved_bytes)} reserved for uploads or cleanup.` : "";
+    `Storage: ${bytes(used_bytes + reserved_bytes)} of ${bytes(limit_bytes)}`;
+  const available = $(`${prefix}-available`);
+  if (available_bytes > 0) {
+    available.textContent = `(${bytes(available_bytes)} available)`;
+  } else {
+    available.textContent = prefix === "connection-storage"
+      ? "Storage limit reached. Review the shared quota for this connection."
+      : "Storage limit reached. Delete unneeded experiments or contact your administrator.";
+  }
+  const reserved = $(`${prefix}-reserved`);
+  reserved.hidden = reserved_bytes === 0;
+  reserved.textContent = reserved.hidden ? ""
+    : `${bytes(used_bytes)} saved · ${bytes(reserved_bytes)} reserved for uploads or cleanup.`;
 }
 
 export function storageError(prefix) {
