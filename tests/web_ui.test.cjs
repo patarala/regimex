@@ -3522,6 +3522,36 @@ test("an incomplete restored session retries without opening a partially signed-
   assert.match(ui.get("notice").textContent, /Reconnecting/);
 });
 
+test("training links round-trip without leaking a preparation into comparisons", async () => {
+  const {trainingPath, workspaceLocation, reportQuery} = await loadWorkspace({URL, URLSearchParams}, "workspace-location.js");
+  const home = "http://localhost", first = id(11), last = id(12);
+  for (const view of ["active", "archived", "all"]) {
+    for (const page of [null, first, "groups/" + first, "new", "compare"]) {
+      const path = trainingPath(page, view, [first, last], last);
+      const route = workspaceLocation(home + path);
+      assert.equal(route.url.href, home + path);
+      assert.equal(route.section, "training");
+      assert.equal(route.id, page);
+      assert.equal(route.view, view);
+      assert.equal(route.preparation, page === "new" ? last : null);
+      assert.deepEqual([...route.pair], page === "compare" ? [first, last] : []);
+    }
+  }
+  const invalid = workspaceLocation(home + "/training/compare?left=" + first + "&left=" + last + "&right=" + last);
+  assert.equal(invalid.url.search, "");
+  assert.equal(invalid.pair.length, 0);
+  const old = workspaceLocation(home + "/?analysis=" + first + "&q=local#training/new?view=archived");
+  assert.equal(old.url.href, home + "/training/new?view=archived");
+  assert.equal(reportQuery(old.bookmark), "analysis=" + first);
+});
+
+test("an ambiguous report link never opens an arbitrary analysis or another comparison", async () => {
+  const ui = await workspace(1, {href: `http://localhost/?analysis=${id(1)}&analysis=${id(2)}&compare=${id(3)}`});
+  await flush();
+  assert.equal(ui.location.href, "http://localhost/");
+  assert.ok(!ui.calls.some(call => call.url.startsWith("/api/v1/analyses/")));
+});
+
 test("an orphaned comparison bookmark does not survive in the canonical location", async () => {
   const ui = await workspace(1, {href: "http://localhost/?analysis=obsolete&compare=" + id(2)});
   await flush();
@@ -3720,7 +3750,7 @@ test("returning to Analyses reuses recent data and refreshes the catalog after p
     return {items: []};
   }};
   const deletion = {load() {}, close() {}};
-  const analysis = createAnalysisWorkspace({session, deletion, isOpen: () => true, uuid: /./});
+  const analysis = createAnalysisWorkspace({session, deletion, isOpen: () => true});
   await analysis.show(url);
   await flush();
   analysis.close();

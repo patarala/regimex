@@ -1,5 +1,6 @@
 import {$, element, isPlainLinkClick} from "./ui.js";
 import {setText} from "./elements.js";
+import {trainingPath} from "./workspace-location.js";
 import {showTrainingActions} from "./training-evaluation.js";
 import {createListSearch} from "./list-search.js";
 import {markStale, validPage} from "./list-page.js";
@@ -87,15 +88,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   $("training-history").addEventListener("focusin", () => runsToggle.setAttribute("aria-expanded", "true"));
   const newRun = $("training-new");
   function runPath(id, filter = view, ids = comparedIds, preparation = null) {
-    const query = new URLSearchParams();
-    if (filter !== "active") query.set("view", filter);
-    if (id === "compare" && ids.length === 2) {
-      query.set("left", ids[0]);
-      query.set("right", ids[1]);
-    }
-    if (id === "new" && preparation) query.set("preparation", preparation);
-    const subpath = id?.startsWith("groups/") ? id : encodeURIComponent(id);
-    return "/training" + (id ? "/" + subpath : "") + (query.size ? "?" + query : "");
+    return trainingPath(id, filter, ids, preparation);
   }
   const comparison = createTrainingComparison({readRun, session, runPath, onStateChange: list});
   const groupLink = $("training-group-link");

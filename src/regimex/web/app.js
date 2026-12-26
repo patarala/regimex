@@ -1,4 +1,4 @@
-import {canonicalLocation, uuid} from "./workspace-location.js";
+import {reportQuery, uuid, workspaceLocation} from "./workspace-location.js";
 import {$, isPlainLinkClick, notice} from "./ui.js";
 import {createSession} from "./session.js";
 import {createDeletion} from "./deletion.js";
@@ -49,27 +49,18 @@ function navigate(path, replace = false, {newAnalysis = false, onShow} = {}) {
   return restoreLocation({onShow});
 }
 
-// Keep the Analyses tab on its selected report after a reload without putting
-// those report IDs in a training or connection link someone might share.
 function reportTabState(home) {
-  const analysis = home.searchParams.get("analysis"), compare = home.searchParams.get("compare");
-  if (!uuid.test(analysis)) return null;
-  const search = new URLSearchParams({analysis});
-  if (uuid.test(compare)) search.set("compare", compare);
-  return {reportQuery: search.toString(), owner: session.value?.principal.owner_id ?? null};
+  const query = reportQuery(home);
+  return query ? {reportQuery: query, owner: session.value?.principal.owner_id ?? null} : null;
 }
 
-// Bookmarks from the fragment router may also contain the last open analysis.
-function restoreBookmark(url) {
-  const match = url.pathname === "/" && /^#(training|connections)(?:\/([^/?]+))?(?:\?(.*))?$/.exec(url.hash);
-  if (!match) return url;
-  const [, section, id, query] = match;
-  const target = new URL("/" + section, url);
-  if (id && (uuid.test(id) || (section === "training" && id === "new"))) target.pathname += "/" + id;
-  const view = new URLSearchParams(query).get("view");
-  if (section === "training" && ["archived", "all"].includes(view)) target.searchParams.set("view", view);
-  window.history.replaceState(reportTabState(url), "", target);
-  return target;
+function currentRoute() {
+  const route = workspaceLocation(location.href);
+  if (route.url.href !== location.href) {
+    const state = route.bookmark ? reportTabState(route.bookmark) : window.history.state;
+    window.history.replaceState(state, "", route.url);
+  }
+  return route;
 }
 
 function saveReportLocation(url, replace) {
@@ -105,27 +96,28 @@ function rememberComparison(id, replace = false) {
 }
 
 async function restoreLocation({signedIn = false, fromHistory = false, onShow} = {}) {
-  let url = canonicalLocation(restoreBookmark(new URL(location.href)));
+  const route = currentRoute();
+  let {url, section, id} = route;
   if (!session.value || lastLocation === url.href) return;
   destinations.close();
-  const match = /^\/(training|connections)(?:\/((?:groups\/)?[^/]+))?$/.exec(url.pathname);
   const admin = session.value.principal.role === "admin";
-  if (match) {
+  if (section !== "analyses") {
     const home = new URL("/", url), state = window.history.state;
-    if (admin && state?.reportQuery && (state.owner === null || state.owner === session.value.principal.owner_id)) {
-      home.search = state.reportQuery;
-      if (state.owner === null) window.history.replaceState(reportTabState(home), "", url);
-    }
-    $("open-analyses").href = home.href;
     if (!admin) {
+      notice((section === "training" ? "Training" : "Connections") + " is available to administrators.");
+      section = "analyses";
+      id = null;
       url = home;
       window.history.replaceState(null, "", url);
-      notice((match[1] === "training" ? "Training" : "Connections") + " is available to administrators.");
+    } else {
+      pendingPanels = undefined;
+      if (state?.reportQuery && (state.owner === null || state.owner === session.value.principal.owner_id)) {
+        home.search = state.reportQuery;
+        if (state.owner === null) window.history.replaceState(reportTabState(home), "", url);
+      }
     }
+    $("open-analyses").href = home.href;
   }
-  const section = admin && match ? match[1] : "analyses";
-  if (section !== "analyses") pendingPanels = undefined;
-  const id = match?.[2] || null;
   const previous = screen;
   const sameTrainingRun = previous === "training" && section === previous && uuid.test(id) &&
     new URL(lastLocation).pathname === url.pathname;
@@ -137,7 +129,7 @@ async function restoreLocation({signedIn = false, fromHistory = false, onShow} =
     if (previous === "analyses" || previous === "training") deletion.close();
     if (previous === "analyses") analyses?.close();
     if (previous === "training") training?.close();
-    if (previous === "connections") integrations?.close?.();
+    if (previous === "connections") integrations?.close();
   }
   lastLocation = url.href;
   screen = section;
@@ -176,7 +168,7 @@ async function restoreLocation({signedIn = false, fromHistory = false, onShow} =
         const {createAnalysisWorkspace} = await import("./analysis-workspace.js");
         if (!current()) return;
         analyses ??= createAnalysisWorkspace({session, deletion, navigate, rememberAnalysis, rememberComparison,
-          isOpen: () => screen === "analyses", uuid});
+          isOpen: () => screen === "analyses"});
       }
     } catch {
       if (current()) $("workspace-load-error").hidden = false;
@@ -192,13 +184,7 @@ async function restoreLocation({signedIn = false, fromHistory = false, onShow} =
     return opening;
   }
   if (section === "connections") return shown(integrations.show(id));
-  if (section === "training") {
-    const view = url.searchParams.get("view");
-    const pair = ["left", "right"].map(key => url.searchParams.get(key)).filter(id => uuid.test(id));
-    const preparation = url.searchParams.get("preparation");
-    return shown(training.show(id, ["archived", "all"].includes(view) ? view : "active", pair,
-      id === "new" && uuid.test(preparation) ? preparation : null));
-  }
+  if (section === "training") return shown(training.show(id, route.view, route.pair, route.preparation));
   $("open-analyses").href = url.href;
   $("workspace").hidden = false;
   if ((previous && previous !== section) || (signedIn === true && document.activeElement === document.body))
@@ -266,7 +252,7 @@ document.addEventListener("visibilitychange", () => {
   refreshOnReturn();
   analyses?.visibilityChanged();
 });
-restoreBookmark(new URL(location.href));
+currentRoute();
 $("skip-link").addEventListener("click", event => {
   event.preventDefault();
   $("main-content").focus();

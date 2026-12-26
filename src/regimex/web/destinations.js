@@ -1,6 +1,7 @@
 import {$, element, isPlainLinkClick} from "./ui.js";
 import {closeDialog, openDialog} from "./dialog.js";
 import {matchCount} from "./list-search.js";
+import {trainingView} from "./workspace-location.js";
 
 function visible(target) {
   return target?.getClientRects().length > 0;
@@ -37,8 +38,8 @@ function entryPage(target) {
   const path = target.matches("a[href]") ? new URL(target.href).pathname : "/" + section;
   // Carry the history filter, never the ID of an open run or preparation.
   if (section === "training") {
-    const view = new URL(tab.href).searchParams.get("view");
-    if (view === "archived" || view === "all") return path + "?view=" + view;
+    const view = trainingView(new URL(tab.href).searchParams);
+    if (view !== "active") return path + "?view=" + view;
   }
   return path;
 }

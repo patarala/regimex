@@ -1,4 +1,5 @@
 import {createModels} from "./models.js";
+import {uuid} from "./workspace-location.js";
 import {createHistory} from "./history.js";
 import "./plotly-cache.js";
 import {createComparison} from "./comparison.js";
@@ -8,7 +9,7 @@ import {$} from "./ui.js";
 
 const NAVIGATION_FRESH_MS = 5000;
 
-export function createAnalysisWorkspace({session, deletion, navigate, rememberAnalysis, rememberComparison, isOpen, uuid}) {
+export function createAnalysisWorkspace({session, deletion, navigate, rememberAnalysis, rememberComparison, isOpen}) {
   let opened = false, refreshOnOpen = false;
   let lastWorkspaceRead = -Infinity;
   let initialRead = null;
