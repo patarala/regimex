@@ -57,7 +57,7 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
     $("history-next").disabled = true;
     $("history-range").textContent = "";
     $("history-pages").hidden = true;
-    if (matches) matches.textContent = "";
+    matches.textContent = "";
     $("history-list").replaceChildren();
   }
 
@@ -98,7 +98,7 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
       $("history-empty").textContent = filtered
         ? "No experiments match these filters." : "Uploaded experiments will appear here.";
       // The pager announces its range only when it is visible.
-      if (matches) matches.textContent = singlePage && filtered && items.length ? matchCount(items.length) : "";
+      matches.textContent = singlePage && filtered && items.length ? matchCount(items.length) : "";
       $("history-range").textContent = items.length ? `${offset + 1}–${offset + items.length}` : "";
       historyItems = items;
       renderHistory();
@@ -110,7 +110,7 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
         historyOffset = 0;
         historyHasMore = false;
         $("history-pages").hidden = true;
-        if (matches) matches.textContent = "";
+        matches.textContent = "";
         $("history-range").textContent = "";
       }
       $("history-error").textContent = error.message;
@@ -181,7 +181,7 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
     renderHistory();
     $("history-empty").hidden = true;
     $("history-pages").hidden = true;
-    if (matches) matches.textContent = "";
+    matches.textContent = "";
     notice();
     return load(0);
   }

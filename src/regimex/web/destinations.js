@@ -45,7 +45,6 @@ function entryPage(target) {
 
 export function createDestinations(visit) {
   const dialog = $("destinations");
-  if (!dialog) return {close() {}};
   const filter = $("destinations-filter");
   const list = $("destinations-list");
   const status = $("destinations-status");

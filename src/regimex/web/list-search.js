@@ -57,8 +57,6 @@ export function bindSearch({form, input, edit, submit}) {
 // Keep names and account identifiers out of shareable workspace URLs.
 export function createListSearch(prefix, changed) {
   const input = $(prefix + "-search");
-  // Tabs opened before the update can load this section without a search form.
-  if (!input) return {query: "", parameter: "", failed() {}, showPage() {}, reset() {}};
   const clear = $(prefix + "-search-clear");
   const summary = $(prefix + "-matches");
   let query = "", failed = false;

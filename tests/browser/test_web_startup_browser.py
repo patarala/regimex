@@ -9,32 +9,27 @@ from support.workspace import BUNDLE, ORIGIN, LiveWorkspace, TrainingAPI
 from support.workspace import live_workspace as live_workspace
 
 
-def test_workspace_still_loads_sections_in_a_tab_without_new_search_controls(browser: Any) -> None:
+def test_navigating_empty_sections_keeps_filters_on_their_own_pages(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     page = browser.new_page()
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.route(ORIGIN + "/**", TrainingAPI().dispatch)
     page.route("**/api/v1/admin/integrations?*", lambda route: route.fulfill(json={"items": []}))
-    # Recreate the previous document before the deferred entry point runs.
-    page.add_init_script("""
-        document.addEventListener("readystatechange", () => {
-          if (window !== window.top || document.readyState !== "interactive") return;
-          for (const id of ["destinations", "go-to", "history-matches",
-                            "training-search-form", "connections-search-form"])
-            document.getElementById(id).remove();
-        });
-    """)
     try:
         page.goto(ORIGIN)
         expect(page.locator("#history-empty")).to_be_visible()
+        expect(page.locator("#history-filters")).to_be_hidden()
         page.evaluate("window.originalDocument = document")
         page.get_by_role("link", name="Training", exact=True).click()
         expect(page.get_by_text("No current runs.", exact=True)).to_be_visible()
+        expect(page.get_by_role("searchbox", name="Search runs")).to_be_editable()
         page.get_by_role("link", name="Connections", exact=True).click()
         expect(page.locator("#connections-status")).to_have_text("No connections yet.")
+        expect(page.get_by_role("searchbox", name="Search connections")).to_be_editable()
         page.get_by_role("link", name="Analyses", exact=True).click()
         expect(page.locator("#history-empty")).to_be_visible()
+        expect(page.locator("#history-filters")).to_be_hidden()
         assert page.evaluate("document === window.originalDocument")
         assert errors == []
     finally:

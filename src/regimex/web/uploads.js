@@ -2,15 +2,8 @@ import {$, analysisStateLabel} from "./ui.js";
 import {automaticRetryMessage, isTransientRequestError, submissionRejected} from "./request-retry.js";
 import {checkExportReceipt, readExportInput} from "./export-input.js";
 
-export {checkExportReceipt, describeExport, readExportInput} from "./export-input.js";
-
 const ACTIVE_LIMIT = 2;
 const POLL_MS = 2000;
-
-// An open tab may still have the upload form that consumes the original text directly.
-export async function readExport(file) {
-  return (await readExportInput(file)).text;
-}
 
 function fileRow(file, openAnalysis, retryFailed) {
   const row = document.createElement("li");

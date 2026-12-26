@@ -2,9 +2,6 @@ import {$, notice} from "./ui.js";
 import {createWorkspaceClient} from "./workspace-client.js";
 import {automaticRetryMessage, createBackoff, isTransientRequestError} from "./request-retry.js";
 
-// Open tabs can still import the retry helpers from this module after a deployment.
-export {automaticRetryMessage, isTransientRequestError, retryWait} from "./request-retry.js";
-
 // A response can disappear after the browser has accepted the session cookie.
 // Check the resulting session once without replaying a token exchange or logout.
 async function changeSession(client, options, current) {
@@ -193,23 +190,12 @@ export function createSession({onActivate, onReset, includeWorkspace = () => fal
     window.history.replaceState(null, "", new URL("/", location.href));
     notice();
   });
-  async function restore(requestEpoch) {
-    if (includeWorkspace()) {
-      try {
-        return await json("/api/v1/session?include=workspace");
-      } catch (error) {
-        // Some older installations reject an unfamiliar query parameter.
-        if (requestEpoch !== epoch || ![404, 422].includes(error.status)) throw error;
-      }
-    }
-    return json("/api/v1/session");
-  }
   async function start(backoff = createBackoff(1000), retriedSession = false) {
     clearTimeout(restoreTimer);
     const workspace = epoch;
     let next;
     try {
-      next = await restore(workspace);
+      next = await json(includeWorkspace() ? "/api/v1/session?include=workspace" : "/api/v1/session");
     } catch (error) {
       if (workspace !== epoch) return;
       if (isTransientRequestError(error) || (error.invalidSession && !retriedSession)) {

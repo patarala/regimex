@@ -1224,13 +1224,13 @@ test("an in-flight history response cannot undo a terminal state observed by pol
 });
 
 test("export uploads reject malformed UTF-8 and preserve valid Unicode and numeric literals", async () => {
-  const {readExport} = await loadWorkspace({TextDecoder}, "uploads.js");
+  const {readExportInput} = await loadWorkspace({TextDecoder}, "export-input.js");
   const prefix = '{"schema_version":"2.1","source_id":"';
   const suffix = '","value":1.2500}';
   const malformed = new Blob([prefix, Uint8Array.of(0xff), suffix]);
-  await assert.rejects(readExport(malformed), /UTF-8/);
+  await assert.rejects(readExportInput(malformed), /UTF-8/);
   const original = prefix + "台北\uFFFD" + suffix;
-  assert.equal(await readExport(new Blob([original])), original);
+  assert.equal((await readExportInput(new Blob([original]))).text, original);
 });
 
 test("an older invalid-file response cannot replace the selected valid file", async () => {
@@ -1396,14 +1396,15 @@ test("reopening a saved result refreshes storage only if the job finished after 
   }
 });
 
-test("a session query rejected by an earlier release falls back once", async () => {
-  const ui = await workspace(1, {holdSession: true});
-  ui.pending(initialSession).reply({}, 422);
-  await flush();
-  ui.pending("/api/v1/session").reply(session);
-  await flush();
-  assert.deepEqual(ui.calls.map(call => call.url), [initialSession, "/api/v1/session", "/api/v1/workspace"]);
-  assert.equal(ui.rows().length, 1);
+test("a permanent session error keeps the original response and does not retry another route", async () => {
+  for (const status of [404, 422]) {
+    const ui = await workspace(1, {holdSession: true});
+    ui.pending(initialSession).reply({error: {message: "Session endpoint unavailable."}}, status);
+    await flush();
+    assert.deepEqual(ui.calls.map(call => call.url), [initialSession]);
+    assert.equal(ui.get("notice").textContent, "Session endpoint unavailable.");
+    assert.equal(ui.get("login-panel").hidden, false);
+  }
 });
 
 test("a busy or expired session never triggers a parallel fallback", async () => {
@@ -4082,7 +4083,7 @@ test("training names use normalized code points in the JSON editor", async () =>
 });
 
 test("upload acknowledgements bind the digest, origin and ordered grid to the selected bytes", async () => {
-  const {describeExport, checkExportReceipt} = await loadWorkspace({}, "uploads.js");
+  const {describeExport, checkExportReceipt} = await loadWorkspace({}, "export-input.js");
   const source = {source_id: "exchange", run_id: "run", snapshot_id: "revision"};
   const text = '{"schema_version":"2.1","content_sha256":"abc","source":' + JSON.stringify(source) +
     ',"time_grid":{"step_count":2},"instruments":[{"instrument_id":"A"},{"instrument_id":"B"}],"number":1.0}';
