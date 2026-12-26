@@ -101,6 +101,14 @@ class RequestFingerprint(StrictModel):
 type RequestDigest = Sha256 | RequestFingerprint
 
 
+def catalog_import_id(
+    resource: Literal["dataset", "reference"], *, owner_id: str, request_sha256: Sha256
+) -> str:
+    """Derive a stable identifier for retries by the same owner."""
+    digest = content_hash({"owner_id": owner_id, "request": request_sha256})
+    return f"{resource}-{digest[:40]}"
+
+
 type GenerationPopulation = Literal["exchange", "exchange_and_drift"]
 
 

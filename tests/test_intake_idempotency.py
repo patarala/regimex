@@ -14,7 +14,6 @@ from test_admin_repository import repository as repository
 from test_final_reference_import import ImportContext, final_spec, payload_paths
 from test_final_reference_import import context as context
 
-from regimex.admin_api import HumanReferenceRequest
 from regimex.admin_contracts import (
     DatasetRecord,
     DatasetSelection,
@@ -28,6 +27,7 @@ from regimex.admin_contracts import (
     RequestFingerprint,
 )
 from regimex.benchmark_api import FinalReferenceRequest
+from regimex.catalog_api import HumanReferenceRequest
 from regimex.data_catalog import ReferencePayload, content_hash, seal_dataset, seal_reference_set
 from regimex.directions import (
     AnalysisConfig,

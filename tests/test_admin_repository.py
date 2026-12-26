@@ -1802,7 +1802,7 @@ def test_internal_training_without_benchmark_is_denied_by_transaction_guard(
 def test_queued_segment_moe_run_keeps_its_original_request_after_training(
     repository: AdminRepository,
 ) -> None:
-    from regimex.admin_api import admin_run_view
+    from regimex.api_runs import admin_run_view
     from regimex.application.training_candidate import TrainingRequest
 
     _, template = ready_training(repository)

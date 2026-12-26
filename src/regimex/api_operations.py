@@ -1,12 +1,12 @@
 """Shared HTTP representation and submission channel for asynchronous operations."""
 
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from fastapi import Request
+from fastapi import Header, Request
 from pydantic import AwareDatetime
 
-from regimex.contracts import StrictModel
+from regimex.contracts import Identifier, StrictModel
 from regimex.operations import (
     LaunchSource,
     Operation,
@@ -16,6 +16,8 @@ from regimex.operations import (
     ResolvedModel,
 )
 from regimex.service_contracts import Principal
+
+IdempotencyKey = Annotated[Identifier, Header(alias="Idempotency-Key")]
 
 
 class OperationView(StrictModel):

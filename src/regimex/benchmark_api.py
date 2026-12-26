@@ -1,27 +1,21 @@
 """Explicit administrative transitions for final-reference access."""
 
-import hashlib
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Annotated, Literal
 from urllib.parse import urlencode
 
-from fastapi import Depends, FastAPI, Header, Request, Response
+from fastapi import Depends, FastAPI, Request, Response
 from pydantic import Field
 
-from regimex.admin_api import (
-    AdminRunView,
-    ReferenceProfileRequest,
-    ReferenceView,
-    admin_run_view,
-    reference_view,
-)
 from regimex.admin_contracts import (
     FinalReferenceImportSpec,
     HumanAnnotations,
     ImmutableModelVersion,
     RequestFingerprint,
+    catalog_import_id,
 )
-from regimex.api_operations import submission_source
+from regimex.api_operations import IdempotencyKey, submission_source
+from regimex.api_runs import AdminRunView, admin_run_view
 from regimex.benchmark_contracts import (
     BenchmarkView,
     RegistryState,
@@ -29,11 +23,11 @@ from regimex.benchmark_contracts import (
     TrainingPreparation,
 )
 from regimex.benchmarks import DatasetHistory
+from regimex.catalog_api import ReferenceProfileRequest, ReferenceView, reference_view
 from regimex.contracts import Identifier, StrictModel
 from regimex.directions import DEFAULT_ANALYSIS_PROFILE, TrainingProfileId
 from regimex.http_json import json_body
 from regimex.service_contracts import Principal, RegistryIdentifier
-from regimex.storage import json_bytes
 
 if TYPE_CHECKING:
     from regimex.application.admin_service import AdminService
@@ -87,7 +81,6 @@ def install_benchmark_routes(
     authenticate: Callable[..., Principal],
 ) -> None:
     Identity = Annotated[Principal, Depends(authenticate)]
-    Key = Annotated[Identifier, Header(alias="Idempotency-Key")]
     DatasetBody = Annotated[DatasetHistoryRequest, Depends(json_body(DatasetHistoryRequest))]
     HistoryBody = Annotated[DatasetHistory, Depends(json_body(DatasetHistory))]
     InventoryBody = Annotated[InventoryRequest, Depends(json_body(InventoryRequest))]
@@ -127,14 +120,11 @@ def install_benchmark_routes(
         identity: Identity,
         intake: ReferenceBody,
         response: Response,
-        idempotency_key: Key,
+        idempotency_key: IdempotencyKey,
     ) -> ReferenceView:
         fingerprint = RequestFingerprint.for_profile_request(intake)
-        reference_id = (
-            "reference-"
-            + hashlib.sha256(
-                json_bytes({"owner_id": identity.owner_id, "request": fingerprint.sha256})
-            ).hexdigest()[:40]
+        reference_id = catalog_import_id(
+            "reference", owner_id=identity.owner_id, request_sha256=fingerprint.sha256
         )
         record = administration.import_final_references(
             identity,
@@ -198,7 +188,7 @@ def install_benchmark_routes(
         benchmark_id: RegistryIdentifier,
         identity: Identity,
         intake: ModelBody,
-        idempotency_key: Key,
+        idempotency_key: IdempotencyKey,
         http_request: Request,
         response: Response,
     ) -> AdminRunView:

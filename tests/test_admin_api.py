@@ -24,23 +24,22 @@ from fastapi.testclient import TestClient
 from httpx2 import Response
 from pydantic import RootModel, SecretStr
 
-from regimex.admin_api import (
-    AdminRunView,
-    AutomaticReferenceRequest,
-    TrainingRunRequest,
-)
+from regimex.admin_api import TrainingRunRequest
 from regimex.admin_contracts import (
     AdminSpec,
     PublicationSpec,
     ReferenceGenerationSpec,
     RequestFingerprint,
     TrainingSpec,
+    catalog_import_id,
 )
 from regimex.api import create_app
+from regimex.api_runs import AdminRunView
 from regimex.application.admin_service import AdminService
 from regimex.application.benchmark_service import BenchmarkService
 from regimex.application.deletion import DeletionService
 from regimex.application.service import AnalysisService
+from regimex.catalog_api import AutomaticReferenceRequest
 from regimex.data_catalog import content_hash
 from regimex.directions import DEFAULT_ANALYSIS_PROFILE, AnalysisConfig
 from regimex.infrastructure.admin_repository import AdminRepository
@@ -109,6 +108,17 @@ def test_optional_timing_preserves_old_retry_and_worker_payloads_when_disabled()
     worker = TrainingRequest.for_worker(saved, "run")
     assert worker.measure_warm_inference
     assert worker.verification_runtime.model_cache_budget_bytes == 9007199254740993
+
+
+def test_catalog_imports_keep_the_same_ids_across_upgrades() -> None:
+    request = "ab" * 32
+    expected = "d7ce9c671b2d36be9eb2fa2f270cfc0180b6651b"
+    dataset = catalog_import_id("dataset", owner_id="owner-1", request_sha256=request)
+    reference = catalog_import_id("reference", owner_id="owner-1", request_sha256=request)
+    assert dataset == f"dataset-{expected}"
+    assert reference == f"reference-{expected}"
+    assert dataset != catalog_import_id("dataset", owner_id="owner-2", request_sha256=request)
+    assert dataset != catalog_import_id("dataset", owner_id="owner-1", request_sha256="ba" * 32)
 
 
 def test_reference_retries_preserve_published_hashes_and_explicit_profile_fields() -> None:
@@ -541,12 +551,13 @@ class Block(importlib.abc.MetaPathFinder):
         if fullname.split('.')[0] in {'numpy','sklearn','torch','matplotlib','plotly'}:
             raise AssertionError('optional import at API startup: '+fullname)
 sys.meta_path.insert(0,Block())
-for name in ['admin_api', 'benchmark_api', 'deletion_api', 'integration_api']:
+for name in ['admin_api', 'benchmark_api', 'catalog_api', 'deletion_api', 'integration_api']:
     __import__('regimex.' + name)
 assert 'regimex.api' not in sys.modules, 'Route modules must not import the application factory'
 from regimex.service_bootstrap import create_app
 app=create_app()
 schema=app.openapi()
+assert '/api/v1/catalog/datasets' in schema['paths']
 assert '/api/v1/training-runs' in schema['paths']
 assert '/api/v1/model-versions/resolve' in schema['paths']
 assert '/api/v1/models/publish' in schema['paths']

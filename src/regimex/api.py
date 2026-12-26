@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Annotated
 from uuid import UUID
 
 from anyio import CapacityLimiter, to_thread
-from fastapi import Depends, FastAPI, Header, Request, Response, Security
+from fastapi import Depends, FastAPI, Request, Response, Security
 from fastapi.responses import HTMLResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import Field, JsonValue
@@ -17,7 +17,7 @@ from starlette.types import Lifespan
 
 from regimex.access_contracts import IntegrationConnectionView
 from regimex.analysis_result import AnalysisResult
-from regimex.api_operations import OperationView, submission_source
+from regimex.api_operations import IdempotencyKey, OperationView, submission_source
 from regimex.api_pagination import Limit, Offset, Search
 from regimex.api_schema import RegimexAPI
 from regimex.api_workspace import (
@@ -39,7 +39,7 @@ from regimex.api_workspace import (
 from regimex.application.integration_access import authorize_request, required_scopes
 from regimex.application.service import AnalysisService, snapshot_bytes
 from regimex.application.snapshot_upload import SnapshotUpload
-from regimex.contracts import Identifier, StrictModel
+from regimex.contracts import StrictModel
 from regimex.deletion_api import install_deletion_routes
 from regimex.diagnostic_contracts import QueueStatus
 from regimex.exports import ExportV2
@@ -283,7 +283,7 @@ def create_app(
         intake: Intake,
         request: Request,
         response: Response,
-        idempotency_key: Annotated[Identifier, Header(alias="Idempotency-Key")],
+        idempotency_key: IdempotencyKey,
     ) -> AnalysisView:
         record = service.accept_analysis(
             identity,
@@ -464,6 +464,9 @@ def create_app(
 
     if admin_service is not None:
         from regimex.admin_api import install_admin_routes
+        from regimex.catalog_api import install_catalog_routes
+
+        install_catalog_routes(app, admin_service, authenticate=principal)
 
         install_admin_routes(app, admin_service, authenticate=principal)
     if benchmark_service is not None:
@@ -490,7 +493,7 @@ def create_app(
             export: Upload,
             request: Request,
             response: Response,
-            idempotency_key: Annotated[Identifier, Header(alias="Idempotency-Key")],
+            idempotency_key: IdempotencyKey,
             retry_of: UUID | None = None,
         ) -> AnalysisIntakeView:
             snapshot = service.create_snapshot(identity, export)
