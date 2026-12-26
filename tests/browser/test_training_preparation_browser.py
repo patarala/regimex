@@ -279,17 +279,18 @@ def test_using_prepared_data_waits_for_the_catalog_and_respects_newer_choices(
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
     api.benchmarks["development"].append("selection-v2")
-    api.benchmarks["prepared"] = ["reserved"]
+    prepared = "prepared/東京 + run?#" if outcome == "applied" else "prepared"
+    api.benchmarks[prepared] = ["reserved"]
     page = browser.new_page()
     pending_catalog: list[Any] = []
     pending_dataset: list[Any] = []
     prep_url = f"{ORIGIN}/training/new?view=archived&preparation={UUID(int=7)}"
     page.route(ORIGIN + "/**", api.dispatch)
     page.route("**/api/v1/architectures?*", lambda route: pending_catalog.append(route))
-    page.route("**/api/v1/datasets/prepared", lambda route: pending_dataset.append(route))
+    page.route("**/api/v1/catalog/datasets?*", lambda route: pending_dataset.append(route))
     page.route(
         "**/api/v1/training-preparations/*",
-        lambda r: r.fulfill(json=_reserved_preparation(7, "prepared", "reserved")),
+        lambda r: r.fulfill(json=_reserved_preparation(7, prepared, "reserved")),
     )
     try:
         page.goto(prep_url)
@@ -304,8 +305,9 @@ def test_using_prepared_data_waits_for_the_catalog_and_respects_newer_choices(
         edit = page.get_by_role("button", name="Edit JSON")
         expect(dataset).to_have_value("development")
         expect(start).to_be_enabled()
-        with page.expect_request("**/api/v1/datasets/prepared"):
+        with page.expect_request("**/api/v1/catalog/datasets?*") as request:
             use.click()
+        assert parse_qs(urlsplit(request.value.url).query) == {"dataset_id": [prepared]}
         expect(page.locator("#preparation-status")).to_contain_text("Loading the prepared")
         name = page.get_by_role("textbox", name="Run name (optional)")
         name.fill("Morning")
@@ -320,10 +322,10 @@ def test_using_prepared_data_waits_for_the_catalog_and_respects_newer_choices(
         elif outcome == "new-benchmark":
             benchmark.select_option("selection-v2")
             expect(start).to_be_enabled()
-        with page.expect_request_finished(lambda req: req.url.endswith("/datasets/prepared")):
+        with page.expect_request_finished(lambda req: req == request.value):
             pending_dataset.pop().fulfill(
                 json={
-                    "dataset_id": "other" if outcome == "failed" else "prepared",
+                    "dataset_id": "other" if outcome == "failed" else prepared,
                     "partitions": {"train": 4, "validation": 2},
                 }
             )
@@ -335,7 +337,7 @@ def test_using_prepared_data_waits_for_the_catalog_and_respects_newer_choices(
             expect(use).to_be_enabled()
         else:
             expect(page).to_have_url(ORIGIN + "/training/new?view=archived")
-        expect(dataset).to_have_value("prepared" if outcome == "applied" else "development")
+        expect(dataset).to_have_value(prepared if outcome == "applied" else "development")
         expected = {"applied": "reserved", "new-benchmark": "selection-v2"}
         expect(benchmark).to_have_value(expected.get(outcome, "selection-v1"))
         expect(name).to_have_value("Morning")
@@ -364,10 +366,12 @@ def test_delayed_preparation_cannot_unlock_a_later_selection_from_history(browse
         route.fulfill(json={"items": rows[offset:], "offset": offset})
 
     def hold_dataset(route: Any) -> None:
-        pending[route.request.url.split("/")[-1]] = route
+        pending[parse_qs(urlsplit(route.request.url).query)["dataset_id"][0]] = route
 
     def release(dataset: str) -> None:
-        with page.expect_request_finished(lambda req: req.url.endswith("/datasets/" + dataset)):
+        with page.expect_request_finished(
+            lambda req: req.url.endswith("/catalog/datasets?dataset_id=" + dataset)
+        ):
             pending.pop(dataset).fulfill(
                 json={"dataset_id": dataset, "partitions": {"train": 4, "validation": 2}}
             )
@@ -380,18 +384,18 @@ def test_delayed_preparation_cannot_unlock_a_later_selection_from_history(browse
     page.route(
         "**/training-preparations/" + latest["preparation_id"], lambda r: r.fulfill(json=latest)
     )
-    page.route("**/api/v1/datasets/*", hold_dataset)
+    page.route("**/api/v1/catalog/datasets?*", hold_dataset)
     try:
         page.goto(ORIGIN + previous["workspace_url"])
         use = page.get_by_role("button", name="Use prepared data")
         start = page.get_by_role("button", name="Start training")
-        with page.expect_request("**/datasets/old"):
+        with page.expect_request("**/catalog/datasets?dataset_id=old"):
             use.click()
         page.get_by_text("Saved preparations", exact=True).click()
         page.get_by_role("button", name="Next", exact=True).click()
         page.locator(f'#preparation-list a[href="{latest["workspace_url"]}"]').click()
         expect(page).to_have_url(ORIGIN + latest["workspace_url"])
-        with page.expect_request("**/datasets/new"):
+        with page.expect_request("**/catalog/datasets?dataset_id=new"):
             use.click()
         release("old")
         expect(start).to_be_disabled()

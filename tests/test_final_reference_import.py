@@ -364,7 +364,8 @@ def test_http_final_human_ingress_replays_sealed_metadata_and_rejects_bypasses(
         assert payload_paths(context) == payloads
         assert (
             client.get(
-                f"/api/v1/reference-sets/{metadata['reference_set_id']}/annotations",
+                "/api/v1/catalog/reference-sets/annotations",
+                params={"reference_set_id": metadata["reference_set_id"]},
                 headers=authorization,
             ).status_code
             == 403

@@ -315,11 +315,11 @@ def test_training_policy_errors_identify_only_the_submitted_budget(
             "/api/v1/models/publish?model_version_id=desk%00north",
             {"evaluation_run_id": str(uuid4())},
         ),
-        ("GET", "/api/v1/datasets/{identifier}", None),
+        ("GET", "/api/v1/catalog/datasets?dataset_id={identifier}", None),
         ("GET", "/api/v1/training-options/benchmarks?dataset_id={identifier}", None),
         ("GET", "/api/v1/training-options/benchmarks?dataset_id=desk%00north", None),
-        ("GET", "/api/v1/reference-sets/{identifier}/annotations", None),
-        ("POST", "/api/v1/benchmarks/{identifier}/open", None),
+        ("GET", "/api/v1/catalog/reference-sets/annotations?reference_set_id={identifier}", None),
+        ("POST", "/api/v1/benchmarks/open?benchmark_id={identifier}", None),
         ("GET", "/api/v1/benchmarks?benchmark_id=desk%00north", None),
         (
             "POST",
@@ -456,14 +456,27 @@ def test_openapi_matches_intake_modes_and_delegated_operations(
         runs = schema["components"]["schemas"][model]["properties"]["runs"]
         assert runs["minItems"] == minimum and runs["maxItems"] == 8
         assert runs["items"] == {"$ref": "#/components/schemas/TrainingRunRequest"}
-    assert "/api/v1/models/{model_version_id}" not in paths
-    assert "/api/v1/models/{model_version_id}/publish" not in paths
-    for operation in (
-        paths["/api/v1/model-versions/resolve"]["get"],
-        paths["/api/v1/models/publish"]["post"],
+    # Registry IDs are opaque and can contain slashes or names such as "registry".
+    for path in paths:
+        for name in ("model_version_id", "benchmark_id", "dataset_id", "reference_set_id"):
+            assert "{" + name + "}" not in path, path
+    for resource, verb, parameter in (
+        ("model-versions/resolve", "get", "model_version_id"),
+        ("models/publish", "post", "model_version_id"),
+        ("catalog/datasets", "get", "dataset_id"),
+        ("catalog/datasets/manifest", "get", "dataset_id"),
+        ("catalog/reference-sets", "get", "reference_set_id"),
+        ("catalog/reference-sets/annotations", "get", "reference_set_id"),
+        ("catalog/reference-sets/manifest", "get", "reference_set_id"),
+        ("benchmarks", "get", "benchmark_id"),
+        ("benchmarks/selection-start", "post", "benchmark_id"),
+        ("benchmarks/freeze", "post", "benchmark_id"),
+        ("benchmarks/open", "post", "benchmark_id"),
+        ("benchmarks/evaluations", "post", "benchmark_id"),
     ):
-        (version,) = [p for p in operation["parameters"] if p["name"] == "model_version_id"]
-        assert version["in"] == "query" and version["required"] is True
+        operation = paths[f"/api/v1/{resource}"][verb]
+        (identifier,) = [p for p in operation["parameters"] if p["name"] == parameter]
+        assert identifier["in"] == "query" and identifier["required"] is True
     publication = schema["components"]["schemas"]["PublicationRequest"]
     assert {tuple(choice["required"]) for choice in publication["oneOf"]} == {
         ("evaluation_run_id",),
@@ -1354,9 +1367,9 @@ def test_cli_seed_groups_survive_snapshot_upload_and_dataset_import(
         assert "one snapshot per independent run" in rejected.text
     distinct = create((0, 2, 3))
     assert distinct.status_code == 201, distinct.text
-    manifest = context.client.get(
-        f"/api/v1/datasets/{distinct.json()['dataset_id']}/manifest", headers=context.headers
-    )
+    detail = context.client.get(distinct.headers["Location"], headers=context.headers)
+    assert detail.status_code == 200 and detail.json() == distinct.json()
+    manifest = context.client.get(detail.json()["manifest_url"], headers=context.headers)
     assert manifest.status_code == 200, manifest.text
     assert [member["split_group"] for member in manifest.json()["members"]] == [
         market_seed_group(seed).model_dump(mode="json") for seed in (17, 22, 31)
@@ -1661,7 +1674,9 @@ def test_http_lifecycle_trains_evaluates_publishes_and_analyzes(
         references[partition] = result.output["reference_set_id"]
     assert (
         context.client.get(
-            f"/api/v1/reference-sets/{references['test']}/annotations", headers=headers
+            "/api/v1/catalog/reference-sets/annotations",
+            params={"reference_set_id": references["test"]},
+            headers=headers,
         ).status_code
         == 403
     )
@@ -1735,7 +1750,9 @@ def test_http_lifecycle_trains_evaluates_publishes_and_analyzes(
             member["source_namespace"]
             for identity in (dataset_id, final_dataset_id)
             for member in context.client.get(
-                f"/api/v1/datasets/{identity}/manifest", headers=headers
+                "/api/v1/catalog/datasets/manifest",
+                params={"dataset_id": identity},
+                headers=headers,
             ).json()["members"]
         }
     )

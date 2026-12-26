@@ -939,14 +939,16 @@ def test_previous_reference_policy_returns_private_conflict_without_rewriting(
     with TestClient(create_app(analysis, admin_service=administration)) as client:
         for partition in ("train", "test"):
             for suffix in ("", "/manifest", "/annotations"):
-                route = f"/api/v1/reference-sets/references-{partition}{suffix}"
+                route = f"/api/v1/catalog/reference-sets{suffix}"
                 for identity, expected in (
                     ("owner", 409 if partition == "train" else 403),
                     ("other", 404),
                     ("user", 403),
                 ):
                     response = client.get(
-                        route, headers={"Authorization": f"Bearer {tokens[identity]}"}
+                        route,
+                        params={"reference_set_id": f"references-{partition}"},
+                        headers={"Authorization": f"Bearer {tokens[identity]}"},
                     )
                     assert response.status_code == expected
                     assert response.headers["Cache-Control"] == "private, no-store"

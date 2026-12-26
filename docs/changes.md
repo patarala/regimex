@@ -6,6 +6,35 @@ and the API contract version in `info.version`.
 Follow the [deployment procedure](deployment.md#upgrade-an-existing-deployment)
 for backups, migrations and worker restarts.
 
+## From 0.12.0 to 0.13.0
+
+The HTTP contract is **3.0**. Dataset, reference set and benchmark IDs may
+contain slashes, dot segments or names such as `registry`. The API now accepts
+these IDs only as query values for the lookups and actions below. The base path
+remains `/api/v1`.
+
+Switch clients to these routes before upgrading. They work on 0.12.0 as well.
+
+| Previous request | Current request |
+| --- | --- |
+| `GET /datasets/{id}` | `GET /catalog/datasets?dataset_id=ID` |
+| `GET /datasets/{id}/manifest` | `GET /catalog/datasets/manifest?dataset_id=ID` |
+| `GET /reference-sets/{id}` | `GET /catalog/reference-sets?reference_set_id=ID` |
+| `GET /reference-sets/{id}/manifest` | `GET /catalog/reference-sets/manifest?reference_set_id=ID` |
+| `GET /reference-sets/{id}/annotations` | `GET /catalog/reference-sets/annotations?reference_set_id=ID` |
+| `GET /benchmarks/{id}` | `GET /benchmarks?benchmark_id=ID` |
+| `POST /benchmarks/{id}/{action}` | `POST /benchmarks/{action}?benchmark_id=ID` |
+
+The actions are `selection-start`, `freeze`, `open` and `evaluations`. Keep the
+same bodies and idempotency keys. Encode each identifier once. Follow the
+returned `Location` and `manifest_url` links when available.
+
+Use a [coordinated upgrade](deployment.md#upgrade-an-existing-deployment)
+and reload open browser tabs. Upgrade readers before allowing workers to
+write reports with renderer `analysis-html/3.16`. Existing reports remain
+readable. Database schemas, model weights, analysis results and the simulator
+integration need no conversion.
+
 ## From 0.11.1 to 0.12.0
 
 Use a [coordinated upgrade](deployment.md#upgrade-an-existing-deployment).

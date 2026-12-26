@@ -4,13 +4,14 @@ On a running [Regimex installation](deployment.md#start-the-service), open
 `/docs`, select **Authorize**, enter your token and use **Try it out** to send
 a request. Resource paths in this guide are relative to `/api/v1`. The health
 probes are at `/health/live`, `/health/ready` and `/health/models` on the same host.
-Check `info.version` in `/openapi.json` for the HTTP contract. Contract 2.0
+Check `info.version` in `/openapi.json` for the HTTP contract. Contract 3.0
 keeps the `/api/v1` base path. The [upgrade guide](changes.md) lists the
 changes for clients of earlier contracts.
 
-Catalog links carry dataset and reference-set identifiers as query parameters, including
-identifiers containing slashes or other reserved characters. To resolve an identifier directly,
-use `GET /catalog/datasets?dataset_id=…` or `GET /catalog/reference-sets?reference_set_id=…`.
+Pass each dataset, reference set, benchmark or model version ID as one query
+value. For example, look up dataset `desk/west` with
+`GET /catalog/datasets?dataset_id=desk%2Fwest`. Look up a reference set with
+`GET /catalog/reference-sets?reference_set_id=ID`.
 Follow the returned `manifest_url` for the manifest. For a sealed test reference set, its
 benchmark metadata URL is available in the import response's `Location` and `manifest_url` is null.
 Download large training or validation annotation sets in pages using
@@ -325,7 +326,7 @@ a UUID-only run ID, supply its original seed group on the member, for example
 For other simulators, set `split_group` when different runs share a seed or
 another source of dependence. Without that declaration, each source run is its
 own group. A snapshot keeps its registered group across datasets. Download
-the ordered membership with `GET /datasets/{id}/manifest`.
+the ordered membership with `GET /catalog/datasets/manifest?dataset_id=ID`.
 
 Validation and test each allow one snapshot per run and seed group. Dataset
 creation rejects repeated members of a group in those partitions with HTTP

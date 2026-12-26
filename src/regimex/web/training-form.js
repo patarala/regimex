@@ -271,7 +271,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
   }
   async function applyPreparedData({outputs, benchmark_id, request}, valid) {
     const [dataset, options] = await Promise.all([
-      session.json(api + "datasets/" + encodeURIComponent(outputs.development)),
+      session.json(api + "catalog/datasets?" + new URLSearchParams({dataset_id: outputs.development})),
       datasetOptions(catalog, outputs.development, valid, request.analysis_profile_id ?? defaultProfile),
     ]);
     if (!valid() || jsonBase) return false;

@@ -240,7 +240,7 @@ def create_app(
     """Create an app over configured persistence; startup never auto-migrates."""
     app = RegimexAPI(
         title="Regimex analysis API",
-        version="2.0",
+        version="3.0",
         lifespan=lifespan,
         description=(
             "Upload a completed schema-2.1 snapshot, submit a saved-model analysis with an "

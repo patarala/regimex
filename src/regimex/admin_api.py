@@ -670,11 +670,13 @@ def admin_run_view(record: AdminRunRecord, *, include_final: bool = False) -> Ad
     )
 
 
-def _catalog_manifest(
-    resource: Literal["datasets", "reference-sets"], key: str, identity: str
+def _catalog_url(
+    resource: Literal["datasets", "reference-sets"], identifier: str, *, manifest: bool = False
 ) -> str:
-    # ASGI decodes slashes before path matching. The query route also preserves dot segments.
-    return f"/api/v1/catalog/{resource}/manifest?{urlencode({key: identity})}"
+    # ASGI decodes slashes before path matching. Leave opaque IDs in the query.
+    key = "dataset_id" if resource == "datasets" else "reference_set_id"
+    suffix = "/manifest" if manifest else ""
+    return f"/api/v1/catalog/{resource}{suffix}?{urlencode({key: identifier})}"
 
 
 def _dataset(record: DatasetRecord) -> DatasetView:
@@ -688,7 +690,7 @@ def _dataset(record: DatasetRecord) -> DatasetView:
         snapshot_count=len(record.snapshot_ids),
         partitions=counts,
         created_at=record.created_at,
-        manifest_url=_catalog_manifest("datasets", "dataset_id", record.dataset_id),
+        manifest_url=_catalog_url("datasets", record.dataset_id, manifest=True),
     )
 
 
@@ -708,9 +710,7 @@ def reference_view(record: ReferenceSetRecord) -> ReferenceView:
         annotations_sealed=references.partition == "test",
         current_training_profile=references.semantics == CURRENT_TRAINING_SEMANTICS,
         analysis_profile_id=training_profile_id(references.semantics),
-        manifest_url=_catalog_manifest(
-            "reference-sets", "reference_set_id", references.reference_set_id
-        )
+        manifest_url=_catalog_url("reference-sets", references.reference_set_id, manifest=True)
         if references.partition != "test"
         else None,
     )
@@ -801,7 +801,7 @@ def install_admin_routes(
             idempotency_key=idempotency_key,
             request_sha256=digest,
         )
-        response.headers["Location"] = f"/api/v1/datasets/{dataset.dataset_id}"
+        response.headers["Location"] = _catalog_url("datasets", dataset.dataset_id)
         return _dataset(dataset)
 
     @app.get("/api/v1/datasets")
@@ -821,12 +821,10 @@ def install_admin_routes(
         )
 
     @app.get("/api/v1/catalog/datasets")
-    @app.get("/api/v1/datasets/{dataset_id}")
     def get_dataset(dataset_id: RegistryIdentifier, identity: Identity) -> DatasetView:
         return _dataset(service.get_dataset(identity, dataset_id))
 
     @app.get("/api/v1/catalog/datasets/manifest")
-    @app.get("/api/v1/datasets/{dataset_id}/manifest")
     def dataset_manifest(dataset_id: RegistryIdentifier, identity: Identity) -> DatasetManifest:
         return service.get_dataset(identity, dataset_id).manifest
 
@@ -879,10 +877,9 @@ def install_admin_routes(
             idempotency_key=idempotency_key,
             request_sha256=fingerprint,
         )
-        response.headers["Location"] = (
-            f"/api/v1/reference-sets/{references.references.reference_set_id}"
-        )
-        return reference_view(references)
+        view = reference_view(references)
+        response.headers["Location"] = _catalog_url("reference-sets", view.reference_set_id)
+        return view
 
     @app.get("/api/v1/reference-sets")
     def list_references(
@@ -903,19 +900,16 @@ def install_admin_routes(
         )
 
     @app.get("/api/v1/catalog/reference-sets")
-    @app.get("/api/v1/reference-sets/{reference_set_id}")
     def get_references(reference_set_id: RegistryIdentifier, identity: Identity) -> ReferenceView:
         return reference_view(service.get_reference_set(identity, reference_set_id))
 
     @app.get("/api/v1/catalog/reference-sets/manifest")
-    @app.get("/api/v1/reference-sets/{reference_set_id}/manifest")
     def reference_manifest(
         reference_set_id: RegistryIdentifier, identity: Identity
     ) -> ReferenceSet:
         return service.get_reference_set(identity, reference_set_id).references
 
     @app.get("/api/v1/catalog/reference-sets/annotations")
-    @app.get("/api/v1/reference-sets/{reference_set_id}/annotations")
     def reference_annotations(
         reference_set_id: RegistryIdentifier,
         identity: Identity,

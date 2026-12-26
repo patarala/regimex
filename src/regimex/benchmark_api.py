@@ -211,29 +211,24 @@ def install_benchmark_routes(
         return benchmark
 
     @app.get("/api/v1/benchmarks")
-    @app.get("/api/v1/benchmarks/{benchmark_id}")
     def get_benchmark(benchmark_id: RegistryIdentifier, identity: Identity) -> BenchmarkView:
         return service.get_benchmark(identity, benchmark_id)
 
     @app.post("/api/v1/benchmarks/selection-start")
-    @app.post("/api/v1/benchmarks/{benchmark_id}/selection-start")
     def selection_start(benchmark_id: RegistryIdentifier, identity: Identity) -> BenchmarkView:
         return service.start_selection(identity, benchmark_id)
 
     @app.post("/api/v1/benchmarks/freeze")
-    @app.post("/api/v1/benchmarks/{benchmark_id}/freeze")
     def freeze(
         benchmark_id: RegistryIdentifier, identity: Identity, intake: ModelBody
     ) -> BenchmarkView:
         return service.freeze(identity, benchmark_id, intake.model_version_id)
 
     @app.post("/api/v1/benchmarks/open")
-    @app.post("/api/v1/benchmarks/{benchmark_id}/open")
     def open_references(benchmark_id: RegistryIdentifier, identity: Identity) -> BenchmarkView:
         return service.open(identity, benchmark_id)
 
     @app.post("/api/v1/benchmarks/evaluations", status_code=202)
-    @app.post("/api/v1/benchmarks/{benchmark_id}/evaluations", status_code=202)
     def evaluate_final(
         benchmark_id: RegistryIdentifier,
         identity: Identity,
