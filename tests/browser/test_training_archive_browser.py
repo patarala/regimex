@@ -5,6 +5,7 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+from support.browser import allow_late_response
 from support.browser import browser as browser
 from support.workspace import ORIGIN, RUN_ID, TrainingAPI, completed_run
 
@@ -234,10 +235,7 @@ def test_a_slower_filter_keeps_old_rows_until_the_latest_view_loads(
     try:
         page.clock.install()
         if stale_status is not None:
-            # Exercise the race when the transport has already committed the response.
-            page.add_init_script("""const send = window.fetch;
-                window.fetch = (url, options) => send(url, String(url).includes('archive=archived&')
-                    ? {...options, signal: undefined} : options);""")
+            allow_late_response(page, "archive=archived&")
         page.goto(f"{ORIGIN}/training/{RUN_ID}")
         history = page.locator("#training-runs")
         current = history.get_by_text("Current trial", exact=True)

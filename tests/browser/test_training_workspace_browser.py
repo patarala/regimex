@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
 import pytest
+from support.browser import allow_late_response
 from support.browser import browser as browser
 from support.workspace import (
     ASSETS,
@@ -2018,17 +2019,7 @@ def test_access_loss_during_polling_discards_late_training_metrics(
     held: list[Any] = []
     page = browser.new_page()
     pause_workspace_clock(page)
-    # Simulate a transport that finishes delivering the old response despite cancellation.
-    page.add_init_script("""(() => {
-        const original = window.fetch;
-        window.fetch = (path, options) => {
-            if (String(path).endsWith("/metrics")) {
-                window.metricSignal = options.signal;
-                return original(path, {...options, signal: undefined});
-            }
-            return original(path, options);
-        };
-    })();""")
+    allow_late_response(page, "/metrics")
     page.route(ORIGIN + "/**", api.dispatch)
     path = f"**/training-runs/{RUN_ID}"
     page.route(path + "/metrics", lambda route: held.append(route))
@@ -2043,7 +2034,7 @@ def test_access_loss_during_polling_discards_late_training_metrics(
         page.clock.fast_forward(TRAINING_POLL_MS)
         expect(page.locator("#training-notice")).to_have_text("Access changed")
         expect(page.locator("#training-detail")).to_be_hidden()
-        assert page.evaluate("window.metricSignal.aborted")
+        assert page.evaluate("window.lateRequestSignal.aborted")
         with page.expect_request_finished(lambda request: request.url.endswith("/metrics")):
             held.pop().fulfill(json=api.metrics)
         expect(page.locator("#training-score")).to_have_text("")
@@ -2508,19 +2499,7 @@ def test_evaluation_retries_without_resubmitting_and_ignores_old_responses(brows
         elif len(requests) == 3:
             route.fulfill(json=evaluation_report())
 
-    # Exercise a late response from a transport that has already started delivering
-    # the first report. The regular cancellation path has its own browser test.
-    page.add_init_script("""(() => {
-        const original = window.fetch;
-        let first = true;
-        window.fetch = function(path, options) {
-            if (first && String(path).endsWith("/result")) {
-                first = false;
-                return original.call(this, path, {...options, signal: undefined});
-            }
-            return original.apply(this, arguments);
-        };
-    })();""")
+    allow_late_response(page, "/result")
     page.route("**" + path, send_report)
     results = page.locator(".evaluation-result")
     try:

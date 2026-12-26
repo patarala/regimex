@@ -1,6 +1,7 @@
 """Run each browser test module with isolated Playwright contexts."""
 
 import importlib
+import json
 import os
 import shutil
 from collections.abc import Iterator
@@ -32,3 +33,21 @@ def browser() -> Iterator[Any]:
             yield instance
         finally:
             instance.close()
+
+
+def allow_late_response(page: Any, url_fragment: str) -> None:
+    """Let the first matching fetch deliver its response despite cancellation."""
+    page.add_init_script(
+        """(() => {
+            const original = window.fetch;
+            let first = true;
+            window.fetch = (url, options) => {
+                if (first && String(url).includes(MATCH)) {
+                    first = false;
+                    window.lateRequestSignal = options.signal;
+                    return original(url, {...options, signal: undefined});
+                }
+                return original(url, options);
+            };
+        })();""".replace("MATCH", json.dumps(url_fragment))
+    )

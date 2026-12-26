@@ -3,6 +3,7 @@
 from typing import Any
 
 import pytest
+from support.browser import allow_late_response
 from support.browser import browser as browser
 from support.workspace import BUNDLE, ORIGIN, LiveWorkspace, TrainingAPI
 from support.workspace import live_workspace as live_workspace
@@ -515,6 +516,7 @@ def test_rejected_token_explains_the_error_at_the_field(browser: Any) -> None:
 def test_sign_in_again_while_the_previous_workspace_is_still_opening(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     page = browser.new_page()
+    allow_late_response(page, "/admin/integrations?")
     second_sign_in: list[Any] = []
     connection_reads: list[Any] = []
     page.route(ORIGIN + "/**", TrainingAPI().dispatch)
@@ -549,6 +551,7 @@ def test_sign_in_again_while_the_previous_workspace_is_still_opening(browser: An
 
         page.get_by_role("button", name="Sign out").click()
         expect(page.get_by_role("button", name="Sign in", exact=True)).to_be_enabled()
+        assert page.evaluate("window.lateRequestSignal.aborted")
         token.fill("second-token")
         with page.expect_request_finished(lambda request: "/admin/integrations?" in request.url):
             token.press("Enter")
