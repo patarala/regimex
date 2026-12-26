@@ -218,6 +218,10 @@ The API starts one process per container or `service serve` command. If one
 process saturates a CPU while other cores have capacity, try
 `REGIMEX_API_PROCESSES=2` and [repeat the workspace load test](load-testing.md#can-100-people-use-the-workspace-at-once).
 Processes share one listener and use PostgreSQL for browser sessions and jobs.
+During a multiprocess restart, Uvicorn gives each replacement 15 seconds to
+start serving. It keeps the old process if the replacement misses that deadline.
+The same timeout applies to health checks between the supervisor and its processes.
+
 Each process has its own memory, HTTP request limits and PostgreSQL read pool.
 For example, two processes with `REGIMEX_DATABASE_READ_POOL_SIZE=8` can hold
 16 read connections. Allow additional connections for writes, workers and

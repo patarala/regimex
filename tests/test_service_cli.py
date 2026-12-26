@@ -341,6 +341,7 @@ def test_server_installs_intake_deadlines_without_automatic_protocol_selection(
     assert result.exit_code == 0, result.output
     assert isinstance(captured["http"], type)
     assert captured["workers"] == 1
+    assert captured["timeout_worker_healthcheck"] == 15
     assert captured["factory"] is False
     assert captured["lifespan"] == "on"
     assert captured["ws"] == "none"

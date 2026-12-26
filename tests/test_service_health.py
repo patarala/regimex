@@ -663,6 +663,8 @@ def test_api_process_replacement_preserves_an_active_browser_session(
         finally:
             connection.close()
         child.send_signal(signal.SIGHUP)
+        # Replacements start one at a time, after the initial pair has come up.
+        deadline = time.monotonic() + 30
         while len(started_api_processes(tmp_path)) < 4:
             assert child.poll() is None and time.monotonic() < deadline
             assert restore(cookie) == csrf

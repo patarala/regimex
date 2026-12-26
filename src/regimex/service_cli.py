@@ -377,6 +377,9 @@ def serve(
             proxy_headers=False,
             access_log=False,
             log_config=None,
+            # Uvicorn also uses the heartbeat timeout to wait for each replacement
+            # to finish importing the application while its peers serve traffic.
+            timeout_worker_healthcheck=15,
             timeout_graceful_shutdown=30,
             limit_concurrency=settings.transport_limit,
             ssl_certfile=None if tls_cert_file is None else str(tls_cert_file),
