@@ -19,7 +19,6 @@ import {automaticRetryMessage, createBackoff, InvalidResponse, isTransientReques
 import {isImported, showImportedResults} from "./training-import.js";
 import {showRunDetails, showRunTitle} from "./training-details.js";
 import {createTrainingHistory} from "./training-history.js";
-import {uuid} from "./workspace-location.js";
 
 const api = "/api/v1/";
 const pageSize = 12;
@@ -108,12 +107,17 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     const response = await session.request(path, options);
     const text = await response.text();
     if (session.epoch !== account) throw new Error("The workspace changed. Refresh the page to continue.");
-    return readTrainingRuns(text);
+    try {
+      return readTrainingRuns(text);
+    } catch {
+      throw new InvalidResponse("The service returned an incomplete training record.");
+    }
   }
 
   async function readRun(id, options) {
     const row = await readRecords(route(id), options);
-    if (row.run_id !== id) throw new InvalidResponse("The service returned a different training run. Refresh to try again.");
+    if (!confirmsRun(row, "training") || row.run_id !== id)
+      throw new InvalidResponse("The service returned a different training run.");
     return row;
   }
 
@@ -236,7 +240,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       page = await readRecords(api + "training-runs?archive=" + view +
         "&limit=" + (pageSize + 1) + "&offset=" + offset + search.parameter, {signal: request.signal});
       if (!validPage(page, pageSize + 1, offset, "run_id") ||
-          page.items.some(row => !uuid.test(row.run_id) || row.job?.kind !== "training" || !row.training))
+          page.items.some(row => !confirmsRun(row, "training") || !row.training))
         throw new Error("The service returned an inconsistent run history page. Refresh to try again.");
     } catch (error) {
       if (valid()) {
@@ -558,10 +562,13 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   window.addEventListener("focus", pauseCompletedMetrics);
   document.addEventListener("visibilitychange", pauseCompletedMetrics);
 
-  function handleRunReadError(error, retry) {
-    if (!isTransientRequestError(error)) {
+  function handleRunReadError(error, retry, recheck = false) {
+    // A bookmark has no verified details yet. Confirm a bad response once,
+    // then wait for a manual refresh instead of polling an unrelated record.
+    const invalid = error instanceof InvalidResponse;
+    if (!(invalid && recheck) && !isTransientRequestError(error)) {
       $("training-sync").hidden = true;
-      message(error.message, true);
+      message(invalid ? error.message + " Refresh to try again." : error.message, true);
       return;
     }
     $("training-sync").textContent = automaticRetryMessage(error);
@@ -665,10 +672,10 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     if (id === "compare") return comparison.show(comparedIds);
     if (id.startsWith("groups/")) return group.show(id.slice(7));
     runHistory.markCurrent(id);
-    return loadRun(id, selection, listed.get(id), !filterFocused);
+    return loadRun(id, selection, {cached: listed.get(id), focus: !filterFocused});
   }
 
-  async function loadRun(id, stamp, cached, focus = false) {
+  async function loadRun(id, stamp, {cached, focus = false, recheck = true} = {}) {
     if (document.hidden || !selected(stamp)) return;
     clearTimeout(timer);
     const opening = {stamp, previousFocus: focus ? document.activeElement : null};
@@ -693,7 +700,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       if (opening.previousFocus && document.activeElement === opening.previousFocus)
         $("training-detail-title").focus();
     } catch (error) {
-      if (selected(stamp)) handleRunReadError(error, () => loadRun(id, stamp));
+      if (selected(stamp)) handleRunReadError(error, () => loadRun(id, stamp, {recheck: false}), recheck);
     } finally {
       if (openingRun === opening) {
         openingRun = null;
@@ -750,7 +757,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
         openingRun.previousFocus = document.activeElement;
         return;
       }
-      return loadRun(id, selection, null, true);
+      return loadRun(id, selection, {focus: true});
     }
     $(id === "new" ? "training-config-title" : "training-detail-title").focus();
   }
@@ -861,7 +868,6 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       search.reset();
       for (const row of members ? record.items : [record]) listed.set(row.run_id, row);
       const path = runPath(destination || record.run_id, "active");
-      if (destination && !group) return window.location.assign(path);
       navigate(path, true);
       void list();
     }, error => {

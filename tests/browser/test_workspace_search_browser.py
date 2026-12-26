@@ -6,7 +6,7 @@ from uuid import UUID
 
 import pytest
 from support.browser import browser as browser
-from support.workspace import ORIGIN, RUN_ID, TrainingAPI, completed_run
+from support.workspace import ORIGIN, RUN_ID, TrainingAPI, completed_run, copy_run
 from test_connection_workspace_browser import market_connection
 
 from regimex.infrastructure.history_search import (
@@ -163,7 +163,7 @@ def test_compare_runs_found_with_different_queries(browser: Any) -> None:
     api = TrainingAPI()
     api.run["display_name"] = "Control"
     other_id = str(UUID(int=999))
-    api.runs = [api.run, {**api.run, "run_id": other_id, "display_name": "Candidate"}]
+    api.runs = [api.run, copy_run(api.run, other_id, display_name="Candidate")]
     page = browser.new_page()
     page.route(ORIGIN + "/**", api.dispatch)
     page.route("**/validation-score", lambda r: r.fulfill(json={}))

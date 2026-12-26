@@ -1,6 +1,5 @@
 """Imported training evidence shares the service run history and navigation."""
 
-from copy import deepcopy
 from typing import Any
 from uuid import UUID
 
@@ -13,6 +12,7 @@ from support.workspace import (
     RUN_ID,
     TrainingAPI,
     completed_run,
+    copy_run,
 )
 
 IMPORTED = str(UUID(int=40))
@@ -40,6 +40,8 @@ def imported_run() -> dict[str, Any]:
         "name_revision": 0,
         "display_name": None,
         "job": {
+            "operation_id": IMPORTED,
+            "resource_id": IMPORTED,
             "kind": "training",
             "state": "succeeded",
             "stage": "imported",
@@ -165,8 +167,7 @@ def test_imported_model_keeps_its_evidence_and_existing_run_controls(browser: An
         expect(page.get_by_text("Training build", exact=True)).to_have_count(1)
         expect(page.get_by_text("Backend version", exact=True)).to_have_count(1)
         expect(results).to_be_visible()
-        later = deepcopy(api.runs[0])
-        later.update(run_id=str(UUID(int=41)), display_name="Another terminal fit")
+        later = copy_run(api.runs[0], str(UUID(int=41)), display_name="Another terminal fit")
         api.runs.insert(0, later)
         page.evaluate("window.dispatchEvent(new Event('focus'))")
         expect(page.locator("#training-runs")).to_contain_text("Another terminal fit")
@@ -237,8 +238,7 @@ def test_import_comparison_checks_validation_evidence_and_preserves_exact_settin
     first = imported_run()
     first["training"].update(architecture_id="tcn", model_version_id="tcn-v1")
     first["training"]["configuration"]["training_policy"] = {"seeds": [11, 23], "epochs": 1}
-    second = deepcopy(first)
-    second["run_id"] = RUN_ID
+    second = copy_run(first, RUN_ID)
     second["training"]["model_version_id"] = "tcn-v2"
     second["training"]["configuration"]["parameters"]["seed"] += 1
     second["output"]["validation_segment_macro_f1"] = 0.7

@@ -3824,6 +3824,63 @@ def test_training_bookmark_retries_a_misdirected_detail_response(browser: Any) -
         page.close()
 
 
+def test_conflicting_training_job_identity_is_rechecked_once_before_manual_refresh(
+    browser: Any,
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    page = browser.new_page()
+    pause_workspace_clock(page)
+    page.route(ORIGIN + "/**", api.dispatch)
+    reads = 0
+
+    def conflict(route: Any) -> None:
+        nonlocal reads
+        reads += 1
+        if reads > 2:
+            api.dispatch(route)
+            return
+        job = {**api.run["job"], "resource_id": EVALUATION_ID}
+        route.fulfill(json={**api.run, "job": job, "display_name": "Misdirected"})
+
+    page.route(f"**/training-runs/{RUN_ID}", conflict)
+    try:
+        page.goto(f"{ORIGIN}/training/{RUN_ID}")
+        expect(page.locator("#training-sync")).to_contain_text("Retrying automatically")
+        page.clock.fast_forward(TRAINING_POLL_MS)
+        expect(page.locator("#training-notice")).to_contain_text("different training run")
+        expect(page.locator("#training-sync")).to_be_hidden()
+        page.clock.fast_forward(60000)
+        assert reads == 2
+        expect(page.locator("#training-detail")).to_be_hidden()
+        assert not any(path.endswith("/metrics") for path in api.pages)
+        page.locator("#training-refresh").click()
+        expect(page.locator("#training-score")).to_contain_text("0.72")
+        assert reads == 3
+        assert not api.posts
+    finally:
+        page.close()
+
+
+def test_training_history_rejects_a_run_that_points_to_a_different_job(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.run["job"]["operation_id"] = EVALUATION_ID
+    api.runs = [api.run]
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    try:
+        page.goto(f"{ORIGIN}/training")
+        expect(page.locator("#training-empty")).to_contain_text("inconsistent run history")
+        expect(page.locator("#training-runs a")).to_have_count(0)
+        expect(page.locator("#training-detail")).to_be_hidden()
+        api.run["job"]["operation_id"] = RUN_ID
+        page.locator("#training-refresh").click()
+        expect(page.locator("#training-runs a")).to_have_count(1)
+    finally:
+        page.close()
+
+
 def test_open_tab_can_enter_lazy_sections_with_previous_module_exports(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()

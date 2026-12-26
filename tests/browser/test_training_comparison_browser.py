@@ -1,12 +1,11 @@
 """Repeat and compare training runs from the shipped workspace."""
 
-from copy import deepcopy
 from typing import Any
 from uuid import UUID
 
 import pytest
 from support.browser import browser as browser
-from support.workspace import ORIGIN, POLICY, RUN_ID, TrainingAPI
+from support.workspace import ORIGIN, POLICY, RUN_ID, TrainingAPI, copy_run
 
 from regimex.directions import DEFAULT_ANALYSIS_PROFILE
 
@@ -105,8 +104,7 @@ def test_compare_two_finished_runs_from_history_and_bookmark(browser: Any, match
         analysis_profile_id=DEFAULT_ANALYSIS_PROFILE,
         parameters={"hash": 9007199254740992},
     )
-    challenger = deepcopy(api.run)
-    challenger.update(run_id=OTHER_ID, display_name="Candidate", trainable_parameters=77091)
+    challenger = copy_run(api.run, OTHER_ID, display_name="Candidate", trainable_parameters=77091)
     challenger["training"]["build_id"] = "regimex-0.10.0"
     challenger["training"]["parameters"]["hash"] = 9007199254740993
     if matched:
@@ -235,8 +233,7 @@ def test_comparison_explains_ties_and_small_differences(
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
     api.run["display_name"] = "First"
-    other = deepcopy(api.run)
-    other.update(run_id=OTHER_ID, display_name="Second")
+    other = copy_run(api.run, OTHER_ID, display_name="Second")
     api.runs = [api.run, other]
     page = browser.new_page()
     page.route(ORIGIN + "/**", api.dispatch)
@@ -271,9 +268,8 @@ def test_comparison_identifies_checkpoint_scores_until_paired_evidence_arrives(
     api.run["training"]["analysis_profile_id"] = DEFAULT_ANALYSIS_PROFILE
     api.run["training"]["policy"] = {**POLICY, "epochs": 1}
     api.run.update(display_name="First", output={"validation_segment_macro_f1": 0.72})
-    other = deepcopy(api.run)
-    other.update(
-        run_id=OTHER_ID, display_name="Second", output={"validation_segment_macro_f1": 0.65}
+    other = copy_run(
+        api.run, OTHER_ID, display_name="Second", output={"validation_segment_macro_f1": 0.65}
     )
     other["training"]["policy"]["seeds"] = [11]
     api.runs = [api.run, other]
@@ -342,9 +338,8 @@ def test_seed_ranges_stay_separate_from_paired_evaluation_and_follow_the_run(bro
         policy={**POLICY, "epochs": 1, "seeds": [11, 23, 47]},
     )
     api.run.update(display_name="First", output={"validation_segment_macro_f1": 0.8})
-    other = deepcopy(api.run)
-    other.update(
-        run_id=OTHER_ID, display_name="Second", output={"validation_segment_macro_f1": 0.7}
+    other = copy_run(
+        api.run, OTHER_ID, display_name="Second", output={"validation_segment_macro_f1": 0.7}
     )
     other["training"].update(
         architecture_id="routed-experts",
@@ -440,8 +435,7 @@ def test_comparison_links_follow_the_history_filter(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
     api.run.update(display_name="Control", output={"validation_segment_macro_f1": 0.7})
-    second = deepcopy(api.run)
-    second.update(run_id=OTHER_ID, display_name="Candidate")
+    second = copy_run(api.run, OTHER_ID, display_name="Candidate")
     second["training"]["parameters"] = {"channels": 32}
     api.runs = [api.run, second]
     page = browser.new_page()
@@ -479,8 +473,7 @@ def test_pending_runs_can_be_compared_without_archiving_or_reading_scores(browse
     api = TrainingAPI()
     api.run["job"]["state"] = "queued"
     api.run["display_name"] = "Pending"
-    second = deepcopy(api.run)
-    second.update(run_id=OTHER_ID, display_name="Interrupted")
+    second = copy_run(api.run, OTHER_ID, display_name="Interrupted")
     second["job"]["state"] = "cancelled"
     api.runs = [api.run, second]
     page = browser.new_page()
@@ -517,9 +510,8 @@ def test_comparison_polls_active_run_and_refreshes_on_return(browser: Any) -> No
     api = TrainingAPI()
     api.run.update(display_name="Control", output={"validation_segment_macro_f1": 0.7})
     api.run["training"]["analysis_profile_id"] = DEFAULT_ANALYSIS_PROFILE
-    other = deepcopy(api.run)
-    other.update(
-        run_id=OTHER_ID, display_name="Candidate", output={"validation_segment_macro_f1": 0.8}
+    other = copy_run(
+        api.run, OTHER_ID, display_name="Candidate", output={"validation_segment_macro_f1": 0.8}
     )
     api.run["job"]["state"] = "queued"
     api.runs = [api.run, other]

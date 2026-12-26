@@ -3,6 +3,7 @@
 import mimetypes
 import os
 from collections.abc import Iterator, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -49,6 +50,14 @@ def pause_workspace_clock(page: Any) -> None:
     """Freeze browser timers before navigation so HTTP and assertions can finish between polls."""
     page.clock.install()
     page.clock.pause_at(datetime.now(UTC) + timedelta(minutes=1))
+
+
+def copy_run(original: dict[str, Any], run_id: str, **fields: Any) -> dict[str, Any]:
+    """Give a second run and its underlying operation the same new identity."""
+    record = deepcopy(original)
+    record.update(run_id=run_id, **fields)
+    record["job"].update(operation_id=run_id, resource_id=run_id)
+    return record
 
 
 def completed_run(run_id: str, kind: str) -> dict[str, Any]:
