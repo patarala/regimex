@@ -1,7 +1,16 @@
 import {element} from "./ui.js";
-import {svgNode} from "./training-elements.js";
+import {svgNode} from "./elements.js";
 
 const milliseconds = new Intl.NumberFormat(undefined, {maximumSignificantDigits: 4});
+
+export function duration(seconds) {
+  if (seconds > 0 && seconds < 1) return "<1 s";
+  const whole = Math.floor(seconds);
+  if (whole < 60) return whole + " s";
+  const minutes = Math.floor(whole / 60);
+  if (minutes < 60) return minutes + " min " + whole % 60 + " s";
+  return Math.floor(minutes / 60) + " h " + minutes % 60 + " min";
+}
 
 export function predictionTime(stats) {
   const seconds = stats?.verification_predict_seconds;

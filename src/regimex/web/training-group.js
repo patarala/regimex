@@ -1,11 +1,11 @@
 import {$, analysisStateLabel, element} from "./ui.js";
-import {setText} from "./training-elements.js";
+import {setText} from "./elements.js";
 import {confirmsRun} from "./training-submission.js";
-import {automaticRetryMessage, isTransientRequestError} from "./request-retry.js";
+import {automaticRetryMessage, createBackoff, InvalidResponse, isTransientRequestError} from "./request-retry.js";
 import {finished} from "./training-archive.js";
 import {architectureName} from "./training-architectures.js";
 import {datasetName} from "./training-data.js";
-import {createPerformancePlot, peakMemory, predictionLabel} from "./training-performance.js";
+import {createPerformancePlot, duration, peakMemory, predictionLabel} from "./training-performance.js";
 
 export const groupPath = id => "groups/" + encodeURIComponent(id);
 export const groupRoute = id => "/api/v1/training-groups/" + encodeURIComponent(id);
@@ -18,7 +18,7 @@ export function verifyGroup(data, id, size) {
         const membership = run?.training?.group;
         return !confirmsRun(run, "training") ||
           membership?.group_id !== id || membership.size !== members.length || membership.position !== index + 1;
-      })) throw new Error("The service did not confirm every run in the group.");
+      })) throw new InvalidResponse("The service did not confirm every run in the group.");
 }
 
 function createRow(run, selectable, updateLinks) {
@@ -47,7 +47,7 @@ function createRow(run, selectable, updateLinks) {
   }
   const state = cell("Status"), score = cell("F1"), fit = cell("Fit time");
   const time = cell("Per 1k steps"), memory = cell("Peak memory");
-  function refresh(item, duration) {
+  function refresh(item) {
     const model = architectureName(item.training.architecture_id, true);
     const threads = item.training.inference_runtime?.threads;
     setText(link, number + ". " + (item.display_name || model));
@@ -77,12 +77,14 @@ function groupTable(rows) {
   return table;
 }
 
-export function createTrainingGroup({readRecords, runPath, duration, onStateChange}) {
+export function createTrainingGroup({readRecords, runPath, onStateChange}) {
   const panel = $("training-group"), context = $("training-group-context");
   const compare = $("training-group-compare"), results = $("training-group-runs");
   const status = $("training-group-error"), retry = $("training-group-retry");
   const plot = createPerformancePlot($("training-group-plot"));
-  let id = null, rows = [], request = 0, states = null, timer = null, delay = 2500;
+  const pollInterval = 2500;
+  const backoff = createBackoff(pollInterval);
+  let id = null, rows = [], request = 0, states = null, timer = null;
 
   function updateLinks() {
     for (const item of rows) item.link.href = runPath(item.id);
@@ -107,8 +109,8 @@ export function createTrainingGroup({readRecords, runPath, duration, onStateChan
       updateLinks();
     }
     if (rows.length !== items.length || rows.some((row, i) => row.id !== items[i].run_id))
-      throw new Error("The group changed unexpectedly. Reload the page to check it.");
-    items.forEach((item, index) => rows[index].refresh(item, duration));
+      throw new InvalidResponse("The group changed unexpectedly. Reload the page to check it.");
+    items.forEach((item, index) => rows[index].refresh(item));
     const done = items.filter(item => finished(item.job)).length;
     const hint = [datasetName(items[0].training.dataset_id), done + " of " + items.length + " finished"];
     if (items.some(item => item.statistics?.restored_steps)) hint.push("Fit time covers the last attempt");
@@ -131,8 +133,8 @@ export function createTrainingGroup({readRecords, runPath, duration, onStateChan
       verifyGroup(data, id);
       const active = render(data.items);
       status.hidden = retry.hidden = true;
-      delay = 2500;
-      if (active && !document.hidden) timer = setTimeout(refresh, delay);
+      backoff.reset();
+      if (active && !document.hidden) timer = setTimeout(refresh, pollInterval);
     } catch (error) {
       if (stamp !== request) return;
       const again = isTransientRequestError(error);
@@ -141,10 +143,7 @@ export function createTrainingGroup({readRecords, runPath, duration, onStateChan
       status.hidden = false;
       setText(status, again ? automaticRetryMessage(error) : error.message);
       retry.hidden = again;
-      if (again && !document.hidden) {
-        timer = setTimeout(refresh, Math.max(delay, error.retryAfter ?? 0));
-        delay = Math.min(30000, 2 * delay);
-      }
+      if (again && !document.hidden) timer = setTimeout(refresh, backoff.next(error));
     } finally {
       if (stamp === request) retry.disabled = false;
     }
@@ -163,7 +162,7 @@ export function createTrainingGroup({readRecords, runPath, duration, onStateChan
     request++;
     clearTimeout(timer);
     id = null;
-    delay = 2500;
+    backoff.reset();
     clearResults();
     status.textContent = "";
     panel.hidden = retry.hidden = status.hidden = true;

@@ -1,8 +1,8 @@
-import {peakMemory, predictionLabel} from "./training-performance.js";
+import {duration, peakMemory, predictionLabel} from "./training-performance.js";
 import {$, analysisStateLabel, element, shortDate} from "./ui.js";
-import {setText} from "./training-elements.js";
+import {setText} from "./elements.js";
 import {finished} from "./training-archive.js";
-import {isTransientRequestError} from "./request-retry.js";
+import {createBackoff, InvalidResponse, isTransientRequestError} from "./request-retry.js";
 import {architectureName} from "./training-architectures.js";
 import {hasTrainingRepeats, repeatLabel, repeatSummary, scoreLabels} from "./training-repeats.js";
 import {differentSettings} from "./training-json.js";
@@ -71,7 +71,7 @@ function signed(value) {
   return value > 0 ? "+" + text : text;
 }
 
-export function createTrainingComparison({readRun, session, runPath, duration, onStateChange}) {
+export function createTrainingComparison({readRun, session, runPath, onStateChange}) {
   const panel = $("training-comparison"), status = $("training-comparison-status");
   const content = $("training-comparison-results"), retry = $("training-comparison-retry");
   let current = null, timer;
@@ -135,7 +135,7 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
       row("Peak worker memory", r => peakMemory(r.statistics)),
       row("Restored steps", r => r.statistics?.restored_steps?.toLocaleString()),
       ...[["Elapsed", "elapsed_seconds"], ["In queue", "queued_seconds"],
-        ["With worker", "running_seconds"],
+        ["Worker time", "running_seconds"],
         [runs.some(r => r.statistics?.restored_steps) ? "Final attempt fit time" : "Model fit time", "fit_seconds"]].map(([name, key]) =>
         row(name, r => r.statistics?.[key] == null || (isImported(r) && key !== "fit_seconds")
           ? null : duration(r.statistics[key]))),
@@ -190,7 +190,7 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
     const pair = await session.json(url, {signal});
     if (!["available", "missing_evaluation", "different_population", "insufficient_evidence"].includes(pair?.status) ||
         (pair.status === "available" && !completePair(pair)))
-      throw new Error("The service returned an incomplete paired comparison. Refresh to try again.");
+      throw new InvalidResponse("The service returned an incomplete paired comparison. Refresh to try again.");
     return pair;
   }
 
@@ -206,10 +206,10 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
     const path = "/api/v1/training-runs/" + encodeURIComponent(run.run_id) + "/validation-score";
     const measurement = await session.json(path, {signal});
     if (!measurement?.model_version_id || measurement.model_version_id !== run.training.model_version_id)
-      throw new Error("The returned validation score belongs to a different model. Refresh the comparison.");
+      throw new InvalidResponse("The returned validation score belongs to a different model. Refresh the comparison.");
     const value = measurement.validation_segment_macro_f1;
     if (!Number.isFinite(value) || value < 0 || value > 1)
-      throw new Error("The service returned an invalid checkpoint score. Refresh the comparison.");
+      throw new InvalidResponse("The service returned an invalid checkpoint score. Refresh the comparison.");
     if (!signal.aborted) view.scoreCache[index] = measurement;
     return measurement;
   }
@@ -285,7 +285,7 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
             view.pair?.evaluation_ids?.some((id, i) => id !== pair.evaluation_ids?.[i]))
           clearEvidence(view);
         view.pair = pair;
-        view.retryDelay = pollInterval;
+        view.retry.reset();
         if (view.pair.status === "available") {
           view.protocols = view.repeats = null;
           view.scores = view.pair.scores;
@@ -317,7 +317,7 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
           if (current !== view || document.hidden) return;
           if (measurements.some(item => !Number.isFinite(item.validation_segment_macro_f1) ||
               item.validation_segment_macro_f1 < 0 || item.validation_segment_macro_f1 > 1))
-            throw new Error("The service returned an invalid checkpoint score. Refresh the comparison.");
+            throw new InvalidResponse("The service returned an invalid checkpoint score. Refresh the comparison.");
           view.protocols = measurements.map(item => item.selection_protocol ?? null);
           if (view.protocols[0] !== view.protocols[1]) {
             view.scores = null;
@@ -336,7 +336,7 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
         setText(status, point + " · " + reasons[view.pair.status]);
         await showRepeats(view, runs, request.signal);
       }
-      view.retryDelay = pollInterval;
+      view.retry.reset();
     } catch (error) {
       request.abort();
       if (current !== view || view.request !== request || document.hidden) return;
@@ -351,10 +351,7 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
       } else if (view.runs) render(view, view.runs);
       setText(status, error.message);
       retry.hidden = false;
-      if (transient) {
-        delay = Math.max(view.retryDelay, error.retryAfter || 0);
-        view.retryDelay = Math.min(view.retryDelay * 2, 30000);
-      }
+      if (transient) delay = view.retry.next(error);
     } finally {
       clearTimeout(timeout);
       if (view.request === request) view.request = null;
@@ -370,7 +367,7 @@ export function createTrainingComparison({readRun, session, runPath, duration, o
       status.textContent = "Select two different runs in the history and choose Compare.";
       return;
     }
-    current = {ids, retryDelay: pollInterval, scoreCache: []};
+    current = {ids, retry: createBackoff(pollInterval), scoreCache: []};
     status.textContent = "Loading runs…";
     return refresh();
   }

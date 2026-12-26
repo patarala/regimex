@@ -1999,7 +1999,7 @@ def test_slow_training_metrics_cannot_follow_a_change_of_run_or_account(
         expect(score).to_have_text("")
         assert page.locator("#training-metric-data").get_attribute("href") is None
         [current] = held
-        current.fulfill(json={"validation_segment_macro_f1": 0.41})
+        current.fulfill(json={**api.metrics, "validation_segment_macro_f1": 0.41})
         expect(score).to_contain_text("0.41")
     finally:
         page.close()
@@ -2089,6 +2089,40 @@ def test_training_metrics_retry_an_interrupted_read(
         assert api.pages.count(path + "/metrics") == 1
         assert all(api.pages.count(endpoint) == count for endpoint, count in reads.items())
         assert not api.posts
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("model_id", [None, "another-model"])
+def test_conflicting_metrics_clear_the_chart_until_an_explicit_refresh(
+    browser: Any, model_id: str | None
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    page = browser.new_page()
+    pause_workspace_clock(page)
+    page.route(ORIGIN + "/**", api.dispatch)
+    path = f"training-runs/{RUN_ID}/metrics"
+    try:
+        page.goto(f"{ORIGIN}/training/{RUN_ID}")
+        download = page.get_by_role("link", name="Download metric data")
+        expect(download).to_be_visible()
+        api.metrics["model_version_id"] = model_id
+        page.locator("#training-refresh").click()
+        notice = page.locator("#training-metric-error")
+        expect(notice).to_contain_text("do not identify this model")
+        expect(notice).not_to_contain_text("Retrying automatically")
+        expect(download).to_be_hidden()
+        expect(page.locator("#training-charts")).to_be_hidden()
+        assert page.locator("#training-metric-data").get_attribute("href") is None
+        page.clock.fast_forward(30000)
+        assert api.pages.count(path) == 2
+
+        api.metrics["model_version_id"] = CANDIDATE
+        page.locator("#training-refresh").click()
+        expect(download).to_be_visible()
+        expect(notice).to_be_hidden()
+        assert api.pages.count(path) == 3
     finally:
         page.close()
 

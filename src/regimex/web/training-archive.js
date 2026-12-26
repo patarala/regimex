@@ -1,4 +1,5 @@
 import {$} from "./ui.js";
+import {setAttribute, setText} from "./elements.js";
 
 const selectionLimit = 100;
 const bulkActions = [["training-archive-selected", true], ["training-restore-selected", false]];
@@ -14,8 +15,8 @@ export function createRunArchive({session, apply, compare, renderRows}) {
   const saving = () => savingEpoch === session.epoch;
 
   function controls() {
-    toggle.textContent = selecting ? "Done" : "Select runs";
-    toggle.setAttribute("aria-pressed", String(selecting));
+    setText(toggle, selecting ? "Done" : "Select runs");
+    setAttribute(toggle, "aria-pressed", String(selecting));
     toggle.disabled = saving() || (stale && !selecting);
     $("training-selection").hidden = !selecting;
     $("training-compare-selected").disabled = selected.size !== 2 || saving() || stale;
@@ -92,26 +93,33 @@ export function createRunArchive({session, apply, compare, renderRows}) {
     renderRows();
   });
 
-  function checkbox(row, label) {
-    if (!selecting) return null;
+  function checkbox(id) {
+    const node = document.createElement("label");
+    node.className = "training-run-select";
     const input = document.createElement("input");
     input.type = "checkbox";
-    input.dataset.selectRun = row.run_id;
-    input.setAttribute("aria-label", "Select " + label);
-    input.checked = selected.has(row.run_id);
-    input.disabled = saving() || stale || (!input.checked && selected.size >= selectionLimit);
+    input.dataset.selectRun = id;
+    node.append(input);
+    let state;
+
     input.addEventListener("change", () => {
       if (input.disabled || saving() || stale || !selecting) return;
-      if (input.checked) selected.set(row.run_id, archiveState(row));
-      else selected.delete(row.run_id);
+      if (input.checked) selected.set(id, state);
+      else selected.delete(id);
       controls();
       for (const box of $("training-runs").querySelectorAll("input[data-select-run]"))
         box.disabled = !box.checked && selected.size >= selectionLimit;
     });
-    const target = document.createElement("label");
-    target.className = "training-run-select";
-    target.append(input);
-    return target;
+
+    function update(row, label) {
+      state = archiveState(row);
+      setAttribute(input, "aria-label", "Select " + label);
+      input.checked = selected.has(id);
+      const disabled = saving() || stale || (!input.checked && selected.size >= selectionLimit);
+      if (input.disabled !== disabled) input.disabled = disabled;
+    }
+
+    return {node, update};
   }
   return {
     checkbox,

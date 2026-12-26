@@ -1,136 +1,38 @@
-import {$, analysisStateLabel, bindTooltip, element, isPlainLinkClick, launchSourceLabel, shortDate} from "./ui.js";
-import {setText} from "./training-elements.js";
+import {$, element, isPlainLinkClick} from "./ui.js";
+import {setText} from "./elements.js";
 import {showTrainingActions} from "./training-evaluation.js";
-import {createListSearch, markStale, validPage} from "./list-search.js";
+import {createListSearch} from "./list-search.js";
+import {markStale, validPage} from "./list-page.js";
 import {createFinalBenchmark} from "./training-benchmark.js";
 import {createTrainingMetrics} from "./training-metrics.js";
 import {createTrainingAttempts} from "./training-attempts.js";
 import {confirmsRun, createTrainingSubmissions} from "./training-submission.js";
 import {checkSubmissionReady, labelSubmissions, recordSubmissionError} from "./submission-recovery.js";
-import {createTrainingProgress} from "./training-progress.js";
+import {createSavedMetrics, createTrainingProgress} from "./training-progress.js";
 import {createRunArchive, finished} from "./training-archive.js";
-import {architectureName} from "./training-architectures.js";
 import {createTrainingForm} from "./training-form.js";
-import {datasetName} from "./training-data.js";
 import {readTrainingRuns, renamedConfiguration, trainingRequestKey} from "./training-json.js";
 import {createTrainingComparison} from "./training-comparison.js";
 import {createTrainingGroup, groupPath, groupRoute, verifyGroup} from "./training-group.js";
-import {peakMemory, predictionLabel, warmPredictionLabel} from "./training-performance.js";
 import {createRunNameEditor} from "./training-name.js";
-import {parameterCountLabel} from "./training-size.js";
-import {queuedStageLabel} from "./queue-status.js";
-import {automaticRetryMessage, isTransientRequestError} from "./request-retry.js";
-import {importedFacts, isImported, showImportedResults, versionFacts} from "./training-import.js";
-import {shortId} from "./choices.js";
-import {shortRecordId} from "./record-id.js";
+import {automaticRetryMessage, createBackoff, InvalidResponse, isTransientRequestError} from "./request-retry.js";
+import {isImported, showImportedResults} from "./training-import.js";
+import {showRunDetails, showRunTitle} from "./training-details.js";
+import {createTrainingHistory} from "./training-history.js";
 import {uuid} from "./workspace-location.js";
 
 const api = "/api/v1/";
 const pageSize = 12;
+const pollInterval = 2500;
 const submittingMessage = "Submitting training run…";
 const openingMessage = "Loading training run…";
 const inProgress = (job) => ["queued", "running", "cancel_requested"].includes(job.state);
 const route = (id) => api + "training-runs/" + encodeURIComponent(id);
 
 function currentEvaluation(rows) {
-  // Actions are newest first. Older installations can have several successful evaluations.
+  // Publication uses the earliest success. The API lists actions newest first.
   return rows.findLast(row => row.job.state === "succeeded") ||
     rows.findLast(row => inProgress(row.job)) || rows[0];
-}
-
-function duration(seconds) {
-  if (seconds > 0 && seconds < 1) return "<1 s";
-  const whole = Math.floor(seconds);
-  if (whole < 60) return whole + " s";
-  const minutes = Math.floor(whole / 60);
-  if (minutes < 60) return minutes + " min " + whole % 60 + " s";
-  return Math.floor(minutes / 60) + " h " + minutes % 60 + " min";
-}
-
-function showTiming(statistics) {
-  $("training-timing").hidden = !statistics;
-  if (!statistics) return;
-  for (const [id, seconds] of [["training-elapsed", statistics.elapsed_seconds],
-    ["training-queued", statistics.queued_seconds], ["training-running", statistics.running_seconds]]) {
-    const value = $(id);
-    value.parentElement.hidden = seconds == null;
-    if (seconds != null) setText(value, duration(seconds));
-  }
-}
-
-function runContext(row) {
-  return [architectureName(row.training.architecture_id, true),
-    row.trainable_parameters && parameterCountLabel(row.trainable_parameters),
-    isImported(row) ? row.training.model_version_id : datasetName(row.training.dataset_id)].filter(Boolean).join(" · ");
-}
-
-const historyDateFormatters = new Map();
-function historyDate(value) {
-  const date = new Date(value);
-  if (value == null || !Number.isFinite(date.getTime())) return "Unavailable";
-  const includeYear = date.getFullYear() !== new Date().getFullYear();
-  if (!historyDateFormatters.has(includeYear))
-    historyDateFormatters.set(includeYear, new Intl.DateTimeFormat(undefined, {
-      month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-      year: includeYear ? "numeric" : undefined,
-    }));
-  return historyDateFormatters.get(includeYear).format(date);
-}
-
-function historyEntry(row, view) {
-  const {architecture_id, dataset_id} = row.training;
-  const imported = isImported(row), model = architectureName(architecture_id, true);
-  const key = imported ? null : shortId(dataset_id);
-  return {
-    id: row.run_id, name: row.display_name || (imported ? row.training.model_version_id : model + " · " + datasetName(dataset_id)),
-    compactTitle: !imported && !row.display_name && key !== dataset_id ? {model, key} : null,
-    created: row.job.created_at, date: historyDate(row.job.created_at), state: imported ? "imported" : row.job.state,
-    archivedAt: row.archived_at, showArchiveIcon: view === "all" && Boolean(row.archived_at),
-    architecture: architectureName(architecture_id), dataset: dataset_id, parameters: row.trainable_parameters,
-    version: imported ? row.training.model_version_id : null,
-  };
-}
-
-function historyTitle(row) {
-  const heading = element("span", "", "training-run-title");
-  if (row.showArchiveIcon) heading.append($("training-archive-icon").content.cloneNode(true));
-  const title = element("strong");
-  title.dir = "auto";
-  if (row.compactTitle) {
-    title.className = "training-dataset-title";
-    title.append(row.compactTitle.model, element("span", " · Dataset ", "visually-hidden"),
-      element("span", row.compactTitle.key, "training-dataset-key"));
-  } else {
-    const [first, ...parts] = row.name.split("_");
-    title.append(first);
-    for (const part of parts) title.append("_", document.createElement("wbr"), part);
-  }
-  heading.append(title);
-  return heading;
-}
-
-function appendRunInfo(item, link, row, label) {
-  const info = element("button", "", "field-help-toggle training-run-info");
-  info.type = "button";
-  info.dataset.runInfo = row.id;
-  info.setAttribute("aria-label", "Details for " + label);
-  const icon = element("span", "i");
-  icon.setAttribute("aria-hidden", "true");
-  info.append(icon);
-  const note = element("div", "", "field-help run-info");
-  const model = element("div", "", "run-info-line");
-  model.append(element("strong", row.architecture));
-  if (row.parameters != null) {
-    model.append(" ", element("span", parameterCountLabel(row.parameters), "run-info-size"));
-  }
-  const dataset = element("div", "", "run-info-line");
-  dataset.append(element("span", row.version ? "Model version:" : "Dataset:"), " ",
-    element("span", row.version || row.dataset, "run-info-dataset"));
-  note.append(model, dataset, element("div", (row.version ? "Imported " : "Created ") + shortDate(row.created)));
-  if (row.archivedAt) note.append(element("div", "Archived " + shortDate(row.archivedAt)));
-  note.id = "run-info-" + row.id;
-  item.append(info, note);
-  bindTooltip(info, note, {trigger: link, beside: $("training-runs")});
 }
 
 // Delayed list and detail responses can predate a rename or weight deletion.
@@ -145,25 +47,24 @@ function withSavedChanges(row, known) {
 }
 
 export function createTraining({session, navigate, deletion, onPublication}) {
-  let opened = false, epoch = 0, selection = 0, listRequest = 0;
+  let opened = false, epoch = 0, selection = 0, listRequest = null;
   let offset = 0, timer = null, busy = false, pollRevision = 0;
-  let run = null, evaluation = null, activeModel, chartRead = null;
-  let verifyMetricsAfter = null;
-  let pendingDownstream = false, retryDelay = 2500, target = null, openingRun = null;
-  let renderedFacts = null;
+  let run = null, evaluation = null, activeModel;
+  let pendingDownstream = false, target = null, openingRun = null;
+  const backoff = createBackoff(pollInterval);
   let renderedEvaluations = null;
   let draftRevision = 0, submittingDraft = null, acceptedDraftRun = null;
   let editedDraft = false;
   let draftRequests = new Map();
   const submissions = createTrainingSubmissions();
-  let view = "active", listedView = null, listedOffset = 0, listedQuery = "", renderedRows = null;
+  let view = "active", listedView = null, listedOffset = 0, listedQuery = "";
   const search = createListSearch("training", () => {
     offset = 0;
     void list();
   });
   const filtersChanged = () => listedView !== view || listedQuery !== search.query;
   let listed = new Map(), preselectedRun = null;
-  const form = createTrainingForm({session, eachPage, navigate, duration, onEdit: draftEdited,
+  const form = createTrainingForm({session, eachPage, navigate, onEdit: draftEdited,
     onError: error => submissionStatus(error.message, true), preparationPath(path) {
     const url = new URL(path, location.href);
     return runPath("new", view, [], url.searchParams.get("preparation"));
@@ -172,10 +73,12 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   const names = createRunNameEditor({session, getRun: () => run, applyName});
   const metrics = createTrainingAttempts(session, createTrainingMetrics());
   const progress = createTrainingProgress(session, metrics);
+  const savedMetrics = createSavedMetrics({session, metrics, lostRunAccess});
   const benchmark = createFinalBenchmark({session, action, refresh: refreshDetail});
   let comparedIds = [];
   const archive = createRunArchive({session, apply: setArchived, renderRows,
     compare: ids => navigate(runPath("compare", view, ids))});
+  const runHistory = createTrainingHistory({archive, runPath, chooseFromHistory});
   const runsToggle = $("training-runs-toggle");
   // Keep the search field and the current row available when a resize
   // switches to the collapsible history layout.
@@ -192,9 +95,9 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     const subpath = id?.startsWith("groups/") ? id : encodeURIComponent(id);
     return "/training" + (id ? "/" + subpath : "") + (query.size ? "?" + query : "");
   }
-  const comparison = createTrainingComparison({readRun, session, runPath, duration, onStateChange: list});
+  const comparison = createTrainingComparison({readRun, session, runPath, onStateChange: list});
   const groupLink = $("training-group-link");
-  const group = $("training-group") && createTrainingGroup({readRecords, runPath, duration, onStateChange: list});
+  const group = $("training-group") && createTrainingGroup({readRecords, runPath, onStateChange: list});
   const pending = new Map();
   const isAdmin = () => session.value?.principal.role === "admin";
   const current = (stamp) => opened && stamp === epoch && isAdmin();
@@ -210,7 +113,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
 
   async function readRun(id, options) {
     const row = await readRecords(route(id), options);
-    if (row.run_id !== id) throw new Error("The service returned a different training run. Refresh to try again.");
+    if (row.run_id !== id) throw new InvalidResponse("The service returned a different training run. Refresh to try again.");
     return row;
   }
 
@@ -227,30 +130,23 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       status.scrollIntoView({block: "start"});
   }
 
-  function markCurrent(id) {
-    for (const link of $("training-runs").querySelectorAll("[data-run-id]"))
-      link.setAttribute("aria-current", link.dataset.runId === id ? "page" : "false");
-  }
-
   function deselect() {
     selection++;
     clearTimeout(timer);
     submissionStatus();
     form.close();
     names.close();
-    retryDelay = 2500;
+    backoff.reset();
     $("training-sync").hidden = true;
-    $("training-metric-error").hidden = true;
     $("training-publish").hidden = $("training-delete-weights").hidden = true;
     $("training-deletion-receipt").hidden = true;
     $("training-run-details").open = false;
-    markCurrent(null);
+    runHistory.markCurrent(null);
     run = evaluation = null;
     archive.showRun(null);
     activeModel = undefined;
     pendingDownstream = false;
-    verifyMetricsAfter = null;
-    stopCompletedMetrics();
+    savedMetrics.reset();
     progress.stop();
     metrics.reset();
     comparison.close();
@@ -263,9 +159,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     for (const id of ["training-state", "training-stage", "training-settings",
       "training-publication"]) $(id).textContent = "";
     $("training-detail-title").textContent = "Run";
-    hideMetricDownload();
     $("training-facts").replaceChildren();
-    renderedFacts = null;
     renderedEvaluations = null;
     benchmark.reset();
     $("training-external-evaluations").hidden = true;
@@ -273,7 +167,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     $("training-import-data").removeAttribute("href");
     $("training-import-data").removeAttribute("download");
     $("training-import-data").hidden = true;
-    showTiming(null);
+    $("training-timing").hidden = true;
     showTrainingActions($("training-actions"), [], session);
     showTrainingActions($("training-publications"), [], session);
   }
@@ -282,9 +176,11 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     epoch++;
     opened = false;
     target = null;
+    listRequest?.abort();
+    listRequest = null;
     listed.clear();
     preselectedRun = null;
-    listedView = renderedRows = null;
+    listedView = null;
     listedQuery = "";
     search.reset({keepQuery: true});
     archive.reset();
@@ -292,7 +188,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     deselect();
     $("training").hidden = true;
     $("training-config").hidden = true;
-    $("training-runs").replaceChildren();
+    runHistory.clear();
     $("training-runs").setAttribute("aria-busy", "false");
     markStale($("training-runs"), false);
     message();
@@ -314,55 +210,15 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     if (current(stamp)) message(error.message, true);
   }
 
-  function renderRows(reuse = false) {
-    const focused = document.activeElement?.dataset;
-    const page = [...listed.values()];
-    const rows = page.map(row => historyEntry(row, listedView));
-    archive.showPage(page, filtersChanged());
-    const content = JSON.stringify([archive.selecting, rows]);
-    if (reuse && renderedRows === content) return;
-    renderedRows = content;
-    $("training-runs").replaceChildren(...rows.map(row => {
-      const item = document.createElement("li");
-      const link = element("a", "", "button quiet training-run-link");
-      link.href = runPath(row.id);
-      link.dataset.workspaceLink = "";
-      link.dataset.runId = row.id;
-      link.setAttribute("aria-current", row.id === target ? "page" : "false");
-      const time = element("time", row.date);
-      time.dateTime = row.created;
-      const namesakes = rows.filter(other => other !== row && other.name === row.name);
-      const sameTime = namesakes.filter(other => other.date === row.date);
-      link.append(historyTitle(row));
-      const state = element("span", row.state === "imported" ? "Imported" : analysisStateLabel(row.state));
-      state.dataset.state = row.state;
-      const meta = element("span", "", "training-run-meta");
-      meta.append(time, state);
-      const suffix = sameTime.length ? "#" + shortRecordId(row.id, sameTime.map(other => other.id)) : "";
-      if (suffix) meta.append(element("span", suffix, "training-run-id"));
-      link.append(meta);
-      link.addEventListener("click", event => {
-        if (row.id === target && isPlainLinkClick(event)) {
-          event.preventDefault();
-          chooseFromHistory(row.id);
-        }
-      });
-      const label = [row.name, namesakes.length ? row.date : "", suffix].filter(Boolean).join(" ");
-      const check = archive.checkbox(listed.get(row.id), label);
-      if (check) item.append(check);
-      item.append(link);
-      appendRunInfo(item, link, row, label);
-      return item;
-    }));
-    if (focused?.runId || focused?.selectRun || focused?.runInfo)
-      for (const control of $("training-runs").querySelectorAll("a, button, input"))
-        if ((focused.runId && control.dataset.runId === focused.runId) ||
-            (focused.selectRun && control.dataset.selectRun === focused.selectRun) ||
-            (focused.runInfo && control.dataset.runInfo === focused.runInfo)) control.focus({preventScroll: true});
+  function renderRows() {
+    archive.showPage([...listed.values()], filtersChanged());
+    runHistory.render(listed, listedView, target);
   }
 
   async function list(preselect = false, {fallback = Math.max(0, offset - pageSize), fromPager = false} = {}) {
-    const stamp = epoch, request = ++listRequest;
+    listRequest?.abort();
+    const stamp = epoch, request = new AbortController();
+    listRequest = request;
     const valid = () => current(stamp) && request === listRequest;
     const history = $("training-runs"), empty = $("training-empty");
     const prev = $("training-prev"), next = $("training-next");
@@ -380,7 +236,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     let page;
     try {
       page = await readRecords(api + "training-runs?archive=" + view +
-        "&limit=" + (pageSize + 1) + "&offset=" + offset + search.parameter);
+        "&limit=" + (pageSize + 1) + "&offset=" + offset + search.parameter, {signal: request.signal});
       if (!validPage(page, pageSize + 1, offset, "run_id") ||
           page.items.some(row => !uuid.test(row.run_id) || row.job?.kind !== "training" || !row.training))
         throw new Error("The service returned an inconsistent run history page. Refresh to try again.");
@@ -411,7 +267,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     listedQuery = search.query;
     listed = new Map(rows.map(row => [row.run_id, row]));
     markStale(history, false);
-    renderRows(true);
+    renderRows();
     history.setAttribute("aria-busy", "false");
     if (run && listed.has(run.run_id)) {
       const item = listed.get(run.run_id);
@@ -513,19 +369,8 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   }
 
   function showTitle() {
-    const context = runContext(run);
-    const title = run.display_name || context;
-    setText($("training-detail-title"), title);
+    const title = showRunTitle(run);
     if (opened && target === run.run_id) document.title = title + " · Training · Regimex";
-    const caption = $("training-created");
-    const prefix = run.display_name ? context : "";
-    const date = (isImported(run) ? "Imported " : "Created ") + shortDate(run.job.created_at);
-    if (caption.lastElementChild?.dateTime !== run.job.created_at || caption.textContent !== prefix + date) {
-      const created = element("time", date);
-      created.dateTime = run.job.created_at;
-      caption.replaceChildren(prefix, created);
-    }
-    $("training-archived").hidden = !run.archived_at;
     archive.showRun(run);
   }
 
@@ -573,7 +418,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     if (target?.startsWith("groups/")) return group?.refresh();
     if (run) {
       // Check for new evidence on return, but let a pending history finish.
-      if (forceMetrics || chartRead?.done) stopCompletedMetrics();
+      savedMetrics.invalidate(forceMetrics);
       return refresh(selection);
     }
     if (target && target !== "new") {
@@ -600,52 +445,17 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     return saved;
   }
 
-  function facts() {
+  function showRun() {
     const spec = run.training;
     if (groupLink) groupLink.hidden = !spec.group;
     if (spec.group && groupLink) {
       groupLink.href = runPath(groupPath(spec.group.group_id));
       setText(groupLink, "View group · Run " + spec.group.position + " of " + spec.group.size);
     }
-    $("training-selection-protocol").hidden = !spec.selection_protocol || run.job.state === "succeeded";
-    const stats = run.statistics;
     showTitle();
-    const imported = isImported(run);
-    setText($("training-actions-title"), imported ? "Default model" : "Model evaluation");
-    $("training-validation-results").hidden = imported;
+    showRunDetails(run);
     if (run.weights_deletion_id) showRemovedWeights();
-    setText($("training-state"), imported ? "Imported" : analysisStateLabel(run.job.state));
-    $("training-state").dataset.state = imported ? "imported" : run.job.state;
-    $("training-copy-run").hidden = imported;
-    setText($("training-details-label"), imported ? "Bundle, weights and settings" : "Run details and settings");
-    showTiming(imported ? null : stats);
-    const entries = imported ? importedFacts(run) : [["Run", run.run_id], ["Dataset", spec.dataset_id],
-      ["Analysis profile", spec.analysis_profile_id],
-      ["Selection benchmark", spec.benchmark_selection_id], ["Model version", spec.model_version_id],
-      ...versionFacts([run])];
-    entries.unshift([imported ? "Imported via" : "Started via", launchSourceLabel(run.job.launch_source)]);
-    if (!imported && run.job.attempt > 0) entries.push(["Attempts", String(run.job.attempt)]);
-    if (stats?.restored_steps) {
-      const step = spec.policy?.budget === "updates" ? "update" : "epoch";
-      entries.push(["Restored progress", `${stats.restored_steps.toLocaleString()} ${step}${stats.restored_steps === 1 ? "" : "s"}`]);
-    }
-    if (stats?.fit_seconds != null)
-      entries.push([stats.restored_steps ? "Final attempt fit time" : "Model fit time", duration(stats.fit_seconds)]);
-    if (stats?.train_rows != null) entries.push(["Training rows", stats.train_rows.toLocaleString()]);
-    if (stats?.validation_rows != null) entries.push(["Validation rows", stats.validation_rows.toLocaleString()]);
-    if (predictionLabel(stats))
-      entries.push(["Prediction per 1,000 validation steps", predictionLabel(stats)]);
-    const warm = !imported && warmPredictionLabel(stats);
-    if (warm) entries.push(["Warm inference", warm]);
-    if (stats?.peak_rss_bytes) entries.push(["Peak worker memory", peakMemory(stats)]);
-    if (run.archived_at) entries.push(["Archived", shortDate(run.archived_at)]);
-    const content = JSON.stringify(entries);
-    if (content !== renderedFacts) {
-      $("training-facts").replaceChildren(...entries.flatMap(([key, value]) => [element("dt", key), element("dd", value || "—")]));
-      renderedFacts = content;
-    }
-    setText($("training-settings"), run.configuration || "");
-    $("training-settings").hidden = !run.configuration;
+    const imported = isImported(run);
     const record = $("training-import-data");
     record.hidden = !imported;
     if (imported) {
@@ -660,20 +470,6 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       $("training-external-evaluations").hidden = !results.length && !latency;
       renderedEvaluations = currentResults;
     }
-    const stages = {
-      starting: "Preparing training.", loading: "Loading training data.",
-      "administrative-computation": "Training the model.", committing: "Saving the model and metrics.",
-    };
-    let status = run.job.failure?.message || "";
-    if (run.job.state === "cancel_requested") status = "Cancellation requested.";
-    else if (run.job.state === "queued") status = queuedStageLabel(run.job.stage, "Waiting for a worker") + ".";
-    else if (run.job.state === "running") {
-      status = stages[run.job.stage] || "Training the model.";
-      if (run.job.attempt > 1) status += " Attempt " + run.job.attempt + " of " + run.job.max_attempts + ".";
-    }
-    if ($("training-stage").textContent !== status) $("training-stage").textContent = status;
-    $("training-stage").hidden = !status;
-    $("training-cancel").hidden = !["running", "queued"].includes(run.job.state);
     $("training-cancel").disabled = busy;
     $("training-detail").hidden = false;
   }
@@ -684,10 +480,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     const rows = await eachPage(path, valid);
     if (!valid()) return false;
     // The run and its actions have confirmed access. A slow benchmark is independent.
-    if (verifyMetricsAfter !== null && pollRevision > verifyMetricsAfter) {
-      verifyMetricsAfter = null;
-      chartRead?.resume?.();
-    }
+    savedMetrics.confirmAccess(pollRevision);
     const attempts = rows.filter(row => row.job.kind === "evaluation");
     const validation = currentEvaluation(attempts.filter(row => !row.final_benchmark_id));
     const final = currentEvaluation(attempts.filter(row => row.final_benchmark_id &&
@@ -760,87 +553,12 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     void list();
   }
 
-  function hideMetricDownload() {
-    const link = $("training-metric-data");
-    link.removeAttribute("href");
-    link.removeAttribute("download");
-    link.hidden = true;
-  }
-
-  function stopCompletedMetrics() {
-    if (!chartRead) return;
-    clearTimeout(chartRead.timer);
-    chartRead.request.abort();
-    chartRead.resume?.();
-    chartRead = null;
-  }
-
-  // Hold a late response even during the short delay before the return refresh.
+  // Hold a late chart response until the return refresh confirms access.
   function pauseCompletedMetrics() {
-    if (run) verifyMetricsAfter = pollRevision;
+    if (run) savedMetrics.pause(pollRevision);
   }
   window.addEventListener("focus", pauseCompletedMetrics);
   document.addEventListener("visibilitychange", pauseCompletedMetrics);
-
-  // A verified history can take longer than several evaluation or publication polls.
-  // Keep one read (including retries) for this selection until an explicit refresh.
-  function completedMetrics(stamp) {
-    const id = run.run_id, model = run.training.model_version_id;
-    if (chartRead?.id === id && chartRead.model === model) return;
-    stopCompletedMetrics();
-    const account = session.epoch, path = route(id) + "/metrics";
-    const state = {id, model, request: new AbortController(), timer: null, done: false, resume: null};
-    chartRead = state;
-    const valid = () => chartRead === state && selected(stamp) && session.epoch === account &&
-      run?.run_id === id && run.job.state === "succeeded" &&
-      run.training.model_version_id === model;
-    let delay = 2500;
-
-    async function waitForAccess() {
-      while (valid() && (document.hidden || verifyMetricsAfter !== null))
-        await new Promise(resolve => { state.resume = resolve; });
-    }
-
-    async function load() {
-      // Fetch alongside the actions, but do not start a background retry while away.
-      if (state.timer !== null) await waitForAccess();
-      if (!valid()) return;
-      try {
-        const result = await session.json(path, {signal: state.request.signal});
-        await waitForAccess();
-        if (!valid()) return;
-        if (result.model_version_id != null && result.model_version_id !== model)
-          throw new Error("The returned training metrics belong to a different model. Refresh this run.");
-        const policy = isImported(run) ? run.training.configuration?.training_policy : run.training.policy;
-        metrics.show(result.history, result, policy, run.training.architecture_id);
-        const link = $("training-metric-data");
-        link.href = path;
-        link.download = "training-" + id + "-metrics.json";
-        link.hidden = false;
-        $("training-metric-error").hidden = true;
-        state.done = true;
-      } catch (error) {
-        if (!valid()) return;
-        if (error.status === 403) return lostRunAccess(error);
-        await waitForAccess();
-        if (!valid()) return;
-        // An older run can outlive its metrics. Keep the rest of the run usable.
-        if (error.status === 404) {
-          metrics.clear();
-          hideMetricDownload();
-        }
-        const retry = isTransientRequestError(error);
-        state.done = !retry;
-        const detail = retry ? automaticRetryMessage(error) : error.message;
-        message("Could not load training metrics. " + detail, !retry, $("training-metric-error"));
-        if (retry) {
-          state.timer = setTimeout(load, Math.max(delay, error.retryAfter || 0));
-          delay = Math.min(delay * 2, 30000);
-        }
-      }
-    }
-    void load();
-  }
 
   function handleRunReadError(error, retry) {
     if (!isTransientRequestError(error)) {
@@ -850,8 +568,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     }
     $("training-sync").textContent = automaticRetryMessage(error);
     $("training-sync").hidden = false;
-    timer = setTimeout(retry, Math.max(retryDelay, error.retryAfter || 0));
-    retryDelay = Math.min(retryDelay * 2, 30000);
+    timer = setTimeout(retry, backoff.next(error));
   }
 
   async function refresh(stamp, fetchRun = true) {
@@ -867,7 +584,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
         if (next.name_revision > run.name_revision) applyName(run.run_id, next.display_name, next.name_revision);
         run = withSavedChanges(next, run);
       }
-      facts();
+      showRun();
       if (run.job.state !== before) void list();
       let waiting = inProgress(run.job);
       metrics.follow(route(run.run_id) + "/attempts", run.job, run.training.policy);
@@ -879,13 +596,13 @@ export function createTraining({session, navigate, deletion, onPublication}) {
         if (run.job.state !== "succeeded") metrics.clear();
       }
       if (run.job.state === "succeeded") {
-        completedMetrics(stamp);
+        savedMetrics.read(route(run.run_id) + "/metrics", run);
         waiting = await downstream(valid);
-      } else stopCompletedMetrics();
+      } else savedMetrics.reset();
       if (!valid()) return;
       $("training-sync").hidden = true;
-      retryDelay = 2500;
-      if (waiting) timer = setTimeout(() => refresh(stamp), 2500);
+      backoff.reset();
+      if (waiting) timer = setTimeout(() => refresh(stamp), pollInterval);
     } catch (error) {
       if (!valid()) return;
       if (error.status === 403 || error.status === 404) return lostRunAccess(error);
@@ -917,9 +634,6 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     if (entering || viewChanged) {
       view = filter;
       updateNewRunLink();
-      // The same rows can remain mounted when switching between Current and All.
-      for (const link of $("training-runs").querySelectorAll("[data-run-id]"))
-        link.href = runPath(link.dataset.runId);
       $("training-history-view").value = view;
       offset = 0;
       archive.reset();
@@ -955,7 +669,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       if (!group) return window.location.assign(runPath(id));
       return group.show(id.slice(7));
     }
-    markCurrent(id);
+    runHistory.markCurrent(id);
     return loadRun(id, selection, listed.get(id), !filterFocused);
   }
 
@@ -971,15 +685,15 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       const row = cached || await readRun(id);
       if (!selected(stamp)) return;
       $("training-sync").hidden = true;
-      retryDelay = 2500;
+      backoff.reset();
       const entry = listed.get(id);
       run = withSavedChanges(row, entry);
       if (entry && row.name_revision > entry.name_revision) {
         listed.set(id, withSavedChanges(entry, row));
-        renderRows(true);
+        renderRows();
       }
       const recheckRun = Boolean(cached && cached !== preselectedRun && finished(row.job));
-      if (recheckRun) facts();
+      if (recheckRun) showRun();
       void refresh(stamp, recheckRun);
       if (opening.previousFocus && document.activeElement === opening.previousFocus)
         $("training-detail-title").focus();
@@ -1174,7 +888,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       throw new Error("The service did not confirm the cancellation state for this run. Refresh its status.");
     if (selected(stamp)) {
       run = {...run, job};
-      facts();
+      showRun();
       void list();
     }
   }));

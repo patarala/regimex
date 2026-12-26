@@ -4,28 +4,6 @@ export function matchCount(count) {
   return count === 1 ? "1 match" : count + " matches";
 }
 
-export function validPage(page, limit, offset, id) {
-  const rows = page?.items;
-  if (!Array.isArray(rows) || rows.length > limit ||
-      (page.limit != null && page.limit !== limit) ||
-      (page.offset != null && page.offset !== offset)) return false;
-  const seen = new Set();
-  for (const row of rows) {
-    const key = row?.[id];
-    if (typeof key !== "string" || !key || seen.has(key)) return false;
-    seen.add(key);
-  }
-  return true;
-}
-
-// Keep the layout steady during a filter change. The old links should no
-// longer be discoverable or actionable while the next page is loading.
-export function markStale(list, stale) {
-  list.inert = stale;
-  if (stale) list.setAttribute("aria-hidden", "true");
-  else list.removeAttribute("aria-hidden");
-}
-
 // Typing waits for a pause. Enter, Escape and the browser's clear button
 // take effect immediately, including when a previous search is pending.
 export function bindSearch({form, input, edit, submit}) {

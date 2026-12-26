@@ -46,6 +46,10 @@ def test_timing_updates_preserve_selected_settings_and_freeze_at_completion(brow
         )
         assert selected and page.evaluate("getSelection().toString()") == selected
 
+        facts = page.locator("#training-facts")
+        run_id = facts.get_by_text("Run", exact=True).locator("+ dd")
+        run_id.evaluate("(node) => getSelection().selectAllChildren(node)")
+        assert page.evaluate("getSelection().toString()") == RUN_ID
         api.run["job"]["state"] = "succeeded"
         api.run["output"] = {
             "versions": {
@@ -74,7 +78,7 @@ def test_timing_updates_preserve_selected_settings_and_freeze_at_completion(brow
         page.clock.fast_forward(TRAINING_POLL_MS)
         expect(page.locator("#training-elapsed")).to_have_text("1 min 8 s")
         expect(page.locator("#training-queued")).to_have_text("59 s")
-        facts = page.locator("#training-facts")
+        assert page.evaluate("getSelection().toString()") == RUN_ID
         for label, value in [
             ("Feature set", "temporal/1.0"),
             ("Label policy", "exchange-and-drift/2.5"),

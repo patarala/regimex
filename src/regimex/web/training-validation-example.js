@@ -1,5 +1,5 @@
 import {element} from "./ui.js";
-import {svgNode} from "./training-elements.js";
+import {svgNode} from "./elements.js";
 
 const labels = {
   growth: "Growth", decline: "Decline", sideways: "Sideways",

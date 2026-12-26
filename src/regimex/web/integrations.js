@@ -1,6 +1,7 @@
 import {$, element, isPlainLinkClick} from "./ui.js";
 import {clearStorage, renderStorage, storageError} from "./storage.js";
-import {createListSearch, markStale, validPage} from "./list-search.js";
+import {createListSearch} from "./list-search.js";
+import {markStale, validPage} from "./list-page.js";
 
 const ROOT = "/api/v1/admin/integrations";
 const PAGE_SIZE = 20;

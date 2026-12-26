@@ -58,7 +58,7 @@ function decoderField(id, help) {
   return field;
 }
 
-export function createTrainingForm({session, eachPage, navigate, preparationPath, onEdit, onError, duration}) {
+export function createTrainingForm({session, eachPage, navigate, preparationPath, onEdit, onError}) {
   let generation = 0, busy = false, architectures = new Map(), draft = null;
   let currentArchitecture = null;
   let sourceConfiguration = null;
@@ -100,7 +100,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
   });
   const requestBody = variants?.payload ?? payload;
   const estimateButton = $("training-estimate");
-  const estimate = estimateButton && createFitEstimate({session, duration, body: requestBody, onError});
+  const estimate = estimateButton && createFitEstimate({session, body: requestBody, onError});
   const catalog = {session, eachPage};
   const datasetField = $("training-dataset").parentElement;
   const profileField = decoderField("training-profile",

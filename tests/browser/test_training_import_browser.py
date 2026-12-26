@@ -94,6 +94,7 @@ def test_imported_model_keeps_its_evidence_and_existing_run_controls(browser: An
         f"**/training-runs/{IMPORTED}/metrics",
         lambda route: route.fulfill(
             json={
+                "model_version_id": "forest-v1",
                 "validation_segment_macro_f1": 0.66,
                 "selected_seed": 11,
                 "history": {"fits": [{"seed": 11, "validation_segment_macro_f1": 0.66}]},
@@ -185,7 +186,10 @@ def test_set_imported_model_as_default_requires_confirmation_and_tracks_publicat
     requests: list[dict[str, Any]] = []
     page = browser.new_page()
     page.route(ORIGIN + "/**", api.dispatch)
-    page.route(f"**/training-runs/{IMPORTED}/metrics", lambda r: r.fulfill(json=api.metrics))
+    page.route(
+        f"**/training-runs/{IMPORTED}/metrics",
+        lambda r: r.fulfill(json={**api.metrics, "model_version_id": "forest-v1"}),
+    )
     page.route(
         f"**/training-runs/{IMPORTED}/actions?*", lambda r: r.fulfill(json={"items": actions})
     )
@@ -337,7 +341,9 @@ def test_direction_scores_follow_the_run_and_show_only_measured_splits(browser: 
     page.route(ORIGIN + "/**", api.dispatch)
     page.route(
         f"**/training-runs/{IMPORTED}/metrics",
-        lambda route: route.fulfill(json={**api.metrics, "direction_quality": report}),
+        lambda route: route.fulfill(
+            json={**api.metrics, "model_version_id": "forest-v1", "direction_quality": report}
+        ),
     )
     try:
         page.goto(f"{ORIGIN}/training/{IMPORTED}")

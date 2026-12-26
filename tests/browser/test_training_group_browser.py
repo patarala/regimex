@@ -37,6 +37,7 @@ def saved_rows(
         }
         rows.append(row)
     api.run, api.runs = rows[0], rows
+    api.metrics["model_version_id"] = api.run["training"]["model_version_id"]
     return rows
 
 

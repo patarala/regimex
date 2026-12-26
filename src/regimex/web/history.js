@@ -1,6 +1,7 @@
 import {$, notice} from "./ui.js";
 import {createExperimentHistory, validHistoryAnalysis} from "./experiment-history.js";
-import {bindSearch, matchCount, validPage} from "./list-search.js";
+import {bindSearch, matchCount} from "./list-search.js";
+import {validPage} from "./list-page.js";
 
 const HISTORY_PAGE_SIZE = 20;
 

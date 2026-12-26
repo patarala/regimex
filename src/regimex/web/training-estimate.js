@@ -1,6 +1,7 @@
 import {$, element} from "./ui.js";
+import {duration} from "./training-performance.js";
 
-function estimateText(estimate, duration) {
+function estimateText(estimate) {
   const count = estimate.matching_runs;
   if (count === 1) return "One matching fit took " + duration(estimate.median_seconds) + ".";
   const range = [estimate.minimum_seconds, estimate.maximum_seconds].map(duration);
@@ -8,7 +9,7 @@ function estimateText(estimate, duration) {
     (range[0] === range[1] ? "." : " (" + range.join("–") + ").");
 }
 
-function estimateRows({api_build_id, items, other_worker_builds = {}}, count, duration) {
+function estimateRows({api_build_id, items, other_worker_builds = {}}, count) {
   const builds = [[api_build_id, items], ...Object.entries(other_worker_builds)];
   if (builds.some(([, rows]) => !Array.isArray(rows) || rows.length !== count))
     throw new Error("The service returned an incomplete estimate.");
@@ -17,7 +18,7 @@ function estimateRows({api_build_id, items, other_worker_builds = {}}, count, du
     const matches = builds.filter(([, group]) => group[index].matching_runs);
     if (!matches.length) return element("p", prefix + "No matching completed runs.");
     const lines = matches.map(([build, group]) => element("p", prefix +
-      (build ? "Worker build " + build + " · " : "") + estimateText(group[index], duration)));
+      (build ? "Worker build " + build + " · " : "") + estimateText(group[index])));
     if (lines.length <= 2) return lines;
     const more = element("details");
     more.append(element("summary", prefix + "More worker builds (" + (lines.length - 2) + ")"),
@@ -31,7 +32,7 @@ function estimateRows({api_build_id, items, other_worker_builds = {}}, count, du
   return rows;
 }
 
-export function createFitEstimate({session, duration, body, onError}) {
+export function createFitEstimate({session, body, onError}) {
   const button = $("training-estimate"), result = $("training-estimate-result");
   let active = null, locked = false;
   function reset() {
@@ -59,7 +60,7 @@ export function createFitEstimate({session, duration, body, onError}) {
         method: "POST", body: request, signal: controller.signal,
       });
       if (active !== controller) return;
-      result.replaceChildren(...estimateRows(estimates, runs?.length ?? 1, duration));
+      result.replaceChildren(...estimateRows(estimates, runs?.length ?? 1));
     } catch (error) {
       if (active === controller) {
         result.classList.add("error");

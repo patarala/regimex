@@ -1,7 +1,7 @@
 import {analysisStateLabel, isPlainLinkClick, notice, shortDate} from "./ui.js";
 import {displayName} from "./display-name.js";
 import {setNameSaving} from "./name-editor.js";
-import {validPage} from "./list-search.js";
+import {validPage} from "./list-page.js";
 import {shortRecordId} from "./record-id.js";
 
 const PAGE_SIZE = 20;

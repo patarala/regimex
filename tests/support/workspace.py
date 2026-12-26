@@ -116,6 +116,7 @@ class TrainingAPI:
         self.role = role
         self.benchmarks = {"development": ["selection-v1"]}
         self.metrics: dict[str, Any] = {
+            "model_version_id": CANDIDATE,
             "selected_seed": 23,
             "validation_segment_macro_f1": 0.72,
             "history": {

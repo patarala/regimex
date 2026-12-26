@@ -216,9 +216,9 @@ def test_filter_preserves_unfinished_run_json_on_a_phone(browser: Any) -> None:
         page.close()
 
 
-@pytest.mark.parametrize("stale_status", [200, 503])
+@pytest.mark.parametrize("stale_status", [None, 200, 503], ids=["abort", "late-page", "late-error"])
 def test_a_slower_filter_keeps_old_rows_until_the_latest_view_loads(
-    browser: Any, stale_status: int
+    browser: Any, stale_status: int | None
 ) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
@@ -233,6 +233,11 @@ def test_a_slower_filter_keeps_old_rows_until_the_latest_view_loads(
     pending: list[Any] = []
     try:
         page.clock.install()
+        if stale_status is not None:
+            # Exercise the race when the transport has already committed the response.
+            page.add_init_script("""const send = window.fetch;
+                window.fetch = (url, options) => send(url, String(url).includes('archive=archived&')
+                    ? {...options, signal: undefined} : options);""")
         page.goto(f"{ORIGIN}/training/{RUN_ID}")
         history = page.locator("#training-runs")
         current = history.get_by_text("Current trial", exact=True)
@@ -250,15 +255,20 @@ def test_a_slower_filter_keeps_old_rows_until_the_latest_view_loads(
         api.progress_rows.append({"seed": 11, "epoch": 2, "training_loss": 0.4})
         page.clock.fast_forward(3000)
         expect(chart.locator("desc")).to_contain_text("Epoch 2: 0.4")
-        view.select_option("all")
+        if stale_status is None:
+            with page.expect_event("requestfailed", lambda req: "archive=archived&" in req.url):
+                view.select_option("all")
+        else:
+            view.select_option("all")
         expect(history.get_by_text("Older trial", exact=True)).to_be_visible()
         expect(history).to_have_attribute("aria-busy", "false")
-        with page.expect_request_finished(lambda request: "archive=archived&" in request.url):
-            route = pending.pop()
-            if stale_status == 200:
-                api.dispatch(route)
-            else:
-                route.fulfill(status=503, json={"error": {"message": "Archive unavailable."}})
+        if stale_status is not None:
+            with page.expect_request_finished(lambda request: "archive=archived&" in request.url):
+                route = pending.pop()
+                if stale_status == 200:
+                    api.dispatch(route)
+                else:
+                    route.fulfill(status=503, json={"error": {"message": "Archive unavailable."}})
         expect(history.locator("li")).to_have_count(2)
         expect(view).to_have_value("all")
         expect(page.locator("#training-notice")).not_to_contain_text("Archive unavailable.")

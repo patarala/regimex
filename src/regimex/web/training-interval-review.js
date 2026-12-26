@@ -1,6 +1,6 @@
 import {element, option} from "./ui.js";
 import {validationFigure} from "./training-validation-example.js";
-import {setText} from "./training-elements.js";
+import {setText} from "./elements.js";
 
 const reasons = {
   split: "Split across predictions", merged: "Merged with another interval",

@@ -24,14 +24,19 @@ export function launchSourceLabel(source) {
   }
 }
 
-let dateFormatter;
-export function shortDate(value) {
+const dateFormatters = new Map();
+export function shortDate(value, {compact = false} = {}) {
   if (value == null || value === "") return "Unavailable";
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return "Unavailable";
-  dateFormatter ??= new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "short"});
+  const includeYear = !compact || date.getFullYear() !== new Date().getFullYear();
+  if (!dateFormatters.has(includeYear)) {
+    const options = includeYear ? {dateStyle: "medium", timeStyle: "short"}
+      : {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"};
+    dateFormatters.set(includeYear, new Intl.DateTimeFormat(undefined, options));
+  }
   // Keep the day period with the time in locales that use a 12-hour clock.
-  const parts = dateFormatter.formatToParts(date);
+  const parts = dateFormatters.get(includeYear).formatToParts(date);
   return parts.map(({type, value}, index) => {
     if (type !== "literal") return value;
     const before = parts[index - 1]?.type, after = parts[index + 1]?.type;

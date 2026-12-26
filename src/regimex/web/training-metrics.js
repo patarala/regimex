@@ -1,5 +1,5 @@
 import {$, element, option} from "./ui.js";
-import {svgNode} from "./training-elements.js";
+import {svgNode} from "./elements.js";
 import {repeatLabel, repeatSummary} from "./training-repeats.js";
 
 const decimal = new Intl.NumberFormat(undefined, {maximumSignificantDigits: 5});

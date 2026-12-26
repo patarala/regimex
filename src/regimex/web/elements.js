@@ -5,6 +5,10 @@ export function svgNode(tag, attrs, text = "") {
   return element;
 }
 
+export function setAttribute(node, name, value) {
+  if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+}
+
 export function setText(node, value) {
   if (node.textContent !== value) node.textContent = value;
 }

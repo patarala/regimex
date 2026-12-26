@@ -9,6 +9,30 @@ from support.browser import browser as browser
 from support.workspace import ORIGIN, RUN_ID, TrainingAPI, completed_run
 
 
+def test_refresh_of_a_neighbour_does_not_interrupt_a_run_click(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    neighbour = completed_run(str(UUID(int=81)), "training")
+    neighbour["job"]["state"] = "running"
+    api.runs = [api.run, neighbour]
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    try:
+        page.goto(ORIGIN + "/training/new")
+        links = page.locator("#training-runs a")
+        expect(links.last).to_contain_text("Running")
+        links.first.hover()
+        page.mouse.down()
+        neighbour["job"]["state"] = "succeeded"
+        with page.expect_response("**/api/v1/training-runs?*"):
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(links.last).to_contain_text("Complete")
+        page.mouse.up()
+        expect(page).to_have_url(ORIGIN + "/training/" + RUN_ID)
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize("width", [821, 1280])
 def test_preview_keeps_wheel_and_clicks_on_the_run_list(browser: Any, width: int) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
