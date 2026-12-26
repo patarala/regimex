@@ -73,6 +73,7 @@ def _write_direction_assets(target: Path, payload: Mapping[str, object]) -> None
     )
     script = report_assets(
         "report-theme.js",
+        "report-time.js",
         "plot-colors.js",
         "instrument-timeline.js",
         "trend-pauses.js",

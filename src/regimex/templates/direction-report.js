@@ -70,17 +70,13 @@
   if (predicted) {
     $("pause-control").hidden = false;
     const summary = report.summary;
-    $("eyebrow").textContent = "Regimex / Snapshot analysis";
-    $("purpose").textContent = "Model predictions";
     $("dataset-counts").textContent =
       countLabel(summary.experiment_count, "experiment") + " · " +
       fmt(summary.totals.instrument_sequences, 0) + " instrument series";
   } else {
     $("dataset-counts").textContent =
       countLabel(experiments.size, "experiment") + " · " + fmt(samples.length, 0) + " instrument series";
-    $("eyebrow").textContent = "Regimex / Independent review";
-    $("title").textContent = "Review the price history";
-    $("purpose").textContent = "Observations for human annotation";
+    $("title").textContent = "Price history for annotation";
     $("reference-instructions").hidden = false;
   }
   function selectInstruments(instrumentId) {
@@ -243,9 +239,7 @@
       countLabel(steps.length, "step") + " · price: " + current.quote_asset + " / " +
       current.base_asset + " · volume: " + current.base_asset + " per step";
     const grid = current.time_grid;
-    $("time-guide").textContent =
-      "Step width: " + grid.bin_width + " " + grid.unit +
-      " · history [" + grid.origin + ", " + grid.completed_horizon + ")";
+    $("time-guide").textContent = timeGridSummary(grid);
     const provenance = [["Input SHA-256", blind ? report.experiment_hash : sources.get(current.experiment_id).export_sha256]];
     if (!blind) {
       const source = current.source;

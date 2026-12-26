@@ -1,5 +1,6 @@
 "use strict";
 
+if (window.parent !== window) document.documentElement.dataset.embedded = "";
 const reportMedia = matchMedia("(prefers-color-scheme: dark)");
 
 function reportIsDark() {

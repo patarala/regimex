@@ -1,13 +1,16 @@
 :root {
   color-scheme: light dark;
+  font: 14px/1.5 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, "Ubuntu Sans", sans-serif;
+  font-synthesis: none;
+  accent-color: var(--accent);
   --paper: light-dark(#fff, #1a1a1c);
   --surface: light-dark(#f4f5f6, #242426);
   --ink: light-dark(#20252c, #ebebed);
   --muted: light-dark(#626a75, #b5b5bb);
   --line: light-dark(#d9dde2, #444448);
   --field-border: light-dark(#7c8794, #919198);
-  --accent: light-dark(#285b91, #98c6f2);
-  --hover: light-dark(#edf4fc, #303033);
+  --accent: light-dark(#234fa7, #a9c5ff);
+  --hover: light-dark(#f0f1f3, #303035);
   --error: light-dark(#903a35, #ffa69e);
   --error-surface: light-dark(#fff2ee, #362723);
   color: var(--ink);
@@ -15,13 +18,162 @@
 }
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
+
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+body {
+  margin: 0;
+}
+main {
+  max-width: 1260px;
+  margin: auto;
+  padding: clamp(14px, 3vw, 32px);
+}
+header, section {
+  min-width: 0;
+}
+header, section:not(:last-child) {
+  margin-bottom: 24px;
+}
+header {
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+h1, h2 {
+  margin: 0;
+  line-height: 1.3;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+h1 {
+  font-size: clamp(21px, 2.2vw, 25px);
+}
+h2 {
+  margin-bottom: 14px;
+  font-size: 18px;
+}
+.report-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.report-brand, .muted, .small {
+  color: var(--muted);
+  font-size: 13px;
+}
+.dataset-counts {
+  margin: 6px 0 0;
+}
+::selection {
+  color: var(--paper);
+  background: var(--accent);
+}
+summary {
+  width: fit-content;
+  max-width: 100%;
+  cursor: pointer;
+  line-height: 1.8;
+}
+button, select, input, .download {
+  font: inherit;
+  color: inherit;
+}
+button, select, input[type="number"], .download {
+  max-width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--field-border);
+  border-radius: 6px;
+  background: var(--paper);
+  font-size: 14px;
+}
+button:enabled, .download {
+  cursor: pointer;
+}
+.download {
+  display: inline-block;
+  text-decoration: none;
+}
+button:enabled:hover, .download:hover {
+  background: var(--hover);
+}
+button:disabled {
+  color: var(--muted);
+  background: var(--surface);
+  border-color: var(--line);
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.table-scroll, .table-wrap, .chart-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+th, td {
+  padding: 9px 11px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+th {
+  background: var(--surface);
+  font-weight: 600;
+}
+.provenance {
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+.provenance h2 {
+  font-size: inherit;
+  margin-bottom: 8px;
+}
+.provenance dl {
+  display: grid;
+  grid-template-columns: minmax(95px, 140px) minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.provenance dd {
+  margin: 0;
+}
+@media (max-width: 600px) {
+  .provenance dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .provenance dd {
+    margin-bottom: 6px;
+  }
+}
+@media screen {
+  :root[data-embedded] main {
+    padding: 16px;
+  }
+  :root[data-embedded] .report-brand {
+    display: none;
+  }
+}
 #pause-details,
 #pause-empty {
   margin: 4px 0 16px;
-}
-#pause-details summary {
-  width: fit-content;
-  cursor: pointer;
 }
 #pause-list {
   margin: 6px 0;

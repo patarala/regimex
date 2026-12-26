@@ -13,6 +13,8 @@
   const differenceY = 328;
   const grid = data.time_grid;
   const axis = reportTimeAxis(grid, data.last_bin_fraction);
+  const axisTitle = axis.relative || axis.unit === "simulation_step"
+    ? timeUnitLabel(axis.unit) : `Time (${axis.unit})`;
   const count = grid.step_count;
   const states = {
     growth: {label: "Growth", symbol: "↑", fill: "light-dark(#d6eadc, #244c39)"},
@@ -239,7 +241,7 @@
     const priceState = series.price_states[step].replaceAll("_", " ");
     const priceText = `${price ?? "unavailable"} (${priceState})`;
     const bounds = `[${axis.boundary(step)}, ${axis.boundary(step + 1)})`;
-    const interval = axis.relative ? `${axis.unit} ${bounds}` : `Time ${bounds} ${axis.unit}`;
+    const interval = axis.relative ? `${axis.unit} ${bounds}` : `Time ${bounds} ${timeUnitLabel(axis.unit)}`;
     $("inspection").textContent =
       `Step ${step} · ${interval} · Price ${priceText}` +
       ` · A: ${labels[0]} · B: ${labels[1]}`;
@@ -258,7 +260,7 @@
     );
     definePatterns();
     $("units").textContent =
-      `Price: ${instrument.quote_asset} / ${instrument.base_asset} · Time: ${data.time_grid.unit}` +
+      `Price: ${instrument.quote_asset} / ${instrument.base_asset} · Time: ${timeUnitLabel(grid.unit)}` +
       (axis.relative ? ` · Origin: ${grid.origin} · Bin width: ${grid.bin_width}` : "") +
       ` · Step range [${start}, ${stop})`;
     paintPrices(series);
@@ -276,7 +278,7 @@
       line(position, 351, position, 357, "axis");
       text(String(coordinate), {x: position, y: 377, "text-anchor": tick === 4 ? "end" : tick === 0 ? "start" : "middle"});
     });
-    text(axis.relative ? axis.unit : `Time (${axis.unit})`, {x: (left + right) / 2, y: 399, "text-anchor": "middle"});
+    text(axisTitle, {x: (left + right) / 2, y: 399, "text-anchor": "middle"});
     cursor = element("line", {x1: left, x2: left, y1: top, y2: 347, class: "cursor"});
     svg.append(cursor);
     $("range-start").value = String(start);

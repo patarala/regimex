@@ -32,7 +32,7 @@
   const nodes = ["price", "timeline", "activity", "volume", "coverage", "probability"].map($);
   const axis = reportTimeAxis(grid, packed.last_bin_fraction, plotlyAxisLimit);
   const coordinate = axis.boundary;
-  const timeUnit = axis.unit;
+  const timeUnit = timeUnitLabel(axis.unit);
   const extent = [coordinate(0), coordinate(grid.step_count)];
   let visibleRange = [...extent];
   const rowsByInstrument = new Map(input.instruments.map(item => [item.instrument_id, []]));
@@ -311,9 +311,8 @@
   function changeInstrument() {
     const instrument = input.instruments[selector.selectedIndex];
     $("units").textContent =
-      "Time: " + grid.unit + " · bin width: " + grid.bin_width + " · price: " +
-      instrument.quote_asset + " / " + instrument.base_asset + " · volume: " +
-      instrument.base_asset + " · history [" + grid.origin + ", " + grid.completed_horizon + ")";
+      `${timeGridSummary(grid)} · price: ${instrument.quote_asset} / ${instrument.base_asset}` +
+      ` · volume: ${instrument.base_asset}`;
     // Both instruments share the same step grid, including the current page.
     showValues(pageStart);
     updatePauseList();

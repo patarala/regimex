@@ -14,7 +14,7 @@ from regimex.report_licenses import license_notices
 from regimex.score_contracts import PairedBootstrap
 from regimex.storage import content_hash, digest, output_directory, write_json
 
-COMPARISON_VERSION = "model-comparison/2.7"
+COMPARISON_VERSION = "model-comparison/2.8"
 
 
 class _PairedComparison(PairedBootstrap):

@@ -29,7 +29,13 @@
     headings.forEach(text => {
       const cell = document.createElement("th");
       cell.scope = "col";
-      cell.textContent = text;
+      const metric = text.indexOf("macro-F1");
+      if (metric === -1) cell.textContent = text;
+      else {
+        const name = document.createElement("span");
+        name.textContent = "macro-F1";
+        cell.append(text.slice(0, metric), name, text.slice(metric + name.textContent.length));
+      }
       head.append(cell);
     });
     const body = element.createTBody();
@@ -58,41 +64,67 @@
     }
     return element;
   };
-  document.getElementById("population").textContent = `${first.experiment_count} experiment${first.experiment_count === 1 ? "" : "s"} · ${first.instrument_sequence_count} instrument series · ${first.scope === "fixed_model_validation" ? "validation" : "final benchmark"}`;
+  const scope = first.scope === "fixed_model_validation" ? "validation" : "final benchmark";
+  const experimentsLabel = first.experiment_count === 1 ? "1 experiment" : first.experiment_count + " experiments";
+  document.getElementById("population").textContent =
+    [experimentsLabel, first.instrument_sequence_count + " instrument series", scope].join(" · ");
   document.getElementById("reference-note").textContent = first.reference_kind === "automatic"
-    ? `Agreement with automatic labels (${first.reference_policy}). These scores do not measure independent human accuracy.`
-    : `Agreement with attributed human references (${first.reference_policy}).`;
+    ? `Scores measure agreement with automatic labels (${first.reference_policy}). No human annotations were used for scoring.`
+    : `Scores measure agreement with human annotations (${first.reference_policy}).`;
+
   const intervalNote = first.experiment_count === 1
     ? "Sampling intervals require at least two independent experiments."
-    : "Brackets show 95% whole-experiment intervals.";
-  const boundaryIntervalNote = first.experiment_count === 1 ? ""
-    : first.evaluation_version === "2.3"
-      ? " The saved version 2.3 intervals count boundary-free draws as zero F1."
-      : " A boundary interval requires a defined F1 in every bootstrap draw.";
-  document.getElementById("metric-note").textContent = `Higher F1 is better. Interval IoU ≥ 0.50; boundary tolerance ${first.boundary_metrics.tolerance_steps} steps. Typed boundaries also require both directions to agree. ${intervalNote}${boundaryIntervalNote} Lag is prediction − reference among aligned typed transitions, without a distance cutoff; positive means later. Distant pairs can represent different events.`;
+    : "Brackets show 95% intervals from resampling whole experiments.";
+  const tolerance = first.boundary_metrics.tolerance_steps;
+  const notes = [
+    "Intervals match at IoU ≥ 0.50 unless marked otherwise.",
+    `Boundaries can differ by ${tolerance} ${tolerance === 1 ? "step" : "steps"}.`,
+    "Typed boundaries also require the same directions on both sides.",
+    "Positive lag means a late prediction. Lag pairs have no distance limit and may span different events.",
+  ];
+  if (first.experiment_count > 1) {
+    notes.push(intervalNote, first.evaluation_version === "2.3"
+      ? "Version 2.3 counts draws without boundaries as zero F1."
+      : "Boundary intervals require a defined F1 in every draw.");
+  }
+  document.getElementById("metric-note").textContent = notes.join(" ");
+
+  const columns = [["Model", item => item.model_version_id]];
   const showSources = evaluations.some(item => item.mixed_interval_scores);
-  const sourceHeadings = showSources ? ["Equal-source F1 ↑", "Exchange F1 ↑", "Controlled drift F1 ↑"] : [];
-  const showAgreement = evaluations.some(item => item.interval_agreement);
-  const strictThreshold = evaluations.find(item => item.strict_segment_metrics)?.strict_segment_metrics.iou_threshold;
-  const strictHeading = strictThreshold == null ? [] : [`Interval macro-F1 · IoU ≥ ${strictThreshold} ↑`];
-  const agreementHeading = showAgreement ? ["Interval agreement ↑"] : [];
-  table("overview", ["Model", ...sourceHeadings, showSources ? "Pooled interval macro-F1 ↑" : "Interval macro-F1 ↑", ...strictHeading, ...agreementHeading, "Step macro-F1 ↑", "Boundary timing F1 ↑", "Typed boundary F1 ↑", "Median typed lag, steps"], evaluations.map(item => [
-    item.model_version_id,
-    ...(showSources ? [score(item.mixed_interval_scores?.equal_source_macro_f1 ?? null,
-      item.confidence_intervals.equal_source_macro_f1_percentile_interval),
-      number(item.mixed_interval_scores?.simulator?.interval_macro_f1 ?? null),
-      number(item.mixed_interval_scores?.known_direction?.interval_macro_f1 ?? null)] : []),
-    score(item.segment_macro_f1, item.confidence_intervals.segment_macro_f1_percentile_interval),
-    ...(strictHeading.length ? [number(item.strict_segment_metrics?.macro_f1 ?? null)] : []),
-    ...(showAgreement ? [number(item.interval_agreement?.defined ? item.interval_agreement.macro : null)] : []),
-    score(item.coverage.reference_classified_step_count ? item.point_macro_f1 : null, item.confidence_intervals.point_macro_f1_percentile_interval),
-    score(item.boundary_metrics.defined ? item.boundary_metrics.f1 : null, item.confidence_intervals.boundary_f1_percentile_interval),
-    score(item.typed_boundary_metrics.defined ? item.typed_boundary_metrics.f1 : null, item.confidence_intervals.typed_boundary_f1_percentile_interval),
-    number(item.typed_boundary_metrics.alignment.signed_lag_steps.median_steps)
-  ]));
+  if (showSources) {
+    columns.push(
+      ["Equal-source F1 ↑", item => score(item.mixed_interval_scores?.equal_source_macro_f1 ?? null,
+        item.confidence_intervals.equal_source_macro_f1_percentile_interval)],
+      ["Exchange F1 ↑", item => number(item.mixed_interval_scores?.simulator?.interval_macro_f1 ?? null)],
+      ["Controlled drift F1 ↑", item => number(item.mixed_interval_scores?.known_direction?.interval_macro_f1 ?? null)],
+    );
+  }
+  columns.push([showSources ? "Pooled interval macro-F1 ↑" : "Interval macro-F1 ↑",
+    item => score(item.segment_macro_f1, item.confidence_intervals.segment_macro_f1_percentile_interval)]);
+  const strict = evaluations.find(item => item.strict_segment_metrics)?.strict_segment_metrics;
+  if (strict) {
+    columns.push([`Interval macro-F1 · IoU ≥ ${strict.iou_threshold} ↑`,
+      item => number(item.strict_segment_metrics?.macro_f1 ?? null)]);
+  }
+  if (evaluations.some(item => item.interval_agreement)) {
+    columns.push(["Interval agreement ↑",
+      item => number(item.interval_agreement?.defined ? item.interval_agreement.macro : null)]);
+  }
+  columns.push(
+    ["Step macro-F1 ↑", item => score(item.coverage.reference_classified_step_count ? item.point_macro_f1 : null,
+      item.confidence_intervals.point_macro_f1_percentile_interval)],
+    ["Boundary timing F1 ↑", item => score(item.boundary_metrics.defined ? item.boundary_metrics.f1 : null,
+      item.confidence_intervals.boundary_f1_percentile_interval)],
+    ["Typed boundary F1 ↑", item => score(item.typed_boundary_metrics.defined ? item.typed_boundary_metrics.f1 : null,
+      item.confidence_intervals.typed_boundary_f1_percentile_interval)],
+    ["Median typed lag, steps", item => number(item.typed_boundary_metrics.alignment.signed_lag_steps.median_steps)],
+  );
+  table("overview", columns.map(([title]) => title),
+    evaluations.map(item => columns.map(([, value]) => value(item))));
+
   const selectionNote = first.scope === "fixed_model_validation"
     ? "Reused selection data limits conclusions about unseen experiments."
-    : "Models were fixed before opening this final benchmark; these data were not used for selection.";
+    : "Models were fixed before opening this final benchmark. These data were not used for selection.";
   const pairedIntervalNote = first.experiment_count === 1 ? intervalNote
     : `95% paired intervals use the same ${first.confidence_intervals.repetitions} experiment draws for both models and require two defined scores in every draw.`;
   const measure = document.getElementById("paired-metric");
@@ -116,8 +148,12 @@
       note.textContent = `Each source contributes half the difference. Paired intervals resample experiments within each source. ${selectionNote}`;
       return;
     }
-    note.textContent = `Candidate − ${first.model_version_id}. ${pairedIntervalNote} Counts compare individual experiment scores; overall Δ pools counts. ${selectionNote} Intervals condition on the saved models and do not include training-seed variation.`;
-    const headings = ["Model", `Δ vs ${first.model_version_id}`, "Experiments ↑", "Tied", "Experiments ↓"];
+    note.textContent = [
+      "Δ is the difference in pooled scores relative to the first model.",
+      "Higher, tied and lower count experiments against that same model.",
+      pairedIntervalNote, selectionNote, "Intervals do not include training-seed variation.",
+    ].join(" ");
+    const headings = ["Model", `Δ vs ${first.model_version_id}`, "Higher", "Tied", "Lower"];
     const hasUndefined = payload.paired_comparisons.some(item => item.metrics[metric].undefined_experiments > 0);
     if (hasUndefined) headings.push("Undefined");
     table("paired", headings, payload.paired_comparisons.map(item => {
@@ -173,7 +209,6 @@
       ["Selection references SHA-256", item.validation_selection_reference_sha256],
       ["Inference runtime", JSON.stringify(item.inference_runtime)]
     ]),
-    ["Experiments", "Every evaluated experiment is included, in sorted identity order."]
   ];
   const list = document.createElement("dl");
   entries.forEach(([name, value]) => {

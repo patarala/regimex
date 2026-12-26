@@ -8,13 +8,13 @@
   -->
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="@@CSP@@">
-  <title>Regimex — Analysis comparison</title>
+  <title>Regimex · Analysis comparison</title>
   <style>@@CSS@@</style>
 </head>
 <body>
 <main>
   <header>
-    <div class="heading"><h1>Analysis comparison</h1><span class="brand">Regimex</span></div>
+    <div class="report-heading"><h1>Analysis comparison</h1><span class="report-brand">Regimex</span></div>
     <p class="run">Run @@RUN@@</p>
     <div class="models"><p><strong>A</strong> <span>@@FIRST@@</span></p><p><strong>B</strong> <span>@@SECOND@@</span></p></div>
     <p id="policy-note" class="muted" hidden></p>
@@ -59,7 +59,7 @@
       <table><thead><tr><th>Steps [start, stop)</th><th>A</th><th>B</th><th>Difference</th></tr></thead><tbody id="differences"></tbody></table>
     </div>
   </section>
-  <footer><h2>Data provenance</h2><dl id="provenance"></dl></footer>
+  <footer class="provenance"><h2>Data provenance</h2><dl id="provenance"></dl></footer>
 </main>
 <script id="comparison-data" type="application/json">@@PAYLOAD@@</script>
 <script>@@SCRIPT@@</script>

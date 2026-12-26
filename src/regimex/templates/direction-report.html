@@ -13,15 +13,12 @@
     <main>
       <header>
         <div>
-          <div class="report-brand" id="eyebrow">Regimex</div>
-          <h1 id="title">Price and direction</h1>
-          <p id="purpose" class="muted"></p>
-          <p id="dataset-counts" class="small muted" aria-label="Dataset totals"></p>
+          <h1 id="title">Price direction predictions</h1>
+          <p id="dataset-counts" class="dataset-counts muted" aria-label="Dataset totals"></p>
         </div>
         <nav id="downloads" aria-label="Report files">__DOWNLOADS__</nav>
       </header>
-      <section class="card" id="sample-section">
-        <h2>Experiment</h2>
+      <section id="sample-section" aria-label="Experiment viewer">
         <div class="report-selectors">
           <label class="selector-field" for="experiment">
             <span id="experiment-label">Experiment</span>
@@ -94,7 +91,7 @@
           <pre id="config"></pre>
         </details>
       </section>
-      <section class="card" id="reference-instructions" hidden>
+      <section id="reference-instructions" hidden>
         <h2>Record your decisions</h2>
         <p>
           Complete the annotation draft before viewing predictions.

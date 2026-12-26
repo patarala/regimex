@@ -1,5 +1,17 @@
 "use strict";
 
+function timeUnitLabel(unit) {
+  return unit === "simulation_step" ? "Simulation step" : unit;
+}
+
+function timeGridSummary(grid) {
+  const {bin_width: width, unit, origin, completed_horizon: stop} = grid;
+  const scale = unit === "simulation_step"
+    ? (width === 1 ? "Simulation steps" : `Step width: ${width} simulation steps`)
+    : `Step width: ${width} ${unit}`;
+  return `${scale} · history [${origin}, ${stop})`;
+}
+
 function decimalTimeUnits(...values) {
   // ModelTimeGrid uses decimal coordinates. Keep two extra decimal places so
   // half-bin centers and quarter ticks stay integral until the final conversion.

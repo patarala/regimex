@@ -1,58 +1,15 @@
-:root {
-  font-family: system-ui, sans-serif;
-  line-height: 1.5;
-  font-size: 14px;
-}
-* {
-  box-sizing: border-box;
-}
-body {
-  margin: 0;
-}
-main {
-  max-width: 1260px;
-  margin: auto;
-  padding: 24px;
-}
-header {
-  padding-bottom: 16px;
-  margin-bottom: 24px;
-  border-bottom: 1px solid var(--line);
-}
-section {
-  margin: 0 0 28px;
-}
-h1 {
-  font-size: 25px;
-  line-height: 1.3;
-  margin: 0;
-  font-weight: 650;
-}
-h2 {
-  font-size: 18px;
-  margin: 0 0 14px;
-  font-weight: 650;
-}
-.report-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-.report-brand {
-  color: var(--muted);
-  font-size: 13px;
-}
-header p {
-  display: inline-block;
-  margin: 10px 16px 0 0;
-}
-.muted {
-  color: var(--muted);
-  font-size: 0.9rem;
-}
-.dataset-counts {
-  font-size: 12px;
+/* The surrounding workspace already identifies the analysis. Keep the
+   document heading for assistive technology and standalone printing. */
+@media screen {
+  :root[data-embedded] header {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
 }
 #units {
   overflow-wrap: anywhere;
@@ -63,22 +20,18 @@ header p {
   align-items: center;
   gap: 12px;
 }
-select,
-button {
-  font: inherit;
-  color: inherit;
-  background: var(--paper);
-  border: 1px solid var(--field-border);
-  border-radius: 5px;
-  padding: 7px 11px;
+.controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   max-width: 100%;
+  min-height: 32px;
 }
-button {
-  cursor: pointer;
+.controls select {
+  min-width: 0;
 }
-button:hover,
-select:focus {
-  background: var(--hover);
+.controls input {
+  margin: 0;
 }
 .plot {
   width: 100%;
@@ -91,14 +44,8 @@ select:focus {
 .availability {
   height: 230px;
 }
-.table-scroll {
-  overflow: auto;
-}
-.table-scroll:focus-visible {
-  outline: 3px solid var(--accent);
-  outline-offset: 2px;
-}
 .interval-link {
+  min-height: 0;
   padding: 2px 4px;
   color: var(--accent);
   background: transparent;
@@ -106,70 +53,18 @@ select:focus {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
-table {
-  border-collapse: collapse;
-  width: 100%;
-  font-size: 0.82rem;
-}
-th,
-td {
-  padding: 9px 11px;
-  text-align: left;
-  border-bottom: 1px solid var(--line);
+th, td {
   white-space: nowrap;
-}
-th {
-  background: var(--surface);
-}
-.provenance {
-  margin-top: 24px;
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 12px;
-}
-.provenance h2 {
-  font-size: inherit;
-  margin-bottom: 8px;
-}
-.provenance dl {
-  display: grid;
-  grid-template-columns: minmax(95px, 140px) minmax(0, 1fr);
-  gap: 4px 12px;
-  margin: 0;
-}
-.provenance dt {
-  color: var(--muted);
-}
-.provenance dd {
-  margin: 0;
-  overflow-wrap: anywhere;
 }
 #plot-error {
   padding: 12px;
   background: var(--error-surface);
   border: 1px solid var(--error);
 }
-[hidden] {
-  display: none !important;
-}
 @media (max-width: 640px) {
-  main {
-    padding: 10px;
-  }
-  h1 {
-    font-size: 22px;
-  }
-  .report-heading {
-    gap: 10px;
-  }
   .controls {
     align-items: flex-start;
     gap: 8px;
-  }
-  .controls label {
-    min-width: 0;
-    max-width: 100%;
   }
   .plot {
     height: 270px;
@@ -186,7 +81,6 @@ th {
 }
 
 #observation-values { margin-block: 0.6rem; }
-#observation-values summary { cursor: pointer; width: fit-content; }
 #observation-values caption { text-align: left; padding-block: 0.5rem; }
 #values-pages { margin-block: 0.5rem; }
 @media print {

@@ -19,14 +19,14 @@
     </section>
     <section aria-labelledby="paired-heading">
       <h2 id="paired-heading">Paired differences</h2>
-      <label for="paired-metric">Measure</label>
+      <label for="paired-metric">Compare by</label>
       <select id="paired-metric"><option value="segment_macro_f1">Intervals</option><option value="point_macro_f1">Individual steps</option><option value="boundary_f1">Boundary timing</option><option value="typed_boundary_f1">Boundary timing and directions</option></select>
       <div id="paired" class="table-scroll"></div>
       <p id="paired-note" class="muted"></p>
     </section>
     <section aria-labelledby="directions-heading">
       <h2 id="directions-heading">Directions</h2>
-      <label for="metric-kind">Measure</label>
+      <label for="metric-kind">Score by</label>
       <select id="metric-kind"><option value="segment_metrics">Intervals</option><option value="point_metrics">Individual steps</option></select>
       <div id="directions" class="table-scroll"></div>
     </section>
@@ -38,11 +38,11 @@
       <h2 id="experiments-heading">Experiments</h2>
       <label for="experiment">Experiment</label><select id="experiment"></select>
       <div id="experiment-metrics" class="table-scroll"></div>
-      <p class="muted">Interval and step macro-F1 average all three directions. An absent direction contributes zero. Boundary F1 measures transitions. Overall scores use the pooled counts across experiments.</p>
+      <p class="muted">Macro-F1 averages all three directions. A missing direction scores zero. The overall score pools counts across experiments.</p>
     </section>
     <p><a href="evaluations.json" download>Evaluation JSON</a> · <a href="paired-comparisons.json" download>Paired comparison JSON</a></p>
-    <footer><p>Evaluation provenance</p><div id="provenance"></div></footer>
-    <noscript><p>Enable JavaScript to view the comparison tables, or download the complete evaluation JSON above. This report requires no server or network connection.</p></noscript>
+    <footer class="provenance"><h2>Evaluation provenance</h2><div id="provenance"></div></footer>
+    <noscript><p>Enable JavaScript for the tables or download the evaluation files above.</p></noscript>
   </main>
   <script id="comparison-data" type="application/json">__COMPARISON_JSON__</script>
   <script src="comparison.js"></script>

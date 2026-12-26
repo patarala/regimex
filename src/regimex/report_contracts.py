@@ -11,7 +11,7 @@ from regimex.infrastructure.object_store import ObjectInfo
 from regimex.operations import ResolvedModel, Sha256
 
 MAX_REPORT_BYTES = 16 * 1024 * 1024
-REPORT_RENDERER_VERSION: Literal["analysis-html/3.15"] = "analysis-html/3.15"
+REPORT_RENDERER_VERSION: Literal["analysis-html/3.16"] = "analysis-html/3.16"
 SavedReportRenderer = Literal[
     "analysis-html/3.0",
     "analysis-html/3.1",
@@ -29,6 +29,7 @@ SavedReportRenderer = Literal[
     "analysis-html/3.13",
     "analysis-html/3.14",
     "analysis-html/3.15",
+    "analysis-html/3.16",
 ]
 SAVED_REPORT_RENDERERS: tuple[str, ...] = get_args(SavedReportRenderer)
 

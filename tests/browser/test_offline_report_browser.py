@@ -221,6 +221,15 @@ def test_model_comparison_tables_follow_system_theme_offline(browser: Any, tmp_p
             "—",
         ]
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        # Narrow screens scroll the metrics while keeping the model identifier in view.
+        table = page.locator("#overview")
+        assert table.evaluate("""el => {
+            el.scrollLeft = el.scrollWidth;
+            const label = el.querySelector("tbody th").getBoundingClientRect();
+            const bounds = el.getBoundingClientRect();
+            return el.scrollLeft > 0 && Math.abs(label.left - bounds.left) <= 1
+                && label.width < bounds.width / 2;
+        }""")
         surface = page.locator("section").first
         dark = surface.evaluate("el => getComputedStyle(el).backgroundColor")
         page.emulate_media(color_scheme="light")
