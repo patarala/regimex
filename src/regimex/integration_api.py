@@ -25,7 +25,7 @@ from regimex.api_pagination import Limit, Offset, Search
 from regimex.api_workspace import AnalysisView
 from regimex.application.integration_access import DELEGATED_OPERATIONS
 from regimex.contracts import StrictModel
-from regimex.http_json import json_body, json_body_schema
+from regimex.http_json import json_body
 from regimex.infrastructure.integration_repository import IntegrationRepository
 from regimex.infrastructure.object_store import ObjectIntegrityError
 from regimex.service_contracts import Principal
@@ -116,7 +116,6 @@ def install_integration_routes(
     CreateBody = Annotated[IntegrationCreate, Depends(json_body(IntegrationCreate))]
     UpdateBody = Annotated[IntegrationUpdate, Depends(json_body(IntegrationUpdate))]
     KeyBody = Annotated[IntegrationKeyCreate, Depends(json_body(IntegrationKeyCreate))]
-    app.state.request_models += (IntegrationCreate, IntegrationUpdate, IntegrationKeyCreate)
     prefix = "/api/v1/admin/integrations"
     tags: list[str | Enum] = ["Integration administration"]
 
@@ -130,7 +129,7 @@ def install_integration_routes(
             offset=offset,
         )
 
-    @app.post(prefix, status_code=201, tags=tags, openapi_extra=json_body_schema(IntegrationCreate))
+    @app.post(prefix, status_code=201, tags=tags)
     def create_connection(
         identity: Identity, intake: CreateBody, response: Response
     ) -> IntegrationView:
@@ -142,9 +141,7 @@ def install_integration_routes(
     def connection(integration_id: UUID, identity: Identity) -> IntegrationView:
         return repository.get(identity, integration_id)
 
-    @app.patch(
-        prefix + "/{integration_id}", tags=tags, openapi_extra=json_body_schema(IntegrationUpdate)
-    )
+    @app.patch(prefix + "/{integration_id}", tags=tags)
     def update_connection(
         integration_id: UUID, identity: Identity, intake: UpdateBody
     ) -> IntegrationView:
@@ -165,7 +162,6 @@ def install_integration_routes(
         status_code=201,
         response_model=IntegrationKeyIssued,
         tags=tags,
-        openapi_extra=json_body_schema(IntegrationKeyCreate),
     )
     def issue_key(integration_id: UUID, identity: Identity, intake: KeyBody) -> JSONResponse:
         issued = repository.issue_key(identity, integration_id, intake)

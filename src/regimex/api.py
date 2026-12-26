@@ -6,23 +6,22 @@ backend, probe computation dependencies, fit a model, or accept local file paths
 
 from collections.abc import Iterator
 from dataclasses import replace
-from typing import TYPE_CHECKING, Annotated, Any, Protocol
+from typing import TYPE_CHECKING, Annotated, Protocol
 from uuid import UUID
 
 from anyio import CapacityLimiter, to_thread
 from fastapi import Depends, FastAPI, Header, Request, Response, Security
-from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field, JsonValue, TypeAdapter
+from pydantic import Field, JsonValue
 from starlette.types import Lifespan
 
-from regimex import __version__
 from regimex.access_contracts import IntegrationConnectionView
 from regimex.analysis_result import AnalysisResult
 from regimex.api_operations import OperationView as OperationView
 from regimex.api_operations import submission_source
 from regimex.api_pagination import Limit, Offset, Search
+from regimex.api_schema import RegimexAPI
 from regimex.api_workspace import (
     AnalysisIntakeView,
     AnalysisPage,
@@ -46,7 +45,6 @@ from regimex.api_workspace import (
 from regimex.application.integration_access import authorize_request, required_scopes
 from regimex.application.service import snapshot_bytes
 from regimex.application.snapshot_upload import SnapshotUpload
-from regimex.auth_contracts import ExternalIdentifier
 from regimex.contracts import Identifier, StrictModel
 from regimex.deletion_api import DeletionAPIService, install_deletion_routes
 from regimex.diagnostic_contracts import QueueStatus
@@ -58,9 +56,9 @@ from regimex.history_contracts import (
     WorkspaceLimits,
     WorkspaceSummary,
 )
-from regimex.http_errors import APIErrorResponse, install_error_handlers
+from regimex.http_errors import install_error_handlers
 from regimex.http_intake import BoundedJSONBody, RequestAdmission
-from regimex.http_json import json_body, json_body_schema, parsed_json_body
+from regimex.http_json import JSONBody, json_body
 from regimex.model_registry import ArchitectureInfo
 from regimex.operations import (
     LaunchSource,
@@ -227,57 +225,6 @@ def _prefix(identity: Principal) -> str:
     return "/api/v1/integration" if identity.run_scope is not None else "/api/v1"
 
 
-class _API(FastAPI):
-    def openapi(self) -> dict[str, Any]:
-        if self.openapi_schema is None:
-            schema = get_openapi(
-                title=self.title,
-                version=self.version,
-                description=self.description,
-                routes=self.routes,
-            )
-            schema["info"]["x-regimex-version"] = __version__
-            components = schema.setdefault("components", {}).setdefault("schemas", {})
-            schema_models: tuple[type[BaseModel], ...] = (
-                *self.state.request_models,
-                APIErrorResponse,
-            )
-            for model in schema_models:
-                body_schema = model.model_json_schema(ref_template="#/components/schemas/{model}")
-                components.update(body_schema.pop("$defs", {}))
-                components[model.__name__] = body_schema
-            assertion_schema = TypeAdapter(ExternalIdentifier).json_schema()
-            for path, methods in schema["paths"].items():
-                for operation in methods.values():
-                    if path.startswith("/api/v1/integration/"):
-                        # Auth reads raw headers to detect duplicates. FastAPI cannot infer them.
-                        operation.setdefault("parameters", []).extend(
-                            {
-                                "name": name,
-                                "in": "header",
-                                "required": True,
-                                "description": description,
-                                "schema": assertion_schema,
-                            }
-                            for name, description in (
-                                ("X-Regimex-Subject", "Authenticated simulator user ID."),
-                                ("X-Regimex-Run-ID", "Run ID from the completed export."),
-                            )
-                        )
-                    responses = operation["responses"]
-                    if "requestBody" in operation or "422" in responses:
-                        responses["422"] = {
-                            "description": "Invalid request data",
-                            "content": {
-                                "application/json": {
-                                    "schema": {"$ref": "#/components/schemas/APIErrorResponse"}
-                                }
-                            },
-                        }
-            self.openapi_schema = schema
-        return self.openapi_schema
-
-
 def create_app(
     service: AnalysisAPIService,
     *,
@@ -291,7 +238,7 @@ def create_app(
     body_timeout_seconds: float = DEFAULT_HTTP_BODY_TIMEOUT_SECONDS,
 ) -> FastAPI:
     """Create an app over configured persistence; startup never auto-migrates."""
-    app = _API(
+    app = RegimexAPI(
         title="Regimex analysis API",
         version="2.0",
         lifespan=lifespan,
@@ -308,11 +255,6 @@ def create_app(
     install_web_routes(app)
     app.add_middleware(BoundedJSONBody, timeout_seconds=body_timeout_seconds)
     app.add_middleware(RequestAdmission, limit=http_concurrency_limit, queue_limit=http_queue_limit)
-    app.state.request_models = (
-        ExportV2,
-        AnalysisRequest,
-        ExperimentNameUpdate,
-    )
 
     bearer = HTTPBearer(auto_error=False)
     integration_limits = None if auth_service is None else auth_service.integration_limits
@@ -365,7 +307,7 @@ def create_app(
         return identity
 
     Identity = Annotated[Principal, Depends(principal)]
-    Upload = Annotated[SnapshotUpload, Depends(parsed_json_body(SnapshotUpload))]
+    Upload = Annotated[SnapshotUpload, Depends(JSONBody(ExportV2, SnapshotUpload))]
     Intake = Annotated[AnalysisRequest, Depends(json_body(AnalysisRequest))]
     NameUpdate = Annotated[ExperimentNameUpdate, Depends(json_body(ExperimentNameUpdate))]
 
@@ -405,7 +347,7 @@ def create_app(
             scopes=identity.integration_scopes,
         )
 
-    @app.post("/api/v1/validate", openapi_extra=json_body_schema(ExportV2))
+    @app.post("/api/v1/validate")
     def validate_export(identity: Identity, upload: Upload) -> ValidationResult:
         export = upload.export
         if identity.role == "integration" and export.source.source_id != identity.source_namespace:
@@ -423,7 +365,7 @@ def create_app(
             instrument_ids=tuple(item.instrument_id for item in export.instruments),
         )
 
-    @app.post("/api/v1/snapshots", status_code=201, openapi_extra=json_body_schema(ExportV2))
+    @app.post("/api/v1/snapshots", status_code=201)
     def create_snapshot(identity: Identity, export: Upload, response: Response) -> SnapshotView:
         record = service.create_snapshot(identity, export)
         response.headers["Location"] = f"{_prefix(identity)}/snapshots/{record.snapshot_id}"
@@ -438,7 +380,7 @@ def create_app(
         response.headers["Content-Disposition"] = f'attachment; filename="{snapshot_id}.json"'
         return service.read_snapshot(identity, snapshot_id)
 
-    @app.post("/api/v1/analyses", status_code=202, openapi_extra=json_body_schema(AnalysisRequest))
+    @app.post("/api/v1/analyses", status_code=202)
     def submit_analysis(
         identity: Identity,
         intake: Intake,
@@ -490,10 +432,7 @@ def create_app(
             offset=offset,
         )
 
-    @app.patch(
-        "/api/v1/experiments/{snapshot_id}/name",
-        openapi_extra=json_body_schema(ExperimentNameUpdate),
-    )
+    @app.patch("/api/v1/experiments/{snapshot_id}/name")
     def rename_experiment(
         snapshot_id: UUID, payload: NameUpdate, identity: Identity
     ) -> ExperimentName:
@@ -621,8 +560,9 @@ def create_app(
         return workspace_view(summary, limits, prefix=_prefix(identity))
 
     if auth_service is not None:
-        from regimex.auth_api import install_session_routes
+        from regimex.auth_api import TokenExchange, install_session_routes
 
+        app.extra_schemas += (TokenExchange,)
         install_session_routes(app, auth_service, workspace=workspace)
 
     if admin_service is not None:
@@ -646,7 +586,6 @@ def create_app(
         @app.post(
             "/api/v1/integration/analysis-intake",
             status_code=202,
-            openapi_extra=json_body_schema(ExportV2),
             tags=["Integration backend"],
         )
         def integration_analysis_intake(

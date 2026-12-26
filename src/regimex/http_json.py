@@ -1,7 +1,7 @@
 """FastAPI dependencies and OpenAPI declarations for strict JSON request bodies."""
 
-from collections.abc import Awaitable, Callable
-from typing import Any
+from collections.abc import Callable
+from dataclasses import dataclass
 
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
@@ -17,22 +17,19 @@ def has_json_content_type(request: Request) -> bool:
     return len(headers) == 1 and headers[0].partition(";")[0].strip().lower() == "application/json"
 
 
-def json_body[T: BaseModel](
-    model: type[T], *, validate: Callable[[bytes], T] | None = None
-) -> Callable[[Request], Awaitable[T]]:
-    def validate_json(body: bytes) -> T:
-        return parse_record(body, model)
+@dataclass(frozen=True, slots=True, eq=False)
+class JSONBody[T]:
+    """Associate the wire schema with the parser FastAPI uses for the request."""
 
-    return parsed_json_body(validate or validate_json)
+    model: type[BaseModel]
+    parse: Callable[[bytes], T]
 
-
-def parsed_json_body[T](validate: Callable[[bytes], T]) -> Callable[[Request], Awaitable[T]]:
-    async def parse(request: Request) -> T:
+    async def __call__(self, request: Request) -> T:
         if not has_json_content_type(request):
             raise HTTPException(415, "Content-Type must be application/json.")
         body = await request.body()
         try:
-            return await run_in_threadpool(validate, body)
+            return await run_in_threadpool(self.parse, body)
         except ValidationError as exc:
             raise RequestValidationError(
                 exc.errors(include_input=False, include_context=False, include_url=False), body=None
@@ -42,15 +39,6 @@ def parsed_json_body[T](validate: Callable[[bytes], T]) -> Callable[[Request], A
                 [{"loc": ("body",), "type": "json_invalid", "msg": "Invalid or ambiguous JSON."}]
             ) from error
 
-    return parse
 
-
-def json_body_schema(model: type[BaseModel]) -> dict[str, Any]:
-    return {
-        "requestBody": {
-            "required": True,
-            "content": {
-                "application/json": {"schema": {"$ref": f"#/components/schemas/{model.__name__}"}}
-            },
-        }
-    }
+def json_body[T: BaseModel](model: type[T]) -> JSONBody[T]:
+    return JSONBody(model, lambda body: parse_record(body, model))

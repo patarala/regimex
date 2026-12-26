@@ -65,8 +65,6 @@ def install_session_routes(
     *,
     workspace: Callable[[Principal], WorkspaceView] | None = None,
 ) -> None:
-    if hasattr(app.state, "request_models"):
-        app.state.request_models += (TokenExchange,)
     request_body = {
         "requestBody": {
             "required": True,

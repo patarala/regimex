@@ -310,6 +310,46 @@ def test_openapi_describes_real_json_requests_and_resolves_component_references(
     check(schema)
 
 
+def test_strict_json_dependency_describes_every_route_using_it() -> None:
+    from typing import Annotated
+
+    from fastapi import Depends
+
+    from regimex.contracts import StrictModel
+    from regimex.http_json import json_body
+
+    class Batch(StrictModel):
+        samples: tuple[int, ...]
+
+    app = create_app(cast(AnalysisAPIService, _ValidationService()))
+    Intake = Annotated[Batch, Depends(json_body(Batch))]
+
+    @app.post("/api/v1/batches")
+    @app.put("/api/v1/batches/current")
+    def count_samples(batch: Intake) -> int:
+        return len(batch.samples)
+
+    schema = app.openapi()
+    for path, verb in (("/api/v1/batches", "post"), ("/api/v1/batches/current", "put")):
+        operation = schema["paths"][path][verb]
+        body = operation["requestBody"]
+        assert body["required"] is True
+        assert body["content"]["application/json"]["schema"] == {
+            "$ref": "#/components/schemas/Batch"
+        }
+        assert "422" in operation["responses"]
+    assert schema["components"]["schemas"]["Batch"]["required"] == ["samples"]
+
+    with TestClient(app) as client:
+        assert client.post("/api/v1/batches", json={"samples": [1, 2]}).json() == 2
+        response = client.put(
+            "/api/v1/batches/current",
+            content='{"samples":[1],"samples":[2]}',
+            headers={"Content-Type": "application/json"},
+        )
+        assert response.status_code == 422
+
+
 def test_api_import_and_openapi_do_not_import_optional_science() -> None:
     script = """
 import importlib.abc

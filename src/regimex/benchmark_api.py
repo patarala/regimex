@@ -32,7 +32,7 @@ from regimex.benchmark_contracts import (
 from regimex.benchmarks import DatasetHistory
 from regimex.contracts import Identifier, StrictModel
 from regimex.directions import DEFAULT_ANALYSIS_PROFILE, TrainingProfileId
-from regimex.http_json import json_body, json_body_schema
+from regimex.http_json import json_body
 from regimex.service_contracts import Principal, RegistryIdentifier
 from regimex.storage import json_bytes
 
@@ -130,15 +130,6 @@ def install_benchmark_routes(
     PreparationBody = Annotated[TrainingPreparation, Depends(json_body(TrainingPreparation))]
     ModelBody = Annotated[FrozenModelRequest, Depends(json_body(FrozenModelRequest))]
     ReferenceBody = Annotated[FinalReferenceRequest, Depends(json_body(FinalReferenceRequest))]
-    app.state.request_models += (
-        DatasetHistoryRequest,
-        DatasetHistory,
-        InventoryRequest,
-        BenchmarkRequest,
-        TrainingPreparation,
-        FrozenModelRequest,
-        FinalReferenceRequest,
-    )
 
     @app.get("/api/v1/benchmarks/registry")
     def registry(identity: Identity) -> RegistryState:
@@ -161,18 +152,12 @@ def install_benchmark_routes(
     ) -> TrainingInventorySummary:
         return service.preparation_inventory(identity, dataset_id, final_dataset_id)
 
-    @app.post(
-        "/api/v1/training-options/selection", openapi_extra=json_body_schema(TrainingPreparation)
-    )
+    @app.post("/api/v1/training-options/selection")
     def prepare_selection(identity: Identity, intake: PreparationBody) -> PreparedSelection:
         view = service.prepare_selection(identity, intake)
         return PreparedSelection(benchmark_id=view.binding.benchmark_id)
 
-    @app.post(
-        "/api/v1/benchmarks/reference-sets",
-        status_code=201,
-        openapi_extra=json_body_schema(FinalReferenceRequest),
-    )
+    @app.post("/api/v1/benchmarks/reference-sets", status_code=201)
     def import_final_references(
         identity: Identity,
         intake: ReferenceBody,
@@ -204,23 +189,19 @@ def install_benchmark_routes(
             administration.get_final_reference_metadata(identity, reference_set_id)
         )
 
-    @app.post(
-        "/api/v1/benchmarks/history/datasets", openapi_extra=json_body_schema(DatasetHistoryRequest)
-    )
+    @app.post("/api/v1/benchmarks/history/datasets")
     def register_dataset(identity: Identity, intake: DatasetBody) -> RegistryState:
         return service.register_dataset_history(identity, intake.dataset_id)
 
-    @app.post("/api/v1/benchmarks/history/import", openapi_extra=json_body_schema(DatasetHistory))
+    @app.post("/api/v1/benchmarks/history/import")
     def import_history(identity: Identity, intake: HistoryBody) -> RegistryState:
         return service.import_history(identity, intake)
 
-    @app.post("/api/v1/benchmarks/attest", openapi_extra=json_body_schema(InventoryRequest))
+    @app.post("/api/v1/benchmarks/attest")
     def attest(identity: Identity, intake: InventoryBody) -> RegistryState:
         return service.attest(identity, intake.source_namespaces, intake.statement)
 
-    @app.post(
-        "/api/v1/benchmarks", status_code=201, openapi_extra=json_body_schema(BenchmarkRequest)
-    )
+    @app.post("/api/v1/benchmarks", status_code=201)
     def reserve(identity: Identity, intake: ReserveBody, response: Response) -> BenchmarkView:
         benchmark = service.reserve(
             identity, intake.benchmark_id, intake.dataset_id, intake.reference_set_id
@@ -239,11 +220,8 @@ def install_benchmark_routes(
     def selection_start(benchmark_id: RegistryIdentifier, identity: Identity) -> BenchmarkView:
         return service.start_selection(identity, benchmark_id)
 
-    @app.post("/api/v1/benchmarks/freeze", openapi_extra=json_body_schema(FrozenModelRequest))
-    @app.post(
-        "/api/v1/benchmarks/{benchmark_id}/freeze",
-        openapi_extra=json_body_schema(FrozenModelRequest),
-    )
+    @app.post("/api/v1/benchmarks/freeze")
+    @app.post("/api/v1/benchmarks/{benchmark_id}/freeze")
     def freeze(
         benchmark_id: RegistryIdentifier, identity: Identity, intake: ModelBody
     ) -> BenchmarkView:
@@ -254,16 +232,8 @@ def install_benchmark_routes(
     def open_references(benchmark_id: RegistryIdentifier, identity: Identity) -> BenchmarkView:
         return service.open(identity, benchmark_id)
 
-    @app.post(
-        "/api/v1/benchmarks/evaluations",
-        status_code=202,
-        openapi_extra=json_body_schema(FrozenModelRequest),
-    )
-    @app.post(
-        "/api/v1/benchmarks/{benchmark_id}/evaluations",
-        status_code=202,
-        openapi_extra=json_body_schema(FrozenModelRequest),
-    )
+    @app.post("/api/v1/benchmarks/evaluations", status_code=202)
+    @app.post("/api/v1/benchmarks/{benchmark_id}/evaluations", status_code=202)
     def evaluate_final(
         benchmark_id: RegistryIdentifier,
         identity: Identity,
