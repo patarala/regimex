@@ -19,7 +19,7 @@ import httpx2
 from pydantic import ValidationError
 
 from regimex.auth_contracts import canonical_origin
-from regimex.json_input import decode_json
+from regimex.json_input import check_json, decode_json
 from regimex.storage import read_file
 
 _request_deadline = ContextVar[float | None]("regimex_cli_deadline", default=None)
@@ -189,7 +189,7 @@ async def _checked_body(
     body = buffer.getvalue()
     if media_type == "application/json":
         try:
-            decode_json(body)
+            check_json(body)
         except ValueError as error:
             raise ValueError("The service returned invalid or ambiguous JSON.") from error
     return body

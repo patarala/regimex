@@ -28,7 +28,7 @@ from regimex.data_catalog import (
 )
 from regimex.directions import DirectionAnnotations
 from regimex.exports import ExportV2, parse_export_v2
-from regimex.json_input import check_json
+from regimex.json_input import parse_record
 from regimex.operations import ResolvedModel
 from regimex.service_contracts import ModelRecord
 from regimex.storage import read_file
@@ -161,8 +161,7 @@ def annotation_reader(
         if path is None:
             raise ValueError("The materialized input is missing reference annotations.")
         data = read_file(path, MAX_INPUT_BYTES)
-        check_json(data)
-        return DirectionAnnotations.model_validate_json(data)
+        return parse_record(data, DirectionAnnotations)
 
     return read
 

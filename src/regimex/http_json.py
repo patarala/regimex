@@ -9,7 +9,7 @@ from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from regimex.json_input import decode_json
+from regimex.json_input import parse_record
 
 
 def has_json_content_type(request: Request) -> bool:
@@ -21,8 +21,7 @@ def json_body[T: BaseModel](
     model: type[T], *, validate: Callable[[bytes], T] | None = None
 ) -> Callable[[Request], Awaitable[T]]:
     def validate_json(body: bytes) -> T:
-        decode_json(body)
-        return model.model_validate_json(body)
+        return parse_record(body, model)
 
     return parsed_json_body(validate or validate_json)
 
@@ -33,8 +32,6 @@ def parsed_json_body[T](validate: Callable[[bytes], T]) -> Callable[[Request], A
             raise HTTPException(415, "Content-Type must be application/json.")
         body = await request.body()
         try:
-            # Strict tuples and UUIDs use JSON validation rules. Validating an
-            # already-decoded dict would reject their ordinary JSON representation.
             return await run_in_threadpool(validate, body)
         except ValidationError as exc:
             raise RequestValidationError(

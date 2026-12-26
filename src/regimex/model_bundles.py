@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from regimex.contracts import Identifier, Seed, StrictModel
 from regimex.directions import AnalysisConfig, is_mixed_direction_policy
-from regimex.json_input import decode_json
+from regimex.json_input import check_json, parse_record
 from regimex.mixed_scores import MixedIntervalScores
 from regimex.model_registry import canonical_architecture_id
 from regimex.operations import Sha256
@@ -315,7 +315,7 @@ class ModelBundle(StrictModel):
     @classmethod
     def from_manifest_bytes(cls, data: bytes) -> Self:
         try:
-            decode_json(data)
+            check_json(data)
         except ValueError as exc:
             raise BundleIntegrityError(
                 "bundle manifest contains invalid or ambiguous JSON"
@@ -356,8 +356,7 @@ def read_bundle_json[T: BaseModel](path: Path, record: type[T], *, limit: int = 
     """Read a verified bundle member within its codec's size limit."""
     with _directory(path.parent) as parent, _regular_file(parent, path.name) as descriptor:
         data = _read_json_bytes(descriptor, limit)
-        decode_json(data)
-        return record.model_validate_json(data)
+        return parse_record(data, record)
 
 
 @contextmanager

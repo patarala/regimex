@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from regimex.contracts import Count, StrictModel
-from regimex.json_input import decode_json
+from regimex.json_input import parse_record
 from regimex.mixed_scores import ReferenceSource, interval_macro_f1
 from regimex.model_bundles import TrainingEvidence
 from regimex.operations import Sha256
@@ -224,7 +224,4 @@ class DirectionQualityReport(StrictModel):
 
 def read_direction_quality(path: Path) -> DirectionQualityEvidence:
     data = read_file(path, 8 * 1024**2)
-    decode_json(data)
-    return DirectionQualityReport.model_validate_json(data).summarize(
-        hashlib.sha256(data).hexdigest()
-    )
+    return parse_record(data, DirectionQualityReport).summarize(hashlib.sha256(data).hexdigest())

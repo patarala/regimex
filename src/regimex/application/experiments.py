@@ -24,7 +24,7 @@ from regimex.application.training_candidate import (
 )
 from regimex.contracts import MAX_INPUT_BYTES, Identifier, StrictModel
 from regimex.directions import DEFAULT_ANALYSIS_PROFILE, TRAINING_PROFILES
-from regimex.json_input import check_json
+from regimex.json_input import parse_record
 from regimex.mixed_scores import MIXED_SELECTION_PROTOCOL
 from regimex.model_registry import (
     ArchitectureRegistry,
@@ -98,8 +98,7 @@ class ExperimentPlan(StrictModel):
     @classmethod
     def load(cls, path: Path, registry: ArchitectureRegistry) -> Self:
         raw = read_file(path, MAX_INPUT_BYTES)
-        check_json(raw)
-        plan = cls.model_validate_json(raw)
+        plan = parse_record(raw, cls)
         runs = tuple(trial.resolve(registry) for trial in plan.runs)
         for architecture in sorted({trial.architecture_id for trial in runs}):
             for runtime in (plan.training_runtime, plan.inference_runtime):
@@ -160,8 +159,7 @@ def _prepare(
         if _saved(output, "plan.json") != plan_bytes:
             raise ValueError("The plan differs from this experiment.")
         saved = _saved(output, "data.json")
-        check_json(saved)
-        data = ExperimentData.model_validate_json(saved)
+        data = parse_record(saved, ExperimentData)
         if _saved(output, "inputs.json") != json_bytes(record(data)):
             raise ValueError("The code, backend contract, environment or input data changed.")
     else:
@@ -184,8 +182,7 @@ def _read_completed(
     if root.is_symlink():
         raise ValueError("A completed run cannot be a symbolic link.")
     raw = _saved(root, "result.json")
-    check_json(raw)
-    result = CandidateTrainingResult.model_validate_json(raw)
+    result = parse_record(raw, CandidateTrainingResult)
     bundle = request.verify_fitted_bundle(
         root / "bundle",
         manifest_sha256=result.manifest_sha256,

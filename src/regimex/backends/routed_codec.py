@@ -51,7 +51,7 @@ from regimex.contracts import StrictModel
 from regimex.data_catalog import analysis_profile_hash, content_hash
 from regimex.directions import DIRECTION_NAMES, AnalysisConfig
 from regimex.features import DoubleArray, IntArray
-from regimex.json_input import decode_json
+from regimex.json_input import decode_json, parse_record
 from regimex.model_bundles import (
     MAX_BUNDLE_MANIFEST_BYTES,
     BundleMember,
@@ -613,8 +613,7 @@ def import_residual_bundle(
         or hashlib.sha256(raw_selection).hexdigest() != selection_sha256
     ):
         raise ValueError("Residual selection receipt differs from its pinned digest")
-    decode_json(raw_selection)
-    selection = ResidualSelection.model_validate_json(raw_selection)
+    selection = parse_record(raw_selection, ResidualSelection)
     evidence = provenance.training
     if (
         selection.parent_manifest_sha256 != parent_manifest_sha256

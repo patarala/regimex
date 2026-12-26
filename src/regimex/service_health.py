@@ -24,7 +24,7 @@ from pydantic import AwareDatetime, Field
 from regimex.contracts import StrictModel
 from regimex.diagnostic_contracts import QueueName, QueueStatus
 from regimex.infrastructure.database import DatabaseRepository
-from regimex.json_input import decode_json
+from regimex.json_input import decode_json, parse_record
 from regimex.service_settings import ServiceSettings
 from regimex.storage import json_bytes, open_binary_input
 
@@ -93,8 +93,7 @@ def read_worker_identity(settings: ServiceSettings, queue: QueueName) -> WorkerI
         payload = stream.read(4097)
     if len(payload) > 4096:
         raise ValueError("worker identity exceeds its byte limit")
-    decode_json(payload)
-    identity = WorkerIdentity.model_validate_json(payload)
+    identity = parse_record(payload, WorkerIdentity)
     if identity.queue != queue or _process_identity(identity.pid) != (
         identity.boot_id,
         identity.start_ticks,

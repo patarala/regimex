@@ -3,13 +3,20 @@
 import json
 import math
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from pydantic import BaseModel
+
+
+class DuplicateJSONField(ValueError):
+    """Two members share a key in the same JSON object."""
 
 
 def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     fields = dict(pairs)
     if len(fields) != len(pairs):
-        raise ValueError("Duplicate JSON field")
+        raise DuplicateJSONField("Duplicate JSON field")
     return fields
 
 
@@ -43,3 +50,11 @@ def check_json(data: bytes) -> None:
         _unique_fields(pairs)
 
     _read_json(data, discard_object)
+
+
+def parse_record[T: BaseModel](data: bytes, model: type[T]) -> T:
+    """Check all original keys and numbers before strict JSON validation."""
+    check_json(data)
+    # Strict UUIDs and tuples accept their JSON representation but reject
+    # the corresponding strings and lists in an already decoded dictionary.
+    return model.model_validate_json(data)

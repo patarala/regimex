@@ -38,7 +38,7 @@ from regimex.infrastructure.maintenance import (
 )
 from regimex.infrastructure.object_store import LocalObjectStore, ObjectInfo, ObjectStore
 from regimex.infrastructure.s3_object_store import S3ObjectStore
-from regimex.json_input import decode_json
+from regimex.json_input import parse_record
 from regimex.process_lifetime import child_exit_waiter, child_finished, stop_child_group
 from regimex.recovery_contracts import (
     RECOVERY_REVISION,
@@ -691,8 +691,7 @@ def restore_service(
     data = _read(backup / "manifest.json", limits.max_manifest_bytes)
     if hashlib.sha256(data).hexdigest() != expected_manifest_sha256:
         raise ValueError("The backup manifest differs from the trusted external digest.")
-    decode_json(data)
-    manifest = BackupManifest.model_validate_json(data)
+    manifest = parse_record(data, BackupManifest)
     schema = _schema(manifest.schema_name)
     if any(table.rows > limits.max_rows_per_table for table in manifest.tables.values()):
         raise ValueError("A database table exceeds its recovery row limit.")

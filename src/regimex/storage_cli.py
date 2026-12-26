@@ -33,11 +33,10 @@ def _read_regular(path: Path, maximum: int) -> bytes:
 
 def _attestation(path: Path) -> ServicesStoppedAttestation:
     from regimex.infrastructure.maintenance import ServicesStoppedAttestation
-    from regimex.json_input import decode_json
+    from regimex.json_input import parse_record
 
     data = _read_regular(path, 16 * 1024)
-    decode_json(data)
-    return ServicesStoppedAttestation.model_validate_json(data)
+    return parse_record(data, ServicesStoppedAttestation)
 
 
 def _retention(settings: ServiceSettings, token_file: Path) -> tuple[RetentionService, Principal]:

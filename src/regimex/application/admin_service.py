@@ -98,7 +98,7 @@ from regimex.infrastructure.object_store import (
     upload_objects,
 )
 from regimex.infrastructure.preparation_repository import PreparationRepository
-from regimex.json_input import decode_json
+from regimex.json_input import decode_json, parse_record
 from regimex.market_identity import (
     DRIFT_SOURCE_ID,
     imported_seed_group,
@@ -1168,8 +1168,7 @@ class AdminService:
                 materialize_object(self.analysis_service.store, item.object, path)
                 try:
                     data = path.read_bytes()
-                    decode_json(data)
-                    annotation = DirectionAnnotations.model_validate_json(data)
+                    annotation = parse_record(data, DirectionAnnotations)
                 except ValueError as exc:
                     raise ObjectIntegrityError("Stored annotations are invalid.") from exc
                 if (
