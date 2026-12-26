@@ -9,7 +9,7 @@ import httpx2 as httpx
 import pytest
 
 if TYPE_CHECKING:
-    from regimex.api import AnalysisAPIService
+    from regimex.application.service import AnalysisService
 
 
 def test_overload_precedes_body_reads_and_keeps_static_assets_available() -> None:
@@ -26,7 +26,7 @@ def test_overload_precedes_body_reads_and_keeps_static_assets_available() -> Non
 
     async def exercise() -> None:
         app = create_app(
-            cast("AnalysisAPIService", Readiness()), http_concurrency_limit=2, http_queue_limit=0
+            cast("AnalysisService", Readiness()), http_concurrency_limit=2, http_queue_limit=0
         )
         finish = asyncio.Event()
 
@@ -143,7 +143,7 @@ def test_health_probes_remain_available_when_the_sync_request_pool_is_busy() -> 
             return True
 
     async def exercise() -> None:
-        app = create_app(cast("AnalysisAPIService", Readiness()))
+        app = create_app(cast("AnalysisService", Readiness()))
         limiter = current_default_thread_limiter()
         original = limiter.total_tokens
         limiter.total_tokens = 1

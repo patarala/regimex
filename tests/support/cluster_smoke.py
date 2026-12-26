@@ -11,7 +11,8 @@ from http.cookies import SimpleCookie
 from pathlib import Path
 from uuid import uuid4
 
-from regimex.api import AnalysisView, OperationView, SnapshotView
+from regimex.api_operations import OperationView
+from regimex.api_workspace import AnalysisView, SnapshotView
 from regimex.application.report import validate_analysis_result
 from regimex.auth_contracts import SessionView, canonical_origin
 from regimex.contracts import MAX_INPUT_BYTES

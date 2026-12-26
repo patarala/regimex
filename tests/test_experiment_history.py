@@ -20,7 +20,8 @@ from test_api import (
     upload,
 )
 
-from regimex.api import AnalysisView, create_app
+from regimex.api import create_app
+from regimex.api_workspace import AnalysisView
 from regimex.application.auth import AuthService
 from regimex.auth_contracts import AuthPolicy
 from regimex.exports import ExportPayloadV2, seal_export

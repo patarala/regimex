@@ -2,7 +2,7 @@
 
 import hashlib
 from collections.abc import Callable
-from typing import Annotated, Literal, Protocol
+from typing import TYPE_CHECKING, Annotated, Literal
 from urllib.parse import urlencode
 
 from fastapi import Depends, FastAPI, Header, Request, Response
@@ -10,7 +10,6 @@ from pydantic import Field
 
 from regimex.admin_api import (
     AdminRunView,
-    FinalEvaluationService,
     ReferenceProfileRequest,
     ReferenceView,
     admin_run_view,
@@ -36,43 +35,9 @@ from regimex.http_json import json_body
 from regimex.service_contracts import Principal, RegistryIdentifier
 from regimex.storage import json_bytes
 
-
-class BenchmarkAPIService(Protocol):
-    def get_registry(self, principal: Principal) -> RegistryState: ...
-
-    def selection_benchmarks(
-        self, principal: Principal, dataset_id: str, analysis_profile_id: TrainingProfileId
-    ) -> tuple[str, ...]: ...
-
-    def preparation_inventory(
-        self, principal: Principal, dataset_id: str, final_dataset_id: str
-    ) -> TrainingInventorySummary: ...
-
-    def prepare_selection(
-        self, principal: Principal, request: TrainingPreparation
-    ) -> BenchmarkView: ...
-
-    def get_benchmark(self, principal: Principal, benchmark_id: str) -> BenchmarkView: ...
-
-    def register_dataset_history(self, principal: Principal, dataset_id: str) -> RegistryState: ...
-
-    def import_history(self, principal: Principal, history: DatasetHistory) -> RegistryState: ...
-
-    def attest(
-        self, principal: Principal, source_namespaces: tuple[str, ...], statement: str
-    ) -> RegistryState: ...
-
-    def reserve(
-        self, principal: Principal, benchmark_id: str, dataset_id: str, reference_set_id: str
-    ) -> BenchmarkView: ...
-
-    def start_selection(self, principal: Principal, benchmark_id: str) -> BenchmarkView: ...
-
-    def freeze(
-        self, principal: Principal, benchmark_id: str, model_version_id: str
-    ) -> BenchmarkView: ...
-
-    def open(self, principal: Principal, benchmark_id: str) -> BenchmarkView: ...
+if TYPE_CHECKING:
+    from regimex.application.admin_service import AdminService
+    from regimex.application.benchmark_service import BenchmarkService
 
 
 class DatasetHistoryRequest(StrictModel):
@@ -116,8 +81,8 @@ class FrozenModelRequest(StrictModel):
 
 def install_benchmark_routes(
     app: FastAPI,
-    service: BenchmarkAPIService,
-    administration: FinalEvaluationService,
+    service: BenchmarkService,
+    administration: AdminService,
     *,
     authenticate: Callable[..., Principal],
 ) -> None:

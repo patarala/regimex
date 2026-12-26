@@ -4,9 +4,8 @@ The API validates bounded JSON and exposes committed state. It does not import a
 backend, probe computation dependencies, fit a model, or accept local file paths.
 """
 
-from collections.abc import Iterator
 from dataclasses import replace
-from typing import TYPE_CHECKING, Annotated, Protocol
+from typing import TYPE_CHECKING, Annotated
 from uuid import UUID
 
 from anyio import CapacityLimiter, to_thread
@@ -18,16 +17,17 @@ from starlette.types import Lifespan
 
 from regimex.access_contracts import IntegrationConnectionView
 from regimex.analysis_result import AnalysisResult
-from regimex.api_operations import OperationView as OperationView
-from regimex.api_operations import submission_source
+from regimex.api_operations import OperationView, submission_source
 from regimex.api_pagination import Limit, Offset, Search
 from regimex.api_schema import RegimexAPI
 from regimex.api_workspace import (
     AnalysisIntakeView,
     AnalysisPage,
+    AnalysisView,
     ExperimentPage,
     ModelPage,
     ModelView,
+    SnapshotView,
     WorkspaceView,
     accepted_analysis,
     analysis_view,
@@ -36,43 +36,28 @@ from regimex.api_workspace import (
     snapshot_view,
     workspace_view,
 )
-from regimex.api_workspace import (
-    AnalysisView as AnalysisView,
-)
-from regimex.api_workspace import (
-    SnapshotView as SnapshotView,
-)
 from regimex.application.integration_access import authorize_request, required_scopes
-from regimex.application.service import snapshot_bytes
+from regimex.application.service import AnalysisService, snapshot_bytes
 from regimex.application.snapshot_upload import SnapshotUpload
 from regimex.contracts import Identifier, StrictModel
-from regimex.deletion_api import DeletionAPIService, install_deletion_routes
+from regimex.deletion_api import install_deletion_routes
 from regimex.diagnostic_contracts import QueueStatus
 from regimex.exports import ExportV2
 from regimex.history_contracts import (
     ExperimentName,
     ExperimentNameUpdate,
-    ExperimentSummary,
     WorkspaceLimits,
-    WorkspaceSummary,
 )
 from regimex.http_errors import install_error_handlers
 from regimex.http_intake import BoundedJSONBody, RequestAdmission
 from regimex.http_json import JSONBody, json_body
 from regimex.model_registry import ArchitectureInfo
-from regimex.operations import (
-    LaunchSource,
-    Operation,
-)
 from regimex.service_contracts import (
-    AnalysisSummary,
     Forbidden,
     HistoryState,
-    ModelRecord,
     NotFound,
     Principal,
     RegistryIdentifier,
-    SnapshotRecord,
     Unauthorized,
 )
 from regimex.service_settings import (
@@ -85,98 +70,10 @@ from regimex.web import install_web_routes
 from regimex.web.report_runtime import preview_html
 
 if TYPE_CHECKING:
-    from regimex.admin_api import AdminAPIService
+    from regimex.application.admin_service import AdminService
     from regimex.application.auth import AuthService
-    from regimex.benchmark_api import BenchmarkAPIService
-
-
-class AnalysisAPIService(Protocol):
-    """The HTTP boundary depends on application operations, never SQL or models."""
-
-    def authenticate(self, raw_token: str) -> Principal: ...
-
-    def is_ready(self, *, require_model: bool = False) -> bool: ...
-
-    def get_service_status(self, principal: Principal) -> QueueStatus: ...
-
-    def storage_usage(self, principal: Principal) -> StorageUsage: ...
-
-    def workspace(self, principal: Principal, limits: WorkspaceLimits) -> WorkspaceSummary: ...
-
-    def integration_storage_usage(
-        self, principal: Principal, integration_id: UUID
-    ) -> StorageUsage: ...
-
-    def create_snapshot(self, principal: Principal, export: SnapshotUpload) -> SnapshotRecord: ...
-
-    def get_snapshot(self, principal: Principal, snapshot_id: UUID) -> SnapshotRecord: ...
-
-    def read_snapshot(self, principal: Principal, snapshot_id: UUID) -> ExportV2: ...
-
-    def accept_analysis(
-        self,
-        principal: Principal,
-        snapshot_id: UUID,
-        *,
-        model_version_id: str = "active",
-        idempotency_key: str,
-        launch_source: LaunchSource | None = None,
-        retry_of: UUID | None = None,
-    ) -> AnalysisSummary: ...
-
-    def list_analysis_summaries(
-        self,
-        principal: Principal,
-        *,
-        limit: int = 100,
-        offset: int = 0,
-        q: str = "",
-        state: HistoryState | None = None,
-        snapshot_id: UUID | None = None,
-    ) -> tuple[AnalysisSummary, ...]: ...
-
-    def get_analysis_summary(self, principal: Principal, analysis_id: UUID) -> AnalysisSummary: ...
-
-    def read_result(self, principal: Principal, analysis_id: UUID) -> bytes: ...
-
-    def read_report(self, principal: Principal, analysis_id: UUID) -> bytes: ...
-
-    def delivery_documents(
-        self, principal: Principal, analysis_id: UUID, *, include_report: bool
-    ) -> tuple[AnalysisSummary, Iterator[tuple[str, bytes]]]: ...
-
-    def compare_analyses(self, principal: Principal, first_id: UUID, second_id: UUID) -> bytes: ...
-
-    def list_experiments(
-        self,
-        principal: Principal,
-        *,
-        limit: int = 100,
-        offset: int = 0,
-        q: str = "",
-        state: HistoryState | None = None,
-    ) -> tuple[ExperimentSummary, ...]: ...
-
-    def rename_experiment(
-        self, principal: Principal, snapshot_id: UUID, update: ExperimentNameUpdate
-    ) -> ExperimentName: ...
-
-    def get_operation(self, principal: Principal, operation_id: UUID) -> Operation: ...
-
-    def cancel_operation(self, principal: Principal, operation_id: UUID) -> Operation: ...
-
-    def model_catalog(
-        self,
-        principal: Principal,
-        *,
-        limit: int,
-        offset: int,
-        published_only: bool,
-    ) -> tuple[tuple[ModelRecord, ...], str | None]: ...
-
-    def get_model(self, principal: Principal, model_version_id: str) -> ModelRecord: ...
-
-    def list_architectures(self, principal: Principal) -> tuple[ArchitectureInfo, ...]: ...
+    from regimex.application.benchmark_service import BenchmarkService
+    from regimex.application.deletion import DeletionService
 
 
 class AnalysisRequest(StrictModel):
@@ -226,13 +123,13 @@ def _prefix(identity: Principal) -> str:
 
 
 def create_app(
-    service: AnalysisAPIService,
+    service: AnalysisService,
     *,
     lifespan: Lifespan[FastAPI] | None = None,
-    admin_service: AdminAPIService | None = None,
-    benchmark_service: BenchmarkAPIService | None = None,
+    admin_service: AdminService | None = None,
+    benchmark_service: BenchmarkService | None = None,
     auth_service: AuthService | None = None,
-    deletion_service: DeletionAPIService | None = None,
+    deletion_service: DeletionService | None = None,
     http_concurrency_limit: int = DEFAULT_HTTP_CONCURRENCY_LIMIT,
     http_queue_limit: int = DEFAULT_HTTP_QUEUE_LIMIT,
     body_timeout_seconds: float = DEFAULT_HTTP_BODY_TIMEOUT_SECONDS,

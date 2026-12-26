@@ -2,9 +2,9 @@
 
 import hashlib
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Annotated, Literal, Protocol, Self
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
@@ -30,9 +30,7 @@ from regimex.admin_contracts import (
     DatasetRecord,
     DatasetSelection,
     DatasetSpec,
-    EvaluationRecord,
     EvaluationSpec,
-    FinalReferenceImportSpec,
     GenerationSpec,
     HumanAnnotations,
     ImmutableModelVersion,
@@ -44,7 +42,6 @@ from regimex.admin_contracts import (
     ReferenceGenerationSpec,
     ReferenceImportSpec,
     ReferenceSetRecord,
-    RequestDigest,
     RequestFingerprint,
     SplitPolicy,
     TrainingArchiveFilter,
@@ -94,7 +91,6 @@ from regimex.model_registry import (
     configured_parameter_count,
     resolve_training_policy,
 )
-from regimex.operations import LaunchSource
 from regimex.paired_scores import PairedValidationScore
 from regimex.preparation import (
     PreparationPage,
@@ -107,230 +103,8 @@ from regimex.storage import json_bytes
 from regimex.training_groups import MAX_TRAINING_GROUP_SIZE
 from regimex.training_statistics import TrainingRunStatistics
 
-
-class FinalEvaluationService(Protocol):
-    def get_final_reference_metadata(
-        self, principal: Principal, reference_set_id: str
-    ) -> ReferenceSetRecord: ...
-
-    def import_final_references(
-        self,
-        principal: Principal,
-        spec: FinalReferenceImportSpec,
-        *,
-        idempotency_key: str | None = None,
-        request_sha256: RequestDigest | None = None,
-    ) -> ReferenceSetRecord: ...
-
-    def submit_final_evaluation(
-        self,
-        principal: Principal,
-        benchmark_id: str,
-        model_version_id: str,
-        *,
-        idempotency_key: str,
-        launch_source: LaunchSource | None = None,
-    ) -> AdminRunRecord: ...
-
-
-class AdminAPIService(FinalEvaluationService, Protocol):
-    def compare_training_validation(
-        self, principal: Principal, first_id: UUID, second_id: UUID
-    ) -> PairedValidationScore: ...
-
-    def start_preparation(
-        self,
-        principal: Principal,
-        preparation_id: UUID,
-        request: PreparationRequest,
-        launch_source: LaunchSource,
-    ) -> PreparationView: ...
-    def get_preparation(self, principal: Principal, preparation_id: UUID) -> PreparationView: ...
-    def list_preparations(
-        self, principal: Principal, limit: int, offset: int
-    ) -> PreparationPage: ...
-    def retry_preparation(
-        self, principal: Principal, preparation_id: UUID, operation_id: UUID
-    ) -> PreparationView: ...
-
-    @property
-    def max_generation_experiments(self) -> int: ...
-
-    def set_training_archive(
-        self, principal: Principal, run_ids: tuple[UUID, ...], *, archived: bool
-    ) -> None: ...
-
-    def rename_training_run(
-        self, principal: Principal, run_id: UUID, update: DisplayNameUpdate
-    ) -> TrainingRunName: ...
-
-    def preview_weight_deletion(self, principal: Principal, run_id: UUID) -> DeletionPreview: ...
-
-    def training_actions(
-        self, principal: Principal, run_id: UUID, *, include_final: bool, limit: int, offset: int
-    ) -> tuple[AdminRunRecord, ...]: ...
-
-    def training_metrics(self, principal: Principal, run_id: UUID) -> TrainingMetrics: ...
-
-    def training_attempts(
-        self, principal: Principal, run_id: UUID
-    ) -> tuple[TrainingAttempt, ...]: ...
-
-    def training_progress(
-        self, principal: Principal, run_id: UUID, *, attempt: int | None, after: int
-    ) -> TrainingProgress: ...
-
-    def submit_generation(
-        self,
-        principal: Principal,
-        spec: GenerationSpec,
-        *,
-        idempotency_key: str,
-        launch_source: LaunchSource | None = None,
-        request_sha256: str | None = None,
-    ) -> AdminRunRecord: ...
-
-    def create_dataset(
-        self,
-        principal: Principal,
-        spec: DatasetSpec,
-        *,
-        idempotency_key: str | None = None,
-        request_sha256: str | None = None,
-    ) -> DatasetRecord: ...
-
-    def generate_references(
-        self,
-        principal: Principal,
-        spec: ReferenceGenerationSpec,
-        *,
-        idempotency_key: str,
-        launch_source: LaunchSource | None = None,
-        request_sha256: RequestDigest | None = None,
-    ) -> AdminRunRecord: ...
-
-    def import_references(
-        self,
-        principal: Principal,
-        spec: ReferenceImportSpec,
-        *,
-        idempotency_key: str | None = None,
-        request_sha256: RequestDigest | None = None,
-    ) -> ReferenceSetRecord: ...
-
-    def submit_training(
-        self,
-        principal: Principal,
-        spec: TrainingSpec,
-        *,
-        idempotency_key: str,
-        launch_source: LaunchSource | None = None,
-        request_sha256: RequestDigest | None = None,
-        display_name: str | None = None,
-    ) -> AdminRunRecord: ...
-
-    @property
-    def max_training_group_size(self) -> int: ...
-
-    @property
-    def warm_inference_architectures(self) -> tuple[str, ...]: ...
-
-    def estimate_training(
-        self, principal: Principal, requests: tuple[TrainingSpec, ...]
-    ) -> TrainingEstimates: ...
-
-    def get_training_group(
-        self, principal: Principal, group_id: UUID
-    ) -> tuple[AdminRunRecord, ...]: ...
-
-    def submit_training_group(
-        self,
-        principal: Principal,
-        group_id: UUID,
-        runs: tuple[PlannedTrainingRun, ...],
-        *,
-        launch_source: LaunchSource | None = None,
-    ) -> tuple[AdminRunRecord, ...]: ...
-
-    def submit_evaluation(
-        self,
-        principal: Principal,
-        spec: EvaluationSpec,
-        *,
-        idempotency_key: str,
-        launch_source: LaunchSource | None = None,
-        request_sha256: str | None = None,
-    ) -> AdminRunRecord: ...
-
-    def submit_publication(
-        self,
-        principal: Principal,
-        spec: PublicationSpec,
-        *,
-        idempotency_key: str,
-        launch_source: LaunchSource | None = None,
-        request_sha256: str | None = None,
-    ) -> AdminRunRecord: ...
-
-    def get_run(self, principal: Principal, run_id: UUID) -> AdminRunRecord: ...
-
-    def list_runs(
-        self,
-        principal: Principal,
-        *,
-        kind: AdminKind | None = None,
-        archive: TrainingArchiveFilter = "all",
-        q: str = "",
-        limit: int = 100,
-        offset: int = 0,
-    ) -> tuple[AdminRunRecord, ...]: ...
-
-    def get_dataset(self, principal: Principal, dataset_id: str) -> DatasetRecord: ...
-
-    def iter_datasets(
-        self,
-        principal: Principal,
-        *,
-        development_only: bool = False,
-        limit: int = 100,
-        offset: int = 0,
-    ) -> Iterator[DatasetRecord]: ...
-
-    def get_reference_set(
-        self, principal: Principal, reference_set_id: str
-    ) -> ReferenceSetRecord: ...
-
-    def iter_reference_sets(
-        self,
-        principal: Principal,
-        *,
-        dataset_id: str | None = None,
-        limit: int = 100,
-        offset: int = 0,
-    ) -> Iterator[ReferenceSetRecord]: ...
-
-    def get_reference_annotations(
-        self,
-        principal: Principal,
-        reference_set_id: str,
-        *,
-        limit: int | None = None,
-        offset: int = 0,
-    ) -> tuple[DirectionAnnotations, ...]: ...
-
-    def get_evaluation(self, principal: Principal, run_id: UUID) -> EvaluationRecord: ...
-
-    def read_evaluation_report(
-        self,
-        principal: Principal,
-        run_id: UUID,
-    ) -> dict[str, JsonValue]: ...
-
-    def get_metrics(
-        self,
-        principal: Principal,
-        model_version_id: str = "active",
-    ) -> dict[str, JsonValue]: ...
+if TYPE_CHECKING:
+    from regimex.application.admin_service import AdminService
 
 
 class GeneratedDatasetRequest(StrictModel):
@@ -717,7 +491,7 @@ def reference_view(record: ReferenceSetRecord) -> ReferenceView:
 
 
 def install_admin_routes(
-    app: FastAPI, service: AdminAPIService, *, authenticate: Callable[..., Principal]
+    app: FastAPI, service: AdminService, *, authenticate: Callable[..., Principal]
 ) -> None:
     Identity = Annotated[Principal, Depends(authenticate)]
     Key = Annotated[Identifier, Header(alias="Idempotency-Key")]

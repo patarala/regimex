@@ -25,7 +25,6 @@ from httpx2 import Response
 from pydantic import RootModel, SecretStr
 
 from regimex.admin_api import (
-    AdminAPIService,
     AdminRunView,
     AutomaticReferenceRequest,
     TrainingRunRequest,
@@ -37,12 +36,11 @@ from regimex.admin_contracts import (
     RequestFingerprint,
     TrainingSpec,
 )
-from regimex.api import AnalysisAPIService, create_app
+from regimex.api import create_app
 from regimex.application.admin_service import AdminService
 from regimex.application.benchmark_service import BenchmarkService
 from regimex.application.deletion import DeletionService
 from regimex.application.service import AnalysisService
-from regimex.benchmark_api import BenchmarkAPIService
 from regimex.data_catalog import content_hash
 from regimex.directions import DEFAULT_ANALYSIS_PROFILE, AnalysisConfig
 from regimex.infrastructure.admin_repository import AdminRepository
@@ -238,9 +236,9 @@ def admin_boundary() -> Iterator[TestClient]:
 
     # Invalid HTTP input must be rejected before application or persistence calls.
     application = create_app(
-        cast(AnalysisAPIService, AuthenticationOnly()),
-        admin_service=cast(AdminAPIService, object()),
-        benchmark_service=cast(BenchmarkAPIService, object()),
+        cast(AnalysisService, AuthenticationOnly()),
+        admin_service=cast(AdminService, object()),
+        benchmark_service=cast(BenchmarkService, object()),
     )
     with TestClient(application) as client:
         yield client
@@ -1671,7 +1669,9 @@ def test_http_lifecycle_trains_evaluates_publishes_and_analyzes(
         assert result is not None
         assert result.operation.state == "succeeded", result.operation.model_dump_json()
         assert result.output is not None
-        references[partition] = result.output["reference_set_id"]
+        reference_id = result.output["reference_set_id"]
+        assert isinstance(reference_id, str)
+        references[partition] = reference_id
     assert (
         context.client.get(
             "/api/v1/catalog/reference-sets/annotations",

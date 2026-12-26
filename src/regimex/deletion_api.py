@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from enum import Enum
-from typing import Annotated, Literal, Protocol
+from typing import TYPE_CHECKING, Annotated
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Response
@@ -14,26 +14,8 @@ from regimex.http_json import json_body
 from regimex.operations import Sha256
 from regimex.service_contracts import Principal
 
-
-class DeletionAPIService(Protocol):
-    def preview(
-        self, principal: Principal, target_kind: Literal["analysis", "experiment"], target_id: UUID
-    ) -> DeletionPreview: ...
-
-    def apply(
-        self,
-        principal: Principal,
-        plan_id: UUID,
-        *,
-        expected_sha256: str,
-        archive_run: bool = False,
-    ) -> DeletionReceipt: ...
-
-    def receipt(self, principal: Principal, plan_id: UUID) -> DeletionReceipt: ...
-
-    def list_pending(
-        self, principal: Principal, *, limit: int = 50, offset: int = 0
-    ) -> tuple[DeletionReceipt, ...]: ...
+if TYPE_CHECKING:
+    from regimex.application.deletion import DeletionService
 
 
 class DeletionConfirmation(StrictModel):
@@ -48,7 +30,7 @@ class DeletionPage(StrictModel):
 
 
 def install_deletion_routes(
-    app: FastAPI, service: DeletionAPIService, *, authenticate: Callable[..., Principal]
+    app: FastAPI, service: DeletionService, *, authenticate: Callable[..., Principal]
 ) -> None:
     Identity = Annotated[Principal, Depends(authenticate)]
     Confirmation = Annotated[DeletionConfirmation, Depends(json_body(DeletionConfirmation))]

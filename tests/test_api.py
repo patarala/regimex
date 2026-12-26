@@ -24,7 +24,7 @@ from pydantic import JsonValue, ValidationError
 from support.experiments import with_boolean_step
 
 from regimex import exports
-from regimex.api import AnalysisAPIService, create_app
+from regimex.api import create_app
 from regimex.application.service import AnalysisResult, AnalysisService, PredictionSequence
 from regimex.directions import AnalysisConfig, DirectionInterval, summarize_interval
 from regimex.exports import ExportPayloadV2, ExportV2, seal_export
@@ -69,7 +69,7 @@ class _ValidationService:
 def boundary_client() -> Iterator[TestClient]:
     # This fixture deliberately has no storage/model methods. Any accidental
     # computation or persistence in /validate makes the test fail immediately.
-    service = cast(AnalysisAPIService, _ValidationService())
+    service = cast(AnalysisService, _ValidationService())
     with TestClient(create_app(service)) as client:
         yield client
 
@@ -202,7 +202,7 @@ def test_http_caller_cannot_assert_owner_or_source(
 
 
 def test_integration_validation_requires_credential_source_scope() -> None:
-    service = cast(AnalysisAPIService, _ValidationService(integration=True))
+    service = cast(AnalysisService, _ValidationService(integration=True))
     with TestClient(create_app(service)) as client:
         response = client.post(
             "/api/v1/validate",
@@ -240,7 +240,7 @@ def test_database_failure_uses_stable_error_without_echoing_connection_details()
         def authenticate(self, raw_token: str) -> Principal:
             raise psycopg.OperationalError("connection failed: password=must-not-leak")
 
-    service = cast(AnalysisAPIService, Unavailable())
+    service = cast(AnalysisService, Unavailable())
     with TestClient(create_app(service)) as client:
         response = client.post(
             "/api/v1/validate",
@@ -321,7 +321,7 @@ def test_strict_json_dependency_describes_every_route_using_it() -> None:
     class Batch(StrictModel):
         samples: tuple[int, ...]
 
-    app = create_app(cast(AnalysisAPIService, _ValidationService()))
+    app = create_app(cast(AnalysisService, _ValidationService()))
     Intake = Annotated[Batch, Depends(json_body(Batch))]
 
     @app.post("/api/v1/batches")
@@ -362,8 +362,9 @@ class Block(importlib.abc.MetaPathFinder):
             raise AssertionError('Scientific import at API startup: ' + fullname)
 sys.meta_path.insert(0, Block())
 from regimex import exports
-from regimex.api import AnalysisAPIService, create_app
-create_app(cast(AnalysisAPIService, object())).openapi()
+from regimex.api import create_app
+from regimex.application.service import AnalysisService
+create_app(cast(AnalysisService, object())).openapi()
 """
     subprocess.run([sys.executable, "-c", script], check=True, capture_output=True, text=True)
 
