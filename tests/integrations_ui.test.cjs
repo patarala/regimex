@@ -1,13 +1,9 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const test = require("node:test");
-const vm = require("node:vm");
+const {loadWorkspace, markup} = require("./support/workspace.cjs");
 
-const root = path.resolve(__dirname, "../src/regimex/web");
-const markup = fs.readFileSync(path.join(root, "index.html"), "utf8");
 const flush = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
 const connection = (id) => ({integration_id: id, owner_id: "platform", source_namespace: "market",
   display_name: `Platform ${id}`, enabled: true, revision: 0});
@@ -96,7 +92,7 @@ async function workspace(role = "admin") {
     },
     async request() { throw new Error("Unexpected mutation"); },
   };
-  const context = vm.createContext({
+  const {createIntegrations} = await loadWorkspace({
     document: {getElementById: get, createElement: () => new Element()},
     window: {addEventListener: (name, callback) => events.set(name, callback), confirm: () => true},
     location: {origin: "https://regimex.test"},
@@ -104,25 +100,15 @@ async function workspace(role = "admin") {
       if (state.denyCopy) throw new Error("Clipboard disabled");
       copied.push(value);
     }}},
-    Date, console, AbortController,
-  });
-  const modules = new Map();
-  function load(filename) {
-    if (!modules.has(filename)) modules.set(filename, new vm.SourceTextModule(fs.readFileSync(filename, "utf8"), {
-      context, identifier: filename,
-    }));
-    return modules.get(filename);
-  }
-  const entry = load(path.join(root, "integrations.js"));
-  await entry.link((specifier, parent) => load(path.resolve(path.dirname(parent.identifier), specifier)));
-  await entry.evaluate();
+    Date, console,
+  }, "integrations.js");
   const routes = [];
   function navigate(route) {
     routes.push(route);
     if (route) return controller.show(route.split("/").at(-1));
     controller.reset();
   }
-  const controller = entry.namespace.createIntegrations({session, navigate});
+  const controller = createIntegrations({session, navigate});
   controller.reset();
   function follow(index) {
     const link = get("connection-list").children[index].children[0];
