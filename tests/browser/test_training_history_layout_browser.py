@@ -2,11 +2,17 @@
 
 import re
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
 import pytest
 from support.browser import browser as browser
-from support.workspace import ORIGIN, RUN_ID, TrainingAPI, completed_run
+from support.workspace import (
+    ORIGIN,
+    RUN_ID,
+    TrainingAPI,
+    completed_run,
+)
 
 
 def test_refresh_of_a_neighbour_does_not_interrupt_a_run_click(browser: Any) -> None:
@@ -463,5 +469,313 @@ def test_selecting_namesake_runs_identifies_timestamps_and_conflicting_short_ids
         expect(headings).to_have_text(
             [f"A · Validation {expected[0]}", f"B · Validation {expected[1]}"]
         )
+    finally:
+        page.close()
+
+
+def test_history_preview_exposes_full_metadata_on_hover_and_keyboard_focus(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    dataset = "dataset-12345678abcdef0012345678abcdef00"
+    api.run.update(display_name="Morning session", trainable_parameters=135555)
+    api.run["training"]["dataset_id"] = dataset
+    unnamed = completed_run(str(UUID(int=99)), "training")
+    unnamed.update(trainable_parameters=9315)
+    api.runs = [api.run, unnamed]
+    page = browser.new_page(viewport={"width": 1280, "height": 900}, locale="en-US")
+    page.route(ORIGIN + "/**", api.dispatch)
+    try:
+        new_url = ORIGIN + "/training/new"
+        page.goto(new_url)
+        named = page.locator(f'a[data-run-id="{RUN_ID}"]')
+        fallback = page.locator(f'a[data-run-id="{unnamed["run_id"]}"]')
+        expect(named.locator("strong")).to_have_text("Morning session")
+        expect(named.locator("time")).to_be_visible()
+        expect(named.locator("[data-state]")).to_have_text("Complete")
+        expect(named).not_to_contain_text("parameters")
+        expect(named).not_to_contain_text(dataset)
+        expect(fallback.locator("strong")).to_have_text("TCN · development")
+        expect(fallback).not_to_contain_text("9,315")
+
+        note = page.get_by_role("tooltip")
+        named.hover()
+        expect(note).to_be_visible()
+        expect(note).to_contain_text("Temporal convolutional network")
+        expect(note).to_contain_text(dataset)
+        expect(note).to_contain_text("135,555")
+        page.clock.install()
+        note.hover()
+        page.keyboard.press("Escape")
+        # Dismissing the overlay can uncover another row beneath a stationary pointer.
+        page.clock.run_for(600)
+        expect(note).to_be_hidden()
+        fallback.hover(position={"x": 8, "y": 8})
+        page.clock.run_for(600)
+        expect(note).to_contain_text("9,315")
+
+        select = page.get_by_role("button", name="Select runs", exact=True)
+        select.hover()
+        select.focus()
+        page.keyboard.press("Tab")
+        expect(named).to_be_focused()
+        expect(note).to_be_visible()
+        expect(named).to_have_attribute("aria-describedby", str(note.get_attribute("id")))
+        page.keyboard.press("Escape")
+        expect(note).to_be_hidden()
+        expect(named).to_be_focused()
+        expect(page).to_have_url(new_url)
+        assert f"training-runs/{RUN_ID}" not in api.pages
+    finally:
+        page.close()
+
+
+def test_touch_history_preview_and_bulk_selection_leave_first_tap_navigation_intact(
+    browser: Any,
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.run["display_name"] = "Evening session"
+    api.runs.append(api.run)
+    page = browser.new_page(viewport={"width": 390, "height": 800}, has_touch=True)
+    page.route(ORIGIN + "/**", api.dispatch)
+    try:
+        new_url = ORIGIN + "/training/new"
+        page.goto(new_url)
+        page.get_by_role("button", name="Run history", exact=True).tap()
+        page.get_by_role("button", name="Select runs", exact=True).tap()
+        checkbox = page.get_by_role("checkbox", name="Select Evening session", exact=True)
+        checkbox.tap()
+        expect(checkbox).to_be_checked()
+
+        note = page.get_by_role("tooltip")
+        expect(note).to_be_hidden()
+        details = page.get_by_role("button", name="Details for Evening session", exact=True)
+        details.tap()
+        expect(note).to_be_visible()
+        expect(note).to_contain_text("development")
+        expect(note).not_to_contain_text("parameters")
+        expect(page).to_have_url(new_url)
+        page.get_by_text("1 selected", exact=True).tap()
+        expect(note).to_be_hidden()
+        expect(checkbox).to_be_checked()
+        assert not api.archive_requests
+
+        page.locator(f'a[data-run-id="{RUN_ID}"]').tap()
+        expect(page.get_by_role("heading", name="Evening session")).to_be_focused()
+        expect(page.locator("#training-history")).to_be_hidden()
+        expect(page).to_have_url(f"{ORIGIN}/training/{RUN_ID}")
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("name", ["W" * 120, "سوق" * 40])
+def test_long_run_names_fit_phone_history_and_detail(browser: Any, name: str) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.run["display_name"] = name
+    api.runs.append(api.run)
+    page = browser.new_page(viewport={"width": 320, "height": 820})
+    page.route(ORIGIN + "/**", api.dispatch)
+    try:
+        page.goto(f"{ORIGIN}/training/{RUN_ID}")
+        title = page.get_by_role("heading", name=name)
+        expect(title).to_be_visible()
+        assert title.evaluate("el => el.clientWidth >= el.scrollWidth")
+        page.get_by_role("button", name="Run history").click()
+        row = page.locator("#training-runs a[data-run-id]")
+        expect(row.locator("strong")).to_have_text(name)
+        assert row.evaluate("el => el.clientWidth >= el.scrollWidth")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    finally:
+        page.close()
+
+
+def test_run_names_survive_conflicts_and_older_list_responses(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    dataset_id = "dataset-12345678abcdef0012345678abcdef00"
+    default_title = "TCN · Dataset 12345678"
+    api.run["training"]["dataset_id"] = dataset_id
+    api.runs.append(api.run)
+    old_row = api.run.copy()
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    received: list[dict[str, Any]] = []
+
+    def rename(route: Any) -> None:
+        request = route.request
+        assert request.method == "PATCH"
+        assert request.headers["x-csrf-token"] == "test"
+        update = request.post_data_json
+        received.append(update)
+        if update["expected_revision"] != api.run["name_revision"]:
+            route.fulfill(status=409, json={"error": {"message": "The name was changed."}})
+            return
+        name = update["display_name"]
+        api.run["display_name"] = name.strip() if name else None
+        api.run["name_revision"] += 1
+        route.fulfill(
+            json={
+                "run_id": RUN_ID,
+                "display_name": api.run["display_name"],
+                "revision": api.run["name_revision"],
+            }
+        )
+
+    page.route(f"**/training-runs/{RUN_ID}/name", rename)
+    try:
+        page.goto(f"{ORIGIN}/training/{RUN_ID}")
+        heading = page.locator("#training-detail-title")
+        row = page.locator("#training-runs a[data-run-id][aria-current=page]")
+        expect(heading).to_have_text(default_title)
+        expect(row.locator("strong")).to_have_text(default_title)
+        page.get_by_text("Run details and settings").click()
+        expect(page.locator("#training-facts")).to_contain_text(dataset_id)
+        expect(page.get_by_text("Started via", exact=True).locator("+ dd")).to_have_text(
+            "Not recorded"
+        )
+
+        held: list[Any] = []
+        page.route("**/training-runs?*", lambda route: held.append(route), times=1)
+        with page.expect_request(lambda req: urlsplit(req.url).path.endswith("/training-runs")):
+            page.get_by_role("button", name="Refresh", exact=True).click()
+        rename_button = page.get_by_role("button", name="Rename", exact=True)
+        archive = page.locator("#training-archive-run")
+        rename_button.scroll_into_view_if_needed()
+        before = archive.bounding_box()
+        rename_button.click()
+        expect(rename_button).to_be_disabled()
+        assert before and archive.bounding_box() == before
+        field = page.get_by_label("Run name", exact=True)
+        save = page.get_by_role("button", name="Save name")
+        field.fill("Discard this change")
+        field.press("Escape")
+        expect(field).to_be_hidden()
+        assert received == []
+        page.get_by_role("button", name="Rename", exact=True).press("Enter")
+        draft = "  Opening Δ  "
+        field.fill(draft)
+        api.run.update(display_name="Another desk", name_revision=1)
+        save.press("Enter")
+        expect(heading).to_have_text("Another desk")
+        expect(field).to_have_value(draft)
+        expect(page.locator("#training-name-status")).to_contain_text("name changed elsewhere")
+        save.press("Enter")
+        expect(heading).to_have_text("Opening Δ")
+        expect(row.locator("strong")).to_have_text("Opening Δ")
+        expect(page.get_by_role("button", name="Details for Opening Δ")).to_be_visible()
+        expect(page.get_by_role("button", name="Rename", exact=True)).to_be_focused()
+
+        with page.expect_request_finished(
+            lambda req: urlsplit(req.url).path.endswith("/training-runs")
+        ):
+            held[0].fulfill(json={"items": [old_row]})
+        expect(row.locator("strong")).to_have_text("Opening Δ")
+        expect(heading).to_have_text("Opening Δ")
+        page.get_by_role("button", name="Rename", exact=True).click()
+        field.fill("")
+        save.press("Enter")
+        expect(heading).to_have_text(default_title)
+        expect(row.locator("strong")).to_have_text(default_title)
+        expect(page.get_by_role("button", name=f"Details for {default_title}")).to_be_visible()
+        assert received == [
+            {"display_name": draft.strip(), "expected_revision": 0},
+            {"display_name": draft.strip(), "expected_revision": 1},
+            {"display_name": None, "expected_revision": 2},
+        ]
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("total", [12, 13])
+def test_training_history_only_offers_another_page_when_one_exists(
+    browser: Any, total: int
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    for index in range(total):
+        row = completed_run(str(UUID(int=100 + index)), "training")
+        row["job"]["state"] = "failed"
+        api.runs.append(row)
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    try:
+        page.goto(ORIGIN)
+        page.get_by_role("link", name="Training", exact=True).click()
+        rows = page.locator("#training-runs li")
+        older = page.get_by_role("button", name="Older")
+        newer = page.get_by_role("button", name="Newer")
+        expect(rows).to_have_count(12)
+        expect(newer).to_be_hidden()
+        if total == 13:
+            older.click()
+            expect(rows).to_have_count(1)
+            expect(rows.locator("a[data-run-id]")).to_have_attribute(
+                "data-run-id", api.runs[-1]["run_id"]
+            )
+            expect(older).to_be_hidden()
+            newer.click()
+            expect(rows).to_have_count(12)
+            expect(older).to_be_visible()
+        else:
+            expect(older).to_be_hidden()
+    finally:
+        page.close()
+
+
+def test_training_history_bounds_recovery_after_bulk_archiving(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.runs = [completed_run(str(UUID(int=100 + i)), "training") for i in range(49)]
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    offsets: list[int] = []
+
+    def history(route: Any) -> None:
+        offsets.append(int(parse_qs(urlsplit(route.request.url).query)["offset"][0]))
+        api.dispatch(route)
+
+    page.route("**/api/v1/training-runs?*", history)
+    try:
+        page.goto(ORIGIN + "/training/new")
+        for _ in range(4):
+            page.get_by_role("button", name="Older", exact=True).click()
+        expect(page.locator("#training-runs li")).to_have_count(1)
+        api.runs = api.runs[:2]
+        offsets.clear()
+        page.get_by_role("button", name="Refresh", exact=True).click()
+        expect(page.locator("#training-runs li")).to_have_count(2)
+        assert offsets == [48, 36, 0]
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_rename_keeps_focus_where_the_reader_moved(browser: Any, conflict: bool) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    held: list[Any] = []
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route(f"**/training-runs/{RUN_ID}/name", lambda route: held.append(route))
+    try:
+        page.goto(f"{ORIGIN}/training/{RUN_ID}")
+        page.get_by_role("button", name="Rename", exact=True).click()
+        page.get_by_label("Run name", exact=True).fill("A new name")
+        with page.expect_request(f"**/training-runs/{RUN_ID}/name"):
+            page.get_by_role("button", name="Save name").click()
+        editor = page.get_by_role("form", name="Rename run")
+        expect(editor).to_be_focused()
+        expect(editor.get_by_role("button", name="Cancel", exact=True)).to_be_disabled()
+        refresh = page.get_by_role("button", name="Refresh", exact=True)
+        refresh.focus()
+        api.run.update(display_name="A new name", name_revision=1)
+        if conflict:
+            held[0].fulfill(status=409, json={"error": {"message": "Revision changed"}})
+        else:
+            held[0].fulfill(json={"run_id": RUN_ID, "display_name": "A new name", "revision": 1})
+        expect(page.locator("#training-detail-title")).to_have_text("A new name")
+        expect(page.locator("#training-name-editor")).to_be_hidden()
+        expect(refresh).to_be_focused()
     finally:
         page.close()

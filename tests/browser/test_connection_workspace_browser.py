@@ -451,3 +451,53 @@ def test_concurrent_edits_keep_the_name_and_require_a_fresh_decision(browser: An
         assert [req["expected_revision"] for req in requests] == [0, 0, 1, 1, 2]
     finally:
         context.close()
+
+
+def test_connection_bookmark_reloads_and_preserves_browser_history(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    connection_id = str(UUID(int=81))
+    connection = {
+        "integration_id": connection_id,
+        "display_name": "Market simulator",
+        "source_namespace": "market",
+        "owner_id": "desk",
+        "enabled": True,
+        "revision": 0,
+    }
+    api_path = "/api/v1/admin/integrations"
+    detail = f"{api_path}/{connection_id}"
+    responses = {
+        api_path: {"items": [connection]},
+        detail: connection,
+        f"{detail}/keys": {"items": []},
+        f"{detail}/events": {"items": []},
+        f"{detail}/storage": {"used_bytes": 0, "reserved_bytes": 0, "limit_bytes": 1024},
+    }
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route(
+        ORIGIN + api_path + "**",
+        lambda route: route.fulfill(json=responses[urlsplit(route.request.url).path]),
+    )
+    try:
+        catalog = ORIGIN + "/connections"
+        bookmark = f"{catalog}/{connection_id}"
+        page.goto(catalog)
+        expect(page.get_by_role("link", name="Connections")).to_have_attribute(
+            "href", "/connections"
+        )
+        page.get_by_role("link", name="Market simulator").click()
+        heading = page.get_by_role("heading", name="Market simulator")
+        expect(page).to_have_url(bookmark)
+        expect(heading).to_be_visible()
+        page.reload()
+        expect(heading).to_be_visible()
+        page.go_back()
+        expect(page).to_have_url(catalog)
+        expect(heading).to_be_hidden()
+        page.go_forward()
+        expect(page).to_have_url(bookmark)
+        expect(heading).to_be_visible()
+    finally:
+        page.close()
