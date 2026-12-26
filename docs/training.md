@@ -110,7 +110,7 @@ A change to the worker version or the model's input features starts the fit
 from scratch, even if the network has the same number of parameters.
 **Run details and settings → Restored progress** shows how many completed
 epochs or updates the successful attempt reused across all repeats.
-**Final attempt fit time** excludes earlier attempts. Use **With worker** for
+**Final attempt fit time** excludes earlier attempts. Use **Worker time** for
 the total. A fit that exceeds the [checkpoint size or scratch allowance](storage.md#backup-and-restore)
 can still train without saving new checkpoints. Forest and logistic baseline
 fits always restart. Cancelling a run discards its checkpoint.

@@ -12,7 +12,13 @@
   <body>
     <a id="skip-link" class="skip-link" href="#main-content">Skip to content</a>
     <header id="workspace-header" class="masthead">
-      <a href="/" class="brand" aria-label="Regimex home" data-workspace-link>Regimex</a>
+      <a href="/" class="brand" aria-label="Regimex home" data-workspace-link>
+        <svg width="26" height="24" viewBox="0 0 26 24" fill="none" stroke="currentColor"
+             stroke-width="3" stroke-linecap="square" aria-hidden="true">
+          <path d="M2 17 8 7h6M12 17l5-8M18 17l6-10"/>
+        </svg>
+        Regimex
+      </a>
       <div id="account" hidden>
         <nav class="workspace-nav" aria-label="Workspace">
           <a id="open-analyses" href="/" data-workspace-link>Analyses</a>
@@ -75,32 +81,29 @@
         </form>
       </section>
       <section id="workspace" aria-labelledby="analyses-title" hidden>
-        <div class="page-heading">
-          <h1 id="analyses-title" tabindex="-1">Analyses</h1>
-          <div class="heading-actions">
-            <button id="analysis-history-jump" type="button" class="quiet mobile-action">Experiments</button>
-            <button id="refresh-analyses" type="button" class="quiet">Refresh</button>
-          </div>
-        </div>
-        <div class="workspace-layout">
-          <section class="panel history" aria-labelledby="history-title">
-            <div class="section-heading">
-              <h2 id="history-title" tabindex="-1">Experiments</h2>
+        <div class="split-view">
+          <div class="section-heading sidebar-heading">
+            <h1 id="analyses-title" tabindex="-1">Analyses</h1>
+            <div class="heading-actions">
+              <button id="analysis-history-jump" type="button" class="quiet mobile-action" aria-controls="history-title">Experiments</button>
+              <button id="refresh-analyses" type="button" class="quiet">Refresh</button>
             </div>
+          </div>
+          <section class="sidebar history" aria-labelledby="history-title">
+            <h2 id="history-title" tabindex="-1">Experiments</h2>
             <form id="history-filters" class="history-filters" role="search" aria-labelledby="history-title">
-              <label for="history-search">Search experiments</label>
-              <input id="history-search" data-destination="Search experiments" type="search" pattern="[\s\S]{1,128}" title="Use up to 128 characters." placeholder="Name, instrument or model" />
-              <label for="history-state">Status</label>
-              <select id="history-state" data-destination="Filter by status">
-                <option value="">All statuses</option>
-                <option value="active">In progress</option>
-                <option value="succeeded">Complete</option>
-                <option value="failed">Failed</option>
-                <option value="cancelled">Cancelled</option>
-              </select>
-              <div class="filter-actions">
-                <button type="submit">Search</button>
-                <button id="history-clear" type="button" class="quiet" hidden>Clear</button>
+              <input id="history-search" data-destination="Search experiments" type="search" aria-label="Search experiments"
+                     aria-controls="history-list" autocomplete="off" spellcheck="false"
+                     pattern="[\s\S]{1,128}" title="Search by name, instrument or model. Use up to 128 characters." placeholder="Search experiments" />
+              <div class="list-tools">
+                <select id="history-state" data-destination="Filter by status" aria-label="Status" aria-controls="history-list">
+                  <option value="">All statuses</option>
+                  <option value="active">In progress</option>
+                  <option value="succeeded">Complete</option>
+                  <option value="failed">Failed</option>
+                  <option value="cancelled">Cancelled</option>
+                </select>
+                <button id="history-clear" type="button" class="quiet" title="Clear search and status" hidden>Clear</button>
               </div>
             </form>
             <p id="history-loading" class="hint" role="status" hidden>Loading history…</p>
@@ -119,156 +122,163 @@
               <button id="history-next" type="button" class="quiet" disabled>Next</button>
             </nav>
           </section>
-          <section
-            id="analysis-panel"
-            class="panel analysis-panel"
-            aria-labelledby="analysis-title"
-            hidden
-          >
-            <div class="section-heading">
-              <h2 id="analysis-title" data-destination="Analysis overview" tabindex="-1">Analysis</h2>
-              <div class="heading-actions">
-                <span id="job-state" class="job-state"></span>
-                <a id="analysis-new" data-destination class="button quiet" href="/">New analysis</a>
-              </div>
-            </div>
-            <div
-              id="progress"
-              class="progress"
-              role="progressbar"
-              aria-label="Analysis in progress"
+          <div class="panel">
+            <section
+              id="analysis-panel"
+              class="analysis-panel"
+              aria-labelledby="analysis-title"
+              hidden
             >
-              <span></span>
-            </div>
-            <p id="job-detail" role="status" aria-live="polite"></p>
-            <p id="job-guidance" class="hint" role="status" hidden></p>
-            <div class="actions job-actions">
-              <button id="retry" type="button" hidden>Retry request</button>
-              <button id="cancel" type="button" class="quiet" hidden>Cancel</button>
-            </div>
-            <div id="rerun-controls" class="model-picker rerun-controls" hidden>
-              <label for="rerun-model" data-help="Default uses the model active when you submit. Choose a specific version to repeat an analysis with the same model.">Analyze this experiment again</label>
-              <select id="rerun-model" data-destination="Model for rerun" data-choice-details disabled></select>
-              <div class="actions">
-                <button id="rerun" type="button" disabled>Run again</button>
-                <button id="rerun-models-previous" type="button" class="quiet" aria-label="Previous models for rerun" hidden>Previous models</button>
-                <button id="rerun-models-next" type="button" class="quiet" aria-label="More models for rerun" hidden>More models</button>
+              <div class="section-heading">
+                <h2 id="analysis-title" data-destination="Analysis overview" tabindex="-1">Analysis</h2>
+                <div class="heading-actions">
+                  <span id="job-state" class="job-state"></span>
+                  <a id="analysis-new" data-destination class="button quiet" href="/">New analysis</a>
+                </div>
               </div>
-              <p id="rerun-model-status" class="hint" role="status"></p>
-            </div>
-            <div id="result" hidden>
-              <dl id="result-summary" class="summary"></dl>
-              <div class="actions downloads">
-                <a id="download-report" class="button" hidden>Download report</a>
-                <button id="download-json" type="button" class="quiet">Download JSON</button>
+              <div
+                id="progress"
+                class="progress"
+                role="progressbar"
+                aria-label="Analysis in progress"
+              >
+                <span></span>
               </div>
-              <details id="comparison-controls" class="comparison-controls" hidden aria-labelledby="comparison-controls-label">
-                <summary id="comparison-controls-label" data-destination>Compare with another analysis</summary>
-                <label for="comparison-target">Completed analysis of this experiment</label>
-                <select id="comparison-target" disabled></select>
-                <p id="comparison-status" class="hint" role="status"></p>
+              <p id="job-detail" role="status" aria-live="polite"></p>
+              <p id="job-guidance" class="hint" role="status" hidden></p>
+              <div class="actions job-actions">
+                <button id="retry" type="button" hidden>Retry request</button>
+                <button id="cancel" type="button" class="quiet" hidden>Cancel</button>
+              </div>
+              <div id="rerun-controls" class="model-picker rerun-controls" hidden>
+                <label for="rerun-model" data-help="Default uses the model active when you submit. Choose a specific version to repeat an analysis with the same model.">Model for rerun</label>
+                <select id="rerun-model" data-destination="Model for rerun" data-choice-details disabled></select>
                 <div class="actions">
-                  <button id="compare" type="button" disabled>Compare</button>
-                  <button id="comparison-previous" type="button" class="quiet" hidden>Newer results</button>
-                  <button id="comparison-next" type="button" class="quiet" hidden>Earlier results</button>
-                  <button id="comparison-refresh" type="button" class="quiet" aria-label="Refresh comparison choices">Refresh</button>
+                  <button id="rerun" type="button" disabled>Run again</button>
+                  <button id="rerun-models-previous" type="button" class="quiet" aria-label="Previous models for rerun" hidden>Previous models</button>
+                  <button id="rerun-models-next" type="button" class="quiet" aria-label="More models for rerun" hidden>More models</button>
+                </div>
+                <p id="rerun-model-status" class="hint" role="status"></p>
+              </div>
+              <div id="result" hidden>
+                <div class="result-toolbar">
+                  <dl id="result-summary" class="summary"></dl>
+                  <div class="actions">
+                    <a id="download-report" class="button quiet" hidden>Download report</a>
+                    <button id="download-json" type="button" class="quiet">Download JSON</button>
+                  </div>
+                </div>
+                <details id="comparison-controls" class="comparison-controls" hidden aria-labelledby="comparison-controls-label">
+                  <summary id="comparison-controls-label" data-destination>Compare with another analysis</summary>
+                  <label for="comparison-target">Completed analysis of this experiment</label>
+                  <select id="comparison-target" disabled></select>
+                  <p id="comparison-status" class="hint" role="status"></p>
+                  <div class="actions">
+                    <button id="compare" type="button" disabled>Compare</button>
+                    <button id="comparison-previous" type="button" class="quiet" hidden>Newer results</button>
+                    <button id="comparison-next" type="button" class="quiet" hidden>Earlier results</button>
+                    <button id="comparison-refresh" type="button" class="quiet" aria-label="Refresh comparison choices">Refresh</button>
+                  </div>
+                </details>
+                <div id="comparison-actions" class="actions" hidden>
+                  <a id="download-comparison" class="button">Download comparison</a>
+                  <button id="close-comparison" type="button" class="quiet">Back to analysis</button>
+                </div>
+                <iframe id="comparison-preview" title="Analysis comparison" sandbox="allow-scripts allow-downloads" hidden></iframe>
+                <iframe
+                  id="report-preview"
+                  title="Analysis report"
+                  sandbox="allow-scripts allow-downloads"
+                  hidden
+                ></iframe>
+              </div>
+              <details class="analysis-details" aria-labelledby="analysis-details-label">
+                <summary id="analysis-details-label" data-destination="Analysis details">Details</summary>
+                <p id="analysis-identity" class="identity"></p>
+                <button id="delete-analysis" type="button" class="quiet delete-action" hidden>Delete analysis</button>
+              </details>
+            </section>
+            <section class="upload-panel" aria-labelledby="upload-title">
+              <h2 id="upload-title" data-destination data-entry="analyses" data-fallback-for="analysis-new" tabindex="-1">New analysis</h2>
+              <section id="analysis-unconfirmed" aria-label="Unconfirmed analysis requests" hidden></section>
+              <label for="export-file" id="drop-zone" class="drop-zone">
+                <svg width="24" height="24" viewBox="0 0 24 24" stroke="currentColor" fill="none"
+                     stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 15V3m-5 5 5-5 5 5M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>
+                </svg>
+                <span><strong>Choose JSON files</strong> or drop them here</span>
+                <span id="file-limits">Per file: up to 16 MiB · 4,096 steps · 2 instruments</span>
+                <input
+                  id="export-file"
+                  type="file"
+                  multiple
+                  accept="application/json,.json"
+                  aria-label="Choose JSON files"
+                  aria-describedby="file-limits"
+                />
+              </label>
+              <div role="status" aria-atomic="true">
+                <div id="file-details" class="file-details" hidden>
+                  <strong id="file-name" tabindex="-1" aria-describedby="file-summary"></strong>
+                  <span id="file-summary"></span>
+                </div>
+              </div>
+              <button id="retry-validation" class="quiet" type="button" hidden>Retry validation</button>
+              <div class="model-picker">
+                <label for="upload-model" data-help="Default uses the model active when you submit. Choose a specific version to keep using it if the default changes.">Model</label>
+                <select id="upload-model" data-destination="Model for new analysis" data-choice-details aria-describedby="model-status" disabled></select>
+                <div class="picker-pages">
+                  <button id="models-previous" type="button" class="quiet" aria-label="Previous models for new analysis" hidden>Previous models</button>
+                  <button id="models-next" type="button" class="quiet" aria-label="More models for new analysis" hidden>More models</button>
+                </div>
+                <p id="model-status" class="hint" role="status"></p>
+              </div>
+              <div class="actions">
+                <button id="classify" type="button" disabled>Analyze</button>
+                <button id="try-example" type="button" class="quiet">Try an example</button>
+              </div>
+              <section id="batch-panel" aria-labelledby="batch-title" hidden>
+                <div class="section-heading">
+                  <h3 id="batch-title">Batch</h3>
+                  <button id="batch-close" type="button" class="quiet">Close batch</button>
+                </div>
+                <p id="batch-status" class="hint" role="status"></p>
+                <ol id="batch-files" class="batch-files"></ol>
+                <div class="actions">
+                  <button id="batch-resume" type="button" hidden>Resume batch</button>
+                  <button id="batch-retry" type="button" hidden>Retry failed</button>
+                </div>
+              </section>
+              <div id="storage-status" class="storage-summary" role="status" aria-live="polite" hidden>
+                <span id="storage-usage"></span>
+                <p id="storage-available" class="hint"></p>
+                <p id="storage-reserved" class="hint" hidden></p>
+              </div>
+              <details id="pending-deletions" class="pending-deletions" hidden aria-labelledby="pending-deletions-label">
+                <summary id="pending-deletions-label" data-destination>Pending deletions</summary>
+                <ul id="pending-deletion-list"></ul>
+                <p id="pending-deletion-status" class="hint" role="status"></p>
+                <div class="picker-pages">
+                  <button id="pending-deletions-previous" type="button" class="quiet" hidden>Previous</button>
+                  <button id="pending-deletions-next" type="button" class="quiet" hidden>Next</button>
+                  <button id="pending-deletions-refresh" type="button" class="quiet" aria-label="Refresh pending deletions">Refresh</button>
                 </div>
               </details>
-              <div id="comparison-actions" class="actions" hidden>
-                <a id="download-comparison" class="button">Download comparison</a>
-                <button id="close-comparison" type="button" class="quiet">Back to analysis</button>
-              </div>
-              <iframe id="comparison-preview" title="Analysis comparison" sandbox="allow-scripts allow-downloads" hidden></iframe>
-              <iframe
-                id="report-preview"
-                title="Analysis report"
-                sandbox="allow-scripts allow-downloads"
-                hidden
-              ></iframe>
-            </div>
-            <details class="analysis-details" aria-labelledby="analysis-details-label">
-              <summary id="analysis-details-label" data-destination="Analysis details">Details</summary>
-              <p id="analysis-identity" class="identity"></p>
-              <button id="delete-analysis" type="button" class="quiet delete-action" hidden>Delete analysis</button>
-            </details>
-          </section>
-          <section class="panel upload-panel" aria-labelledby="upload-title">
-            <h2 id="upload-title" data-destination data-entry="analyses" data-fallback-for="analysis-new" tabindex="-1">New analysis</h2>
-            <section id="analysis-unconfirmed" aria-label="Unconfirmed analysis requests" hidden></section>
-            <label for="export-file" id="drop-zone" class="drop-zone">
-              <strong>Choose JSON files</strong>
-              <span>or drop experiment exports here</span>
-              <input
-                id="export-file"
-                type="file"
-                multiple
-                accept="application/json,.json"
-                aria-describedby="file-limits"
-              />
-            </label>
-            <p id="file-limits" class="hint">Per file: up to 16 MiB · 4,096 steps · 2 instruments</p>
-            <div role="status" aria-atomic="true">
-              <div id="file-details" class="file-details" hidden>
-                <strong id="file-name" tabindex="-1" aria-describedby="file-summary"></strong>
-                <span id="file-summary"></span>
-              </div>
-            </div>
-            <button id="retry-validation" class="quiet" type="button" hidden>Retry validation</button>
-            <div class="model-picker">
-              <label for="upload-model" data-help="Default uses the model active when you submit. Choose a specific version to keep using it if the default changes.">Model</label>
-              <select id="upload-model" data-destination="Model for new analysis" data-choice-details aria-describedby="model-status" disabled></select>
-              <div class="picker-pages">
-                <button id="models-previous" type="button" class="quiet" aria-label="Previous models for new analysis" hidden>Previous models</button>
-                <button id="models-next" type="button" class="quiet" aria-label="More models for new analysis" hidden>More models</button>
-              </div>
-              <p id="model-status" class="hint" role="status"></p>
-            </div>
-            <div class="actions">
-              <button id="classify" type="button" disabled>Analyze</button>
-              <button id="try-example" type="button" class="quiet">Try an example</button>
-            </div>
-            <section id="batch-panel" aria-labelledby="batch-title" hidden>
-              <div class="section-heading">
-                <h3 id="batch-title">Batch</h3>
-                <button id="batch-close" type="button" class="quiet">Close batch</button>
-              </div>
-              <p id="batch-status" class="hint" role="status"></p>
-              <ol id="batch-files" class="batch-files"></ol>
-              <div class="actions">
-                <button id="batch-resume" type="button" hidden>Resume batch</button>
-                <button id="batch-retry" type="button" hidden>Retry failed</button>
-              </div>
             </section>
-            <div id="storage-status" class="storage-summary" role="status" aria-live="polite" hidden>
-              <span id="storage-usage"></span>
-              <p id="storage-available" class="hint"></p>
-              <p id="storage-reserved" class="hint" hidden></p>
-            </div>
-            <details id="pending-deletions" class="pending-deletions" hidden aria-labelledby="pending-deletions-label">
-              <summary id="pending-deletions-label" data-destination>Pending deletions</summary>
-              <ul id="pending-deletion-list"></ul>
-              <p id="pending-deletion-status" class="hint" role="status"></p>
-              <div class="picker-pages">
-                <button id="pending-deletions-previous" type="button" class="quiet" hidden>Previous</button>
-                <button id="pending-deletions-next" type="button" class="quiet" hidden>Next</button>
-                <button id="pending-deletions-refresh" type="button" class="quiet" aria-label="Refresh pending deletions">Refresh</button>
-              </div>
-            </details>
-          </section>
+          </div>
         </div>
       </section>
       <section id="training" aria-labelledby="training-title" hidden>
-        <h1 id="training-title" tabindex="-1">Training</h1>
         <p id="training-notice" class="notice" role="status" hidden></p>
         <p id="training-sync" class="notice" role="status" hidden></p>
-        <div class="training-layout">
-          <section class="panel training-runs-panel" aria-labelledby="training-runs-title">
-            <div class="section-heading training-runs-heading">
-              <h2 id="training-runs-title">
-                <span>Runs</span>
+        <div class="split-view">
+          <div class="sidebar">
+            <div class="section-heading">
+              <h1 id="training-title" tabindex="-1">Training</h1>
+              <div class="heading-actions">
                 <button id="training-runs-toggle" class="quiet" type="button" aria-controls="training-history" aria-expanded="true">Run history</button>
-              </h2>
-              <a id="training-new" data-destination data-entry="training" class="button" href="/training/new">New run</a>
+                <a id="training-new" data-destination data-entry="training" class="button" href="/training/new">New run</a>
+              </div>
             </div>
             <div id="training-history">
               <form id="training-search-form" class="list-search" role="search" aria-label="Training runs">
@@ -278,7 +288,7 @@
                 <button id="training-search-clear" type="button" class="quiet" aria-label="Clear run search" hidden>Clear</button>
                 <span id="training-matches" class="visually-hidden" role="status"></span>
               </form>
-              <div class="training-history-tools">
+              <div class="list-tools">
                 <select id="training-history-view" data-destination data-reveal="training-runs-toggle" aria-label="Run history view">
                   <option value="active">Current runs</option>
                   <option value="archived">Archived runs</option>
@@ -301,14 +311,14 @@
                   <path d="M3 4h18v5H3z M5 9v11h14V9 M9 13h6" />
                 </svg>
               </template>
-              <ul id="training-runs" class="training-runs" aria-labelledby="training-runs-title"></ul>
+              <ul id="training-runs" class="training-runs" aria-label="Runs"></ul>
               <nav class="history-pages" aria-label="Training runs">
                 <button id="training-prev" type="button" class="quiet" hidden>Newer</button>
                 <button id="training-next" type="button" class="quiet" hidden>Older</button>
                 <button id="training-refresh" type="button" class="quiet">Refresh</button>
               </nav>
             </div>
-          </section>
+          </div>
           <section id="training-group" class="panel" aria-labelledby="training-group-title" hidden>
             <div class="section-heading">
               <h2 id="training-group-title" data-destination tabindex="-1">Training group</h2>
@@ -481,7 +491,7 @@
             <dl id="training-timing" class="training-timing" aria-label="Run timing" hidden>
               <div><dt>Elapsed</dt><dd id="training-elapsed"></dd></div>
               <div><dt>In queue</dt><dd id="training-queued"></dd></div>
-              <div><dt>With worker</dt><dd id="training-running"></dd></div>
+              <div><dt>Worker time</dt><dd id="training-running"></dd></div>
             </dl>
             <p id="training-progress-notice" class="hint" role="status" hidden>Could not update the charts. Retrying…</p>
             <p id="training-metric-error" class="notice error" role="status" hidden></p>
@@ -492,14 +502,16 @@
               <button id="training-attempt-retry" type="button" class="quiet" hidden>Reload attempt history</button>
             </section>
             <section id="training-metrics" class="training-section" aria-labelledby="training-metrics-title" hidden>
-              <h3 id="training-metrics-title" data-destination tabindex="-1">Training metrics</h3>
+              <div class="metrics-heading">
+                <h3 id="training-metrics-title" data-destination tabindex="-1">Training metrics</h3>
+                <a id="training-metric-data" download hidden>Download metric data</a>
+              </div>
               <p id="training-score"></p>
               <p id="training-router-summary" class="hint" hidden></p>
               <div id="training-direction-quality" class="training-values" hidden></div>
               <label id="training-seed-label" hidden>Training repeat <select id="training-seed"></select></label>
               <p id="training-repeat-end" class="hint" role="status" hidden></p>
               <div id="training-charts"></div>
-              <a id="training-metric-data" download hidden>Download metric data</a>
             </section>
             <section id="training-external-evaluations" class="training-section" aria-labelledby="training-external-title" hidden>
               <h3 id="training-external-title" data-destination tabindex="-1">Imported results</h3>
@@ -536,12 +548,11 @@
         </div>
       </section>
       <section id="connections" aria-labelledby="connections-title" hidden>
-        <h1 id="connections-title" tabindex="-1">Connections</h1>
         <p id="connection-notice" class="notice" role="status" aria-live="polite" hidden></p>
-        <div class="connections-layout">
-          <section class="panel" aria-labelledby="connection-list-title">
+        <div class="split-view">
+          <div class="sidebar">
             <div class="section-heading">
-              <h2 id="connection-list-title">Saved connections</h2>
+              <h1 id="connections-title" tabindex="-1">Connections</h1>
               <button id="connections-refresh" type="button" class="quiet">Refresh</button>
             </div>
             <details id="connection-create-details" class="connection-create" aria-labelledby="connection-create-details-label">
@@ -564,13 +575,13 @@
               <span id="connections-matches" class="visually-hidden" role="status"></span>
             </form>
             <p id="connections-status" class="hint" role="status" hidden></p>
-            <ul id="connection-list" class="connection-list" aria-labelledby="connection-list-title"></ul>
+            <ul id="connection-list" class="connection-list" aria-label="Saved connections"></ul>
             <nav id="connections-pages" class="history-pages" aria-label="Connection pages" hidden>
               <button id="connections-previous" type="button" class="quiet" disabled>Previous</button>
               <span id="connections-range"></span>
               <button id="connections-next" type="button" class="quiet" disabled>Next</button>
             </nav>
-          </section>
+          </div>
           <section id="connection-detail" class="panel" aria-labelledby="connection-title" hidden>
             <a class="mobile-action pane-back" data-destination href="/connections" data-workspace-link>All connections</a>
             <div class="section-heading">
@@ -606,7 +617,7 @@
               </div>
             </div>
             <div class="connection-section">
-              <h2 id="connection-keys-title" data-destination tabindex="-1">Service keys</h2>
+              <h3 id="connection-keys-title" data-destination tabindex="-1">Service keys</h3>
               <p id="connection-paused" class="hint" hidden>Resume this connection to create or use service keys.</p>
               <details id="connection-key-details" aria-labelledby="connection-key-summary">
                 <summary id="connection-key-summary">Create service key</summary>
@@ -646,7 +657,7 @@
               </nav>
             </div>
             <div class="connection-section">
-              <h2 id="connection-events-title" data-destination tabindex="-1">Access changes</h2>
+              <h3 id="connection-events-title" data-destination tabindex="-1">Access changes</h3>
               <p id="connection-events-status" class="hint" role="status" hidden></p>
               <ul id="connection-events" class="connection-records"></ul>
               <nav id="connection-events-pages" class="history-pages" aria-label="Access change pages" hidden>

@@ -83,6 +83,31 @@ def test_preview_keeps_wheel_and_clicks_on_the_run_list(browser: Any, width: int
         page.close()
 
 
+def test_history_stays_usable_at_the_end_of_a_long_training_form(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.runs = [completed_run(str(UUID(int=i)), "training") for i in range(10, 22)]
+    page = browser.new_page(viewport={"width": 821, "height": 700})
+    page.route(ORIGIN + "/**", api.dispatch)
+    try:
+        page.goto(ORIGIN + "/training/new")
+        expect(page.locator("#training-submit")).to_be_enabled()
+        page.get_by_text("Training policy", exact=True).click()
+        page.get_by_role("button", name="Select runs").click()
+        page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+        assert page.evaluate("scrollY") > 0
+        expect(page.locator("#training-submit")).to_be_in_viewport()
+        for selector in ("#training-search", "#training-runs", "#training-refresh"):
+            expect(page.locator(selector)).to_be_in_viewport(ratio=1)
+        search = page.get_by_role("searchbox", name="Search runs")
+        assert search.evaluate("""node => {
+            const box = node.getBoundingClientRect();
+            return document.elementFromPoint(box.x + 8, box.y + 8) === node;
+        }""")
+    finally:
+        page.close()
+
+
 def test_tabbing_past_the_visible_runs_keeps_the_focused_preview(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()

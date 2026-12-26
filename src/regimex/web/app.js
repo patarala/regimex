@@ -243,7 +243,7 @@ if (window.ResizeObserver) {
     for (const {target} of entries)
       target.style.overscrollBehaviorY = target.scrollHeight > target.clientHeight ? "contain" : "";
   });
-  for (const id of ["history-list", "training-runs", "batch-files"]) listSizes.observe($(id));
+  for (const id of ["history-list", "training-runs", "connection-list", "batch-files"]) listSizes.observe($(id));
 }
 // Headings receive focus on route changes. Mark them visually when navigating by keyboard.
 window.addEventListener("keydown", event => {

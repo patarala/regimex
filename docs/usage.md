@@ -90,10 +90,11 @@ trigger the overlay.
 
 ## Run again and compare
 
-Open a result, select a model under **Analyze this experiment again** and
-choose **Run again**. Both analyses use the same saved snapshot. In
-**Experiments**, expand its analysis count, select two successful runs and
-choose **Compare selected**. You can select runs on different pages or use
+Open a result. **Model used** identifies the version that produced it. Choose
+**Model for rerun** and **Run again** to analyze the same snapshot with another
+version. To compare saved results, expand the experiment in the list, select
+two successful analyses and choose **Compare selected**. You can select runs
+on different pages or use
 **Clear selection** to start again. Select a row of disagreements to zoom both
 predictions to the same steps. **Download comparison** saves the comparison
 for offline use.
