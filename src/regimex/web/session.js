@@ -1,6 +1,6 @@
 import {$, notice} from "./ui.js";
 import {createWorkspaceClient} from "./workspace-client.js";
-import {automaticRetryMessage, isTransientRequestError} from "./request-retry.js";
+import {automaticRetryMessage, createBackoff, isTransientRequestError} from "./request-retry.js";
 
 // Open tabs can still import the retry helpers from this module after a deployment.
 export {automaticRetryMessage, isTransientRequestError, retryWait} from "./request-retry.js";
@@ -204,7 +204,7 @@ export function createSession({onActivate, onReset, includeWorkspace = () => fal
     }
     return json("/api/v1/session");
   }
-  async function start(retryDelay = 1000, retriedSession = false) {
+  async function start(backoff = createBackoff(1000), retriedSession = false) {
     clearTimeout(restoreTimer);
     const workspace = epoch;
     let next;
@@ -216,10 +216,8 @@ export function createSession({onActivate, onReset, includeWorkspace = () => fal
         $("login-panel").hidden = true;
         notice(error.status === 503 || error.status === 429
           ? automaticRetryMessage(error) : "Reconnecting to the service…");
-        const nextDelay = Math.min(30000, retryDelay * 2);
         const checkedInvalid = retriedSession || Boolean(error.invalidSession);
-        restoreTimer = setTimeout(() => void start(nextDelay, checkedInvalid),
-          Math.max(retryDelay, error.retryAfter || 0));
+        restoreTimer = setTimeout(() => void start(backoff, checkedInvalid), backoff.next(error));
         return;
       }
       reset();

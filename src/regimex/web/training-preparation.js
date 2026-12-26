@@ -1,5 +1,5 @@
 import {$, element, isPlainLinkClick, shortDate} from "./ui.js";
-import {automaticRetryMessage, isTransientRequestError} from "./request-retry.js";
+import {automaticRetryMessage, createBackoff, InvalidResponse, isTransientRequestError} from "./request-retry.js";
 import {defaultProfile, trainingProfiles} from "./training-data.js";
 import {shortRecordId} from "./record-id.js";
 import {uuid} from "./workspace-location.js";
@@ -46,7 +46,9 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
   const schemaLimit = Number(sizes[0].max);
   const pendingByOwner = new Map();
   let id, record, inventory, pending, timer, busy = false, limitReady = false, formReady = false;
-  let revision = 0, historyRevision = 0, historyOffset = 0, retryDelay = 1500;
+  const pollInterval = 1500;
+  const backoff = createBackoff(pollInterval);
+  let revision = 0, historyRevision = 0, historyOffset = 0;
   let historyRead, progressRead;
   const active = stamp => stamp === revision && session.value?.principal.role === "admin";
 
@@ -170,7 +172,7 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
         if (!Number.isSafeInteger(reviewed.revision) || reviewed.revision < -1 ||
             !Number.isSafeInteger(reviewed.dataset_count) || reviewed.dataset_count < 0 ||
             !Array.isArray(reviewed.source_namespaces) || !reviewed.source_namespaces.every(s => typeof s === "string" && s))
-          throw new Error("The data inventory is incomplete. Refresh before confirming it.");
+          throw new InvalidResponse("The data inventory is incomplete. Refresh before confirming it.");
         if (inventory?.revision !== reviewed.revision) check.checked = false;
         inventory = reviewed;
       } else {
@@ -179,9 +181,9 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
       }
       busy = false;
       show();
-      retryDelay = 1500;
+      backoff.reset();
       if (!document.hidden && !record.outputs.test && !["failed", "cancelled"].includes(record.state))
-        timer = setTimeout(() => void refresh(stamp), 1500);
+        timer = setTimeout(() => void refresh(stamp), pollInterval);
     } catch (error) {
       if (!active(stamp) || request.signal.aborted) return;
       busy = false;
@@ -190,8 +192,7 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
       check.checked = false;
       if (isTransientRequestError(error)) {
         show(automaticRetryMessage(error));
-        if (!document.hidden) timer = setTimeout(() => void refresh(stamp), Math.max(retryDelay, error.retryAfter || 0));
-        retryDelay = Math.min(30000, retryDelay * 2);
+        if (!document.hidden) timer = setTimeout(() => void refresh(stamp), backoff.next(error));
       } else show(error.message, true);
     }
   }
@@ -201,7 +202,7 @@ export function createDataPreparation({session, navigate, onUse, preparationPath
     clearTimeout(timer);
     progressRead?.abort();
     historyRead?.abort();
-    retryDelay = 1500;
+    backoff.reset();
     record = id = inventory = pending = null;
     historyOffset = 0;
     $("preparation-list").replaceChildren();

@@ -3383,6 +3383,24 @@ test("a quiet maintenance period delays polling for the interval supplied by the
   assert.ok(ui.pending(path));
 });
 
+test("read retries are independent and never shorten the service's minimum wait", async () => {
+  const {createBackoff, InvalidResponse, isTransientRequestError} =
+    await loadWorkspace({}, "request-retry.js");
+  const history = createBackoff(2500);
+  const metrics = createBackoff(2500);
+  assert.equal(history.next({}), 2500);
+  assert.equal(history.next({retryAfter: 120000}), 120000);
+  assert.equal(metrics.next({}), 2500);
+  assert.equal(history.next({}), 10000);
+  assert.equal(history.next({}), 20000);
+  assert.equal(history.next({}), 30000);
+  assert.equal(history.next({retryAfter: 50000}), 50000);
+  history.reset();
+  assert.equal(history.next({}), 2500);
+  assert.equal(isTransientRequestError(new InvalidResponse("Model mismatch")), false);
+  assert.equal(isTransientRequestError({status: 503}), true);
+});
+
 test("overlapping Retry-After responses keep the longest wait within the current session", async () => {
   const elements = new Map(), window = new Element(), document = new Element(), calls = [];
   document.getElementById = id => {
