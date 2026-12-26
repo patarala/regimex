@@ -14,7 +14,7 @@ import {createTrainingForm} from "./training-form.js";
 import {readTrainingRuns, renamedConfiguration, trainingRequestKey} from "./training-json.js";
 import {createTrainingComparison} from "./training-comparison.js";
 import {createTrainingGroup, groupPath, groupRoute, verifyGroup} from "./training-group.js";
-import {createRunNameEditor} from "./training-name.js";
+import {createNameEditor} from "./name-editor.js";
 import {automaticRetryMessage, createBackoff, InvalidResponse, isTransientRequestError} from "./request-retry.js";
 import {isImported, showImportedResults} from "./training-import.js";
 import {showRunDetails, showRunTitle} from "./training-details.js";
@@ -69,7 +69,10 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     return runPath("new", view, [], url.searchParams.get("preparation"));
   }});
   let preparationId = null;
-  const names = createRunNameEditor({session, getRun: () => run, applyName});
+  const names = createNameEditor({
+    form: $("training-name-editor"), input: $("training-edited-name"), rename: $("training-rename"),
+    save: $("training-name-save"), cancel: $("training-name-cancel"), status: $("training-name-status"),
+  }, {session, kind: "run", current: () => run, reload: readRun, applyName});
   const metrics = createTrainingAttempts(session, createTrainingMetrics());
   const progress = createTrainingProgress(session, metrics);
   const savedMetrics = createSavedMetrics({session, metrics, lostRunAccess});

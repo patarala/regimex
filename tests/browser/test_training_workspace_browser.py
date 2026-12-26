@@ -2361,6 +2361,11 @@ def test_run_names_survive_conflicts_and_older_list_responses(browser: Any) -> N
         page.get_by_role("button", name="Rename", exact=True).click()
         field = page.get_by_label("Run name", exact=True)
         save = page.get_by_role("button", name="Save name")
+        field.fill("Discard this change")
+        field.press("Escape")
+        expect(field).to_be_hidden()
+        assert received == []
+        page.get_by_role("button", name="Rename", exact=True).press("Enter")
         draft = "  Opening Δ  "
         field.fill(draft)
         api.run.update(display_name="Another desk", name_revision=1)
@@ -2387,8 +2392,8 @@ def test_run_names_survive_conflicts_and_older_list_responses(browser: Any) -> N
         expect(row.locator("strong")).to_have_text(default_title)
         expect(page.get_by_role("button", name=f"Details for {default_title}")).to_be_visible()
         assert received == [
-            {"display_name": draft, "expected_revision": 0},
-            {"display_name": draft, "expected_revision": 1},
+            {"display_name": draft.strip(), "expected_revision": 0},
+            {"display_name": draft.strip(), "expected_revision": 1},
             {"display_name": None, "expected_revision": 2},
         ]
     finally:

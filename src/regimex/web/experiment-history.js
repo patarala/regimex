@@ -1,7 +1,6 @@
 import {modelLabel} from "./choices.js";
 import {analysisStateLabel, element, isPlainLinkClick, notice, shortDate} from "./ui.js";
-import {displayName} from "./display-name.js";
-import {setNameSaving} from "./name-editor.js";
+import {createNameEditor} from "./name-editor.js";
 import {syncRows, validPage} from "./list-page.js";
 import {shortRecordId} from "./record-id.js";
 
@@ -53,8 +52,6 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   let hasMore = false;
   let items = [];
   let pendingOffset = null;
-  let editRevision = null, originalName = null;
-  let editing = 0;
   const selected = new Map();
   const labels = new Map();
   const node = element("li", "", "history-experiment");
@@ -114,7 +111,6 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   const save = button("quiet", "Save");
   save.type = "submit";
   const cancel = button("quiet", "Cancel");
-  const editControls = [input, save, cancel, rename];
   const nameActions = element("div", "", "experiment-tools");
   nameActions.append(save, cancel);
   const nameStatus = element("p", "", "hint");
@@ -411,75 +407,25 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       if (isActive() && workspace === session.epoch) notice(error.message, true);
     });
   });
-  rename.addEventListener("click", () => {
-    if (!isActive()) return;
-    if (!editor.hidden) return input.focus();
-    editing++;
-    editRevision = value.name_revision;
-    originalName = value.display_name ?? null;
-    input.value = value.display_name || "";
-    nameStatus.textContent = "";
-    editor.hidden = false;
-    input.focus();
-  });
-  function closeEditor(restoreFocus) {
-    setNameSaving(editor, editControls, false);
-    editor.hidden = true;
-    if (restoreFocus) (management.open ? rename : manage).focus();
-  }
-  cancel.addEventListener("click", () => {
-    editing++;
-    closeEditor(true);
-  });
-  editor.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (editor.hidden || save.disabled || !isActive()) return;
-    let name;
-    try { name = displayName(input.value, "experiment"); }
-    catch (error) {
-      nameStatus.textContent = error.message;
-      input.focus();
-      return;
-    }
-    const edit = editing;
-    const workspace = session.epoch;
-    const active = () => isActive() && workspace === session.epoch && edit === editing;
-    const body = {display_name: name, expected_revision: editRevision};
-    setNameSaving(editor, editControls, true);
-    nameStatus.textContent = "Saving…";
-    try {
-      const saved = await session.json(`/api/v1/experiments/${value.snapshot_id}/name`, {method: "PATCH", body});
-      if (!active()) return;
-      if (saved.snapshot_id !== value.snapshot_id || saved.revision !== editRevision + Number(originalName !== name) ||
-          saved.display_name !== body.display_name)
-        throw new Error("The service did not confirm this name. Refresh the experiment history and try again.");
-      update({...value, display_name: saved.display_name, name_revision: saved.revision});
+  createNameEditor({
+    form: editor, input, rename, save, cancel, status: nameStatus,
+    menu: {details: management, summary: manage},
+  }, {
+    session, kind: "experiment", current: () => isActive() ? value : null,
+    async reload() {
+      await refresh();
+      return value;
+    },
+    applyName(id, name, revision) {
+      if (!isActive() || id !== value.snapshot_id) return;
+      update({...value, display_name: name, name_revision: revision});
       labelExperiments();
-      closeEditor(editor.contains(document.activeElement));
-      await refresh().catch((error) => {
-        if (active()) notice(error.message, true);
+    },
+    afterSave() {
+      void refresh().catch(error => {
+        if (isActive()) notice(error.message, true);
       });
-    } catch (error) {
-      if (!active()) return;
-      nameStatus.textContent = error.message;
-      if (error.status === 409) {
-        try {
-          await refresh();
-          if (active()) {
-            editRevision = value.name_revision;
-            originalName = value.display_name ?? null;
-            nameStatus.textContent = "The name changed elsewhere. Review the current name above and save again.";
-          }
-        } catch (refreshError) {
-          if (active()) nameStatus.textContent = refreshError.message;
-        }
-      }
-    } finally {
-      if (active() && !editor.hidden) {
-        setNameSaving(editor, editControls, false);
-        if (editor.contains(document.activeElement)) input.focus();
-      }
-    }
+    },
   });
   update(value);
   function forgetAnalysis(id) {

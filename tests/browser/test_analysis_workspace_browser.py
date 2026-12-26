@@ -436,7 +436,7 @@ def test_identical_experiments_remain_distinct_through_deletion_review(
         page.close()
 
 
-@pytest.mark.parametrize("action", ["cancel", "save", "move", "edit", "filtered"])
+@pytest.mark.parametrize("action", ["cancel", "escape", "save", "move", "edit", "filtered"])
 def test_experiment_rename_keeps_draft_and_keyboard_position(browser: Any, action: str) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     experiment = {
@@ -481,8 +481,13 @@ def test_experiment_rename_keeps_draft_and_keyboard_position(browser: Any, actio
             return
         manage.press("Enter")
         cancel = page.get_by_role("button", name="Cancel", exact=True)
-        if action == "cancel":
-            cancel.press("Enter")
+        if action in ("cancel", "escape"):
+            if action == "cancel":
+                cancel.press("Enter")
+            else:
+                draft.press("Escape")
+            expect(editor).to_be_hidden()
+            assert not held
             expect(manage).to_be_focused()
             return
         with page.expect_request(path):

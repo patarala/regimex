@@ -2420,6 +2420,22 @@ test("rename conflicts refresh the server name and preserve the draft for explic
     {display_name: "My name", expected_revision: 1});
 });
 
+test("a rename already applied in another tab completes without a second write", async () => {
+  const ui = await workspace(1);
+  await flush();
+  const card = ui.get("history-list").children[0];
+  await byClass(card, "experiment-rename").click();
+  const editor = byClass(card, "experiment-name");
+  editor.children[0].children[0].value = "Opening";
+  void editor.emit("submit", {preventDefault() {}});
+  ui.state.names.set(id(1000), {display_name: "Opening", revision: 1});
+  ui.pending(`/api/v1/experiments/${id(1000)}/name`).reply({error: {message: "Conflict"}}, 409);
+  await flush();
+  assert.equal(card.children[0].children[0].textContent, "Opening");
+  assert.equal(editor.hidden, true);
+  assert.equal(ui.calls.filter(call => call.options.method === "PATCH").length, 1);
+});
+
 test("saving the original experiment name accepts the unchanged database revision", async () => {
   const ui = await workspace(1);
   await flush();
