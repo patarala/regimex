@@ -3425,6 +3425,18 @@ test("read retries are independent and never shorten the service's minimum wait"
   assert.equal(isTransientRequestError({status: 503}), true);
 });
 
+test("an invalid receipt stops polling without discarding the submission key", async () => {
+  const {InvalidResponse, isTransientRequestError, submissionRejected} =
+    await loadWorkspace({}, "request-retry.js");
+  const receipt = new InvalidResponse("The group does not match the request");
+  assert.equal(isTransientRequestError(receipt), false);
+  assert.equal(submissionRejected(receipt), false);
+  for (const status of [200, 202, 401, 408, 429, 500, 503])
+    assert.equal(submissionRejected({status}), false, String(status));
+  for (const status of [400, 403, 404, 409, 413, 422])
+    assert.equal(submissionRejected({status}), true, String(status));
+});
+
 test("overlapping Retry-After responses keep the longest wait within the current session", async () => {
   const elements = new Map(), window = new Element(), document = new Element(), calls = [];
   document.getElementById = id => {

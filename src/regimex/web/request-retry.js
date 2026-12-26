@@ -1,4 +1,3 @@
-// Retrying a verified response for a different resource cannot repair it.
 export class InvalidResponse extends Error {}
 
 export function createBackoff(initialMs) {
@@ -14,9 +13,19 @@ export function createBackoff(initialMs) {
   };
 }
 
+function temporaryStatus(status) {
+  return status === 408 || status === 429 || status >= 500;
+}
+
 export function isTransientRequestError(error) {
   if (error instanceof InvalidResponse) return false;
-  return (!error.status && !error.invalidSession) || error.status === 408 || error.status === 429 || error.status >= 500;
+  return error.status ? temporaryStatus(error.status) : !error.invalidSession;
+}
+
+// A malformed receipt stops automatic polling. The write may still have
+// committed, so a manual retry must keep its original idempotency key.
+export function submissionRejected({status}) {
+  return status >= 400 && status !== 401 && !temporaryStatus(status);
 }
 
 export function retryWait(milliseconds) {

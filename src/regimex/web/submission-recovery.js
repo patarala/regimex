@@ -1,4 +1,4 @@
-import {isTransientRequestError, retryWait} from "./request-retry.js";
+import {retryWait, submissionRejected} from "./request-retry.js";
 import {shortRecordId} from "./record-id.js";
 
 export function labelSubmissions(records, describe) {
@@ -37,5 +37,5 @@ export function checkSubmissionReady(record) {
 
 export function recordSubmissionError(store, owner, record, error) {
   if (error.retryAfter) store.defer(owner, record, error.retryAfter);
-  else if (!isTransientRequestError(error) && error.status !== 401) store.confirm(owner, record.key);
+  else if (submissionRejected(error)) store.confirm(owner, record.key);
 }

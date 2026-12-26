@@ -1,7 +1,7 @@
 import {shortId} from "./choices.js";
 import {$, analysisStateLabel, element, launchSourceLabel, notice, shortDate} from "./ui.js";
 import {createQueueStatus} from "./queue-status.js";
-import {automaticRetryMessage, createBackoff, isTransientRequestError} from "./request-retry.js";
+import {automaticRetryMessage, createBackoff, InvalidResponse, isTransientRequestError, submissionRejected} from "./request-retry.js";
 import {createBatch} from "./uploads.js";
 import {checkExportReceipt, describeExport, readExportInput} from "./export-input.js";
 import {createAnalysisSubmissions} from "./analysis-submissions.js";
@@ -60,8 +60,6 @@ function sameModel(pinned, actual) {
     pinned?.[key] == null || actual?.[key] === pinned[key]);
 }
 
-class InvalidAnalysisStatus extends Error {}
-
 function checkGrid(previous, status) {
   const ids = status.instrument_ids ?? [];
   const steps = status.step_count;
@@ -69,10 +67,10 @@ function checkGrid(previous, status) {
   if (!status.result_available && !status.report_available &&
       Array.isArray(ids) && !ids.length && steps == null && previous?.step_count == null) return;
   if (!validInstruments(ids) || !validStepCount(steps))
-    throw new InvalidAnalysisStatus("The selected analysis has an inconsistent observation grid.");
+    throw new InvalidResponse("The selected analysis has an inconsistent observation grid.");
   if (previous?.step_count != null && (previous.step_count !== steps ||
       previous.instrument_ids.length !== ids.length || previous.instrument_ids.some((id, i) => ids[i] !== id)))
-    throw new InvalidAnalysisStatus("The observation grid changed while checking this analysis. Refresh to try again.");
+    throw new InvalidResponse("The observation grid changed while checking this analysis. Refresh to try again.");
 }
 
 export function createAnalysis({session, models, history, comparison, onStorageChange,
@@ -335,7 +333,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       } else await openAnalysis(analysis.analysis_id, {focus: false, accepted: analysis});
     } catch (error) {
       if (current !== selection || workspace !== session.epoch) return;
-      const recoverable = isTransientRequestError(error);
+      const recoverable = !submissionRejected(error);
       if (!recoverable && submission.sourceId) {
         selection.rejection = error.message;
         if (!$("workspace").hidden) void restoreRejectedRerun(selection);
@@ -420,11 +418,11 @@ export function createAnalysis({session, models, history, comparison, onStorageC
           (value.job?.resource_id != null && value.job.resource_id !== id) ||
           (value.job?.kind != null && value.job.kind !== "analysis") ||
           (selection.metadata && !sameAnalysisInputs(selection.metadata, value)))
-        throw new InvalidAnalysisStatus("The service returned a different analysis. Refresh to try again.");
+        throw new InvalidResponse("The service returned a different analysis. Refresh to try again.");
       const job = value.job;
       if (!job || !["queued", "running", "cancel_requested", "succeeded", "failed", "cancelled"].includes(job.state) ||
           (job.state !== "succeeded" && (value.result_available || value.report_available)))
-        throw new InvalidAnalysisStatus("The service returned an inconsistent analysis status. Refresh to try again.");
+        throw new InvalidResponse("The service returned an inconsistent analysis status. Refresh to try again.");
       checkGrid(selection.metadata, value);
       if (!selection.metadata && models.ready)
         models.fillSelect("rerun-model", job.model?.model_version_id);
@@ -497,7 +495,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       }
       $("progress").hidden = true;
       if (!selection.metadata) $("job-detail").textContent = "";
-      selection.follow = !(error instanceof InvalidAnalysisStatus) && isTransientRequestError(error);
+      selection.follow = isTransientRequestError(error);
       if (result && !selection.follow) {
         result = null;
         clearReport();

@@ -1,5 +1,5 @@
 import {$, analysisStateLabel} from "./ui.js";
-import {automaticRetryMessage, isTransientRequestError} from "./request-retry.js";
+import {automaticRetryMessage, isTransientRequestError, submissionRejected} from "./request-retry.js";
 import {checkExportReceipt, readExportInput} from "./export-input.js";
 
 export {checkExportReceipt, describeExport, readExportInput} from "./export-input.js";
@@ -144,8 +144,7 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
         changed ||= Boolean(row.snapshotId);
       } catch (error) {
         row.detail.textContent = error.message;
-        if (isTransientRequestError(error)) {
-          // The server may already have accepted an unconfirmed request. Keep its key.
+        if (!submissionRejected(error)) {
           pause(batch, error, error.status === 429 && Boolean(row.snapshotId));
         } else row.phase = "invalid";
         changed ||= Boolean(row.snapshotId);
