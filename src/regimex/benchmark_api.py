@@ -8,14 +8,18 @@ from urllib.parse import urlencode
 from fastapi import Depends, FastAPI, Header, Request, Response
 from pydantic import Field
 
-from regimex.admin_api import AdminRunView, ReferenceProfileRequest, ReferenceView, _reference, _run
+from regimex.admin_api import (
+    AdminRunView,
+    FinalEvaluationService,
+    ReferenceProfileRequest,
+    ReferenceView,
+    admin_run_view,
+    reference_view,
+)
 from regimex.admin_contracts import (
-    AdminRunRecord,
     FinalReferenceImportSpec,
     HumanAnnotations,
     ImmutableModelVersion,
-    ReferenceSetRecord,
-    RequestDigest,
     RequestFingerprint,
 )
 from regimex.api_operations import submission_source
@@ -29,7 +33,6 @@ from regimex.benchmarks import DatasetHistory
 from regimex.contracts import Identifier, StrictModel
 from regimex.directions import DEFAULT_ANALYSIS_PROFILE, TrainingProfileId
 from regimex.http_json import json_body, json_body_schema
-from regimex.operations import LaunchSource
 from regimex.service_contracts import Principal, RegistryIdentifier
 from regimex.storage import json_bytes
 
@@ -70,31 +73,6 @@ class BenchmarkAPIService(Protocol):
     ) -> BenchmarkView: ...
 
     def open(self, principal: Principal, benchmark_id: str) -> BenchmarkView: ...
-
-
-class FinalEvaluationService(Protocol):
-    def get_final_reference_metadata(
-        self, principal: Principal, reference_set_id: str
-    ) -> ReferenceSetRecord: ...
-
-    def import_final_references(
-        self,
-        principal: Principal,
-        spec: FinalReferenceImportSpec,
-        *,
-        idempotency_key: str | None = None,
-        request_sha256: RequestDigest | None = None,
-    ) -> ReferenceSetRecord: ...
-
-    def submit_final_evaluation(
-        self,
-        principal: Principal,
-        benchmark_id: str,
-        model_version_id: str,
-        *,
-        idempotency_key: str,
-        launch_source: LaunchSource | None = None,
-    ) -> AdminRunRecord: ...
 
 
 class DatasetHistoryRequest(StrictModel):
@@ -216,13 +194,15 @@ def install_benchmark_routes(
         )
         query = urlencode({"reference_set_id": record.references.reference_set_id})
         response.headers["Location"] = f"/api/v1/benchmarks/reference-sets/metadata?{query}"
-        return _reference(record)
+        return reference_view(record)
 
     @app.get("/api/v1/benchmarks/reference-sets/metadata")
     def final_reference_metadata(
         reference_set_id: RegistryIdentifier, identity: Identity
     ) -> ReferenceView:
-        return _reference(administration.get_final_reference_metadata(identity, reference_set_id))
+        return reference_view(
+            administration.get_final_reference_metadata(identity, reference_set_id)
+        )
 
     @app.post(
         "/api/v1/benchmarks/history/datasets", openapi_extra=json_body_schema(DatasetHistoryRequest)
@@ -300,4 +280,4 @@ def install_benchmark_routes(
             launch_source=submission_source(http_request, identity),
         )
         response.headers["Location"] = f"/api/v1/evaluations/{record.run_id}"
-        return _run(record)
+        return admin_run_view(record)

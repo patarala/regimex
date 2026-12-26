@@ -78,7 +78,7 @@ from regimex.external_evaluations import ExternalEvaluation
 from regimex.external_latency import ExternalLatencyEvidence
 from regimex.history_contracts import DisplayName, DisplayNameUpdate
 from regimex.http_json import json_body, json_body_schema
-from regimex.json_input import decode_json
+from regimex.json_input import check_json
 from regimex.mixed_scores import MixedSelectionProtocol
 from regimex.model_registry import (
     LEGACY_SEGMENT_MOE_ID,
@@ -108,7 +108,32 @@ from regimex.training_groups import MAX_TRAINING_GROUP_SIZE
 from regimex.training_statistics import TrainingRunStatistics
 
 
-class AdminAPIService(Protocol):
+class FinalEvaluationService(Protocol):
+    def get_final_reference_metadata(
+        self, principal: Principal, reference_set_id: str
+    ) -> ReferenceSetRecord: ...
+
+    def import_final_references(
+        self,
+        principal: Principal,
+        spec: FinalReferenceImportSpec,
+        *,
+        idempotency_key: str | None = None,
+        request_sha256: RequestDigest | None = None,
+    ) -> ReferenceSetRecord: ...
+
+    def submit_final_evaluation(
+        self,
+        principal: Principal,
+        benchmark_id: str,
+        model_version_id: str,
+        *,
+        idempotency_key: str,
+        launch_source: LaunchSource | None = None,
+    ) -> AdminRunRecord: ...
+
+
+class AdminAPIService(FinalEvaluationService, Protocol):
     def compare_training_validation(
         self, principal: Principal, first_id: UUID, second_id: UUID
     ) -> PairedValidationScore: ...
@@ -154,29 +179,6 @@ class AdminAPIService(Protocol):
     def training_progress(
         self, principal: Principal, run_id: UUID, *, attempt: int | None, after: int
     ) -> TrainingProgress: ...
-
-    def get_final_reference_metadata(
-        self, principal: Principal, reference_set_id: str
-    ) -> ReferenceSetRecord: ...
-
-    def import_final_references(
-        self,
-        principal: Principal,
-        spec: FinalReferenceImportSpec,
-        *,
-        idempotency_key: str | None = None,
-        request_sha256: RequestDigest | None = None,
-    ) -> ReferenceSetRecord: ...
-
-    def submit_final_evaluation(
-        self,
-        principal: Principal,
-        benchmark_id: str,
-        model_version_id: str,
-        *,
-        idempotency_key: str,
-        launch_source: LaunchSource | None = None,
-    ) -> AdminRunRecord: ...
 
     def submit_generation(
         self,
@@ -462,7 +464,7 @@ def _validate_training_request(body: bytes) -> TrainingRunRequest:
     # Keep the original JSON for strict UUID/tuple validation and numeric identity.
     # In particular, two different policies cannot occupy the same request field.
     try:
-        decode_json(body)
+        check_json(body)
     except ValueError as error:
         raise RequestValidationError(
             [
@@ -596,7 +598,7 @@ class ReferencePage(StrictModel):
     offset: int
 
 
-def _run(record: AdminRunRecord, *, include_final: bool = False) -> AdminRunView:
+def admin_run_view(record: AdminRunRecord, *, include_final: bool = False) -> AdminRunView:
     allowed = {
         "dataset_id",
         "dataset_sha256",
@@ -690,7 +692,7 @@ def _dataset(record: DatasetRecord) -> DatasetView:
     )
 
 
-def _reference(record: ReferenceSetRecord) -> ReferenceView:
+def reference_view(record: ReferenceSetRecord) -> ReferenceView:
     references = record.references
     return ReferenceView(
         reference_set_id=references.reference_set_id,
@@ -807,7 +809,7 @@ def install_admin_routes(
             )
             response.status_code = 202
             response.headers["Location"] = f"/api/v1/admin-runs/{record.run_id}"
-            return _run(record)
+            return admin_run_view(record)
         dataset_id = (
             "dataset-"
             + hashlib.sha256(
@@ -884,7 +886,7 @@ def install_admin_routes(
             )
             response.status_code = 202
             response.headers["Location"] = f"/api/v1/admin-runs/{record.run_id}"
-            return _run(record)
+            return admin_run_view(record)
         reference_id = (
             "reference-"
             + hashlib.sha256(
@@ -902,7 +904,7 @@ def install_admin_routes(
         response.headers["Location"] = (
             f"/api/v1/reference-sets/{references.references.reference_set_id}"
         )
-        return _reference(references)
+        return reference_view(references)
 
     @app.get("/api/v1/reference-sets")
     def list_references(
@@ -913,7 +915,7 @@ def install_admin_routes(
     ) -> ReferencePage:
         return ReferencePage(
             items=tuple(
-                _reference(item)
+                reference_view(item)
                 for item in service.iter_reference_sets(
                     identity, dataset_id=dataset_id, limit=limit, offset=offset
                 )
@@ -925,7 +927,7 @@ def install_admin_routes(
     @app.get("/api/v1/catalog/reference-sets")
     @app.get("/api/v1/reference-sets/{reference_set_id}")
     def get_references(reference_set_id: RegistryIdentifier, identity: Identity) -> ReferenceView:
-        return _reference(service.get_reference_set(identity, reference_set_id))
+        return reference_view(service.get_reference_set(identity, reference_set_id))
 
     @app.get("/api/v1/catalog/reference-sets/manifest")
     @app.get("/api/v1/reference-sets/{reference_set_id}/manifest")
@@ -968,7 +970,7 @@ def install_admin_routes(
             ),
         )
         response.headers["Location"] = f"/api/v1/training-runs/{record.run_id}"
-        return _run(record)
+        return admin_run_view(record)
 
     @app.put(
         "/api/v1/training-groups/{group_id}",
@@ -995,12 +997,12 @@ def install_admin_routes(
             ),
         )
         response.headers["Location"] = f"/api/v1/training-groups/{group_id}"
-        return TrainingGroupView(group_id=group_id, items=tuple(map(_run, records)))
+        return TrainingGroupView(group_id=group_id, items=tuple(map(admin_run_view, records)))
 
     @app.get("/api/v1/training-groups/{group_id}")
     def get_group(identity: Identity, group_id: UUID) -> TrainingGroupView:
         records = service.get_training_group(identity, group_id)
-        return TrainingGroupView(group_id=group_id, items=tuple(map(_run, records)))
+        return TrainingGroupView(group_id=group_id, items=tuple(map(admin_run_view, records)))
 
     @app.post("/api/v1/training-estimates", openapi_extra=json_body_schema(TrainingEstimateRequest))
     def estimate_training(identity: Identity, intake: EstimateBody) -> TrainingEstimates:
@@ -1024,7 +1026,7 @@ def install_admin_routes(
             launch_source=submission_source(http_request, identity),
         )
         response.headers["Location"] = f"/api/v1/evaluations/{record.run_id}"
-        return _run(record)
+        return admin_run_view(record)
 
     @app.post(
         "/api/v1/models/publish",
@@ -1047,17 +1049,17 @@ def install_admin_routes(
             launch_source=submission_source(http_request, identity),
         )
         response.headers["Location"] = f"/api/v1/admin-runs/{record.run_id}"
-        return _run(record)
+        return admin_run_view(record)
 
     @app.get("/api/v1/admin-runs/{run_id}")
     def get_run(run_id: UUID, identity: Identity) -> AdminRunView:
-        return _run(service.get_run(identity, run_id))
+        return admin_run_view(service.get_run(identity, run_id))
 
     def checked_run(identity: Principal, run_id: UUID, kind: AdminKind) -> AdminRunView:
         record = service.get_run(identity, run_id)
         if record.operation.kind != kind:
             raise NotFound()
-        return _run(record)
+        return admin_run_view(record)
 
     @app.patch(
         "/api/v1/training-runs/archive",
@@ -1136,7 +1138,7 @@ def install_admin_routes(
             identity, run_id, include_final=include_final, limit=limit, offset=offset
         )
         return AdminRunPage(
-            items=tuple(_run(item, include_final=include_final) for item in records),
+            items=tuple(admin_run_view(item, include_final=include_final) for item in records),
             limit=limit,
             offset=offset,
         )
@@ -1161,7 +1163,7 @@ def install_admin_routes(
             identity, kind="training", archive=archive, q=q, limit=limit, offset=offset
         )
         return AdminRunPage(
-            items=tuple(_run(item) for item in runs),
+            items=tuple(admin_run_view(item) for item in runs),
             limit=limit,
             offset=offset,
         )
@@ -1172,7 +1174,7 @@ def install_admin_routes(
     ) -> AdminRunPage:
         return AdminRunPage(
             items=tuple(
-                _run(item)
+                admin_run_view(item)
                 for item in service.list_runs(
                     identity, kind="evaluation", limit=limit, offset=offset
                 )

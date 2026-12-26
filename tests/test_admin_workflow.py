@@ -422,9 +422,9 @@ def test_generic_candidate_evaluate_publish_and_saved_analysis(
     assert reimported == candidate
     (original,) = service.list_runs(principal, kind="training")
     assert original == native_run.model_copy(update={"external_evaluations": (external_score,)})
-    from regimex.admin_api import _run
+    from regimex.admin_api import admin_run_view
 
-    native_view = _run(original)
+    native_view = admin_run_view(original)
     assert native_view.external_evaluations == (external_score,)
     assert native_view.training == training.spec and isinstance(native_view.training, TrainingSpec)
     request = EvaluationSpec(

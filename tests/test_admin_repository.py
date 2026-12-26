@@ -1800,7 +1800,7 @@ def test_internal_training_without_benchmark_is_denied_by_transaction_guard(
 def test_queued_segment_moe_run_keeps_its_original_request_after_training(
     repository: AdminRepository,
 ) -> None:
-    from regimex.admin_api import _run
+    from regimex.admin_api import admin_run_view
     from regimex.application.training_candidate import TrainingRequest
 
     _, template = ready_training(repository)
@@ -1827,10 +1827,10 @@ def test_queued_segment_moe_run_keeps_its_original_request_after_training(
     assert completed.spec == original
     assert completed.operation.request_sha256 == queued.operation.request_sha256
     assert repository.database.get_model(original.model_version_id) == model
-    public = _run(completed).training
+    public = admin_run_view(completed).training
     assert public is not None and public.architecture_id == "segment-moe"
     historical = completed.model_copy(update={"output": {"architecture_id": "persistence"}})
-    assert _run(historical).output == {"architecture_id": "segment-moe"}
+    assert admin_run_view(historical).output == {"architecture_id": "segment-moe"}
     assert historical.output == {"architecture_id": "persistence"}
 
 
