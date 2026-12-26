@@ -1,9 +1,9 @@
+import {finished} from "./job-state.js";
 import {$} from "./ui.js";
 import {setAttribute, setText} from "./elements.js";
 
 const selectionLimit = 100;
 const bulkActions = [["training-archive-selected", true], ["training-restore-selected", false]];
-export const finished = job => ["succeeded", "failed", "cancelled"].includes(job.state);
 const archiveState = row => finished(row.job) ? Boolean(row.archived_at) : null;
 
 export function createRunArchive({session, apply, compare, renderRows}) {

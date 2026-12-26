@@ -1,7 +1,7 @@
+import {finished, jobStateLabel} from "./job-state.js";
 import {duration, peakMemory, predictionLabel} from "./training-performance.js";
-import {$, analysisStateLabel, element, shortDate} from "./ui.js";
+import {$, element, shortDate} from "./ui.js";
 import {setText} from "./elements.js";
-import {finished} from "./training-archive.js";
 import {createBackoff, InvalidResponse, isTransientRequestError} from "./request-retry.js";
 import {architectureName} from "./training-architectures.js";
 import {hasTrainingRepeats, repeatLabel, repeatSummary, scoreLabels} from "./training-repeats.js";
@@ -124,7 +124,7 @@ export function createTrainingComparison({readRun, session, runPath, onStateChan
   function render(view, runs) {
     const row = (name, select) => [name, ...runs.map(select)];
     const rows = [
-      row("Status", r => isImported(r) ? "Imported" : analysisStateLabel(r.job.state)),
+      row("Status", r => isImported(r) ? "Imported" : jobStateLabel(r.job.state)),
       row(runs.some(isImported) ? "Recorded" : "Created", r => shortDate(r.job.created_at)),
       row("Dataset", r => isImported(r) ? r.training.evidence.dataset_sha256 : r.training.dataset_id),
       row("Architecture", r => architectureName(r.training.architecture_id, true)),

@@ -1,4 +1,5 @@
-import {$, analysisStateLabel, element, launchSourceLabel, shortDate} from "./ui.js";
+import {jobStateLabel, launchSourceLabel} from "./job-state.js";
+import {$, element, shortDate} from "./ui.js";
 import {syncRows} from "./list-page.js";
 import {architectureName} from "./training-architectures.js";
 import {datasetName} from "./training-data.js";
@@ -112,7 +113,7 @@ export function showRunDetails(run) {
   const status = stageMessage(job);
   setText($("training-stage"), status);
   $("training-stage").hidden = !status;
-  setText($("training-state"), imported ? "Imported" : analysisStateLabel(job.state));
+  setText($("training-state"), imported ? "Imported" : jobStateLabel(job.state));
   setAttribute($("training-state"), "data-state", imported ? "imported" : job.state);
   $("training-cancel").hidden = !["running", "queued"].includes(job.state);
   $("training-copy-run").hidden = imported;

@@ -1,7 +1,8 @@
+import {finished, inProgress} from "./job-state.js";
 import {$, element, isPlainLinkClick} from "./ui.js";
 import {setText} from "./elements.js";
 import {trainingPath} from "./workspace-location.js";
-import {inProgress, selectTrainingActions, showTrainingActions} from "./training-evaluation.js";
+import {selectTrainingActions, showTrainingActions} from "./training-evaluation.js";
 import {createListSearch} from "./list-search.js";
 import {collectPages, markStale, validPage} from "./list-page.js";
 import {createFinalBenchmark} from "./training-benchmark.js";
@@ -10,7 +11,7 @@ import {createTrainingAttempts} from "./training-attempts.js";
 import {confirmsRun, createTrainingSubmissions} from "./training-submission.js";
 import {checkSubmissionReady, labelSubmissions, recordSubmissionError} from "./submission-recovery.js";
 import {createSavedMetrics, createTrainingProgress} from "./training-progress.js";
-import {createRunArchive, finished} from "./training-archive.js";
+import {createRunArchive} from "./training-archive.js";
 import {createTrainingForm} from "./training-form.js";
 import {readTrainingRuns, renamedConfiguration, trainingRequestKey} from "./training-json.js";
 import {createTrainingComparison} from "./training-comparison.js";
@@ -852,7 +853,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     const id = run.run_id;
     const job = await session.json(api + "jobs/" + encodeURIComponent(id) + "/cancel", {method: "POST"});
     if ((job.operation_id != null && job.operation_id !== id) || (job.resource_id != null && job.resource_id !== id) ||
-        job.kind !== "training" || !["cancel_requested", "succeeded", "failed", "cancelled"].includes(job.state))
+        job.kind !== "training" || (job.state !== "cancel_requested" && !finished(job)))
       throw new Error("The service did not confirm the cancellation state for this run. Refresh its status.");
     if (selected(stamp)) {
       run = {...run, job};

@@ -2876,6 +2876,41 @@ async function acceptBatchFile(ui, number) {
   return call;
 }
 
+test("unknown batch statuses keep their slots and allow a read-only retry", async () => {
+  const ui = await workspace(1);
+  await flush();
+  await startBatch(ui, [batchFile("a.json"), batchFile("b.json"), batchFile("c.json")]);
+  await acceptBatchFile(ui, 1);
+  await acceptBatchFile(ui, 2);
+  const path = n => "/api/v1/analyses/" + id(n);
+  ui.pending(path(1)).reply(batchStatus(1, "unknown"));
+  ui.pending(path(2)).reply(batchStatus(2, "succeeded", 2002, "different"));
+  await flush();
+  const [first, second] = ui.get("batch-files").children;
+  for (const row of [first, second]) {
+    assert.equal(row.children[2].hidden, true);
+    assert.equal(row.children[3].hidden, false);
+    assert.equal(row.children[3].textContent, "Check status");
+    assert.doesNotMatch(row.children[1].textContent, /automatically/);
+  }
+  assert.match(ui.get("batch-status").textContent, /0 of 3 finished/);
+  assert.equal(ui.timers.size, 0);
+  void first.children[3].click();
+  await flush();
+  assert.equal(ui.calls.filter(call => call.url === "/api/v1/analyses").length, 2);
+  assert.equal(ui.calls.filter(call => call.url === "/api/v1/snapshots").length, 2);
+  ui.pending(path(1)).reply(batchStatus(1, "succeeded"));
+  await flush();
+  assert.equal(first.children[2].hidden, false);
+  assert.equal(first.children[3].hidden, true);
+  assert.match(ui.get("batch-status").textContent, /1 of 3 finished/);
+  void ui.timers.values().next().value();
+  await flush();
+  await acceptBatchFile(ui, 3);
+  assert.equal(ui.calls.filter(call => call.url === path(2)).length, 1);
+  assert.equal(ui.calls.filter(call => call.url === "/api/v1/analyses").length, 3);
+});
+
 test("a batch recovers from failed status reads and submits remaining work while the tab is hidden", async () => {
   const ui = await workspace(1);
   await flush();

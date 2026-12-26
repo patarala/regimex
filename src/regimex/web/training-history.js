@@ -1,4 +1,5 @@
-import {$, analysisStateLabel, bindTooltip, element, isPlainLinkClick, shortDate} from "./ui.js";
+import {jobStateLabel} from "./job-state.js";
+import {$, bindTooltip, element, isPlainLinkClick, shortDate} from "./ui.js";
 import {syncRows} from "./list-page.js";
 import {shortId} from "./choices.js";
 import {shortRecordId} from "./record-id.js";
@@ -125,7 +126,7 @@ export function createTrainingHistory({archive, runPath, chooseFromHistory}) {
       previous = row;
       setText(time, row.date);
       setAttribute(time, "datetime", row.created);
-      setText(state, row.state === "imported" ? "Imported" : analysisStateLabel(row.state));
+      setText(state, row.state === "imported" ? "Imported" : jobStateLabel(row.state));
       setAttribute(state, "data-state", row.state);
       if (labels.suffix) {
         setText(identifier, labels.suffix);

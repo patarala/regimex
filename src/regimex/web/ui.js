@@ -5,25 +5,6 @@ export function isPlainLinkClick(event) {
     !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
 }
 
-const analysisStates = {
-  queued: "Queued", running: "Running", cancel_requested: "Cancelling",
-  cancelled: "Cancelled", succeeded: "Complete", failed: "Failed",
-};
-
-export function analysisStateLabel(state) {
-  return analysisStates[state] || state;
-}
-
-export function launchSourceLabel(source) {
-  switch (source?.channel) {
-    case "web": return "Web interface";
-    case "cli": return source.command || "Command line";
-    case "api": return "API";
-    case "integration": return "Integration";
-    default: return "Not recorded";
-  }
-}
-
 const dateFormatters = new Map();
 export function shortDate(value, {compact = false} = {}) {
   if (value == null || value === "") return "Unavailable";

@@ -1,3 +1,4 @@
+import {knownJobState} from "./job-state.js";
 import {uuid} from "./workspace-location.js";
 import {trainingRequestKey} from "./training-json.js";
 import {createSubmissionStore} from "./submission-store.js";
@@ -5,7 +6,7 @@ import {createSubmissionStore} from "./submission-store.js";
 // Keep the replay key until both job identifiers confirm the same run.
 export function confirmsRun(record, kind) {
   const id = record?.run_id, job = record?.job;
-  return typeof id === "string" && uuid.test(id) && job?.kind === kind &&
+  return typeof id === "string" && uuid.test(id) && job?.kind === kind && knownJobState(job) &&
     job.operation_id === id && job.resource_id === id;
 }
 

@@ -1,5 +1,7 @@
+import {checkedAnalysisJob} from "./analysis-status.js";
+import {finished, inProgress, jobStateLabel, launchSourceLabel} from "./job-state.js";
 import {shortId} from "./choices.js";
-import {$, analysisStateLabel, element, launchSourceLabel, notice, shortDate} from "./ui.js";
+import {$, element, notice, shortDate} from "./ui.js";
 import {createQueueStatus} from "./queue-status.js";
 import {automaticRetryMessage, createBackoff, InvalidResponse, isTransientRequestError, submissionRejected} from "./request-retry.js";
 import {createBatch} from "./uploads.js";
@@ -55,11 +57,6 @@ function validStepCount(steps) {
   return Number.isSafeInteger(steps) && steps >= 1 && steps <= 4096;
 }
 
-function sameModel(pinned, actual) {
-  return ["model_version_id", "bundle_sha256", "inference_policy_sha256"].every(key =>
-    pinned?.[key] == null || actual?.[key] === pinned[key]);
-}
-
 function checkGrid(previous, status) {
   const ids = status.instrument_ids ?? [];
   const steps = status.step_count;
@@ -97,12 +94,6 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   const queue = createQueueStatus({session, getSelection: () => current});
   const batch = createBatch({session, openAnalysis, submissions, updateActions: models.updateActions,
     refreshHistory: () => { void history.load(); onStorageChange(); }});
-
-  function sameAnalysisInputs(previous, next) {
-    return ["snapshot_id", "snapshot_sha256", "source_id", "run_id", "source_snapshot_id"].every(key => previous[key] == null || next[key] === previous[key]) &&
-      (previous.job.operation_id == null || next.job?.operation_id === previous.job.operation_id) &&
-      sameModel(previous.job.model, next.job?.model);
-  }
 
   function stopPolling() {
     clearTimeout(timer);
@@ -275,7 +266,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   async function rerun() {
     const saved = current?.metadata;
     if (busy || !saved?.snapshot_id || !models.ready || !$("rerun-model").value
-      || !["succeeded", "failed", "cancelled"].includes(saved.job.state)) return;
+      || !finished(saved.job)) return;
     return submitRequest({
       snapshotId: saved.snapshot_id,
       sourceId: current.id,
@@ -414,15 +405,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       const value = accepted?.job ? accepted
         : await session.json(`/api/v1/analyses/${id}`, {signal: controller.signal});
       if (!active()) return;
-      if ((value.analysis_id != null && value.analysis_id !== id) ||
-          (value.job?.resource_id != null && value.job.resource_id !== id) ||
-          (value.job?.kind != null && value.job.kind !== "analysis") ||
-          (selection.metadata && !sameAnalysisInputs(selection.metadata, value)))
-        throw new InvalidResponse("The service returned a different analysis. Refresh to try again.");
-      const job = value.job;
-      if (!job || !["queued", "running", "cancel_requested", "succeeded", "failed", "cancelled"].includes(job.state) ||
-          (job.state !== "succeeded" && (value.result_available || value.report_available)))
-        throw new InvalidResponse("The service returned an inconsistent analysis status. Refresh to try again.");
+      const job = checkedAnalysisJob(value, id, selection.metadata);
       checkGrid(selection.metadata, value);
       if (!selection.metadata && models.ready)
         models.fillSelect("rerun-model", job.model?.model_version_id);
@@ -434,9 +417,9 @@ export function createAnalysis({session, models, history, comparison, onStorageC
         `${id} · Model ${job.model?.model_version_id || "pending"}` +
         (value.run_id ? ` · Run ${value.run_id}` : "") +
         ` · Launch source: ${launchSourceLabel(job.launch_source)}`;
-      $("job-state").textContent = analysisStateLabel(job.state);
+      $("job-state").textContent = jobStateLabel(job.state);
       $("job-state").dataset.state = job.state;
-      const pending = ["queued", "running", "cancel_requested"].includes(job.state);
+      const pending = inProgress(job);
       $("delete-analysis").hidden = pending;
       $("progress").hidden = !pending;
       selection.job = pending && job.state !== "cancel_requested" ? job.operation_id : null;
@@ -601,7 +584,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     link.click();
   });
   $("delete-analysis").addEventListener("click", () => {
-    if (busy || !current?.metadata || !["succeeded", "failed", "cancelled"].includes(current.metadata.job.state)) return;
+    if (busy || !current?.metadata || !finished(current.metadata.job)) return;
     return deleteAnalysis(current.id, $("analysis-title").textContent);
   });
   function clearSelection() {

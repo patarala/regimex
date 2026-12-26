@@ -1,4 +1,5 @@
-import {analysisStateLabel, element, launchSourceLabel, shortDate} from "./ui.js";
+import {inProgress, jobStateLabel, launchSourceLabel} from "./job-state.js";
+import {element, shortDate} from "./ui.js";
 import * as trainingJSON from "./training-json.js";
 import {confirmsRun} from "./training-submission.js";
 import {InvalidResponse} from "./request-retry.js";
@@ -8,8 +9,6 @@ import {calibrationDetails, reviewExplorer} from "./training-interval-review.js"
 const number = new Intl.NumberFormat(undefined, {maximumFractionDigits: 5});
 const small = new Intl.NumberFormat(undefined, {notation: "scientific", maximumSignificantDigits: 3});
 const percent = new Intl.NumberFormat(undefined, {style: "percent", maximumFractionDigits: 1});
-
-export const inProgress = job => ["queued", "running", "cancel_requested"].includes(job.state);
 
 function currentEvaluation(rows) {
   // Publication uses the earliest success. The API lists actions newest first.
@@ -264,7 +263,7 @@ function actionRow(session, row) {
     const time = element("time", shortDate(date), "evaluation-history-time");
     time.dateTime = date;
     const action = row.job.kind === "evaluation" ? "Evaluation" : "Publication";
-    item.append(element("span", action + " · " + analysisStateLabel(row.job.state)), " ", time);
+    item.append(element("span", action + " · " + jobStateLabel(row.job.state)), " ", time);
     if (row.job.failure?.message) item.append(element("p", row.job.failure.message));
   }
   if (row.job.launch_source) {

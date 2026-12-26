@@ -1,11 +1,18 @@
-import {$, analysisStateLabel} from "./ui.js";
+import {checkedAnalysisJob} from "./analysis-status.js";
+import {finished, jobStateLabel} from "./job-state.js";
+import {$} from "./ui.js";
 import {automaticRetryMessage, isTransientRequestError, submissionRejected} from "./request-retry.js";
 import {checkExportReceipt, readExportInput} from "./export-input.js";
 
 const ACTIVE_LIMIT = 2;
 const POLL_MS = 2000;
 
-function fileRow(file, openAnalysis, retryFailed) {
+// An accepted analysis with an unreadable status can still be running.
+function holdsSlot(row) {
+  return row.phase === "active" || row.phase === "unavailable";
+}
+
+function fileRow(file, openAnalysis, retryRow) {
   const row = document.createElement("li");
   const name = document.createElement("strong");
   name.textContent = file.name;
@@ -21,13 +28,11 @@ function fileRow(file, openAnalysis, retryFailed) {
   const retry = document.createElement("button");
   retry.type = "button";
   retry.className = "quiet";
-  retry.textContent = "Retry analysis";
-  retry.setAttribute("aria-label", `Retry analysis for ${file.name}`);
   retry.hidden = true;
-  const entry = {file, phase: "pending", snapshotId: null, analysisId: null,
+  const entry = {file, phase: "pending", snapshotId: null, analysis: null,
     key: crypto.randomUUID(), detail, open, retry};
-  open.addEventListener("click", () => openAnalysis(entry.analysisId));
-  retry.addEventListener("click", () => retryFailed(entry));
+  open.addEventListener("click", () => openAnalysis(entry.analysis.analysis_id));
+  retry.addEventListener("click", () => retryRow(entry));
   row.append(name, detail, open, retry);
   $("batch-files").append(row);
   return entry;
@@ -69,31 +74,38 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
     submissions.render();
   }
   function choose(files) {
-    current = {rows: files.map(file => fileRow(file, openAnalysis, retryFailed)), model: null, workspace: session.epoch,
+    current = {rows: files.map(file => fileRow(file, openAnalysis, retryRow)), model: null, workspace: session.epoch,
       paused: "", processing: false, resumeAfterCompletion: false, readDelay: 0};
     $("batch-panel").hidden = false;
     $("classify").textContent = `Analyze ${files.length} files`;
     render(current);
   }
   function render(batch) {
-    let pending = 0, active = 0, failed = 0;
+    let pending = 0, active = 0, failed = 0, unavailable = 0;
     for (const row of batch.rows) {
       if (row.phase === "pending") pending++;
       else if (row.phase === "active") active++;
       else if (row.phase === "failed") failed++;
-      row.retry.hidden = !["failed", "cancelled"].includes(row.phase);
-      row.retry.disabled = Boolean(batch.paused);
+      else if (row.phase === "unavailable") unavailable++;
+      row.retry.hidden = !["failed", "cancelled", "unavailable"].includes(row.phase);
+      if (!row.retry.hidden) {
+        const check = row.phase === "unavailable";
+        const label = check ? "Check status" : "Retry analysis";
+        row.retry.textContent = label;
+        row.retry.setAttribute("aria-label", label + " for " + row.file.name);
+        row.retry.disabled = !check && Boolean(batch.paused);
+      }
     }
     $("classify").hidden = Boolean(batch.model);
-    $("batch-retry").hidden = Boolean(batch.paused || pending || active)
-      || !failed;
+    $("batch-retry").hidden = Boolean(batch.paused || pending || active || unavailable || !failed);
     $("batch-resume").hidden = !batch.paused;
     const progress = batch.model
-      ? `${batch.rows.length - pending - active} of ${batch.rows.length} finished · ${batch.model}.`
+      ? `${batch.rows.length - pending - active - unavailable} of ${batch.rows.length} finished · ${batch.model}.`
       : `${batch.rows.length} files selected.`;
     const next = batch.paused || (batch.model && pending
       ? "Keep this batch open to submit the remaining files." : "");
-    $("batch-status").textContent = [progress, next].filter(Boolean).join(" ");
+    const unknown = unavailable ? unavailable + (unavailable === 1 ? " status unknown." : " statuses unknown.") : "";
+    $("batch-status").textContent = [progress, unknown, next].filter(Boolean).join(" ");
     updateActions();
   }
   function pause(batch, error, mayResume = false) {
@@ -122,15 +134,16 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
     const accepted = await submissions.request({snapshotId: row.snapshotId, model: batch.model,
       key: row.key, batch: true, label: row.file.name});
     if (batch.model === "active") batch.model = accepted.job.model.model_version_id;
-    row.analysisId = accepted.analysis_id;
+    row.analysis = {...accepted, snapshot_id: row.snapshotId,
+      job: {...accepted.job, model: accepted.job?.model ?? {model_version_id: batch.model}}};
     row.phase = "active";
-    row.detail.textContent = analysisStateLabel(accepted.job?.state || "queued");
+    row.detail.textContent = jobStateLabel(accepted.job?.state || "queued");
     row.open.hidden = false;
   }
   async function submitPending(batch) {
     let changed = false;
-    const active = batch.rows.filter(row => row.phase === "active").length;
-    const ready = batch.rows.filter(row => row.phase === "pending").slice(0, ACTIVE_LIMIT - active);
+    const slots = ACTIVE_LIMIT - batch.rows.filter(holdsSlot).length;
+    const ready = batch.rows.filter(row => row.phase === "pending").slice(0, slots);
     for (const row of ready) {
       try {
         await submit(batch, row);
@@ -163,19 +176,14 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
     }
     await Promise.all(active.map(async row => {
       try {
-        const result = await session.json(`/api/v1/analyses/${row.analysisId}`, {signal: controller.signal});
+        const id = row.analysis.analysis_id;
+        const result = await session.json(`/api/v1/analyses/${id}`, {signal: controller.signal});
         if (current !== batch || controller.signal.aborted || row.phase !== "active") return;
-        if ((result.analysis_id != null && result.analysis_id !== row.analysisId) ||
-            (result.snapshot_id != null && result.snapshot_id !== row.snapshotId) ||
-            (result.job?.resource_id != null && result.job.resource_id !== row.analysisId) ||
-            (result.job?.model?.model_version_id != null && result.job.model.model_version_id !== batch.model))
-          throw new Error("The service returned a different analysis.");
-        const {job} = result;
-        if (!job || !["queued", "running", "cancel_requested", "succeeded", "failed", "cancelled"].includes(job.state))
-          throw new Error("The service returned an unknown analysis status.");
+        const job = checkedAnalysisJob(result, id, row.analysis);
+        row.open.hidden = false;
         row.detail.textContent = job.failure?.message
-          ? `${analysisStateLabel(job.state)} · ${job.failure.message}` : analysisStateLabel(job.state);
-        if (["succeeded", "failed", "cancelled"].includes(job.state)) {
+          ? `${jobStateLabel(job.state)} · ${job.failure.message}` : jobStateLabel(job.state);
+        if (finished(job)) {
           row.phase = job.state;
           releaseSlot();
         }
@@ -187,9 +195,11 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
           unavailable = true;
           retryAfter = Math.max(retryAfter, error.retryAfter || 0);
         } else {
-          row.phase = "unavailable";
           row.open.hidden = true;
-          if (error.status === 404) releaseSlot();
+          if (error.status === 404) {
+            row.phase = "missing";
+            releaseSlot();
+          } else row.phase = "unavailable";
         }
       }
     }));
@@ -214,10 +224,10 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
     batch.processing = false;
     render(batch);
     if (submitted || completed) refreshHistory();
-    const active = batch.rows.filter(row => row.phase === "active").length;
+    const active = batch.rows.some(row => row.phase === "active");
     const pending = batch.rows.some(row => row.phase === "pending");
     if (!needsPolling(batch)) return;
-    const canSubmit = !batch.paused && pending && active < ACTIVE_LIMIT;
+    const canSubmit = !batch.paused && pending && batch.rows.filter(holdsSlot).length < ACTIVE_LIMIT;
     if (active || canSubmit)
       timer = setTimeout(() => advance(batch), Math.max(canSubmit ? 0 : batch.readDelay || POLL_MS,
         (batch.readAfter || 0) - Date.now()));
@@ -235,6 +245,14 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
     render(current);
     return advance(current);
   });
+  function retryRow(row) {
+    if (!current?.rows.includes(row)) return;
+    if (row.phase !== "unavailable") return retryFailed(row);
+    row.phase = "active";
+    row.detail.textContent = "Checking status…";
+    render(current);
+    return advance(current);
+  }
   function retryFailed(only = null) {
     if (!current || current.paused) return;
     const rows = current.rows.filter(row => only ? row === only && ["failed", "cancelled"].includes(row.phase) : row.phase === "failed");
@@ -242,7 +260,7 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
     for (const row of rows) {
       // A confirmed terminal failure needs a new analysis of the saved snapshot.
       row.key = crypto.randomUUID();
-      row.analysisId = null;
+      row.analysis = null;
       row.phase = "pending";
       row.open.hidden = true;
       row.detail.textContent = "Ready";
@@ -259,18 +277,20 @@ export function createBatch({session, openAnalysis, updateActions, refreshHistor
     if (!current) return;
     let released = false;
     for (const row of current.rows) {
-      const matches = target.kind === "analysis" ? row.analysisId === target.id
+      const matches = target.kind === "analysis" ? row.analysis?.analysis_id === target.id
         : row.snapshotId === target.id;
       if (matches) {
-        released ||= row.phase === "active";
+        released ||= holdsSlot(row);
         row.phase = "deleted";
         row.open.hidden = true;
         row.detail.textContent = "Deleted";
       }
     }
-    if (current.resumeAfterCompletion && released) {
-      current.paused = "";
-      current.resumeAfterCompletion = false;
+    if (released) {
+      if (current.resumeAfterCompletion) {
+        current.paused = "";
+        current.resumeAfterCompletion = false;
+      }
       void advance(current);
     }
     render(current);

@@ -1,5 +1,6 @@
+import {jobStateLabel, knownJobState} from "./job-state.js";
 import {modelLabel} from "./choices.js";
-import {analysisStateLabel, element, isPlainLinkClick, notice, shortDate} from "./ui.js";
+import {element, isPlainLinkClick, notice, shortDate} from "./ui.js";
 import {createNameEditor} from "./name-editor.js";
 import {syncRows, validPage} from "./list-page.js";
 import {shortRecordId} from "./record-id.js";
@@ -8,7 +9,7 @@ const PAGE_SIZE = 20;
 
 export function validHistoryAnalysis(item) {
   return typeof item?.analysis_id === "string" && item.analysis_id.trim() !== "" &&
-    typeof item.job?.state === "string" &&
+    knownJobState(item.job) &&
     (modelVersion(item) == null || typeof modelVersion(item) === "string") &&
     (item.job.resource_id == null || item.job.resource_id === item.analysis_id) &&
     (item.job.kind == null || item.job.kind === "analysis");
@@ -194,7 +195,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     date.textContent = shortDate(date.dateTime, {compact: true});
     state.dataset.state = analysis?.job.state || "saved";
     state.hidden = !analysis;
-    state.textContent = analysis ? analysisStateLabel(analysis.job.state) : "";
+    state.textContent = analysis ? jobStateLabel(analysis.job.state) : "";
     linkToAnalysis(latest, analysis?.analysis_id);
     latest.title = analysis ? `Open latest analysis · ${value.run_id}` : value.run_id;
     const count = value.matching_analysis_count === value.analysis_count
@@ -292,7 +293,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       row.state.dataset.state = item.job.state;
       row.time.textContent = date;
       row.suffix.textContent = suffix;
-      row.state.textContent = analysisStateLabel(item.job.state);
+      row.state.textContent = jobStateLabel(item.job.state);
       nextRows.set(item.analysis_id, row);
     }
     runRows = nextRows;

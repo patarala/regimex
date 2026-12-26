@@ -1,3 +1,4 @@
+import {finished} from "./job-state.js";
 import {$, option, shortDate} from "./ui.js";
 import {choiceOptions, installFieldHelp, shortId} from "./choices.js";
 import {validPage} from "./list-page.js";
@@ -62,7 +63,7 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
     $("upload-model").disabled = unavailable || getBatchLocked() || $("upload-model").children.length < 2;
     $("rerun-model").disabled = unavailable || $("rerun-model").children.length < 2;
     const saved = getSelection()?.metadata;
-    const terminal = saved && ["succeeded", "failed", "cancelled"].includes(saved.job.state);
+    const terminal = saved && finished(saved.job);
     $("rerun-controls").hidden = !terminal || !saved.snapshot_id;
     $("rerun").disabled = changingPage || getBusy() || !terminal || !modelsReady || !$("rerun-model").value;
     ["models-previous", "rerun-models-previous"].forEach((id) => {

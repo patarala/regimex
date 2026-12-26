@@ -3968,7 +3968,7 @@ def test_open_tab_can_enter_lazy_sections_with_previous_module_exports(browser: 
     exports = {
         "display-name.js": "displayName",
         "record-id.js": "shortRecordId",
-        "ui.js": "$ isPlainLinkClick analysisStateLabel launchSourceLabel shortDate notice "
+        "ui.js": "$ isPlainLinkClick shortDate notice "
         "element option bindTooltip addFieldHelp setPreview",
         "session.js": "createSession",
         "uploads.js": "createBatch",

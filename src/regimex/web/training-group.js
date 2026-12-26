@@ -1,8 +1,8 @@
-import {$, analysisStateLabel, element} from "./ui.js";
+import {finished, jobStateLabel} from "./job-state.js";
+import {$, element} from "./ui.js";
 import {setText} from "./elements.js";
 import {confirmsRun} from "./training-submission.js";
 import {automaticRetryMessage, createBackoff, InvalidResponse, isTransientRequestError} from "./request-retry.js";
-import {finished} from "./training-archive.js";
 import {architectureName} from "./training-architectures.js";
 import {datasetName} from "./training-data.js";
 import {createPerformancePlot, duration, peakMemory, predictionLabel} from "./training-performance.js";
@@ -53,7 +53,7 @@ function createRow(run, selectable, updateLinks) {
     setText(link, number + ". " + (item.display_name || model));
     setText(note, [item.display_name && model, threads && (threads + (threads === 1 ? " thread" : " threads"))]
       .filter(Boolean).join(" · "));
-    setText(state, analysisStateLabel(item.job.state));
+    setText(state, jobStateLabel(item.job.state));
     const measured = item.output?.validation_segment_macro_f1;
     setText(score, Number.isFinite(measured) ? measured.toFixed(4) : "—");
     const stats = item.statistics;
