@@ -350,6 +350,59 @@ def test_strict_json_dependency_describes_every_route_using_it() -> None:
         assert response.status_code == 422
 
 
+def test_strict_request_schema_survives_an_intermediate_dependency() -> None:
+    from typing import Annotated
+
+    from fastapi import Depends
+
+    from regimex.api_schema import RegimexAPI
+    from regimex.contracts import StrictModel
+    from regimex.http_json import json_body
+
+    class Batch(StrictModel):
+        samples: tuple[int, ...]
+
+    def count_samples(batch: Annotated[Batch, Depends(json_body(Batch))]) -> int:
+        return len(batch.samples)
+
+    app = RegimexAPI()
+
+    @app.post("/batches")
+    def submit(size: Annotated[int, Depends(count_samples)]) -> int:
+        return size
+
+    schema = app.openapi()
+    content = schema["paths"]["/batches"]["post"]["requestBody"]["content"]
+    assert content["application/json"]["schema"] == {"$ref": "#/components/schemas/Batch"}
+
+
+def test_request_definitions_cannot_overwrite_an_unrelated_response_schema() -> None:
+    from typing import Annotated
+
+    from fastapi import Depends
+    from pydantic import create_model
+
+    from regimex.api_schema import RegimexAPI
+    from regimex.contracts import StrictModel
+    from regimex.http_json import json_body
+
+    class Entry(StrictModel):
+        label: str
+
+    class Batch(StrictModel):
+        entries: tuple[Entry, ...]
+
+    app = RegimexAPI()
+
+    @app.post("/batches", response_model=create_model("Entry", count=(int, ...)))
+    def submit(batch: Annotated[Batch, Depends(json_body(Batch))]) -> dict[str, int]:
+        return {"count": len(batch.entries)}
+
+    with pytest.raises(ValueError, match="Entry"):
+        app.openapi()
+    assert app.openapi_schema is None
+
+
 def test_api_import_and_openapi_do_not_import_optional_science() -> None:
     script = """
 import importlib.abc

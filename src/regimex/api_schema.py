@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from fastapi import FastAPI
+from fastapi.encoders import jsonable_encoder
 from fastapi.openapi.utils import get_openapi
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, TypeAdapter
@@ -20,9 +21,15 @@ def _json_requests(app: FastAPI) -> Iterator[tuple[APIRoute, type[BaseModel]]]:
     for route in app.routes:
         if not isinstance(route, APIRoute) or not route.include_in_schema:
             continue
-        for dependency in route.dependant.dependencies:
-            if isinstance(dependency.call, JSONBody):
-                yield route, dependency.call.model
+        pending = list(route.dependant.dependencies)
+        seen: set[JSONBody[Any]] = set()
+        while pending:
+            dependency = pending.pop()
+            pending.extend(dependency.dependencies)
+            parser = dependency.call
+            if isinstance(parser, JSONBody) and parser not in seen:
+                seen.add(parser)
+                yield route, parser.model
 
 
 def _describe_bodies(
@@ -46,8 +53,17 @@ def _describe_bodies(
             }
     for name, model in by_name.items():
         body = model.model_json_schema(ref_template="#/components/schemas/{model}")
-        components.update(body.pop("$defs", {}))
-        components[name] = body
+        definitions = body.pop("$defs", {})
+        for key, definition in [*definitions.items(), (name, body)]:
+            previous = components.get(key)
+            # FastAPI omits null defaults when serializing response schemas.
+            if (
+                previous is not None
+                and previous != definition
+                and previous != jsonable_encoder(definition, exclude_none=True)
+            ):
+                raise ValueError(f"Conflicting OpenAPI schemas for {key}")
+            components[key] = definition
 
 
 def _describe_operations(schema: dict[str, Any]) -> None:
