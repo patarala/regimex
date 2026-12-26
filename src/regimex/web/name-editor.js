@@ -18,7 +18,8 @@ export function createNameEditor(
 ) {
   const idKey = kind === "run" ? "run_id" : "snapshot_id";
   const collection = kind === "run" ? "training-runs" : "experiments";
-  const controls = [input, save, cancel, rename];
+  const controls = [input, save, cancel];
+  if (menu) controls.push(rename);
   let draft = null;
 
   function snapshot(row) {
@@ -28,7 +29,7 @@ export function createNameEditor(
   function close(focus = false) {
     draft = null;
     form.hidden = true;
-    rename.hidden = false;
+    rename.disabled = false;
     setNameSaving(form, controls, false);
     input.value = status.textContent = "";
     if (focus) (menu && !menu.details.open ? menu.summary : rename).focus();
@@ -41,7 +42,8 @@ export function createNameEditor(
     draft = snapshot(row);
     input.value = draft.name ?? "";
     form.hidden = false;
-    rename.hidden = !menu;
+    // A second click must not hit Archive when the editor opens.
+    rename.disabled = !menu;
     input.focus();
   });
   cancel.addEventListener("click", () => close(true));

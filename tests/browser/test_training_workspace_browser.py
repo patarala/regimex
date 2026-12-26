@@ -2358,7 +2358,13 @@ def test_run_names_survive_conflicts_and_older_list_responses(browser: Any) -> N
         page.route("**/training-runs?*", lambda route: held.append(route), times=1)
         with page.expect_request(lambda req: urlsplit(req.url).path.endswith("/training-runs")):
             page.get_by_role("button", name="Refresh", exact=True).click()
-        page.get_by_role("button", name="Rename", exact=True).click()
+        rename_button = page.get_by_role("button", name="Rename", exact=True)
+        archive = page.locator("#training-archive-run")
+        rename_button.scroll_into_view_if_needed()
+        before = archive.bounding_box()
+        rename_button.click()
+        expect(rename_button).to_be_disabled()
+        assert before and archive.bounding_box() == before
         field = page.get_by_label("Run name", exact=True)
         save = page.get_by_role("button", name="Save name")
         field.fill("Discard this change")

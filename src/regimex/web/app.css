@@ -604,18 +604,8 @@ main > .notice, main > section > .notice, #workspace-loading, #workspace-startup
   justify-self: start;
   margin-top: 4px;
 }
-.connection-name-form {
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-}
-.connection-name-form label {
-  grid-column: 1 / -1;
-}
-.connection-name-form button {
-  margin: 0;
-}
-#connection-edit-status {
-  margin: 0;
+#connection-setup {
+  margin-top: 20px;
 }
 .connection-scopes {
   display: grid;
@@ -690,11 +680,6 @@ main > .notice, main > section > .notice, #workspace-loading, #workspace-startup
 }
 #connection-copy-status:empty {
   margin: 0;
-}
-@media (max-width: 860px) {
-  .connection-name-form {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 .analysis-panel:not([hidden]) + .upload-panel {
   margin-top: 28px;
@@ -1511,22 +1496,22 @@ iframe {
   display: inline-block;
   max-width: 100%;
 }
-.training-run-tools {
+.record-tools {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 12px;
 }
-#training-name-editor {
+.name-editor {
   max-width: 34rem;
   margin-top: 14px;
 }
-#training-name-editor label {
+.name-editor label {
   display: block;
   margin-bottom: 6px;
   font-weight: 600;
 }
-#training-name-editor .actions {
+.name-editor .actions {
   margin-top: 10px;
 }
 #training-name-status {
@@ -1560,7 +1545,7 @@ iframe {
   margin-bottom: 8px;
   justify-content: space-between;
 }
-.list-tools :is(select, button), .training-selection button, .training-run-tools button {
+.list-tools :is(select, button), .training-selection button, .record-tools button {
   width: auto;
   min-height: 32px;
   padding: 4px 8px;

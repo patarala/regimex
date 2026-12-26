@@ -114,8 +114,28 @@ def test_same_connection_link_retries_failed_read_and_focuses_details(
         title = page.get_by_role("heading", name="Morning market")
         expect(title).to_be_focused()
         expect(notice).to_be_hidden()
+        editor = page.get_by_role("form", name="Rename connection")
+        rename = page.get_by_role("button", name="Rename", exact=True)
+        expect(editor).to_be_hidden()
+        pause = page.get_by_role("button", name="Pause connection")
+        before = pause.bounding_box()
+        assert before and before["y"] == rename.evaluate("node => node.getBoundingClientRect().y")
+        rename.press("Enter")
+        expect(rename).to_be_disabled()
+        assert pause.bounding_box() == before
+        draft = editor.get_by_role("textbox", name="Name", exact=True)
+        expect(draft).to_be_focused()
+        draft.fill("Discarded")
+        draft.press("Escape")
+        expect(rename).to_be_focused()
+        expect(editor).to_be_hidden()
+        rename.click()
+        expect(draft).to_have_value("Morning market")
+        assert page.evaluate("document.body.scrollWidth <= innerWidth")
+        editor.get_by_role("button", name="Cancel").click()
+        expect(rename).to_be_focused()
         if width == 1280:
-            draft = page.get_by_role("textbox", name="Name", exact=True)
+            rename.click()
             draft.fill("Unsaved connection name")
             link.press("Enter")
             expect(title).to_be_focused()
@@ -135,7 +155,7 @@ def test_connection_source_id_preserves_unicode_at_the_api_limit(browser: Any) -
         page.goto(ORIGIN + "/connections")
         page.locator("#connection-create-details summary").click()
         form = page.locator("#connection-create")
-        form.get_by_label("Name", exact=True).fill("Simulator")
+        form.get_by_label("Name", exact=True).fill("e\u0301" * 120)
         form.get_by_label("Integration account").fill("desk")
         source = form.get_by_label("Export source ID")
         identifier = "𠀋" * 128
@@ -150,6 +170,7 @@ def test_connection_source_id_preserves_unicode_at_the_api_limit(browser: Any) -
         with page.expect_request(ORIGIN + "/api/v1/admin/integrations") as sent:
             form.get_by_role("button", name="Add connection").click()
         assert sent.value.post_data_json["source_namespace"] == identifier
+        assert sent.value.post_data_json["display_name"] == "é" * 120
     finally:
         page.close()
 
@@ -386,6 +407,7 @@ def test_concurrent_edits_keep_the_name_and_require_a_fresh_decision(browser: An
     try:
         for page in (first, second):
             page.goto(f"{ORIGIN}/connections/{connection_id}")
+            page.get_by_role("button", name="Rename", exact=True).click()
             expect(page.get_by_role("textbox", name="Name", exact=True)).to_have_value("Simulator")
         draft = second.get_by_role("textbox", name="Name", exact=True)
         draft.fill("Closing session")
@@ -404,6 +426,8 @@ def test_concurrent_edits_keep_the_name_and_require_a_fresh_decision(browser: An
         save.click()
         expect(second.get_by_role("heading", name="Closing session")).to_be_visible()
         expect(second.locator("#connection-edit-status")).to_be_hidden()
+        expect(draft).to_be_hidden()
+        first.get_by_role("button", name="Rename", exact=True).click()
         first.get_by_role("textbox", name="Name", exact=True).fill("Unsent draft")
         first.once("dialog", lambda dialog: dialog.accept())
         pause = first.get_by_role("button", name="Pause connection")
@@ -417,6 +441,7 @@ def test_concurrent_edits_keep_the_name_and_require_a_fresh_decision(browser: An
         first.once("dialog", lambda dialog: dialog.accept())
         pause.click()
         expect(first.get_by_role("button", name="Resume connection")).to_be_visible()
+        second.get_by_role("button", name="Rename", exact=True).click()
         draft.fill("Unsaved connection name")
         second.bring_to_front()
         second.evaluate("window.dispatchEvent(new Event('focus'))")

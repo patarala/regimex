@@ -472,12 +472,12 @@
               <a id="training-group-link" data-workspace-link hidden></a>
               <span id="training-archived" class="hint" hidden>Archived</span>
             </div>
-            <div class="training-run-tools">
-              <button id="training-rename" type="button" class="quiet">Rename</button>
+            <div class="record-tools">
+              <button id="training-rename" type="button" class="quiet" aria-controls="training-name-editor">Rename</button>
               <button id="training-archive-run" type="button" class="quiet" hidden>Archive run</button>
               <button id="training-copy-run" type="button" class="quiet">Reuse settings</button>
             </div>
-            <form id="training-name-editor" aria-label="Rename run" hidden>
+            <form id="training-name-editor" class="name-editor" aria-label="Rename run" hidden>
               <label for="training-edited-name">Run name</label>
               <input id="training-edited-name" type="text" dir="auto" autocomplete="off">
               <div class="actions">
@@ -559,7 +559,7 @@
               <summary id="connection-create-details-label" data-destination data-entry="connections">Add connection</summary>
               <form id="connection-create" class="connection-form">
                 <label for="connection-new-name">Name</label>
-                <input id="connection-new-name" pattern=".{1,120}" title="Use up to 120 characters." required />
+                <input id="connection-new-name" type="text" dir="auto" autocomplete="off" required />
                 <label for="connection-new-owner">Integration account</label>
                 <input id="connection-new-owner" pattern=".{1,128}" title="Use up to 128 characters." required autocomplete="off" spellcheck="false" />
                 <label for="connection-new-source">Export source ID</label>
@@ -588,6 +588,21 @@
               <h2 id="connection-title" data-destination="Connection details" tabindex="-1"></h2>
               <span id="connection-state" class="job-state"></span>
             </div>
+            <div class="record-tools">
+              <button id="connection-rename" type="button" class="quiet" aria-controls="connection-edit">Rename</button>
+              <button id="connection-toggle" type="button" class="quiet"></button>
+              <button id="connection-refresh" type="button" class="quiet" aria-label="Refresh connection">Refresh</button>
+            </div>
+            <form id="connection-edit" class="name-editor" aria-label="Rename connection" hidden>
+              <label for="connection-name">Name</label>
+              <input id="connection-name" type="text" dir="auto" autocomplete="off" aria-describedby="connection-edit-status" required />
+              <div class="actions">
+                <button type="submit">Save name</button>
+                <button id="connection-cancel-name" type="button" class="quiet">Cancel</button>
+                <button id="connection-use-saved-name" type="button" class="quiet" hidden>Use saved name</button>
+              </div>
+            </form>
+            <p id="connection-edit-status" class="hint" role="status" hidden></p>
             <details id="connection-setup" aria-labelledby="connection-setup-label">
               <summary id="connection-setup-label" data-destination>Backend setup</summary>
               <dl class="connection-facts">
@@ -598,17 +613,6 @@
               </dl>
               <p class="hint">Send a GET request from the backend to the verification URL with the service key as a bearer token. Check the returned source and permissions before switching keys.</p>
             </details>
-            <form id="connection-edit" class="connection-form connection-name-form">
-              <label for="connection-name">Name</label>
-              <input id="connection-name" pattern=".{1,120}" title="Use up to 120 characters." aria-describedby="connection-edit-status" required />
-              <button type="submit" class="quiet">Save name</button>
-              <p id="connection-edit-status" class="hint" role="status" hidden></p>
-              <button id="connection-use-saved-name" type="button" class="quiet" hidden>Use saved name</button>
-            </form>
-            <div class="actions">
-              <button id="connection-toggle" type="button" class="quiet"></button>
-              <button id="connection-refresh" type="button" class="quiet">Refresh connection</button>
-            </div>
             <div class="connection-section">
               <div id="connection-storage-status" class="storage-summary" role="status" aria-live="polite" hidden>
                 <p id="connection-storage-usage"></p>
@@ -623,7 +627,7 @@
                 <summary id="connection-key-summary">Create service key</summary>
                 <form id="connection-key-create" class="connection-form">
                   <label for="connection-key-name">Key name</label>
-                  <input id="connection-key-name" pattern=".{1,120}" title="Use up to 120 characters." required />
+                  <input id="connection-key-name" type="text" dir="auto" autocomplete="off" required />
                   <label for="connection-key-days">Expires in days</label>
                   <input id="connection-key-days" type="number" min="1" max="365" value="30" required />
                   <fieldset class="connection-scopes">

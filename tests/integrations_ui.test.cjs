@@ -46,6 +46,7 @@ class Element {
   setAttribute(name, value) { this[name] = value; }
   removeAttribute(name) { delete this[name]; }
   querySelectorAll() { return []; }
+  contains(node) { return this === node || this.children.includes(node); }
   addEventListener(name, callback) { this.events.set(name, callback); }
   fire(name) { return this.events.get(name)?.({preventDefault() {}}); }
   focus() {}
@@ -246,6 +247,7 @@ test("returning to a connection refreshes access without losing a draft or an is
   await flush();
   page.state.delayDetail = true;
   page.state.connections.push(connection("three"));
+  page.get("connection-rename").fire("click");
   page.get("connection-name").value = "Local draft";
   const interrupted = page.controller.refreshAfterReturn();
   page.calls.at(-1).reject(new Error("Service unavailable."));
@@ -608,6 +610,7 @@ test("an unconfirmed connection edit keeps its draft", async () => {
   const page = await workspace();
   await page.open();
   page.state.delayDetail = true;
+  page.get("connection-rename").fire("click");
   page.get("connection-name").value = "Desk";
   page.get("connection-edit").fire("submit");
   page.calls.at(-1).resolve({...connection("two"), revision: 1, display_name: "Desk"});

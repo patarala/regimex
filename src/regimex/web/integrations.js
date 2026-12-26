@@ -1,5 +1,7 @@
 import {$, element, isPlainLinkClick} from "./ui.js";
 import {setText} from "./elements.js";
+import {displayName} from "./display-name.js";
+import {setNameSaving} from "./name-editor.js";
 import {clearStorage, renderStorage, storageError} from "./storage.js";
 import {createListSearch} from "./list-search.js";
 import {markStale, syncRows, validPage} from "./list-page.js";
@@ -18,6 +20,12 @@ function showConnectionState(node, enabled) {
   const state = enabled ? "active" : "paused";
   if (node.dataset.state !== state) node.dataset.state = state;
   setText(node, enabled ? "Active" : "Paused");
+}
+
+function accessName(input, kind) {
+  const name = displayName(input.value, kind);
+  if (!name) throw new Error("Enter a " + kind + " name.");
+  return name;
 }
 
 function date(value, fallback = "Never") {
@@ -39,6 +47,7 @@ export function createIntegrations({session, navigate}) {
   let returnError = false;
   let issuedKeyId = null;
   let connectionList = new Map();
+  const rename = $("connection-rename"), nameForm = $("connection-edit"), nameInput = $("connection-name");
   const search = createListSearch("connections", () => {
     pages.connections.offset = 0;
     pages.connections.hasMore = false;
@@ -70,7 +79,7 @@ export function createIntegrations({session, navigate}) {
   function editStatus(text = "") {
     $("connection-edit-status").textContent = text;
     $("connection-edit-status").hidden = !text;
-    $("connection-use-saved-name").hidden = !text || $("connection-name").value === selection?.display_name;
+    $("connection-use-saved-name").hidden = !text || nameInput.value === selection?.display_name;
   }
 
   function clearSecret() {
@@ -94,7 +103,10 @@ export function createIntegrations({session, navigate}) {
   }
 
   function controls() {
-    for (const form of ["connection-create", "connection-edit", "connection-key-create"]) {
+    const locked = busy || detailLoading;
+    if (rename) rename.disabled = locked || !selection || !nameForm.hidden;
+    setNameSaving(nameForm, nameForm.querySelectorAll("input, button"), locked);
+    for (const form of ["connection-create", "connection-key-create"]) {
       for (const input of $(form).querySelectorAll("input, button")) input.disabled = busy || detailLoading;
     }
     $("connection-refresh").disabled = $("connection-toggle").disabled = busy || detailLoading || !selection;
@@ -119,13 +131,13 @@ export function createIntegrations({session, navigate}) {
     clearSecret();
     clearStorage("connection-storage");
     message();
-    editStatus();
+    closeNameEditor();
     $("connections").hidden = true;
     $("connection-detail").hidden = true;
     for (const id of ["connection-create-details", "connection-key-details", "connection-setup"]) $(id).open = false;
     for (const id of ["connection-owner", "connection-source", "connection-id", "connection-verify-url",
       "connection-title", "connection-state"]) $(id).textContent = "";
-    for (const id of ["connection-name", "connection-new-name", "connection-new-owner",
+    for (const id of ["connection-new-name", "connection-new-owner",
       "connection-new-source", "connection-key-name"]) $(id).value = "";
     $("connection-key-days").value = "30";
     for (const scope of scopes) $(`connection-scope-${scope}`).checked = scope !== "delete";
@@ -150,16 +162,15 @@ export function createIntegrations({session, navigate}) {
     const listed = connectionList.get(next.integration_id);
     if (listed && listed.record.revision > next.revision) next = listed.record;
     if (selection?.revision > next.revision) next = selection;
-    const name = $("connection-name");
-    const hasDraft = selection && name.value !== selection.display_name;
+    const hasDraft = selection && nameInput.value !== selection.display_name;
     const renamed = selection && selection.display_name !== next.display_name;
     selection = next;
     listed?.update(next);
     $("connection-detail").hidden = false;
-    $("connection-title").textContent = selection.display_name;
+    setText($("connection-title"), selection.display_name);
     document.title = selection.display_name + " · Connections · Regimex";
-    if (!hasDraft || nameSaved) name.value = selection.display_name;
-    if (name.value === selection.display_name) editStatus();
+    if (!hasDraft || nameSaved) nameInput.value = selection.display_name;
+    if (nameInput.value === selection.display_name) editStatus();
     else if (renamed)
       editStatus(`The saved name is now “${selection.display_name}”. Review your entry before saving.`);
     showConnectionState($("connection-state"), selection.enabled);
@@ -167,7 +178,9 @@ export function createIntegrations({session, navigate}) {
     $("connection-source").textContent = selection.source_namespace;
     $("connection-id").textContent = selection.integration_id;
     $("connection-verify-url").replaceChildren(location.origin, document.createElement("wbr"), "/api/v1/connection");
-    $("connection-toggle").textContent = selection.enabled ? "Pause connection" : "Resume connection";
+    const action = selection.enabled ? "Pause" : "Resume";
+    setText($("connection-toggle"), action);
+    $("connection-toggle").setAttribute("aria-label", action + " connection");
     $("connection-key-details").hidden = !selection.enabled;
     $("connection-paused").hidden = selection.enabled;
   }
@@ -364,6 +377,7 @@ export function createIntegrations({session, navigate}) {
   function detailError(error) {
     if (error.status === 403 || error.status === 404) {
       selection = null;
+      closeNameEditor();
       storageRequest++;
       for (const page of [pages.keys, pages.events]) {
         page.request?.abort();
@@ -409,7 +423,7 @@ export function createIntegrations({session, navigate}) {
     message();
     controls();
     try {
-      await action(stamp);
+      return await action(stamp);
     } catch (error) {
       if (current(stamp)) message(error.message, true);
     } finally {
@@ -485,7 +499,7 @@ export function createIntegrations({session, navigate}) {
     void write(async (stamp) => {
       let result;
       const body = {
-        display_name: $("connection-new-name").value.trim().normalize("NFC"),
+        display_name: accessName($("connection-new-name"), "connection"),
         owner_id: $("connection-new-owner").value.trim(),
         source_namespace: $("connection-new-source").value.trim(),
       };
@@ -526,7 +540,7 @@ export function createIntegrations({session, navigate}) {
       } catch (readError) {
         if (current(stamp)) {
           editStatus();
-          message(`The connection changed. Use Refresh connection to see the saved settings. ${readError.message}`, true);
+          message(`The connection changed. Refresh the connection to see the saved settings. ${readError.message}`, true);
         }
         return;
       }
@@ -535,10 +549,10 @@ export function createIntegrations({session, navigate}) {
       if (fields.display_name !== undefined && fields.display_name !== selection.display_name)
         action = " Review your entry and choose Save name to apply it.";
       else if (fields.enabled !== undefined && fields.enabled !== selection.enabled)
-        action = ` Choose ${fields.enabled ? "Resume" : "Pause"} connection again to confirm.`;
+        action = ` Choose ${fields.enabled ? "Resume" : "Pause"} again to confirm.`;
       editStatus(saved + action);
       void Promise.all([loadPage("connections"), loadPage("keys"), loadPage("events", 0)]);
-      return;
+      return fields.display_name === selection.display_name;
     }
     if (!current(stamp)) return;
     if (result.integration_id !== id || ![revision, revision + 1].includes(result.revision) ||
@@ -548,16 +562,48 @@ export function createIntegrations({session, navigate}) {
     editStatus();
     renderSelection(result, {nameSaved: fields.display_name !== undefined});
     await Promise.all([loadPage("connections"), fields.enabled !== undefined && loadPage("keys"), loadPage("events", 0)]);
+    return true;
   }
-  $("connection-edit").addEventListener("submit", (event) => {
+
+  function closeNameEditor(focus = false) {
+    nameInput.value = selection?.display_name ?? "";
+    editStatus();
+    // In a tab opened on 0.12 the editor is always visible.
+    if (!rename) return;
+    nameForm.hidden = true;
+    rename.disabled = busy || detailLoading || !selection;
+    if (focus) rename.focus();
+  }
+
+  rename?.addEventListener("click", () => {
+    if (!selection || busy || detailLoading) return;
+    nameInput.value = selection.display_name;
+    nameForm.hidden = false;
+    rename.disabled = true;
+    nameInput.focus();
+    nameInput.select();
+  });
+  $("connection-cancel-name")?.addEventListener("click", () => closeNameEditor(true));
+  nameForm.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.isComposing || busy || detailLoading) return;
     event.preventDefault();
-    if (selection) void write((stamp) => update({display_name: $("connection-name").value.trim().normalize("NFC")}, stamp));
+    closeNameEditor(true);
+  });
+  nameForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!selection || nameForm.hidden || busy || detailLoading) return;
+    const editing = mark();
+    const saved = await write(stamp => update({display_name: accessName(nameInput, "connection")}, stamp));
+    if (!current(editing)) return;
+    const focused = document.activeElement === nameForm;
+    if (saved) closeNameEditor(focused);
+    else if (focused) nameInput.focus();
   });
   $("connection-use-saved-name").addEventListener("click", () => {
     if (!selection || busy || detailLoading) return;
-    $("connection-name").value = selection.display_name;
+    nameInput.value = selection.display_name;
     editStatus();
-    $("connection-name").focus();
+    nameInput.focus();
   });
   $("connection-toggle").addEventListener("click", () => {
     if (!selection) return;
@@ -574,9 +620,9 @@ export function createIntegrations({session, navigate}) {
       return;
     }
     void write(async (stamp) => {
+      const name = accessName($("connection-key-name"), "key");
       clearSecret();
       let issued;
-      const name = $("connection-key-name").value.trim().normalize("NFC");
       const id = selection.integration_id;
       try {
         issued = await session.json(`${ROOT}/${id}/keys`, {
