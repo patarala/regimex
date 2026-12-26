@@ -97,7 +97,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   }
   const comparison = createTrainingComparison({readRun, session, runPath, onStateChange: list});
   const groupLink = $("training-group-link");
-  const group = $("training-group") && createTrainingGroup({readRecords, runPath, onStateChange: list});
+  const group = createTrainingGroup({readRecords, runPath, onStateChange: list});
   const pending = new Map();
   const isAdmin = () => session.value?.principal.role === "admin";
   const current = (stamp) => opened && stamp === epoch && isAdmin();
@@ -150,11 +150,9 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     progress.stop();
     metrics.reset();
     comparison.close();
-    group?.close();
-    if (groupLink) {
-      groupLink.hidden = true;
-      groupLink.removeAttribute("href");
-    }
+    group.close();
+    groupLink.hidden = true;
+    groupLink.removeAttribute("href");
     $("training-downstream").hidden = $("training-detail").hidden = true;
     for (const id of ["training-state", "training-stage", "training-settings",
       "training-publication"]) $(id).textContent = "";
@@ -415,7 +413,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   function refreshDetail({forceMetrics = false} = {}) {
     benchmark.invalidate();
     if (target === "compare") return comparison.refresh();
-    if (target?.startsWith("groups/")) return group?.refresh();
+    if (target?.startsWith("groups/")) return group.refresh();
     if (run) {
       // Check for new evidence on return, but let a pending history finish.
       savedMetrics.invalidate(forceMetrics);
@@ -447,8 +445,8 @@ export function createTraining({session, navigate, deletion, onPublication}) {
 
   function showRun() {
     const spec = run.training;
-    if (groupLink) groupLink.hidden = !spec.group;
-    if (spec.group && groupLink) {
+    groupLink.hidden = !spec.group;
+    if (spec.group) {
       groupLink.href = runPath(groupPath(spec.group.group_id));
       setText(groupLink, "View group · Run " + spec.group.position + " of " + spec.group.size);
     }
@@ -641,8 +639,8 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     }
     if (!entering && id === target && !pairChanged) {
       if (id === "compare") comparison.updateHeadings();
-      if (id?.startsWith("groups/")) group?.updateLinks();
-      if (run?.training.group && groupLink) groupLink.href = runPath(groupPath(run.training.group.group_id));
+      if (id?.startsWith("groups/")) group.updateLinks();
+      if (run?.training.group) groupLink.href = runPath(groupPath(run.training.group.group_id));
       if (id === "new") form.updatePreparationLinks();
       void list();
       return;
@@ -665,10 +663,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
       return;
     }
     if (id === "compare") return comparison.show(comparedIds);
-    if (id.startsWith("groups/")) {
-      if (!group) return window.location.assign(runPath(id));
-      return group.show(id.slice(7));
-    }
+    if (id.startsWith("groups/")) return group.show(id.slice(7));
     runHistory.markCurrent(id);
     return loadRun(id, selection, listed.get(id), !filterFocused);
   }

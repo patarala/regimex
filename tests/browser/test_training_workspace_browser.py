@@ -3846,8 +3846,8 @@ def test_open_tab_can_enter_lazy_sections_with_previous_module_exports(browser: 
         "record-id.js": "shortRecordId",
         "ui.js": "$ isPlainLinkClick analysisStateLabel launchSourceLabel shortDate notice "
         "element option bindTooltip addFieldHelp setPreview",
-        "session.js": "createSession isTransientRequestError",
-        "uploads.js": "readExport createBatch",
+        "session.js": "createSession",
+        "uploads.js": "createBatch",
         "training-json.js": "readTrainingRequest integerParameterKeys readTrainingRuns "
         "renamedConfiguration differentSettings trainingFieldsBody setParameterOverrides "
         "parseTrainingJSON trainingRequestKey",
@@ -3859,7 +3859,7 @@ def test_open_tab_can_enter_lazy_sections_with_previous_module_exports(browser: 
         url = urlsplit(route.request.url)
         name = Path(url.path).name
         if url.path.startswith("/assets/") and not url.query and name in exports:
-            # Keep the previous module surface in the tab's native ES module map.
+            # Restrict lazy imports to named exports shared with the previous release.
             names = ", ".join(exports[name].split())
             route.fulfill(
                 body=f'export {{{names}}} from "./{name}?implementation";',
@@ -3887,18 +3887,13 @@ def test_open_tab_can_enter_lazy_sections_with_previous_module_exports(browser: 
         page.locator("#export-file").set_input_files(example)
         expect(page.locator("#classify")).to_be_enabled()
         assert "training.js" not in loaded
-        # A tab opened before group training was introduced has the original
-        # document as well as the original shared module exports.
-        page.evaluate("""() => {
-            for (const id of ["training-group", "training-group-link", "training-variants",
-                    "training-add-run", "training-estimate", "training-estimate-result"])
-                document.getElementById(id).remove();
-        }""")
         page.evaluate("window.originalDocument = document")
         page.get_by_role("link", name="Training", exact=True).click()
         expect(page.get_by_text("No current runs.")).to_be_visible()
         page.get_by_role("link", name="New run", exact=True).click()
         expect(page.get_by_role("button", name="Start training")).to_be_enabled()
+        expect(page.get_by_role("button", name="Add another run")).to_be_enabled()
+        expect(page.get_by_role("button", name="Estimate fit time")).to_be_enabled()
         page.get_by_text("Prepare training data", exact=True).click()
         profile = page.locator("#preparation-profile")
         expect(profile).to_have_value("direction-32/2.2")
