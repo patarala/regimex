@@ -275,7 +275,12 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
         expect(title).to_be_focused()
         expect(title).to_be_in_viewport()
         expect(page).to_have_url(f"{ORIGIN}/?analysis={analysis_id}")
-        expect(page.locator("#result-summary")).to_be_visible()
+        summary = page.locator("#result-summary")
+        expect(summary).to_be_visible()
+        expect(summary).to_contain_text("new-default")
+        page.locator("#rerun-model").select_option(PREVIOUS)
+        expect(summary).to_contain_text("new-default")
+        expect(summary).not_to_contain_text(PREVIOUS)
         assert page.locator("#rerun-controls").evaluate(
             """controls => document.getElementById("result-summary").getBoundingClientRect().top
                 - controls.getBoundingClientRect().bottom >= 12"""

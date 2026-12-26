@@ -1,7 +1,7 @@
 import {$, notice} from "./ui.js";
 import {createExperimentHistory, validHistoryAnalysis} from "./experiment-history.js";
 import {bindSearch, matchCount} from "./list-search.js";
-import {validPage} from "./list-page.js";
+import {syncRows, validPage} from "./list-page.js";
 
 const HISTORY_PAGE_SIZE = 20;
 
@@ -162,13 +162,11 @@ export function createHistory({session, getSelection, openAnalysis, chooseExperi
     records = next;
     labelExperiments();
     const nodes = [...records.values()].map(record => record.node);
-    if (nodes.length !== list.children.length || nodes.some((node, i) => node !== list.children[i])) {
-      list.replaceChildren(...nodes);
-      list.scrollTop = scrollTop;
-      if (!hadFocus) return;
-      if (list.contains(focused)) focused.focus({preventScroll: true});
+    syncRows(list, nodes);
+    list.scrollTop = scrollTop;
+    if (hadFocus && !list.contains(focused)) {
       // A rename can take the row out of the current search.
-      else if (historyQuery) input.focus();
+      if (historyQuery) input.focus();
       else if (historyState) status.focus();
       else $("history-title").focus();
     }

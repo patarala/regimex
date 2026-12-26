@@ -7,6 +7,14 @@ export function shortId(id) {
   return hex ? hex.slice(0, 8) : id;
 }
 
+export function modelLabel(id, versions) {
+  if (typeof id !== "string" || !id) return "Model unavailable";
+  const key = shortId(id);
+  if (!id.startsWith("model-") || id === key) return id;
+  const label = "Model " + key;
+  return versions.some(peer => peer !== id && (peer === label || shortId(peer) === key)) ? id : label;
+}
+
 let segmenter;
 
 function characters(text) {

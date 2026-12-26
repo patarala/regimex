@@ -28,7 +28,12 @@ class Element {
     this.classList = {toggle() {}, add() {}, remove() {}};
   }
   append(...children) { this.children.push(...children); }
+  insertBefore(child, reference) {
+    if (this.children.includes(child)) this.removeChild(child);
+    this.children.splice(this.children.indexOf(reference), 0, child);
+  }
   replaceChildren(...children) { this.children = children; }
+  removeChild(child) { this.children.splice(this.children.indexOf(child), 1); }
   removeAttribute(name) { delete this[name]; }
   setAttribute(name, value) { this[name] = value; }
   getAttribute(name) { return this[name] ?? null; }
@@ -972,7 +977,7 @@ test("saved analyses require a complete status grid and preserve instrument IDs"
     const ui = await openSavedAnalysis({instrument_ids: ids, step_count: steps});
     assert.equal(ui.get("result").hidden, !valid, JSON.stringify({ids, steps}));
     assert.equal(ui.get("download-report").hidden, !valid);
-    if (valid) assert.equal(ui.get("result-summary").children[0].children[1].textContent, ids.join(", "));
+    if (valid) assert.equal(ui.get("analysis-title").textContent, ids.join(", "));
     else assert.match(ui.get("job-guidance").textContent, /observation grid/);
   }
 });
@@ -1054,7 +1059,9 @@ test("a completed analysis shows its snapshot summary without fetching the full 
   assert.equal(ui.get("report-preview").src, `/api/v1/analyses/${id(1)}/report/preview`);
   assert.equal(ui.calls.some((call) => call.url.endsWith("/result")), false);
   const summary = ui.get("result-summary").children;
-  assert.equal(summary[0].children[1].textContent, "ADA/USD, ETH/USD");
+  assert.equal(ui.get("analysis-title").textContent, "ADA/USD, ETH/USD");
+  assert.equal(summary[0].children[0].textContent, "Model used");
+  assert.equal(summary[0].children[1].textContent, "test-model");
   assert.equal(summary[1].children[1].textContent, "512");
 });
 
@@ -1114,6 +1121,23 @@ test("when a filtered page disappears, refresh returns to the preceding results"
   assert.equal(ui.get("history-range").textContent, "21–40");
   assert.equal(ui.get("history-next").disabled, true);
   assert.equal(ui.get("history-search").value, "BTC/USD");
+});
+
+test("experiment rows abbreviate generated versions only while they are unambiguous", async () => {
+  const ui = await workspace(3);
+  await flush();
+  const ids = ["model-" + "aa11".repeat(8), "model-" + "bb12".repeat(8), "desk-policy-3"];
+  ui.items.forEach((item, index) => { item.job.model.model_version_id = ids[index]; });
+  await ui.get("refresh-analyses").click();
+  await flush();
+  const models = () => ui.get("history-list").children.map(card => byClass(card, "history-model"));
+  assert.deepEqual(models().map(node => node.title), ids);
+  assert.deepEqual(models().map(node => node.textContent), ["Model aa11aa11", "Model bb12bb12", ids[2]]);
+  ids[1] = ids[0].slice(0, -1) + "f";
+  ui.items[1].job.model.model_version_id = ids[1];
+  await ui.get("refresh-analyses").click();
+  await flush();
+  assert.deepEqual(models().map(node => node.textContent), ids);
 });
 
 test("history shows experiment and model names and filters all pages on the server", async () => {

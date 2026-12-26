@@ -1,7 +1,8 @@
-import {analysisStateLabel, isPlainLinkClick, notice, shortDate} from "./ui.js";
+import {modelLabel} from "./choices.js";
+import {analysisStateLabel, element, isPlainLinkClick, notice, shortDate} from "./ui.js";
 import {displayName} from "./display-name.js";
 import {setNameSaving} from "./name-editor.js";
-import {validPage} from "./list-page.js";
+import {syncRows, validPage} from "./list-page.js";
 import {shortRecordId} from "./record-id.js";
 
 const PAGE_SIZE = 20;
@@ -9,6 +10,7 @@ const PAGE_SIZE = 20;
 export function validHistoryAnalysis(item) {
   return typeof item?.analysis_id === "string" && item.analysis_id.trim() !== "" &&
     typeof item.job?.state === "string" &&
+    (modelVersion(item) == null || typeof modelVersion(item) === "string") &&
     (item.job.resource_id == null || item.job.resource_id === item.analysis_id) &&
     (item.job.kind == null || item.job.kind === "analysis");
 }
@@ -26,15 +28,19 @@ function visibleText(text) {
   return text.normalize("NFC").trim().replace(/\s+/g, " ");
 }
 
-function element(tag, className = "", text = "") {
-  const node = document.createElement(tag);
-  node.className = className;
-  node.textContent = text;
-  return node;
+function modelVersion(analysis) {
+  return analysis?.job.model?.model_version_id;
+}
+
+function latestModel(experiment, page) {
+  if (!experiment.latest_analysis)
+    return experiment.analysis_count ? "Latest analysis unavailable" : "No analyses";
+  return modelLabel(modelVersion(experiment.latest_analysis),
+    page.map(peer => modelVersion(peer.latest_analysis)));
 }
 
 function button(className, text) {
-  const node = element("button", className, text);
+  const node = element("button", text, className);
   node.type = "button";
   return node;
 }
@@ -51,11 +57,11 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   let editing = 0;
   const selected = new Map();
   const labels = new Map();
-  const node = element("li", "history-experiment");
+  const node = element("li", "", "history-experiment");
   node.dataset.snapshotId = value.snapshot_id;
   let openedFromRuns = false;
   function analysisLink(className) {
-    const link = element("a", className);
+    const link = element("a", "", className);
     link.addEventListener("click", event => {
       if (!link.dataset.analysisId || !isPlainLinkClick(event)) return;
       event.preventDefault();
@@ -73,15 +79,14 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   const latest = analysisLink("history-entry experiment-open");
   const name = element("strong");
   name.setAttribute("dir", "auto");
-  const model = element("span", "history-model");
-  const instruments = element("span", "history-instruments");
-  const context = element("span", "history-run");
+  const model = element("span", "", "history-model");
+  const context = element("span", "", "history-run");
   let snapshotLabel = "";
   const date = element("time");
-  const state = element("span", "history-state");
-  latest.append(name, model, instruments, context, date, state);
+  const state = element("span", "", "history-state");
+  latest.append(name, model, context, date, state);
 
-  const tools = element("div", "experiment-tools");
+  const tools = element("div", "", "experiment-tools");
   const expand = button("quiet experiment-expand", "");
   const setup = button("quiet experiment-setup", "Set up analysis");
   setup.addEventListener("click", () => {
@@ -89,18 +94,18 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   });
   const rename = button("quiet experiment-rename", "Rename");
   const remove = button("quiet delete-action experiment-delete", "Delete experiment");
-  const management = element("details", "experiment-management");
-  const manage = element("summary", "", "Manage");
-  const manageActions = element("div", "experiment-tools");
+  const management = element("details", "", "experiment-management");
+  const manage = element("summary", "Manage");
+  const manageActions = element("div", "", "experiment-tools");
   manageActions.append(rename, remove);
   management.append(manage, manageActions);
   remove.addEventListener("click", () => {
     if (isActive()) return deleteExperiment(value.snapshot_id, title(value));
   });
   tools.append(expand, setup, management);
-  const editor = element("form", "experiment-name");
+  const editor = element("form", "", "experiment-name");
   editor.hidden = true;
-  const label = element("label", "", "Experiment name");
+  const label = element("label", "Experiment name");
   const input = element("input");
   input.type = "text";
   input.setAttribute("dir", "auto");
@@ -110,23 +115,23 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   save.type = "submit";
   const cancel = button("quiet", "Cancel");
   const editControls = [input, save, cancel, rename];
-  const nameActions = element("div", "experiment-tools");
+  const nameActions = element("div", "", "experiment-tools");
   nameActions.append(save, cancel);
-  const nameStatus = element("p", "hint");
+  const nameStatus = element("p", "", "hint");
   nameStatus.setAttribute("role", "status");
   editor.append(label, nameActions, nameStatus);
 
-  const runs = element("div", "experiment-runs");
+  const runs = element("div", "", "experiment-runs");
   runs.setAttribute("role", "group");
   runs.hidden = true;
   runs.id = `experiment-runs-${value.snapshot_id}`;
   expand.setAttribute("aria-controls", runs.id);
   expand.setAttribute("aria-expanded", "false");
-  const list = element("ul", "experiment-run-list");
+  const list = element("ul", "", "experiment-run-list");
   let runRows = new Map();
-  const runStatus = element("p", "hint");
+  const runStatus = element("p", "", "hint");
   runStatus.setAttribute("role", "status");
-  const pages = element("div", "experiment-tools experiment-run-pages");
+  const pages = element("div", "", "experiment-tools experiment-run-pages");
   const previous = button("quiet", "Newer");
   const next = button("quiet", "Earlier");
   const reload = button("quiet", "Refresh");
@@ -141,12 +146,12 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     const available = [...runRows.values()].find(row => !row.checkbox.disabled);
     (available?.checkbox ?? expand).focus();
   });
-  const selectionCount = element("p", "hint comparison-count");
+  const selectionCount = element("p", "", "hint comparison-count");
   selectionCount.setAttribute("aria-live", "polite");
-  const chosen = element("p", "hint comparison-selection");
+  const chosen = element("p", "", "hint comparison-selection");
   chosen.id = runs.id + "-selection";
   compare.setAttribute("aria-describedby", chosen.id);
-  const selectionActions = element("div", "experiment-tools comparison-actions");
+  const selectionActions = element("div", "", "experiment-tools comparison-actions");
   selectionActions.append(compare, clear);
   // Long model IDs can span several lines. Keep them below the choices so a
   // selection never moves the next checkbox away from the pointer.
@@ -154,6 +159,10 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   node.append(latest, tools, editor, runs);
 
   function labelExperiment(page) {
+    const instruments = value.display_name ? value.instrument_ids.join(", ") : "";
+    model.textContent = [instruments, latestModel(value, page)].filter(Boolean).join(" · ");
+    model.title = modelVersion(value.latest_analysis) || "";
+
     const displayed = visibleText(title(value));
     const peers = page.filter(other => visibleText(title(other)) === displayed);
     const run = visibleText(value.run_id);
@@ -166,6 +175,9 @@ export function createExperimentHistory({session, experiment, filters, isActive,
   }
   function labelActions() {
     const label = [title(value), context.textContent].filter(Boolean).join(" · ");
+    const description = [value.display_name && value.instrument_ids.join(", "),
+      modelVersion(value.latest_analysis), date.textContent, state.textContent];
+    latest.setAttribute("aria-description", description.filter(Boolean).join(", "));
     latest.setAttribute("aria-label", value.latest_analysis ? `Open latest analysis of ${label}` : label);
     setup.setAttribute("aria-label", "Set up analysis of " + label);
     expand.setAttribute("aria-label", expand.textContent + " for " + label);
@@ -182,11 +194,8 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     value = nextValue;
     const analysis = value.latest_analysis;
     name.textContent = title(value);
-    instruments.textContent = value.display_name ? value.instrument_ids.join(", ") : "";
-    model.textContent = analysis ? analysis.job.model?.model_version_id || "Model unavailable"
-      : value.analysis_count ? "Latest analysis unavailable" : "No analyses";
     date.dateTime = analysis?.job.created_at || value.created_at;
-    date.textContent = shortDate(date.dateTime);
+    date.textContent = shortDate(date.dateTime, {compact: true});
     state.dataset.state = analysis?.job.state || "saved";
     state.hidden = !analysis;
     state.textContent = analysis ? analysisStateLabel(analysis.job.state) : "";
@@ -238,7 +247,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     }
   }
   function createRunRow(id) {
-    const node = element("li", "experiment-run");
+    const node = element("li", "", "experiment-run");
     const checkbox = element("input");
     checkbox.type = "checkbox";
     checkbox.dataset.analysisId = id;
@@ -251,25 +260,25 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     });
     const entry = analysisLink("history-entry");
     linkToAnalysis(entry, id);
-    const model = element("strong", "history-model");
-    const stamp = element("span", "history-run");
+    const model = element("strong", "", "history-model");
+    const stamp = element("span", "", "history-run");
     const time = element("time");
     const suffix = element("span");
-    const state = element("span", "history-state");
+    const state = element("span", "", "history-state");
     stamp.append(time, suffix);
     entry.append(model, stamp, state);
     node.append(checkbox, entry);
     return {node, checkbox, entry, model, time, suffix, state};
   }
   function renderRuns() {
-    const focused = list.contains(document.activeElement) ? document.activeElement : null;
     // Include selections from other pages when two runs share a model and displayed minute.
     labels.clear();
     for (const item of [...selected.values(), ...items]) {
-      labels.set(item.analysis_id, {model: item.job.model?.model_version_id || "Model unavailable",
+      labels.set(item.analysis_id, {model: modelVersion(item) || "Model unavailable",
         date: shortDate(item.job.created_at)});
     }
     const records = [...labels];
+    const versions = records.map(([, label]) => label.model);
     for (const [id, label] of records) {
       const peers = records.filter(([, other]) => other.model === label.model && other.date === label.date);
       label.suffix = peers.length > 1 ? " #" + shortRecordId(id, peers.map(([key]) => key)) : "";
@@ -281,18 +290,17 @@ export function createExperimentHistory({session, experiment, filters, isActive,
       const {model, date, suffix} = labels.get(item.analysis_id);
       row.item = item;
       row.checkbox.setAttribute("aria-label", `Select ${model}, ${date}${suffix} for comparison`);
-      row.model.textContent = model;
+      row.model.textContent = modelLabel(model, versions);
+      row.model.title = model;
+      row.time.dateTime = item.job.created_at;
+      row.state.dataset.state = item.job.state;
       row.time.textContent = date;
       row.suffix.textContent = suffix;
       row.state.textContent = analysisStateLabel(item.job.state);
       nextRows.set(item.analysis_id, row);
     }
     runRows = nextRows;
-    const nodes = Array.from(runRows.values(), row => row.node);
-    if (nodes.length !== list.children.length || nodes.some((node, i) => node !== list.children[i])) {
-      list.replaceChildren(...nodes);
-      if (focused && list.contains(focused)) focused.focus({preventScroll: true});
-    }
+    syncRows(list, Array.from(runRows.values(), row => row.node));
     updateComparison();
     markSelected();
   }
@@ -368,8 +376,11 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     }
   }
   function observe(analysis) {
-    if (value.latest_analysis?.analysis_id === analysis.analysis_id)
+    if (value.latest_analysis?.analysis_id === analysis.analysis_id) {
+      const version = modelVersion(value.latest_analysis);
       update({...value, latest_analysis: {...value.latest_analysis, ...analysis}});
+      if (modelVersion(value.latest_analysis) !== version) labelExperiments();
+    }
     const index = items.findIndex((item) => item.analysis_id === analysis.analysis_id);
     if (index >= 0 && (items[index].job.state !== analysis.job.state ||
         (analysis.result_available !== undefined && analysis.result_available !== items[index].result_available))) {
@@ -479,6 +490,7 @@ export function createExperimentHistory({session, experiment, filters, isActive,
     update({...value, latest_analysis: latest ? (!offset && items[0]) || null : value.latest_analysis,
       analysis_count: Math.max(0, value.analysis_count - 1),
       matching_analysis_count: Math.max(0, value.matching_analysis_count - 1)});
+    labelExperiments();
     renderRuns();
   }
   return {node, update, get experiment() { return value; }, labelExperiment, observe, markSelected,

@@ -1,5 +1,6 @@
 import {$, option, shortDate} from "./ui.js";
 import {choiceOptions, installFieldHelp, shortId} from "./choices.js";
+import {validPage} from "./list-page.js";
 import {architectureName} from "./training-architectures.js";
 
 const MODEL_PAGE_SIZE = 50;
@@ -99,10 +100,8 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
     try {
       const data = await read(`/api/v1/models?published_only=true&limit=${MODEL_PAGE_SIZE + 1}&offset=${offset}`);
       if (workspace !== session.epoch || generation !== modelGeneration || !session.value) return;
-      const ids = data?.items?.map(model => model?.model_version_id);
-      if (!Array.isArray(ids) || ids.length > MODEL_PAGE_SIZE + 1 ||
-          ids.some(id => typeof id !== "string" || !id || id === "active") ||
-          new Set(ids).size !== ids.length || (data.offset != null && data.offset !== offset) ||
+      if (!validPage(data, MODEL_PAGE_SIZE + 1, offset, "model_version_id") ||
+          data.items.some(model => model.model_version_id === "active") ||
           (data.active_model_version_id != null && (typeof data.active_model_version_id !== "string" ||
             !data.active_model_version_id || data.active_model_version_id === "active")))
         throw new Error("The service returned an inconsistent page of published models. Refresh to try again.");

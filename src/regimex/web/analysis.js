@@ -1,6 +1,7 @@
-import {$, analysisStateLabel, launchSourceLabel, notice} from "./ui.js";
+import {shortId} from "./choices.js";
+import {$, analysisStateLabel, element, launchSourceLabel, notice, shortDate} from "./ui.js";
 import {createQueueStatus} from "./queue-status.js";
-import {automaticRetryMessage, isTransientRequestError} from "./request-retry.js";
+import {automaticRetryMessage, createBackoff, isTransientRequestError} from "./request-retry.js";
 import {createBatch} from "./uploads.js";
 import {checkExportReceipt, describeExport, readExportInput} from "./export-input.js";
 import {createAnalysisSubmissions} from "./analysis-submissions.js";
@@ -25,6 +26,23 @@ const failureActions = {
 };
 const POLL_MS = 1500;
 const QUEUED_POLL_MS = 5000;
+
+function jobMessage({job, result_available, report_available}) {
+  if (job.failure?.message) return job.failure.message;
+  switch (job.state) {
+    case "failed":
+      return "The analysis failed before a result could be saved.";
+    case "succeeded":
+      if (!result_available) return "The analysis finished, but its saved result is unavailable.";
+      return report_available ? "" : "The HTML report is unavailable. You can download the JSON result.";
+    case "cancelled":
+      return "This analysis was cancelled.";
+    case "cancel_requested":
+      return "Cancelling the analysis.";
+    default:
+      return stages[job.stage] || "Processing the analysis.";
+  }
+}
 
 function validInstruments(ids) {
   // API identifiers preserve whitespace and count Unicode code points. Exclude lone surrogates.
@@ -358,7 +376,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     clearCancellation();
     clearFailure();
     // Object identity also rejects an old response after selecting A, B, then A again.
-    const selection = { id, job: null, cancelling: false, follow: true, retryDelay: POLL_MS };
+    const selection = { id, job: null, cancelling: false, follow: true, retry: createBackoff(POLL_MS) };
     current = selection;
     $("rerun-model").value = "";
     models.updateActions();
@@ -426,18 +444,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       selection.job = pending && job.state !== "cancel_requested" ? job.operation_id : null;
       $("cancel").hidden = selection.job === null;
       $("cancel").disabled = selection.cancelling || selection.job === null;
-      $("job-detail").textContent =
-        job.failure?.message ||
-        (job.state === "failed"
-          ? "The analysis failed before a result could be saved."
-          : job.state === "succeeded"
-          ? (!value.result_available ? "The analysis finished, but its saved result is unavailable."
-            : !value.report_available ? "The HTML report is unavailable. You can download the JSON result." : "")
-          : job.state === "cancelled"
-            ? "This analysis was cancelled."
-            : job.state === "cancel_requested"
-              ? "Cancelling the analysis."
-              : stages[job.stage] || "Processing the analysis.");
+      $("job-detail").textContent = jobMessage(value);
       const failed = job.state === "failed";
       $("job-detail").classList.toggle("failed", failed);
       $("job-guidance").hidden = !failed;
@@ -475,7 +482,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
         clearReport();
         $("result").hidden = true;
       }
-      selection.retryDelay = POLL_MS;
+      selection.retry.reset();
       selection.follow = pending;
       retry(null);
       if (pending) timer = setTimeout(() => poll(selection), pollDelay);
@@ -501,8 +508,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       retry(() => poll(selection));
       if (selection.follow) {
         if (error.retryAfter) selection.readAfter = Date.now() + error.retryAfter;
-        timer = setTimeout(() => poll(selection), Math.max(selection.retryDelay, error.retryAfter || 0));
-        selection.retryDelay = Math.min(selection.retryDelay * 2, 30000);
+        timer = setTimeout(() => poll(selection), selection.retry.next(error));
       }
     } finally {
       if (read === controller) read = null;
@@ -511,19 +517,19 @@ export function createAnalysis({session, models, history, comparison, onStorageC
 
   function showResult(id, metadata) {
     result = metadata.result_available;
-    $("result-summary").replaceChildren();
-    [
-      ["Instruments", metadata.instrument_ids.join(", ")],
-      ["Time steps", metadata.step_count],
-    ].forEach(([name, value]) => {
-      const item = document.createElement("div");
-      const term = document.createElement("dt");
-      term.textContent = name;
-      const description = document.createElement("dd");
-      description.textContent = String(value);
-      item.append(term, description);
-      $("result-summary").append(item);
-    });
+    const model = metadata.job.model?.model_version_id;
+    const facts = [
+      ["Model used", model ? shortId(model) : "Unavailable", model],
+      ["Time steps", String(metadata.step_count)],
+    ];
+    if (metadata.job.created_at) facts.push(["Submitted", shortDate(metadata.job.created_at)]);
+    $("result-summary").replaceChildren(...facts.map(([name, value, full]) => {
+      const field = element("div");
+      const description = element("dd", value);
+      if (full && full !== value) description.title = full;
+      field.append(element("dt", name), description);
+      return field;
+    }));
     $("result").hidden = false;
     clearReport();
     if (metadata.report_available) {

@@ -1,5 +1,7 @@
+import {choiceOptions, modelLabel} from "./choices.js";
+import {validPage} from "./list-page.js";
 import {$, notice, option, setPreview, shortDate} from "./ui.js";
-import {isTransientRequestError} from "./request-retry.js";
+import {createBackoff, isTransientRequestError} from "./request-retry.js";
 import {shortRecordId} from "./record-id.js";
 
 const COMPARISON_PAGE_SIZE = 20;
@@ -65,9 +67,7 @@ export function createComparison({session, getSelection, openComparison, remembe
       });
       const data = await session.json(`/api/v1/analyses?${query}`);
       if (!active()) return;
-      if (!Array.isArray(data.items) || data.items.length > COMPARISON_PAGE_SIZE + 1 ||
-          (data.offset != null && data.offset !== offset) ||
-          new Set(data.items.map(item => item.analysis_id)).size !== data.items.length)
+      if (!validPage(data, COMPARISON_PAGE_SIZE + 1, offset, "analysis_id"))
         throw new Error("The completed analyses page is inconsistent. Refresh to try again.");
       if (offset > 0 && !data.items.length) return comparisonPage(0, refresh);
       comparisonOffset = offset;
@@ -75,13 +75,15 @@ export function createComparison({session, getSelection, openComparison, remembe
       comparisonItems = data.items.slice(0, COMPARISON_PAGE_SIZE).filter(item => eligible(item, selection));
       const picker = $("comparison-target");
       const previousTarget = picker.value;
-      picker.replaceChildren(option("", "Choose an analysis"));
       const ids = comparisonItems.map(item => item.analysis_id);
-      comparisonItems.forEach((item) => {
-        const date = shortDate(item.job.created_at);
-        picker.append(option(item.analysis_id,
-          `${item.job.model?.model_version_id || "Model unavailable"} · ${date} · #${shortRecordId(item.analysis_id, ids)}`));
+      const versions = comparisonItems.map(item => item.job.model?.model_version_id);
+      const choices = comparisonItems.map(({analysis_id: id, job}) => {
+        const version = job.model?.model_version_id;
+        const date = shortDate(job.created_at);
+        const label = modelLabel(version, versions) + " · " + date + " · #" + shortRecordId(id, ids);
+        return [id, label, [version, date, id].filter(Boolean).join("\n")];
       });
+      picker.replaceChildren(option("", "Choose an analysis"), ...choiceOptions(choices));
       const soleTarget = offset === 0 && !comparisonHasMore && comparisonItems.length === 1;
       const previousAvailable = comparisonItems.some(item => item.analysis_id === previousTarget);
       picker.value = previousAvailable ? previousTarget : soleTarget ? comparisonItems[0].analysis_id : "";
@@ -183,7 +185,7 @@ export function createComparison({session, getSelection, openComparison, remembe
     const request = {id, controller: new AbortController(), timer: null};
     restoring = request;
     const active = () => restoring === request && selection === getSelection() && isCurrent();
-    let delay = 1000;
+    const retry = createBackoff(1000);
     async function readTarget() {
       if (!active()) return;
       let other;
@@ -202,8 +204,7 @@ export function createComparison({session, getSelection, openComparison, remembe
         }
         showReport();
         notice(RETRY_NOTICE);
-        request.timer = setTimeout(readTarget, Math.max(delay, error.retryAfter || 0));
-        delay = Math.min(30000, delay * 2);
+        request.timer = setTimeout(readTarget, retry.next(error));
         return;
       }
       if (!active()) return;
