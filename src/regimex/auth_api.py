@@ -1,6 +1,5 @@
 """Optional session routes; no global application mutation on import."""
 
-import json
 import logging
 from collections.abc import Callable
 from datetime import UTC
@@ -8,21 +7,24 @@ from typing import Literal
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import Field, SecretStr, ValidationError
+from pydantic import Field, SecretStr
 from starlette.concurrency import run_in_threadpool
 
+from regimex.access_contracts import ACCESS_TOKEN_LENGTH
 from regimex.api_workspace import WorkspaceView
 from regimex.application.auth import AuthService
 from regimex.auth_contracts import MAX_LOGIN_BYTES, RequestAuth, SessionView
 from regimex.contracts import StrictModel
+from regimex.http_errors import error_response
 from regimex.http_json import has_json_content_type
+from regimex.json_input import DuplicateJSONField, parse_record
 from regimex.service_contracts import Principal, ServiceError, Unauthorized
 
 _PRIVATE = {"Cache-Control": "private, no-store", "Pragma": "no-cache"}
 
 
 class TokenExchange(StrictModel):
-    token: SecretStr = Field(min_length=47, max_length=47)
+    token: SecretStr = Field(min_length=ACCESS_TOKEN_LENGTH, max_length=ACCESS_TOKEN_LENGTH)
 
 
 class SessionWithWorkspace(SessionView):
@@ -32,17 +34,6 @@ class SessionWithWorkspace(SessionView):
     workspace_retry_after_seconds: int | None = Field(
         default=None, gt=0, exclude_if=lambda value: value is None
     )
-
-
-def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ServiceError(
-                "invalid_request", "Ambiguous token exchange fields are unsupported.", 400
-            )
-        result[key] = value
-    return result
 
 
 def request_auth(request: Request) -> RequestAuth:
@@ -65,11 +56,7 @@ def _clear(response: Response, service: AuthService) -> None:
 
 
 def _error(error: ServiceError) -> JSONResponse:
-    return JSONResponse(
-        {"error": {"code": error.code, "message": error.message}},
-        status_code=error.status_code,
-        headers=_PRIVATE,
-    )
+    return error_response(error.status_code, error.code, error.message, headers=_PRIVATE)
 
 
 def install_session_routes(
@@ -96,24 +83,32 @@ def install_session_routes(
     @app.post("/api/v1/session", response_model=SessionView, openapi_extra=request_body)
     async def login(request: Request) -> Response:
         if not has_json_content_type(request):
-            return _error(ServiceError("invalid_request", "Login requires application/json.", 415))
+            return error_response(
+                415, "invalid_request", "Login requires application/json.", headers=_PRIVATE
+            )
         data = bytearray()
         async for block in request.stream():
             if len(data) + len(block) > MAX_LOGIN_BYTES:
-                return _error(
-                    ServiceError("capacity_limit", "Login JSON exceeds its size bound.", 413)
+                return error_response(
+                    413, "capacity_limit", "Login JSON exceeds its size bound.", headers=_PRIVATE
                 )
             data.extend(block)
         try:
-            exchange = TokenExchange.model_validate(
-                json.loads(data, object_pairs_hook=_unique_fields), strict=True
+            exchange = parse_record(bytes(data), TokenExchange)
+        except DuplicateJSONField:
+            return error_response(
+                400,
+                "invalid_request",
+                "Ambiguous token exchange fields are unsupported.",
+                headers=_PRIVATE,
             )
+        except ValueError:
+            return error_response(
+                422, "invalid_data", "A bounded provisioned token is required.", headers=_PRIVATE
+            )
+        try:
             issued = await run_in_threadpool(
                 service.login, exchange.token.get_secret_value(), request_auth(request)
-            )
-        except ValidationError, json.JSONDecodeError, UnicodeDecodeError, RecursionError:
-            return _error(
-                ServiceError("invalid_data", "A bounded provisioned token is required.", 422)
             )
         except ServiceError as error:
             return _error(error)

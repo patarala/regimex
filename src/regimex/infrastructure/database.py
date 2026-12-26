@@ -8,7 +8,6 @@ can make their result visible. The repository never deletes stored objects.
 import hashlib
 import logging
 import re
-import secrets
 from collections.abc import Callable, Generator, Iterator, Sequence
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
@@ -23,6 +22,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
+from regimex.access_contracts import new_access_token
 from regimex.contracts import MAX_INPUT_BYTES
 from regimex.infrastructure import read_sessions
 from regimex.infrastructure.attempt_history import retire_progress
@@ -490,7 +490,7 @@ class DatabaseRepository:
 
             assert source_namespace is not None
             return provision_integration_token(self, connection, owner_id, source_namespace)
-        token = "rgx_" + secrets.token_urlsafe(32)
+        token = new_access_token()
         from regimex.infrastructure.identity_namespaces import reserve_local_owner
 
         reserve_local_owner(connection, owner_id)

@@ -14,7 +14,9 @@ from regimex.resource_limits import MIN_WORKER_MEMORY_BYTES
 from regimex.storage import open_binary_input
 
 _DEFAULT_WORK_ROOT = Path("var/work")
+DEFAULT_HTTP_CONCURRENCY_LIMIT = 8
 DEFAULT_HTTP_QUEUE_LIMIT = 128
+DEFAULT_HTTP_BODY_TIMEOUT_SECONDS = 30
 
 
 class ServiceSettings(StrictModel):
@@ -29,11 +31,13 @@ class ServiceSettings(StrictModel):
     work_root: Path = _DEFAULT_WORK_ROOT
     public_origin: Annotated[str, Field(min_length=1, max_length=2048)] = "https://localhost"
     allow_loopback_http: bool = False
-    http_concurrency_limit: Annotated[int, Field(ge=2)] = 8
+    http_concurrency_limit: Annotated[int, Field(ge=2)] = DEFAULT_HTTP_CONCURRENCY_LIMIT
     http_queue_limit: Annotated[int, Field(ge=0)] = DEFAULT_HTTP_QUEUE_LIMIT
     http_connection_limit: Annotated[int, Field(ge=2)] | None = None
     http_header_timeout_seconds: Annotated[int, Field(ge=1, le=60)] = 10
-    http_body_timeout_seconds: Annotated[int, Field(ge=1, le=300)] = 30
+    http_body_timeout_seconds: Annotated[int, Field(ge=1, le=300)] = (
+        DEFAULT_HTTP_BODY_TIMEOUT_SECONDS
+    )
     session_ttl_seconds: Annotated[int, Field(ge=60, le=8 * 3600)] = 1800
     max_sessions_per_token: Annotated[int, Field(ge=1, le=32)] = 8
     max_subjects_per_integration: Annotated[int, Field(ge=1, le=1_000_000)] = 100_000

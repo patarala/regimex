@@ -1,8 +1,6 @@
 """Transactional integration identities, credentials and access-management history."""
 
 import hashlib
-import re
-import secrets
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, cast
@@ -21,6 +19,8 @@ from regimex.access_contracts import (
     IntegrationUpdate,
     IntegrationView,
     IssuedIntegrationKey,
+    new_access_token,
+    valid_access_token_format,
 )
 from regimex.infrastructure.history_search import search_query, search_text
 from regimex.infrastructure.identity_namespaces import reserve_integration_owner
@@ -38,7 +38,6 @@ if TYPE_CHECKING:
     from regimex.infrastructure.database import DatabaseRepository
 
 Connection = psycopg.Connection[tuple[object, ...]]
-_TOKEN = re.compile(r"rgx_[A-Za-z0-9_-]{43}\Z")
 _INTEGRATION_FIELDS = (
     "integration_id,owner_id,source_namespace,display_name,enabled,revision,created_at,updated_at"
 )
@@ -94,7 +93,7 @@ def authenticate_token(
     connection: Connection, raw_token: str, *, lock: bool = False, touch: bool = True
 ) -> Principal:
     """Resolve the current token and integration state in the caller's transaction."""
-    if _TOKEN.fullmatch(raw_token) is None:
+    if not valid_access_token_format(raw_token):
         raise Unauthorized()
     principal = _active_token(
         connection, "t.token_sha256=%s", hashlib.sha256(raw_token.encode("ascii")).hexdigest()
@@ -228,7 +227,7 @@ def _issue_key(
     assert now_row is not None
     now = cast(datetime, now_row[0])
     token_id = uuid4()
-    raw_token = "rgx_" + secrets.token_urlsafe(32)
+    raw_token = new_access_token()
     row = connection.execute(
         "INSERT INTO regimex_tokens "
         "(token_id,token_sha256,owner_id,role,source_namespace,created_at,"

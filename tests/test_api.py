@@ -1,6 +1,5 @@
 """HTTP boundary checks and owner isolation against disposable PostgreSQL."""
 
-import asyncio
 import hashlib
 import json
 import subprocess
@@ -22,11 +21,10 @@ psycopg = pytest.importorskip("psycopg", reason="install the service extra")
 from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
 from pydantic import JsonValue, ValidationError
-from starlette.types import Message, Receive, Scope, Send
 from support.experiments import with_boolean_step
 
 from regimex import exports
-from regimex.api import AnalysisAPIService, BoundedJSONBody, create_app
+from regimex.api import AnalysisAPIService, create_app
 from regimex.application.service import AnalysisResult, AnalysisService, PredictionSequence
 from regimex.directions import AnalysisConfig, DirectionInterval, summarize_interval
 from regimex.exports import ExportPayloadV2, ExportV2, seal_export
@@ -272,108 +270,10 @@ def test_intake_rejects_oversize_invalid_lengths_and_encoded_bodies(
 ) -> None:
     response = boundary_client.post("/api/v1/snapshots", content=b"{}", headers=headers)
     assert response.status_code == status
-
-
-def test_single_chunk_json_reaches_the_handler_without_a_copy() -> None:
-    payload = b"x" * (512 * 1024)
-
-    async def receive() -> Message:
-        return {"type": "http.request", "body": payload}
-
-    async def send(message: Message) -> None:
-        pytest.fail(f"unexpected response {message}")
-
-    async def application(_scope: Scope, read: Receive, _send: Send) -> None:
-        assert (await read())["body"] is payload
-
-    asyncio.run(
-        BoundedJSONBody(application)(
-            {
-                "type": "http",
-                "method": "POST",
-                "path": "/api/v1/snapshots",
-                "headers": [(b"content-encoding", b"Identity")],
-            },
-            receive,
-            send,
-        )
+    assert response.headers["Cache-Control"] == "private, no-store"
+    assert response.json()["error"]["code"] == (
+        "capacity_limit" if status == 413 else "invalid_request"
     )
-
-
-@pytest.mark.parametrize(("declared", "status"), [(None, 413), ("6", 400)])
-def test_chunked_limit_is_enforced_before_forwarding_or_reading_remaining_chunks(
-    declared: str | None, status: int
-) -> None:
-    async def exercise() -> None:
-        forwarded = False
-        messages: list[Message] = [
-            {"type": "http.request", "body": b"1234", "more_body": True},
-            {"type": "http.request", "body": b"56789", "more_body": True},
-            {"type": "http.request", "body": b"must-not-be-read", "more_body": False},
-        ]
-        sent: list[Message] = []
-
-        async def receive() -> Message:
-            return messages.pop(0)
-
-        async def send(message: Message) -> None:
-            sent.append(message)
-
-        async def application(_scope: Scope, _receive: object, _send: object) -> None:
-            nonlocal forwarded
-            forwarded = True
-
-        middleware = BoundedJSONBody(application, max_bytes=8 if declared is None else 1024)
-        await middleware(
-            {
-                "type": "http",
-                "path": "/api/v1/snapshots",
-                "method": "POST",
-                "headers": [] if declared is None else [(b"content-length", declared.encode())],
-            },
-            receive,
-            send,
-        )
-        assert not forwarded
-        assert len(messages) == 1
-        assert sent[0]["status"] == status
-
-    asyncio.run(exercise())
-
-
-def test_body_deadline_rejects_partial_request_before_application() -> None:
-    async def exercise() -> None:
-        sent: list[Message] = []
-        calls = 0
-
-        async def receive() -> Message:
-            nonlocal calls
-            calls += 1
-            if calls == 1:
-                return {"type": "http.request", "body": b"{", "more_body": True}
-            await asyncio.Event().wait()
-            raise AssertionError("unreachable")
-
-        async def send(message: Message) -> None:
-            sent.append(message)
-
-        async def application(_scope: Scope, _receive: Receive, _send: Send) -> None:
-            raise AssertionError("incomplete body reached application")
-
-        middleware = BoundedJSONBody(application, timeout_seconds=0.01)
-        await asyncio.wait_for(
-            middleware(
-                {"type": "http", "path": "/api/v1/snapshots", "method": "POST", "headers": []},
-                receive,
-                send,
-            ),
-            timeout=1,
-        )
-        assert sent[0]["status"] == 408
-        assert (b"connection", b"close") in sent[0]["headers"]
-        assert b"request_timeout" in sent[1]["body"]
-
-    asyncio.run(exercise())
 
 
 def test_openapi_describes_real_json_requests_and_resolves_component_references(
@@ -1544,32 +1444,6 @@ def test_validation_rejects_export_too_large_after_canonical_encoding(
         headers={**authorization(), "Content-Type": "application/json"},
     )
     assert result.status_code == 413 and result.json()["error"]["code"] == "capacity_limit"
-
-
-def test_login_body_limit_is_applied_before_collecting_the_request() -> None:
-    async def unreachable(*args: object) -> Never:
-        pytest.fail("A login above its own limit must be rejected before buffering.")
-
-    async def exercise() -> None:
-        sent: list[Message] = []
-
-        async def send(message: Message) -> None:
-            sent.append(message)
-
-        await BoundedJSONBody(unreachable)(
-            {
-                "type": "http",
-                "method": "POST",
-                "path": "/api/v1/session",
-                "headers": [(b"content-length", b"1025")],
-            },
-            unreachable,
-            send,
-        )
-        assert sent[0]["status"] == 413
-        assert b"1,024-byte limit" in sent[1]["body"]
-
-    asyncio.run(exercise())
 
 
 def test_validation_rejects_conflicting_snapshot_digests(boundary_client: TestClient) -> None:

@@ -86,7 +86,7 @@ def test_stream_holds_slot_until_completion_or_cancellation_and_errors_release_i
     pytest.importorskip("psycopg")
     from starlette.types import Receive, Scope, Send
 
-    from regimex.api import RequestAdmission
+    from regimex.http_intake import RequestAdmission
 
     async def exercise() -> None:
         streaming, finish = asyncio.Event(), asyncio.Event()
@@ -170,7 +170,7 @@ def test_read_queue_bounds_waiters_and_recovers_after_timeout_and_cancellation()
     pytest.importorskip("psycopg")
     from starlette.types import Receive, Scope, Send
 
-    from regimex.api import RequestAdmission
+    from regimex.http_intake import RequestAdmission
 
     async def exercise() -> None:
         started, finish = asyncio.Event(), asyncio.Event()
@@ -224,7 +224,7 @@ def test_upload_backlog_leaves_room_for_submissions_and_reads_in_arrival_order()
     pytest.importorskip("psycopg")
     from starlette.types import Receive, Scope, Send
 
-    from regimex.api import RequestAdmission
+    from regimex.http_intake import RequestAdmission
 
     async def exercise() -> None:
         started, finish = asyncio.Event(), asyncio.Event()

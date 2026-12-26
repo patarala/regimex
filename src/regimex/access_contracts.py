@@ -1,5 +1,7 @@
 """Public records for server integrations and their revocable credentials."""
 
+import re
+import secrets
 import unicodedata
 from typing import Annotated, Literal, Self
 from uuid import UUID
@@ -14,6 +16,23 @@ from pydantic import (
 )
 
 from regimex.contracts import Identifier, StrictModel
+
+# 32 random bytes encode to 43 unpadded URL-safe characters.
+_TOKEN_PREFIX = "rgx_"
+ACCESS_TOKEN_LENGTH = len(_TOKEN_PREFIX) + 43
+
+
+def new_access_token() -> str:
+    return _TOKEN_PREFIX + secrets.token_urlsafe(32)
+
+
+def valid_access_token_format(token: str) -> bool:
+    return (
+        len(token) == ACCESS_TOKEN_LENGTH
+        and token.startswith(_TOKEN_PREFIX)
+        and re.fullmatch(r"[A-Za-z0-9_-]+", token) is not None
+    )
+
 
 IntegrationScope = Literal["read", "upload", "analyze", "delete"]
 INTEGRATION_SCOPES: tuple[IntegrationScope, ...] = ("read", "upload", "analyze", "delete")

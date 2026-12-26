@@ -3,6 +3,7 @@
 from typing import Literal
 from uuid import UUID
 
+from fastapi import Request, Response
 from pydantic import AwareDatetime
 
 from regimex.api_operations import OperationView
@@ -120,6 +121,15 @@ def analysis_view(record: AnalysisSummary, *, prefix: str = "/api/v1") -> Analys
         report_available=record.report_available,
         polling_url=f"{prefix}/analyses/{record.analysis_id}",
     )
+
+
+def accepted_analysis(
+    request: Request, response: Response, record: AnalysisSummary, *, prefix: str
+) -> AnalysisView:
+    view = analysis_view(record, prefix=prefix)
+    request.state.operation_id = record.operation.operation_id
+    response.headers["Location"] = view.polling_url
+    return view
 
 
 def experiment_view(item: ExperimentSummary, *, prefix: str) -> ExperimentView:

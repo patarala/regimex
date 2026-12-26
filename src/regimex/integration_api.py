@@ -1,9 +1,11 @@
-"""Administrator routes for platform connections and their service credentials."""
+"""Platform connections, delegated analysis routes and result downloads."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from enum import Enum
+from io import BytesIO
 from typing import Annotated
 from uuid import UUID
+from zipfile import ZIP_STORED, ZipFile
 
 from fastapi import Depends, FastAPI, Response
 from fastapi.responses import JSONResponse
@@ -11,6 +13,7 @@ from fastapi.routing import APIRoute
 from pydantic import Field
 
 from regimex.access_contracts import (
+    ACCESS_TOKEN_LENGTH,
     AccessEventView,
     IntegrationCreate,
     IntegrationKeyCreate,
@@ -19,11 +22,39 @@ from regimex.access_contracts import (
     IntegrationView,
 )
 from regimex.api_pagination import Limit, Offset, Search
+from regimex.api_workspace import AnalysisView
 from regimex.application.integration_access import DELEGATED_OPERATIONS
 from regimex.contracts import StrictModel
 from regimex.http_json import json_body, json_body_schema
 from regimex.infrastructure.integration_repository import IntegrationRepository
+from regimex.infrastructure.object_store import ObjectIntegrityError
 from regimex.service_contracts import Principal
+from regimex.storage import json_bytes
+
+MAX_DELIVERY_METADATA_BYTES = 128 * 1024
+
+
+def delivery_response(analysis: AnalysisView, documents: Iterator[tuple[str, bytes]]) -> Response:
+    """Verify all committed documents before sending the first byte to the simulator."""
+    metadata = json_bytes(analysis.model_dump(mode="json"))
+    if len(metadata) > MAX_DELIVERY_METADATA_BYTES:
+        raise ObjectIntegrityError("analysis metadata exceeds the delivery limit")
+    with BytesIO() as buffer:
+        with ZipFile(buffer, "w", compression=ZIP_STORED) as archive:
+            archive.writestr("analysis.json", metadata)
+            for name, document in documents:
+                archive.writestr(name, document)
+                # Release this document before the iterator loads the next one.
+                del document
+        return Response(
+            buffer.getvalue(),
+            media_type="application/zip",
+            headers={
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Disposition": f'attachment; filename="regimex-{analysis.analysis_id}.zip"',
+            },
+        )
 
 
 class IntegrationPage(StrictModel):
@@ -46,7 +77,9 @@ class AccessEventPage(StrictModel):
 
 class IntegrationKeyIssued(StrictModel):
     key: IntegrationKeyView
-    token: Annotated[str, Field(min_length=47, max_length=47, repr=False)]
+    token: Annotated[
+        str, Field(min_length=ACCESS_TOKEN_LENGTH, max_length=ACCESS_TOKEN_LENGTH, repr=False)
+    ]
 
 
 def install_delegated_routes(app: FastAPI) -> None:

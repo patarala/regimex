@@ -4,24 +4,18 @@ The API validates bounded JSON and exposes committed state. It does not import a
 backend, probe computation dependencies, fit a model, or accept local file paths.
 """
 
-import asyncio
 from collections.abc import Iterator
 from dataclasses import replace
-from io import BytesIO
-from typing import TYPE_CHECKING, Annotated, Any, NotRequired, Protocol, TypedDict
+from typing import TYPE_CHECKING, Annotated, Any, Protocol
 from uuid import UUID
-from zipfile import ZIP_STORED, ZipFile
 
 from anyio import CapacityLimiter, to_thread
 from fastapi import Depends, FastAPI, Header, Request, Response, Security
-from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from psycopg import Error as DatabaseError
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
-from starlette.exceptions import HTTPException
-from starlette.types import ASGIApp, Lifespan, Message, Receive, Scope, Send
+from starlette.types import Lifespan
 
 from regimex import __version__
 from regimex.access_contracts import IntegrationConnectionView
@@ -36,6 +30,7 @@ from regimex.api_workspace import (
     ModelPage,
     ModelView,
     WorkspaceView,
+    accepted_analysis,
     analysis_view,
     experiment_view,
     model_view,
@@ -51,8 +46,8 @@ from regimex.api_workspace import (
 from regimex.application.integration_access import authorize_request, required_scopes
 from regimex.application.service import snapshot_bytes
 from regimex.application.snapshot_upload import SnapshotUpload
-from regimex.auth_contracts import MAX_LOGIN_BYTES, ExternalIdentifier
-from regimex.contracts import MAX_INPUT_BYTES, Identifier, StrictModel
+from regimex.auth_contracts import ExternalIdentifier
+from regimex.contracts import Identifier, StrictModel
 from regimex.deletion_api import DeletionAPIService, install_deletion_routes
 from regimex.diagnostic_contracts import QueueStatus
 from regimex.exports import ExportV2
@@ -63,8 +58,9 @@ from regimex.history_contracts import (
     WorkspaceLimits,
     WorkspaceSummary,
 )
+from regimex.http_errors import APIErrorResponse, install_error_handlers
+from regimex.http_intake import BoundedJSONBody, RequestAdmission
 from regimex.http_json import json_body, json_body_schema, parsed_json_body
-from regimex.infrastructure.object_store import ObjectIntegrityError
 from regimex.model_registry import ArchitectureInfo
 from regimex.operations import (
     LaunchSource,
@@ -78,14 +74,16 @@ from regimex.service_contracts import (
     NotFound,
     Principal,
     RegistryIdentifier,
-    ServiceError,
     SnapshotRecord,
     Unauthorized,
 )
-from regimex.service_settings import DEFAULT_HTTP_QUEUE_LIMIT
-from regimex.storage import json_bytes
+from regimex.service_settings import (
+    DEFAULT_HTTP_BODY_TIMEOUT_SECONDS,
+    DEFAULT_HTTP_CONCURRENCY_LIMIT,
+    DEFAULT_HTTP_QUEUE_LIMIT,
+)
 from regimex.storage_contracts import StorageUsage
-from regimex.web import busy_page, install_web_routes, is_workspace_page
+from regimex.web import install_web_routes
 from regimex.web.report_runtime import preview_html
 
 if TYPE_CHECKING:
@@ -208,27 +206,6 @@ class ArchitecturePage(StrictModel):
     )
 
 
-class ValidationDetail(TypedDict):
-    location: list[str]
-    type: str
-    message: str
-
-
-class ErrorDescription(TypedDict):
-    code: str
-    message: str
-    details: NotRequired[list[ValidationDetail]]
-    detail_count: NotRequired[int]
-
-
-class APIErrorResponse(StrictModel):
-    error: ErrorDescription
-
-
-def _error(code: str, message: str) -> dict[str, ErrorDescription]:
-    return {"error": {"code": code, "message": message}}
-
-
 def _html_report(payload: bytes, *, filename: str | None = None) -> Response:
     headers = {
         "Cache-Control": "private, no-store",
@@ -244,220 +221,6 @@ def _html_report(payload: bytes, *, filename: str | None = None) -> Response:
             "sandbox allow-scripts allow-downloads; frame-ancestors 'self'"
         )
     return Response(payload, media_type="text/html", headers=headers)
-
-
-class RequestAdmission:
-    """Share a bounded request queue between readers and submitters."""
-
-    def __init__(
-        self,
-        app: ASGIApp,
-        *,
-        limit: int,
-        queue_limit: int = DEFAULT_HTTP_QUEUE_LIMIT,
-        queue_wait_seconds: float = 2,
-    ) -> None:
-        if limit < 1:
-            raise ValueError("HTTP request concurrency must be positive")
-        if queue_limit < 0 or not 0 < queue_wait_seconds < float("inf"):
-            raise ValueError("HTTP queue size must be nonnegative and wait must be positive")
-        self.app = app
-        self.slots = asyncio.Semaphore(limit)
-        self.queue_limit = queue_limit
-        self.queue_wait_seconds = queue_wait_seconds
-        self.waiting = 0
-        self.upload_queue_limit = limit
-        self.waiting_uploads = 0
-        self.extra_readiness_probe = False
-
-    @staticmethod
-    def _is_upload(scope: Scope) -> bool:
-        # A session exchange or job submission fits within 4 KiB. Bound the number
-        # of larger bodies the HTTP transport may buffer while waiting for ASGI.
-        headers = Request(scope).headers
-        if "transfer-encoding" in headers:
-            return True
-        lengths = headers.getlist("content-length")
-        if not lengths:
-            return scope["method"] not in {"GET", "HEAD", "DELETE", "OPTIONS"}
-        length = lengths[0]
-        return not (
-            len(lengths) == 1
-            and len(length) <= 4
-            and length.isascii()
-            and length.isdecimal()
-            and int(length) <= 4096
-        )
-
-    async def _acquire(self, scope: Scope) -> bool:
-        if not self.slots.locked():
-            await self.slots.acquire()
-            return True
-        if self.waiting >= self.queue_limit or scope["path"].startswith("/health/"):
-            return False
-        upload = self._is_upload(scope)
-        if upload:
-            if self.waiting_uploads >= self.upload_queue_limit:
-                return False
-            self.waiting_uploads += 1
-        self.waiting += 1
-        try:
-            async with asyncio.timeout(self.queue_wait_seconds):
-                await self.slots.acquire()
-            return True
-        except TimeoutError:
-            return False
-        finally:
-            self.waiting -= 1
-            if upload:
-                self.waiting_uploads -= 1
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or (
-            scope["method"] in {"GET", "HEAD"}
-            and (
-                scope["path"].startswith("/assets/")
-                or scope["path"] == "/health/live"
-                or is_workspace_page(scope["path"])
-            )
-        ):
-            await self.app(scope, receive, send)
-            return
-        # A busy, healthy replica must still be able to answer its load balancer.
-        use_probe_slot = (
-            scope["method"] in {"GET", "HEAD"}
-            and scope["path"] == "/health/ready"
-            and self.slots.locked()
-            and not self.extra_readiness_probe
-        )
-        if use_probe_slot:
-            self.extra_readiness_probe = True
-        elif not await self._acquire(scope):
-            headers = {"Retry-After": "1", "Connection": "close", "Cache-Control": "no-store"}
-            message = "The service is busy. Try again in a moment."
-            if (
-                scope["method"] in {"GET", "HEAD"}
-                and not scope["path"].startswith(("/api/", "/health/"))
-                and "text/html" in Request(scope).headers.get("accept", "")
-            ):
-                response: Response = busy_page(headers)
-            else:
-                response = JSONResponse(_error("capacity_limit", message), 503, headers=headers)
-            await response(scope, receive, send)
-            return
-        try:
-            await self.app(scope, receive, send)
-        finally:
-            if use_probe_slot:
-                self.extra_readiness_probe = False
-            else:
-                self.slots.release()
-
-
-class BoundedJSONBody:
-    """Bound body bytes and total intake time before parsing or storage."""
-
-    def __init__(
-        self, app: ASGIApp, *, max_bytes: int = MAX_INPUT_BYTES, timeout_seconds: float = 30
-    ) -> None:
-        if type(max_bytes) is not int or max_bytes < 1:
-            raise ValueError("JSON body capacity must be a positive number of bytes")
-        if not 0 < timeout_seconds < float("inf"):
-            raise ValueError("HTTP body timeout must be finite and positive")
-        self.app = app
-        self.max_bytes = max_bytes
-        self.timeout_seconds = timeout_seconds
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if (
-            scope["type"] != "http"
-            or not scope["path"].startswith("/api/v1/")
-            or scope["method"] not in {"POST", "PUT", "PATCH"}
-        ):
-            await self.app(scope, receive, send)
-            return
-        limit = self.max_bytes
-        if scope["method"] == "POST" and scope["path"] == "/api/v1/session":
-            limit = min(limit, MAX_LOGIN_BYTES)
-        capacity_error = _error("capacity_limit", f"JSON exceeds the {limit:,}-byte limit.")
-        headers = scope.get("headers", [])
-        lengths = [value for key, value in headers if key.lower() == b"content-length"]
-        try:
-            if len(lengths) > 1 or (lengths and not lengths[0].isdigit()):
-                raise ValueError
-            declared = int(lengths[0]) if lengths else None
-        except ValueError:
-            await JSONResponse(_error("invalid_request", "Invalid Content-Length."), 400)(
-                scope, receive, send
-            )
-            return
-        if declared is not None and declared > limit:
-            await JSONResponse(capacity_error, 413, headers={"Connection": "close"})(
-                scope, receive, send
-            )
-            return
-        encodings = [value for key, value in headers if key.lower() == b"content-encoding"]
-        if encodings and [item.strip().lower() for item in encodings] != [b"identity"]:
-            await JSONResponse(
-                _error("invalid_request", "Encoded request bodies are unsupported."), 415
-            )(scope, receive, send)
-            return
-        body: bytes | bytearray = b""
-        try:
-            async with asyncio.timeout(self.timeout_seconds):
-                while True:
-                    message = await receive()
-                    if message["type"] == "http.disconnect":
-                        return
-                    if message["type"] != "http.request":
-                        continue
-                    chunk = message.get("body", b"")
-                    if len(body) + len(chunk) > limit:
-                        await JSONResponse(capacity_error, 413, headers={"Connection": "close"})(
-                            scope, receive, send
-                        )
-                        return
-                    if declared is not None and len(body) + len(chunk) > declared:
-                        await JSONResponse(
-                            _error("invalid_request", "Content-Length does not match the body."),
-                            400,
-                            headers={"Connection": "close"},
-                        )(scope, receive, send)
-                        return
-                    if not body:
-                        body = chunk
-                    elif chunk:
-                        if isinstance(body, bytes):
-                            body = bytearray(body)
-                        body.extend(chunk)
-                    if not message.get("more_body", False):
-                        break
-        except TimeoutError:
-            await JSONResponse(
-                _error("request_timeout", "Request body was not received in time."),
-                408,
-                headers={"Connection": "close"},
-            )(scope, receive, send)
-            return
-        del message, chunk
-        if declared is not None and declared != len(body):
-            await JSONResponse(
-                _error("invalid_request", "Content-Length does not match the body."), 400
-            )(scope, receive, send)
-            return
-        delivered = False
-
-        async def replay() -> Message:
-            nonlocal body, delivered
-            if not delivered:
-                delivered = True
-                # Release the intake buffer before the handler parses and stores the upload.
-                payload = bytes(body)
-                body = b""
-                return {"type": "http.request", "body": payload, "more_body": False}
-            return await receive()
-
-        await self.app(scope, replay, send)
 
 
 def _prefix(identity: Principal) -> str:
@@ -523,9 +286,9 @@ def create_app(
     benchmark_service: BenchmarkAPIService | None = None,
     auth_service: AuthService | None = None,
     deletion_service: DeletionAPIService | None = None,
-    http_concurrency_limit: int = 8,
+    http_concurrency_limit: int = DEFAULT_HTTP_CONCURRENCY_LIMIT,
     http_queue_limit: int = DEFAULT_HTTP_QUEUE_LIMIT,
-    body_timeout_seconds: float = 30,
+    body_timeout_seconds: float = DEFAULT_HTTP_BODY_TIMEOUT_SECONDS,
 ) -> FastAPI:
     """Create an app over configured persistence; startup never auto-migrates."""
     app = _API(
@@ -554,76 +317,7 @@ def create_app(
     bearer = HTTPBearer(auto_error=False)
     integration_limits = None if auth_service is None else auth_service.integration_limits
 
-    @app.exception_handler(ServiceError)
-    async def service_error(request: Request, error: ServiceError) -> JSONResponse:
-        request.state.integration_id = error.integration_id
-        request.state.token_id = error.token_id
-        headers = {"Cache-Control": "private, no-store"}
-        if error.status_code == 401:
-            headers["WWW-Authenticate"] = "Bearer"
-        retry_after = getattr(error, "retry_after_seconds", None)
-        if isinstance(retry_after, int) and retry_after > 0:
-            headers["Retry-After"] = str(retry_after)
-        return JSONResponse(_error(error.code, error.message), error.status_code, headers=headers)
-
-    @app.exception_handler(DatabaseError)
-    async def database_error(_request: Request, _failure: DatabaseError) -> JSONResponse:
-        return JSONResponse(
-            _error("infrastructure_failure", "The database is temporarily unavailable."),
-            503,
-            headers={"Cache-Control": "private, no-store"},
-        )
-
-    @app.exception_handler(OSError)
-    async def storage_error(_request: Request, _failure: OSError) -> JSONResponse:
-        return JSONResponse(
-            _error("infrastructure_failure", "Committed storage is temporarily unavailable."),
-            503,
-            headers={"Cache-Control": "private, no-store"},
-        )
-
-    @app.exception_handler(ObjectIntegrityError)
-    async def integrity_error(_request: Request, _failure: ObjectIntegrityError) -> JSONResponse:
-        return JSONResponse(
-            _error("incompatible_artifact", "Committed content failed integrity verification."),
-            409,
-            headers={"Cache-Control": "private, no-store"},
-        )
-
-    @app.exception_handler(HTTPException)
-    async def http_error(_request: Request, error: HTTPException) -> JSONResponse:
-        code = {404: "not_found", 405: "method_not_allowed"}.get(
-            error.status_code, "invalid_request"
-        )
-        return JSONResponse(
-            _error(code, str(error.detail)),
-            error.status_code,
-            headers={"Cache-Control": "private, no-store", **(error.headers or {})},
-        )
-
-    @app.exception_handler(RequestValidationError)
-    async def invalid_request(_request: Request, error: RequestValidationError) -> JSONResponse:
-        # Pydantic's default errors include submitted values. Never echo tokens,
-        # complete exports, or unexpected credential fields into a response.
-        # A single bad column may repeat the same diagnostic for every observation.
-        # Both interactive clients show the first five and the count of other errors.
-        errors = error.errors()
-        response = _error("invalid_data", "Request validation failed.")
-        response["error"]["details"] = [
-            {
-                "location": [str(part)[:128] for part in item["loc"][:12]],
-                "type": item["type"],
-                "message": item["msg"][:512],
-            }
-            for item in errors[:5]
-        ]
-        if len(errors) > 5:
-            response["error"]["detail_count"] = len(errors)
-        return JSONResponse(
-            response,
-            422,
-            headers={"Cache-Control": "private, no-store"},
-        )
+    install_error_handlers(app)
 
     def principal(
         request: Request,
@@ -759,9 +453,7 @@ def create_app(
             launch_source=submission_source(request, identity, command="regimex analyze"),
             idempotency_key=idempotency_key,
         )
-        request.state.operation_id = record.operation.operation_id
-        response.headers["Location"] = f"{_prefix(identity)}/analyses/{record.analysis_id}"
-        return analysis_view(record, prefix=_prefix(identity))
+        return accepted_analysis(request, response, record, prefix=_prefix(identity))
 
     @app.get("/api/v1/analyses")
     def list_analyses(
@@ -945,7 +637,11 @@ def create_app(
         install_benchmark_routes(app, benchmark_service, admin_service, authenticate=principal)
     if auth_service is not None:
         from regimex.infrastructure.integration_repository import IntegrationRepository
-        from regimex.integration_api import install_delegated_routes, install_integration_routes
+        from regimex.integration_api import (
+            delivery_response,
+            install_delegated_routes,
+            install_integration_routes,
+        )
 
         @app.post(
             "/api/v1/integration/analysis-intake",
@@ -969,12 +665,10 @@ def create_app(
                 retry_of=retry_of,
                 launch_source=submission_source(request, identity),
             )
-            request.state.operation_id = record.operation.operation_id
             prefix = _prefix(identity)
-            analysis = analysis_view(record, prefix=prefix)
-            response.headers["Location"] = analysis.polling_url
             return AnalysisIntakeView(
-                snapshot=snapshot_view(snapshot, prefix=prefix), analysis=analysis
+                snapshot=snapshot_view(snapshot, prefix=prefix),
+                analysis=accepted_analysis(request, response, record, prefix=prefix),
             )
 
         @app.get(
@@ -995,27 +689,7 @@ def create_app(
             summary, documents = service.delivery_documents(
                 identity, analysis_id, include_report=include_report
             )
-            analysis = json_bytes(
-                analysis_view(summary, prefix=_prefix(identity)).model_dump(mode="json")
-            )
-            if len(analysis) > 128 * 1024:
-                raise ObjectIntegrityError("analysis metadata exceeds the delivery limit")
-            with BytesIO() as buffer:
-                # Finish authorization and integrity checks before sending any response bytes.
-                with ZipFile(buffer, "w", compression=ZIP_STORED) as archive:
-                    archive.writestr("analysis.json", analysis)
-                    for name, document in documents:
-                        archive.writestr(name, document)
-                        del document
-                return Response(
-                    buffer.getvalue(),
-                    media_type="application/zip",
-                    headers={
-                        "Cache-Control": "private, no-store",
-                        "X-Content-Type-Options": "nosniff",
-                        "Content-Disposition": f'attachment; filename="regimex-{analysis_id}.zip"',
-                    },
-                )
+            return delivery_response(analysis_view(summary, prefix=_prefix(identity)), documents)
 
         install_integration_routes(
             app, IntegrationRepository(auth_service.repository.database), authenticate=principal
