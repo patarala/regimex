@@ -1,4 +1,6 @@
 import {shortId} from "./choices.js";
+import {collectPages} from "./list-page.js";
+import {InvalidResponse} from "./request-retry.js";
 
 export const defaultProfile = "direction-32/2.2";
 export const trainingProfiles = new Map([
@@ -45,7 +47,7 @@ function decoderChoices(references, selected) {
   return {profiles, candidates: complete.length ? complete : [profiles[0]?.[0] ?? defaultProfile]};
 }
 
-export async function datasetOptions({session, eachPage}, dataset, valid, preferred) {
+export async function datasetOptions(session, dataset, valid, preferred) {
   const query = "?dataset_id=" + encodeURIComponent(dataset);
   async function benchmarks(profile) {
     const filter = profile === defaultProfile ? "" : "&analysis_profile_id=" + encodeURIComponent(profile);
@@ -54,14 +56,19 @@ export async function datasetOptions({session, eachPage}, dataset, valid, prefer
       throw new Error("The requested interval decoder is unavailable on this server.");
     if ((result.analysis_profile_id ?? defaultProfile) !== profile)
       throw new Error("The reserved benchmarks use a different interval decoder. Refresh the training options.");
-    return result.benchmark_ids;
+    const ids = result.benchmark_ids;
+    if (!Array.isArray(ids) || ids.some(id => typeof id !== "string" || !id) || new Set(ids).size !== ids.length)
+      throw new InvalidResponse("The service returned an invalid benchmark list.");
+    return ids;
   }
   const selected = trainingProfiles.has(preferred) ? preferred : undefined;
   const initial = selected ?? defaultProfile;
   const [references, first] = await Promise.all([
-    eachPage("/api/v1/reference-sets" + query, valid), benchmarks(initial),
+    collectPages(session, "/api/v1/reference-sets" + query, "reference_set_id", valid), benchmarks(initial),
   ]);
   if (!valid()) return;
+  if (references.some(row => row.dataset_id !== dataset))
+    throw new InvalidResponse("The service returned labels for a different dataset.");
   const {profiles, candidates} = decoderChoices(references, selected);
   // Query another compatible decoder only if the first has no open reservation.
   let profile = candidates[0], ids = [];

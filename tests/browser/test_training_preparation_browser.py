@@ -36,6 +36,7 @@ def test_training_selectors_keep_full_ids_available_on_a_small_screen(browser: A
     references = [
         {
             "reference_set_id": ref,
+            "dataset_id": dataset,
             "partition": "validation" if index == 2 else "train",
             "current_training_profile": True,
             "kind": "automatic",
@@ -465,6 +466,7 @@ def _decoder_catalog(page: Any) -> tuple[list[dict[str, Any]], dict[str, list[st
     references: list[dict[str, Any]] = [
         {
             "reference_set_id": f"{profile}-{partition}",
+            "dataset_id": "development",
             "analysis_profile_id": profile,
             "current_training_profile": profile == standard,
             "kind": "automatic",

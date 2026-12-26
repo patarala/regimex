@@ -14,6 +14,7 @@ from support.workspace import (
     TRAINING_POLL_MS,
     TrainingAPI,
     completed_run,
+    copy_run,
     evaluation_report,
     pause_workspace_clock,
 )
@@ -246,7 +247,7 @@ def test_final_retry_key_survives_reloading_after_lost_response(browser: Any) ->
             expect(page.locator("#training-notice")).to_contain_text("Could not connect")
             page.reload()
         assert len(keys) == 2 and keys[0] == keys[1]
-        final["run_id"] = str(UUID(int=192))
+        api.actions[0] = copy_run(final, str(UUID(int=192)))
         page.reload()
         retry.click()
         expect(page.locator("#training-notice")).to_contain_text("Could not connect")

@@ -1,3 +1,5 @@
+import {InvalidResponse} from "./request-retry.js";
+
 export function validPage(page, limit, offset, id) {
   const rows = page?.items;
   if (!Array.isArray(rows) || rows.length > limit ||
@@ -10,6 +12,28 @@ export function validPage(page, limit, offset, id) {
     seen.add(key);
   }
   return true;
+}
+
+// Rows can move between requests when another run is added to the first page.
+export async function collectPages(session, path, key, current, onFirstPage) {
+  const size = 100;
+  const url = path + (path.includes("?") ? "&" : "?") + "limit=" + size + "&offset=";
+  const rows = new Map();
+  for (let offset = 0; current(); offset += size) {
+    const page = await session.json(url + offset);
+    if (!current()) return [];
+    if (!validPage(page, size, offset, key))
+      throw new InvalidResponse("The service returned an incomplete page.");
+    if (!offset) onFirstPage?.(page);
+    const previousSize = rows.size;
+    for (const row of page.items) {
+      if (!rows.has(row[key])) rows.set(row[key], row);
+    }
+    if (page.items.length < size) break;
+    if (rows.size === previousSize)
+      throw new InvalidResponse("The service repeated a page.");
+  }
+  return Array.from(rows.values());
 }
 
 // Keep the layout steady during a filter change. The old links should no

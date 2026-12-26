@@ -1,11 +1,41 @@
 import {analysisStateLabel, element, launchSourceLabel, shortDate} from "./ui.js";
 import * as trainingJSON from "./training-json.js";
+import {confirmsRun} from "./training-submission.js";
+import {InvalidResponse} from "./request-retry.js";
 import {validationExample} from "./training-validation-example.js";
 import {calibrationDetails, reviewExplorer} from "./training-interval-review.js";
 
 const number = new Intl.NumberFormat(undefined, {maximumFractionDigits: 5});
 const small = new Intl.NumberFormat(undefined, {notation: "scientific", maximumSignificantDigits: 3});
 const percent = new Intl.NumberFormat(undefined, {style: "percent", maximumFractionDigits: 1});
+
+export const inProgress = job => ["queued", "running", "cancel_requested"].includes(job.state);
+
+function currentEvaluation(rows) {
+  // Publication uses the earliest success. The API lists actions newest first.
+  return rows.findLast(row => row.job.state === "succeeded") ||
+    rows.findLast(row => inProgress(row.job)) || rows[0];
+}
+
+export function selectTrainingActions(rows, run) {
+  const {model_version_id: model, benchmark_selection_id: benchmark} = run.training;
+  const validation = [], final = [], publications = [];
+  for (const row of rows) {
+    const kind = row.job?.kind;
+    if ((kind !== "evaluation" && kind !== "publication") || !confirmsRun(row, kind) ||
+        (row.job.model && row.job.model.model_version_id !== model) ||
+        (row.output?.model_version_id != null && row.output.model_version_id !== model))
+      throw new InvalidResponse("The service returned a mismatched evaluation or publication.");
+    if (kind === "publication") publications.push(row);
+    else if (!row.final_benchmark_id) validation.push(row);
+    else if (row.final_benchmark_id === benchmark) final.push(row);
+    else throw new InvalidResponse("The service returned a result for a different benchmark.");
+  }
+  return {
+    validation: currentEvaluation(validation), final: currentEvaluation(final), publications,
+    pendingEvaluation: [...validation, ...final].some(row => inProgress(row.job)),
+  };
+}
 
 function quantity(value, singular, plural) {
   if (!Number.isInteger(value)) return null;

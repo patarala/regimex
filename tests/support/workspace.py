@@ -281,12 +281,30 @@ class TrainingAPI:
         if path == "training-options/benchmarks":
             dataset = parse_qs(query)["dataset_id"][0]
             return {"benchmark_ids": self.benchmarks[dataset]}
-        train_ref, validation_ref = "training-labels", "validation-labels"
         if path == "reference-sets":
             dataset = parse_qs(query)["dataset_id"][0]
             assert dataset in self.benchmarks
-            if dataset != "development":
+            if dataset == "development":
+                train_ref, validation_ref = "training-labels", "validation-labels"
+            else:
                 train_ref, validation_ref = f"{dataset}-train", f"{dataset}-validation"
+            return {
+                "items": [
+                    {
+                        "reference_set_id": name,
+                        "dataset_id": dataset,
+                        "partition": partition,
+                        "kind": "automatic",
+                        "current_training_profile": compatible,
+                    }
+                    for name, partition, compatible in (
+                        ("other-profile", "train", False),
+                        (train_ref, "train", True),
+                        (validation_ref, "validation", True),
+                        ("final-labels", "test", True),
+                    )
+                ]
+            }
         if path == "datasets":
             assert parse_qs(query)["development_only"] == ["true"]
         resources = {
@@ -325,22 +343,6 @@ class TrainingAPI:
                     segment_moe_descriptor().describe().model_dump(mode="json"),
                     {**TCN, "architecture_id": "worker-verified", "executable": True},
                 ],
-            },
-            "reference-sets": {
-                "items": [
-                    {
-                        "reference_set_id": name,
-                        "partition": partition,
-                        "kind": "automatic",
-                        "current_training_profile": compatible,
-                    }
-                    for name, partition, compatible in (
-                        ("other-profile", "train", False),
-                        (train_ref, "train", True),
-                        (validation_ref, "validation", True),
-                        ("final-labels", "test", True),
-                    )
-                ]
             },
             f"training-runs/{RUN_ID}/actions": {"items": self.actions},
             f"training-runs/{RUN_ID}/metrics": self.metrics,

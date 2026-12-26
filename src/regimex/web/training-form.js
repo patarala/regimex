@@ -1,6 +1,7 @@
 import {$, element, option} from "./ui.js";
 import {choiceOptions, installFieldHelp} from "./choices.js";
 import {displayName} from "./display-name.js";
+import {collectPages} from "./list-page.js";
 import {parseTrainingJSON, readTrainingRequest, trainingFieldsBody, trainingRequestKey} from "./training-json.js";
 import {createTrainingPolicy, policyDraft, validateTrainingLimits} from "./training-policy.js";
 import {createSizePicker, validateModelFields} from "./training-size.js";
@@ -58,7 +59,7 @@ function decoderField(id, help) {
   return field;
 }
 
-export function createTrainingForm({session, eachPage, navigate, preparationPath, onEdit, onError}) {
+export function createTrainingForm({session, navigate, preparationPath, onEdit, onError}) {
   let generation = 0, busy = false, architectures = new Map(), draft = null;
   let currentArchitecture = null;
   let sourceConfiguration = null;
@@ -98,7 +99,6 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     },
   });
   const estimate = createFitEstimate({session, body: variants.payload, onError});
-  const catalog = {session, eachPage};
   const datasetField = $("training-dataset").parentElement;
   const profileField = decoderField("training-profile",
     "Only labels and benchmarks prepared for this decoder are available. Exact favors fewer interval changes when costs tie.");
@@ -223,7 +223,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
       const saved = draft?.["training-dataset"] === id && dependent.some(field => draft[field] != null);
       const savedProfile = saved ? draft.analysisProfile ?? defaultProfile : undefined;
       const selected = analysisProfile ?? savedProfile;
-      const options = await datasetOptions(catalog, id, valid, selected);
+      const options = await datasetOptions(session, id, valid, selected);
       if (!valid()) return;
       setDatasetOptions(options);
       if (options.profile !== (analysisProfile ?? defaultProfile)) analysisProfile = options.profile;
@@ -270,7 +270,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
   async function applyPreparedData({outputs, benchmark_id, request}, valid) {
     const [dataset, options] = await Promise.all([
       session.json(api + "catalog/datasets?" + new URLSearchParams({dataset_id: outputs.development})),
-      datasetOptions(catalog, outputs.development, valid, request.analysis_profile_id ?? defaultProfile),
+      datasetOptions(session, outputs.development, valid, request.analysis_profile_id ?? defaultProfile),
     ]);
     if (!valid() || jsonBase) return false;
     if (dataset.dataset_id !== outputs.development)
@@ -320,9 +320,9 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     updateSubmit();
     try {
       const [datasets, backends] = await Promise.all([
-        eachPage(api + "datasets?development_only=true", valid,
+        collectPages(session, api + "datasets?development_only=true", "dataset_id", valid,
           page => preparation.setExperimentLimit(page.max_generation_experiments)),
-        eachPage(api + "architectures", valid, page => {
+        collectPages(session, api + "architectures", "architecture_id", valid, page => {
           variants.setLimit(page.max_training_group_size);
           for (const id of page.warm_inference_architectures ?? [])
             timingArchitectures.add(id);
@@ -518,7 +518,7 @@ export function createTrainingForm({session, eachPage, navigate, preparationPath
     updateSubmit();
     try {
       const requested = request.analysis_profile_id ?? defaultProfile;
-      const options = datasetReady ? await datasetOptions(catalog, request.dataset_id, valid, requested)
+      const options = datasetReady ? await datasetOptions(session, request.dataset_id, valid, requested)
         : Object.fromEntries(dependent.map(id => [id, []]));
       if (!valid()) return;
       if (!fromRun && (requested !== options.profile ||

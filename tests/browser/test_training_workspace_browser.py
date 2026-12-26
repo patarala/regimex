@@ -2442,6 +2442,33 @@ def test_training_history_only_offers_another_page_when_one_exists(
         page.close()
 
 
+def test_misdirected_evaluations_do_not_enable_publication(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    api.runs.append(api.run)
+    good = completed_run(EVALUATION_ID, "evaluation")
+    api.actions.append(good)
+    wrong = completed_run(EVALUATION_ID, "evaluation")
+    wrong["job"]["model"] = {"model_version_id": "unrelated-model"}
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route(
+        f"**/training-runs/{RUN_ID}/actions?*",
+        lambda route: route.fulfill(json={"items": [wrong]}),
+        times=1,
+    )
+    try:
+        page.goto(ORIGIN + "/training/" + RUN_ID)
+        expect(page.locator("#training-notice")).to_contain_text("Refresh to try again.")
+        publish = page.get_by_role("button", name="Use as default")
+        expect(publish).to_be_hidden()
+        page.get_by_role("button", name="Refresh", exact=True).click()
+        expect(publish).to_be_enabled()
+        assert api.posts == []
+    finally:
+        page.close()
+
+
 def test_validation_and_publication_stay_locked_until_their_status_arrives(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
@@ -3067,6 +3094,30 @@ def test_live_candidate_chart_recovers_from_errors_and_ignores_a_stale_attempt(
         page.close()
 
 
+def test_references_must_belong_to_the_selected_dataset(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    api = TrainingAPI()
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", api.dispatch)
+    wrong = api.read("reference-sets", "dataset_id=development")
+    assert isinstance(wrong, dict)
+    for item in wrong["items"]:
+        item["dataset_id"] = "other"
+    page.route("**/reference-sets?*", lambda r: r.fulfill(json=wrong), times=1)
+    try:
+        page.goto(ORIGIN + "/training/new")
+        hint = page.locator("#training-prerequisite")
+        expect(hint).to_contain_text("different dataset")
+        start = page.get_by_role("button", name="Start training")
+        expect(start).to_be_disabled()
+        hint.get_by_role("button", name="Retry").click()
+        expect(start).to_be_enabled()
+        expect(page.get_by_label("Training labels")).to_have_value("training-labels")
+        assert api.posts == []
+    finally:
+        page.close()
+
+
 def test_leaving_during_reference_loading_keeps_usable_draft_selections(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     api = TrainingAPI()
@@ -3074,7 +3125,12 @@ def test_leaving_during_reference_loading_keeps_usable_draft_selections(browser:
     page = browser.new_page()
     page.route(ORIGIN + "/**", api.dispatch)
     train_refs = [
-        {"reference_set_id": f"other-{i}", "partition": "train", "current_training_profile": True}
+        {
+            "reference_set_id": f"other-{i}",
+            "dataset_id": "other",
+            "partition": "train",
+            "current_training_profile": True,
+        }
         for i in range(100)
     ]
     page.route(

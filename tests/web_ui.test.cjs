@@ -189,22 +189,54 @@ test("paired review ranks contiguous observed disagreements and preserves refere
   ]);
 });
 
+test("catalog pages require the requested IDs and keep the first value when a new row shifts a page", async () => {
+  const {collectPages} = await loadWorkspace({}, "list-page.js");
+  const items = Array.from({length: 100}, (_, i) => ({run_id: String(i)}));
+  const read = page => collectPages({json: async () => page}, "/runs", "run_id", () => true);
+  await assert.rejects(read({items: [{dataset_id: "not-a-run"}]}), /incomplete page/);
+  await assert.rejects(read({items: [items[0], items[0]]}), /incomplete page/);
+  await assert.rejects(read({items: [], limit: 1, offset: 0}), /incomplete page/);
+  await assert.rejects(read({items}), /repeated a page/);
+  const session = {json: async url => url.endsWith("offset=0") ? {items} :
+    {items: [{run_id: "99", stale: true}, {run_id: "100"}], offset: 100}};
+  const rows = await collectPages(session, "/runs", "run_id", () => true);
+  assert.equal(rows.length, 101);
+  assert.equal(rows[99], items[99]);
+});
+
+test("training only uses actions tied to the selected model, operation and benchmark", async () => {
+  const {selectTrainingActions} = await loadWorkspace({}, "training-evaluation.js");
+  const run = {training: {model_version_id: "candidate", benchmark_selection_id: "reserved"}};
+  const action = {run_id: id(1), job: {operation_id: id(1), resource_id: id(1),
+    state: "succeeded", kind: "evaluation", model: {model_version_id: "candidate"}}};
+  assert.equal(selectTrainingActions([action], run).validation, action);
+  for (const change of [{operation_id: id(2)}, {resource_id: id(2)}, {kind: "training"},
+    {model: {model_version_id: "wrong"}}]) {
+    const wrong = {...action, job: {...action.job, ...change}};
+    assert.throws(() => selectTrainingActions([wrong], run), /mismatched/);
+  }
+  const output = {model_version_id: "wrong"};
+  assert.throws(() => selectTrainingActions([{...action, output}], run), /mismatched/);
+  assert.throws(() => selectTrainingActions([{...action, final_benchmark_id: "other"}], run), /benchmark/);
+});
+
 test("training checks another reservation only when the current dataset can use it", async () => {
   const {datasetOptions, defaultProfile} = await loadWorkspace({}, "training-data.js");
   const exact = "direction-32/2.3";
   const rows = [defaultProfile, exact].flatMap(analysis_profile_id =>
-    ["train", "validation"].map(partition => ({partition, analysis_profile_id, reference_set_id: partition})));
+    ["train", "validation"].map(partition => ({partition, analysis_profile_id, dataset_id: "prices",
+      reference_set_id: analysis_profile_id + partition})));
   const calls = [];
   let valid = true, available = true;
-  const catalog = {
-    eachPage: async () => rows,
-    session: {async json(path) {
+  const session = {
+    async json(path) {
+      if (path.includes("reference-sets?")) return {items: rows};
       const id = new URL(path, "https://example.test").searchParams.get("analysis_profile_id") ?? defaultProfile;
       calls.push(id);
       return {analysis_profile_id: id, benchmark_ids: available ? ["open"] : []};
-    }},
+    },
   };
-  const lookup = () => datasetOptions(catalog, "prices", () => valid);
+  const lookup = () => datasetOptions(session, "prices", () => valid);
   assert.equal((await lookup()).profile, defaultProfile);
   assert.deepEqual(calls.splice(0), [defaultProfile]);
   available = false;

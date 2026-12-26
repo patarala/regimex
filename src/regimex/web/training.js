@@ -1,9 +1,9 @@
 import {$, element, isPlainLinkClick} from "./ui.js";
 import {setText} from "./elements.js";
 import {trainingPath} from "./workspace-location.js";
-import {showTrainingActions} from "./training-evaluation.js";
+import {inProgress, selectTrainingActions, showTrainingActions} from "./training-evaluation.js";
 import {createListSearch} from "./list-search.js";
-import {markStale, validPage} from "./list-page.js";
+import {collectPages, markStale, validPage} from "./list-page.js";
 import {createFinalBenchmark} from "./training-benchmark.js";
 import {createTrainingMetrics} from "./training-metrics.js";
 import {createTrainingAttempts} from "./training-attempts.js";
@@ -26,14 +26,7 @@ const pageSize = 12;
 const pollInterval = 2500;
 const submittingMessage = "Submitting training run…";
 const openingMessage = "Loading training run…";
-const inProgress = (job) => ["queued", "running", "cancel_requested"].includes(job.state);
 const route = (id) => api + "training-runs/" + encodeURIComponent(id);
-
-function currentEvaluation(rows) {
-  // Publication uses the earliest success. The API lists actions newest first.
-  return rows.findLast(row => row.job.state === "succeeded") ||
-    rows.findLast(row => inProgress(row.job)) || rows[0];
-}
 
 // Delayed list and detail responses can predate a rename or weight deletion.
 function withSavedChanges(row, known) {
@@ -64,7 +57,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   });
   const filtersChanged = () => listedView !== view || listedQuery !== search.query;
   let listed = new Map(), preselectedRun = null;
-  const form = createTrainingForm({session, eachPage, navigate, onEdit: draftEdited,
+  const form = createTrainingForm({session, navigate, onEdit: draftEdited,
     onError: error => submissionStatus(error.message, true), preparationPath(path) {
     const url = new URL(path, location.href);
     return runPath("new", view, [], url.searchParams.get("preparation"));
@@ -112,7 +105,7 @@ export function createTraining({session, navigate, deletion, onPublication}) {
 
   async function readRun(id, options) {
     const row = await readRecords(route(id), options);
-    if (!confirmsRun(row, "training") || row.run_id !== id)
+    if (!confirmsRun(row, "training") || row.run_id !== id || !row.training)
       throw new InvalidResponse("The service returned a different training run.");
     return row;
   }
@@ -344,28 +337,6 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     updateSubmissionControls();
   }
 
-  async function eachPage(path, isCurrent, onFirstPage) {
-    const rows = [], seen = new Set();
-    const join = path.includes("?") ? "&" : "?";
-    for (let offset = 0; isCurrent(); offset += 100) {
-      const page = await session.json(path + join + "limit=100&offset=" + offset);
-      if (!isCurrent()) break;
-      if (!Array.isArray(page.items) || page.items.length > 100 || (page.offset != null && page.offset !== offset))
-        throw new Error("The service returned an incomplete catalog page. Refresh to try again.");
-      if (!offset) onFirstPage?.(page);
-      const previousSize = seen.size;
-      for (const row of page.items) {
-        const id = row.run_id ?? row.reference_set_id ?? row.dataset_id ?? row.architecture_id;
-        if (!id) throw new Error("A catalog entry is missing its identifier. Refresh to try again.");
-        if (!seen.has(id)) rows.push(row);
-        seen.add(id);
-      }
-      if (page.items.length < 100) break;
-      if (seen.size === previousSize) throw new Error("The service repeated a catalog page. Refresh to try again.");
-    }
-    return rows;
-  }
-
   function showTitle() {
     const title = showRunTitle(run);
     if (opened && target === run.run_id) document.title = title + " · Training · Regimex";
@@ -475,15 +446,11 @@ export function createTraining({session, navigate, deletion, onPublication}) {
   async function downstream(valid) {
     const imported = isImported(run);
     const path = route(run.run_id) + "/actions" + (imported ? "" : "?include_final=true");
-    const rows = await eachPage(path, valid);
+    const rows = await collectPages(session, path, "run_id", valid);
     if (!valid()) return false;
+    const {validation, final, publications, pendingEvaluation} = selectTrainingActions(rows, run);
     // The run and its actions have confirmed access. A slow benchmark is independent.
     savedMetrics.confirmAccess(pollRevision);
-    const attempts = rows.filter(row => row.job.kind === "evaluation");
-    const validation = currentEvaluation(attempts.filter(row => !row.final_benchmark_id));
-    const final = currentEvaluation(attempts.filter(row => row.final_benchmark_id &&
-      row.final_benchmark_id === run.training.benchmark_selection_id));
-    const publications = rows.filter(row => row.job.kind === "publication");
     evaluation = validation?.job.state === "succeeded" ? validation : null;
     showTrainingActions($("training-actions"), validation && !imported ? [validation] : [], session);
     showTrainingActions($("training-publications"), publications, session);
@@ -512,10 +479,9 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     }
     // A duplicate evaluation can still hold the weights after the selected
     // evaluation succeeds. Keep publication usable while waiting for release.
-    const pendingDuplicate = attempts.some(row => inProgress(row.job));
     const published = publications.some(row => row.job.state === "succeeded");
-    await Promise.all([finalView, publicationControls(valid, validation, pendingDuplicate || published)]);
-    return pendingDuplicate && !published;
+    await Promise.all([finalView, publicationControls(valid, validation, pendingEvaluation || published)]);
+    return pendingEvaluation && !published;
   }
 
   async function publicationControls(valid, validation, retained) {
@@ -607,6 +573,11 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     } catch (error) {
       if (!valid()) return;
       if (error.status === 403 || error.status === 404) return lostRunAccess(error);
+      if (error instanceof InvalidResponse) {
+        evaluation = null;
+        activeModel = undefined;
+        $("training-downstream").hidden = true;
+      }
       handleRunReadError(error, () => refresh(stamp));
     }
   }
