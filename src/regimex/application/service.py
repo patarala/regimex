@@ -300,7 +300,7 @@ class AnalysisService:
             if existing is not None:
                 if existing.snapshot_id != snapshot_id:
                     raise Conflict("Generation cannot replace another registered source snapshot.")
-                return self._reuse_snapshot(existing, checkpoint=checkpoint)
+                return self._reuse_snapshot(connection, existing, checkpoint=checkpoint)
             # Concurrent jobs and retries can upload before either dataset becomes visible.
             # The same immutable bytes must use the same quota reservation in that window.
             return self._upload_owned(
@@ -316,13 +316,18 @@ class AnalysisService:
 
     def _reuse_snapshot(
         self,
+        connection: psycopg.Connection[tuple[object, ...]],
         snapshot: SnapshotRecord,
         *,
         principal: Principal | None = None,
         checkpoint: Callable[[], None] | None = None,
     ) -> ObjectInfo:
         self.storage_quotas.reserve(
-            snapshot.owner_id, snapshot.source_id, snapshot.object, principal=principal
+            snapshot.owner_id,
+            snapshot.source_id,
+            snapshot.object,
+            principal=principal,
+            upload_session=connection,
         )
         if self.store.stat(snapshot.object.key, checkpoint=checkpoint) != snapshot.object:
             raise ObjectIntegrityError("Stored snapshot differs from its registered generation.")
@@ -339,7 +344,6 @@ class AnalysisService:
         principal: Principal | None,
         checkpoint: Callable[[], None] | None = None,
     ) -> ObjectInfo:
-        require_object_key(connection, key)
         expected = ObjectInfo(
             key=key,
             size_bytes=path.stat().st_size,
@@ -348,7 +352,9 @@ class AnalysisService:
         )
         if expected.size_bytes > self.store.max_object_bytes:
             raise ObjectCapacityError("Object exceeds the configured per-object byte limit.")
-        self.storage_quotas.reserve(owner_id, source_id, expected, principal=principal)
+        self.storage_quotas.reserve(
+            owner_id, source_id, expected, principal=principal, upload_session=connection
+        )
         # A dropped session releases the owner lock even while a file is being copied.
         # Recheck on that same session once the store excludes a concurrent deletion.
         actual = self.store.put(
@@ -417,7 +423,7 @@ class AnalysisService:
             export.content_sha256,
         )
         if existing is not None:
-            self._reuse_snapshot(existing, principal=principal)
+            self._reuse_snapshot(connection, existing, principal=principal)
             return existing
         data_sha256 = hashlib.sha256(data).hexdigest()
         with tempfile.TemporaryDirectory(prefix="snapshot-", dir=self.work_root) as temporary:
@@ -447,8 +453,7 @@ class AnalysisService:
             instrument_ids=tuple(item.instrument_id for item in export.instruments),
             step_count=export.time_grid.step_count,
         )
-        with connection.transaction():
-            return self.repository._add_snapshot(connection, record)
+        return self.repository.add_snapshot(record, upload_session=connection)
 
     def get_snapshot(self, principal: Principal, snapshot_id: UUID) -> SnapshotRecord:
         return self.repository.get_snapshot(principal, snapshot_id)

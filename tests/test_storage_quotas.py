@@ -255,6 +255,89 @@ def generated_member(value: ExportV2) -> SnapshotMember:
     )
 
 
+def test_snapshot_creation_and_replay_borrow_only_the_owner_session(
+    database: DatabaseRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import contextmanager
+
+    from regimex.infrastructure.read_sessions import Connection
+
+    original = database.connection
+    sessions: list[Connection] = []
+
+    @contextmanager
+    def track() -> Iterator[Connection]:
+        with original() as connection:
+            sessions.append(connection)
+            yield connection
+
+    application = service(database, tmp_path)
+    monkeypatch.setattr(database, "connection", track)
+    owner, value = principal(), export()
+    saved = application.create_snapshot(owner, value)
+    assert len(sessions) == 1
+    assert application.create_snapshot(owner, value) == saved
+    assert len(sessions) == 2
+
+
+def test_upload_cannot_reserve_inside_an_uncommitted_transaction(
+    database: DatabaseRepository,
+) -> None:
+    import psycopg
+
+    repository = quotas(database)
+    with database.connection() as connection:
+        connection.autocommit = True
+        with connection.transaction(), pytest.raises(psycopg.ProgrammingError, match="idle"):
+            repository.reserve(
+                "alice", "simulator", object_info("snapshots/alice"), upload_session=connection
+            )
+    assert repository.owner_usage(principal()).reserved_bytes == 0
+
+
+def test_restore_during_upload_blocks_registration_and_preserves_the_charge(
+    database: DatabaseRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from regimex.service_contracts import ServiceError
+
+    application = service(database, tmp_path)
+    put = application.store.put
+    with database.connection() as monitor:
+        monitor.autocommit = True
+
+        def write(
+            key: str,
+            source: Path,
+            *,
+            expected_sha256: str,
+            checkpoint: Callable[[], None] | None = None,
+            before_publish: Callable[[], None] | None = None,
+        ) -> ObjectInfo:
+            result = put(
+                key,
+                source,
+                expected_sha256=expected_sha256,
+                checkpoint=checkpoint,
+                before_publish=before_publish,
+            )
+            # Another session must see a durable reservation before registration.
+            assert monitor.execute(
+                "SELECT size_bytes FROM regimex_storage_reservations WHERE object_key=%s", (key,)
+            ).fetchone() == (result.size_bytes,)
+            monitor.execute("DELETE FROM regimex_restore_state")
+            return result
+
+        monkeypatch.setattr(application.store, "put", write)
+        with pytest.raises(ServiceError) as failure:
+            application.create_snapshot(principal(), export())
+        assert (failure.value.status_code, failure.value.code) == (503, "restore_incomplete")
+        assert monitor.execute("SELECT count(*) FROM regimex_snapshots").fetchone() == (0,)
+        assert monitor.execute("SELECT count(*) FROM regimex_objects").fetchone() == (0,)
+        assert monitor.execute("SELECT count(*) FROM regimex_storage_reservations").fetchone() == (
+            1,
+        )
+
+
 def test_staged_upload_stops_if_the_owners_database_session_closes(
     database: DatabaseRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

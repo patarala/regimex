@@ -9,7 +9,7 @@ import hashlib
 import logging
 import os
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from functools import cached_property
 from pathlib import Path
@@ -298,6 +298,25 @@ class DatabaseRepository:
             connection.autocommit = False
             yield connection
 
+    @contextmanager
+    def upload_transaction(
+        self, session: read_sessions.Connection | None
+    ) -> Iterator[read_sessions.Connection]:
+        """Commit one upload stage independently, keeping session locks across storage I/O."""
+        if session is None:
+            with self.connection() as connection:
+                yield connection
+            return
+        if (
+            not session.autocommit
+            or session.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
+        ):
+            raise psycopg.ProgrammingError("An upload requires an idle autocommit session")
+        # A previous stage may have waited for a lock or a slow object store.
+        read_sessions.require_ready(session)
+        with session.transaction():
+            yield session
+
     def migrate(self) -> None:
         """Explicit operator action; API startup never creates or changes schema."""
         from alembic import command
@@ -482,8 +501,10 @@ class DatabaseRepository:
                 "The immutable object key already identifies different bytes or a version."
             )
 
-    def add_snapshot(self, record: SnapshotRecord) -> SnapshotRecord:
-        with self.connection() as connection:
+    def add_snapshot(
+        self, record: SnapshotRecord, *, upload_session: read_sessions.Connection | None = None
+    ) -> SnapshotRecord:
+        with self.upload_transaction(upload_session) as connection:
             return self._add_snapshot(connection, record)
 
     @staticmethod
@@ -911,8 +932,7 @@ class DatabaseRepository:
     ) -> AnalysisSummary:
         if max_pending < 1 or not 1 <= integration_max_pending <= 1000:
             raise ValueError("pending quotas must be positive and integration quota at most 1000")
-        session = self.connection() if upload_session is None else nullcontext(upload_session)
-        with session as connection, connection.transaction():
+        with self.upload_transaction(upload_session) as connection:
             if principal.role == "integration":
                 from regimex.infrastructure.integration_limits import lock_integration
                 from regimex.infrastructure.integration_repository import require_integration

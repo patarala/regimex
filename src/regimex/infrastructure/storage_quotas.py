@@ -166,10 +166,16 @@ class StorageQuotaRepository:
             raise StorageQuotaExceeded()
 
     def reserve(
-        self, owner_id: str, source_id: str, info: ObjectInfo, *, principal: Principal | None = None
+        self,
+        owner_id: str,
+        source_id: str,
+        info: ObjectInfo,
+        *,
+        principal: Principal | None = None,
+        upload_session: psycopg.Connection[tuple[object, ...]] | None = None,
     ) -> None:
-        """Admit one immutable payload; retries reuse its original reservation."""
-        with self.database.connection() as connection:
+        """Commit a durable charge before the storage provider receives any bytes."""
+        with self.database.upload_transaction(upload_session) as connection:
             from regimex.infrastructure.resource_lifecycle import require_object_key
 
             require_object_key(connection, info.key)
