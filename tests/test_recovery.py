@@ -1836,11 +1836,8 @@ def test_dump_sync_failure_does_not_publish_backup_manifest(
 
 
 def test_read_only_service_role_on_primary_fails_readiness_and_doctor(
-    databases: DatabaseFactory,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    databases: DatabaseFactory, tmp_path: Path
 ) -> None:
-    from regimex.infrastructure import database as postgres
     from regimex.service_diagnostics import diagnose
     from regimex.service_settings import ServiceSettings
 
@@ -1851,17 +1848,18 @@ def test_read_only_service_role_on_primary_fails_readiness_and_doctor(
             "SELECT pg_has_role(current_user,'pg_read_all_data','SET')"
         ).fetchone() != (True,):
             pytest.skip("requires permission to assume PostgreSQL's read-only role")
-    options = postgres._connection_options
-    monkeypatch.setattr(
-        postgres,
-        "_connection_options",
-        lambda schema: options(schema) + " -crole=pg_read_all_data",
+    database = DatabaseRepository(
+        make_conninfo(database._dsn, options="-crole=pg_read_all_data"), schema=database.schema
     )
     assert database.readiness(require_writable=False)
     assert not database.readiness()
+    with database.serve_reads(max_size=1):
+        for _ in range(2):
+            with database.read_connection() as connection:
+                assert connection.execute("SELECT current_user").fetchone() == ("pg_read_all_data",)
     checks = diagnose(
         ServiceSettings(
-            database_dsn=SecretStr(make_conninfo(database._dsn, options="-crole=pg_read_all_data")),
+            database_dsn=SecretStr(database._dsn),
             database_schema=database.schema,
             object_root=tmp_path / "objects",
             work_root=tmp_path / "work",

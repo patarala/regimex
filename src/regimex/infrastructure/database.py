@@ -7,6 +7,7 @@ can make their result visible. The repository never deletes stored objects.
 
 import hashlib
 import logging
+import os
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -17,6 +18,7 @@ from uuid import UUID, uuid4
 
 import procrastinate
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import tuple_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
@@ -165,19 +167,16 @@ def _object_record(row: tuple[object, ...]) -> ObjectInfo:
     return info
 
 
-def create_queue_app(dsn: str, *, schema: str = "public") -> procrastinate.App:
-    return procrastinate.App(
-        connector=procrastinate.SyncPsycopgConnector(
-            conninfo=dsn,
-            kwargs={"options": _connection_options(service_schema(schema)), "connect_timeout": 5},
-        )
-    )
-
-
-def _connection_options(schema: str, *, idle_transaction_seconds: int = 10) -> str:
+def connection_options(dsn: str, schema: str, *, idle_transaction_seconds: int = 10) -> str:
+    """Preserve login settings and pin Regimex's namespace and timeout limits."""
+    try:
+        configured = conninfo_to_dict(dsn).get("options", os.environ.get("PGOPTIONS", ""))
+    except psycopg.ProgrammingError:
+        raise psycopg.ProgrammingError("Invalid PostgreSQL connection configuration.") from None
     return (
-        f"-csearch_path={schema} -cstatement_timeout=10000 -ctimezone=UTC "
-        f"-cidle_in_transaction_session_timeout={idle_transaction_seconds}s -clock_timeout=5000"
+        f"{configured} -csearch_path={service_schema(schema)} -cstatement_timeout=10000 "
+        f"-ctimezone=UTC -cidle_in_transaction_session_timeout={idle_transaction_seconds}s "
+        "-clock_timeout=5000"
     )
 
 
@@ -191,16 +190,33 @@ class DatabaseRepository:
     ) -> None:
         self._dsn = dsn
         self.schema = service_schema(schema)
-        self.queue_app = queue_app or create_queue_app(dsn, schema=schema)
+        self._queue_app = queue_app
         self._read_pool: read_sessions.Pool | None = None
+
+    @cached_property
+    def _options(self) -> str:
+        return connection_options(self._dsn, self.schema)
+
+    @cached_property
+    def queue_app(self) -> procrastinate.App:
+        if self._queue_app is not None:
+            return self._queue_app
+        return procrastinate.App(
+            connector=procrastinate.SyncPsycopgConnector(
+                conninfo=self._dsn,
+                kwargs={"options": self._options, "connect_timeout": 5},
+            )
+        )
 
     @contextmanager
     def serve_reads(self, *, max_size: int) -> Iterator[None]:
         """Keep read sessions within the lifetime of one serving API process."""
         pool: read_sessions.Pool = ConnectionPool(
             self._dsn,
+            connection_class=read_sessions.PooledReadConnection,
+            configure=read_sessions.PooledReadConnection.configure,
             kwargs={
-                "options": _connection_options(self.schema) + " -cdefault_transaction_read_only=on",
+                "options": self._options + " -cdefault_transaction_read_only=on",
                 "application_name": service_application_name(self.schema),
                 "connect_timeout": 5,
                 # Resetting a session also drops server-side prepared statements.
@@ -256,7 +272,7 @@ class DatabaseRepository:
     ) -> Session:
         return connect(
             self._dsn,
-            options=_connection_options(self.schema),
+            options=self._options,
             application_name=service_application_name(self.schema),
             connect_timeout=5,
         )
@@ -285,7 +301,7 @@ class DatabaseRepository:
                 self._dsn,
                 # Alembic loads and runs Python revisions between statements while
                 # the transaction holds the schema's migration lock.
-                options=_connection_options(self.schema, idle_transaction_seconds=120),
+                options=connection_options(self._dsn, self.schema, idle_transaction_seconds=120),
                 connect_timeout=5,
             ),
         )

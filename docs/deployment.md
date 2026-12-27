@@ -200,6 +200,11 @@ UTF-8 file owned by the service user. Choose separate object and work
 directories outside each other's trees. Use absolute paths when processes
 have different working directories.
 
+API, worker and migration sessions preserve the PostgreSQL role and read-only
+mode set in the DSN's `options` parameter. When it is absent they use
+`PGOPTIONS`. Regimex sets the schema search path, UTC and statement, lock and
+idle transaction timeouts. Pooled API reads always use read-only transactions.
+
 The base Compose file inherits the host's available CPUs and memory. Each worker
 handles one task at a time. Scale analysis workers with `REGIMEX_ANALYSIS_REPLICAS`.
 Set `REGIMEX_ANALYSIS_WORKER_CPUS`, `REGIMEX_ANALYSIS_CPUSET` or

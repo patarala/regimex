@@ -106,20 +106,17 @@ def test_delete_experiment_reclaims_quota_and_rejects_identity_replay(
 
 
 def test_storage_side_effects_require_durable_database_commits(
-    database: DatabaseRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    database: DatabaseRepository, tmp_path: Path
 ) -> None:
     from psycopg import sql
+    from psycopg.conninfo import make_conninfo
     from test_retention import stopped
 
     from regimex.application.retention import RetentionService
-    from regimex.infrastructure import database as postgres
     from regimex.infrastructure.retention_repository import RetentionRepository
 
-    options = postgres._connection_options
-    monkeypatch.setattr(
-        postgres,
-        "_connection_options",
-        lambda schema: options(schema) + " -csynchronous_commit=off",
+    database = DatabaseRepository(
+        make_conninfo(database._dsn, options="-csynchronous_commit=off"), schema=database.schema
     )
     with database.connection() as connection:
         assert connection.execute("SHOW synchronous_commit").fetchone() == ("off",)

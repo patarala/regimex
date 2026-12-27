@@ -13,7 +13,28 @@ from regimex.service_contracts import ServiceError
 
 Row = tuple[object, ...]
 Connection = psycopg.Connection[Row]
-Pool = ConnectionPool[Connection]
+
+
+class PooledReadConnection(psycopg.Connection[Row]):
+    def configure(self) -> None:
+        self.autocommit = True
+        self._restore_role = self.execute("SHOW role").fetchone() != ("none",)
+
+    def discard(self) -> None:
+        if self.closed:
+            return
+        try:
+            self.autocommit = True
+            self.execute("DISCARD ALL")
+            # DISCARD ALL switches to the login role. RESET ROLE restores
+            # the effective role selected by the operator at startup.
+            if self._restore_role:
+                self.execute("RESET ROLE")
+        except psycopg.Error:
+            self.close()
+
+
+Pool = ConnectionPool[PooledReadConnection]
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,16 +138,6 @@ def require_ready(connection: Connection, lookup: Lookup | None = None) -> Row |
     return row[2:] if lookup is not None and row[1] is True else None
 
 
-def _discard(connection: Connection) -> None:
-    if connection.closed:
-        return
-    try:
-        connection.autocommit = True
-        connection.execute("DISCARD ALL")
-    except psycopg.Error:
-        connection.close()
-
-
 @contextmanager
 def _borrow(pool: Pool, lookup: Lookup | None = None) -> Iterator[tuple[Connection, Row | None]]:
     for attempt in range(2):
@@ -143,7 +154,7 @@ def _borrow(pool: Pool, lookup: Lookup | None = None) -> Iterator[tuple[Connecti
                 return
             finally:
                 # Finish the reset before another owner receives the session.
-                _discard(connection)
+                connection.discard()
 
 
 def read_record(pool: Pool, lookup: Lookup) -> Row | None:

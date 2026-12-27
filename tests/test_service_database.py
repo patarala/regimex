@@ -229,6 +229,71 @@ def test_migrations_are_packaged_explicit_and_idempotent(repository: DatabaseRep
         repository.migrate()
 
 
+@pytest.mark.parametrize("channel", ("dsn", "environment"))
+def test_service_preserves_the_requested_read_only_mode(
+    repository: DatabaseRepository, monkeypatch: pytest.MonkeyPatch, channel: str
+) -> None:
+    from psycopg.conninfo import make_conninfo
+
+    from regimex.infrastructure.database import DatabaseRepository
+
+    dsn = repository._dsn
+    options = "-cdefault_transaction_read_only=on"
+    with monkeypatch.context() as environment:
+        if channel == "environment":
+            environment.setenv("PGOPTIONS", options)
+        else:
+            dsn = make_conninfo(dsn, options=options)
+        reader = DatabaseRepository(dsn, schema=repository.schema)
+        assert reader.readiness(require_writable=False)
+        assert not reader.readiness()
+        with reader.connection() as connection:
+            assert connection.execute("SHOW transaction_read_only").fetchone() == ("on",)
+
+
+def test_service_and_queue_connections_keep_the_same_session_options(
+    repository: DatabaseRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from psycopg.conninfo import make_conninfo
+
+    from regimex.infrastructure.database import DatabaseRepository
+    from regimex.service_worker import _queue_app
+
+    # libpq uses a DSN's options in preference to PGOPTIONS. The service owns
+    # the schema, time zone and timeout even when the operator sets them too.
+    dsn = make_conninfo(
+        repository._dsn,
+        options=(
+            "-cregimex.marker=from-dsn -csearch_path=pg_catalog "
+            "-cstatement_timeout=0 -ctimezone=Europe/Berlin"
+        ),
+    )
+    monkeypatch.setenv("PGOPTIONS", "-cregimex.marker=from-environment")
+    database = DatabaseRepository(dsn, schema=repository.schema)
+    settings = ServiceSettings(database_dsn=SecretStr(dsn), database_schema=repository.schema)
+    query = """
+        SELECT current_setting('regimex.marker', true) AS marker, current_schema() AS schema,
+               current_setting('statement_timeout') AS timeout, current_setting('TimeZone') AS zone
+    """
+    expected = {"marker": "from-dsn", "schema": repository.schema, "timeout": "10s", "zone": "UTC"}
+    with database.connection() as connection:
+        assert connection.execute(query).fetchone() == tuple(expected.values())
+    with database.serve_reads(max_size=1):
+        for _ in range(2):
+            with database.read_connection() as connection:
+                assert connection.execute(query).fetchone() == tuple(expected.values())
+                assert connection.execute("SHOW transaction_read_only").fetchone() == ("on",)
+    with database.queue_app.open():
+        assert database.queue_app.connector.execute_query_one(query) == expected
+
+    async def check_worker() -> None:
+        app = _queue_app(settings, database, "analysis")
+        async with app.open_async():
+            assert await app.connector.execute_query_one_async(query) == expected
+
+    asyncio.run(check_worker())
+
+
 def test_migration_has_a_separate_bounded_idle_timeout(
     repository: DatabaseRepository, monkeypatch: pytest.MonkeyPatch
 ) -> None:

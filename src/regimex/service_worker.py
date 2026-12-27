@@ -12,7 +12,7 @@ import psycopg
 from procrastinate.jobs import Job
 
 from regimex.diagnostic_contracts import QueueName
-from regimex.infrastructure.database import DatabaseRepository
+from regimex.infrastructure.database import DatabaseRepository, connection_options
 from regimex.infrastructure.maintenance import service_application_name
 from regimex.service_settings import ServiceSettings
 
@@ -81,11 +81,12 @@ def _queue_app(
 ) -> procrastinate.App:
     from regimex.service_health import TrackedJobManager
 
+    dsn = settings.database_dsn.get_secret_value()
     connector = procrastinate.PsycopgConnector(
-        conninfo=settings.database_dsn.get_secret_value(),
+        conninfo=dsn,
         kwargs={
             "application_name": service_application_name(settings.database_schema),
-            "options": f"-csearch_path={settings.database_schema} -cstatement_timeout=10000",
+            "options": connection_options(dsn, settings.database_schema),
             "connect_timeout": 5,
         },
         min_size=1,
