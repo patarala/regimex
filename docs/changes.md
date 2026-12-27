@@ -31,7 +31,10 @@ returned `Location` and `manifest_url` links when available.
 
 Check the role and read-only settings in the database DSN and `PGOPTIONS`.
 All service processes now preserve these [session settings](deployment.md#configuration-and-capacity).
-Run `regimex service doctor` with the intended service login before switching traffic.
+Run `regimex service doctor` with the intended service login before switching
+traffic. Readiness now checks the full table inventory and login grants.
+If a table is missing despite a current migration stamp, recover it from a
+verified backup before accepting traffic.
 
 Use a [coordinated upgrade](deployment.md#upgrade-an-existing-deployment)
 and reload open browser tabs. Upgrade readers before allowing workers to

@@ -11,33 +11,10 @@ from pydantic import SecretStr
 
 from regimex.diagnostic_contracts import QueueName
 from regimex.infrastructure.maintenance import Connection
-from regimex.infrastructure.postgres_schema import SCHEMA_REVISION
+from regimex.infrastructure.postgres_schema import SCHEMA_REVISION, SCHEMA_TABLES
 
 if TYPE_CHECKING:
     from regimex.infrastructure.database import DatabaseRepository
-
-# Relations on the sign-in, analysis and worker paths. A migration stamp alone
-# cannot tell whether a partial restore left the service usable.
-_REQUIRED_TABLES = (
-    "regimex_tokens",
-    "regimex_sessions",
-    "regimex_access_events",
-    "regimex_models",
-    "regimex_model_members",
-    "regimex_deployment",
-    "regimex_objects",
-    "regimex_object_version_claims",
-    "regimex_storage_reservations",
-    "regimex_snapshots",
-    "regimex_analyses",
-    "regimex_analysis_reports",
-    "regimex_operations",
-    "regimex_deliveries",
-    "regimex_worker_queues",
-    "procrastinate_jobs",
-    "procrastinate_events",
-    "procrastinate_workers",
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +47,9 @@ def accepts_writes(connection: Connection, schema: str) -> bool:
     return connection.execute(
         """SELECT current_setting('transaction_read_only')='off' AND NOT EXISTS (
             SELECT 1 FROM (VALUES
+                ('regimex_tokens','SELECT'), ('regimex_integrations','SELECT'),
+                ('regimex_sessions','SELECT'), ('regimex_sessions','INSERT'),
+                ('regimex_sessions','DELETE'),
                 ('regimex_objects','INSERT'), ('regimex_snapshots','INSERT'),
                 ('regimex_analyses','INSERT'), ('regimex_analyses','UPDATE'),
                 ('regimex_operations','INSERT'), ('regimex_operations','UPDATE'),
@@ -108,13 +88,13 @@ def schema_ready(
         SELECT version_num, schema_sha256
         FROM alembic_version CROSS JOIN regimex_queue_schema
         WHERE singleton AND NOT EXISTS (
-            SELECT 1
-            FROM unnest(%s::text[]) AS required(name)
-            WHERE to_regclass(required.name) IS NULL
+            SELECT unnest(%s::text[])
+            EXCEPT
+            SELECT tablename::text FROM pg_catalog.pg_tables WHERE schemaname = %s
         )
         LIMIT 2
         """,
-        (list(_REQUIRED_TABLES),),
+        (list(SCHEMA_TABLES), schema),
     ).fetchall()
     return rows == [(SCHEMA_REVISION, queue_schema_sha256)] and (
         not require_writable or accepts_writes(connection, schema)

@@ -219,10 +219,19 @@ def test_restore_fixture_keeps_targets_empty_and_drops_them_on_exit(postgres: Po
 
 
 def test_migrations_are_packaged_explicit_and_idempotent(repository: DatabaseRepository) -> None:
+    from regimex.infrastructure.postgres_schema import SCHEMA_TABLES
+
     assert repository.readiness()
     repository.migrate()
     assert repository.readiness()
     with repository.connection() as connection:
+        tables = connection.execute(
+            "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = %s",
+            (repository.schema,),
+        )
+        assert sorted(row[0] for row in tables) == list(SCHEMA_TABLES)
+        connection.execute("CREATE TABLE unrelated (id integer)")
+        assert repository.schema_ready(connection)
         connection.execute("UPDATE regimex_queue_schema SET schema_sha256=%s", ("0" * 64,))
     assert not repository.readiness()
     with pytest.raises(RuntimeError, match="Queue schema"):
@@ -1851,6 +1860,9 @@ def test_success_requires_a_matching_report_in_the_same_commit(
         "regimex_worker_queues",
         "procrastinate_workers",
         "regimex_deployment",
+        "regimex_deletion_plans",
+        "regimex_training_metrics",
+        "regimex_integrations",
     ],
 )
 def test_missing_service_table_fails_schema_readiness_on_a_writable_database(
@@ -2053,6 +2065,31 @@ def test_readiness_checks_queue_writer_privileges(repository: DatabaseRepository
         )
         connection.execute(sql.SQL("SET LOCAL ROLE {}").format(role))
         assert not accepts_writes(connection, repository.schema)
+
+
+def test_readiness_requires_session_access_for_the_serving_role(
+    repository: DatabaseRepository,
+) -> None:
+    from psycopg import sql
+
+    role = sql.Identifier("session_reader_" + uuid4().hex)
+    schema = sql.Identifier(repository.schema)
+    with repository.connection() as connection, connection.transaction(force_rollback=True):
+        connection.execute(sql.SQL("CREATE ROLE {}").format(role))
+        connection.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(schema, role))
+        for kind in ("TABLES", "SEQUENCES"):
+            connection.execute(
+                sql.SQL("GRANT ALL ON ALL {} IN SCHEMA {} TO {}").format(
+                    sql.SQL(kind), schema, role
+                )
+            )
+        connection.execute(sql.SQL("SET LOCAL ROLE {}").format(role))
+        assert repository.schema_ready(connection)
+        connection.execute("RESET ROLE")
+        connection.execute(sql.SQL("REVOKE SELECT ON regimex_sessions FROM {}").format(role))
+        connection.execute(sql.SQL("SET LOCAL ROLE {}").format(role))
+        assert repository.schema_ready(connection, require_writable=False)
+        assert not repository.schema_ready(connection)
 
 
 def test_readiness_reuses_the_packaged_queue_schema(

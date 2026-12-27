@@ -91,9 +91,9 @@ def diagnose(settings: ServiceSettings) -> DiagnosticReport:
     record(
         "schema",
         "passed" if current_schema else "failed" if login.connected else "skipped",
-        "Migrations, queue schema and restore guard are current."
+        "Service tables, migrations, queue schema and restore guard are current."
         if current_schema
-        else "Apply service migrations and complete any offline restoration before serving."
+        else "Check migrations, missing service tables and incomplete restores before serving."
         if login.connected
         else "Database connectivity is required to check the schema.",
     )
@@ -102,7 +102,9 @@ def diagnose(settings: ServiceSettings) -> DiagnosticReport:
             "intake_permissions", "skipped", "A writable database and current schema are required."
         )
     elif login.intake_permissions is True:
-        record("intake_permissions", "passed", "The service role can write intake records.")
+        record(
+            "intake_permissions", "passed", "The service role has session and intake permissions."
+        )
     elif login.intake_permissions is False:
         record(
             "intake_permissions", "failed", "Check the service role's table and sequence grants."

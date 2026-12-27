@@ -710,6 +710,17 @@ def test_backup_evidence_distinguishes_signed_zero_and_float_integer_types(
     assert len(set(proofs)) == len(payloads)
 
 
+def test_backup_rejects_a_current_schema_missing_training_data(
+    minimal: RecoverySource, tools: PostgresTools, tmp_path: Path
+) -> None:
+    with minimal.source.connection() as connection:
+        connection.execute("ALTER TABLE regimex_training_metrics RENAME TO displaced")
+    directory = tmp_path / "incomplete-schema"
+    with pytest.raises(ValueError, match="regimex_training_metrics"):
+        minimal.archive(directory, tools)
+    assert not (directory / "manifest.json").exists()
+
+
 def test_multiple_migration_heads_block_readiness_and_backup(
     minimal: RecoverySource, tools: PostgresTools, tmp_path: Path
 ) -> None:

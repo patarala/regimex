@@ -313,9 +313,10 @@ See [storage](storage.md) for S3 settings, quotas and recovery.
 ## Health, shutdown and maintenance
 
 `/health/live` checks the API process. `/health/ready` requires a writable
-database, the expected schema and a completed restore. It checks that the
-service login can record objects, snapshots and analyses, update operations,
-and insert queue deliveries and events using their sequences.
+database, the expected migration and queue revisions, all service tables
+and a completed restore. It checks that the service login can read tokens,
+manage browser sessions, record objects, snapshots and analyses, update
+operations, and insert queue deliveries and events using their sequences.
 `/health/models` checks active deployment metadata without testing inference.
 `service health --component ready` and `--component models` use the host in
 the public origin when it is a loopback address or `localhost`. For other

@@ -15,7 +15,7 @@ from regimex.admin_contracts import DatasetRecord, EvaluationRecord, ReferenceSe
 from regimex.contracts import StrictModel
 from regimex.infrastructure.maintenance import Connection
 from regimex.infrastructure.object_store import ObjectInfo
-from regimex.infrastructure.postgres_schema import has_revision
+from regimex.infrastructure.postgres_schema import SCHEMA_REVISION, SCHEMA_TABLES, has_revision
 from regimex.recovery_contracts import RecoveryLimits, TableEvidence, check_deadline
 from regimex.report_contracts import AnalysisReportRecord
 from regimex.service_contracts import Conflict, ModelRecord, SnapshotRecord
@@ -86,7 +86,8 @@ def _tables(connection: Connection, schema: str) -> tuple[str, ...]:
     return tuple(
         _text(row[0])
         for row in connection.execute(
-            "SELECT tablename FROM pg_tables WHERE schemaname=%s ORDER BY tablename", (schema,)
+            "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname=%s ORDER BY tablename",
+            (schema,),
         )
     )
 
@@ -325,6 +326,11 @@ def table_evidence(
     expected_members = {}
     if not has_revision(connection, expected_revision):
         raise ValueError("Database archive revision differs from its recovery manifest.")
+    tables = _tables(connection, schema)
+    if expected_revision == SCHEMA_REVISION:
+        missing = set(SCHEMA_TABLES).difference(tables)
+        if missing:
+            raise ValueError("Missing service tables: " + ", ".join(sorted(missing)))
     if connection.execute(
         "SELECT 1 FROM regimex_deletion_plans "
         "WHERE applied_at IS NOT NULL AND completed_at IS NULL LIMIT 1"
@@ -336,7 +342,7 @@ def table_evidence(
     ):
         raise Conflict("Reconcile pending S3 writes before backup or restoration.")
     _verify_accounting(connection)
-    for table in _tables(connection, schema):
+    for table in tables:
         if table == "regimex_restore_state" and pending_restore:
             if connection.execute("SELECT 1 FROM regimex_restore_state LIMIT 1").fetchone():
                 raise ValueError("The restored database guard became ready before verification.")
