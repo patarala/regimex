@@ -17,7 +17,11 @@ from regimex.contracts import Identifier
 from regimex.infrastructure import admin_runs
 from regimex.infrastructure.admin_repository import AdminRepository, Connection
 from regimex.infrastructure.intake_repository import IntakeRequest
-from regimex.infrastructure.job_records import decode_operation, log_invalid_operation
+from regimex.infrastructure.job_records import (
+    OPERATION_COLUMNS,
+    decode_operation,
+    log_invalid_operation,
+)
 from regimex.operations import OPERATION_VERSION, LaunchSource, Operation
 from regimex.preparation import (
     STAGES,
@@ -33,10 +37,9 @@ from regimex.storage import json_bytes
 
 _OUTPUTS = TypeAdapter(dict[Stage, Identifier])
 _JOBS = TypeAdapter(dict[Stage, GenerationSpec | ReferenceGenerationSpec])
-_PREPARATIONS = """
-    SELECT p.preparation_id, p.created_at, p.plan, p.stage, p.outputs, o.document,
-           b.benchmark_id, c.benchmark_id IS NOT NULL, p.owner_id,
-           o.operation_id, o.owner_id, o.kind, o.state, o.heartbeat_at
+_PREPARATIONS = f"""
+    SELECT p.preparation_id, p.created_at, p.plan, p.stage, p.outputs,
+           b.benchmark_id, c.benchmark_id IS NOT NULL, p.owner_id, {OPERATION_COLUMNS}
     FROM regimex_training_preparations p
     JOIN regimex_operations o USING (operation_id)
     LEFT JOIN regimex_benchmark_bindings b
@@ -185,13 +188,12 @@ class PreparationRepository:
             plan,
             stage,
             outputs,
-            document,
             benchmark,
             frozen,
             owner,
             *columns,
         ) = row
-        operation = decode_operation((document, *columns))
+        operation = decode_operation(tuple(columns))
         if (
             operation.owner_id != owner
             or operation.kind != _stage_kind(stage)

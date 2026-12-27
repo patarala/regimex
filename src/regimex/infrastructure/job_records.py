@@ -11,17 +11,34 @@ from regimex.infrastructure.object_store import ObjectIntegrityError
 from regimex.operations import OPERATION_VERSION, Operation
 from regimex.report_contracts import SAVED_REPORT_RENDERERS, AnalysisReportRecord
 from regimex.service_contracts import Conflict, UnsupportedContract
-from regimex.storage import json_bytes
+
+OPERATION_COLUMNS = """
+    o.document::text, o.operation_id, o.owner_id, o.kind, o.state, o.heartbeat_at
+"""
+
+
+def _check_version(raw: str, field: str, supported: tuple[str, ...]) -> None:
+    # Historical documents can fail several checks. Keep the specific version
+    # error without decoding every successful read twice.
+    try:
+        fields = json.loads(raw)
+    except ValueError, RecursionError:
+        return
+    if isinstance(fields, dict) and fields.get(field) not in supported:
+        raise UnsupportedContract() from None
 
 
 def decode_operation(row: tuple[object, ...]) -> Operation:
-    document = row[0]
-    if isinstance(document, dict) and document.get("version") != OPERATION_VERSION:
-        raise UnsupportedContract()
+    raw = row[0]
+    if not isinstance(raw, str):
+        raise Conflict("The stored operation is missing.")
     try:
-        operation = Operation.model_validate_json(json_bytes(document))
+        operation = Operation.model_validate_json(raw)
     except ValidationError as exc:
+        _check_version(raw, "version", (OPERATION_VERSION,))
         raise Conflict("The stored operation is malformed.") from exc
+    if "version" not in operation.model_fields_set:
+        raise UnsupportedContract()
     if (
         operation.operation_id,
         operation.owner_id,
@@ -50,14 +67,7 @@ def split_analysis_report(
     try:
         report = AnalysisReportRecord.model_validate_json(raw)
     except ValidationError as exc:
-        # Distinguish an unsupported renderer from corrupt metadata without
-        # decoding every successful read a second time.
-        fields = json.loads(raw)
-        if (
-            isinstance(fields, dict)
-            and fields.get("renderer_version") not in SAVED_REPORT_RENDERERS
-        ):
-            raise UnsupportedContract() from None
+        _check_version(raw, "renderer_version", SAVED_REPORT_RENDERERS)
         raise ObjectIntegrityError("Invalid saved analysis report metadata.") from exc
     if "renderer_version" not in report.model_fields_set:
         raise UnsupportedContract()

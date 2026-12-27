@@ -22,6 +22,7 @@ from regimex.infrastructure.analysis_records import summarize
 from regimex.infrastructure.candidate_deletion import detach_candidate_weights, review_candidate
 from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.job_records import (
+    OPERATION_COLUMNS,
     REPORT_METADATA,
     decode_operation,
     split_analysis_report,
@@ -243,9 +244,8 @@ class DeletionRepository:
             snapshot_id = cast(UUID, row[0])
         get_snapshot(connection, snapshot_id, principal=principal)
         rows = connection.execute(
-            """
-            SELECT a.analysis_id, o.document, o.operation_id, o.owner_id, o.kind, o.state,
-                   o.heartbeat_at
+            f"""
+            SELECT a.analysis_id, {OPERATION_COLUMNS}
             FROM regimex_analyses a
             JOIN regimex_operations o ON o.operation_id = a.operation_id
             WHERE a.snapshot_id = %(snapshot)s

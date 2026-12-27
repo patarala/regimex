@@ -34,7 +34,7 @@ _OUTPUT = TypeAdapter(dict[str, JsonValue])
 
 _RUNS = """
     SELECT r.operation_id AS run_id, r.kind, r.request::text, r.output,
-           o.document, o.owner_id, o.kind AS operation_kind, o.state, o.heartbeat_at,
+           o.document::text, o.owner_id, o.kind AS operation_kind, o.state, o.heartbeat_at,
            t.model_version_id, t.committed_model_version_id, t.dataset_id,
            t.labels_reference_set_id, t.validation_reference_set_id, t.external,
            t.display_name, COALESCE(t.name_revision, 0) AS name_revision, t.archived_at,
@@ -58,7 +58,7 @@ class _Run:
     kind: str
     request: str
     output: object
-    document: object
+    document: str
     owner_id: str
     operation_kind: str
     state: str

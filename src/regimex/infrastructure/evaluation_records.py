@@ -11,7 +11,7 @@ from pydantic import JsonValue, ValidationError
 
 from regimex.admin_contracts import EvaluationRecord, public_evaluation_metrics
 from regimex.canonical_json import content_hash, json_bytes
-from regimex.infrastructure.job_records import decode_operation
+from regimex.infrastructure.job_records import OPERATION_COLUMNS, decode_operation
 from regimex.infrastructure.object_ledger import decode_object
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.operations import Operation, ResolvedModel
@@ -68,9 +68,9 @@ def evaluation_output(record: EvaluationRecord) -> dict[str, JsonValue]:
     }
 
 
-_RECEIPT = """
+_RECEIPT = f"""
     obj.document, obj.object_key, obj.sha256, obj.size_bytes, obj.version_id, a.output,
-    o.document, o.operation_id, o.owner_id, o.kind, o.state, o.heartbeat_at
+    {OPERATION_COLUMNS}
 """
 _REPORT_SOURCE = """
     FROM regimex_evaluation_records e

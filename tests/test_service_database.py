@@ -1515,9 +1515,9 @@ def test_worker_retries_a_transient_delivery_before_claim_on_database_time(
 
 
 @pytest.mark.parametrize("running", [False, True])
-@pytest.mark.parametrize("version", ["future", 1.2])
+@pytest.mark.parametrize("version", ["future", 1.2, None])
 def test_unknown_operation_version_does_not_block_recovery(
-    repository: DatabaseRepository, running: bool, version: str | float
+    repository: DatabaseRepository, running: bool, version: str | float | None
 ) -> None:
     owner, snapshot = _ready(repository)
     unknown, current = sorted(
@@ -1531,9 +1531,14 @@ def test_unknown_operation_version_does_not_block_recovery(
         assert repository.claim_operation(current) is not None
     with repository.connection() as connection:
         original = connection.execute(
-            "UPDATE regimex_operations SET document=jsonb_set(document,'{version}',%s::jsonb) "
-            "WHERE operation_id=%s RETURNING document",
-            (json.dumps(version), unknown),
+            """
+            UPDATE regimex_operations
+               SET document = CASE WHEN %s THEN document - 'version'
+                                   ELSE jsonb_set(document, '{version}', %s::jsonb) END
+             WHERE operation_id = %s
+             RETURNING document
+            """,
+            (version is None, json.dumps(version), unknown),
         ).fetchone()
         if not running:
             connection.execute("UPDATE procrastinate_jobs SET status='failed'")

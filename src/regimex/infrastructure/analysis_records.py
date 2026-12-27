@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from regimex.canonical_json import content_hash
 from regimex.infrastructure.job_records import (
+    OPERATION_COLUMNS,
     REPORT_METADATA,
     decode_operation,
     split_analysis_report,
@@ -32,7 +33,7 @@ from regimex.service_contracts import (
 # Summary and result readers check report availability without loading report metadata.
 _ANALYSIS_METADATA = f"""
     a.analysis_id, a.result IS NOT NULL, a.model_version_id,
-    o.document, o.operation_id, o.owner_id, o.kind, o.state, o.heartbeat_at,
+    {OPERATION_COLUMNS},
     {SNAPSHOT_COLUMNS}
 """
 SUMMARY_COLUMNS = f"""

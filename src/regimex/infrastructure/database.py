@@ -44,6 +44,7 @@ from regimex.infrastructure.heartbeat_connection import HeartbeatConnection
 from regimex.infrastructure.history_repository import analysis_filters
 from regimex.infrastructure.history_search import search_text
 from regimex.infrastructure.job_records import (
+    OPERATION_COLUMNS,
     decode_operation,
     log_invalid_operation,
 )
@@ -92,14 +93,16 @@ from regimex.storage import json_bytes
 _RESULT = TypeAdapter(dict[str, JsonValue])
 
 
-_HAS_LIVE_DELIVERY = (
-    "EXISTS (SELECT 1 FROM regimex_deliveries d "
-    "JOIN procrastinate_jobs j ON j.id=d.job_id "
-    "WHERE d.operation_id=o.operation_id AND j.status IN ('todo','doing') "
-    "AND j.queue_name=CASE WHEN o.kind='analysis' THEN 'analysis' ELSE 'admin' END "
-    "AND j.task_name='regimex.' || j.queue_name "
-    "AND j.args->>'operation_id'=o.operation_id::text)"
-)
+_HAS_LIVE_DELIVERY = """
+    EXISTS (
+        SELECT 1
+        FROM regimex_deliveries d JOIN procrastinate_jobs j ON j.id = d.job_id
+        WHERE d.operation_id = o.operation_id AND j.status IN ('todo','doing')
+          AND j.queue_name = CASE WHEN o.kind = 'analysis' THEN 'analysis' ELSE 'admin' END
+          AND j.task_name = 'regimex.' || j.queue_name
+          AND j.args->>'operation_id' = o.operation_id::text
+    )
+"""
 
 
 def _recovery_batch(
@@ -1162,7 +1165,7 @@ class DatabaseRepository:
             parameters.extend(values)
         lock_clause = "FOR UPDATE OF o" if lock else ""
         query = f"""
-            SELECT o.document, o.operation_id, o.owner_id, o.kind, o.state, o.heartbeat_at
+            SELECT {OPERATION_COLUMNS}
             FROM regimex_operations o
             WHERE {" AND ".join(filters)}
             {lock_clause}
@@ -1439,11 +1442,14 @@ class DatabaseRepository:
                 raise ValueError("stale cutoff must not be in the future")
             batch = _recovery_batch(
                 connection,
-                "SELECT document,operation_id,owner_id,kind,state,heartbeat_at "
-                "FROM regimex_operations WHERE "
-                "state IN ('running','cancel_requested') AND heartbeat_at<=%s "
-                "AND document->'version'=%s "
-                "ORDER BY heartbeat_at,operation_id FOR UPDATE SKIP LOCKED",
+                f"""
+                SELECT {OPERATION_COLUMNS}
+                FROM regimex_operations o
+                WHERE o.state IN ('running','cancel_requested')
+                  AND o.heartbeat_at <= %s AND o.document->'version' = %s
+                ORDER BY o.heartbeat_at, o.operation_id
+                FOR UPDATE OF o SKIP LOCKED
+                """,
                 (stale_before, Jsonb(OPERATION_VERSION)),
                 limit,
             )
@@ -1506,11 +1512,14 @@ class DatabaseRepository:
                 )
             batch = _recovery_batch(
                 connection,
-                "SELECT o.document,o.operation_id,o.owner_id,o.kind,o.state,o.heartbeat_at "
-                "FROM regimex_operations o WHERE o.state='queued' "
-                "AND o.document->'version'=%s "
-                f"AND NOT {_HAS_LIVE_DELIVERY} "
-                "ORDER BY o.operation_id FOR UPDATE OF o SKIP LOCKED",
+                f"""
+                SELECT {OPERATION_COLUMNS}
+                FROM regimex_operations o
+                WHERE o.state = 'queued' AND o.document->'version' = %s
+                  AND NOT {_HAS_LIVE_DELIVERY}
+                ORDER BY o.operation_id
+                FOR UPDATE OF o SKIP LOCKED
+                """,
                 (Jsonb(OPERATION_VERSION),),
                 limit,
                 recheck_deliveries=True,
