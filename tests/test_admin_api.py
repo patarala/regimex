@@ -42,11 +42,10 @@ from regimex.application.service import AnalysisService
 from regimex.catalog_api import AutomaticReferenceRequest
 from regimex.data_catalog import content_hash
 from regimex.directions import DEFAULT_ANALYSIS_PROFILE, AnalysisConfig
-from regimex.infrastructure.admin_repository import AdminRepository
 from regimex.infrastructure.deletion_repository import DeletionRepository
 from regimex.infrastructure.s3_object_store import S3ObjectStore
 from regimex.model_registry import ArchitectureRegistry, FixedUpdatePolicy, TrainingPolicy
-from regimex.service_bootstrap import create_object_store
+from regimex.service_bootstrap import create_administration, create_object_store
 from regimex.service_contracts import Principal
 from regimex.service_settings import ServiceSettings
 from regimex.storage import json_bytes
@@ -663,15 +662,7 @@ def administrative_api(
             tmp_path / "work",
             heartbeat_seconds=0.05,
         )
-        administration = AdminRepository(database)
-        benchmark = BenchmarkService(database, administration, analysis.store, analysis.work_root)
-        admin = AdminService(
-            analysis,
-            administration,
-            settings,
-            authorize_selection=benchmark.authorize_selection,
-            authorize_final_evaluation=benchmark.authorize_final_evaluation,
-        )
+        admin, benchmark = create_administration(settings, analysis)
         token = database.create_token("fixture-administrator", "admin")
         user = database.create_token("fixture-user", "user")
         try:

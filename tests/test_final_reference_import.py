@@ -71,7 +71,7 @@ def context(tmp_path: Path, postgres: Postgres) -> Iterator[ImportContext]:
         )
         catalog = AdminRepository(repository)
         admin = AdminService(base, catalog, settings)
-        benchmark = BenchmarkService(repository, catalog, store, settings.work_root)
+        benchmark = BenchmarkService(repository, store, settings.work_root)
         exports = [item.export for item in sources()]
         value = exports[0].model_dump(mode="json", exclude={"content_sha256"})
         value["source"].update(run_id="extra-run", snapshot_id="extra-snapshot")

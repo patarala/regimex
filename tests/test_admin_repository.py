@@ -2455,6 +2455,8 @@ def test_reference_inventory_checks_sealing_before_returning_documents(
         )
     with pytest.raises(Forbidden, match="benchmark"):
         repository.list_reference_sets(principal())
+    with pytest.raises(Forbidden, match="benchmark"):
+        repository.get_reference_set(principal(), record.references.reference_set_id)
     with pytest.raises(Conflict, match="registered"):
         repository.get_reference_set(
             principal(), record.references.reference_set_id, allow_test=True

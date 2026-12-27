@@ -65,6 +65,13 @@ from regimex.storage import json_bytes
 
 if TYPE_CHECKING:
     from regimex.application.benchmark_service import BenchmarkService
+    from regimex.infrastructure.admin_repository import AdminRepository
+
+
+def catalog(service: BenchmarkService) -> AdminRepository:
+    from regimex.infrastructure.admin_repository import AdminRepository
+
+    return AdminRepository(service.database)
 
 
 def principal(owner: str = "administrator", role: str = "admin") -> Principal:
@@ -74,13 +81,12 @@ def principal(owner: str = "administrator", role: str = "admin") -> Principal:
 @pytest.fixture
 def service(tmp_path: Path, postgres: Postgres) -> Iterator[BenchmarkService]:
     from regimex.application.benchmark_service import BenchmarkService
-    from regimex.infrastructure.admin_repository import AdminRepository
 
     store = LocalObjectStore(
         tmp_path / "objects", max_object_bytes=1024**2, max_total_bytes=16 * 1024**2
     )
     with postgres.database("regimex_benchmark_test_") as database:
-        yield BenchmarkService(database, AdminRepository(database), store, tmp_path / "work")
+        yield BenchmarkService(database, store, tmp_path / "work")
 
 
 def put(service: BenchmarkService, tmp_path: Path, key: str, data: bytes) -> ObjectInfo:
@@ -185,7 +191,7 @@ def dataset(
         snapshot_ids=tuple(snapshot.snapshot_id for snapshot in snapshots),
         created_at=datetime.now(UTC),
     )
-    return service.admin_repository.add_dataset(principal(owner), record, bindings=tuple(bindings))
+    return catalog(service).add_dataset(principal(owner), record, bindings=tuple(bindings))
 
 
 def references(
@@ -241,7 +247,7 @@ def references(
         ),
         created_at=datetime.now(UTC),
     )
-    return service.admin_repository.add_reference_set(principal(dataset.owner_id), record)
+    return catalog(service).add_reference_set(principal(dataset.owner_id), record)
 
 
 def model(service: BenchmarkService, tmp_path: Path, dataset: DatasetRecord) -> ModelRecord:
@@ -366,7 +372,7 @@ def test_preparation_reviews_full_inventory_and_commits_all_changes_together(
     with pytest.raises(NotFound):
         service.prepare_selection(owner, missing_reference)
     assert service.get_registry(owner).revision == review.revision
-    assert service.admin_repository.list_datasets(owner, development_only=True) == (old,)
+    assert catalog(service).list_datasets(owner, development_only=True) == (old,)
 
     changed = service.attest(
         owner, ("benchmark-fixtures", "elsewhere"), "External sources inventoried."
@@ -502,7 +508,7 @@ def test_selection_options_are_owner_scoped_and_development_filter_precedes_pagi
         service.selection_benchmarks(principal(role="user"), development.dataset_id)
 
     dataset(service, tmp_path, "a-unregistered", 50)
-    list_datasets = service.admin_repository.list_datasets
+    list_datasets = catalog(service).list_datasets
     assert list_datasets(owner, limit=1)[0].dataset_id == "a-unregistered"
     assert list_datasets(owner, development_only=True, limit=1) == (development,)
     assert list_datasets(owner, development_only=True, limit=1, offset=1) == ()
@@ -524,7 +530,7 @@ def test_benchmark_ownership_and_default_final_reference_denial(
     with pytest.raises(Forbidden):
         service.get_registry(principal(role="user"))
     with pytest.raises(Forbidden):
-        service.admin_repository.get_reference_set(principal(), f"{final.dataset_id}-test")
+        catalog(service).get_reference_set(principal(), f"{final.dataset_id}-test")
 
 
 def test_selection_options_offer_only_benchmarks_compatible_with_current_training(
@@ -548,8 +554,8 @@ def test_selection_options_offer_only_benchmarks_compatible_with_current_trainin
         with pytest.raises(Conflict, match="incompatible direction semantics"):
             service.authorize_selection(owner, incompatible, development)
         with pytest.raises(Conflict, match="incompatible direction semantics"):
-            service.admin_repository.submit(owner, incompatible, idempotency_key="wrong-profile")
-    assert service.admin_repository.list_runs(owner, kind="training") == ()
+            catalog(service).submit(owner, incompatible, idempotency_key="wrong-profile")
+    assert catalog(service).list_runs(owner, kind="training") == ()
 
 
 @pytest.mark.parametrize(
@@ -618,17 +624,15 @@ def test_old_native_manifests_remain_readable_but_cannot_enter_new_selection(
     with monkeypatch.context() as previous:
         previous.setattr(DatasetManifest, "require_native_seed_groups", lambda self: None)
         service.start_selection(owner, "fresh")
-        original = service.admin_repository.submit(owner, request, idempotency_key="old-training")
+        original = catalog(service).submit(owner, request, idempotency_key="old-training")
     assert service.selection_benchmarks(owner, verified.dataset_id) == ()
     assert service.selection_benchmarks(owner, development.dataset_id) == ()
     with pytest.raises(Conflict, match=expected):
         service.authorize_selection(owner, training(verified), verified)
-    assert (
-        service.admin_repository.submit(owner, request, idempotency_key="old-training") == original
-    )
+    assert catalog(service).submit(owner, request, idempotency_key="old-training") == original
     with pytest.raises(Conflict, match=expected):
-        service.admin_repository.submit(owner, request, idempotency_key="new-training")
-    assert service.admin_repository.get_dataset(owner, development.dataset_id) == development
+        catalog(service).submit(owner, request, idempotency_key="new-training")
+    assert catalog(service).get_dataset(owner, development.dataset_id) == development
     assert service.get_benchmark(owner, "fresh").binding.dataset_id == final.dataset_id
 
 
@@ -669,7 +673,7 @@ def test_training_intake_and_freeze_share_a_transactional_gate(
     development, _ = reserved(service, tmp_path)
     registered = model(service, tmp_path, development)
     service.start_selection(principal(), "fresh")
-    run = service.admin_repository.submit(
+    run = catalog(service).submit(
         principal(), training(development), idempotency_key="training", request_sha256="a" * 64
     )
     with pytest.raises(Conflict, match="pending"):
@@ -677,7 +681,7 @@ def test_training_intake_and_freeze_share_a_transactional_gate(
     service.database.cancel_operation(principal(), run.run_id)
     service.freeze(principal(), "fresh", registered.model_version_id)
     with pytest.raises(Forbidden):
-        service.admin_repository.submit(
+        catalog(service).submit(
             principal(),
             training(development).model_copy(update={"model_version_id": "later"}),
             idempotency_key="later",
@@ -749,9 +753,7 @@ def test_final_evaluation_grants_reject_any_change_to_frozen_model_policy_or_dat
     service.start_selection(principal(), "fresh")
     service.freeze(principal(), "fresh", registered.model_version_id)
     service.open(principal(), "fresh")
-    final_refs = service.admin_repository.get_reference_set(
-        principal(), "final-test", allow_test=True
-    )
+    final_refs = catalog(service).get_reference_set(principal(), "final-test", allow_test=True)
     spec = EvaluationSpec(
         model_version_id=registered.model_version_id,
         dataset_id=final.dataset_id,
@@ -898,7 +900,7 @@ def test_concurrent_training_intake_and_freeze_cannot_both_succeed(
 
     def submit() -> bool:
         try:
-            service.admin_repository.submit(
+            catalog(service).submit(
                 principal(),
                 training(development),
                 idempotency_key="racing",

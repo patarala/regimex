@@ -8,8 +8,8 @@ can make their result visible. The repository never deletes stored objects.
 import hashlib
 import logging
 import re
-from collections.abc import Callable, Generator, Iterator, Sequence
-from contextlib import closing, contextmanager
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from functools import cached_property
 from pathlib import Path
@@ -18,6 +18,7 @@ from uuid import UUID, uuid4
 
 import procrastinate
 import psycopg
+from psycopg.rows import tuple_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 from pydantic import JsonValue, TypeAdapter, ValidationError
@@ -76,18 +77,6 @@ from regimex.storage import json_bytes
 
 _RESULT = TypeAdapter(dict[str, JsonValue])
 _REVISION = "0022_training_recovery"
-
-
-@contextmanager
-def stream_rows(
-    connection: psycopg.Connection[tuple[object, ...]], query: str, parameters: Sequence[object]
-) -> Iterator[Iterator[tuple[object, ...]]]:
-    with connection.cursor() as cursor:
-        # Psycopg holds its connection lock until the stream is exhausted or closed.
-        # Release it before transaction cleanup if decoding a row raises.
-        rows = cast(Generator[tuple[object, ...]], cursor.stream(query, parameters))
-        with closing(rows):
-            yield rows
 
 
 def _read_operation(document: object) -> Operation:
@@ -1235,12 +1224,13 @@ class DatabaseRepository:
         with self.connection() as connection:
             scope, parameters = analysis_scope(principal)
             # A result can occupy 16 MiB. Keep only one raw document beside the decoded page.
-            with stream_rows(
+            with read_sessions.stream_rows(
                 connection,
                 f"SELECT {_ANALYSIS_COLUMNS} {scope} "
                 "ORDER BY (o.document->>'created_at')::timestamptz DESC,"
                 "a.analysis_id DESC LIMIT %s OFFSET %s",
                 [*parameters, limit, offset],
+                row_factory=tuple_row,
             ) as rows:
                 return tuple(self._analysis_record(row) for row in rows)
 

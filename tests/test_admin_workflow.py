@@ -81,7 +81,7 @@ from regimex.service_contracts import (
 
 def benchmarks(admin: AdminService) -> BenchmarkService:
     base = admin.analysis_service
-    return BenchmarkService(base.repository, admin.repository, base.store, base.work_root)
+    return BenchmarkService(base.repository, base.store, base.work_root)
 
 
 @pytest.fixture

@@ -44,8 +44,7 @@ from regimex.data_catalog import (
     validate_reference_membership,
 )
 from regimex.directions import DEFAULT_ANALYSIS_PROFILE, TrainingProfileId
-from regimex.infrastructure import model_catalog
-from regimex.infrastructure.admin_repository import AdminRepository
+from regimex.infrastructure import catalog_records, model_catalog
 from regimex.infrastructure.benchmark_repository import BenchmarkRepository, Connection, Transition
 from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.object_store import ObjectIntegrityError, ObjectStore
@@ -89,12 +88,10 @@ class BenchmarkService:
     def __init__(
         self,
         repository: DatabaseRepository,
-        admin_repository: AdminRepository,
         store: ObjectStore,
         work_root: Path,
     ) -> None:
         self.database = repository
-        self.admin_repository = admin_repository
         self.repository = BenchmarkRepository(repository)
         self.store = store
         self.work_root = work_root
@@ -191,7 +188,7 @@ class BenchmarkService:
         with self.database.connection() as connection:
             self.repository.lock(connection)
             state = self.repository.load(connection)
-            dataset = self.admin_repository._dataset(connection, principal.owner_id, dataset_id)
+            dataset = catalog_records.get_dataset(connection, principal.owner_id, dataset_id)
             try:
                 return self._record_dataset_history(connection, state, principal, dataset)
             except ServiceError:
@@ -244,7 +241,7 @@ class BenchmarkService:
     ) -> BenchmarkRegistry:
         dataset_id = dataset.dataset_id
         require_selection_dataset(dataset.manifest)
-        references = self.admin_repository._reference(
+        references = catalog_records.get_reference(
             connection, principal.owner_id, reference_set_id, allow_test=True
         )
         if references.dataset_id != dataset_id or references.references.partition != "test":
@@ -311,7 +308,7 @@ class BenchmarkService:
         reference_set_id: str,
     ) -> BenchmarkView:
         def transition(connection: Connection, state: RegistryState) -> BenchmarkRegistry:
-            dataset = self.admin_repository._dataset(connection, principal.owner_id, dataset_id)
+            dataset = catalog_records.get_dataset(connection, principal.owner_id, dataset_id)
             return self._reserve_dataset(
                 connection, state, principal, benchmark_id, dataset, reference_set_id
             )
@@ -349,8 +346,8 @@ class BenchmarkService:
         with self.database.connection() as connection:
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             state = self.repository.load(connection)
-            development = self.admin_repository._dataset(connection, principal.owner_id, dataset_id)
-            final = self.admin_repository._dataset(connection, principal.owner_id, final_dataset_id)
+            development = catalog_records.get_dataset(connection, principal.owner_id, dataset_id)
+            final = catalog_records.get_dataset(connection, principal.owner_id, final_dataset_id)
             return TrainingInventorySummary(
                 revision=state.revision,
                 dataset_count=len(state.registry.history),
@@ -376,7 +373,7 @@ class BenchmarkService:
             )
             if prior is not None:
                 view = self.repository.view(connection, state, principal.owner_id, benchmark_id)
-                development = self.admin_repository._dataset(
+                development = catalog_records.get_dataset(
                     connection, principal.owner_id, request.dataset_id
                 )
                 if (
@@ -401,10 +398,10 @@ class BenchmarkService:
                 raise Conflict(
                     "The benchmark inventory changed. Review it again before confirming."
                 )
-            development = self.admin_repository._dataset(
+            development = catalog_records.get_dataset(
                 connection, principal.owner_id, request.dataset_id
             )
-            final = self.admin_repository._dataset(
+            final = catalog_records.get_dataset(
                 connection, principal.owner_id, request.final_dataset_id
             )
             require_selection_dataset(development.manifest)
@@ -492,7 +489,7 @@ class BenchmarkService:
                     "Frozen training-label semantics differ from the model's decoder profile."
                 )
             try:
-                record = self.admin_repository._reference(
+                record = catalog_records.get_reference(
                     connection, principal.owner_id, labels.reference_set_id
                 )
             except NotFound:
@@ -573,10 +570,10 @@ class BenchmarkService:
         with self.database.connection() as connection:
             self.repository.lock(connection)
             binding = self.repository.binding(connection, principal.owner_id, benchmark_id)
-            dataset = self.admin_repository._dataset(
+            dataset = catalog_records.get_dataset(
                 connection, principal.owner_id, binding.dataset_id
             )
-            references = self.admin_repository._reference(
+            references = catalog_records.get_reference(
                 connection, principal.owner_id, binding.reference_set_id, allow_test=True
             )
             model = model_catalog.get_model(connection, model_version_id)

@@ -1,10 +1,12 @@
 """Short PostgreSQL reads with restore checks and isolation between borrowers."""
 
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Generator, Iterator, Sequence
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from typing import cast
 
 import psycopg
+from psycopg.rows import RowFactory
 from psycopg_pool import ConnectionPool
 
 from regimex.service_contracts import ServiceError
@@ -30,6 +32,21 @@ class ReadQuery[T](Statement):
 
     def fetch(self, connection: Connection) -> T:
         return self.decode(connection.execute(self.query, self.parameters).fetchall())
+
+
+@contextmanager
+def stream_rows[T](
+    connection: Connection,
+    query: str,
+    parameters: Sequence[object],
+    *,
+    row_factory: RowFactory[T],
+) -> Iterator[Iterator[T]]:
+    with connection.cursor(row_factory=row_factory) as cursor:
+        # A partial stream holds the connection lock until its generator is closed.
+        rows = cast(Generator[T], cursor.stream(query, parameters))
+        with closing(rows):
+            yield rows
 
 
 @contextmanager

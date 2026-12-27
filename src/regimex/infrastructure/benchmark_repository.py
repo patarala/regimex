@@ -1,10 +1,11 @@
 """Serialized benchmark revisions and transaction-bound scientific access checks."""
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Literal, cast
 
 import psycopg
-from psycopg import sql
+from psycopg.rows import class_row
 
 from regimex.admin_contracts import DatasetRecord, EvaluationSpec, ReferenceSetRecord, TrainingSpec
 from regimex.benchmark_contracts import (
@@ -27,18 +28,32 @@ from regimex.benchmarks import (
 )
 from regimex.data_catalog import TRAINING_SEMANTICS
 from regimex.directions import TrainingProfileId
-from regimex.infrastructure.admin_repository import (
-    _DATASET_COLUMNS,
-    AdminRepository,
-    _dataset_record,
-)
 from regimex.infrastructure.benchmark_journal import append_registry, load_registry
-from regimex.infrastructure.database import DatabaseRepository, stream_rows
+from regimex.infrastructure.catalog_records import DatasetRow, get_dataset
+from regimex.infrastructure.database import DatabaseRepository
+from regimex.infrastructure.read_sessions import stream_rows
 from regimex.service_contracts import Conflict, Forbidden, ModelRecord, NotFound, Principal
 from regimex.storage import json_bytes
 
 Connection = psycopg.Connection[tuple[object, ...]]
 Transition = Callable[[Connection, RegistryState], BenchmarkRegistry]
+
+
+@dataclass(slots=True)
+class _BoundDataset(DatasetRow):
+    bound_owner: str
+    bound_sha256: str
+
+    def checked_dataset(self) -> DatasetRecord:
+        if self.owner_id != self.bound_owner or self.content_sha256 != self.bound_sha256:
+            raise Conflict("The dataset differs from its benchmark catalog binding.")
+        return self.verified()
+
+
+@dataclass(slots=True)
+class _Selection(_BoundDataset):
+    benchmark_id: str
+    frozen: bool
 
 
 class BenchmarkRepository:
@@ -62,24 +77,31 @@ class BenchmarkRepository:
         inventory: Literal["reserved", "history"],
     ) -> bool:
         if inventory == "reserved":
-            catalog = "regimex_benchmark_bindings"
-            digest = sql.SQL("c.document->>'dataset_sha256'")
+            bindings = """
+                SELECT dataset_id, owner_id, document->>'dataset_sha256' AS dataset_sha256
+                FROM regimex_benchmark_bindings
+            """
         else:
-            catalog = "regimex_benchmark_history_datasets"
-            digest = sql.SQL("c.dataset_sha256")
-        # A manifest can describe 10,000 snapshots. Fetch the next only after checking this one.
-        with connection.cursor(name="regimex_dataset_overlap") as rows:
+            bindings = """
+                SELECT dataset_id, owner_id, dataset_sha256
+                FROM regimex_benchmark_history_datasets
+            """
+        # Each manifest can contain 10,000 snapshots. Stop the scan at the first overlap.
+        with connection.cursor(
+            name="regimex_dataset_overlap", row_factory=class_row(_BoundDataset)
+        ) as rows:
             rows.itersize = 1
             rows.execute(
-                sql.SQL(
-                    f"SELECT {_DATASET_COLUMNS},c.owner_id,{{}} FROM {{}} c "
-                    "JOIN regimex_datasets d USING(dataset_id)"
-                ).format(digest, sql.Identifier(catalog))
+                f"""
+                WITH bindings AS ({bindings})
+                SELECT d.document::text, d.dataset_id, d.owner_id, d.content_sha256,
+                       d.split_sha256, d.generation_provenance_key,
+                       b.owner_id AS bound_owner, b.dataset_sha256 AS bound_sha256
+                FROM bindings b JOIN regimex_datasets d USING (dataset_id)
+                """
             )
             for row in rows:
-                previous = _dataset_record(row[:-2])
-                if previous.owner_id != row[-2] or previous.manifest.content_sha256 != row[-1]:
-                    raise Conflict("The dataset differs from its benchmark catalog binding.")
+                previous = row.checked_dataset()
                 if exposure_keys_overlap(keys, dataset_identity_keys(previous.manifest.members)):
                     return True
         return False
@@ -192,9 +214,7 @@ class BenchmarkRepository:
     def require_reserved_seed_groups(
         connection: Connection, view: BenchmarkView, dataset: DatasetRecord | None = None
     ) -> None:
-        dataset = dataset or AdminRepository._dataset(
-            connection, view.binding.owner_id, view.binding.dataset_id
-        )
+        dataset = dataset or get_dataset(connection, view.binding.owner_id, view.binding.dataset_id)
         if dataset.manifest.content_sha256 != view.binding.dataset_sha256:
             raise Conflict("The reserved split differs from its benchmark dataset.")
         require_selection_dataset(dataset.manifest)
@@ -243,7 +263,7 @@ class BenchmarkRepository:
             # A consistent snapshot keeps browsing from blocking a freeze. Submission
             # checks the same reservation again under the registry lock.
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            dataset = AdminRepository._dataset(connection, principal.owner_id, dataset_id)
+            dataset = get_dataset(connection, principal.owner_id, dataset_id)
             state = self.load(connection)
             if not dataset.manifest.has_modeling_groups or not self._has_development_history(
                 connection, state, principal.owner_id, dataset
@@ -260,23 +280,26 @@ class BenchmarkRepository:
                 return ()
             with stream_rows(
                 connection,
-                "SELECT b.benchmark_id,c.benchmark_id,b.document->>'dataset_sha256',"
-                f"{_DATASET_COLUMNS} "
-                "FROM regimex_benchmark_bindings b JOIN regimex_datasets d "
-                "ON d.dataset_id=b.dataset_id AND d.owner_id=b.owner_id "
-                "LEFT JOIN regimex_benchmark_choices c ON c.benchmark_id=b.benchmark_id "
-                "WHERE b.owner_id=%s AND b.benchmark_id=ANY(%s) ORDER BY b.benchmark_id",
+                """
+                SELECT b.benchmark_id, c.benchmark_id IS NOT NULL AS frozen,
+                       b.owner_id AS bound_owner, b.document->>'dataset_sha256' AS bound_sha256,
+                       d.document::text, d.dataset_id, d.owner_id, d.content_sha256,
+                       d.split_sha256, d.generation_provenance_key
+                FROM regimex_benchmark_bindings b
+                JOIN regimex_datasets d ON d.dataset_id = b.dataset_id AND d.owner_id = b.owner_id
+                LEFT JOIN regimex_benchmark_choices c ON c.benchmark_id = b.benchmark_id
+                WHERE b.owner_id = %s AND b.benchmark_id = ANY(%s)
+                ORDER BY b.benchmark_id
+                """,
                 (principal.owner_id, candidates),
+                row_factory=class_row(_Selection),
             ) as rows:
                 eligible = []
-                for benchmark_id, frozen_id, registered_digest, *dataset_row in rows:
-                    if frozen_id is not None:
+                for row in rows:
+                    if row.frozen:
                         raise Conflict("The benchmark freeze and immutable model binding disagree.")
-                    reserved = _dataset_record(tuple(dataset_row))
-                    if reserved.manifest.content_sha256 != registered_digest:
-                        raise Conflict("The reserved split differs from its benchmark dataset.")
-                    if reserved.manifest.has_modeling_groups:
-                        eligible.append(str(benchmark_id))
+                    if row.checked_dataset().manifest.has_modeling_groups:
+                        eligible.append(row.benchmark_id)
             return tuple(eligible)
 
     @classmethod

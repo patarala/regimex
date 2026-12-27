@@ -84,9 +84,7 @@ def create_administration(
     from regimex.infrastructure.admin_repository import AdminRepository
 
     repository = AdminRepository(analysis.repository)
-    benchmarks = BenchmarkService(
-        analysis.repository, repository, analysis.store, analysis.work_root
-    )
+    benchmarks = BenchmarkService(analysis.repository, analysis.store, analysis.work_root)
     administration = AdminService(
         analysis,
         repository,

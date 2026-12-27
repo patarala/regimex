@@ -45,15 +45,11 @@ from regimex.admin_contracts import (
 )
 from regimex.contracts import MAX_INPUT_BYTES
 from regimex.data_catalog import validate_reference_membership
-from regimex.directions import SAVED_DIRECTION_POLICIES
 from regimex.external_evaluations import ExternalEvaluation
 from regimex.external_latency import ExternalLatencyEvidence
 from regimex.history_contracts import DisplayNameUpdate, validate_display_name
-from regimex.infrastructure import admin_runs, model_catalog
-from regimex.infrastructure.database import (
-    DatabaseRepository,
-    stream_rows,
-)
+from regimex.infrastructure import admin_runs, catalog_records, model_catalog
+from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.evaluation_records import (
     ReportReader,
     evaluation_output,
@@ -84,7 +80,6 @@ from regimex.service_contracts import (
     NotFound,
     Principal,
     SnapshotRecord,
-    UnsupportedContract,
 )
 from regimex.storage import json_bytes
 from regimex.training_groups import MAX_TRAINING_GROUP_SIZE, TrainingGroupMember
@@ -102,56 +97,6 @@ def _group_key(group_id: UUID, position: int) -> str:
 class CatalogSnapshot(NamedTuple):
     snapshot: SnapshotRecord
     binding: CatalogBinding | None
-
-
-_DATASET_COLUMNS = (
-    "d.document,d.dataset_id,d.owner_id,d.content_sha256,d.split_sha256,d.generation_provenance_key"
-)
-_REFERENCE_COLUMNS = "document,partition,reference_set_id,owner_id,dataset_id,content_sha256"
-
-
-def _dataset_record(row: tuple[object, ...]) -> DatasetRecord:
-    record = DatasetRecord.model_validate_json(json_bytes(row[0]))
-    if (
-        record.dataset_id,
-        record.owner_id,
-        record.manifest.content_sha256,
-        record.manifest.split_manifest_sha256,
-        record.generation_provenance.key if record.generation_provenance else None,
-    ) != row[1:]:
-        raise Conflict("The stored dataset differs from its registered identity.")
-    return record
-
-
-def _reference_record(row: tuple[object, ...], *, allow_test: bool) -> ReferenceSetRecord:
-    document, partition, *identity = row
-    sealed = "Final-reference access requires the dedicated benchmark workflow."
-    if partition == "test" and not allow_test:
-        raise Forbidden(sealed)
-    if isinstance(document, dict):
-        references = document.get("references")
-        if (
-            isinstance(references, dict)
-            and references.get("partition") == "test"
-            and not allow_test
-        ):
-            raise Forbidden(sealed)
-        if (
-            isinstance(references, dict)
-            and references.get("kind") == "automatic"
-            and references.get("policy") not in SAVED_DIRECTION_POLICIES
-        ):
-            raise UnsupportedContract()
-    record = ReferenceSetRecord.model_validate_json(json_bytes(document))
-    if (
-        record.references.partition,
-        record.references.reference_set_id,
-        record.owner_id,
-        record.dataset_id,
-        record.references.content_sha256,
-    ) != (partition, *identity):
-        raise Conflict("The stored reference set differs from its registered identity.")
-    return record
 
 
 class AdminRepository:
@@ -263,21 +208,10 @@ class AdminRepository:
         with self.database.connection() as connection:
             return self._add_binding(connection, principal.owner_id, binding)
 
-    @staticmethod
-    def _dataset(connection: Connection, owner_id: str, dataset_id: str) -> DatasetRecord:
-        row = connection.execute(
-            f"SELECT {_DATASET_COLUMNS} FROM regimex_datasets d "
-            "WHERE dataset_id=%s AND owner_id=%s",
-            (dataset_id, owner_id),
-        ).fetchone()
-        if row is None:
-            raise NotFound()
-        return _dataset_record(row)
-
     def get_dataset(self, principal: Principal, dataset_id: str) -> DatasetRecord:
         self.database._admin(principal)
-        with self.database.connection() as connection:
-            return self._dataset(connection, principal.owner_id, dataset_id)
+        with self.database.read_connection() as connection:
+            return catalog_records.get_dataset(connection, principal.owner_id, dataset_id)
 
     def list_datasets(
         self,
@@ -303,26 +237,14 @@ class AdminRepository:
     ) -> Iterator[DatasetRecord]:
         self.database._admin(principal)
         self.database._page(limit, offset)
-        with (
-            self.database.connection() as connection,
-            stream_rows(
+        with self.database.connection() as connection:
+            yield from catalog_records.iter_datasets(
                 connection,
-                f"""
-                SELECT {_DATASET_COLUMNS}
-                FROM regimex_datasets d
-                WHERE d.owner_id = %s AND (NOT %s OR EXISTS (
-                    SELECT 1 FROM regimex_benchmark_history_datasets h
-                    WHERE h.dataset_id = d.dataset_id AND h.owner_id = d.owner_id
-                      AND h.dataset_sha256 = d.content_sha256
-                ))
-                ORDER BY d.dataset_id
-                LIMIT %s OFFSET %s
-                """,
-                (principal.owner_id, development_only, limit, offset),
-            ) as rows,
-        ):
-            for row in rows:
-                yield _dataset_record(row)
+                principal.owner_id,
+                development_only=development_only,
+                limit=limit,
+                offset=offset,
+            )
 
     def _add_dataset(
         self,
@@ -376,7 +298,7 @@ class AdminRepository:
                 Json(record.model_dump(mode="json")),
             ),
         )
-        existing = self._dataset(connection, record.owner_id, record.dataset_id)
+        existing = catalog_records.get_dataset(connection, record.owner_id, record.dataset_id)
         if existing.model_dump(exclude={"created_at"}) != record.model_dump(exclude={"created_at"}):
             raise Conflict("The dataset identity is immutable and has different membership.")
         for index, (snapshot_id, member) in enumerate(
@@ -406,7 +328,7 @@ class AdminRepository:
                     connection, principal.owner_id, "dataset_import", request, lock=True
                 )
                 if previous is not None:
-                    return self._dataset(connection, principal.owner_id, previous)
+                    return catalog_records.get_dataset(connection, principal.owner_id, previous)
             result = self._add_dataset(connection, record, bindings=bindings)
             if request is not None:
                 IntakeReceipts.add(
@@ -427,28 +349,15 @@ class AdminRepository:
             return (
                 None
                 if previous is None
-                else self._dataset(connection, principal.owner_id, previous)
+                else catalog_records.get_dataset(connection, principal.owner_id, previous)
             )
-
-    @staticmethod
-    def _reference(
-        connection: Connection, owner_id: str, reference_set_id: str, *, allow_test: bool = False
-    ) -> ReferenceSetRecord:
-        row = connection.execute(
-            f"SELECT {_REFERENCE_COLUMNS} FROM regimex_reference_sets "
-            "WHERE reference_set_id=%s AND owner_id=%s",
-            (reference_set_id, owner_id),
-        ).fetchone()
-        if row is None:
-            raise NotFound()
-        return _reference_record(row, allow_test=allow_test)
 
     def get_reference_set(
         self, principal: Principal, reference_set_id: str, *, allow_test: bool = False
     ) -> ReferenceSetRecord:
         self.database._admin(principal)
-        with self.database.connection() as connection:
-            return self._reference(
+        with self.database.read_connection() as connection:
+            return catalog_records.get_reference(
                 connection, principal.owner_id, reference_set_id, allow_test=allow_test
             )
 
@@ -479,27 +388,14 @@ class AdminRepository:
         self.database._admin(principal)
         self.database._page(limit, offset)
         with self.database.connection() as connection:
-            if dataset_id is not None:
-                owned = connection.execute(
-                    "SELECT 1 FROM regimex_datasets WHERE dataset_id=%s AND owner_id=%s",
-                    (dataset_id, principal.owner_id),
-                ).fetchone()
-                if owned is None:
-                    raise NotFound()
-            with stream_rows(
+            yield from catalog_records.iter_references(
                 connection,
-                f"""
-                SELECT {_REFERENCE_COLUMNS}
-                FROM regimex_reference_sets
-                WHERE owner_id = %s AND (%s::text IS NULL OR dataset_id = %s)
-                  AND (%s OR partition <> 'test')
-                ORDER BY reference_set_id
-                LIMIT %s OFFSET %s
-                """,
-                (principal.owner_id, dataset_id, dataset_id, allow_test, limit, offset),
-            ) as rows:
-                for row in rows:
-                    yield _reference_record(row, allow_test=allow_test)
+                principal.owner_id,
+                dataset_id=dataset_id,
+                allow_test=allow_test,
+                limit=limit,
+                offset=offset,
+            )
 
     def _add_reference_set(
         self,
@@ -509,7 +405,7 @@ class AdminRepository:
         reference_run_id: UUID | None = None,
     ) -> ReferenceSetRecord:
         record = ReferenceSetRecord.checked_copy(record)
-        dataset = self._dataset(connection, record.owner_id, record.dataset_id)
+        dataset = catalog_records.get_dataset(connection, record.owner_id, record.dataset_id)
         validate_reference_membership(dataset.manifest, record.references)
         self.database.lock_catalog_identity(
             connection, "reference", record.references.reference_set_id
@@ -539,7 +435,7 @@ class AdminRepository:
                 Json(record.model_dump(mode="json")),
             ),
         )
-        existing = self._reference(
+        existing = catalog_records.get_reference(
             connection, record.owner_id, record.references.reference_set_id, allow_test=True
         )
         if existing.model_dump(exclude={"created_at"}) != record.model_dump(exclude={"created_at"}):
@@ -575,7 +471,7 @@ class AdminRepository:
                     connection, principal.owner_id, "reference_import", request, lock=True
                 )
                 if previous is not None:
-                    return self._reference(connection, principal.owner_id, previous)
+                    return catalog_records.get_reference(connection, principal.owner_id, previous)
             result = self._add_reference_set(connection, record)
             if request is not None:
                 IntakeReceipts.add(
@@ -603,7 +499,9 @@ class AdminRepository:
             return (
                 None
                 if previous is None
-                else self._reference(connection, principal.owner_id, previous, allow_test=final)
+                else catalog_records.get_reference(
+                    connection, principal.owner_id, previous, allow_test=final
+                )
             )
 
     def check_final_reference_import(self, principal: Principal, dataset_id: str) -> None:
@@ -611,7 +509,7 @@ class AdminRepository:
         from regimex.infrastructure.benchmark_repository import BenchmarkRepository
 
         with self.database.connection() as connection:
-            dataset = self._dataset(connection, principal.owner_id, dataset_id)
+            dataset = catalog_records.get_dataset(connection, principal.owner_id, dataset_id)
             BenchmarkRepository.validate_final_reference_import(
                 connection, principal.owner_id, dataset
             )
@@ -636,10 +534,10 @@ class AdminRepository:
                     connection, principal.owner_id, "final_reference_import", request, lock=True
                 )
                 if previous is not None:
-                    return self._reference(
+                    return catalog_records.get_reference(
                         connection, principal.owner_id, previous, allow_test=True
                     )
-            dataset = self._dataset(connection, principal.owner_id, record.dataset_id)
+            dataset = catalog_records.get_dataset(connection, principal.owner_id, record.dataset_id)
             # A benchmark may have been reserved during upload. Recheck while
             # holding the registry lock before publishing the reference set.
             BenchmarkRepository.validate_final_reference_import(
@@ -969,7 +867,7 @@ class AdminRepository:
                 raise Conflict("Generation requires a new immutable dataset identity.")
             return None
         if isinstance(spec, ReferenceGenerationSpec):
-            self._dataset(connection, owner_id, spec.dataset_id)
+            catalog_records.get_dataset(connection, owner_id, spec.dataset_id)
             self.database.lock_catalog_identity(connection, "reference", spec.reference_set_id)
             exists = connection.execute(
                 "SELECT 1 FROM regimex_reference_sets WHERE reference_set_id=%s",
@@ -979,9 +877,13 @@ class AdminRepository:
                 raise Conflict("Generation requires a new immutable reference-set identity.")
             return None
         if isinstance(spec, TrainingSpec):
-            dataset = self._dataset(connection, owner_id, spec.dataset_id)
-            labels = self._reference(connection, owner_id, spec.labels_reference_set_id)
-            references = self._reference(connection, owner_id, spec.validation_reference_set_id)
+            dataset = catalog_records.get_dataset(connection, owner_id, spec.dataset_id)
+            labels = catalog_records.get_reference(
+                connection, owner_id, spec.labels_reference_set_id
+            )
+            references = catalog_records.get_reference(
+                connection, owner_id, spec.validation_reference_set_id
+            )
             if (
                 labels.references.partition != "train"
                 or references.references.partition != "validation"
@@ -1005,8 +907,8 @@ class AdminRepository:
             return None
         model = model_catalog.get_model(connection, spec.model_version_id, lock=True)
         if isinstance(spec, EvaluationSpec):
-            dataset = self._dataset(connection, owner_id, spec.dataset_id)
-            references = self._reference(
+            dataset = catalog_records.get_dataset(connection, owner_id, spec.dataset_id)
+            references = catalog_records.get_reference(
                 connection, owner_id, spec.reference_set_id, allow_test=spec.partition == "test"
             )
             if (
@@ -1485,8 +1387,10 @@ class AdminRepository:
         with self._active_run(run_id, token, "evaluation") as (connection, run):
             assert isinstance(run.spec, EvaluationSpec)
             model = self._validate_pinned_model(connection, run)
-            dataset = self._dataset(connection, run.operation.owner_id, run.spec.dataset_id)
-            references = self._reference(
+            dataset = catalog_records.get_dataset(
+                connection, run.operation.owner_id, run.spec.dataset_id
+            )
+            references = catalog_records.get_reference(
                 connection,
                 run.operation.owner_id,
                 run.spec.reference_set_id,

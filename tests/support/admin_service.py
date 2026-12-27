@@ -5,12 +5,11 @@ from pathlib import Path
 from pydantic import SecretStr
 
 from regimex.application.admin_service import AdminService
-from regimex.application.benchmark_service import BenchmarkService
 from regimex.application.service import AnalysisService
-from regimex.infrastructure.admin_repository import AdminRepository
 from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.object_store import LocalObjectStore
 from regimex.model_registry import ArchitectureRegistry
+from regimex.service_bootstrap import create_administration
 from regimex.service_settings import ServiceSettings
 
 
@@ -33,12 +32,5 @@ def make_admin(repository: DatabaseRepository, tmp_path: Path) -> AdminService:
         settings.work_root,
         heartbeat_seconds=0.1,
     )
-    administrative_repository = AdminRepository(repository)
-    benchmark = BenchmarkService(repository, administrative_repository, base.store, base.work_root)
-    return AdminService(
-        base,
-        administrative_repository,
-        settings,
-        authorize_selection=benchmark.authorize_selection,
-        authorize_final_evaluation=benchmark.authorize_final_evaluation,
-    )
+    administration, _ = create_administration(settings, base)
+    return administration
