@@ -496,6 +496,51 @@ def test_old_validation_duplicates_choose_the_earliest_successful_run(
     )
 
 
+@pytest.mark.parametrize("field", ["model_version_id", "dataset_id", "reference_set_id"])
+def test_evaluation_reads_reject_changed_request_identity(
+    repository: AdminRepository, field: str
+) -> None:
+    owner = principal()
+    dataset, model = trained(repository)
+    evaluation = evaluated(repository, dataset, model)
+    (training,) = repository.list_runs(owner, kind="training")
+    assert isinstance(training.spec, TrainingSpec)
+    with repository.database.connection() as connection:
+        connection.execute(
+            """
+            UPDATE regimex_admin_runs
+            SET request = (request::jsonb || %s::jsonb)::json
+            WHERE operation_id = %s
+            """,
+            (json.dumps({field: "different"}), evaluation.run_id),
+        )
+    with pytest.raises(Conflict, match="evaluation request"):
+        repository.list_runs(owner, training=training.spec)
+    with pytest.raises(Conflict, match="evaluation request"):
+        repository.get_run(owner, evaluation.run_id)
+    with pytest.raises(Conflict, match="evaluation request"):
+        repository.get_run_internal(evaluation.run_id)
+
+
+def test_evaluation_reads_require_a_registered_request(repository: AdminRepository) -> None:
+    owner = principal()
+    dataset, model = trained(repository)
+    spec = EvaluationSpec(
+        model_version_id=model.model_version_id,
+        dataset_id=dataset.dataset_id,
+        reference_set_id="references-validation",
+    )
+    run = repository.submit(owner, spec, idempotency_key="missing-request")
+    with repository.database.connection() as connection:
+        connection.execute(
+            "DELETE FROM regimex_evaluation_requests WHERE operation_id = %s", (run.run_id,)
+        )
+    with pytest.raises(Conflict, match="evaluation request"):
+        repository.list_runs(owner, kind="evaluation")
+    with pytest.raises(Conflict, match="evaluation request"):
+        repository.get_run_internal(run.run_id)
+
+
 def test_evaluation_preserves_large_per_experiment_metrics(repository: AdminRepository) -> None:
     dataset, model = trained(repository)
     metrics: dict[str, JsonValue] = {

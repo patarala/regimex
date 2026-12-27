@@ -37,11 +37,14 @@ _RUNS = """
            t.model_version_id, t.committed_model_version_id, t.dataset_id,
            t.labels_reference_set_id, t.validation_reference_set_id, t.external,
            t.display_name, COALESCE(t.name_revision, 0) AS name_revision, t.archived_at,
-           t.external_evaluations::text, t.external_latency::text, m.weights_deletion_id
+           t.external_evaluations::text, t.external_latency::text, m.weights_deletion_id,
+           e.model_version_id AS evaluation_model_version_id,
+           e.dataset_id AS evaluation_dataset_id, e.reference_set_id AS evaluation_reference_set_id
     FROM regimex_admin_runs r
     JOIN regimex_operations o ON o.operation_id = r.operation_id
     LEFT JOIN regimex_training_runs t ON t.operation_id = r.operation_id
     LEFT JOIN regimex_models m ON m.model_version_id = t.committed_model_version_id
+    LEFT JOIN regimex_evaluation_requests e ON e.operation_id = r.operation_id
 """
 
 
@@ -68,8 +71,22 @@ class _Run:
     external_evaluations: str | None
     external_latency: str | None
     weights_deletion_id: UUID | None
+    evaluation_model_version_id: str | None
+    evaluation_dataset_id: str | None
+    evaluation_reference_set_id: str | None
 
     def _verify_reservation(self, spec: AdminSpec | ImportedTrainingSpec) -> None:
+        expected_evaluation = (
+            (spec.model_version_id, spec.dataset_id, spec.reference_set_id)
+            if isinstance(spec, EvaluationSpec)
+            else (None, None, None)
+        )
+        if (
+            self.evaluation_model_version_id,
+            self.evaluation_dataset_id,
+            self.evaluation_reference_set_id,
+        ) != expected_evaluation:
+            raise Conflict("The registered evaluation request differs from the saved run.")
         if not isinstance(spec, TrainingSpec | ImportedTrainingSpec):
             if self.model_version_id is not None:
                 raise Conflict("Only training operations may own a training reservation.")
@@ -164,7 +181,6 @@ def reusable_validation(
         row = cursor.execute(
             f"""
             {_RUNS}
-            JOIN regimex_evaluation_requests e ON e.operation_id = r.operation_id
             WHERE o.owner_id = %s AND e.model_version_id = %s
               AND e.dataset_id = %s AND e.reference_set_id = %s
               AND (%s || r.request::jsonb) = %s
@@ -220,22 +236,28 @@ def group_members(
 def _validation_inputs(training: TrainingSpec | ImportedTrainingSpec) -> tuple[str, dict[str, str]]:
     # Imported fits refer to immutable input digests. Native runs pin the actual IDs.
     if isinstance(training, ImportedTrainingSpec):
-        return "d.content_sha256 = %(population)s AND rs.content_sha256 = %(references)s", {
+        identity = "d.content_sha256 = %(population)s AND rs.content_sha256 = %(references)s"
+        parameters = {
             "population": training.evidence.validation_population_sha256,
             "references": training.evidence.validation_references.content_sha256,
         }
-    return "e.dataset_id = %(dataset)s AND e.reference_set_id = %(reference_set)s", {
-        "dataset": training.dataset_id,
-        "reference_set": training.validation_reference_set_id,
-    }
-
-
-_VALIDATION_DATA = """
-    JOIN regimex_datasets d ON d.dataset_id = e.dataset_id
-    JOIN regimex_reference_sets rs ON rs.reference_set_id = e.reference_set_id
-      AND rs.owner_id = d.owner_id AND rs.dataset_id = d.dataset_id
-      AND d.owner_id = %(owner)s AND rs.partition = 'validation'
-"""
+    else:
+        identity = "d.dataset_id = %(dataset)s AND rs.reference_set_id = %(reference_set)s"
+        parameters = {
+            "dataset": training.dataset_id,
+            "reference_set": training.validation_reference_set_id,
+        }
+    return (
+        f"""
+        (e.dataset_id, e.reference_set_id) IN (
+            SELECT d.dataset_id, rs.reference_set_id
+            FROM regimex_datasets d
+            JOIN regimex_reference_sets rs USING (dataset_id, owner_id)
+            WHERE d.owner_id = %(owner)s AND rs.partition = 'validation' AND {identity}
+        )
+    """,
+        parameters,
+    )
 
 
 def saved_validation_identity(
@@ -248,7 +270,6 @@ def saved_validation_identity(
         FROM regimex_evaluation_records e
         JOIN regimex_objects obj ON obj.object_key = e.report_key
         JOIN regimex_operations o ON o.operation_id = e.run_id
-        {_VALIDATION_DATA}
         WHERE e.owner_id = %(owner)s AND e.model_version_id = %(version)s
           AND o.owner_id = e.owner_id AND o.kind = 'evaluation' AND o.state = 'succeeded'
           AND {inputs}
@@ -272,21 +293,14 @@ def _training_actions(
         ))""",
         f"""(r.kind = 'evaluation' AND r.request->>'benchmark_id' IS NULL
             AND COALESCE(r.request->>'partition', 'validation') = 'validation'
-            AND r.operation_id IN (
-                SELECT e.operation_id FROM regimex_evaluation_requests e
-                {_VALIDATION_DATA}
-                WHERE e.model_version_id = %(version)s AND {inputs}
-            ))""",
+            AND e.model_version_id = %(version)s AND {inputs})""",
     ]
     if include_final and isinstance(training, TrainingSpec) and training.benchmark_selection_id:
         parameters["benchmark"] = training.benchmark_selection_id
         actions.append(
             """(r.kind = 'evaluation' AND r.request->>'partition' = 'test'
                 AND r.request->>'benchmark_id' = %(benchmark)s
-                AND r.operation_id IN (
-                    SELECT operation_id FROM regimex_evaluation_requests
-                    WHERE model_version_id = %(version)s
-                ))"""
+                AND e.model_version_id = %(version)s)"""
         )
     return "(" + " OR ".join(actions) + ")", parameters
 
