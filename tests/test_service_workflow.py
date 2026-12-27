@@ -1133,7 +1133,7 @@ def test_actual_queue_executes_registered_baseline(
 ) -> None:
     from regimex.application.load_timings import collect_timings
     from regimex.service_logging import RedactingJSONFormatter
-    from regimex.service_worker import create_worker_app
+    from regimex.service_worker import create_analysis_worker
 
     published_model(service, tmp_path)
     owner = principal(service.repository)
@@ -1147,7 +1147,7 @@ def test_actual_queue_executes_registered_baseline(
         object_root=tmp_path / "objects",
         work_root=service.work_root,
     )
-    app = create_worker_app(settings, service)
+    app = create_analysis_worker(settings, service)
 
     async def execute() -> None:
         async with app.open_async():
@@ -1671,7 +1671,7 @@ def test_existing_tcn_import_keeps_repeat_outcomes_after_weight_deletion(
 def test_child_process_death_is_fenced_before_real_queue_redelivery(
     service: AnalysisService, tmp_path: Path
 ) -> None:
-    from regimex.service_worker import create_worker_app, recover_operations
+    from regimex.service_worker import create_analysis_worker, recover_operations
 
     published_model(service, tmp_path)
     owner = principal(service.repository)
@@ -1711,11 +1711,11 @@ def test_child_process_death_is_fenced_before_real_queue_redelivery(
         stale_seconds=3,
     )
     time.sleep(3.1)
-    app = create_worker_app(settings, service)
+    app = create_analysis_worker(settings, service)
 
     async def execute() -> None:
         async with app.open_async():
-            assert await asyncio.to_thread(recover_operations, settings, service) == 1
+            assert await asyncio.to_thread(recover_operations, settings, service.repository) == 1
             await asyncio.wait_for(
                 app.run_worker_async(
                     queues=["analysis"],

@@ -41,19 +41,18 @@ def _attestation(path: Path) -> ServicesStoppedAttestation:
 
 def _retention(settings: ServiceSettings, token_file: Path) -> tuple[RetentionService, Principal]:
     from regimex.application.retention import RetentionService
-    from regimex.infrastructure.database import DatabaseRepository
     from regimex.infrastructure.retention_repository import RetentionRepository
-    from regimex.service_bootstrap import create_object_store
+    from regimex.service_bootstrap import create_database, create_object_store
     from regimex.service_client import decode_token
 
     token = decode_token(_read_regular(token_file, 4096))
-    database = DatabaseRepository(
-        settings.database_dsn.get_secret_value(), schema=settings.database_schema
-    )
+    database = create_database(settings)
     principal = database.authenticate(token)
     database._admin(principal)
     return (
-        RetentionService(RetentionRepository(database), create_object_store(settings)),
+        RetentionService(
+            RetentionRepository(database), create_object_store(settings, database=database)
+        ),
         principal,
     )
 
@@ -119,12 +118,10 @@ def install_storage_commands(
 
         def action() -> None:
             from regimex.infrastructure.benchmark_journal import audit_registry
-            from regimex.infrastructure.database import DatabaseRepository
+            from regimex.service_bootstrap import create_database
 
             settings = ServiceSettings.from_env()
-            database = DatabaseRepository(
-                settings.database_dsn.get_secret_value(), schema=settings.database_schema
-            )
+            database = create_database(settings)
             with database.connection() as connection:
                 connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 state = audit_registry(connection)

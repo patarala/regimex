@@ -531,6 +531,10 @@ before reopening intake.
 A worker's heartbeat can remain fresh for up to `REGIMEX_STALE_SECONDS` after
 an abrupt shutdown. A busy worker can pass diagnostics while every slot is in use.
 
+The maintenance worker and `service recover` repair queues through PostgreSQL.
+Compose mounts neither the object volume nor S3 credentials in that worker.
+Use the operator container for storage checks, backups and orphan cleanup.
+
 When upgrading a cluster whose hosts had different clocks, drain the workers
 first if possible. A running attempt stamped in the future by an older worker
 becomes eligible for recovery once PostgreSQL reaches its last recorded

@@ -833,11 +833,11 @@ def test_preparation_retry_is_scoped_and_keeps_completed_stages(
     assert completed is not None and completed.operation.state == "succeeded"
     competing = ctx.client.put(resource + "/" + str(uuid4()), json=payload, headers=ctx.headers)
     assert competing.status_code == 202, competing.text
-    assert recover_operations(ctx.service.settings, ctx.analysis) == 0
+    assert recover_operations(ctx.service.settings, ctx.analysis.repository) == 0
     owner = ctx.analysis.authenticate(ctx.token)
     ctx.analysis.cancel_operation(owner, UUID(competing.json()["operation_id"]))
-    assert recover_operations(ctx.service.settings, ctx.analysis) == 1
-    assert recover_operations(ctx.service.settings, ctx.analysis) == 0
+    assert recover_operations(ctx.service.settings, ctx.analysis.repository) == 1
+    assert recover_operations(ctx.service.settings, ctx.analysis.repository) == 0
     second = ctx.client.get(path, headers=ctx.headers).json()
     assert second["stage"] == "final" and list(second["outputs"]) == ["development"]
     retry = {"operation_id": second["operation_id"]}

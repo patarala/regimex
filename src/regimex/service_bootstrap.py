@@ -13,23 +13,29 @@ if TYPE_CHECKING:
     from regimex.application.admin_service import AdminService
     from regimex.application.benchmark_service import BenchmarkService
     from regimex.application.service import AnalysisService
-    from regimex.infrastructure.admin_repository import AdminRepository
+    from regimex.infrastructure.database import DatabaseRepository
     from regimex.infrastructure.object_store import LocalObjectStore
     from regimex.infrastructure.s3_object_store import S3ObjectStore
 
 
-def create_object_store(settings: ServiceSettings) -> LocalObjectStore | S3ObjectStore:
+def create_database(settings: ServiceSettings) -> DatabaseRepository:
+    from regimex.infrastructure.database import DatabaseRepository
+
+    return DatabaseRepository(
+        settings.database_dsn.get_secret_value(), schema=settings.database_schema
+    )
+
+
+def create_object_store(
+    settings: ServiceSettings, *, database: DatabaseRepository | None = None
+) -> LocalObjectStore | S3ObjectStore:
     if settings.s3 is not None:
-        from regimex.infrastructure.database import DatabaseRepository
         from regimex.infrastructure.s3_coordination import S3Coordinator
         from regimex.infrastructure.s3_object_store import S3ObjectStore
 
-        database = DatabaseRepository(
-            settings.database_dsn.get_secret_value(), schema=settings.database_schema
-        )
         return S3ObjectStore(
             settings.s3,
-            coordinator=S3Coordinator(database),
+            coordinator=S3Coordinator(database or create_database(settings)),
             max_object_bytes=settings.max_object_bytes,
             max_total_bytes=settings.max_store_bytes,
         )
@@ -42,16 +48,16 @@ def create_object_store(settings: ServiceSettings) -> LocalObjectStore | S3Objec
     )
 
 
-def create_service(settings: ServiceSettings) -> AnalysisService:
+def create_service(
+    settings: ServiceSettings, *, database: DatabaseRepository | None = None
+) -> AnalysisService:
     from regimex.application.service import AnalysisService
-    from regimex.infrastructure.database import DatabaseRepository
     from regimex.model_registry import ArchitectureRegistry
 
+    database = database or create_database(settings)
     return AnalysisService(
-        DatabaseRepository(
-            settings.database_dsn.get_secret_value(), schema=settings.database_schema
-        ),
-        create_object_store(settings),
+        database,
+        create_object_store(settings, database=database),
         ArchitectureRegistry.discover(),
         settings.work_root,
         max_pending=settings.max_pending_per_owner,
@@ -70,36 +76,25 @@ def create_service(settings: ServiceSettings) -> AnalysisService:
     )
 
 
-def create_admin_service(
-    settings: ServiceSettings, service: AnalysisService | None = None
-) -> AdminService:
+def create_administration(
+    settings: ServiceSettings, analysis: AnalysisService
+) -> tuple[AdminService, BenchmarkService]:
     from regimex.application.admin_service import AdminService
-    from regimex.infrastructure.admin_repository import AdminRepository
-
-    analysis = service or create_service(settings)
-    repository = AdminRepository(analysis.repository)
-    benchmark = create_benchmark_service(analysis, repository)
-    return AdminService(
-        analysis,
-        repository,
-        settings,
-        authorize_selection=benchmark.authorize_selection,
-        authorize_final_evaluation=benchmark.authorize_final_evaluation,
-    )
-
-
-def create_benchmark_service(
-    analysis: AnalysisService, administration: AdminRepository | None = None
-) -> BenchmarkService:
     from regimex.application.benchmark_service import BenchmarkService
     from regimex.infrastructure.admin_repository import AdminRepository
 
-    return BenchmarkService(
-        analysis.repository,
-        administration or AdminRepository(analysis.repository),
-        analysis.store,
-        analysis.work_root,
+    repository = AdminRepository(analysis.repository)
+    benchmarks = BenchmarkService(
+        analysis.repository, repository, analysis.store, analysis.work_root
     )
+    administration = AdminService(
+        analysis,
+        repository,
+        settings,
+        authorize_selection=benchmarks.authorize_selection,
+        authorize_final_evaluation=benchmarks.authorize_final_evaluation,
+    )
+    return administration, benchmarks
 
 
 def create_app(*, settings: ServiceSettings | None = None) -> FastAPI:
@@ -115,7 +110,7 @@ def create_app(*, settings: ServiceSettings | None = None) -> FastAPI:
     if settings is None:
         settings = ServiceSettings.from_env()
     analysis = create_service(settings)
-    administration = create_admin_service(settings, analysis)
+    administration, benchmarks = create_administration(settings, analysis)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[dict[str, object]]:
@@ -137,7 +132,7 @@ def create_app(*, settings: ServiceSettings | None = None) -> FastAPI:
         http_concurrency_limit=settings.http_concurrency_limit,
         http_queue_limit=settings.http_queue_limit,
         body_timeout_seconds=settings.http_body_timeout_seconds,
-        benchmark_service=create_benchmark_service(analysis, administration.repository),
+        benchmark_service=benchmarks,
         auth_service=AuthService(AuthRepository(analysis.repository), settings.auth_policy),
         deletion_service=DeletionService(DeletionRepository(analysis.repository), analysis.store),
     )

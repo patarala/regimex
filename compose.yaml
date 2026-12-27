@@ -2,20 +2,24 @@ x-database-environment: &database-environment
   REGIMEX_DATABASE_DSN_FILE: /run/secrets/database_dsn
   REGIMEX_DATABASE_SCHEMA: ${REGIMEX_DATABASE_SCHEMA:-public}
 
-x-service-environment: &service-environment
+x-queue-environment: &queue-environment
   <<: *database-environment
+  REGIMEX_WORK_ROOT: /work
+  REGIMEX_HEARTBEAT_SECONDS:
+  REGIMEX_STALE_SECONDS:
+  REGIMEX_MAX_ADMIN_PENDING_PER_OWNER:
+
+x-service-environment: &service-environment
+  <<: *queue-environment
   REGIMEX_PUBLIC_ORIGIN: ${REGIMEX_PUBLIC_ORIGIN:-https://localhost:${REGIMEX_HTTPS_PORT:-8443}}
   REGIMEX_OBJECT_BACKEND: local
   REGIMEX_OBJECT_ROOT: /data/objects
-  REGIMEX_WORK_ROOT: /work
   # Unset values use the same validated application defaults as the CLI.
   REGIMEX_MAX_OBJECT_BYTES:
   REGIMEX_MAX_STORE_BYTES:
   REGIMEX_MAX_OWNER_STORAGE_BYTES:
   REGIMEX_MAX_INTEGRATION_STORAGE_BYTES:
   REGIMEX_CACHE_BUDGET_BYTES:
-  REGIMEX_HEARTBEAT_SECONDS:
-  REGIMEX_STALE_SECONDS:
   REGIMEX_ANALYSIS_TIME_BUDGET_SECONDS:
   REGIMEX_ANALYSIS_MEMORY_BUDGET_BYTES:
   REGIMEX_ANALYSIS_SCRATCH_BUDGET_BYTES:
@@ -27,7 +31,6 @@ x-service-environment: &service-environment
   REGIMEX_INTEGRATION_MAX_PENDING:
   REGIMEX_MAX_SUBJECTS_PER_INTEGRATION:
   REGIMEX_MAX_PENDING_PER_OWNER:
-  REGIMEX_MAX_ADMIN_PENDING_PER_OWNER:
   REGIMEX_MAX_GENERATION_EXPERIMENTS:
   REGIMEX_MAX_TRAINING_SEEDS:
   REGIMEX_MAX_TRAINING_EPOCHS:
@@ -48,9 +51,8 @@ x-service-common: &service-common
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
   networks: [backend]
-  environment: *service-environment
+  environment: *database-environment
   secrets: [database_dsn]
-  volumes: [objects:/data]
   tmpfs:
     - /tmp:rw,noexec,nosuid,nodev,size=67108864,mode=1777
     - /work:rw,nosuid,nodev,size=${REGIMEX_WORK_TMPFS_SIZE:-5g},uid=10001,gid=10001,mode=0700
@@ -63,6 +65,11 @@ x-service-common: &service-common
   logging: &local-logging
     driver: local
     options: {max-size: 10m, max-file: "5"}
+
+x-object-client: &object-client
+  <<: *service-common
+  environment: *service-environment
+  volumes: [objects:/data]
 
 services:
   postgres:
@@ -111,8 +118,6 @@ services:
     build: {context: ., target: api}
     command: [service, migrate]
     restart: "no"
-    environment: *database-environment
-    volumes: []
     depends_on:
       postgres: {condition: service_healthy}
     tmpfs:
@@ -120,7 +125,7 @@ services:
       - /work:rw,nosuid,nodev,size=67108864,uid=10001,gid=10001,mode=0700
 
   api: &api-service
-    <<: *service-common
+    <<: *object-client
     image: ${REGIMEX_API_IMAGE:-regimex-api:${REGIMEX_IMAGE_TAG:-local}}
     build: {context: ., target: api}
     environment:
@@ -153,7 +158,7 @@ services:
     ports: ["${REGIMEX_BIND_ADDRESS:-127.0.0.1}:${REGIMEX_STANDBY_PORT:-8444}:8000"]
 
   analysis-worker:
-    <<: *service-common
+    <<: *object-client
     image: ${REGIMEX_WORKER_IMAGE:-regimex-cpu:${REGIMEX_IMAGE_TAG:-local}}
     build: {context: ., target: worker}
     stop_grace_period: "${REGIMEX_ANALYSIS_STOP_SECONDS:-180}s"
@@ -167,7 +172,7 @@ services:
     mem_limit: ${REGIMEX_ANALYSIS_WORKER_MEMORY:-0}
 
   admin-worker:
-    <<: *service-common
+    <<: *object-client
     image: ${REGIMEX_WORKER_IMAGE:-regimex-cpu:${REGIMEX_IMAGE_TAG:-local}}
     build: {context: ., target: worker}
     stop_grace_period: "${REGIMEX_ADMIN_STOP_SECONDS:-3660}s"
@@ -178,6 +183,7 @@ services:
 
   maintenance-worker:
     <<: *service-common
+    environment: *queue-environment
     image: ${REGIMEX_API_IMAGE:-regimex-api:${REGIMEX_IMAGE_TAG:-local}}
     build: {context: ., target: api}
     stop_grace_period: "${REGIMEX_MAINTENANCE_STOP_SECONDS:-45}s"
@@ -191,7 +197,7 @@ services:
       timeout: 20s
 
   ops:
-    <<: *service-common
+    <<: *object-client
     profiles: [ops]
     image: ${REGIMEX_OPS_IMAGE:-regimex-ops:${REGIMEX_IMAGE_TAG:-local}}
     build: {context: ., target: ops}

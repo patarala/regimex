@@ -1103,7 +1103,6 @@ def test_lease_uses_database_time_when_api_worker_and_maintenance_clocks_differ(
 ) -> None:
     from regimex import service_worker
     from regimex.infrastructure import database
-    from regimex.service_bootstrap import create_service
 
     offset = timedelta(days=1)
 
@@ -1120,7 +1119,6 @@ def test_lease_uses_database_time_when_api_worker_and_maintenance_clocks_differ(
         object_root=tmp_path / "objects",
         work_root=tmp_path / "work",
     )
-    service = create_service(settings)
     operation_id = _submit(repository)
     offset = -timedelta(days=1)
     attempt = repository.claim_operation(operation_id)
@@ -1133,7 +1131,7 @@ def test_lease_uses_database_time_when_api_worker_and_maintenance_clocks_differ(
     assert cast(datetime, clock[0]) - beat.created_at < timedelta(minutes=1)
 
     offset = timedelta(days=2)
-    assert service_worker.recover_operations(settings, service) == 0
+    assert service_worker.recover_operations(settings, repository) == 0
     assert repository.get_operation(_principal(), operation_id) == beat
     (expired,) = repository.recover_operations(stale_after=timedelta())
     assert expired.state == "queued"
@@ -1382,7 +1380,7 @@ def test_worker_retries_a_transient_delivery_before_claim_on_database_time(
     from procrastinate import utils as queue_clock
 
     from regimex.service_bootstrap import create_service
-    from regimex.service_worker import create_worker_app
+    from regimex.service_worker import create_analysis_worker
 
     settings = ServiceSettings(
         database_dsn=SecretStr(repository._dsn),
@@ -1392,7 +1390,7 @@ def test_worker_retries_a_transient_delivery_before_claim_on_database_time(
     )
     service = create_service(settings)
     operation_id = _submit(repository)
-    app = create_worker_app(settings, service)
+    app = create_analysis_worker(settings, service)
 
     def disconnect(*_args: object, **_kwargs: object) -> None:
         raise psycopg.OperationalError("brief loss of the claim connection")
@@ -1594,7 +1592,6 @@ def test_recovery_closes_lost_maintenance_jobs_and_leaves_other_tasks_alone(
 def test_recovery_prunes_successful_ticks_and_preserves_periodic_deduplication(
     repository: DatabaseRepository, tmp_path: Path
 ) -> None:
-    from regimex.service_bootstrap import create_service
     from regimex.service_worker import recover_operations
 
     settings = ServiceSettings(
@@ -1603,7 +1600,6 @@ def test_recovery_prunes_successful_ticks_and_preserves_periodic_deduplication(
         object_root=tmp_path / "objects",
         work_root=tmp_path / "work",
     )
-    service = create_service(settings)
     defer_tick = (
         "SELECT procrastinate_defer_periodic_job_v2("
         "'maintenance',NULL,NULL,'regimex.recover',0,'',17,'{}'::jsonb)"
@@ -1623,7 +1619,7 @@ def test_recovery_prunes_successful_ticks_and_preserves_periodic_deduplication(
             "('maintenance','unrelated','succeeded'), ('analysis','regimex.analysis','succeeded'),"
             "('analysis','regimex.recover','succeeded')"
         )
-    assert recover_operations(settings, service) == 0
+    assert recover_operations(settings, repository) == 0
     with repository.connection() as connection:
         assert connection.execute(
             "SELECT id FROM procrastinate_jobs WHERE queue_name='maintenance' "
@@ -1632,7 +1628,7 @@ def test_recovery_prunes_successful_ticks_and_preserves_periodic_deduplication(
         assert connection.execute(
             "SELECT count(*) FROM procrastinate_events WHERE job_id=%s", tick
         ).fetchone() == (3,)
-    assert recover_operations(settings, service) == 0
+    assert recover_operations(settings, repository) == 0
     with repository.connection() as connection:
         assert connection.execute(
             "SELECT queue_name,task_name,status FROM procrastinate_jobs ORDER BY id"

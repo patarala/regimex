@@ -215,11 +215,11 @@ build a [report directory](usage.md#read-a-report) from matching exports and res
 ## Scaling Regimex
 
 The API accepts and serves work. Analysis workers claim jobs from the same
-PostgreSQL queue, and each runs one bounded computation at a time. Training and
-maintenance have their own workers. These process boundaries let an operator
-add analysis capacity independently and keep model imports out of the web
-process. PostgreSQL also commits the intake record and queue delivery together.
-A separate message broker would require another mechanism for that guarantee.
+PostgreSQL queue, and each runs one bounded computation at a time. Training has
+its own queue. Any worker can schedule recovery. PostgreSQL deduplicates the
+schedule and a maintenance worker repairs abandoned jobs using only the database.
+This lets an operator add analysis capacity independently. PostgreSQL also commits
+the intake record and queue delivery together.
 
 ### Add capacity on one host
 

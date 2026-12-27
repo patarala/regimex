@@ -16,7 +16,6 @@ STORE_CLIENTS = (
     "api-standby",
     "analysis-worker",
     "admin-worker",
-    "maintenance-worker",
     "ops",
 )
 
@@ -52,6 +51,9 @@ def test_effective_compose_storage(compose: list[str], s3: bool) -> None:
         REGIMEX_ADMIN_STOP_SECONDS="37",
         REGIMEX_MAINTENANCE_STOP_SECONDS="38",
         REGIMEX_API_PROCESSES="2",
+        REGIMEX_HEARTBEAT_SECONDS="9",
+        REGIMEX_STALE_SECONDS="48",
+        REGIMEX_MAX_ADMIN_PENDING_PER_OWNER="27",
         REGIMEX_HTTP_CONCURRENCY_LIMIT="6",
         REGIMEX_HTTP_QUEUE_LIMIT="12",
         REGIMEX_HTTP_CONNECTION_LIMIT="20",
@@ -132,6 +134,17 @@ def test_effective_compose_storage(compose: list[str], s3: bool) -> None:
     assert {secret["source"] for secret in migration["secrets"]} == {"database_dsn"}
     assert not migration.get("volumes")
     assert set(migration["networks"]) == {"backend"}
+
+    maintenance = services["maintenance-worker"]
+    assert maintenance["environment"]["REGIMEX_DATABASE_SCHEMA"] == "lab"
+    assert maintenance["environment"]["REGIMEX_WORK_ROOT"] == "/work"
+    assert maintenance["environment"]["REGIMEX_HEARTBEAT_SECONDS"] == "9"
+    assert maintenance["environment"]["REGIMEX_STALE_SECONDS"] == "48"
+    assert maintenance["environment"]["REGIMEX_MAX_ADMIN_PENDING_PER_OWNER"] == "27"
+    assert {secret["source"] for secret in maintenance["secrets"]} == {"database_dsn"}
+    assert not maintenance.get("volumes")
+    assert set(maintenance["networks"]) == {"backend"}
+    assert "REGIMEX_OBJECT_BACKEND" not in maintenance["environment"]
 
     for name in STORE_CLIENTS:
         service = services[name]
@@ -257,7 +270,11 @@ def test_cluster_roles_use_external_state_and_share_one_origin(compose: list[str
         settings = service["environment"]
         assert settings["PGSSLMODE"] == "verify-full"
         assert settings["PGSSLROOTCERT"] == "/run/secrets/database_ca"
-        if name != "migrate":
+        if name in {"maintenance-worker", "migrate"}:
+            assert secrets == {"database_ca", "database_dsn"}
+            assert not service.get("volumes")
+            assert "REGIMEX_OBJECT_BACKEND" not in settings
+        else:
             mounts = {v["target"]: v["source"] for v in service["volumes"]}
             assert mounts["/coordination"] == "node-staging"
             assert {"s3_ca", "s3_credentials"} <= secrets

@@ -37,10 +37,11 @@ services:
     volumes: !override [node-staging:/coordination]
     profiles: !override [training]
   maintenance-worker:
-    <<: *node
     depends_on: !reset {}
-    volumes: !override [node-staging:/coordination]
     profiles: !override [maintenance]
+    networks: !override [storage]
+    environment: *database-tls
+    secrets: [database_ca]
   ops:
     <<: *node
     depends_on: !reset {}

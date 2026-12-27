@@ -493,25 +493,75 @@ def test_token_sync_failure_keeps_a_replacement_at_the_published_path(
     assert destination.read_text() == "replacement"
 
 
-def test_training_worker_reserves_cleanup_time_inside_the_stop_budget(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("command", [["recover"], ["worker", "--queue", "maintenance"]])
+def test_queue_recovery_runs_without_object_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
 ) -> None:
     pytest.importorskip("procrastinate")
-    from contextlib import nullcontext
+    from regimex.infrastructure.database import DatabaseRepository
 
-    service = Mock()
-    runner = Mock()
-    monkeypatch.setattr("regimex.service_bootstrap.create_service", lambda _: service)
-    monkeypatch.setattr("regimex.service_bootstrap.create_admin_service", lambda *_: Mock())
-    monkeypatch.setattr("regimex.service_health.worker_health_lease", lambda *_: nullcontext())
-    monkeypatch.setattr("regimex.service_worker.create_worker_app", lambda *_, **kw: runner)
+    root = tmp_path / "objects"
+    root.write_text("unavailable")
+    work = tmp_path / "work"
+    run = Mock()
+    recover = Mock(return_value=0)
+    monkeypatch.setattr(DatabaseRepository, "readiness", lambda _: True)
+    monkeypatch.setattr("regimex.service_worker.recover_operations", recover)
+    monkeypatch.setattr("procrastinate.App.run_worker", run)
     result = CliRunner().invoke(
         app,
-        ["service", "worker", "--queue", "admin", "--stop-timeout-seconds", "120"],
-        env={"REGIMEX_DATABASE_DSN": "dbname=fixture"},
+        ["service", *command],
+        env={
+            "REGIMEX_DATABASE_DSN": "dbname=fixture",
+            "REGIMEX_WORK_ROOT": str(work),
+            "REGIMEX_OBJECT_BACKEND": "local",
+            "REGIMEX_OBJECT_ROOT": str(root),
+        },
     )
     assert result.exit_code == 0, result.output
-    assert runner.run_worker.call_args.kwargs["shutdown_graceful_timeout"] == 105
+    assert root.read_text() == "unavailable"
+    if command[0] == "recover":
+        recover.assert_called_once()
+        assert isinstance(recover.call_args.args[1], DatabaseRepository)
+        assert not work.exists()
+    else:
+        assert run.call_args.kwargs["queues"] == ["maintenance"]
+        assert (work / "worker-maintenance.lock").is_file()
+        assert not (work / "model-cache").exists()
+
+
+@pytest.mark.parametrize(
+    ("queue", "extra"), [("admin", []), ("analysis", []), ("analysis", ["--fresh-process"])]
+)
+def test_worker_registers_its_queue_and_reserves_cleanup_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, queue: str, extra: list[str]
+) -> None:
+    pytest.importorskip("procrastinate")
+    import procrastinate
+
+    from regimex.infrastructure.database import DatabaseRepository
+
+    registrations: list[str] = []
+
+    def run(worker: procrastinate.App, **options: Any) -> None:
+        assert options["shutdown_graceful_timeout"] == 105
+        assert options["queues"] == [queue]
+        registrations.extend(name for name in worker.tasks if name.startswith("regimex."))
+
+    monkeypatch.setattr(DatabaseRepository, "readiness", lambda _: True)
+    monkeypatch.setattr(procrastinate.App, "run_worker", run)
+    result = CliRunner().invoke(
+        app,
+        ["service", "worker", "--queue", queue, "--stop-timeout-seconds", "120", *extra],
+        env={
+            "REGIMEX_DATABASE_DSN": "dbname=fixture",
+            "REGIMEX_OBJECT_BACKEND": "local",
+            "REGIMEX_OBJECT_ROOT": str(tmp_path / "objects"),
+            "REGIMEX_WORK_ROOT": str(tmp_path / "work"),
+        },
+    )
+    assert result.exit_code == 0, result.output
+    assert set(registrations) == {"regimex.recover", f"regimex.{queue}"}
 
 
 def test_token_sink_cannot_append_to_an_issued_secret(tmp_path: Path) -> None:

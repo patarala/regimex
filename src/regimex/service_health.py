@@ -25,6 +25,7 @@ from regimex.contracts import StrictModel
 from regimex.diagnostic_contracts import QueueName, QueueStatus
 from regimex.infrastructure.database import DatabaseRepository
 from regimex.json_input import decode_json, parse_record
+from regimex.service_bootstrap import create_database
 from regimex.service_settings import ServiceSettings
 from regimex.storage import json_bytes, open_binary_input
 
@@ -110,9 +111,7 @@ def worker_healthy(settings: ServiceSettings, queue: QueueName) -> bool:
     """
     try:
         identity = read_worker_identity(settings, queue)
-        repository = DatabaseRepository(
-            settings.database_dsn.get_secret_value(), schema=settings.database_schema
-        )
+        repository = create_database(settings)
         if not repository.readiness():
             return False
         with repository.connection() as connection:
@@ -130,6 +129,7 @@ def worker_healthy(settings: ServiceSettings, queue: QueueName) -> bool:
 @contextmanager
 def worker_health_lease(settings: ServiceSettings, queue: QueueName) -> Iterator[None]:
     """A work directory identifies one live instance of each worker queue."""
+    settings.work_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     descriptor = os.open(
         settings.work_root / f"worker-{queue}.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600
     )

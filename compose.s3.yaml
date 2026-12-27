@@ -31,9 +31,6 @@ services:
   admin-worker:
     <<: *s3-common
     volumes: !override [s3-staging:/coordination]
-  maintenance-worker:
-    <<: *s3-common
-    volumes: !override [s3-staging:/coordination]
   ops:
     <<: *s3-common
     volumes: !override [s3-staging:/coordination, operator-output:/operator-output]

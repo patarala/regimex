@@ -11,7 +11,6 @@ import psycopg
 
 from regimex.computation_worker import ChildLimits, ComputationFailure, supervise_child
 from regimex.diagnostic_contracts import DiagnosticCheck, DiagnosticReport, QueueName
-from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.object_store import ObjectCapacityError, ObjectStore
 from regimex.model_registry import RegistryError, canonical_architecture_id
 from regimex.resource_limits import TimeBudgetExceeded
@@ -63,16 +62,14 @@ def _model_probe(settings: ServiceSettings, store: ObjectStore, model: ModelReco
 
 def diagnose(settings: ServiceSettings) -> DiagnosticReport:
     """Run bounded read probes and report safe causes instead of private driver errors."""
-    from regimex.service_bootstrap import create_object_store
+    from regimex.service_bootstrap import create_database, create_object_store
 
     checks: list[DiagnosticCheck] = []
 
     def record(name: str, status: Literal["passed", "failed", "skipped"], message: str) -> None:
         checks.append(DiagnosticCheck(name=name, status=status, message=message))
 
-    repository = DatabaseRepository(
-        settings.database_dsn.get_secret_value(), schema=settings.database_schema
-    )
+    repository = create_database(settings)
     connected = False
     writable = False
     grants: bool | None = None
@@ -128,7 +125,7 @@ def diagnose(settings: ServiceSettings) -> DiagnosticReport:
         record("intake_permissions", "failed", "The service role's grants could not be verified.")
     store: ObjectStore | None = None
     try:
-        candidate = create_object_store(settings)
+        candidate = create_object_store(settings, database=repository)
         candidate.inventory()
         store = candidate
         record("storage", "passed", "Storage configuration and bounded inventory are readable.")

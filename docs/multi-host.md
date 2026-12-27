@@ -1,10 +1,10 @@
 # Deploy on multiple application nodes
 
 Use this topology when one host has reached its worker or API capacity.
-Each node runs only its assigned roles. All nodes use the same PostgreSQL
-database and schema, private versioned S3 prefix, release and public HTTPS
-origin. The supplied Compose files configure the application nodes. Provision
-the database, bucket, DNS and load balancer separately.
+Each node runs only its assigned roles. Use one release, PostgreSQL database
+and schema across the cluster. The API, analysis, training and operator roles
+share a private versioned S3 prefix. Provision the database, bucket, DNS and
+load balancer separately.
 
 ```mermaid
 flowchart LR
@@ -14,7 +14,8 @@ flowchart LR
     a & b --> pg[(PostgreSQL: sessions, jobs, storage reservations)]
     a & b --> s3[(Versioned S3 bucket)]
     w[Analysis workers] --> pg & s3
-    t[Training and maintenance workers] --> pg & s3
+    t[Training workers] --> pg & s3
+    m[Queue maintenance] --> pg
 ```
 
 ## Prepare the nodes
@@ -29,10 +30,11 @@ flowchart LR
    Source builds use the same revision across machines.
 3. Put the application DSN in a private `database-dsn` file owned by container
    UID 10001. Use the database's certificate hostname and `sslmode=verify-full`.
-   Install its trusted root as `database-ca.crt`. Supply the S3 credential
-   profile and provider CA from the [S3 deployment guide](deployment.md#s3-profile).
-   API nodes also need a certificate and private key for the public DNS name
-   and an `api-ca.crt` for the readiness probe.
+   Install its trusted root as `database-ca.crt`. Those two files suffice for
+   maintenance-only nodes. On nodes that read or write objects, also install
+   the [S3 profile and provider CA](deployment.md#s3-profile). API nodes need a
+   certificate and private key for the public DNS name and an `api-ca.crt`
+   for the readiness probe.
 4. On each node, put the following nonsecret settings in the deployment's
    `.env` or export them in the shell. Replace the example hostnames, prefix,
    addresses and paths. Set `REGIMEX_BIND_ADDRESS` to the API node's private
@@ -49,8 +51,9 @@ REGIMEX_S3_BUCKET=regimex
 REGIMEX_S3_PREFIX=production
 ```
 
-PostgreSQL coordinates S3 writes across nodes. The overlay gives each node a
-local staging volume, scratch directory and model cache. When adding a node,
+Compose expands the nonsecret settings above on every node. Only services that
+use S3 mount its credentials and local staging volume. PostgreSQL coordinates
+writes across nodes. When adding a node,
 keep the same bucket, prefix, database, limits and service identity.
 Follow the [upgrade procedure](deployment.md#upgrade-an-existing-deployment)
 for backups and migrations. Moving from local objects requires a
@@ -70,10 +73,10 @@ docker compose run --rm migrate
 docker compose run --rm ops service storage-check
 ```
 
-On **each API node**, start the API. On a **compute node**, set its worker
-count according to its CPU and memory budget. Before starting a role, verify
-that the credentials, certificate and prefix on its node reach the versioned
-store. Substitute the local service name for `api` on worker hosts.
+Before starting each API, analysis or training node, verify access to the
+versioned store. For analysis, use profile `analysis` and service `analysis-worker`.
+For training, use `training` and `admin-worker`. Size the worker count to fit
+the node's CPU and memory budget.
 
 ```sh
 docker compose --profile api pull --policy always api
@@ -89,7 +92,7 @@ docker compose --profile training up --no-build -d --wait
 docker compose --profile maintenance up --no-build -d --wait
 ```
 
-Keep at least one maintenance worker running for abandoned jobs and cleanup.
+Keep at least one maintenance worker running to recover abandoned jobs.
 The training worker handles administrative training jobs. Add analysis workers
 without restarting either role. The existing [operator commands](deployment.md#start-the-service)
 create tokens and register the first published model. Run them on a designated

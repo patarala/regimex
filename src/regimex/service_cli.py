@@ -11,7 +11,9 @@ from uuid import UUID
 
 import typer
 
+from regimex.diagnostic_contracts import QueueName
 from regimex.integration_cli import install_integration_commands, new_token_file
+from regimex.service_bootstrap import create_database
 from regimex.service_settings import ServiceSettings
 from regimex.storage_cli import install_storage_commands
 
@@ -85,7 +87,7 @@ def health(
     component: Annotated[
         Literal["ready", "models", "worker", "database"], typer.Option()
     ] = "ready",
-    queue: Annotated[Literal["analysis", "admin", "maintenance"] | None, typer.Option()] = None,
+    queue: Annotated[QueueName | None, typer.Option()] = None,
     port: Annotated[int | None, typer.Option(min=1, max=65535)] = None,
     host: Annotated[str | None, typer.Option(help="Address of the API listener to probe.")] = None,
     ca_file: Annotated[Path | None, typer.Option(exists=True, dir_okay=False)] = None,
@@ -99,11 +101,8 @@ def health(
         if component == "database":
             if any(option is not None for option in (queue, port, host, ca_file)):
                 raise ValueError("Database health accepts no queue or HTTP settings")
-            from regimex.infrastructure.database import DatabaseRepository
 
-            healthy = DatabaseRepository(
-                settings.database_dsn.get_secret_value(), schema=settings.database_schema
-            ).readiness()
+            healthy = create_database(settings).readiness()
         elif component == "worker":
             if queue is None or any(option is not None for option in (port, host, ca_file)):
                 raise ValueError("Worker health requires a queue and accepts no HTTP settings")
@@ -135,11 +134,8 @@ def migrate() -> None:
 
     def action() -> None:
         settings = ServiceSettings.from_env()
-        from regimex.infrastructure.database import DatabaseRepository
 
-        DatabaseRepository(
-            settings.database_dsn.get_secret_value(), schema=settings.database_schema
-        ).migrate()
+        create_database(settings).migrate()
         typer.echo("Database migrations are current.")
 
     _execute(action)
@@ -156,11 +152,8 @@ def token_create(
 
     def action() -> None:
         settings = ServiceSettings.from_env()
-        from regimex.infrastructure.database import DatabaseRepository
 
-        repository = DatabaseRepository(
-            settings.database_dsn.get_secret_value(), schema=settings.database_schema
-        )
+        repository = create_database(settings)
         with new_token_file(output) as save:
             principal, _ = repository.issue_token(owner, role, source_namespace=source, save=save)
         typer.echo(f"Created {principal.role} token {principal.token_id}; saved to {output}.")
@@ -174,11 +167,8 @@ def token_revoke(token_id: Annotated[UUID, typer.Option()]) -> None:
 
     def action() -> None:
         settings = ServiceSettings.from_env()
-        from regimex.infrastructure.database import DatabaseRepository
 
-        DatabaseRepository(
-            settings.database_dsn.get_secret_value(), schema=settings.database_schema
-        ).revoke_token(token_id)
+        create_database(settings).revoke_token(token_id)
         typer.echo("Token revoked.")
 
     _execute(action)
@@ -413,7 +403,7 @@ def activate_model(
 
 @app.command("worker")
 def worker(
-    queue: Annotated[Literal["analysis", "admin", "maintenance"], typer.Option()] = "analysis",
+    queue: Annotated[QueueName, typer.Option()] = "analysis",
     fresh_process: Annotated[
         bool,
         typer.Option(
@@ -428,32 +418,12 @@ def worker(
     """Run one computation at a time, or the separate recovery scheduler."""
 
     def action() -> None:
-        from contextlib import ExitStack
-
-        from regimex.analysis_process import AnalysisProcess
-        from regimex.service_bootstrap import create_admin_service, create_service
-        from regimex.service_health import worker_health_lease
-        from regimex.service_worker import create_worker_app
+        from regimex.service_worker import worker_application
 
         if fresh_process and queue != "analysis":
             raise ValueError("--fresh-process applies to the analysis queue")
         settings = ServiceSettings.from_env()
-        service = create_service(settings)
-        if not service.repository.readiness():
-            raise ValueError("Apply service migrations before starting workers")
-        with ExitStack() as lifetime:
-            process = AnalysisProcess() if queue == "analysis" and not fresh_process else None
-            if process is not None:
-                lifetime.callback(process.close)
-            queue_app = create_worker_app(
-                settings,
-                service,
-                admin_service=create_admin_service(settings, service),
-                health_queue=queue,
-                worker_slots=1,
-                analysis_process=process,
-            )
-            lifetime.enter_context(worker_health_lease(settings, queue))
+        with worker_application(settings, queue, fresh_process=fresh_process) as queue_app:
             queue_app.run_worker(
                 queues=[queue],
                 concurrency=1,
@@ -471,12 +441,10 @@ def recover() -> None:
     """Run one recovery pass; the maintenance worker also schedules this task."""
 
     def action() -> None:
-        from regimex.service_bootstrap import create_service
         from regimex.service_worker import recover_operations
 
         settings = ServiceSettings.from_env()
-        service = create_service(settings)
-        count = recover_operations(settings, service)
+        count = recover_operations(settings, create_database(settings))
         typer.echo(f"Recovered {count} stale application operations.")
 
     _execute(action)

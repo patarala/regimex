@@ -127,7 +127,7 @@ def test_tcn_candidate_runs_through_real_persistent_queue_without_retraining(
     pytest.importorskip("alembic")
     pytest.importorskip("procrastinate")
     from regimex.infrastructure.database import DatabaseRepository
-    from regimex.service_worker import create_worker_app
+    from regimex.service_worker import create_analysis_worker
 
     data, _ = prepared_data()
     candidate = train_candidate(
@@ -169,7 +169,7 @@ def test_tcn_candidate_runs_through_real_persistent_queue_without_retraining(
         )
 
         async def drain() -> None:
-            app = create_worker_app(settings, service)
+            app = create_analysis_worker(settings, service)
             async with app.open_async():
                 await asyncio.wait_for(
                     app.run_worker_async(
