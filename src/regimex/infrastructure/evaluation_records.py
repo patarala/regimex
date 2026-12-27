@@ -11,7 +11,8 @@ from pydantic import JsonValue, ValidationError
 
 from regimex.admin_contracts import EvaluationRecord, public_evaluation_metrics
 from regimex.canonical_json import content_hash, json_bytes
-from regimex.infrastructure.database import _checked_operation
+from regimex.infrastructure.job_records import decode_operation
+from regimex.infrastructure.object_ledger import decode_object
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.operations import Operation, ResolvedModel
 from regimex.report_contracts import MAX_REPORT_BYTES
@@ -67,32 +68,27 @@ def evaluation_output(record: EvaluationRecord) -> dict[str, JsonValue]:
     }
 
 
-_RECEIPT = (
-    "obj.document,obj.object_key,obj.sha256,obj.size_bytes,obj.version_id,a.output,"
-    "o.document,o.operation_id,o.owner_id,o.kind,o.state,o.heartbeat_at"
-)
-_REPORT_SOURCE = (
-    "FROM regimex_evaluation_records e "
-    "JOIN regimex_objects obj ON obj.object_key=e.report_key "
-    "JOIN regimex_admin_runs a ON a.operation_id=e.run_id AND a.kind='evaluation' "
-    "JOIN regimex_operations o ON o.operation_id=e.run_id AND o.owner_id=e.owner_id "
-    "AND o.kind='evaluation' AND o.state='succeeded' "
-)
+_RECEIPT = """
+    obj.document, obj.object_key, obj.sha256, obj.size_bytes, obj.version_id, a.output,
+    o.document, o.operation_id, o.owner_id, o.kind, o.state, o.heartbeat_at
+"""
+_REPORT_SOURCE = """
+    FROM regimex_evaluation_records e
+    JOIN regimex_objects obj ON obj.object_key = e.report_key
+    JOIN regimex_admin_runs a ON a.operation_id = e.run_id AND a.kind = 'evaluation'
+    JOIN regimex_operations o ON o.operation_id = e.run_id AND o.owner_id = e.owner_id
+        AND o.kind = 'evaluation' AND o.state = 'succeeded'
+"""
 
 
 def _check_receipt(
     report: ObjectInfo, row: tuple[object, ...]
 ) -> tuple[Operation, dict[str, JsonValue]]:
-    document, key, digest, size, version, output, *operation_columns = row
-    try:
-        operation = _checked_operation(tuple(operation_columns))
-        registered = ObjectInfo.model_validate(document)
-    except ValidationError as exc:
-        raise Conflict("The registered evaluation receipt is malformed.") from exc
+    registered = decode_object(row[:5])
+    output = row[5]
+    operation = decode_operation(row[6:])
     if (
-        (report.key, report.sha256, report.size_bytes, report.version_id)
-        != (key, digest, size, version)
-        or report != registered
+        report != registered
         or not isinstance(output, dict)
         or output.get("report_sha256") != report.sha256
         or output.get("evaluation_run_id") != str(operation.operation_id)
@@ -108,8 +104,11 @@ def _check_receipt(
 def read_report_object(connection: Connection, owner_id: str, run_id: UUID) -> ObjectInfo:
     # A private download needs only the object receipt, even for a multi-megabyte evaluation.
     row = connection.execute(
-        f"SELECT e.document->'report',{_RECEIPT} {_REPORT_SOURCE}"
-        "WHERE e.run_id=%s AND e.owner_id=%s",
+        f"""
+        SELECT e.document->'report', {_RECEIPT}
+        {_REPORT_SOURCE}
+        WHERE e.run_id = %s AND e.owner_id = %s
+        """,
         (run_id, owner_id),
     ).fetchone()
     if row is None:
@@ -176,7 +175,12 @@ def _read_record(row: tuple[object, ...]) -> EvaluationReceipt:
 
 def read_evaluation(connection: Connection, owner_id: str, run_id: UUID) -> EvaluationReceipt:
     row = connection.execute(
-        f"SELECT {_RECORD} {_REPORT_SOURCE}WHERE e.run_id=%s AND e.owner_id=%s", (run_id, owner_id)
+        f"""
+        SELECT {_RECORD}
+        {_REPORT_SOURCE}
+        WHERE e.run_id = %s AND e.owner_id = %s
+        """,
+        (run_id, owner_id),
     ).fetchone()
     if row is None:
         raise NotFound()

@@ -21,6 +21,7 @@ from test_retention import stopped
 
 from regimex.application.retention import RetentionLimits, RetentionService
 from regimex.infrastructure.database import DatabaseRepository
+from regimex.infrastructure.object_ledger import register_object
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.infrastructure.retention_repository import RetentionRepository
 from regimex.infrastructure.s3_object_store import S3ObjectStore
@@ -44,7 +45,7 @@ def test_same_review_fence_crash_and_new_generation_contract(
     registered = objects.put("repro/old-model", upload, expected_sha256=digest(b"payload"))
     orphan = objects.put("cancelled/attempt", upload, expected_sha256=registered.sha256)
     with database.connection() as connection:
-        database._object(connection, registered)
+        register_object(connection, registered)
     identity = Principal(owner_id="operator", role="admin", token_id=uuid4())
     service = RetentionService(
         RetentionRepository(database),
@@ -63,7 +64,7 @@ def test_same_review_fence_crash_and_new_generation_contract(
     with pytest.raises(RuntimeError, match="collector death"):
         service.apply(identity, plan.plan_id, expected_sha256=plan.sha256, attestation=stopped())
     with database.connection() as connection, pytest.raises(psycopg.errors.RaiseException):
-        database._object(connection, orphan)
+        register_object(connection, orphan)
     monkeypatch.setattr(objects, "delete_version", original)
     receipt = service.apply(
         identity, plan.plan_id, expected_sha256=plan.sha256, attestation=stopped()
@@ -73,7 +74,7 @@ def test_same_review_fence_crash_and_new_generation_contract(
     replacement = objects.put(orphan.key, upload, expected_sha256=orphan.sha256)
     assert replacement.version_id != orphan.version_id
     with database.connection() as connection:
-        database._object(connection, replacement)
+        register_object(connection, replacement)
     assert objects.stat(replacement.key) == replacement
 
 

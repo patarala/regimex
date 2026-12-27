@@ -6,7 +6,6 @@ can make their result visible. The repository never deletes stored objects.
 """
 
 import hashlib
-import logging
 import os
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -33,8 +32,13 @@ from regimex.infrastructure.computed_result import ComputedResultDocument
 from regimex.infrastructure.heartbeat_connection import HeartbeatConnection
 from regimex.infrastructure.history_repository import analysis_filters, analysis_scope
 from regimex.infrastructure.history_search import search_text
+from regimex.infrastructure.job_records import (
+    decode_analysis_report,
+    decode_operation,
+    log_invalid_operation,
+)
 from regimex.infrastructure.maintenance import guard_migration, service_application_name
-from regimex.infrastructure.object_store import ObjectInfo, ObjectIntegrityError
+from regimex.infrastructure.object_ledger import register_object
 from regimex.infrastructure.postgres_schema import service_schema
 from regimex.infrastructure.snapshot_records import (
     SNAPSHOT_COLUMNS,
@@ -57,7 +61,7 @@ from regimex.operations import (
     start_attempt,
     succeed,
 )
-from regimex.report_contracts import MAX_REPORT_BYTES, SAVED_REPORT_RENDERERS, AnalysisReportRecord
+from regimex.report_contracts import MAX_REPORT_BYTES, AnalysisReportRecord
 from regimex.service_contracts import (
     AnalysisHistoryFilter,
     AnalysisRecord,
@@ -72,30 +76,10 @@ from regimex.service_contracts import (
     ServiceError,
     SnapshotRecord,
     StaleAttempt,
-    UnsupportedContract,
 )
 from regimex.storage import json_bytes
 
 _RESULT = TypeAdapter(dict[str, JsonValue])
-
-
-def _read_operation(document: object) -> Operation:
-    if isinstance(document, dict) and document.get("version") != OPERATION_VERSION:
-        raise UnsupportedContract()
-    return Operation.model_validate_json(json_bytes(document))
-
-
-def _checked_operation(row: tuple[object, ...]) -> Operation:
-    operation = _read_operation(row[0])
-    if (
-        operation.operation_id,
-        operation.owner_id,
-        operation.kind,
-        operation.state,
-        operation.heartbeat_at,
-    ) != row[1:]:
-        raise Conflict("The operation document differs from its stored identity or lease.")
-    return operation
 
 
 _HAS_LIVE_DELIVERY = (
@@ -106,14 +90,6 @@ _HAS_LIVE_DELIVERY = (
     "AND j.task_name='regimex.' || j.queue_name "
     "AND j.args->>'operation_id'=o.operation_id::text)"
 )
-
-
-def _log_invalid_operation(operation_id: UUID) -> None:
-    # Validation errors may include private data from the operation document.
-    logging.getLogger("regimex.recovery").error(
-        "Skipped an inconsistent operation during recovery",
-        extra={"action": "invalid_operation", "operation_id": str(operation_id)},
-    )
 
 
 def _recovery_batch(
@@ -145,9 +121,9 @@ def _recovery_batch(
                 rows = [row for row in rows if row[1] not in live]
             for row in rows:
                 try:
-                    operations.append(_checked_operation(row))
-                except Conflict, ValidationError:
-                    _log_invalid_operation(cast(UUID, row[1]))
+                    operations.append(decode_operation(row))
+                except Conflict:
+                    log_invalid_operation(cast(UUID, row[1]))
     return operations
 
 
@@ -155,16 +131,6 @@ _ANALYSIS_COLUMNS = (
     "a.analysis_id,a.snapshot_id,o.document,a.result,a.model_version_id,"
     "s.owner_id,o.operation_id,o.owner_id,o.kind,o.state,o.heartbeat_at"
 )
-
-
-_OBJECT_COLUMNS = "o.document, o.object_key, o.sha256, o.size_bytes, o.version_id"
-
-
-def _object_record(row: tuple[object, ...]) -> ObjectInfo:
-    info = ObjectInfo.model_validate(row[0])
-    if (info.key, info.sha256, info.size_bytes, info.version_id) != row[1:]:
-        raise Conflict("The immutable object ledger differs from its stored generation.")
-    return info
 
 
 def connection_options(dsn: str, schema: str, *, idle_transaction_seconds: int = 10) -> str:
@@ -477,39 +443,6 @@ class DatabaseRepository:
                 save(token)
         return principal, token
 
-    @staticmethod
-    def _object(connection: psycopg.Connection[tuple[object, ...]], value: ObjectInfo) -> None:
-        from regimex.infrastructure.resource_lifecycle import require_object_key
-
-        require_object_key(connection, value.key)
-        row = connection.execute(
-            """
-            INSERT INTO regimex_objects (object_key, sha256, size_bytes, version_id, document)
-            VALUES (%s, %s, %s, %s, %s)
-            ON CONFLICT (object_key) DO NOTHING
-            RETURNING document, object_key, sha256, size_bytes, version_id
-            """,
-            (
-                value.key,
-                value.sha256,
-                value.size_bytes,
-                value.version_id,
-                Jsonb(value.model_dump()),
-            ),
-        ).fetchone()
-        if row is None:
-            row = connection.execute(
-                """
-                SELECT document, object_key, sha256, size_bytes, version_id
-                FROM regimex_objects WHERE object_key = %s
-                """,
-                (value.key,),
-            ).fetchone()
-        if row is None or _object_record(row) != value:
-            raise Conflict(
-                "The immutable object key already identifies different bytes or a version."
-            )
-
     def add_snapshot(
         self, record: SnapshotRecord, *, upload_session: read_sessions.Connection | None = None
     ) -> SnapshotRecord:
@@ -564,7 +497,7 @@ class DatabaseRepository:
                 raise Conflict("The immutable object key already identifies another generation.")
             return existing
         record_owned_object(connection, record.owner_id, record.source_id, record.object)
-        self._object(connection, record.object)
+        register_object(connection, record.object)
         connection.execute(
             "INSERT INTO regimex_snapshots "
             "(snapshot_id,owner_id,source_id,run_id,source_snapshot_id,content_sha256,"
@@ -653,9 +586,9 @@ class DatabaseRepository:
     ) -> ModelRecord:
         if record.model_version_id == "active":
             raise Conflict("The active alias cannot be used as an immutable model version.")
-        self._object(connection, record.manifest)
+        register_object(connection, record.manifest)
         for member in record.members.values():
-            self._object(connection, member)
+            register_object(connection, member)
         connection.execute(
             "INSERT INTO regimex_models "
             "(model_version_id,architecture_id,bundle_sha256,manifest_key,document) "
@@ -1077,7 +1010,7 @@ class DatabaseRepository:
         record = AnalysisRecord(
             analysis_id=cast(UUID, row[0]),
             snapshot_id=cast(UUID, row[1]),
-            operation=_checked_operation((row[2], *row[6:])),
+            operation=decode_operation((row[2], *row[6:])),
             result=None if row[3] is None else _RESULT.validate_python(row[3], strict=True),
         )
         if (
@@ -1188,7 +1121,7 @@ class DatabaseRepository:
             source_snapshot_id=snapshot.source_snapshot_id,
             instrument_ids=snapshot.instrument_ids,
             step_count=snapshot.step_count,
-            operation=_checked_operation((job, job_id, owner, kind, state, heartbeat)),
+            operation=decode_operation((job, job_id, owner, kind, state, heartbeat)),
             result_available=cast(bool, has_result),
             report_available=cast(bool, has_report),
         )
@@ -1340,7 +1273,7 @@ class DatabaseRepository:
     def _operation_row(row: read_sessions.Row | None, principal: Principal | None) -> Operation:
         if row is None:
             raise NotFound()
-        operation = _checked_operation(row)
+        operation = decode_operation(row)
         if principal is not None and (
             operation.owner_id != principal.owner_id
             or (operation.kind != "analysis" and principal.role != "admin")
@@ -1487,16 +1420,7 @@ class DatabaseRepository:
         summary = self._summary_row((*row[:2], document is not None, *row[3:]))
         if document is None:
             return summary, None
-        if (
-            isinstance(document, dict)
-            and document.get("renderer_version") not in SAVED_REPORT_RENDERERS
-        ):
-            raise UnsupportedContract()
-        try:
-            report = AnalysisReportRecord.model_validate_json(json_bytes(document))
-        except ValidationError as exc:
-            raise ObjectIntegrityError("Invalid saved analysis report metadata.") from exc
-        return summary, report
+        return summary, decode_analysis_report(document)
 
     @contextmanager
     def completion_transaction(
@@ -1567,7 +1491,7 @@ class DatabaseRepository:
             from regimex.infrastructure.storage_quotas import record_owned_object
 
             record_owned_object(connection, report.owner_id, snapshot.source_id, report.object)
-            self._object(connection, report.object)
+            register_object(connection, report.object)
             connection.execute(
                 "INSERT INTO regimex_analysis_reports "
                 "(analysis_id,snapshot_id,owner_id,model_version_id,"

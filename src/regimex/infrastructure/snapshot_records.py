@@ -3,6 +3,8 @@
 from typing import cast
 from uuid import UUID
 
+from pydantic import ValidationError
+
 from regimex.infrastructure.read_sessions import Connection, Row
 from regimex.service_contracts import Conflict, NotFound, Principal, SnapshotRecord
 
@@ -13,7 +15,10 @@ SNAPSHOT_COLUMNS = """
 
 
 def decode_snapshot(row: Row) -> SnapshotRecord:
-    snapshot = SnapshotRecord.model_validate_json(cast(str, row[0]))
+    try:
+        snapshot = SnapshotRecord.model_validate_json(cast(str, row[0]))
+    except ValidationError as exc:
+        raise Conflict("The stored snapshot metadata is malformed.") from exc
     identity = (
         snapshot.snapshot_id,
         snapshot.owner_id,

@@ -19,17 +19,13 @@ from regimex.deletion_contracts import (
     DeletionReceipt,
 )
 from regimex.infrastructure.candidate_deletion import detach_candidate_weights, review_candidate
-from regimex.infrastructure.database import (
-    _OBJECT_COLUMNS,
-    DatabaseRepository,
-    _checked_operation,
-    _object_record,
-)
+from regimex.infrastructure.database import DatabaseRepository
+from regimex.infrastructure.job_records import decode_analysis_report, decode_operation
+from regimex.infrastructure.object_ledger import decode_object, registered_object
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.infrastructure.read_sessions import ReadQuery
 from regimex.infrastructure.snapshot_records import get_snapshot
 from regimex.operations import Sha256
-from regimex.report_contracts import AnalysisReportRecord
 from regimex.service_contracts import (
     CapacityExceeded,
     Conflict,
@@ -218,7 +214,7 @@ class DeletionRepository:
         snapshot = get_snapshot(connection, snapshot_id, principal=principal, lock=True)
         checked_analyses = []
         for analysis_id, *job in rows:
-            operation = _checked_operation(tuple(job))
+            operation = decode_operation(tuple(job))
             if (operation.owner_id, operation.kind, operation.resource_id) != (
                 snapshot.owner_id,
                 "analysis",
@@ -229,15 +225,19 @@ class DeletionRepository:
         analyses = tuple(checked_analyses)
         analysis_ids = [identity for identity, _ in analyses]
         object_rows = connection.execute(
-            f"SELECT {_OBJECT_COLUMNS},r.document,r.analysis_id,r.snapshot_id,r.owner_id "
-            "FROM regimex_objects o JOIN regimex_analysis_reports r "
-            "ON r.object_key=o.object_key WHERE r.analysis_id=ANY(%s)",
+            """
+            SELECT o.document, o.object_key, o.sha256, o.size_bytes, o.version_id,
+                   r.document, r.analysis_id, r.snapshot_id, r.owner_id
+            FROM regimex_analysis_reports r
+            JOIN regimex_objects o ON o.object_key = r.object_key
+            WHERE r.analysis_id = ANY(%s)
+            """,
             (analysis_ids,),
         )
         objects = {}
         for row in object_rows:
-            info = _object_record(row[:5])
-            report = AnalysisReportRecord.model_validate_json(json_bytes(row[5]))
+            info = decode_object(row[:5])
+            report = decode_analysis_report(row[5])
             if (report.analysis_id, report.snapshot_id, report.owner_id) != row[6:] or (
                 report.object,
                 report.snapshot_id,
@@ -246,11 +246,7 @@ class DeletionRepository:
                 raise Conflict("A report differs from the generation selected for deletion.")
             objects[info.key] = info
         if kind == "experiment":
-            stored = connection.execute(
-                f"SELECT {_OBJECT_COLUMNS} FROM regimex_objects o WHERE object_key=%s",
-                (snapshot.object.key,),
-            ).fetchone()
-            if stored is None or _object_record(stored) != snapshot.object:
+            if registered_object(connection, snapshot.object.key) != snapshot.object:
                 raise Conflict("The snapshot differs from the generation selected for deletion.")
             objects[snapshot.object.key] = snapshot.object
         if len(objects) > MAX_DELETION_ITEMS:

@@ -32,7 +32,7 @@ from regimex.deletion_contracts import DeletionKind, DeletionReceipt
 from regimex.history_contracts import WorkspaceLimits
 from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.deletion_repository import DeletionRepository
-from regimex.infrastructure.object_store import ObjectInfo
+from regimex.infrastructure.object_store import ObjectInfo, ObjectIntegrityError
 from regimex.infrastructure.storage_quotas import release_absent_reservations
 from regimex.model_registry import ArchitectureRegistry
 from regimex.operations import OperationFailure
@@ -769,7 +769,10 @@ def test_deletion_review_uses_database_clock_on_different_hosts(
     assert deleter.apply(owner, first.plan_id, expected_sha256=first.sha256).state == "completed"
 
 
-@pytest.mark.parametrize("disagreement", ["snapshot", "operation", "report", "object"])
+@pytest.mark.parametrize(
+    "disagreement",
+    ["snapshot", "operation", "report", "object", "malformed_operation", "malformed_report"],
+)
 def test_deletion_review_checks_the_registered_generations_before_tombstoning(
     database: DatabaseRepository, tmp_path: Path, disagreement: str
 ) -> None:
@@ -792,6 +795,18 @@ def test_deletion_review_checks_the_registered_generations_before_tombstoning(
                 "WHERE operation_id=%s",
                 (Jsonb(str(uuid4())), analysis),
             )
+        elif disagreement == "malformed_operation":
+            connection.execute(
+                "UPDATE regimex_operations SET document=document - 'created_at' "
+                "WHERE operation_id=%s",
+                (analysis,),
+            )
+        elif disagreement == "malformed_report":
+            connection.execute(
+                "UPDATE regimex_analysis_reports SET document=document #- '{object,version_id}' "
+                "WHERE analysis_id=%s",
+                (analysis,),
+            )
         elif disagreement == "report":
             connection.execute("ALTER TABLE regimex_analysis_reports DISABLE TRIGGER USER")
             connection.execute(
@@ -805,6 +820,7 @@ def test_deletion_review_checks_the_registered_generations_before_tombstoning(
                 "UPDATE regimex_objects SET size_bytes=size_bytes+1 WHERE object_key=%s",
                 (report_object.key,),
             )
-    with pytest.raises(Conflict):
+    error = ObjectIntegrityError if disagreement == "malformed_report" else Conflict
+    with pytest.raises(error):
         deletion(value).preview(owner, "experiment", snapshot.snapshot_id)
     assert value.store.stat(report_object.key) == report_object

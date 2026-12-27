@@ -48,6 +48,7 @@ from regimex.exports import ExportPayloadV2, ExportV2, seal_export
 from regimex.infrastructure import postgres_archive, recovery_database, recovery_evidence
 from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.maintenance import Connection
+from regimex.infrastructure.object_ledger import register_object
 from regimex.infrastructure.object_store import (
     LocalObjectStore,
     ObjectInfo,
@@ -329,7 +330,7 @@ def test_restore_object_larger_than_compose_tmpfs(
         file.truncate(size)
     weights = source_store.put("models/large/weights", payload, expected_sha256=digest(payload))
     with minimal.source.connection() as connection:
-        minimal.source._object(connection, weights)
+        register_object(connection, weights)
     directory = tmp_path / "large-backup"
     saved = recovery.backup_service(
         SecretStr(minimal.source._dsn),

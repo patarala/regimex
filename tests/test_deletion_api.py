@@ -97,6 +97,33 @@ def test_deletion_is_opt_in_and_bound_to_owner_source_and_run(
     )
 
 
+@pytest.mark.parametrize("damaged", ["snapshot", "object"])
+def test_malformed_metadata_blocks_deletion_without_disclosing_the_object(
+    context: IntegrationContext, client: TestClient, damaged: str
+) -> None:
+    snapshot_id = upload(context)
+    info = context.database.get_snapshot_internal(snapshot_id).object
+    path = f"{PREFIX}/experiments/{snapshot_id}/deletion-preview"
+    deleter = key(context, ("delete",))
+    with context.database.connection() as connection:
+        if damaged == "snapshot":
+            connection.execute(
+                "UPDATE regimex_snapshots SET document=document - 'object' WHERE snapshot_id=%s",
+                (snapshot_id,),
+            )
+        else:
+            connection.execute(
+                "UPDATE regimex_objects SET document=document - 'version_id' WHERE object_key=%s",
+                (info.key,),
+            )
+    assert client.post(path, headers=context.headers("bob", token=deleter)).status_code == 404
+    response = client.post(path, headers=context.headers(token=deleter))
+    assert response.status_code == 409
+    assert response.headers["cache-control"] == "private, no-store"
+    assert info.key not in response.text and info.version_id not in response.text
+    assert context.service.store.stat(info.key) == info
+
+
 def test_failed_physical_cleanup_remains_charged_and_can_resume_after_reopening(
     context: IntegrationContext,
     client: TestClient,

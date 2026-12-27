@@ -29,6 +29,7 @@ from regimex.infrastructure.maintenance import (
     maintenance_lock,
     quiescent_transaction,
 )
+from regimex.infrastructure.object_ledger import register_object
 from regimex.infrastructure.object_store import LocalObjectStore, ObjectInfo
 from regimex.infrastructure.retention_repository import RetentionRepository
 from regimex.model_registry import InferenceRuntime
@@ -103,7 +104,7 @@ def upload(
     info = context.store.put(key, path, expected_sha256=hashlib.sha256(data).hexdigest())
     if register:
         with context.repository.database.connection() as connection:
-            context.repository.database._object(connection, info)
+            register_object(connection, info)
     return info
 
 
@@ -200,13 +201,13 @@ def test_stale_writer_cannot_register_deleted_version_but_new_generation_can(
             context.principal, plan.plan_id, expected_sha256=plan.sha256, attestation=stopped()
         )
         with pytest.raises(psycopg.Error) as failure:
-            database._object(stale, orphan)
+            register_object(stale, orphan)
         assert failure.value.sqlstate in {"P0001", "40001"}
         stale.rollback()
     fresh = upload(context, orphan.key)
     assert fresh.version_id != orphan.version_id
     with database.connection() as connection:
-        database._object(connection, fresh)
+        register_object(connection, fresh)
     assert context.store.stat(fresh.key) == fresh
     with (
         database.connection() as connection,
@@ -214,7 +215,7 @@ def test_stale_writer_cannot_register_deleted_version_but_new_generation_can(
     ):
         # The trigger runs even when ON CONFLICT would find a newer registered
         # generation at this key and otherwise discard the stale INSERT.
-        database._object(connection, orphan)
+        register_object(connection, orphan)
 
 
 @pytest.mark.parametrize("response", ["acknowledged", "missing", "old_receipt"])
@@ -293,7 +294,7 @@ def test_crash_after_physical_deletion_keeps_fence_and_resumes_audit(
         context.repository.database.connection() as connection,
         pytest.raises(psycopg.errors.RaiseException, match="fenced"),
     ):
-        context.repository.database._object(connection, orphan)
+        register_object(connection, orphan)
     monkeypatch.setattr(context.store, "delete_version", actual_delete)
     receipt = context.service.apply(
         context.principal, plan.plan_id, expected_sha256=plan.sha256, attestation=stopped()
@@ -306,7 +307,7 @@ def test_candidate_registered_after_review_aborts_before_any_deletion(context: C
     second = upload(context, "orphan/second")
     plan = context.service.plan(context.principal, attestation=stopped())
     with context.repository.database.connection() as connection:
-        context.repository.database._object(connection, second)
+        register_object(connection, second)
     with pytest.raises(Conflict, match="became registered"):
         context.service.apply(
             context.principal, plan.plan_id, expected_sha256=plan.sha256, attestation=stopped()
@@ -415,7 +416,7 @@ service.apply(principal, UUID(os.environ['REGIMEX_GC_TEST_PLAN']),
         context.repository.database.connection() as connection,
         pytest.raises(psycopg.errors.RaiseException, match="fenced"),
     ):
-        context.repository.database._object(connection, orphan)
+        register_object(connection, orphan)
     receipt = context.service.apply(
         context.principal, plan.plan_id, expected_sha256=plan.sha256, attestation=stopped()
     )
@@ -595,7 +596,7 @@ def test_shared_table_locks_block_resource_commits(context: Context) -> None:
         with database.connection() as connection:
             connection.execute("SET LOCAL lock_timeout='100ms'")
             try:
-                database._object(connection, orphan)
+                register_object(connection, orphan)
             except psycopg.errors.LockNotAvailable as exc:
                 return exc.sqlstate
         return None
@@ -610,7 +611,7 @@ def test_shared_table_locks_block_resource_commits(context: Context) -> None:
         ):
             assert pool.submit(writer).result(timeout=5) == "55P03"
     with database.connection() as connection:
-        database._object(connection, orphan)
+        register_object(connection, orphan)
 
 
 def test_queued_operation_and_open_service_session_prevent_cleanup(context: Context) -> None:
@@ -676,7 +677,7 @@ def test_initial_schema_registers_object_claims_and_preserves_them_on_migrate(
             ).fetchone()
             == identity
         )
-        database._object(connection, info)
+        register_object(connection, info)
     assert context.store.stat(info.key) == info
 
 

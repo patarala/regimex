@@ -6,8 +6,8 @@ from uuid import UUID
 import psycopg
 
 from regimex.deletion_contracts import DeletionBlocker
-from regimex.infrastructure.database import _OBJECT_COLUMNS, _object_record
 from regimex.infrastructure.model_catalog import MODEL_COLUMNS, decode_model
+from regimex.infrastructure.object_ledger import decode_object
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.infrastructure.training_metrics import verified_metrics
 from regimex.service_contracts import Conflict, NotFound
@@ -47,11 +47,15 @@ def review_candidate(
         raise Conflict("The selected weights no longer match a unique registered model member.")
     path = paths[0]
     stored = connection.execute(
-        f"SELECT {_OBJECT_COLUMNS} FROM regimex_model_members mm JOIN regimex_objects o "
-        "USING(object_key) WHERE mm.model_version_id=%s AND mm.member_path=%s",
+        """
+        SELECT o.document, o.object_key, o.sha256, o.size_bytes, o.version_id
+        FROM regimex_model_members mm
+        JOIN regimex_objects o USING (object_key)
+        WHERE mm.model_version_id = %s AND mm.member_path = %s
+        """,
         (identity, path),
     ).fetchone()
-    if stored is None or _object_record(stored) != weight:
+    if stored is None or decode_object(stored) != weight:
         raise Conflict("The weight generation differs from its registered model member.")
     row = connection.execute(
         "SELECT "

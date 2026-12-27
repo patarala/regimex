@@ -16,8 +16,8 @@ from regimex.admin_contracts import (
 from regimex.contracts import Identifier
 from regimex.infrastructure import admin_runs
 from regimex.infrastructure.admin_repository import AdminRepository, Connection
-from regimex.infrastructure.database import _checked_operation, _log_invalid_operation
 from regimex.infrastructure.intake_repository import IntakeRequest
+from regimex.infrastructure.job_records import decode_operation, log_invalid_operation
 from regimex.operations import OPERATION_VERSION, LaunchSource, Operation
 from regimex.preparation import (
     STAGES,
@@ -191,7 +191,7 @@ class PreparationRepository:
             owner,
             *columns,
         ) = row
-        operation = _checked_operation((document, *columns))
+        operation = decode_operation((document, *columns))
         if (
             operation.owner_id != owner
             or operation.kind != _stage_kind(stage)
@@ -396,7 +396,7 @@ class PreparationRepository:
                     run = admin_runs.get(connection, operation_id, owner_id=owner)
                     change = _next_stage(row, run)
                 except Conflict, ValidationError:
-                    _log_invalid_operation(operation_id)
+                    log_invalid_operation(operation_id)
                     continue
                 self._apply_stage(connection, run.operation, change)
                 recovered += 1

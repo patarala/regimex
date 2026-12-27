@@ -62,6 +62,7 @@ from regimex.infrastructure.history_search import (
     training_identifiers,
 )
 from regimex.infrastructure.intake_repository import IntakeReceipts, IntakeRequest
+from regimex.infrastructure.object_ledger import register_object
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.infrastructure.snapshot_records import SNAPSHOT_COLUMNS, decode_snapshot
 from regimex.infrastructure.training_checkpoints import TrainingCheckpoints, active_training_attempt
@@ -284,7 +285,7 @@ class AdminRepository:
             ):
                 raise Conflict("Dataset membership differs from an admitted immutable snapshot.")
         if record.generation_provenance is not None:
-            self.database._object(connection, record.generation_provenance)
+            register_object(connection, record.generation_provenance)
         connection.execute(
             "INSERT INTO regimex_datasets (dataset_id,owner_id,content_sha256,split_sha256,"
             "generation_provenance_key,document) VALUES (%s,%s,%s,%s,%s,%s) "
@@ -421,7 +422,7 @@ class AdminRepository:
         for annotation in record.annotations:
             if annotation.object.size_bytes > MAX_INPUT_BYTES:
                 raise CapacityExceeded("Annotation content exceeds its object size bound.")
-            self.database._object(connection, annotation.object)
+            register_object(connection, annotation.object)
         connection.execute(
             "INSERT INTO regimex_reference_sets (reference_set_id,owner_id,dataset_id,partition,"
             "content_sha256,document) VALUES (%s,%s,%s,%s,%s,%s) "
@@ -1421,7 +1422,7 @@ class AdminRepository:
                 raise Conflict(
                     "Evaluation output differs from its fixed model, dataset or reference identity."
                 )
-            self.database._object(connection, evaluation.report)
+            register_object(connection, evaluation.report)
             connection.execute(
                 "INSERT INTO regimex_evaluation_records (run_id,owner_id,model_version_id,"
                 "dataset_id,reference_set_id,report_key,document) "

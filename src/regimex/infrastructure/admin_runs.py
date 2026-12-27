@@ -22,8 +22,8 @@ from regimex.admin_contracts import (
 )
 from regimex.external_evaluations import ExternalEvaluation
 from regimex.external_latency import ExternalLatencyEvidence
-from regimex.infrastructure.database import _checked_operation
 from regimex.infrastructure.history_search import matching_architectures, search_query
+from regimex.infrastructure.job_records import decode_operation
 from regimex.infrastructure.read_sessions import Connection
 from regimex.service_contracts import Conflict, NotFound
 from regimex.storage import json_bytes
@@ -125,7 +125,7 @@ class _Run:
             raise Conflict("The training reservation differs from the saved run.")
 
     def record(self) -> AdminRunRecord:
-        operation = _checked_operation(
+        operation = decode_operation(
             (
                 self.document,
                 self.run_id,
