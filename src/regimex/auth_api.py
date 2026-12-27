@@ -55,6 +55,10 @@ def _clear(response: Response, service: AuthService) -> None:
     )
 
 
+def _session_response(view: SessionView) -> Response:
+    return Response(view.model_dump_json(), media_type="application/json", headers=_PRIVATE)
+
+
 def _error(error: ServiceError) -> JSONResponse:
     return error_response(error.status_code, error.code, error.message, headers=_PRIVATE)
 
@@ -110,7 +114,7 @@ def install_session_routes(
             )
         except ServiceError as error:
             return _error(error)
-        response = JSONResponse(issued.view.model_dump(mode="json"), headers=_PRIVATE)
+        response = _session_response(issued.view)
         response.set_cookie(
             key=service.cookie_name,
             value=issued.cookie_value.get_secret_value(),
@@ -158,7 +162,7 @@ def install_session_routes(
                 workspace=panels,
                 workspace_retry_after_seconds=retry_after,
             )
-        return JSONResponse(view.model_dump(mode="json"), headers=_PRIVATE)
+        return _session_response(view)
 
     @app.delete("/api/v1/session", status_code=204)
     def logout(request: Request) -> Response:
