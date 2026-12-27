@@ -1,7 +1,9 @@
 """Verify the offline archive against the service schema and rotate object generations."""
 
 import hashlib
+from collections.abc import Iterator
 from copy import deepcopy
+from dataclasses import dataclass, field
 from itertools import batched
 from uuid import uuid4
 
@@ -11,16 +13,10 @@ from pydantic import JsonValue, TypeAdapter
 
 from regimex.admin_contracts import DatasetRecord, EvaluationRecord, ReferenceSetRecord
 from regimex.contracts import StrictModel
-from regimex.infrastructure.maintenance import (
-    Connection,
-)
+from regimex.infrastructure.maintenance import Connection
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.infrastructure.postgres_schema import has_revision
-from regimex.recovery_contracts import (
-    RecoveryLimits,
-    TableEvidence,
-    check_deadline,
-)
+from regimex.recovery_contracts import RecoveryLimits, TableEvidence, check_deadline
 from regimex.report_contracts import AnalysisReportRecord
 from regimex.service_contracts import Conflict, ModelRecord, SnapshotRecord
 from regimex.storage import json_bytes
@@ -34,6 +30,34 @@ _VERSION_FIELDS: dict[str, tuple[str, type[StrictModel]]] = {
     "regimex_evaluation_records": ("run_id", EvaluationRecord),
     "regimex_analysis_reports": ("analysis_id", AnalysisReportRecord),
 }
+_MEMBER_TABLES = {
+    "regimex_models": "regimex_model_members",
+    "regimex_datasets": "regimex_dataset_members",
+    "regimex_reference_sets": "regimex_reference_objects",
+}
+
+
+@dataclass(slots=True)
+class _RowDigests:
+    limit: int
+    deadline: float
+    hashes: list[bytes] = field(default_factory=list)
+
+    def add(self, row: dict[str, JsonValue]) -> None:
+        check_deadline(self.deadline)
+        if len(self.hashes) >= self.limit:
+            raise ValueError("A database table exceeds its recovery row limit.")
+        self.hashes.append(hashlib.sha256(json_bytes(row)).digest())
+
+    def evidence(self) -> TableEvidence:
+        # Each batch is 256 KiB of SHA-256 digests, independent of document sizes.
+        check_deadline(self.deadline)
+        self.hashes.sort()
+        checksum = hashlib.sha256()
+        for start in range(0, len(self.hashes), 8192):
+            check_deadline(self.deadline)
+            checksum.update(b"".join(self.hashes[start : start + 8192]))
+        return TableEvidence(rows=len(self.hashes), portable_sha256=checksum.hexdigest())
 
 
 def _json_object(value: object) -> dict[str, JsonValue]:
@@ -128,8 +152,37 @@ def _indexed_fields(record: StrictModel) -> dict[str, str | None]:
     raise TypeError("Unknown versioned recovery record.")
 
 
+def _member_rows(record: StrictModel) -> Iterator[dict[str, JsonValue]]:
+    """Reconstruct the rows written alongside each catalog document."""
+    if isinstance(record, ModelRecord):
+        for path, info in record.members.items():
+            yield {
+                "model_version_id": record.model_version_id,
+                "member_path": path,
+                "object_key": info.key,
+            }
+    elif isinstance(record, DatasetRecord):
+        pairs = zip(record.snapshot_ids, record.manifest.members, strict=True)
+        for position, (snapshot_id, member) in enumerate(pairs):
+            yield {
+                "dataset_id": record.dataset_id,
+                "position": position,
+                "snapshot_id": str(snapshot_id),
+                "partition": member.partition,
+            }
+    elif isinstance(record, ReferenceSetRecord):
+        for position, annotation in enumerate(record.annotations):
+            yield {
+                "reference_set_id": record.references.reference_set_id,
+                "position": position,
+                "source_namespace": annotation.source_namespace,
+                "source_snapshot_id": annotation.snapshot_id,
+                "object_key": annotation.object.key,
+            }
+
+
 def _verified_document(
-    table: str, row: dict[str, JsonValue], *, preserve_fields: bool
+    table: str, row: dict[str, JsonValue], members: _RowDigests, *, preserve_fields: bool
 ) -> dict[str, JsonValue]:
     document = _object(row["document"])
     model = _VERSION_FIELDS[table][1]
@@ -137,6 +190,8 @@ def _verified_document(
     for column, value in _indexed_fields(record).items():
         if column not in row or row[column] != value:
             raise ValueError(f"{table}.{column} differs from its stored document.")
+    for member in _member_rows(record):
+        members.add(member)
     # Older manifests hashed the validated record including its default fields.
     if not preserve_fields:
         return _json_object(record.model_dump(mode="json"))
@@ -219,6 +274,7 @@ def _portable_row(
     row: dict[str, JsonValue],
     portable: dict[str, ObjectInfo],
     old: dict[str, ObjectInfo],
+    members: _RowDigests,
     *,
     preserve_fields: bool,
 ) -> dict[str, JsonValue]:
@@ -236,7 +292,7 @@ def _portable_row(
     elif table in _VERSION_FIELDS:
         row["document"] = _rewrite_document(
             table,
-            _verified_document(table, row, preserve_fields=preserve_fields),
+            _verified_document(table, row, members, preserve_fields=preserve_fields),
             portable,
             old,
         )
@@ -245,17 +301,6 @@ def _portable_row(
         # the source ID separately when verifying the database copy.
         row = {"singleton": row["singleton"], "physical_identity": "portable"}
     return row
-
-
-def _table_checksum(hashes: list[bytes], deadline: float) -> TableEvidence:
-    # Each batch is 256 KiB of SHA-256 digests, independent of document sizes.
-    check_deadline(deadline)
-    hashes.sort()
-    checksum = hashlib.sha256()
-    for start in range(0, len(hashes), 8192):
-        check_deadline(deadline)
-        checksum.update(b"".join(hashes[start : start + 8192]))
-    return TableEvidence(rows=len(hashes), portable_sha256=checksum.hexdigest())
 
 
 def table_evidence(
@@ -277,6 +322,7 @@ def table_evidence(
         for key, value in old.items()
     }
     evidence = {}
+    expected_members = {}
     if not has_revision(connection, expected_revision):
         raise ValueError("Database archive revision differs from its recovery manifest.")
     if connection.execute(
@@ -299,7 +345,8 @@ def table_evidence(
                 rows=1, portable_sha256=hashlib.sha256(row_digest).hexdigest()
             )
             continue
-        hashes: list[bytes] = []
+        rows = _RowDigests(limits.max_rows_per_table, deadline)
+        members = _RowDigests(limits.max_rows_per_table, deadline)
         with connection.cursor(name="backup_rows_" + uuid4().hex) as cursor:
             # A saved analysis can be 16 MiB. The default 100-row fetch would
             # otherwise defeat bounded backup memory on a populated service.
@@ -319,13 +366,18 @@ def table_evidence(
                     if row["state"] != "registered":
                         raise ValueError("Restoration created an unexpected version claim.")
                     continue
-                if len(hashes) >= limits.max_rows_per_table:
-                    raise ValueError("A database table exceeds its recovery row limit.")
                 normalized = _portable_row(
-                    table, row, portable, old, preserve_fields=preserve_fields
+                    table, row, portable, old, members, preserve_fields=preserve_fields
                 )
-                hashes.append(hashlib.sha256(json_bytes(normalized)).digest())
-        evidence[table] = _table_checksum(hashes, deadline)
+                rows.add(normalized)
+        evidence[table] = rows.evidence()
+        if table in _MEMBER_TABLES:
+            expected_members[_MEMBER_TABLES[table]] = members.evidence()
+    # Compare both sides after the scan so neither table order nor missing rows
+    # can hide an inconsistent binding. Only one table's member digests stay live.
+    for table, expected in expected_members.items():
+        if evidence.get(table) != expected:
+            raise ValueError(f"{table} differs from its stored documents.")
     return evidence
 
 
