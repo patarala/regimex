@@ -34,8 +34,10 @@ For model accuracy see the [evaluation protocol](quality.md).
 The first visits arrive over 1.5 seconds. Each user's window starts at their
 scheduled arrival and includes a cold open of the Analyses page. k6 fetches
 the HTML, CSS and JavaScript dependency graph with up to six simultaneous
-connections per user. It requests gzip, checks the SHA-256 digests after
-decompression and restores the session with `GET /session?include=workspace`.
+connections per user. It includes the HTML and HTTP module preload hints in
+the first batch and downloads each module once. It requests gzip, checks the
+SHA-256 digests after decompression and restores the session with
+`GET /session?include=workspace`.
 The response must preserve the owner, CSRF token and expiry and contain the
 expected experiments, models, storage usage and pending deletions. Users then
 read history and status, download results and wait 1.5

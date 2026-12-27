@@ -26,8 +26,8 @@ function checked(response, name, mime) {
   assetRequests.add(1);
 }
 
-// Load static imports by dependency level. A real navigation loads the Analyses
-// entry after restoring the session, while Training and Connections stay lazy.
+// Load static imports by dependency level, including any section the browser
+// already requested through a preload hint.
 function fetchGraph(origin, user, roots, loaded) {
   let pending = roots;
   while (pending.length) {
@@ -57,7 +57,11 @@ export function openShell(origin, user, restoreSession) {
   checked(page, "index.html", "text/html");
   const document = page.html();
   const roots = [];
-  for (const [selector, attribute] of [["script[src]", "src"], ['link[rel="stylesheet"]', "href"]]) {
+  for (const [selector, attribute] of [
+    ["script[src]", "src"],
+    ['link[rel="stylesheet"]', "href"],
+    ['link[rel="modulepreload"]', "href"],
+  ]) {
     document.find(selector).each((_index, element) => {
       const path = element.getAttribute(attribute);
       const asset = /^\/assets\/([\w-]+\.(?:js|css))$/.exec(path);
@@ -66,6 +70,11 @@ export function openShell(origin, user, restoreSession) {
     });
   }
   if (!roots.includes("app.js")) fail("Missing workspace entry module");
+  if (page.headers.Link) {
+    if (page.headers.Link !== "</assets/analysis-workspace.js>; rel=modulepreload")
+      fail("Unexpected workspace preload");
+    roots.push("analysis-workspace.js");
+  }
   const loaded = new Set();
   fetchGraph(origin, user, roots, loaded);
   const panels = restoreSession();

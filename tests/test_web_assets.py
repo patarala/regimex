@@ -57,6 +57,7 @@ def test_packaged_browser_assets_are_available_without_authentication() -> None:
         page = client.get("/")
         assert page.status_code == 200
         assert 'src="/assets/app.js"' in page.text
+        assert 'rel="modulepreload" href="/assets/ui.js"' in page.text
         for name, resource in assets.items():
             response = client.get("/assets/" + name)
             assert response.status_code == 200, f"Browser asset is unavailable: {name}"
@@ -282,6 +283,33 @@ def test_only_direct_browser_resources_are_public(
     with TestClient(app) as client:
         for resource in package.iterdir():
             assert client.get(f"/assets/{resource.name}").status_code == 404, resource.name
+
+
+def test_workspace_hint_depends_only_on_the_route_and_presence_of_a_session_cookie() -> None:
+    app = FastAPI()
+    install_web_routes(app, session_cookie="test_session")
+    with TestClient(app) as client:
+        client.cookies.set("unrelated", "value")
+        home = client.get("/")
+        assert "link" not in home.headers
+        assert "Cookie" in home.headers["vary"]
+        client.cookies.set("test_session", "unverified")
+        for path, module in (
+            ("/?analysis=any", "analysis-workspace.js"),
+            ("/connections", "integrations.js"),
+            ("/training/groups/00000000-0000-0000-0000-000000000001", "training.js"),
+        ):
+            page = client.get(path)
+            assert page.headers["link"] == f"</assets/{module}>; rel=modulepreload"
+            assert page.headers["cache-control"] == "no-store"
+            assert page.headers["vary"] == home.headers["vary"]
+            assert page.content == home.content
+            assert client.head(path).headers["link"] == page.headers["link"]
+        assert "link" not in client.get("/assets/ui.js").headers
+        assert "link" not in client.get("/training/missing").headers
+        refused = client.get("/", headers={"Accept-Encoding": "*;q=0"})
+        assert refused.status_code == 406
+        assert "link" not in refused.headers
 
 
 def test_workspace_deep_links_serve_the_app_shell_only_on_known_routes() -> None:

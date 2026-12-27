@@ -150,7 +150,7 @@ def create_app(
     )
     # Starlette matches routes in declaration order. A cold browser requests
     # many modules before making its first authenticated API call.
-    install_web_routes(app)
+    install_web_routes(app, session_cookie=auth_service.cookie_name if auth_service else None)
     app.add_middleware(BoundedJSONBody, timeout_seconds=body_timeout_seconds)
     app.add_middleware(RequestAdmission, limit=http_concurrency_limit, queue_limit=http_queue_limit)
 

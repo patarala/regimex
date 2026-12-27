@@ -105,6 +105,9 @@ def test_workspace_without_deletion_routes_keeps_receipts_private(
             "/api/v1/session", headers={"Origin": origin}, json={"token": api.tokens["alice"]}
         )
         assert login.status_code == 200
+        assert (
+            browser.get("/").headers["link"] == "</assets/analysis-workspace.js>; rel=modulepreload"
+        )
         assert browser.get("/api/v1/session?include=workspace").json() == {
             **login.json(),
             "workspace": partial,

@@ -122,6 +122,37 @@ def test_workspace_navigation_identifies_the_current_page(
         page.close()
 
 
+def test_returning_visitor_fetches_the_destination_module_during_session_restore(
+    browser: Any, live_workspace: LiveWorkspace
+) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    origin = live_workspace.origin
+    page = browser.new_page()
+    page.context.add_cookies([{"name": "test_session", "value": "test", "url": origin}])
+    pending: list[Any] = []
+
+    def hold_until_both_requests_arrive(route: Any) -> None:
+        pending.append(route)
+        if len(pending) == 2:
+            for request in pending:
+                request.continue_()
+
+    page.route("**/api/v1/session", hold_until_both_requests_arrive)
+    page.route("**/assets/training.js", hold_until_both_requests_arrive)
+    try:
+        page.goto(origin + "/training/new", wait_until="domcontentloaded")
+        expect(page.get_by_role("heading", name="New training run")).to_be_visible()
+        scripts = page.evaluate(
+            """() => performance.getEntriesByType("resource")
+                .map(entry => new URL(entry.name).pathname)"""
+        )
+        assert scripts.count("/assets/training.js") == scripts.count("/assets/ui.js") == 1
+        assert "/assets/analysis-workspace.js" not in scripts
+        assert "/assets/integrations.js" not in scripts
+    finally:
+        page.close()
+
+
 def test_new_run_link_keeps_the_view_and_supports_native_tabs(
     browser: Any, live_workspace: LiveWorkspace
 ) -> None:

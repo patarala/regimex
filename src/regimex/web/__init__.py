@@ -37,17 +37,17 @@ _ASSET_NAME = re.compile(r"[a-z][a-z0-9_-]*\.(js|css)")
 _MEDIA_TYPES = {"js": "text/javascript", "css": "text/css"}
 _ASSET_CACHE_SIZE = 64
 _PLOT_LOCK = Lock()
-_WORKSPACE_ROUTES = (
-    "/",
-    "/training",
-    "/training/new",
-    "/training/compare",
-    "/training/groups/{group_id:uuid}",
-    "/training/{run_id:uuid}",
-    "/connections",
-    "/connections/{integration_id:uuid}",
-)
-_WORKSPACE_PATHS = tuple(compile_path(path)[0] for path in _WORKSPACE_ROUTES)
+_WORKSPACE_MODULES = {
+    "/": "analysis-workspace.js",
+    "/training": "training.js",
+    "/training/new": "training.js",
+    "/training/compare": "training.js",
+    "/training/groups/{group_id:uuid}": "training.js",
+    "/training/{run_id:uuid}": "training.js",
+    "/connections": "integrations.js",
+    "/connections/{integration_id:uuid}": "integrations.js",
+}
+_WORKSPACE_PATHS = tuple(compile_path(path)[0] for path in _WORKSPACE_MODULES)
 
 
 def is_workspace_page(path: str) -> bool:
@@ -121,7 +121,7 @@ class _PublicFileRoute(Route):
         await super().handle(scope, receive, send)
 
 
-def install_web_routes(app: FastAPI) -> None:
+def install_web_routes(app: FastAPI, *, session_cookie: str | None = None) -> None:
     # Concurrent cold starts request the same modules. Share only the in-flight
     # lookup. A later request still sees a file replaced during deployment.
     pending: dict[str, asyncio.Task[BrowserAsset]] = {}
@@ -188,13 +188,21 @@ def install_web_routes(app: FastAPI) -> None:
         )
 
     async def standalone(request: Request) -> Response:
-        return await resource(request, "index.html", "text/html", "no-store")
+        page = await resource(request, "index.html", "text/html", "no-store")
+        if session_cookie and page.status_code in (200, 304):
+            page.headers.add_vary_header("Cookie")
+            # This hint fetches public code while the API verifies the session.
+            # Leave first-time visitors on the smaller sign-in page.
+            if request.cookies.get(session_cookie):
+                module = _WORKSPACE_MODULES[request.scope["route"].path]
+                page.headers["Link"] = f"</assets/{module}>; rel=modulepreload"
+        return page
 
     pages = {
         "/assets/{name}": asset,
         "/examples/mixed-market.json": mixed_market_example,
         "/assets/plotly/{digest}.js": report_plotting_script,
-        **dict.fromkeys(_WORKSPACE_ROUTES, standalone),
+        **dict.fromkeys(_WORKSPACE_MODULES, standalone),
     }
     for path, endpoint in pages.items():
         app.router.routes.append(

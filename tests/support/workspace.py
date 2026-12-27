@@ -410,7 +410,7 @@ def live_workspace() -> Iterator[LiveWorkspace]:
     from regimex.web import install_web_routes
 
     app = FastAPI()
-    install_web_routes(app)
+    install_web_routes(app, session_cookie="test_session")
 
     @app.get("/api/v1/{path:path}")
     async def read(request: Request, path: str) -> JSONResponse:

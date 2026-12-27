@@ -493,7 +493,8 @@ async function workspaceFixture(duration = 45, reload = false) {
     snapshot: id(i, 0), analysis: id(i, 1), operation: id(i, 2),
   }));
   const assets = {
-    "index.html": '<script src="/assets/app.js"></script><link rel="stylesheet" href="/assets/app.css">',
+    "index.html": '<script src="/assets/app.js"></script><link rel="stylesheet" href="/assets/app.css">' +
+      '<link rel="modulepreload" href="/assets/ui.js">',
     "app.js": 'import {$, view} from "./ui.js";\nconst training = () => import("./training.js");',
     "app.css": "body {}",
     "ui.js": 'export {\n  $, view\n} from "./views.js";\nexport * from "./colors.js";',
@@ -513,7 +514,7 @@ async function workspaceFixture(duration = 45, reload = false) {
     REGIMEX_LOAD_EXPECTED_BUNDLE_SHA256: digest, REGIMEX_LOAD_EXPECTED_POLICY_SHA256: digest,
   }, "load_workspace.js", { sessions, input, digests });
   const model = { model_version_id: "fixture-model", bundle_sha256: digest, inference_policy_sha256: digest };
-  const files = [];
+  const files = [], batches = [];
   let user = sessions[0], newlySubmitted, submitted, now, mutate = () => {};
   clock.now = () => now;
   clock.advance = ms => { now += ms; };
@@ -564,15 +565,24 @@ async function workspaceFixture(duration = 45, reload = false) {
     assert.equal(url, "http://127.0.0.1:8001/");
     return {
       ...file("index.html"),
-      html: () => ({ find: selector => ({ each: visit => visit(0, {
-        getAttribute: () => selector.startsWith("script") ? "/assets/app.js" : "/assets/app.css",
-      }) }) }),
+      html: () => ({ find: selector => ({ each: visit => {
+        const name = {
+          "script[src]": "app.js",
+          'link[rel="stylesheet"]': "app.css",
+          'link[rel="modulepreload"]': "ui.js",
+        }[selector];
+        assert.ok(name, selector);
+        visit(0, { getAttribute: () => "/assets/" + name });
+      } }) }),
     };
   };
-  http.batch = requests => requests.map(({ url, params }) => {
-    assert.equal(params.headers["Accept-Encoding"], "gzip");
-    return file(url.split("/").pop());
-  });
+  http.batch = requests => {
+    batches.push(Array.from(requests, request => request.url.split("/").pop()));
+    return requests.map(({ url, params }) => {
+      assert.equal(params.headers["Accept-Encoding"], "gzip");
+      return file(url.split("/").pop());
+    });
+  };
   http.request = (method, url, body, options) => {
     assert.equal(options.headers.Cookie, user.cookie);
     const name = options.tags.name;
@@ -631,8 +641,28 @@ async function workspaceFixture(duration = 45, reload = false) {
     client.default(reference);
     return now - (1500 + index * 15);
   }
-  return { client, clock, metrics, files, run, logs };
+  return { client, clock, metrics, files, batches, run, logs };
 }
+
+test("the initial batch includes both module hints and imports reuse them", async () => {
+  const { batches, run } = await workspaceFixture();
+  run(0, (name, response) => {
+    if (name === "index.html") response.headers.Link = "</assets/analysis-workspace.js>; rel=modulepreload";
+  });
+  assert.deepEqual(batches, [
+    ["app.js", "app.css", "ui.js", "analysis-workspace.js"],
+    ["views.js", "colors.js", "plotly-cache.js"],
+  ]);
+});
+
+test("without an HTTP preload the section loads after the initial batch", async () => {
+  const { batches, run } = await workspaceFixture();
+  run(0);
+  assert.deepEqual(batches, [
+    ["app.js", "app.css", "ui.js"], ["views.js", "colors.js"],
+    ["analysis-workspace.js"], ["plotly-cache.js"],
+  ]);
+});
 
 test("the first signed-in user signals one API reload after a third of the visit window", async () => {
   const { run, clock, logs } = await workspaceFixture(30, true);
@@ -684,6 +714,7 @@ test("inconsistent status, history, result and preview responses cannot complete
   for (const [target, change, reason] of [
     ["ui.js", file => { file.body = "wrong bytes"; }, /unexpected ui.js/],
     ["app.js", file => { delete file.headers["Content-Encoding"]; }, /Expected gzip/],
+    ["index.html", file => { file.headers.Link = "</assets/training.js>; rel=modulepreload"; }, /Unexpected workspace preload/],
     ["ui.js", file => { file.headers["Content-Length"] = "0"; }, /transfer size/],
     ["submit", (_, response) => { response.status = 503; }, /HTTP 503/],
     ["status", value => { value.report_available = false; }, /outputs disagree/],
