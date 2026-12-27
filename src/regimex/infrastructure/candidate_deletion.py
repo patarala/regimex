@@ -6,7 +6,8 @@ from uuid import UUID
 import psycopg
 
 from regimex.deletion_contracts import DeletionBlocker
-from regimex.infrastructure.database import _OBJECT_COLUMNS, _model_record, _object_record
+from regimex.infrastructure.database import _OBJECT_COLUMNS, _object_record
+from regimex.infrastructure.model_catalog import MODEL_COLUMNS, decode_model
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.infrastructure.training_metrics import verified_metrics
 from regimex.service_contracts import Conflict, NotFound
@@ -21,12 +22,15 @@ def review_candidate(
     # pinning a candidate. After this exclusive lock, reference checks see
     # every earlier pin, including requests from another owner.
     row = connection.execute(
-        "SELECT m.weights_deletion_id,metrics.document,m.document,m.model_version_id,"
-        "m.architecture_id,m.bundle_sha256,m.manifest_key "
-        "FROM regimex_training_runs t JOIN regimex_operations o USING(operation_id) "
-        "JOIN regimex_models m ON m.model_version_id=t.committed_model_version_id "
-        "LEFT JOIN regimex_training_metrics metrics USING(operation_id) "
-        "WHERE t.operation_id=%s AND o.owner_id=%s AND o.state='succeeded' FOR UPDATE OF m",
+        f"""
+        SELECT m.weights_deletion_id, metrics.document, {MODEL_COLUMNS}
+        FROM regimex_training_runs t
+        JOIN regimex_operations o USING (operation_id)
+        JOIN regimex_models m ON m.model_version_id = t.committed_model_version_id
+        LEFT JOIN regimex_training_metrics metrics USING (operation_id)
+        WHERE t.operation_id = %s AND o.owner_id = %s AND o.state = 'succeeded'
+        FOR UPDATE OF m
+        """,
         (run_id, owner_id),
     ).fetchone()
     if row is None:
@@ -35,7 +39,7 @@ def review_candidate(
         raise Conflict("These weights already have a deletion receipt.")
     if row[1] is None:
         raise Conflict("Save the training history before removing its weights.")
-    model = _model_record(row[2:])
+    model = decode_model(row[2:])
     identity = model.model_version_id
     verified_metrics(row[1], identity)
     paths = [path for path, info in model.members.items() if info == weight]

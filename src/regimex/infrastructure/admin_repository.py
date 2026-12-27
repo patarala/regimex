@@ -49,6 +49,7 @@ from regimex.directions import SAVED_DIRECTION_POLICIES
 from regimex.external_evaluations import ExternalEvaluation
 from regimex.external_latency import ExternalLatencyEvidence
 from regimex.history_contracts import DisplayNameUpdate, validate_display_name
+from regimex.infrastructure import model_catalog
 from regimex.infrastructure.database import (
     _SNAPSHOT_COLUMNS,
     DatabaseRepository,
@@ -1146,7 +1147,7 @@ class AdminRepository:
             )
             self._require_new_model(connection, spec.model_version_id)
             return None
-        model = self.database._model(connection, spec.model_version_id, lock=True)
+        model = model_catalog.get_model(connection, spec.model_version_id, lock=True)
         if isinstance(spec, EvaluationSpec):
             dataset = self._dataset(connection, owner_id, spec.dataset_id)
             references = self._reference(
@@ -1790,7 +1791,7 @@ class AdminRepository:
             # The same registration may finish on another host during object upload.
             # Keep its verified object generations and immutable inference policy.
             try:
-                registered = self.database._model(connection, model.model_version_id, lock=True)
+                registered = model_catalog.get_model(connection, model.model_version_id, lock=True)
             except NotFound:
                 self.database._require_unreserved_version(connection, model.model_version_id)
                 registered = self.database._register_model(connection, model)

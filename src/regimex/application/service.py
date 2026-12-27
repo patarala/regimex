@@ -727,7 +727,7 @@ class AnalysisService:
         )
 
     def get_model(self, principal: Principal, model_version_id: str) -> ModelRecord:
-        return self.repository.get_model_for_principal(principal, model_version_id)
+        return self.repository.get_visible_model(principal, model_version_id)
 
     def model_catalog(
         self, principal: Principal, *, limit: int, offset: int, published_only: bool

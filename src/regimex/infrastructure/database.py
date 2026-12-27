@@ -24,6 +24,7 @@ from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from regimex.access_contracts import new_access_token
 from regimex.contracts import MAX_INPUT_BYTES
+from regimex.infrastructure import model_catalog as models
 from regimex.infrastructure import read_sessions
 from regimex.infrastructure.attempt_history import retire_progress
 from regimex.infrastructure.computed_result import ComputedResultDocument
@@ -163,13 +164,13 @@ _ANALYSIS_COLUMNS = (
 
 
 _SNAPSHOT_COLUMNS = (
-    "s.document,s.snapshot_id,s.owner_id,s.source_id,s.run_id,s.source_snapshot_id,"
+    "s.document::text,s.snapshot_id,s.owner_id,s.source_id,s.run_id,s.source_snapshot_id,"
     "s.content_sha256,s.object_key"
 )
 
 
 def _snapshot_record(row: tuple[object, ...]) -> SnapshotRecord:
-    snapshot = SnapshotRecord.model_validate_json(json_bytes(row[0]))
+    snapshot = SnapshotRecord.model_validate_json(cast(str, row[0]))
     identity = (
         snapshot.snapshot_id,
         snapshot.owner_id,
@@ -184,20 +185,6 @@ def _snapshot_record(row: tuple[object, ...]) -> SnapshotRecord:
     return snapshot
 
 
-def _model_record(row: tuple[object, ...]) -> ModelRecord:
-    model = ModelRecord.model_validate_json(json_bytes(row[0]))
-    if (
-        model.model_version_id,
-        model.architecture_id,
-        model.bundle_sha256,
-        model.manifest.key,
-    ) != row[1:]:
-        raise Conflict("The model document differs from its registered identity.")
-    if model.inference_runtime.policy_sha256 != model.inference_policy_sha256:
-        raise Conflict("The stored inference runtime differs from its policy digest.")
-    return model
-
-
 _OBJECT_COLUMNS = "o.document,o.object_key,o.sha256,o.size_bytes,o.version_id"
 
 
@@ -206,27 +193,6 @@ def _object_record(row: tuple[object, ...]) -> ObjectInfo:
     if (info.key, info.sha256, info.size_bytes, info.version_id) != row[1:]:
         raise Conflict("The immutable object ledger differs from its stored generation.")
     return info
-
-
-_MODEL_SELECT = (
-    "SELECT m.document,m.model_version_id,m.architecture_id,m.bundle_sha256,m.manifest_key "
-    "FROM regimex_models m "
-)
-
-
-def _visible_models(*, published_only: bool, active_only: bool = False) -> str:
-    query = _MODEL_SELECT
-    if active_only:
-        query += (
-            "JOIN regimex_deployment d ON d.singleton AND d.model_version_id=m.model_version_id "
-        )
-    query += "WHERE m.weights_deletion_id IS NULL"
-    if published_only:
-        query += (
-            " AND EXISTS (SELECT 1 FROM regimex_publication_audit p "
-            "WHERE p.model_version_id=m.model_version_id)"
-        )
-    return query
 
 
 def _schema_name(schema: str) -> str:
@@ -448,7 +414,7 @@ class DatabaseRepository:
                 if revision != (_REVISION,) or queue_schema != (self._queue_schema_sha256,):
                     return False
                 if require_model:
-                    self._model(connection, "active")
+                    models.get_model(connection, "active")
                 return True
         except psycopg.Error, ServiceError, ValidationError:
             return False
@@ -733,7 +699,7 @@ class DatabaseRepository:
         self._admin(principal)
         with self.connection() as connection:
             try:
-                return self._model(connection, model_version_id)
+                return models.get_model(connection, model_version_id)
             except NotFound:
                 # A pending or discarded candidate still owns its version ID.
                 # Reject it before an import uploads another copy of the bundle.
@@ -760,7 +726,7 @@ class DatabaseRepository:
                 Jsonb(record.model_dump(mode="json")),
             ),
         )
-        existing = self._model(connection, record.model_version_id)
+        existing = models.get_model(connection, record.model_version_id)
         if existing.model_dump(exclude={"created_at"}) != record.model_dump(exclude={"created_at"}):
             raise Conflict("The model version is immutable and already has other metadata.")
         for path, member in record.members.items():
@@ -771,34 +737,9 @@ class DatabaseRepository:
             )
         return existing
 
-    @staticmethod
-    def _model(
-        connection: psycopg.Connection[tuple[object, ...]],
-        model_version_id: str,
-        *,
-        lock: bool = False,
-    ) -> ModelRecord:
-        if model_version_id == "active":
-            row = connection.execute(
-                _MODEL_SELECT + "JOIN regimex_deployment d "
-                "ON m.model_version_id=d.model_version_id WHERE d.singleton "
-                "AND m.weights_deletion_id IS NULL" + (" FOR SHARE OF m" if lock else "")
-            ).fetchone()
-        else:
-            row = connection.execute(
-                _MODEL_SELECT + "WHERE model_version_id=%s "
-                "AND weights_deletion_id IS NULL" + (" FOR SHARE" if lock else ""),
-                (model_version_id,),
-            ).fetchone()
-        if row is None:
-            raise NotFound(
-                "No registered model matches the requested version or active deployment."
-            )
-        return _model_record(row)
-
     def get_model(self, model_version_id: str) -> ModelRecord:
         with self.read_connection(single_statement=True) as connection:
-            return self._model(connection, model_version_id)
+            return models.get_model(connection, model_version_id)
 
     def get_active_model(self) -> ModelRecord | None:
         try:
@@ -815,16 +756,14 @@ class DatabaseRepository:
         published_only: bool = False,
     ) -> tuple[ModelRecord, ...]:
         self._page(limit, offset)
-        query = _visible_models(published_only=published_only or principal.role != "admin")
         with self.read_connection(single_statement=True) as connection:
-            rows = connection.execute(
-                query + " ORDER BY model_version_id LIMIT %s OFFSET %s", (limit, offset)
-            ).fetchall()
-        return tuple(_model_record(row) for row in rows)
+            return models.list_models(
+                connection, principal, limit=limit, offset=offset, published_only=published_only
+            )
 
     def model_catalog(
         self, principal: Principal, *, limit: int, offset: int, published_only: bool
-    ) -> tuple[tuple[ModelRecord, ...], str | None]:
+    ) -> models.CatalogPage:
         with self.read_connection(single_statement=True) as connection:
             return self.model_catalog_query(
                 principal, limit=limit, offset=offset, published_only=published_only
@@ -837,30 +776,11 @@ class DatabaseRepository:
         limit: int,
         offset: int,
         published_only: bool,
-    ) -> read_sessions.ReadQuery[tuple[tuple[ModelRecord, ...], str | None]]:
+    ) -> read_sessions.ReadQuery[models.CatalogPage]:
         self._page(limit, offset)
-        page = _visible_models(published_only=published_only or principal.role != "admin")
-        active = _visible_models(published_only=principal.role != "admin", active_only=True)
-        return read_sessions.ReadQuery(
-            f"SELECT false AS active, page.* FROM ({page} ORDER BY model_version_id "
-            f"LIMIT %s OFFSET %s) page UNION ALL "
-            f"SELECT true, current.* FROM ({active}) current "
-            "ORDER BY active, model_version_id",
-            (limit, offset),
-            self._catalog,
+        return models.catalog_query(
+            principal, limit=limit, offset=offset, published_only=published_only
         )
-
-    @staticmethod
-    def _catalog(rows: list[read_sessions.Row]) -> tuple[tuple[ModelRecord, ...], str | None]:
-        items = []
-        active_version = None
-        for row in rows:
-            model = _model_record(row[1:])
-            if row[0]:
-                active_version = model.model_version_id
-            else:
-                items.append(model)
-        return tuple(items), active_version
 
     @staticmethod
     def _published(
@@ -874,17 +794,11 @@ class DatabaseRepository:
             is not None
         )
 
-    def get_model_for_principal(self, principal: Principal, model_version_id: str) -> ModelRecord:
-        with self.read_connection() as connection:
-            model = self._model(connection, model_version_id)
-            if principal.role != "admin" and not self._published(
-                connection, model.model_version_id
-            ):
-                raise NotFound()
-            return model
-
     def get_visible_model(self, principal: Principal, model_version_id: str) -> ModelRecord:
-        return self.get_model_for_principal(principal, model_version_id)
+        with self.read_connection(single_statement=True) as connection:
+            return models.get_model(
+                connection, model_version_id, published_only=principal.role != "admin"
+            )
 
     def activate_model(
         self, principal: Principal, model_version_id: str, *, expected_previous: str | None
@@ -917,7 +831,7 @@ class DatabaseRepository:
         operation_id: UUID | None = None,
     ) -> ModelRecord:
         self._lock(connection, "publication")
-        model = self._model(connection, model_version_id, lock=True)
+        model = models.get_model(connection, model_version_id, lock=True)
         row = connection.execute(
             "SELECT model_version_id FROM regimex_deployment WHERE singleton FOR UPDATE"
         ).fetchone()
@@ -1101,7 +1015,7 @@ class DatabaseRepository:
 
                 check_pending(connection, principal, integration_max_pending)
             try:
-                model = self._model(connection, model_version_id)
+                model = models.get_model(connection, model_version_id)
             except NotFound:
                 if model_version_id != "active":
                     raise
@@ -1208,7 +1122,7 @@ class DatabaseRepository:
             snapshot = self._snapshot(connection, analysis.snapshot_id)
             # _analysis checks the resolved model against the intake row.
             assert analysis.operation.model is not None
-            model = self._model(connection, analysis.operation.model.model_version_id)
+            model = models.get_model(connection, analysis.operation.model.model_version_id)
         return analysis, snapshot, model
 
     def get_analysis(self, principal: Principal, analysis_id: UUID) -> AnalysisRecord:

@@ -470,6 +470,36 @@ def test_object_identity_cannot_change_under_a_registered_key(
         repository.add_snapshot(changed)
 
 
+def test_model_catalog_reads_each_document_once_even_when_active_is_on_the_page(
+    repository: DatabaseRepository,
+) -> None:
+    admin, reader = _principal("admin", "admin"), _principal()
+    draft = _model(repository, "a-draft")
+    active = _model(repository, "b-active")
+    version = active.model_version_id
+    repository.activate_model(admin, version, expected_previous=None)
+
+    for viewer in (reader, admin):
+        query = repository.model_catalog_query(viewer, limit=1, offset=0, published_only=True)
+        with repository.read_connection() as connection:
+            rows = connection.execute(query.query, query.parameters).fetchall()
+        assert query.decode(rows) == ((active,), version)
+        assert len(rows) == 1
+        assert repository.model_catalog(viewer, limit=1, offset=1, published_only=True) == (
+            (),
+            version,
+        )
+
+    assert repository.model_catalog(admin, limit=1, offset=0, published_only=False) == (
+        (draft,),
+        version,
+    )
+    assert repository.model_catalog(reader, limit=1, offset=0, published_only=False) == (
+        (active,),
+        version,
+    )
+
+
 def test_publication_requires_admin_cas_and_has_audit(repository: DatabaseRepository) -> None:
     first, second = _model(repository), _model(repository, "baseline-2")
     assert repository.list_models(_principal()) == ()

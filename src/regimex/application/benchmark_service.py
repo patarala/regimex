@@ -44,6 +44,7 @@ from regimex.data_catalog import (
     validate_reference_membership,
 )
 from regimex.directions import DEFAULT_ANALYSIS_PROFILE, TrainingProfileId
+from regimex.infrastructure import model_catalog
 from regimex.infrastructure.admin_repository import AdminRepository
 from regimex.infrastructure.benchmark_repository import BenchmarkRepository, Connection, Transition
 from regimex.infrastructure.database import DatabaseRepository
@@ -480,7 +481,7 @@ class BenchmarkService:
                 raise Conflict(
                     "Choices cannot freeze while selection training is pending or running."
                 )
-            model = self.database._model(connection, model_version_id, lock=True)
+            model = model_catalog.get_model(connection, model_version_id, lock=True)
             semantics = DirectionSemantics(
                 profile_sha256=manifest.analysis_profile_sha256,
                 decoder_version=manifest.decoder_version,
@@ -578,7 +579,7 @@ class BenchmarkService:
             references = self.admin_repository._reference(
                 connection, principal.owner_id, binding.reference_set_id, allow_test=True
             )
-            model = self.database._model(connection, model_version_id)
+            model = model_catalog.get_model(connection, model_version_id)
             spec = EvaluationSpec(
                 model_version_id=model_version_id,
                 dataset_id=binding.dataset_id,
