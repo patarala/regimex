@@ -104,6 +104,20 @@ def _snapshot_key(owner_id: str, data_sha256: str) -> str:
     return f"snapshots/{owner_key}/{data_sha256}.json"
 
 
+def _matches_snapshot(record: SnapshotRecord, export: ExportV2) -> bool:
+    return (
+        export.content_sha256,
+        export.source.source_id,
+        export.source.run_id,
+        export.source.snapshot_id,
+    ) == (
+        record.content_sha256,
+        record.source_id,
+        record.run_id,
+        record.source_snapshot_id,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _ResultIdentity:
     analysis_id: UUID
@@ -351,9 +365,10 @@ class AnalysisService:
 
         return analysis_queue_status(self.repository, stale_seconds=self.stale_seconds)
 
-    def create_snapshot(
-        self, principal: Principal, export: ExportV2 | SnapshotUpload
-    ) -> SnapshotRecord:
+    @staticmethod
+    def _checked_snapshot(
+        principal: Principal, export: ExportV2 | SnapshotUpload
+    ) -> tuple[ExportV2, bytes]:
         # In-process callers can supply unchecked model_copy() updates.
         upload = export if type(export) is SnapshotUpload else ExportV2.checked_copy(export)
         export = upload.export if type(upload) is SnapshotUpload else upload
@@ -364,50 +379,64 @@ class AnalysisService:
             raise Forbidden("The snapshot source differs from this integration credential.")
         if principal.run_scope is not None and export.source.run_id != principal.run_scope:
             raise Forbidden("The snapshot run differs from this integration's asserted run.")
-        data = snapshot_bytes(upload)
-        source = export.source
+        return export, snapshot_bytes(upload)
+
+    def create_snapshot(
+        self, principal: Principal, export: ExportV2 | SnapshotUpload
+    ) -> SnapshotRecord:
+        export, data = self._checked_snapshot(principal, export)
         with owner_payload_lock(self.repository, principal.owner_id) as connection:
-            existing = self.repository.existing_snapshot(
-                connection,
-                principal.owner_id,
-                source.source_id,
-                source.run_id,
-                source.snapshot_id,
-                export.content_sha256,
-            )
-            if existing is not None:
-                self._reuse_snapshot(existing, principal=principal)
-                return existing
-            data_sha256 = hashlib.sha256(data).hexdigest()
-            with tempfile.TemporaryDirectory(prefix="snapshot-", dir=self.work_root) as temporary:
-                path = Path(temporary) / "export.json"
-                path.write_bytes(data)
-                try:
-                    info = self._upload_owned(
-                        connection,
-                        principal.owner_id,
-                        source.source_id,
-                        _snapshot_key(principal.owner_id, data_sha256),
-                        path,
-                        data_sha256,
-                        principal,
-                    )
-                except ObjectCapacityError as exc:
-                    raise CapacityExceeded("Snapshot storage capacity is exhausted.") from exc
-            record = SnapshotRecord(
-                snapshot_id=uuid4(),
-                owner_id=principal.owner_id,
-                source_id=source.source_id,
-                run_id=source.run_id,
-                source_snapshot_id=source.snapshot_id,
-                content_sha256=export.content_sha256,
-                object=info,
-                created_at=datetime.now(UTC),
-                instrument_ids=tuple(item.instrument_id for item in export.instruments),
-                step_count=export.time_grid.step_count,
-            )
-            with connection.transaction():
-                return self.repository._add_snapshot(connection, record)
+            return self._store_snapshot(connection, principal, export, data)
+
+    def _store_snapshot(
+        self,
+        connection: psycopg.Connection[tuple[object, ...]],
+        principal: Principal,
+        export: ExportV2,
+        data: bytes,
+    ) -> SnapshotRecord:
+        source = export.source
+        existing = self.repository.existing_snapshot(
+            connection,
+            principal.owner_id,
+            source.source_id,
+            source.run_id,
+            source.snapshot_id,
+            export.content_sha256,
+        )
+        if existing is not None:
+            self._reuse_snapshot(existing, principal=principal)
+            return existing
+        data_sha256 = hashlib.sha256(data).hexdigest()
+        with tempfile.TemporaryDirectory(prefix="snapshot-", dir=self.work_root) as temporary:
+            path = Path(temporary) / "export.json"
+            path.write_bytes(data)
+            try:
+                info = self._upload_owned(
+                    connection,
+                    principal.owner_id,
+                    source.source_id,
+                    _snapshot_key(principal.owner_id, data_sha256),
+                    path,
+                    data_sha256,
+                    principal,
+                )
+            except ObjectCapacityError as exc:
+                raise CapacityExceeded("Snapshot storage capacity is exhausted.") from exc
+        record = SnapshotRecord(
+            snapshot_id=uuid4(),
+            owner_id=principal.owner_id,
+            source_id=source.source_id,
+            run_id=source.run_id,
+            source_snapshot_id=source.snapshot_id,
+            content_sha256=export.content_sha256,
+            object=info,
+            created_at=datetime.now(UTC),
+            instrument_ids=tuple(item.instrument_id for item in export.instruments),
+            step_count=export.time_grid.step_count,
+        )
+        with connection.transaction():
+            return self.repository._add_snapshot(connection, record)
 
     def get_snapshot(self, principal: Principal, snapshot_id: UUID) -> SnapshotRecord:
         return self.repository.get_snapshot(principal, snapshot_id)
@@ -433,17 +462,7 @@ class AnalysisService:
         export, canonical = parse_snapshot_upload(data)
         if len(canonical) > MAX_INPUT_BYTES:
             raise ObjectIntegrityError("canonical stored snapshot exceeds the input size limit")
-        if (
-            export.content_sha256,
-            export.source.source_id,
-            export.source.run_id,
-            export.source.snapshot_id,
-        ) != (
-            record.content_sha256,
-            record.source_id,
-            record.run_id,
-            record.source_snapshot_id,
-        ):
+        if not _matches_snapshot(record, export):
             raise ObjectIntegrityError("stored snapshot differs from its committed identity")
         if record.instrument_ids and (
             record.instrument_ids != tuple(item.instrument_id for item in export.instruments)
@@ -482,6 +501,33 @@ class AnalysisService:
         )
         return self._with_result_grid(principal, summary)
 
+    def accept_analysis_upload(
+        self,
+        principal: Principal,
+        upload: SnapshotUpload,
+        *,
+        idempotency_key: str,
+        launch_source: LaunchSource,
+        retry_of: UUID | None = None,
+    ) -> tuple[SnapshotRecord, AnalysisSummary]:
+        export, data = self._checked_snapshot(principal, upload)
+        with self.repository.analysis_upload(principal, idempotency_key) as (session, snapshot):
+            if snapshot is None:
+                snapshot = self._store_snapshot(session, principal, export, data)
+            elif not _matches_snapshot(snapshot, export):
+                raise Conflict("The idempotency key was already used for a different request.")
+            # Recheck the receipt under the admission locks, including legacy retries.
+            summary = self._accept_analysis(
+                principal,
+                snapshot.snapshot_id,
+                "active",
+                idempotency_key,
+                launch_source,
+                retry_of,
+                upload_session=session,
+            )
+        return snapshot, self._with_result_grid(principal, summary)
+
     def _accept_analysis(
         self,
         principal: Principal,
@@ -490,6 +536,8 @@ class AnalysisService:
         idempotency_key: str,
         launch_source: LaunchSource | None,
         retry_of: UUID | None,
+        *,
+        upload_session: psycopg.Connection[tuple[object, ...]] | None = None,
     ) -> AnalysisSummary:
         # Hash the requested alias, not today's active resolution: a replay must
         # retain the immutable model selected by the first accepted request.
@@ -509,6 +557,7 @@ class AnalysisService:
             integration_max_pending=self.integration_max_pending,
             retry_of=retry_of,
             launch_source=launch_source,
+            upload_session=upload_session,
         )
 
     def list_analyses(

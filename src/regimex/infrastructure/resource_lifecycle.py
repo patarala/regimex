@@ -18,20 +18,27 @@ if TYPE_CHECKING:
 def owner_payload_lock(
     database: DatabaseRepository, owner_id: str
 ) -> Iterator[psycopg.Connection[tuple[object, ...]]]:
-    # A session lock stays held during the object upload and releases if the
-    # writer disconnects. A transaction lock would end before the upload.
     with database.connection() as connection:
-        from psycopg.errors import LockNotAvailable, QueryCanceled
-
         connection.autocommit = True
-        try:
-            connection.execute(
-                "SELECT pg_advisory_lock(hashtextextended(%s,0))",
-                (f"regimex:{database.schema}:owner-payload:{owner_id}",),
-            )
-        except (LockNotAvailable, QueryCanceled) as exc:
-            raise StorageBusy() from exc
+        lock_upload_session(database, connection, f"owner-payload:{owner_id}")
         yield connection
+
+
+def lock_upload_session(
+    database: DatabaseRepository,
+    connection: psycopg.Connection[tuple[object, ...]],
+    scope: str,
+) -> None:
+    """Keep an upload lock across commits until the writer's session closes."""
+    from psycopg.errors import LockNotAvailable, QueryCanceled
+
+    try:
+        connection.execute(
+            "SELECT pg_advisory_lock(hashtextextended(%s,0))",
+            (f"regimex:{database.schema}:{scope}",),
+        )
+    except (LockNotAvailable, QueryCanceled) as exc:
+        raise StorageBusy() from exc
 
 
 def require_snapshot_identity(

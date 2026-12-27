@@ -496,10 +496,9 @@ def create_app(
             idempotency_key: IdempotencyKey,
             retry_of: UUID | None = None,
         ) -> AnalysisIntakeView:
-            snapshot = service.create_snapshot(identity, export)
-            record = service.accept_analysis(
+            snapshot, record = service.accept_analysis_upload(
                 identity,
-                snapshot.snapshot_id,
+                export,
                 idempotency_key=idempotency_key,
                 retry_of=retry_of,
                 launch_source=submission_source(request, identity),

@@ -85,10 +85,14 @@ In Connections, the last-used timestamp of an integration key updates at most on
    `source` object. Both `snapshot.content_sha256` and
    `analysis.snapshot_sha256` must match the export's `content_sha256`.
    Regimex resolves the active model when it accepts the analysis.
-3. Retry a lost response with the same key. To retry a failed or cancelled
-   classification, send the same export with `?retry_of=<analysis-id>` and a
-   new key for that attempt. A submission failure may leave its valid snapshot
-   available for reuse. For an upload without analysis, use
+3. After a lost response, resend the same export, key and `retry_of` value.
+   If the server already accepted the job, it returns that job and its pinned
+   model without rereading the stored export. Reusing the key for a different
+   export in the same run returns `409` before upload. If the server stops
+   after saving the snapshot but before accepting the job, the snapshot
+   remains available for reuse.
+   To retry a failed or cancelled classification, send the same export with
+   `?retry_of=<analysis-id>` and a new key. For an upload without analysis, use
    `POST /api/v1/integration/snapshots`. To choose a published model explicitly,
    submit the returned `snapshot_id` and the `model_version_id` to
    `POST /api/v1/integration/analyses` with an `Idempotency-Key`.

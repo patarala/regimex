@@ -9,7 +9,7 @@ import hashlib
 import logging
 import os
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from functools import cached_property
 from pathlib import Path
@@ -840,6 +840,52 @@ class DatabaseRepository:
             operation=receipt.operation,
         )
 
+    @staticmethod
+    def _analysis_key(owner_id: str, key: str) -> str:
+        return "analysis-intake:" + json_bytes([owner_id, key]).decode()
+
+    @staticmethod
+    def _analysis_receipt(
+        connection: read_sessions.Connection, owner_id: str, key: str
+    ) -> tuple[UUID, str, UUID | None, UUID] | None:
+        row = connection.execute(
+            """
+            SELECT a.analysis_id, o.request_sha256, a.retry_of, a.snapshot_id
+            FROM regimex_operations o
+            LEFT JOIN regimex_analyses a ON a.operation_id = o.operation_id
+            WHERE o.owner_id = %s AND o.kind = 'analysis' AND o.idempotency_key = %s
+            """,
+            (owner_id, key),
+        ).fetchone()
+        if row is None:
+            return None
+        # Deleted analyses leave their operation and idempotency key behind.
+        if row[0] is None:
+            raise NotFound()
+        return cast(tuple[UUID, str, UUID | None, UUID], row)
+
+    @contextmanager
+    def analysis_upload(
+        self, principal: Principal, key: str
+    ) -> Iterator[tuple[read_sessions.Connection, SnapshotRecord | None]]:
+        """Serialize submissions of this key across the upload and admission commits."""
+        from regimex.infrastructure.resource_lifecycle import lock_upload_session
+
+        with self.connection() as connection:
+            # Keep transactions closed during storage I/O. Both intake paths take
+            # the key lock before any integration or owner locks.
+            connection.autocommit = True
+            lock_upload_session(self, connection, self._analysis_key(principal.owner_id, key))
+            receipt = self._analysis_receipt(connection, principal.owner_id, key)
+            if receipt is None:
+                lock_upload_session(self, connection, f"owner-payload:{principal.owner_id}")
+                snapshot = None
+            else:
+                snapshot = snapshot_records.get_snapshot(
+                    connection, receipt[3], principal=principal
+                )
+            yield connection, snapshot
+
     def accept_analysis(
         self,
         principal: Principal,
@@ -852,42 +898,43 @@ class DatabaseRepository:
         max_pending: int = 8,
         integration_max_pending: int = 32,
         retry_of: UUID | None = None,
+        upload_session: read_sessions.Connection | None = None,
     ) -> AnalysisSummary:
         if max_pending < 1 or not 1 <= integration_max_pending <= 1000:
             raise ValueError("pending quotas must be positive and integration quota at most 1000")
-        with self.connection() as connection:
+        session = self.connection() if upload_session is None else nullcontext(upload_session)
+        with session as connection, connection.transaction():
             if principal.role == "integration":
                 from regimex.infrastructure.integration_limits import lock_integration
                 from regimex.infrastructure.integration_repository import require_integration
 
+                if upload_session is None:
+                    self._lock(connection, self._analysis_key(principal.owner_id, idempotency_key))
                 lock_integration(self, connection, principal)
-                require_integration(connection, principal, scopes=("analyze",))
+                require_integration(
+                    connection,
+                    principal,
+                    scopes=("analyze",) if upload_session is None else ("upload", "analyze"),
+                )
             # One owner lock protects the shared quota across keys. Check for a
             # replay before resolving "active" so it returns the original model.
             self._lock(connection, f"owner:{principal.owner_id}")
-            row = connection.execute(
-                "SELECT a.analysis_id,o.request_sha256,a.retry_of FROM regimex_operations o "
-                "LEFT JOIN regimex_analyses a ON a.operation_id=o.operation_id "
-                "WHERE o.owner_id=%s AND o.kind='analysis' AND o.idempotency_key=%s",
-                (principal.owner_id, idempotency_key),
-            ).fetchone()
+            row = self._analysis_receipt(connection, principal.owner_id, idempotency_key)
             if row is not None:
-                # Deleted analyses leave their operation and idempotency key behind.
-                if row[0] is None:
-                    raise NotFound()
-                replay = self._summary(connection, principal, cast(UUID, row[0]))
-                if row[1] == request_sha256:
+                analysis_id, stored_digest, predecessor, _ = row
+                replay = self._summary(connection, principal, analysis_id)
+                if stored_digest == request_sha256:
                     return replay
                 # A stored request can predate recording the retry's predecessor.
                 # Preserve its digest and bind an eligible predecessor once under the owner lock.
                 intake = {"snapshot_id": str(snapshot_id), "model_version_id": model_version_id}
                 if (
                     replay.snapshot_id == snapshot_id
-                    and hashlib.sha256(json_bytes(intake)).hexdigest() == row[1]
+                    and hashlib.sha256(json_bytes(intake)).hexdigest() == stored_digest
                 ):
-                    if retry_of is None or retry_of == row[2]:
+                    if retry_of is None or retry_of == predecessor:
                         return replay
-                    if row[2] is None:
+                    if predecessor is None:
                         previous = self._retry_predecessor(
                             connection, principal, snapshot_id, retry_of
                         )

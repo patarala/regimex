@@ -29,9 +29,11 @@ from regimex.api import create_app
 from regimex.application.auth import AuthService
 from regimex.application.service import AnalysisService
 from regimex.auth_contracts import AuthPolicy
+from regimex.exports import seal_export
 from regimex.infrastructure.auth_repository import AuthRepository
 from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.object_store import LocalObjectStore
+from regimex.infrastructure.resource_lifecycle import owner_payload_lock
 from regimex.model_registry import ArchitectureRegistry, baseline_descriptor
 from regimex.report_contracts import AnalysisReportRecord
 from regimex.service_contracts import CapacityExceeded, Conflict, Forbidden, NotFound, Principal
@@ -134,6 +136,80 @@ def test_analysis_intake_replays_and_checks_historical_retry(context: Integratio
         context.client.post(url, params=params, json=payload, headers=headers).json()
         == retry.json()
     )
+
+
+def test_combined_intake_replays_during_snapshot_storage_outage(
+    context: IntegrationContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url = PREFIX + "/analysis-intake"
+    payload = export().model_dump(mode="json")
+    headers = {**context.headers(), "Idempotency-Key": "lost-response"}
+    accepted = context.client.post(url, json=payload, headers=headers)
+    assert accepted.status_code == 202
+
+    def unavailable(*_args: object, **_kwargs: object) -> None:
+        raise OSError("Temporary storage outage")
+
+    monkeypatch.setattr(context.service.store, "stat", unavailable)
+    with owner_payload_lock(context.database, context.identity().owner_id):
+        replay = context.client.post(url, json=payload, headers=headers)
+    assert replay.status_code == 202, replay.text
+    assert replay.json() == accepted.json()
+    # A new analysis still requires verification of the existing snapshot.
+    retry = context.client.post(url, json=payload, headers={**headers, "Idempotency-Key": "new"})
+    assert retry.status_code == 503
+
+
+def test_combined_intake_rejects_key_reuse_before_storing_another_snapshot(
+    context: IntegrationContext,
+) -> None:
+    url = PREFIX + "/analysis-intake"
+    original = export()
+    headers = {**context.headers(), "Idempotency-Key": "already-used"}
+    accepted = context.client.post(url, json=original.model_dump(mode="json"), headers=headers)
+    assert accepted.status_code == 202
+    inventory = context.service.store.inventory()
+    usage = context.service.storage_usage(context.identity())
+
+    for update in ({"snapshot_id": "another-snapshot"}, {"state_revision": "new-revision"}):
+        source = original.source.model_copy(update=update)
+        changed = seal_export(original.model_copy(update={"source": source}))
+        conflict = context.client.post(url, json=changed.model_dump(mode="json"), headers=headers)
+        assert conflict.status_code == 409 and conflict.json()["error"]["code"] == "conflict"
+    wrong_scope = context.client.post(
+        url, json=export("run-2").model_dump(mode="json"), headers=headers
+    )
+    assert wrong_scope.status_code == 403
+    other_run = context.client.post(
+        url,
+        json=export("run-2").model_dump(mode="json"),
+        headers={**context.headers(run="run-2"), "Idempotency-Key": "already-used"},
+    )
+    assert other_run.status_code == 404
+    assert context.service.store.inventory() == inventory
+    assert context.service.storage_usage(context.identity()) == usage
+
+
+def test_concurrent_combined_intake_stores_only_the_accepted_export(
+    context: IntegrationContext,
+) -> None:
+    headers = {**context.headers(), "Idempotency-Key": "concurrent"}
+    original = export()
+
+    def submit_snapshot(name: str) -> int:
+        source = original.source.model_copy(update={"snapshot_id": name})
+        snapshot = seal_export(original.model_copy(update={"source": source}))
+        response = context.client.post(
+            PREFIX + "/analysis-intake", json=snapshot.model_dump(mode="json"), headers=headers
+        )
+        return response.status_code
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        statuses = sorted(executor.map(submit_snapshot, ("one", "two", "one", "two")))
+    assert statuses == [202, 202, 409, 409]
+    assert len(context.service.store.inventory()) == 1
+    assert len(context.database.list_snapshots(context.identity())) == 1
+    assert len(context.database.list_analysis_summaries(context.identity())) == 1
 
 
 def test_combined_intake_recovers_an_accepted_two_request_retry(
