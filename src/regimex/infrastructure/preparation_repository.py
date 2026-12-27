@@ -32,14 +32,16 @@ from regimex.storage import json_bytes
 
 _OUTPUTS = TypeAdapter(dict[Stage, Identifier])
 _JOBS = TypeAdapter(dict[Stage, GenerationSpec | ReferenceGenerationSpec])
-_SELECT = """SELECT p.preparation_id,p.created_at,p.plan,p.stage,p.outputs,o.document,
-    b.benchmark_id,c.benchmark_id IS NOT NULL,p.owner_id,
-    o.operation_id,o.owner_id,o.kind,o.state,o.heartbeat_at
-    FROM regimex_training_preparations p JOIN regimex_operations o USING (operation_id)
+_PREPARATIONS = """
+    SELECT p.preparation_id, p.created_at, p.plan, p.stage, p.outputs, o.document,
+           b.benchmark_id, c.benchmark_id IS NOT NULL, p.owner_id,
+           o.operation_id, o.owner_id, o.kind, o.state, o.heartbeat_at
+    FROM regimex_training_preparations p
+    JOIN regimex_operations o USING (operation_id)
     LEFT JOIN regimex_benchmark_bindings b
-      ON b.benchmark_id=p.selection_id AND b.owner_id=p.owner_id
-    LEFT JOIN regimex_benchmark_choices c ON c.benchmark_id=b.benchmark_id
-    WHERE p.owner_id=%s"""
+      ON b.benchmark_id = p.selection_id AND b.owner_id = p.owner_id
+    LEFT JOIN regimex_benchmark_choices c ON c.benchmark_id = b.benchmark_id
+"""
 
 
 def _stage_kind(stage: object) -> str:
@@ -163,13 +165,19 @@ def _next_stage(row: tuple[object, ...], run: AdminRunRecord) -> _Advance:
     return _Advance(stage, outputs, plan.next_job(stage, outputs), None)
 
 
+class _Preparation(NamedTuple):
+    view: PreparationView
+    plan: PreparationPlan
+    launch_source: LaunchSource | None
+
+
 class PreparationRepository:
     def __init__(self, admin: AdminRepository) -> None:
         self.admin = admin
         self.database = admin.database
 
     @staticmethod
-    def _view(row: tuple[object, ...]) -> PreparationView:
+    def _decode(row: tuple[object, ...]) -> _Preparation:
         (
             preparation_id,
             created,
@@ -198,11 +206,12 @@ class PreparationRepository:
             != selection_id(operation.owner_id, saved["development"], saved["final"], saved["test"])
         ):
             raise Conflict("The preparation selection differs from its completed datasets.")
-        return PreparationView.model_validate(
+        stored = _stored_plan(plan)
+        view = PreparationView.model_validate(
             {
                 "preparation_id": preparation_id,
                 "created_at": created,
-                "request": _stored_plan(plan).request,
+                "request": stored.request,
                 "stage": stage,
                 "operation_id": operation.operation_id,
                 "state": operation.state,
@@ -213,31 +222,51 @@ class PreparationRepository:
                 "workspace_url": f"/training/new?preparation={preparation_id}",
             }
         )
+        return _Preparation(view, stored, operation.launch_source)
 
-    def _read(self, connection: Connection, owner: str, preparation_id: UUID) -> PreparationView:
+    def _find(
+        self, connection: Connection, owner: str, preparation_id: UUID, *, lock: bool = False
+    ) -> _Preparation | None:
+        lock_clause = "FOR UPDATE OF p" if lock else ""
         row = connection.execute(
-            _SELECT + " AND p.preparation_id=%s", (owner, preparation_id)
+            f"""
+            {_PREPARATIONS}
+            WHERE p.owner_id = %s AND p.preparation_id = %s
+            {lock_clause}
+            """,
+            (owner, preparation_id),
         ).fetchone()
-        if row is None:
+        return self._decode(row) if row is not None else None
+
+    def _read(
+        self, connection: Connection, owner: str, preparation_id: UUID, *, lock: bool = False
+    ) -> _Preparation:
+        record = self._find(connection, owner, preparation_id, lock=lock)
+        if record is None:
             raise NotFound()
-        return self._view(row)
+        return record
 
     def get(self, principal: Principal, preparation_id: UUID) -> PreparationView:
         self.database._admin(principal)
-        with self.database.connection() as connection:
-            return self._read(connection, principal.owner_id, preparation_id)
+        with self.database.read_connection(single_statement=True) as connection:
+            return self._read(connection, principal.owner_id, preparation_id).view
 
     def list(self, principal: Principal, limit: int, offset: int) -> PreparationPage:
         self.database._admin(principal)
         self.database._page(limit, offset)
-        with self.database.connection() as connection:
+        with self.database.read_connection(single_statement=True) as connection:
             rows = connection.execute(
-                _SELECT + " ORDER BY p.created_at DESC,p.preparation_id DESC LIMIT %s OFFSET %s",
+                f"""
+                {_PREPARATIONS}
+                WHERE p.owner_id = %s
+                ORDER BY p.created_at DESC, p.preparation_id DESC
+                LIMIT %s OFFSET %s
+                """,
                 (principal.owner_id, limit, offset),
             ).fetchall()
-            return PreparationPage(
-                items=tuple(self._view(row) for row in rows), limit=limit, offset=offset
-            )
+        return PreparationPage(
+            items=tuple(self._decode(row).view for row in rows), limit=limit, offset=offset
+        )
 
     def _enqueue(
         self,
@@ -266,14 +295,11 @@ class PreparationRepository:
         owner = principal.owner_id
         with self.database.connection() as connection:
             self.database._lock(connection, f"owner:{owner}")
-            previous = connection.execute(
-                _SELECT + " AND p.preparation_id=%s", (owner, preparation_id)
-            ).fetchone()
-            if previous is not None:
-                replay = self._view(previous)
-                if replay.request != request:
+            replay = self._find(connection, owner, preparation_id)
+            if replay is not None:
+                if replay.view.request != request:
                     raise Conflict("This preparation ID already belongs to a different request.")
-                return replay
+                return replay.view
             if max(request.development, request.final) > max_experiments:
                 raise CapacityExceeded(
                     f"A dataset can contain at most {max_experiments} generated experiments."
@@ -299,7 +325,7 @@ class PreparationRepository:
                 "VALUES (%s,%s,%s,'development',%s)",
                 (owner, preparation_id, Jsonb(plan.model_dump(mode="json")), operation_id),
             )
-            return self._read(connection, owner, preparation_id)
+            return self._read(connection, owner, preparation_id).view
 
     def advance(self, connection: Connection, run: AdminRunRecord) -> None:
         row = _pending_stage(connection, run.run_id)
@@ -384,27 +410,21 @@ class PreparationRepository:
         owner = principal.owner_id
         with self.database.connection() as connection:
             self.database._lock(connection, f"owner:{owner}")
-            row = connection.execute(
-                _SELECT + " AND p.preparation_id=%s FOR UPDATE OF p", (owner, preparation_id)
-            ).fetchone()
-            if row is None:
-                raise NotFound()
-            current = self._view(row)
+            record = self._read(connection, owner, preparation_id, lock=True)
+            current = record.view
             if current.operation_id != failed_operation:
                 return current
             if current.state not in {"failed", "cancelled"}:
                 raise Conflict("Only a failed or cancelled preparation stage can be retried.")
             self.admin._check_capacity(connection, owner, max_pending)
-            plan = _stored_plan(row[2])
-            previous = _checked_operation((row[5], *row[9:]))
             run_id = self._enqueue(
                 connection,
                 owner,
-                plan.next_job(current.stage, current.outputs),
-                previous.launch_source,
+                record.plan.next_job(current.stage, current.outputs),
+                record.launch_source,
             )
             connection.execute(
                 "UPDATE regimex_training_preparations SET operation_id=%s WHERE operation_id=%s",
                 (run_id, failed_operation),
             )
-            return self._read(connection, owner, preparation_id)
+            return self._read(connection, owner, preparation_id).view
