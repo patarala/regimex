@@ -229,7 +229,7 @@ def test_migrations_are_packaged_explicit_and_idempotent(repository: DatabaseRep
             "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = %s",
             (repository.schema,),
         )
-        assert sorted(row[0] for row in tables) == list(SCHEMA_TABLES)
+        assert sorted(str(row[0]) for row in tables) == list(SCHEMA_TABLES)
         connection.execute("CREATE TABLE unrelated (id integer)")
         assert repository.schema_ready(connection)
         connection.execute("UPDATE regimex_queue_schema SET schema_sha256=%s", ("0" * 64,))
