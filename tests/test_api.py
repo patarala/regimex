@@ -1106,6 +1106,53 @@ def test_committed_result_survives_application_recreation_and_download_is_privat
         assert inconsistent.json()["error"]["code"] == "incompatible_artifact"
 
 
+def test_invalid_report_metadata_is_private_and_leaves_result_available(
+    persistent_api: PersistentAPI, tmp_path: Path
+) -> None:
+    api = persistent_api
+    snapshot_id = upload(api)
+    model = register_metadata(api)
+    api.repository.activate_model(
+        api.repository.authenticate(api.tokens["admin"]),
+        model.model_version_id,
+        expected_previous=None,
+    )
+    owner = api.repository.authenticate(api.tokens["alice"])
+    accepted = api.service.accept_analysis(owner, snapshot_id, idempotency_key="report-metadata")
+    operation_id = accepted.operation.operation_id
+    claimed = api.repository.claim_operation(operation_id)
+    assert claimed is not None and claimed.attempt_token is not None
+    result = analysis_result_fixture(export_fixture(), snapshot_id, claimed)
+    payload = result.model_dump(mode="json")
+    report = report_metadata_fixture(
+        api,
+        tmp_path,
+        analysis_id=accepted.analysis_id,
+        snapshot_id=snapshot_id,
+        operation=claimed,
+        result=payload,
+    )
+    api.repository.complete_analysis(operation_id, claimed.attempt_token, payload, report=report)
+    # A restore can update the object generation without changing the report's renderer.
+    with api.repository.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_analysis_reports SET document = document #- '{object,version_id}' "
+            "WHERE analysis_id = %s",
+            (accepted.analysis_id,),
+        )
+    base = f"/api/v1/analyses/{accepted.analysis_id}"
+    with patch.object(api.service.store, "read_bytes") as read:
+        for path in (base + "/report", base + "/report/preview"):
+            assert api.client.get(path, headers=api.headers("bob")).status_code == 404
+            response = api.client.get(path, headers=api.headers())
+            assert response.status_code == 409
+            assert response.json()["error"]["code"] == "incompatible_artifact"
+            assert response.headers["Cache-Control"] == "private, no-store"
+            assert report.object.key not in response.text
+        read.assert_not_called()
+    assert api.client.get(base + "/result", headers=api.headers()).content == json_bytes(payload)
+
+
 def test_old_snapshot_status_recovers_only_a_verified_authorized_result(
     persistent_api: PersistentAPI, tmp_path: Path
 ) -> None:

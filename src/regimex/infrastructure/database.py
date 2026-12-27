@@ -34,7 +34,7 @@ from regimex.infrastructure.heartbeat_connection import HeartbeatConnection
 from regimex.infrastructure.history_repository import analysis_filters, analysis_scope
 from regimex.infrastructure.history_search import search_text
 from regimex.infrastructure.maintenance import guard_migration, service_application_name
-from regimex.infrastructure.object_store import ObjectInfo
+from regimex.infrastructure.object_store import ObjectInfo, ObjectIntegrityError
 from regimex.infrastructure.postgres_schema import service_schema
 from regimex.infrastructure.snapshot_records import (
     SNAPSHOT_COLUMNS,
@@ -1454,7 +1454,11 @@ class DatabaseRepository:
             and document.get("renderer_version") not in SAVED_REPORT_RENDERERS
         ):
             raise UnsupportedContract()
-        return summary, AnalysisReportRecord.model_validate_json(json_bytes(document))
+        try:
+            report = AnalysisReportRecord.model_validate_json(json_bytes(document))
+        except ValidationError as exc:
+            raise ObjectIntegrityError("Invalid saved analysis report metadata.") from exc
+        return summary, report
 
     @contextmanager
     def completion_transaction(
