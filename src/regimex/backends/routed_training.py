@@ -56,7 +56,7 @@ from regimex.model_registry import (
 from regimex.resource_limits import ResourceBudgetExceeded
 from regimex.segmentation import DecoderGrid
 from regimex.temporal import TCNClassifier, temporal_loss_weights, train_tcn_epoch
-from regimex.torch_runtime import configure_torch_threads
+from regimex.torch_runtime import configure_torch_threads, deterministic_training
 
 
 def _sequences(training: TrainingInputs, indices: list[int]) -> TrainingInputs:
@@ -183,7 +183,7 @@ def _router(
     return UtilityForest.fit(features, np.stack(y), np.array(weights), parameters, seed)
 
 
-@torch.random.fork_rng(devices=[])
+@deterministic_training()
 def fit(
     training: TrainingInputs,
     validation: ObservationInputs,
@@ -235,7 +235,6 @@ def fit(
         raise ResourceBudgetExceeded(
             "Routed expert inputs and activations exceed the training memory budget"
         )
-    torch.use_deterministic_algorithms(True)
     expert, calibration = calibration_split(training)
     feature_version = CURRENT_ROUTED_FEATURES
     segments = SegmentTable.prepare(

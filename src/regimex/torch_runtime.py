@@ -1,12 +1,31 @@
-"""Set the CPU thread count required by a model's registered runtime."""
+"""Configure the CPU runtime and isolate deterministic training settings."""
 
 import ctypes
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import cache
 
 import torch
 
 from regimex.resource_limits import ThreadBudgetExceeded, require_thread_budget
+
+
+@contextmanager
+def deterministic_training() -> Iterator[None]:
+    """Keep CPU training seeds and strict eager execution local to one fit."""
+    with torch.random.fork_rng(devices=[]):
+        mode = torch.get_deterministic_debug_mode()
+        warn_only = torch.is_deterministic_algorithms_warn_only_enabled()
+        try:
+            torch.set_deterministic_debug_mode("error")
+            yield
+        finally:
+            # Debug mode zero hides the warning flag when determinism is disabled.
+            if mode == 0 and warn_only:
+                torch.use_deterministic_algorithms(False, warn_only=True)
+            else:
+                torch.set_deterministic_debug_mode(mode)
 
 
 @cache

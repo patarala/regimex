@@ -23,7 +23,7 @@ from regimex.temporal import (
     temporal_loss_weights,
     train_batch,
 )
-from regimex.torch_runtime import configure_torch_threads
+from regimex.torch_runtime import configure_torch_threads, deterministic_training
 
 
 def _check_update_recovery(
@@ -103,7 +103,7 @@ def fit_tcn_updates(
     )
 
 
-@torch.random.fork_rng(devices=[])
+@deterministic_training()
 def fit_temporal_updates[Network: nn.Module](
     training: PreparedPredictionInputs,
     targets: IntArray,
@@ -132,7 +132,6 @@ def fit_temporal_updates[Network: nn.Module](
     ):
         raise ValueError("TCN requires aligned direction targets and prepared features")
     configure_torch_threads(runtime.threads)
-    torch.use_deterministic_algorithms(True)
     class_weights, weights = temporal_loss_weights(targets, training.offsets, interval_weight_power)
     validation_updates = set(policy.validation_updates)
     fit = NeuralTraining(

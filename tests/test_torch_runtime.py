@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -59,6 +60,73 @@ def test_neural_training_and_loading_check_the_budget_at_entry(
             backend.load_bundle(
                 tmp_path, manifest_sha256="0" * 64, runtime=InferenceRuntime(threads=2)
             )
+
+
+@pytest.mark.parametrize(
+    ("kind", "enabled", "warn_only"),
+    [("epochs", False, False), ("updates", True, True), ("routed", False, True)],
+)
+def test_training_restores_torch_determinism_and_rng(
+    kind: str, enabled: bool, warn_only: bool
+) -> None:
+    torch = pytest.importorskip("torch")
+    np = pytest.importorskip("numpy")
+    from test_tcn_backend import inputs
+
+    from regimex.backends.tcn import TCNBackend
+    from regimex.directions import AnalysisConfig
+    from regimex.model_contracts import ModelBackend, TrainingInputs
+    from regimex.model_registry import (
+        FixedUpdatePolicy,
+        RoutedExpertsParameters,
+        TCNParameters,
+        TrainingPolicy,
+        TrainingRuntime,
+    )
+
+    backend: ModelBackend = TCNBackend()
+    parameters: TCNParameters | RoutedExpertsParameters = TCNParameters(channels=4, dilations=(1,))
+    if kind == "routed":
+        pytest.importorskip("sklearn")
+        from regimex.backends.routed_experts import RoutedExpertsBackend
+
+        backend, parameters = RoutedExpertsBackend(), RoutedExpertsParameters(trees=1)
+    training = TrainingInputs(
+        inputs("train", (48, 48)), np.tile(np.repeat(np.arange(3, dtype=np.int64), 16), 2)
+    )
+    interrupted = kind == "updates"
+    policy = (
+        FixedUpdatePolicy(seeds=(11,), updates=1, validation_updates=(1,))
+        if interrupted
+        else TrainingPolicy(optimizer="adamw", epochs=1, seeds=(11,))
+    )
+
+    def score(_: object) -> float:
+        assert torch.get_deterministic_debug_mode() == 2
+        if interrupted:
+            raise RuntimeError("interrupted during validation")
+        return 0.5
+
+    original = torch.are_deterministic_algorithms_enabled()
+    original_warn_only = torch.is_deterministic_algorithms_warn_only_enabled()
+    try:
+        torch.use_deterministic_algorithms(enabled, warn_only=warn_only)
+        rng = torch.random.get_rng_state()
+        with pytest.raises(RuntimeError, match="interrupted") if interrupted else nullcontext():
+            backend.fit(
+                training,
+                inputs("validation", (48,)),
+                parameters=parameters,
+                policy=policy,
+                analysis=AnalysisConfig(),
+                runtime=TrainingRuntime(threads=1),
+                evaluator=score,
+            )
+        assert torch.are_deterministic_algorithms_enabled() is enabled
+        assert torch.is_deterministic_algorithms_warn_only_enabled() is warn_only
+        assert torch.equal(torch.random.get_rng_state(), rng)
+    finally:
+        torch.use_deterministic_algorithms(original, warn_only=original_warn_only)
 
 
 @pytest.mark.parametrize(
