@@ -6,6 +6,7 @@ from collections.abc import Iterator, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from email.utils import formatdate
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -190,7 +191,8 @@ class TrainingAPI:
                     row["archived_at"] = "2026-02-01T12:00:00Z" if body["archived"] else None
             route.fulfill(status=204)
             return
-        route.fulfill(json=self.read(path, url.query))
+        # A browser with a simulated clock still receives the server's time.
+        route.fulfill(json=self.read(path, url.query), headers={"Date": formatdate(usegmt=True)})
 
     def read(self, path: str, query: str) -> object:
         if path == "session":
