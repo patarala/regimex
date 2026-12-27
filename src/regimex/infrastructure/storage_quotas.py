@@ -103,12 +103,13 @@ class StorageQuotaRepository:
         from regimex.infrastructure.read_sessions import ReadQuery
 
         field = "integration_id" if integration else "owner_id"
-        sql = (
-            "SELECT COALESCE(sum(r.size_bytes) FILTER (WHERE o.object_key IS NOT NULL),0), "
-            "COALESCE(sum(r.size_bytes) FILTER (WHERE o.object_key IS NULL),0) "
-            "FROM regimex_storage_reservations r LEFT JOIN regimex_objects o "
-            "ON o.object_key=r.object_key WHERE r." + field + "=%s"
-        )
+        sql = f"""
+            SELECT COALESCE(sum(r.size_bytes) FILTER (WHERE o.object_key IS NOT NULL), 0),
+                   COALESCE(sum(r.size_bytes) FILTER (WHERE o.object_key IS NULL), 0)
+            FROM regimex_storage_reservations r
+            LEFT JOIN regimex_objects o ON o.object_key = r.object_key
+            WHERE r.{field} = %s
+        """
 
         def decode(rows: list[Row]) -> StorageUsage:
             (row,) = rows

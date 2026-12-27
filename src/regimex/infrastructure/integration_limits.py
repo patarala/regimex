@@ -37,9 +37,9 @@ def lock_integration(
         "SELECT integration_id FROM regimex_integrations WHERE integration_id=%s FOR SHARE",
         (principal.integration_id,),
     ).fetchone()
+    lock_clause = "FOR UPDATE" if token_update else "FOR SHARE"
     connection.execute(
-        "SELECT token_id FROM regimex_tokens WHERE token_id=%s "
-        + ("FOR UPDATE" if token_update else "FOR SHARE"),
+        f"SELECT token_id FROM regimex_tokens WHERE token_id = %s {lock_clause}",
         (principal.token_id,),
     ).fetchone()
 

@@ -303,21 +303,26 @@ class AdminRepository:
     ) -> Iterator[DatasetRecord]:
         self.database._admin(principal)
         self.database._page(limit, offset)
-        with self.database.connection() as connection:
-            query = f"SELECT {_DATASET_COLUMNS} FROM regimex_datasets d WHERE d.owner_id=%s"
-            if development_only:
-                query += (
-                    " AND EXISTS (SELECT 1 FROM regimex_benchmark_history_datasets h "
-                    "WHERE h.dataset_id=d.dataset_id AND h.owner_id=d.owner_id "
-                    "AND h.dataset_sha256=d.content_sha256)"
-                )
-            with stream_rows(
+        with (
+            self.database.connection() as connection,
+            stream_rows(
                 connection,
-                query + " ORDER BY d.dataset_id LIMIT %s OFFSET %s",
-                (principal.owner_id, limit, offset),
-            ) as rows:
-                for row in rows:
-                    yield _dataset_record(row)
+                f"""
+                SELECT {_DATASET_COLUMNS}
+                FROM regimex_datasets d
+                WHERE d.owner_id = %s AND (NOT %s OR EXISTS (
+                    SELECT 1 FROM regimex_benchmark_history_datasets h
+                    WHERE h.dataset_id = d.dataset_id AND h.owner_id = d.owner_id
+                      AND h.dataset_sha256 = d.content_sha256
+                ))
+                ORDER BY d.dataset_id
+                LIMIT %s OFFSET %s
+                """,
+                (principal.owner_id, development_only, limit, offset),
+            ) as rows,
+        ):
+            for row in rows:
+                yield _dataset_record(row)
 
     def _add_dataset(
         self,
@@ -474,8 +479,6 @@ class AdminRepository:
         self.database._admin(principal)
         self.database._page(limit, offset)
         with self.database.connection() as connection:
-            query = f"SELECT {_REFERENCE_COLUMNS} FROM regimex_reference_sets WHERE owner_id=%s"
-            values: list[object] = [principal.owner_id]
             if dataset_id is not None:
                 owned = connection.execute(
                     "SELECT 1 FROM regimex_datasets WHERE dataset_id=%s AND owner_id=%s",
@@ -483,14 +486,17 @@ class AdminRepository:
                 ).fetchone()
                 if owned is None:
                     raise NotFound()
-                query += " AND dataset_id=%s"
-                values.append(dataset_id)
-            if not allow_test:
-                query += " AND partition != 'test'"
             with stream_rows(
                 connection,
-                query + " ORDER BY reference_set_id LIMIT %s OFFSET %s",
-                [*values, limit, offset],
+                f"""
+                SELECT {_REFERENCE_COLUMNS}
+                FROM regimex_reference_sets
+                WHERE owner_id = %s AND (%s::text IS NULL OR dataset_id = %s)
+                  AND (%s OR partition <> 'test')
+                ORDER BY reference_set_id
+                LIMIT %s OFFSET %s
+                """,
+                (principal.owner_id, dataset_id, dataset_id, allow_test, limit, offset),
             ) as rows:
                 for row in rows:
                     yield _reference_record(row, allow_test=allow_test)

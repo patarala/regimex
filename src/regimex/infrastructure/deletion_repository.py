@@ -392,25 +392,29 @@ class DeletionRepository:
 
     @staticmethod
     def _scope(principal: Principal) -> tuple[str, list[object]]:
-        clause = "owner_id=%s"
+        filters = ["owner_id = %s"]
         parameters: list[object] = [principal.owner_id]
         if principal.role != "admin":
-            clause += " AND target_kind<>'model_weights'"
+            filters.append("target_kind <> 'model_weights'")
         if principal.role == "integration":
-            clause += " AND source_id=%s"
+            filters.append("source_id = %s")
             parameters.append(principal.source_namespace)
             if principal.run_scope is not None:
-                clause += " AND run_id=%s"
+                filters.append("run_id = %s")
                 parameters.append(principal.run_scope)
-        return clause, parameters
+        return " AND ".join(filters), parameters
 
     def _read_plan(
         self, connection: Connection, principal: Principal, plan_id: UUID, *, lock: bool = False
     ) -> _Reviewed:
         clause, parameters = self._scope(principal)
+        lock_clause = "FOR UPDATE" if lock else ""
         row = connection.execute(
-            f"SELECT {_PLAN_COLUMNS} FROM regimex_deletion_plans "
-            "WHERE plan_id=%s AND " + clause + (" FOR UPDATE" if lock else ""),
+            f"""
+            SELECT {_PLAN_COLUMNS} FROM regimex_deletion_plans
+            WHERE plan_id = %s AND {clause}
+            {lock_clause}
+            """,
             [plan_id, *parameters],
         ).fetchone()
         if row is None:
@@ -770,13 +774,15 @@ class DeletionRepository:
         self.database._page(limit, offset)
         self.authorize(connection, principal)
         clause, parameters = self._scope(principal)
-        scope = "applied_at IS NOT NULL AND completed_at IS NULL AND " + clause
-        sql = (
-            "SELECT plan_id, document->'preview'->'analysis_count', "
-            "document->'preview'->'object_count' "
-            f"FROM regimex_deletion_plans WHERE {scope} "
-            "ORDER BY created_at DESC,plan_id DESC LIMIT %s OFFSET %s"
-        )
+        scope = f"applied_at IS NOT NULL AND completed_at IS NULL AND {clause}"
+        sql = f"""
+            SELECT plan_id, document->'preview'->'analysis_count',
+                   document->'preview'->'object_count'
+            FROM regimex_deletion_plans
+            WHERE {scope}
+            ORDER BY created_at DESC, plan_id DESC
+            LIMIT %s OFFSET %s
+        """
 
         def decode(rows: list[_Row]) -> tuple[DeletionReceipt, ...]:
             receipts: list[DeletionReceipt] = []
@@ -784,8 +790,11 @@ class DeletionRepository:
                 plans = [
                     self._checked_plan(row)
                     for row in connection.execute(
-                        f"SELECT {_PLAN_COLUMNS} FROM regimex_deletion_plans "
-                        f"WHERE plan_id=ANY(%s) AND {scope} ORDER BY created_at DESC,plan_id DESC",
+                        f"""
+                        SELECT {_PLAN_COLUMNS} FROM regimex_deletion_plans
+                        WHERE plan_id = ANY(%s) AND {scope}
+                        ORDER BY created_at DESC, plan_id DESC
+                        """,
                         [batch, *parameters],
                     )
                 ]
