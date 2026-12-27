@@ -3,7 +3,6 @@
 import json
 import os
 import stat
-from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
@@ -11,6 +10,7 @@ from uuid import UUID
 
 import typer
 
+from regimex.operator_commands import read_admin_token, service_command
 from regimex.service_settings import ServiceSettings
 from regimex.storage import open_binary_input
 
@@ -43,9 +43,8 @@ def _retention(settings: ServiceSettings, token_file: Path) -> tuple[RetentionSe
     from regimex.application.retention import RetentionService
     from regimex.infrastructure.retention_repository import RetentionRepository
     from regimex.service_bootstrap import create_database, create_object_store
-    from regimex.service_client import decode_token
 
-    token = decode_token(_read_regular(token_file, 4096))
+    token = read_admin_token(token_file)
     database = create_database(settings)
     principal = database.authenticate(token)
     principal.require_admin()
@@ -57,18 +56,15 @@ def _retention(settings: ServiceSettings, token_file: Path) -> tuple[RetentionSe
     )
 
 
-def install_storage_commands(
-    app: typer.Typer, execute: Callable[[Callable[[], None]], None]
-) -> None:
+def install_storage_commands(app: typer.Typer) -> None:
     @app.command("storage-check")
     def storage_check() -> None:
         """Check the object store and report its retained versions and bytes."""
 
-        def action() -> None:
+        with service_command() as settings:
             from regimex.infrastructure.s3_object_store import S3ObjectStore
             from regimex.service_bootstrap import create_object_store
 
-            settings = ServiceSettings.from_env()
             store = create_object_store(settings)
             if isinstance(store, S3ObjectStore):
                 counts = store.capacity_report()
@@ -90,43 +86,36 @@ def install_storage_commands(
                 )
             )
 
-        execute(action)
-
     @app.command("storage-reconcile-local")
     def reconcile_local(
         attestation_file: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
     ) -> None:
         """Rebuild the local storage quota from the committed files while writers are stopped."""
 
-        def action() -> None:
+        with service_command() as settings:
             from regimex.infrastructure.object_store import LocalObjectStore
             from regimex.service_bootstrap import create_object_store
 
             if _attestation(attestation_file).stopped_at > datetime.now(UTC):
                 raise ValueError("The stopped-services attestation cannot come from the future.")
-            store = create_object_store(ServiceSettings.from_env())
+            store = create_object_store(settings)
             if not isinstance(store, LocalObjectStore):
                 raise ValueError("Local quota reconciliation requires the local object store.")
             count, size = store.reconcile_usage()
             typer.echo(json.dumps({"retained_versions": count, "retained_payload_bytes": size}))
 
-        execute(action)
-
     @app.command("benchmark-audit")
     def benchmark_audit() -> None:
         """Verify the complete benchmark journal and its checkpoint."""
 
-        def action() -> None:
+        with service_command() as settings:
             from regimex.infrastructure.benchmark_journal import audit_registry
             from regimex.service_bootstrap import create_database
 
-            settings = ServiceSettings.from_env()
             database = create_database(settings)
             with database.read_snapshot() as connection:
                 state = audit_registry(connection)
             typer.echo(json.dumps({"revision": state.revision, "sha256": state.sha256}))
-
-        execute(action)
 
     @app.command("storage-reconcile-writes")
     def reconcile_writes(
@@ -139,13 +128,13 @@ def install_storage_commands(
     ) -> None:
         """Verify uncertain S3 writes offline and report remaining reservations."""
 
-        def action() -> None:
+        with service_command() as settings:
             from dataclasses import asdict
 
             from regimex.infrastructure.s3_object_store import S3ObjectStore
             from regimex.service_bootstrap import create_object_store
 
-            store = create_object_store(ServiceSettings.from_env())
+            store = create_object_store(settings)
             if not isinstance(store, S3ObjectStore):
                 raise ValueError(
                     "Write reconciliation requires the PostgreSQL-coordinated S3 store"
@@ -157,8 +146,6 @@ def install_storage_commands(
             )
             typer.echo(json.dumps(asdict(result)))
 
-        execute(action)
-
     @app.command("backup")
     def backup(
         output: Annotated[Path, typer.Option(help="New private backup directory.")],
@@ -168,12 +155,11 @@ def install_storage_commands(
     ) -> None:
         """Back up the stopped installation, including every registered object."""
 
-        def action() -> None:
+        with service_command() as settings:
             from regimex.application.recovery import backup_service
             from regimex.recovery_contracts import PostgresTools
             from regimex.service_bootstrap import create_object_store
 
-            settings = ServiceSettings.from_env()
             result = backup_service(
                 settings.database_dsn,
                 settings.database_schema,
@@ -187,8 +173,6 @@ def install_storage_commands(
                 f"Manifest SHA-256: {result.manifest_sha256}"
             )
 
-        execute(action)
-
     @app.command("restore")
     def restore(
         input_path: Annotated[
@@ -201,12 +185,11 @@ def install_storage_commands(
     ) -> None:
         """Restore only into an empty database and fresh object namespace, offline."""
 
-        def action() -> None:
+        with service_command() as settings:
             from regimex.application.recovery import restore_service
             from regimex.recovery_contracts import PostgresTools
             from regimex.service_bootstrap import create_object_store
 
-            settings = ServiceSettings.from_env()
             store = create_object_store(settings)
             receipt = restore_service(
                 settings.database_dsn,
@@ -221,8 +204,6 @@ def install_storage_commands(
                 f"{receipt.changed_versions} rebound object generations."
             )
 
-        execute(action)
-
     @app.command("storage-gc-plan")
     def gc_plan(
         output: Annotated[Path, typer.Option(help="New private review-plan JSON file.")],
@@ -232,8 +213,8 @@ def install_storage_commands(
     ) -> None:
         """Record a bounded orphan plan; preserve every registered artifact."""
 
-        def action() -> None:
-            service, principal = _retention(ServiceSettings.from_env(), token_file)
+        with service_command() as settings:
+            service, principal = _retention(settings, token_file)
             plan = service.plan(
                 principal,
                 attestation=_attestation(attestation_file),
@@ -245,8 +226,6 @@ def install_storage_commands(
                 f"{len(plan.multipart)} incomplete uploads. Review SHA-256: {plan.sha256}"
             )
 
-        execute(action)
-
     @app.command("storage-gc-apply")
     def gc_apply(
         plan_id: Annotated[UUID, typer.Option()],
@@ -256,8 +235,8 @@ def install_storage_commands(
     ) -> None:
         """Fence and remove reviewed orphan versions while services are stopped."""
 
-        def action() -> None:
-            service, principal = _retention(ServiceSettings.from_env(), token_file)
+        with service_command() as settings:
+            service, principal = _retention(settings, token_file)
             receipt = service.apply(
                 principal,
                 plan_id,
@@ -268,8 +247,6 @@ def install_storage_commands(
             if not receipt.complete:
                 raise RuntimeError("Cleanup is incomplete; inspect the persisted receipt.")
 
-        execute(action)
-
     @app.command("storage-gc-receipt")
     def gc_receipt(
         plan_id: Annotated[UUID, typer.Option()],
@@ -279,11 +256,9 @@ def install_storage_commands(
     ) -> None:
         """Inspect the append-only cleanup audit after completion or interruption."""
 
-        def action() -> None:
-            service, principal = _retention(ServiceSettings.from_env(), token_file)
+        with service_command() as settings:
+            service, principal = _retention(settings, token_file)
             receipt = service.get_receipt(
                 principal, plan_id, after_event_id=after_event_id, limit=limit
             )
             typer.echo(receipt.model_dump_json())
-
-        execute(action)

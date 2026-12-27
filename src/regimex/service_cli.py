@@ -4,7 +4,6 @@ import ipaddress
 import json
 import os
 import stat
-from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
@@ -12,9 +11,14 @@ from uuid import UUID
 import typer
 
 from regimex.diagnostic_contracts import QueueName
-from regimex.integration_cli import install_integration_commands, new_token_file
+from regimex.integration_cli import install_integration_commands
+from regimex.operator_commands import (
+    DATABASE_ERROR,
+    new_token_file,
+    read_admin_token,
+    service_command,
+)
 from regimex.service_bootstrap import create_database
-from regimex.service_settings import ServiceSettings
 from regimex.storage_cli import install_storage_commands
 
 app = typer.Typer(
@@ -22,36 +26,8 @@ app = typer.Typer(
 )
 
 
-def _execute(action: Callable[[], None]) -> None:
-    try:
-        settings = ServiceSettings.from_env()
-        from psycopg import Error as DatabaseError
-        from sqlalchemy.exc import SQLAlchemyError
-
-        from regimex.service_logging import service_logging
-
-        with service_logging(settings):
-            action()
-    except typer.Exit:
-        raise
-    except ModuleNotFoundError as exc:
-        typer.echo(
-            "Install service dependencies with uv sync --locked --extra service; "
-            "S3 also requires --extra s3 and computation requires --extra ml.",
-            err=True,
-        )
-        raise typer.Exit(1) from exc
-    except (OSError, ValueError, RuntimeError) as exc:
-        typer.echo(f"Error: {exc}", err=True)
-        raise typer.Exit(1) from exc
-    except (DatabaseError, SQLAlchemyError) as exc:
-        # Driver messages and rich tracebacks may contain connection arguments.
-        typer.echo("Error: Database infrastructure is unavailable or incompatible.", err=True)
-        raise typer.Exit(1) from exc
-
-
-install_storage_commands(app, _execute)
-install_integration_commands(app, _execute)
+install_storage_commands(app)
+install_integration_commands(app)
 
 
 @app.command("doctor")
@@ -62,10 +38,10 @@ def doctor(
 ) -> None:
     """Diagnose database, storage, worker queues and local isolated model loading."""
 
-    def action() -> None:
+    with service_command() as settings:
         from regimex.service_diagnostics import diagnose
 
-        report = diagnose(ServiceSettings.from_env())
+        report = diagnose(settings)
         if json_output:
             typer.echo(
                 json.dumps(
@@ -78,8 +54,6 @@ def doctor(
                 typer.echo(f"{labels[check.status]} {check.name}: {check.message}")
         if not report.healthy:
             raise typer.Exit(1)
-
-    _execute(action)
 
 
 @app.command("health")
@@ -94,10 +68,9 @@ def health(
 ) -> None:
     """Check the API, this worker's heartbeat, or the database schema for this release."""
 
-    def action() -> None:
+    with service_command() as settings:
         from regimex.service_health import api_healthy, worker_healthy
 
-        settings = ServiceSettings.from_env()
         if component == "database":
             if any(option is not None for option in (queue, port, host, ca_file)):
                 raise ValueError("Database health accepts no queue or HTTP settings")
@@ -125,20 +98,19 @@ def health(
         if not healthy:
             raise typer.Exit(1)
 
-    _execute(action)
-
 
 @app.command("migrate")
 def migrate() -> None:
     """Apply packaged Alembic and compatible Procrastinate schema migrations."""
 
-    def action() -> None:
-        settings = ServiceSettings.from_env()
+    with service_command() as settings:
+        from sqlalchemy.exc import SQLAlchemyError
 
-        create_database(settings).migrate()
+        try:
+            create_database(settings).migrate()
+        except SQLAlchemyError as exc:
+            raise RuntimeError(DATABASE_ERROR) from exc
         typer.echo("Database migrations are current.")
-
-    _execute(action)
 
 
 @app.command("token-create")
@@ -150,28 +122,20 @@ def token_create(
 ) -> None:
     """Provision a revocable token; persist only its hash in PostgreSQL."""
 
-    def action() -> None:
-        settings = ServiceSettings.from_env()
-
+    with service_command() as settings:
         repository = create_database(settings)
         with new_token_file(output) as save:
             principal, _ = repository.issue_token(owner, role, source_namespace=source, save=save)
         typer.echo(f"Created {principal.role} token {principal.token_id}; saved to {output}.")
-
-    _execute(action)
 
 
 @app.command("token-revoke")
 def token_revoke(token_id: Annotated[UUID, typer.Option()]) -> None:
     """Revoke a provisioned credential by public token ID."""
 
-    def action() -> None:
-        settings = ServiceSettings.from_env()
-
+    with service_command() as settings:
         create_database(settings).revoke_token(token_id)
         typer.echo("Token revoked.")
-
-    _execute(action)
 
 
 @app.command("register-model")
@@ -230,7 +194,7 @@ def register_model(
 ) -> None:
     """Import a verified bundle into Training. Use --activate to serve it."""
 
-    def action() -> None:
+    with service_command() as settings:
         from regimex.admin_contracts import ForestValidationCurve
         from regimex.direction_quality import read_direction_quality
         from regimex.external_evaluations import read_external_evaluations
@@ -240,7 +204,7 @@ def register_model(
         from regimex.model_registry import InferenceRuntime, read_inference_runtime
         from regimex.operations import LaunchSource
         from regimex.service_bootstrap import create_service
-        from regimex.service_client import display_text, read_token
+        from regimex.service_client import display_text
         from regimex.storage import read_file
 
         if expected_previous is not None and not activate:
@@ -251,9 +215,9 @@ def register_model(
             if threads is not None:
                 raise ValueError("Set threads in the runtime file when using --runtime-file.")
             runtime = read_inference_runtime(runtime_file)
-        settings = ServiceSettings.from_env()
+        token = read_admin_token(token_file)
         service = create_service(settings)
-        principal = service.authenticate(read_token(token_file))
+        principal = service.authenticate(token)
         principal.require_admin()
         evaluations = read_external_evaluations(
             manifest_sha256,
@@ -298,8 +262,6 @@ def register_model(
                 f"Open in browser: {settings.public_origin.rstrip('/')}/training/{run.run_id}"
             )
 
-    _execute(action)
-
 
 @app.command("serve")
 def serve(
@@ -310,13 +272,12 @@ def serve(
 ) -> None:
     """Serve the API without migrations, model loading, or automatic training."""
 
-    def action() -> None:
+    with service_command() as settings:
         import uvicorn
 
         from regimex.http_protocol import BoundedHTTPProtocol
         from regimex.service_bootstrap import create_app, create_service
 
-        settings = ServiceSettings.from_env()
         if (tls_cert_file is None) != (tls_key_file is None):
             raise ValueError("TLS requires both certificate and private key files")
         secure = settings.auth_policy.secure
@@ -356,7 +317,7 @@ def serve(
             # can enter a loop restarting children with the same configuration.
             create_service(settings)
         uvicorn.run(
-            "regimex.service_bootstrap:create_app" if multiple else create_app(),
+            "regimex.service_bootstrap:create_app" if multiple else create_app(settings=settings),
             factory=multiple,
             workers=settings.api_processes,
             host=host,
@@ -376,8 +337,6 @@ def serve(
             ssl_keyfile=None if tls_key_file is None else str(tls_key_file),
         )
 
-    _execute(action)
-
 
 @app.command("activate-model")
 def activate_model(
@@ -387,18 +346,17 @@ def activate_model(
 ) -> None:
     """Verify and activate an existing immutable import with compare-and-set."""
 
-    def action() -> None:
+    with service_command() as settings:
         from regimex.service_bootstrap import create_service
-        from regimex.service_client import display_text, read_token
+        from regimex.service_client import display_text
 
-        service = create_service(ServiceSettings.from_env())
-        principal = service.authenticate(read_token(token_file))
+        token = read_admin_token(token_file)
+        service = create_service(settings)
+        principal = service.authenticate(token)
         model = service.activate_model(
             principal, model_version_id, expected_previous=expected_previous
         )
         typer.echo(f"Activated {display_text(model.model_version_id)} ({model.bundle_sha256}).")
-
-    _execute(action)
 
 
 @app.command("worker")
@@ -417,12 +375,11 @@ def worker(
 ) -> None:
     """Run one computation at a time, or the separate recovery scheduler."""
 
-    def action() -> None:
+    with service_command() as settings:
         from regimex.service_worker import worker_application
 
         if fresh_process and queue != "analysis":
             raise ValueError("--fresh-process applies to the analysis queue")
-        settings = ServiceSettings.from_env()
         with worker_application(settings, queue, fresh_process=fresh_process) as queue_app:
             queue_app.run_worker(
                 queues=[queue],
@@ -433,18 +390,13 @@ def worker(
                 shutdown_graceful_timeout=stop_timeout_seconds - 15,
             )
 
-    _execute(action)
-
 
 @app.command("recover")
 def recover() -> None:
     """Run one recovery pass; the maintenance worker also schedules this task."""
 
-    def action() -> None:
+    with service_command() as settings:
         from regimex.service_worker import recover_operations
 
-        settings = ServiceSettings.from_env()
         count = recover_operations(settings, create_database(settings))
         typer.echo(f"Recovered {count} stale application operations.")
-
-    _execute(action)

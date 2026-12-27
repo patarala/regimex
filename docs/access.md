@@ -69,8 +69,11 @@ your edit or **Use saved name** to discard it.
 
 ## Operator commands
 
-The administrator token file must be owned by the current user and inaccessible
-to other users. With the service environment configured:
+For connection management, model registration, activation and storage cleanup,
+pass `--token-file` a regular file owned by the current user. Use mode `0600`
+or `0400` and the actual file path. The commands reject symbolic links.
+
+To register a connection and list the configured sources, run
 
 ```sh
 uv run --locked --extra service regimex service connections \

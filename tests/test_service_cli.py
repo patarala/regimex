@@ -60,6 +60,87 @@ def test_service_command_restores_the_callers_logging_configuration(tmp_path: Pa
     assert access.disabled == access_disabled and warnings.showwarning is showwarning
 
 
+@pytest.mark.parametrize("driver", ["psycopg", "sqlalchemy"])
+def test_migration_errors_keep_driver_details_private(
+    monkeypatch: pytest.MonkeyPatch, driver: str
+) -> None:
+    pytest.importorskip("psycopg")
+    pytest.importorskip("sqlalchemy")
+    import psycopg
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from regimex.infrastructure.database import DatabaseRepository
+
+    error = psycopg.OperationalError if driver == "psycopg" else SQLAlchemyError
+    migrate = Mock(side_effect=error("confidential driver detail"))
+    monkeypatch.setattr(DatabaseRepository, "migrate", migrate)
+    result = CliRunner().invoke(
+        app, ["service", "migrate"], env={"REGIMEX_DATABASE_DSN": "dbname=offline_test"}
+    )
+    migrate.assert_called_once_with()
+    assert result.exit_code == 1
+    assert "database" in result.output.lower()
+    assert "confidential" not in result.output
+
+
+def test_service_command_reads_its_dsn_only_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("psycopg")
+    from regimex import service_settings
+    from regimex.infrastructure.database import DatabaseRepository
+    from regimex.storage import open_binary_input
+
+    dsn = tmp_path / "private.dsn"
+    dsn.write_text("dbname=offline_test")
+    dsn.chmod(0o600)
+    monkeypatch.delenv("REGIMEX_DATABASE_DSN", raising=False)
+    read = Mock(wraps=open_binary_input)
+    monkeypatch.setattr(service_settings, "open_binary_input", read)
+    monkeypatch.setattr(DatabaseRepository, "readiness", Mock(return_value=True))
+    result = CliRunner().invoke(
+        app,
+        ["service", "health", "--component", "database"],
+        env={"REGIMEX_DATABASE_DSN_FILE": str(dsn)},
+    )
+    assert result.exit_code == 0, result.output
+    read.assert_called_once_with(str(dsn))
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["connections", "register-model", "activate-model", "storage-gc-receipt"],
+)
+def test_operator_commands_refuse_shared_tokens_before_authentication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    pytest.importorskip("psycopg")
+    from regimex import service_bootstrap
+    from regimex.infrastructure.database import DatabaseRepository
+
+    token = tmp_path / "admin.token"
+    token.write_bytes(b"fixture-operator-credential")
+    token.chmod(0o640)
+    authenticate = Mock(side_effect=AssertionError("unexpected authentication"))
+    monkeypatch.setattr(DatabaseRepository, "authenticate", authenticate)
+    service = Mock(authenticate=authenticate)
+    monkeypatch.setattr(service_bootstrap, "create_service", lambda settings: service)
+    options = {
+        "connections": ["list"],
+        "register-model": ["--bundle", str(tmp_path), "--manifest-sha256", "1" * 64],
+        "activate-model": ["--model-version-id", "candidate"],
+        "storage-gc-receipt": ["--plan-id", "00000000-0000-0000-0000-000000000001"],
+    }
+    result = CliRunner().invoke(
+        app,
+        ["service", command, "--token-file", str(token), *options[command]],
+        env={"REGIMEX_DATABASE_DSN": "dbname=not_connected"},
+    )
+    authenticate.assert_not_called()
+    assert result.exit_code == 1 and "private" in result.output
+    assert "fixture-operator-credential" not in result.output
+
+
 @pytest.mark.parametrize("command", ["register-model", "activate-model"])
 def test_model_commands_require_a_bounded_token_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
@@ -69,6 +150,7 @@ def test_model_commands_require_a_bounded_token_file(
 
     token = tmp_path / "operator.token"
     token.write_bytes(b"x" * 4097)
+    token.chmod(0o600)
     service = Mock()
     monkeypatch.setattr(service_bootstrap, "create_service", lambda settings: service)
     options = (
@@ -96,6 +178,7 @@ def test_register_model_inference_runtime(
 
     token = tmp_path / "admin.token"
     token.write_text("fixture")
+    token.chmod(0o600)
     service = Mock()
     service.register_bundle.return_value.model_version_id = "fixture\nmodel"
     monkeypatch.setattr(service_bootstrap, "create_service", lambda settings: service)
@@ -155,6 +238,7 @@ def test_register_model_imports_selected_final_report(
 
     token = tmp_path / "admin.token"
     token.write_text("fixture")
+    token.chmod(0o600)
     sha = "1" * 64
     freeze = tmp_path / "freeze.json"
     native = tmp_path / "native.json"
@@ -316,7 +400,8 @@ def test_server_installs_intake_deadlines_without_automatic_protocol_selection(
         assert app is application
         captured.update(options)
 
-    monkeypatch.setattr(service_bootstrap, "create_app", lambda: application)
+    factory = Mock(return_value=application)
+    monkeypatch.setattr(service_bootstrap, "create_app", factory)
     monkeypatch.setattr(uvicorn, "run", run)
     monkeypatch.delenv("REGIMEX_API_PROCESSES", raising=False)
     monkeypatch.setenv("WEB_CONCURRENCY", "7")
@@ -339,6 +424,8 @@ def test_server_installs_intake_deadlines_without_automatic_protocol_selection(
         },
     )
     assert result.exit_code == 0, result.output
+    factory.assert_called_once()
+    assert factory.call_args.kwargs["settings"].transport_limit == expected
     assert isinstance(captured["http"], type)
     assert captured["workers"] == 1
     assert captured["timeout_worker_healthcheck"] == 15
@@ -460,7 +547,7 @@ def test_database_health_checks_the_packaged_schema(
 
 
 def test_failed_token_issuance_preserves_an_operator_replacement(tmp_path: Path) -> None:
-    from regimex.integration_cli import new_token_file
+    from regimex.operator_commands import new_token_file
 
     destination = tmp_path / "operator.token"
     with pytest.raises(FileExistsError), new_token_file(destination) as save:
@@ -474,7 +561,7 @@ def test_failed_token_issuance_preserves_an_operator_replacement(tmp_path: Path)
 def test_token_sync_failure_keeps_a_replacement_at_the_published_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from regimex.integration_cli import new_token_file
+    from regimex.operator_commands import new_token_file
 
     destination = tmp_path / "operator.token"
     fsync = os.fsync
@@ -565,7 +652,7 @@ def test_worker_registers_its_queue_and_reserves_cleanup_time(
 
 
 def test_token_sink_cannot_append_to_an_issued_secret(tmp_path: Path) -> None:
-    from regimex.integration_cli import new_token_file
+    from regimex.operator_commands import new_token_file
 
     destination = tmp_path / "token"
     with new_token_file(destination) as save:

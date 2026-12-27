@@ -29,6 +29,11 @@ The actions are `selection-start`, `freeze`, `open` and `evaluations`. Keep the
 same bodies and idempotency keys. Encode each identifier once. Follow the
 returned `Location` and `manifest_url` links when available.
 
+For `regimex service` commands, use an administrator token file owned by the
+account running the command, with mode `0600` or `0400`. Model registration,
+activation and storage cleanup now enforce the same checks as connection
+management. Use the actual file path. Symbolic links are rejected.
+
 Check the role and read-only settings in the database DSN and `PGOPTIONS`.
 All service processes now preserve these [session settings](deployment.md#configuration-and-capacity).
 Run `regimex service doctor` with the intended service login before switching

@@ -32,7 +32,7 @@ from regimex.infrastructure.integration_limits import (
     IntegrationRateLimited,
 )
 from regimex.infrastructure.integration_repository import IntegrationRepository, require_integration
-from regimex.integration_cli import new_token_file
+from regimex.operator_commands import new_token_file
 from regimex.service_contracts import (
     CapacityExceeded,
     Conflict,
