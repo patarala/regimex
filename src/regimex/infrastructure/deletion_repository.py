@@ -27,6 +27,7 @@ from regimex.infrastructure.database import (
 )
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.infrastructure.read_sessions import ReadQuery
+from regimex.infrastructure.snapshot_records import get_snapshot
 from regimex.operations import Sha256
 from regimex.report_contracts import AnalysisReportRecord
 from regimex.service_contracts import (
@@ -189,21 +190,24 @@ class DeletionRepository:
             if row is None:
                 raise NotFound()
             snapshot_id = cast(UUID, row[0])
-        snapshot = self.database._snapshot(connection, snapshot_id)
-        self.database._authorize_snapshot(principal, snapshot)
-        query = (
-            "SELECT a.analysis_id,o.document,o.operation_id,o.owner_id,o.kind,o.state,"
-            "o.heartbeat_at "
-            "FROM regimex_analyses a JOIN regimex_operations o "
-            "ON o.operation_id=a.operation_id WHERE a.snapshot_id=%s"
-        )
-        parameters: list[object] = [snapshot_id]
-        if kind == "analysis":
-            query += " AND a.analysis_id=%s"
-            parameters.append(target_id)
+        get_snapshot(connection, snapshot_id, principal=principal)
         rows = connection.execute(
-            query + " ORDER BY a.analysis_id LIMIT %s FOR UPDATE OF o",
-            [*parameters, MAX_DELETION_ITEMS + 1],
+            """
+            SELECT a.analysis_id, o.document, o.operation_id, o.owner_id, o.kind, o.state,
+                   o.heartbeat_at
+            FROM regimex_analyses a
+            JOIN regimex_operations o ON o.operation_id = a.operation_id
+            WHERE a.snapshot_id = %(snapshot)s
+              AND (%(analysis)s::uuid IS NULL OR a.analysis_id = %(analysis)s)
+            ORDER BY a.analysis_id
+            LIMIT %(limit)s
+            FOR UPDATE OF o
+            """,
+            {
+                "snapshot": snapshot_id,
+                "analysis": target_id if kind == "analysis" else None,
+                "limit": MAX_DELETION_ITEMS + 1,
+            },
         ).fetchall()
         if len(rows) > MAX_DELETION_ITEMS:
             raise CapacityExceeded("Remove some analyses before deleting this large experiment.")
@@ -211,8 +215,7 @@ class DeletionRepository:
             raise NotFound()
         # Worker commits lock the operation before acquiring foreign-key locks
         # on snapshots/reports. Use that same order to avoid a preview deadlock.
-        snapshot = self.database._snapshot(connection, snapshot_id, lock=True)
-        self.database._authorize_snapshot(principal, snapshot)
+        snapshot = get_snapshot(connection, snapshot_id, principal=principal, lock=True)
         checked_analyses = []
         for analysis_id, *job in rows:
             operation = _checked_operation(tuple(job))

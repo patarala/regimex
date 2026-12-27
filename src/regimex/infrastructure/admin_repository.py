@@ -51,9 +51,7 @@ from regimex.external_latency import ExternalLatencyEvidence
 from regimex.history_contracts import DisplayNameUpdate, validate_display_name
 from regimex.infrastructure import admin_runs, model_catalog
 from regimex.infrastructure.database import (
-    _SNAPSHOT_COLUMNS,
     DatabaseRepository,
-    _snapshot_record,
     stream_rows,
 )
 from regimex.infrastructure.evaluation_records import (
@@ -69,6 +67,7 @@ from regimex.infrastructure.history_search import (
 )
 from regimex.infrastructure.intake_repository import IntakeReceipts, IntakeRequest
 from regimex.infrastructure.object_store import ObjectInfo
+from regimex.infrastructure.snapshot_records import SNAPSHOT_COLUMNS, decode_snapshot
 from regimex.infrastructure.training_checkpoints import TrainingCheckpoints, active_training_attempt
 from regimex.infrastructure.training_metrics import (
     read_training_metrics,
@@ -183,17 +182,21 @@ class AdminRepository:
         connection: Connection, owner_id: str, snapshot_ids: tuple[UUID, ...]
     ) -> tuple[CatalogSnapshot, ...]:
         rows = connection.execute(
-            f"SELECT {_SNAPSHOT_COLUMNS},b.document,b.source_namespace,b.group_namespace,"
-            "b.group_id,b.seed FROM unnest(%s::uuid[]) WITH ORDINALITY AS r(id,pos) "
-            "JOIN regimex_snapshots s ON s.snapshot_id=r.id AND s.owner_id=%s "
-            "LEFT JOIN regimex_catalog_bindings b USING(snapshot_id) ORDER BY r.pos",
+            f"""
+            SELECT {SNAPSHOT_COLUMNS}, b.document, b.source_namespace, b.group_namespace,
+                   b.group_id, b.seed
+            FROM unnest(%s::uuid[]) WITH ORDINALITY AS r(id, pos)
+            JOIN regimex_snapshots s ON s.snapshot_id = r.id AND s.owner_id = %s
+            LEFT JOIN regimex_catalog_bindings b USING (snapshot_id)
+            ORDER BY r.pos
+            """,
             (list(snapshot_ids), owner_id),
         ).fetchall()
         if len(rows) != len(snapshot_ids):
             raise NotFound()
         inputs = []
         for row in rows:
-            snapshot = _snapshot_record(row[:8])
+            snapshot = decode_snapshot(row[:8])
             binding = (
                 CatalogBinding.model_validate_json(json_bytes(row[8]))
                 if row[8] is not None
@@ -230,20 +233,24 @@ class AdminRepository:
         self, connection: Connection, owner_id: str, binding: CatalogBinding
     ) -> CatalogBinding:
         binding = CatalogBinding.checked_copy(binding)
-        snapshot = self.database._snapshot(connection, binding.snapshot_id)
-        if snapshot.owner_id != owner_id:
-            raise NotFound()
         connection.execute(
-            "INSERT INTO regimex_catalog_bindings "
-            "(snapshot_id,source_namespace,group_namespace,group_id,seed,document) "
-            "VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (snapshot_id) DO NOTHING",
+            """
+            INSERT INTO regimex_catalog_bindings (
+                snapshot_id, source_namespace, group_namespace, group_id, seed, document
+            )
+            SELECT snapshot_id, %s, %s, %s, %s, %s
+            FROM regimex_snapshots
+            WHERE snapshot_id = %s AND owner_id = %s
+            ON CONFLICT (snapshot_id) DO NOTHING
+            """,
             (
-                binding.snapshot_id,
                 binding.source_namespace,
                 binding.split_group.namespace,
                 binding.split_group.group_id,
                 binding.split_group.seed,
                 Jsonb(binding.model_dump(mode="json")),
+                binding.snapshot_id,
+                owner_id,
             ),
         )
         existing = self._binding(connection, owner_id, binding.snapshot_id)

@@ -444,6 +444,40 @@ def test_bulk_snapshots_preserve_requested_order_and_access_scope(
         )
 
 
+def test_snapshot_visibility_precedes_document_validation(repository: DatabaseRepository) -> None:
+    snapshot = _snapshot(repository)
+    with repository.connection() as connection:
+        connection.execute(
+            """
+            UPDATE regimex_snapshots
+            SET document = jsonb_set(document::jsonb, '{run_id}', to_jsonb('changed'::text))
+            WHERE snapshot_id = %s
+            """,
+            (snapshot.snapshot_id,),
+        )
+    with pytest.raises(Conflict, match="snapshot identity"):
+        repository.get_snapshot(_principal(), snapshot.snapshot_id)
+
+    integration = Principal(
+        owner_id=snapshot.owner_id,
+        role="integration",
+        token_id=uuid4(),
+        source_namespace=snapshot.source_id,
+        run_scope="changed",
+    )
+    for viewer in (
+        _principal("bob"),
+        _principal("other-admin", "admin"),
+        integration,
+        integration.model_copy(update={"source_namespace": "another", "run_scope": None}),
+    ):
+        with pytest.raises(NotFound):
+            repository.get_snapshot(viewer, snapshot.snapshot_id)
+        with pytest.raises(NotFound):
+            repository.get_snapshots(viewer, (snapshot.snapshot_id,))
+        assert repository.list_snapshots(viewer) == ()
+
+
 def test_snapshot_identity_and_owner_access_survive_new_repository(
     repository: DatabaseRepository,
 ) -> None:

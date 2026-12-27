@@ -13,6 +13,7 @@ from regimex.history_contracts import (
 from regimex.infrastructure.history_search import (
     search_text as search_text,  # Used by migration 0008
 )
+from regimex.infrastructure.snapshot_records import get_snapshot, snapshot_scope
 from regimex.service_contracts import (
     AnalysisHistoryFilter,
     Conflict,
@@ -28,24 +29,24 @@ if TYPE_CHECKING:
 
 
 def analysis_scope(principal: Principal) -> tuple[str, list[object]]:
-    query = (
-        "FROM regimex_analyses a JOIN regimex_operations o "
-        "ON a.operation_id=o.operation_id JOIN regimex_snapshots s "
-        "ON a.snapshot_id=s.snapshot_id WHERE o.owner_id=%s AND s.owner_id=o.owner_id"
-    )
-    parameters: list[object] = [principal.owner_id]
-    if principal.role == "integration":
-        query += " AND s.source_id=%s"
-        parameters.append(principal.source_namespace)
-        if principal.run_scope is not None:
-            query += " AND s.run_id=%s"
-            parameters.append(principal.run_scope)
-    return query, parameters
+    scope, values = snapshot_scope(principal)
+    query = f"""
+        FROM regimex_analyses a
+        JOIN regimex_operations o ON o.operation_id = a.operation_id
+        JOIN regimex_snapshots s ON s.snapshot_id = a.snapshot_id AND s.owner_id = o.owner_id
+        WHERE {scope}
+    """
+    return query, values
 
 
-def analysis_filters(filters: AnalysisHistoryFilter) -> tuple[str, list[object]]:
-    clauses = ["true"]
+def analysis_filters(
+    filters: AnalysisHistoryFilter, *, snapshot_id: UUID | None = None
+) -> tuple[str, list[object]]:
+    clauses: list[str] = []
     parameters: list[object] = []
+    if snapshot_id is not None:
+        clauses.append("a.snapshot_id = %s")
+        parameters.append(snapshot_id)
     if filters.state == "active":
         clauses.append("o.state IN ('queued','running','cancel_requested')")
     elif filters.state is not None:
@@ -57,7 +58,7 @@ def analysis_filters(filters: AnalysisHistoryFilter) -> tuple[str, list[object]]
             "a.model_version_search,a.analysis_id::text),%s) > 0"
         )
         parameters.append(search_text(search))
-    return " AND ".join(clauses), parameters
+    return " AND ".join(clauses) or "TRUE", parameters
 
 
 class HistoryRepository:
@@ -123,18 +124,7 @@ class HistoryRepository:
 
         self.database._page(limit, offset)
         predicate, filter_parameters = analysis_filters(AnalysisHistoryFilter(q=q, state=state))
-        scope = (
-            "FROM regimex_snapshots s LEFT JOIN (regimex_analyses a "
-            "JOIN regimex_operations o ON a.operation_id=o.operation_id) "
-            "ON a.snapshot_id=s.snapshot_id AND o.owner_id=s.owner_id WHERE s.owner_id=%s"
-        )
-        scope_parameters: list[object] = [principal.owner_id]
-        if principal.role == "integration":
-            scope += " AND s.source_id=%s"
-            scope_parameters.append(principal.source_namespace)
-            if principal.run_scope is not None:
-                scope += " AND s.run_id=%s"
-                scope_parameters.append(principal.run_scope)
+        scope, scope_parameters = snapshot_scope(principal)
         # Rank matches first, but count the whole snapshot before dropping nonmatches.
         # Fetch the full documents only after choosing and paginating the latest runs.
         query = f"""
@@ -143,7 +133,11 @@ class HistoryRepository:
                        COALESCE(o.document->>'created_at', s.document->>'created_at')::timestamptz
                            AS created_at,
                        o.state='succeeded' AS successful, ({predicate}) AS matches
-                {scope}
+                FROM regimex_snapshots s
+                LEFT JOIN (
+                    regimex_analyses a JOIN regimex_operations o ON a.operation_id = o.operation_id
+                ) ON a.snapshot_id = s.snapshot_id AND o.owner_id = s.owner_id
+                WHERE {scope}
             ), latest AS (
                 SELECT DISTINCT ON (snapshot_id) snapshot_id, analysis_id, created_at, matches,
                        count(analysis_id) OVER snapshot_group AS analysis_count,
@@ -200,8 +194,7 @@ class HistoryRepository:
     ) -> ExperimentName:
         update = ExperimentNameUpdate.checked_copy(update)
         with self.database.connection() as connection:
-            snapshot = self.database._snapshot(connection, snapshot_id)
-            self.database._authorize_snapshot(principal, snapshot)
+            get_snapshot(connection, snapshot_id, principal=principal, lock=True)
             row = connection.execute(
                 "UPDATE regimex_snapshots SET display_name=%s,display_name_search=%s,"
                 "name_revision=name_revision+(display_name IS DISTINCT FROM %s)::integer "

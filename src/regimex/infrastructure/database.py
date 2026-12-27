@@ -25,7 +25,7 @@ from pydantic import JsonValue, TypeAdapter, ValidationError
 from regimex.access_contracts import new_access_token
 from regimex.contracts import MAX_INPUT_BYTES
 from regimex.infrastructure import model_catalog as models
-from regimex.infrastructure import read_sessions
+from regimex.infrastructure import read_sessions, snapshot_records
 from regimex.infrastructure.attempt_history import retire_progress
 from regimex.infrastructure.computed_result import ComputedResultDocument
 from regimex.infrastructure.heartbeat_connection import HeartbeatConnection
@@ -33,6 +33,11 @@ from regimex.infrastructure.history_repository import analysis_filters, analysis
 from regimex.infrastructure.history_search import search_text
 from regimex.infrastructure.maintenance import guard_migration, service_application_name
 from regimex.infrastructure.object_store import ObjectInfo
+from regimex.infrastructure.snapshot_records import (
+    SNAPSHOT_COLUMNS,
+    decode_snapshot,
+    snapshot_scope,
+)
 from regimex.json_input import decode_json
 from regimex.operations import (
     OPERATION_VERSION,
@@ -161,28 +166,6 @@ _ANALYSIS_COLUMNS = (
     "a.analysis_id,a.snapshot_id,o.document,a.result,a.model_version_id,"
     "s.owner_id,o.operation_id,o.owner_id,o.kind,o.state,o.heartbeat_at"
 )
-
-
-_SNAPSHOT_COLUMNS = (
-    "s.document::text,s.snapshot_id,s.owner_id,s.source_id,s.run_id,s.source_snapshot_id,"
-    "s.content_sha256,s.object_key"
-)
-
-
-def _snapshot_record(row: tuple[object, ...]) -> SnapshotRecord:
-    snapshot = SnapshotRecord.model_validate_json(cast(str, row[0]))
-    identity = (
-        snapshot.snapshot_id,
-        snapshot.owner_id,
-        snapshot.source_id,
-        snapshot.run_id,
-        snapshot.source_snapshot_id,
-        snapshot.content_sha256,
-        snapshot.object.key,
-    )
-    if identity != row[1:]:
-        raise Conflict("Stored metadata differs from the requested snapshot identity.")
-    return snapshot
 
 
 _OBJECT_COLUMNS = "o.document,o.object_key,o.sha256,o.size_bytes,o.version_id"
@@ -545,13 +528,17 @@ class DatabaseRepository:
 
         require_snapshot_identity(connection, owner_id, source_id, run_id, source_snapshot_id)
         row = connection.execute(
-            f"SELECT {_SNAPSHOT_COLUMNS} FROM regimex_snapshots s WHERE "
-            "owner_id=%s AND source_id=%s AND run_id=%s AND source_snapshot_id=%s",
+            f"""
+            SELECT {SNAPSHOT_COLUMNS}
+            FROM regimex_snapshots s
+            WHERE s.owner_id = %s AND s.source_id = %s
+              AND s.run_id = %s AND s.source_snapshot_id = %s
+            """,
             (owner_id, source_id, run_id, source_snapshot_id),
         ).fetchone()
         if row is None:
             return None
-        existing = _snapshot_record(row)
+        existing = decode_snapshot(row)
         if existing.content_sha256 != content_sha256:
             raise Conflict("The source snapshot identity already has different content.")
         return existing
@@ -602,25 +589,11 @@ class DatabaseRepository:
 
     def get_snapshot_internal(self, snapshot_id: UUID) -> SnapshotRecord:
         with self.read_connection(single_statement=True) as connection:
-            return self._snapshot(connection, snapshot_id)
-
-    @staticmethod
-    def _snapshot(
-        connection: psycopg.Connection[tuple[object, ...]], snapshot_id: UUID, *, lock: bool = False
-    ) -> SnapshotRecord:
-        row = connection.execute(
-            f"SELECT {_SNAPSHOT_COLUMNS} FROM regimex_snapshots s WHERE snapshot_id=%s"
-            + (" FOR UPDATE" if lock else ""),
-            (snapshot_id,),
-        ).fetchone()
-        if row is None:
-            raise NotFound()
-        return _snapshot_record(row)
+            return snapshot_records.get_snapshot(connection, snapshot_id, principal=None)
 
     def get_snapshot(self, principal: Principal, snapshot_id: UUID) -> SnapshotRecord:
-        result = self.get_snapshot_internal(snapshot_id)
-        self._authorize_snapshot(principal, result)
-        return result
+        with self.read_connection(single_statement=True) as connection:
+            return snapshot_records.get_snapshot(connection, snapshot_id, principal=principal)
 
     def get_snapshots(
         self, principal: Principal, snapshot_ids: tuple[UUID, ...]
@@ -628,48 +601,16 @@ class DatabaseRepository:
         if not snapshot_ids:
             return ()
         with self.read_connection(single_statement=True) as connection:
-            rows = connection.execute(
-                f"SELECT {_SNAPSHOT_COLUMNS} FROM unnest(%s::uuid[]) "
-                "WITH ORDINALITY AS requested(id, pos) "
-                "JOIN regimex_snapshots s ON s.snapshot_id=requested.id AND s.owner_id=%s "
-                "ORDER BY requested.pos",
-                (list(snapshot_ids), principal.owner_id),
-            ).fetchall()
-        if len(rows) != len(snapshot_ids):
-            raise NotFound()
-        records = tuple(_snapshot_record(row) for row in rows)
-        for record in records:
-            self._authorize_snapshot(principal, record)
-        return records
-
-    @staticmethod
-    def _authorize_snapshot(principal: Principal, snapshot: SnapshotRecord) -> None:
-        if (
-            snapshot.owner_id != principal.owner_id
-            or (
-                principal.role == "integration" and snapshot.source_id != principal.source_namespace
-            )
-            or (principal.run_scope is not None and snapshot.run_id != principal.run_scope)
-        ):
-            raise NotFound()
+            return snapshot_records.get_snapshots(connection, principal, snapshot_ids)
 
     def list_snapshots(
         self, principal: Principal, *, limit: int = 100, offset: int = 0
     ) -> tuple[SnapshotRecord, ...]:
         self._page(limit, offset)
         with self.read_connection(single_statement=True) as connection:
-            query = f"SELECT {_SNAPSHOT_COLUMNS} FROM regimex_snapshots s WHERE owner_id=%s"
-            parameters: list[object] = [principal.owner_id]
-            if principal.role == "integration":
-                query += " AND source_id=%s"
-                parameters.append(principal.source_namespace)
-                if principal.run_scope is not None:
-                    query += " AND run_id=%s"
-                    parameters.append(principal.run_scope)
-            rows = connection.execute(
-                query + " ORDER BY snapshot_id LIMIT %s OFFSET %s", [*parameters, limit, offset]
-            ).fetchall()
-        return tuple(_snapshot_record(row) for row in rows)
+            return snapshot_records.list_snapshots(
+                connection, principal, limit=limit, offset=offset
+            )
 
     def register_model(self, principal: Principal, record: ModelRecord) -> ModelRecord:
         self._admin(principal)
@@ -998,8 +939,7 @@ class DatabaseRepository:
                             )
                             return replay
                 raise Conflict("The idempotency key was already used for a different request.")
-            snapshot = self._snapshot(connection, snapshot_id)
-            self._authorize_snapshot(principal, snapshot)
+            snapshot_records.get_snapshot(connection, snapshot_id, principal=principal)
             if retry_of is not None:
                 self._retry_predecessor(connection, principal, snapshot_id, retry_of)
             count = connection.execute(
@@ -1119,7 +1059,9 @@ class DatabaseRepository:
         """Read a worker's input records before it starts accessing object storage."""
         with self.connection() as connection:
             analysis = self._analysis(connection, operation_id)
-            snapshot = self._snapshot(connection, analysis.snapshot_id)
+            snapshot = snapshot_records.get_snapshot(
+                connection, analysis.snapshot_id, principal=None
+            )
             # _analysis checks the resolved model against the intake row.
             assert analysis.operation.model is not None
             model = models.get_model(connection, analysis.operation.model.model_version_id)
@@ -1143,8 +1085,10 @@ class DatabaseRepository:
     ) -> tuple[AnalysisSummary, bytes]:
         scope, parameters = analysis_scope(principal)
         row = self.read_record(
-            f"SELECT {self.summary_columns()},"
-            f"convert_to(a.result::text,'UTF8') {scope} AND a.analysis_id=%s",
+            f"""
+            SELECT {self.summary_columns()}, convert_to(a.result::text, 'UTF8')
+            {scope} AND a.analysis_id = %s
+            """,
             [*parameters, analysis_id],
             binary=True,
         )
@@ -1185,7 +1129,7 @@ class DatabaseRepository:
             model_version_id,
             *metadata,
         ) = row
-        snapshot = _snapshot_record(tuple(metadata))
+        snapshot = decode_snapshot(tuple(metadata))
         if analysis_id is None:
             return snapshot, None
         summary = AnalysisSummary(
@@ -1231,18 +1175,19 @@ class DatabaseRepository:
         )
         return (
             f"a.analysis_id,a.result IS NOT NULL,{report},o.document,o.operation_id,"
-            f"o.owner_id,o.kind,o.state,o.heartbeat_at,a.model_version_id,{_SNAPSHOT_COLUMNS}"
+            f"o.owner_id,o.kind,o.state,o.heartbeat_at,a.model_version_id,{SNAPSHOT_COLUMNS}"
         )
 
     @classmethod
     def _summary_query(
-        cls, principal: Principal, analysis_id: UUID | None = None, *, include_report: bool = False
+        cls, principal: Principal, analysis_id: UUID, *, include_report: bool = False
     ) -> tuple[str, list[object]]:
         scope, parameters = analysis_scope(principal)
-        if analysis_id is not None:
-            scope += " AND a.analysis_id=%s"
-            parameters.append(analysis_id)
-        return f"SELECT {cls.summary_columns(include_report=include_report)} {scope}", parameters
+        query = f"""
+            SELECT {cls.summary_columns(include_report=include_report)}
+            {scope} AND a.analysis_id = %s
+        """
+        return query, [*parameters, analysis_id]
 
     @classmethod
     def _summary(
@@ -1268,18 +1213,19 @@ class DatabaseRepository:
         snapshot_id: UUID | None = None,
     ) -> tuple[AnalysisSummary, ...]:
         self._page(limit, offset)
-        predicate, filter_parameters = analysis_filters(AnalysisHistoryFilter(q=q, state=state))
+        scope, parameters = analysis_scope(principal)
+        predicate, values = analysis_filters(
+            AnalysisHistoryFilter(q=q, state=state), snapshot_id=snapshot_id
+        )
         with self.read_connection(single_statement=True) as connection:
-            query, parameters = self._summary_query(principal)
-            if snapshot_id is not None:
-                query += " AND a.snapshot_id=%s"
-                parameters.append(snapshot_id)
-            query += " AND " + predicate
-            parameters.extend(filter_parameters)
             rows = connection.execute(
-                query + " ORDER BY (o.document->>'created_at')::timestamptz DESC,"
-                "a.analysis_id DESC LIMIT %s OFFSET %s",
-                [*parameters, limit, offset],
+                f"""
+                SELECT {self.summary_columns()}
+                {scope} AND {predicate}
+                ORDER BY (o.document->>'created_at')::timestamptz DESC, a.analysis_id DESC
+                LIMIT %s OFFSET %s
+                """,
+                [*parameters, *values, limit, offset],
             ).fetchall()
         return tuple(self._summary_row(row) for row in rows)
 
@@ -1310,43 +1256,40 @@ class DatabaseRepository:
             raise ValueError("pagination requires limit 1..100 and offset 0..1000000")
 
     @staticmethod
-    def _operation(
-        connection: psycopg.Connection[tuple[object, ...]],
-        operation_id: UUID,
-        *,
-        lock: bool = False,
-        principal: Principal | None = None,
-    ) -> Operation:
-        query = (
-            "SELECT o.document,o.operation_id,o.owner_id,o.kind,o.state,o.heartbeat_at "
-            "FROM regimex_operations o WHERE o.operation_id=%s"
-        )
+    def _operation_query(
+        operation_id: UUID, principal: Principal | None, *, lock: bool
+    ) -> tuple[str, list[object]]:
+        filters = ["o.operation_id = %s"]
         parameters: list[object] = [operation_id]
         if principal is not None:
-            # Establish ownership before reporting an unsupported stored version.
-            query += " AND o.owner_id=%s"
+            # A terminal job can outlive a deleted analysis for worker cleanup.
+            # Public reads and cancellations still require the owned resource.
+            filters.append("o.owner_id = %s")
             parameters.append(principal.owner_id)
             if principal.role != "admin":
-                query += " AND o.kind='analysis'"
-            # A terminal job can outlive a deleted analysis for worker cleanup.
-            # Public reads and cancellations require the original owned resource.
-            query += (
-                " AND (o.kind<>'analysis' OR EXISTS(SELECT 1 FROM regimex_analyses a "
-                "JOIN regimex_snapshots s ON a.snapshot_id=s.snapshot_id "
-                "WHERE a.operation_id=o.operation_id AND s.owner_id=o.owner_id "
-                "AND a.analysis_id::text=o.document->>'resource_id' "
-                "AND a.model_version_id=o.document#>>'{model,model_version_id}'"
+                filters.append("o.kind = 'analysis'")
+            scope, values = snapshot_scope(principal)
+            filters.append(
+                f"""(o.kind <> 'analysis' OR EXISTS (
+                    SELECT 1 FROM regimex_analyses a
+                    JOIN regimex_snapshots s USING (snapshot_id)
+                    WHERE a.operation_id = o.operation_id AND {scope}
+                      AND a.analysis_id::text = o.document->>'resource_id'
+                      AND a.model_version_id = o.document->'model'->>'model_version_id'
+                ))"""
             )
-            if principal.role == "integration":
-                query += " AND s.source_id=%s"
-                parameters.append(principal.source_namespace)
-                if principal.run_scope is not None:
-                    query += " AND s.run_id=%s"
-                    parameters.append(principal.run_scope)
-            query += "))"
-        if lock:
-            query += " FOR UPDATE OF o"
-        row = connection.execute(query, parameters).fetchone()
+            parameters.extend(values)
+        lock_clause = "FOR UPDATE OF o" if lock else ""
+        query = f"""
+            SELECT o.document, o.operation_id, o.owner_id, o.kind, o.state, o.heartbeat_at
+            FROM regimex_operations o
+            WHERE {" AND ".join(filters)}
+            {lock_clause}
+        """
+        return query, parameters
+
+    @staticmethod
+    def _operation_row(row: read_sessions.Row | None, principal: Principal | None) -> Operation:
         if row is None:
             raise NotFound()
         operation = _checked_operation(row)
@@ -1356,6 +1299,18 @@ class DatabaseRepository:
         ):
             raise NotFound()
         return operation
+
+    @classmethod
+    def _operation(
+        cls,
+        connection: read_sessions.Connection,
+        operation_id: UUID,
+        *,
+        lock: bool = False,
+        principal: Principal | None = None,
+    ) -> Operation:
+        query, parameters = cls._operation_query(operation_id, principal, lock=lock)
+        return cls._operation_row(connection.execute(query, parameters).fetchone(), principal)
 
     @staticmethod
     def _save(
@@ -1392,8 +1347,8 @@ class DatabaseRepository:
             return self._now(connection)
 
     def get_operation(self, principal: Principal, operation_id: UUID) -> Operation:
-        with self.read_connection() as connection:
-            return self._operation(connection, operation_id, principal=principal)
+        row = self.read_record(*self._operation_query(operation_id, principal, lock=False))
+        return self._operation_row(row, principal)
 
     def get_operation_internal(self, operation_id: UUID) -> Operation:
         """Workers may still unwind after an owner removed a terminal analysis."""
@@ -1537,7 +1492,9 @@ class DatabaseRepository:
             completed = succeed(operation, token, digest, self._now(connection, operation))
             report = AnalysisReportRecord.checked_copy(report)
             analysis = self._analysis(connection, operation_id)
-            snapshot = self._snapshot(connection, analysis.snapshot_id)
+            snapshot = snapshot_records.get_snapshot(
+                connection, analysis.snapshot_id, principal=None
+            )
             if (
                 report.analysis_id != analysis.analysis_id
                 or report.owner_id != operation.owner_id
