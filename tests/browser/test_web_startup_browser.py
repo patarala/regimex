@@ -116,6 +116,44 @@ def test_new_run_link_keeps_the_view_and_supports_native_tabs(
         context.close()
 
 
+def test_rolling_update_keeps_shared_exports_and_the_inline_connection_editor(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page()
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    # A previous replica can serve a lazy section after this replica served the shell.
+    # Its editor is always visible and its section imports these shared UI helpers.
+    section = """
+        import {$, analysisStateLabel, launchSourceLabel} from "./ui.js";
+        export function createIntegrations() {
+          return {
+            show() {
+              $("connections").hidden = $("connection-detail").hidden = false;
+              $("connection-title").textContent = launchSourceLabel({channel:"web"});
+              $("connection-state").textContent = analysisStateLabel("succeeded");
+            },
+            refreshAfterReturn() {}
+          };
+        }
+    """
+    page.route(
+        "**/assets/integrations.js",
+        lambda route: route.fulfill(content_type="text/javascript", body=section),
+    )
+    if BUNDLE:
+        # The previous replica does not have the new internal state module.
+        page.route("**/assets/job-state.js", lambda route: route.fulfill(status=404))
+    try:
+        page.goto(ORIGIN + "/connections")
+        expect(page.locator("#connection-title")).to_have_text("Web interface")
+        expect(page.locator("#connection-state")).to_have_text("Complete")
+        expect(page.locator("#connection-rename")).to_be_hidden()
+        expect(page.locator("#connection-cancel-name")).to_be_hidden()
+        page.locator("#connection-name").fill("Trading desk")
+        expect(page.get_by_role("button", name="Save name", exact=True)).to_be_visible()
+    finally:
+        page.close()
+
+
 def test_reload_recovers_a_deep_link_after_a_module_fails(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     page = browser.new_page()

@@ -589,16 +589,16 @@
               <span id="connection-state" class="job-state"></span>
             </div>
             <div class="record-tools">
-              <button id="connection-rename" type="button" class="quiet" aria-controls="connection-edit">Rename</button>
+              <button id="connection-rename" type="button" class="quiet" aria-controls="connection-edit" hidden>Rename</button>
               <button id="connection-toggle" type="button" class="quiet"></button>
               <button id="connection-refresh" type="button" class="quiet" aria-label="Refresh connection">Refresh</button>
             </div>
-            <form id="connection-edit" class="name-editor" aria-label="Rename connection" hidden>
+            <form id="connection-edit" class="name-editor" aria-label="Rename connection">
               <label for="connection-name">Name</label>
               <input id="connection-name" type="text" dir="auto" autocomplete="off" aria-describedby="connection-edit-status" required />
               <div class="actions">
                 <button type="submit">Save name</button>
-                <button id="connection-cancel-name" type="button" class="quiet">Cancel</button>
+                <button id="connection-cancel-name" type="button" class="quiet" hidden>Cancel</button>
                 <button id="connection-use-saved-name" type="button" class="quiet" hidden>Use saved name</button>
               </div>
             </form>

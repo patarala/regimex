@@ -19,7 +19,7 @@ for (const name of ["plotly-basic.min.js", "package.json", "LICENSE"]) {
   await copyFile(join(basic, name), join(vendor, name));
 }
 
-for (const name of ["app.js", ...sections]) {
+for (const name of ["app.js", "ui.js", ...sections]) {
   const bundle = await rollup({
     input: resolve(source, name),
     external,

@@ -43,6 +43,12 @@ export function createIntegrations({session, navigate}) {
   let connectionList = new Map();
   const revoked = new Set();
   const rename = $("connection-rename"), nameForm = $("connection-edit"), nameInput = $("connection-name");
+  const cancelName = $("connection-cancel-name");
+  // Keep the inline form usable when either replica lacks the disclosure controls.
+  if (rename && cancelName) {
+    nameForm.hidden = true;
+    rename.hidden = cancelName.hidden = false;
+  }
   const search = createListSearch("connections", () => {
     pages.connections.offset = 0;
     pages.connections.hasMore = false;
@@ -538,8 +544,7 @@ export function createIntegrations({session, navigate}) {
   function closeNameEditor(focus = false) {
     nameInput.value = selection?.display_name ?? "";
     editStatus();
-    // In a tab opened on 0.12 the editor is always visible.
-    if (!rename) return;
+    if (!rename || !cancelName) return;
     nameForm.hidden = true;
     rename.disabled = busy || detailLoading || !selection;
     if (focus) rename.focus();
@@ -553,7 +558,7 @@ export function createIntegrations({session, navigate}) {
     nameInput.focus();
     nameInput.select();
   });
-  $("connection-cancel-name")?.addEventListener("click", () => closeNameEditor(true));
+  cancelName?.addEventListener("click", () => closeNameEditor(true));
   nameForm.addEventListener("keydown", event => {
     if (event.key !== "Escape" || event.isComposing || busy || detailLoading) return;
     event.preventDefault();

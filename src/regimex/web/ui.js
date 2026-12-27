@@ -1,3 +1,6 @@
+// Older section bundles import these names from the shared module during a rolling update.
+export {jobStateLabel as analysisStateLabel, launchSourceLabel} from "./job-state.js";
+
 export const $ = (id) => document.getElementById(id);
 
 export function isPlainLinkClick(event) {
