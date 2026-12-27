@@ -3,6 +3,8 @@
 import hashlib
 import hmac
 import math
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Literal, cast
 
 from pydantic import ValidationError
@@ -17,7 +19,12 @@ from regimex.auth_contracts import (
     SessionView,
     canonical_origin,
 )
-from regimex.infrastructure.auth_repository import SESSION, AuthRepository, session_hash
+from regimex.infrastructure.auth_repository import (
+    SESSION,
+    AuthRepository,
+    SessionRead,
+    session_hash,
+)
 from regimex.infrastructure.integration_limits import IntegrationLimitsRepository
 from regimex.service_contracts import Forbidden, Principal, ServiceError, Unauthorized
 
@@ -147,15 +154,16 @@ class AuthService:
         if any(request.values(header) for header in _ASSERTION_HEADERS):
             raise Forbidden("Subject and run assertions require the dedicated integration API.")
 
-    def _cookie_session(self, request: RequestAuth) -> tuple[str, SessionRecord]:
+    def _require_cookie(self, request: RequestAuth) -> str:
         self._require_public_origin(self._transport(request))
         self._assertion_free(request)
         raw_token, raw_session = self._credentials(request)
         if raw_token is not None or raw_session is None:
             raise Unauthorized()
-        return raw_session, self._authenticate_cookie(request, raw_session)
+        self._check_cookie(request, raw_session)
+        return raw_session
 
-    def _authenticate_cookie(self, request: RequestAuth, raw_session: str) -> SessionRecord:
+    def _check_cookie(self, request: RequestAuth, raw_session: str) -> None:
         mutation = request.method.upper() not in _SAFE_METHODS
         self._origin(request, required=mutation)
         if mutation:
@@ -168,7 +176,6 @@ class AuthService:
                 or not hmac.compare_digest(supplied, expected)
             ):
                 raise Forbidden("A matching session CSRF token is required.")
-        return self.repository.authenticate_session(raw_session)
 
     @staticmethod
     def _view(raw_session: str, record: SessionRecord) -> SessionView:
@@ -219,19 +226,23 @@ class AuthService:
         )
 
     def session(self, request: RequestAuth) -> SessionView:
-        return self.session_with_principal(request)[0]
+        with self.open_session(request) as (view, _):
+            return view
 
-    def session_with_principal(self, request: RequestAuth) -> tuple[SessionView, Principal]:
-        """Bind the public view and any owner-scoped reads to one cookie verification."""
+    @contextmanager
+    def open_session(self, request: RequestAuth) -> Iterator[tuple[SessionView, SessionRead]]:
+        """Bind the public view and optional first page to one verified session."""
         if request.method.upper() not in {"GET", "HEAD"}:
             raise ServiceError("invalid_request", "Session inspection requires GET.", 405)
-        raw_session, record = self._cookie_session(request)
-        return self._view(raw_session, record), record.principal
+        raw_session = self._require_cookie(request)
+        with self.repository.open_session(raw_session) as session:
+            yield self._view(raw_session, session.record), session
 
     def logout(self, request: RequestAuth) -> None:
         if request.method.upper() != "DELETE":
             raise ServiceError("invalid_request", "Session logout requires DELETE.", 405)
-        raw_session, _record = self._cookie_session(request)
+        raw_session = self._require_cookie(request)
+        self.repository.authenticate_session(raw_session)
         self.repository.revoke_session(raw_session)
 
     def resolve(
@@ -270,7 +281,8 @@ class AuthService:
         self._assertion_free(request)
         if raw_session is not None:
             self._require_public_origin(origin)
-            return self._authenticate_cookie(request, raw_session).principal
+            self._check_cookie(request, raw_session)
+            return self.repository.authenticate_session(raw_session).principal
         assert raw_token is not None
         self._origin(request, required=False)
         return self.repository.database.authenticate(raw_token)

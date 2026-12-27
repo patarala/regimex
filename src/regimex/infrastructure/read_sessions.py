@@ -83,13 +83,16 @@ def read_snapshot(
     # Send BEGIN with the reads. Only application SQL is joined, and ClientCursor
     # binds all values, including search terms and owners, before sending the batch.
     begin = "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY"
-    sql = ";\n".join([begin, *(statement.query for statement in statements)])
+    # The login check may predate the snapshot. Include its restore guard
+    # in the same round trip as the reads, before exposing any of their rows.
+    sql = ";\n".join([begin, _RESTORE_GATE, *(statement.query for statement in statements)])
     parameters = [value for statement in statements for value in statement.parameters]
     try:
         with psycopg.ClientCursor(connection) as cursor:
             cursor.execute(sql, parameters)
             results = cursor.results()
             next(results)  # BEGIN has no rows.
+            _check_restore_state(next(results).fetchone())
             rows = tuple(result.fetchall() for result in results)
         yield rows
     finally:
@@ -104,6 +107,15 @@ class Lookup(Statement):
     binary: bool = False
 
 
+_RESTORE_GATE = "SELECT ready FROM regimex_restore_state WHERE singleton"
+
+
+def _check_restore_state(row: Row | None) -> Row:
+    if row is None or row[0] is not True:
+        raise ServiceError("restore_incomplete", "Offline restoration has not completed.", 503)
+    return row
+
+
 def require_ready(connection: Connection, lookup: Lookup | None = None) -> Row | None:
     # Check before the caller's transaction so maintenance can pick its own isolation.
     connection.autocommit = True
@@ -113,9 +125,7 @@ def require_ready(connection: Connection, lookup: Lookup | None = None) -> Row |
         connection.execute("SET TIME ZONE 'UTC'")
     try:
         if lookup is None:
-            row = connection.execute(
-                "SELECT ready FROM regimex_restore_state WHERE singleton"
-            ).fetchone()
+            row = connection.execute(_RESTORE_GATE).fetchone()
         else:
             # One snapshot and round trip for the guard and lookup. The marker
             # distinguishes no match from a row in which every column is NULL.
@@ -133,13 +143,12 @@ def require_ready(connection: Connection, lookup: Lookup | None = None) -> Row |
         raise ServiceError(
             "schema_unavailable", "Apply service migrations before serving requests.", 503
         ) from exc
-    if row is None or row[0] is not True:
-        raise ServiceError("restore_incomplete", "Offline restoration has not completed.", 503)
+    row = _check_restore_state(row)
     return row[2:] if lookup is not None and row[1] is True else None
 
 
 @contextmanager
-def _borrow(pool: Pool, lookup: Lookup | None = None) -> Iterator[tuple[Connection, Row | None]]:
+def borrow(pool: Pool, lookup: Lookup | None = None) -> Iterator[tuple[Connection, Row | None]]:
     for attempt in range(2):
         with pool.connection() as connection:
             try:
@@ -157,14 +166,9 @@ def _borrow(pool: Pool, lookup: Lookup | None = None) -> Iterator[tuple[Connecti
                 connection.discard()
 
 
-def read_record(pool: Pool, lookup: Lookup) -> Row | None:
-    with _borrow(pool, lookup) as (_, row):
-        return row
-
-
 @contextmanager
 def read_connection(pool: Pool, *, autocommit: bool) -> Iterator[Connection]:
-    with _borrow(pool) as (connection, _):
+    with borrow(pool) as (connection, _):
         if autocommit:
             yield connection
         else:

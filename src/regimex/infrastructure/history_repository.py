@@ -1,5 +1,6 @@
 """Scoped experiment history and optimistic naming without rewriting observations."""
 
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, cast
 from uuid import UUID
 
@@ -24,7 +25,7 @@ from regimex.service_contracts import (
 
 if TYPE_CHECKING:
     from regimex.infrastructure.database import DatabaseRepository
-    from regimex.infrastructure.read_sessions import ReadQuery, Row
+    from regimex.infrastructure.read_sessions import Connection, ReadQuery, Row
     from regimex.infrastructure.storage_quotas import StorageQuotaRepository
 
 
@@ -66,7 +67,12 @@ class HistoryRepository:
         self.database = database
 
     def workspace(
-        self, principal: Principal, limits: WorkspaceLimits, quotas: StorageQuotaRepository
+        self,
+        principal: Principal,
+        limits: WorkspaceLimits,
+        quotas: StorageQuotaRepository,
+        *,
+        connection: Connection | None = None,
     ) -> WorkspaceSummary:
         """Read all panels at one point in time, before returning the connection."""
         from regimex.infrastructure import read_sessions
@@ -79,12 +85,17 @@ class HistoryRepository:
             principal, limit=limits.models, offset=0, published_only=True
         )
         storage = quotas.owner_usage_query(principal)
-        with self.database.read_connection(autocommit=True) as connection:
+        reader = (
+            self.database.read_connection(autocommit=True)
+            if connection is None
+            else nullcontext(connection)
+        )
+        with reader as current:
             deletions = DeletionRepository(self.database).pending_query(
-                connection, principal, limit=limits.deletions, offset=0
+                current, principal, limit=limits.deletions, offset=0
             )
             with read_sessions.read_snapshot(
-                connection, experiments, catalog, storage, deletions
+                current, experiments, catalog, storage, deletions
             ) as panels:
                 experiment_rows, model_rows, usage_rows, deletion_rows = panels
                 # A pending deletion can require more pages from this same snapshot.

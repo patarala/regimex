@@ -188,11 +188,17 @@ def test_restoring_a_session_checks_the_cookie_once_for_all_panels(
             )
             assert browser.get(session + "?include=unknown").status_code == 422
             read.assert_not_called()
-        with patch.object(
-            auth.repository, "authenticate_session", wraps=auth.repository.authenticate_session
-        ) as authenticate:
+        with (
+            patch.object(
+                auth.repository, "open_session", wraps=auth.repository.open_session
+            ) as authenticate,
+            patch.object(
+                read_sessions, "require_ready", wraps=read_sessions.require_ready
+            ) as borrow,
+        ):
             response = browser.get(combined)
             authenticate.assert_called_once()
+            borrow.assert_called_once()
         assert response.status_code == 200
         assert response.headers["cache-control"] == "private, no-store"
         assert "set-cookie" not in response.headers
@@ -206,6 +212,46 @@ def test_restoring_a_session_checks_the_cookie_once_for_all_panels(
             assert revoked.status_code == 401 and "workspace" not in revoked.json()
             assert auth.cookie_name not in browser.cookies
             read.assert_not_called()
+
+
+def test_restore_starting_after_login_withholds_panels_on_the_same_connection(
+    persistent_api: PersistentAPI,
+) -> None:
+    api = persistent_api
+    origin = "https://regimex.example"
+    db = api.repository
+    auth = AuthService(AuthRepository(db), AuthPolicy(public_origin=origin))
+    app = create_app(api.service, auth_service=auth)
+    session = "/api/v1/session"
+    read_snapshot = read_sessions.read_snapshot
+
+    with (
+        db.connection() as operator,
+        db.serve_reads(max_size=1),
+        TestClient(app, base_url=origin) as browser,
+    ):
+        operator.autocommit = True
+        login = browser.post(
+            session, headers={"Origin": origin}, json={"token": api.tokens["alice"]}
+        )
+        assert login.status_code == 200
+
+        @contextmanager
+        def start_restore(
+            connection: read_sessions.Connection,
+            *queries: read_sessions.Statement,
+        ) -> Iterator[tuple[list[read_sessions.Row], ...]]:
+            operator.execute("DELETE FROM regimex_restore_state")
+            with read_snapshot(connection, *queries) as rows:
+                yield rows
+
+        with patch.object(read_sessions, "read_snapshot", side_effect=start_restore):
+            response = browser.get(session + "?include=workspace")
+        assert response.status_code == 200
+        assert response.json() == {**login.json(), "workspace": None}
+        assert browser.get(session).status_code == 503
+        operator.execute("INSERT INTO regimex_restore_state(singleton,ready) VALUES(true,true)")
+        assert browser.get(session + "?include=workspace").json()["workspace"] is not None
 
 
 def test_panel_failures_leave_the_verified_browser_session_available(

@@ -82,6 +82,7 @@ if TYPE_CHECKING:
     from regimex.direction_quality import DirectionQualityEvidence
     from regimex.external_evaluations import ExternalEvaluation
     from regimex.external_latency import ExternalLatencyEvidence
+    from regimex.infrastructure.auth_repository import SessionRead
     from regimex.infrastructure.database import DatabaseRepository
     from regimex.service_contracts import AnalysisSummary
 
@@ -243,8 +244,19 @@ class AnalysisService:
     def storage_usage(self, principal: Principal) -> StorageUsage:
         return self.storage_quotas.owner_usage(principal)
 
-    def workspace(self, principal: Principal, limits: WorkspaceLimits) -> WorkspaceSummary:
-        return HistoryRepository(self.repository).workspace(principal, limits, self.storage_quotas)
+    def workspace(
+        self, viewer: Principal | SessionRead, limits: WorkspaceLimits
+    ) -> WorkspaceSummary:
+        connection = None
+        if isinstance(viewer, Principal):
+            principal = viewer
+        else:
+            principal = viewer.record.principal
+            if viewer.database is self.repository:
+                connection = viewer.connection
+        return HistoryRepository(self.repository).workspace(
+            principal, limits, self.storage_quotas, connection=connection
+        )
 
     def integration_storage_usage(self, principal: Principal, integration_id: UUID) -> StorageUsage:
         return self.storage_quotas.integration_usage(principal, integration_id)

@@ -74,6 +74,7 @@ if TYPE_CHECKING:
     from regimex.application.auth import AuthService
     from regimex.application.benchmark_service import BenchmarkService
     from regimex.application.deletion import DeletionService
+    from regimex.infrastructure.auth_repository import SessionRead
 
 
 class AnalysisRequest(StrictModel):
@@ -446,21 +447,24 @@ def create_app(
     if deletion_service is not None:
         install_deletion_routes(app, deletion_service, authenticate=principal)
 
-    @app.get("/api/v1/workspace")
-    def workspace(identity: Identity) -> WorkspaceView:
-        """Load the first Analyses pages together for a user or an administrator."""
+    def load_workspace(viewer: Principal | SessionRead) -> WorkspaceView:
         limits = WorkspaceLimits()
-        summary = service.workspace(identity, limits)
+        summary = service.workspace(viewer, limits)
         if deletion_service is None:
             # A partial application must not expose receipts through the combined read.
             summary = replace(summary, deletions=())
-        return workspace_view(summary, limits, prefix=_prefix(identity))
+        return workspace_view(summary, limits, prefix="/api/v1")
+
+    @app.get("/api/v1/workspace")
+    def workspace(identity: Identity) -> WorkspaceView:
+        """Load the first Analyses pages together for a user or an administrator."""
+        return load_workspace(identity)
 
     if auth_service is not None:
         from regimex.auth_api import TokenExchange, install_session_routes
 
         app.extra_schemas += (TokenExchange,)
-        install_session_routes(app, auth_service, workspace=workspace)
+        install_session_routes(app, auth_service, workspace=load_workspace)
 
     if admin_service is not None:
         from regimex.admin_api import install_admin_routes

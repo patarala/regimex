@@ -3,6 +3,9 @@
 import hashlib
 import re
 import secrets
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import cast
 from uuid import uuid4
@@ -15,6 +18,7 @@ from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.identity_namespaces import new_subject_owner
 from regimex.infrastructure.integration_limits import IntegrationLimitsRepository, lock_integration
 from regimex.infrastructure.integration_repository import authenticate_token, require_integration
+from regimex.infrastructure.read_sessions import Connection, Row
 from regimex.service_contracts import (
     CapacityExceeded,
     Forbidden,
@@ -32,6 +36,15 @@ def session_hash(raw_session: str) -> str:
     if SESSION.fullmatch(raw_session) is None:
         raise Unauthorized()
     return hashlib.sha256(raw_session.encode("ascii")).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class SessionRead:
+    """A verified cookie and its connection, valid only within open_session."""
+
+    record: SessionRecord
+    database: DatabaseRepository
+    connection: Connection
 
 
 class AuthRepository:
@@ -95,8 +108,13 @@ class AuthRepository:
         return IssuedSession(SecretStr(raw_session), record)
 
     def authenticate_session(self, raw_session: str) -> SessionRecord:
+        with self.open_session(raw_session) as session:
+            return session.record
+
+    @contextmanager
+    def open_session(self, raw_session: str) -> Iterator[SessionRead]:
         checksum = session_hash(raw_session)
-        row = self.database.read_record(
+        with self.database.open_lookup(
             """
             SELECT s.session_id, s.created_at, LEAST(s.expires_at, t.expires_at),
                    t.token_id, t.owner_id, t.role
@@ -107,7 +125,11 @@ class AuthRepository:
               AND t.role IN ('user', 'admin') AND t.source_namespace IS NULL
             """,
             (checksum,),
-        )
+        ) as (connection, row):
+            yield SessionRead(self._record(row), self.database, connection)
+
+    @staticmethod
+    def _record(row: Row | None) -> SessionRecord:
         if row is None:
             raise Unauthorized()
         session_id, created, expires, token_id, owner_id, role = row

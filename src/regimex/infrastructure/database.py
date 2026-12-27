@@ -238,12 +238,21 @@ class DatabaseRepository:
         self, query: str, parameters: Sequence[object], *, binary: bool = False
     ) -> tuple[object, ...] | None:
         """Run a parameterized single-row SELECT without exposing a pooled connection."""
+        with self.open_lookup(query, parameters, binary=binary) as (_, row):
+            return row
+
+    @contextmanager
+    def open_lookup(
+        self, query: str, parameters: Sequence[object], *, binary: bool = False
+    ) -> Iterator[tuple[read_sessions.Connection, read_sessions.Row | None]]:
+        """Keep the checked-out connection for reads that depend on the first result."""
         if self._read_pool is None:
-            with self.connection() as connection:
-                return connection.execute(query, parameters, binary=binary).fetchone()
-        return read_sessions.read_record(
-            self._read_pool, read_sessions.Lookup(query, parameters, binary)
-        )
+            with self.read_connection(autocommit=True) as connection:
+                yield connection, connection.execute(query, parameters, binary=binary).fetchone()
+            return
+        lookup = read_sessions.Lookup(query, parameters, binary)
+        with read_sessions.borrow(self._read_pool, lookup) as result:
+            yield result
 
     @contextmanager
     def read_connection(

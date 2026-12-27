@@ -17,8 +17,9 @@ from regimex.auth_contracts import MAX_LOGIN_BYTES, RequestAuth, SessionView
 from regimex.contracts import StrictModel
 from regimex.http_errors import error_response
 from regimex.http_json import has_json_content_type
+from regimex.infrastructure.auth_repository import SessionRead
 from regimex.json_input import DuplicateJSONField, parse_record
-from regimex.service_contracts import Principal, ServiceError, Unauthorized
+from regimex.service_contracts import ServiceError, Unauthorized
 
 _PRIVATE = {"Cache-Control": "private, no-store", "Pragma": "no-cache"}
 
@@ -63,11 +64,36 @@ def _error(error: ServiceError) -> JSONResponse:
     return error_response(error.status_code, error.code, error.message, headers=_PRIVATE)
 
 
+def _with_workspace(
+    view: SessionView, session: SessionRead, load: Callable[[SessionRead], WorkspaceView]
+) -> SessionWithWorkspace:
+    retry_after = None
+    try:
+        panels = load(session)
+    except Exception as failure:
+        # This read is optional. Never clear a verified cookie, expose a database
+        # diagnostic or invite an immediate second read of the same panels.
+        logging.getLogger(__name__).warning(
+            "Could not restore the Analyses panels (%s).", type(failure).__name__
+        )
+        panels = None
+        delay = getattr(failure, "retry_after_seconds", None)
+        if type(delay) is int and delay > 0:
+            retry_after = delay
+    return SessionWithWorkspace(
+        principal=view.principal,
+        csrf_token=view.csrf_token,
+        expires_at=view.expires_at,
+        workspace=panels,
+        workspace_retry_after_seconds=retry_after,
+    )
+
+
 def install_session_routes(
     app: FastAPI,
     service: AuthService,
     *,
-    workspace: Callable[[Principal], WorkspaceView] | None = None,
+    workspace: Callable[[SessionRead], WorkspaceView] | None = None,
 ) -> None:
     request_body = {
         "requestBody": {
@@ -138,30 +164,11 @@ def install_session_routes(
     def session(request: Request, include: Literal["workspace"] | None = None) -> Response:
         """Restore the current cookie session and optionally its first Analyses page."""
         try:
-            view, principal = service.session_with_principal(request_auth(request))
+            with service.open_session(request_auth(request)) as (view, active):
+                if include == "workspace" and workspace is not None:
+                    view = _with_workspace(view, active, workspace)
         except ServiceError as error:
             return session_error(request, error)
-        if include == "workspace" and workspace is not None:
-            retry_after = None
-            try:
-                panels = workspace(principal)
-            except Exception as failure:
-                # This read is optional. Never clear a verified cookie, expose a database
-                # diagnostic or invite an immediate second read of the same panels.
-                logging.getLogger(__name__).warning(
-                    "Could not restore the Analyses panels (%s).", type(failure).__name__
-                )
-                panels = None
-                delay = getattr(failure, "retry_after_seconds", None)
-                if type(delay) is int and delay > 0:
-                    retry_after = delay
-            view = SessionWithWorkspace(
-                principal=view.principal,
-                csrf_token=view.csrf_token,
-                expires_at=view.expires_at,
-                workspace=panels,
-                workspace_retry_after_seconds=retry_after,
-            )
         return _session_response(view)
 
     @app.delete("/api/v1/session", status_code=204)
