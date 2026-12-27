@@ -1,5 +1,6 @@
 """Resume a fresh CPU fit from the last durable step after a simulated worker exit."""
 
+import json
 from dataclasses import dataclass, replace
 from pathlib import Path
 from unittest.mock import patch
@@ -8,6 +9,7 @@ import pytest
 from pydantic import JsonValue
 
 from regimex.application.training_checkpoint import CheckpointFiles, CheckpointRelay
+from regimex.canonical_json import json_bytes
 from regimex.directions import AnalysisConfig
 from regimex.model_registry import (
     FixedUpdatePolicy,
@@ -154,6 +156,65 @@ def test_retry_preserves_dropout_shuffling_early_stopping_and_selected_weights(
             ledger = getattr(expected.predictor, name).state_dict()
             for key, tensor in module.state_dict().items():
                 torch.testing.assert_close(tensor, ledger[key], rtol=0, atol=0)
+
+
+def test_update_retry_checks_the_shuffled_pass_including_unlabeled_batches() -> None:
+    from test_tcn_backend import inputs
+
+    from regimex.backends.tcn import TCNBackend
+    from regimex.model_contracts import FitResult, TrainingInputs
+
+    lengths = (8, 9, 10, 11, 12)
+    training = TrainingInputs(
+        inputs("train", lengths), np.repeat(np.array([-1, -1, 0, 1, 2], dtype=np.int64), lengths)
+    )
+    validation = inputs("validation", (12,))
+    policy = FixedUpdatePolicy(seeds=(11,), updates=6, validation_updates=(3, 6), batch_size=2)
+
+    def run(state: MemoryCheckpoint | None) -> FitResult:
+        return TCNBackend().fit(
+            replace(training, recovery=state),
+            validation,
+            parameters=TCNParameters(channels=4, dilations=(1,)),
+            policy=policy,
+            analysis=AnalysisConfig(),
+            runtime=TrainingRuntime(threads=1),
+            evaluator=lambda _: 0.5,
+        )
+
+    expected = run(None)
+    checkpoint = MemoryCheckpoint(stop_at=4)
+    with pytest.raises(WorkerExit):
+        run(checkpoint)
+    assert checkpoint.data is not None
+    header, tensors = checkpoint.data.split(b"\n", 1)
+    # Pass two visits [4, 2], [1, 0], [3]. Only its middle batch has no labels.
+    assert [(row["pass_index"], row["batch_in_pass"]) for row in expected.history[:4]] == [
+        (1, 1),
+        (1, 2),
+        (2, 1),
+        (2, 3),
+    ]
+    assert run(checkpoint).history == expected.history
+    assert checkpoint.restored_steps == 4
+    for damage in ("duplicate", "skipped", "labels", "padding", "optimizer", "permutation"):
+        changed = json.loads(header)
+        if damage == "duplicate":
+            changed["history"][1]["batch_in_pass"] = 1
+        elif damage == "skipped":
+            changed["history"][-1]["batch_in_pass"] = 2
+        elif damage == "labels":
+            changed["history"][-2]["eligible_rows"] -= 1
+        elif damage == "padding":
+            changed["history"][-2]["padding_rows"] += 2
+        elif damage == "optimizer":
+            changed["optimizer_steps"][0] -= 1
+        else:
+            changed["permutation_state"] = np.random.default_rng(11).bit_generator.state
+        retry = MemoryCheckpoint(stop_at=0, data=json_bytes(changed) + tensors)
+        actual = run(retry)
+        assert retry.restored_steps == 0, damage
+        assert actual.history == expected.history, damage
 
 
 @pytest.mark.parametrize("fixed_updates", [False, True])

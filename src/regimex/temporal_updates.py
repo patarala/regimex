@@ -7,7 +7,7 @@ import torch
 from pydantic import JsonValue
 from torch import nn
 
-from regimex.backends.neural_checkpoint import NeuralRecovery
+from regimex.backends.neural_checkpoint import NeuralRecovery, SavedTraining
 from regimex.backends.neural_training import NeuralTraining
 from regimex.backends.tcn_update_records import UpdateRecord
 from regimex.features import IntArray
@@ -24,6 +24,47 @@ from regimex.temporal import (
     train_batch,
 )
 from regimex.torch_runtime import configure_torch_threads
+
+
+def _check_update_recovery(
+    saved: SavedTraining, offsets: IntArray, targets: IntArray, batch_size: int
+) -> None:
+    """Verify the cursor against the last shuffle before skipping any training batches."""
+    last = UpdateRecord.model_validate(saved.history[-1])
+    if any(moment is None or int(moment["step"]) != last.update for moment in saved.moments):
+        raise ValueError("TCN optimizer steps disagree with the saved update")
+    sequence_count = len(offsets) - 1
+    if (last.batch_in_pass - 1) * batch_size >= sequence_count:
+        raise ValueError("TCN checkpoint exceeds the shuffled pass")
+    rng = np.random.Generator(np.random.PCG64(last.seed))
+    if last.pass_index == 1 and rng.bit_generator.state != saved.permutation_state:
+        raise ValueError("TCN checkpoint has an inconsistent initial shuffle")
+    rng.bit_generator.state = saved.permutation_state
+    order = rng.permutation(sequence_count)[: last.batch_in_pass * batch_size]
+    # Reconstruct just this pass from lengths and label counts. A batch with
+    # no labels consumes a position in the permutation but no optimizer step.
+    counts = np.add.reduceat(targets >= 0, offsets[:-1], dtype=np.int64)
+    starts = np.arange(0, len(order), batch_size)
+    eligible = np.add.reduceat(counts[order], starts)
+    lengths = np.diff(offsets)[order]
+    real = np.add.reduceat(lengths, starts)
+    widths = np.maximum.reduceat(lengths, starts)
+    first = len(saved.history) - 1
+    while first:
+        previous = saved.history[first - 1]
+        if (previous["seed"], previous["pass_index"]) != (last.seed, last.pass_index):
+            break
+        first -= 1
+    for row, index in zip(saved.history[first:], np.flatnonzero(eligible), strict=True):
+        size = min(batch_size, len(order) - starts[index])
+        if (
+            row["batch_in_pass"] != index + 1
+            or row["trained_sequences"] != size
+            or row["real_rows"] != real[index]
+            or row["padding_rows"] != size * widths[index] - real[index]
+            or row["eligible_rows"] != eligible[index]
+        ):
+            raise ValueError("TCN checkpoint history disagrees with its shuffled pass")
 
 
 def fit_tcn_updates(
@@ -94,7 +135,15 @@ def fit_temporal_updates[Network: nn.Module](
     torch.use_deterministic_algorithms(True)
     class_weights, weights = temporal_loss_weights(targets, training.offsets, interval_weight_power)
     validation_updates = set(policy.validation_updates)
-    fit = NeuralTraining(policy, recovery, on_history, on_repeat_end)
+    fit = NeuralTraining(
+        policy,
+        recovery,
+        on_history,
+        on_repeat_end,
+        check_recovery=lambda saved: _check_update_recovery(
+            saved, training.offsets, targets, policy.batch_size
+        ),
+    )
     for seed in policy.seeds:
         if check_budget is not None:
             check_budget()

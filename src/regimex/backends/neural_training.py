@@ -35,12 +35,18 @@ def _check_prefix(saved: SavedTraining, policy: Policy) -> None:
     repeat = step = 0
     checks = ValidationCheckpoints()
     scored = False
+    previous_pass = previous_batch = 0
     updates = set(policy.validation_updates) if isinstance(policy, FixedUpdatePolicy) else set()
     for row in saved.history:
         step += 1
         if isinstance(policy, FixedUpdatePolicy):
             record = UpdateRecord.model_validate(row)
-            valid_step = step == record.update
+            valid_step = (
+                step == record.update
+                and (record.pass_index, record.batch_in_pass) > (previous_pass, previous_batch)
+                and record.pass_index <= previous_pass + 1
+            )
+            previous_pass, previous_batch = record.pass_index, record.batch_in_pass
             scheduled = step in updates
         else:
             epoch = EpochRecord.model_validate(row)
@@ -60,6 +66,7 @@ def _check_prefix(saved: SavedTraining, policy: Policy) -> None:
         if _stop(policy, checks, step):
             repeat += 1
             step = 0
+            previous_pass = previous_batch = 0
             checks = ValidationCheckpoints()
     if scored != bool(saved.best):
         raise ValueError("Training checkpoint has inconsistent selection evidence")
@@ -80,11 +87,14 @@ class NeuralTraining:
         recovery: NeuralRecovery | None,
         on_history: HistoryCallback | None,
         on_repeat_end: Callable[[RepeatOutcome], None] | None,
+        *,
+        check_recovery: Callable[[SavedTraining], None] | None = None,
     ) -> None:
         self.policy = policy
         self.recovery = recovery
         self.on_history = on_history
         self.on_repeat_end = on_repeat_end
+        self.check_recovery = check_recovery
         self.history: History = []
         self.best_seed = policy.seeds[0]
         self.best_step = 0
@@ -103,6 +113,8 @@ class NeuralTraining:
         try:
             saved = decode(data, self.models, input_signature=self.recovery.input_signature)
             _check_prefix(saved, self.policy)
+            if self.check_recovery is not None:
+                self.check_recovery(saved)
         except ValueError, RuntimeError, TypeError, KeyError, OverflowError:
             _LOG.warning("Ignoring an invalid neural training checkpoint")
             return
