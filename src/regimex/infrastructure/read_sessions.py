@@ -32,17 +32,31 @@ class ReadQuery[T](Statement):
         return self.decode(connection.execute(self.query, self.parameters).fetchall())
 
 
-def read_snapshot(connection: Connection, *statements: Statement) -> tuple[list[Row], ...]:
-    """Run bounded panel queries in one exchange at the start of a read transaction."""
-    isolation = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
-    # Join only application-owned SQL. ClientCursor binds the values for the entire batch.
-    sql = ";\n".join([isolation, *(statement.query for statement in statements)])
+@contextmanager
+def read_snapshot(
+    connection: Connection, *statements: Statement
+) -> Iterator[tuple[list[Row], ...]]:
+    """Read panels in one exchange and hold their snapshot for any follow-up details."""
+    if (
+        not connection.autocommit
+        or connection.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
+    ):
+        raise psycopg.ProgrammingError("A workspace snapshot requires an idle autocommit session")
+    # Send BEGIN with the reads. Only application SQL is joined, and ClientCursor
+    # binds all values, including search terms and owners, before sending the batch.
+    begin = "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+    sql = ";\n".join([begin, *(statement.query for statement in statements)])
     parameters = [value for statement in statements for value in statement.parameters]
-    with psycopg.ClientCursor(connection) as cursor:
-        cursor.execute(sql, parameters)
-        results = cursor.results()
-        next(results)  # SET has no rows.
-        return tuple(result.fetchall() for result in results)
+    try:
+        with psycopg.ClientCursor(connection) as cursor:
+            cursor.execute(sql, parameters)
+            results = cursor.results()
+            next(results)  # BEGIN has no rows.
+            rows = tuple(result.fetchall() for result in results)
+        yield rows
+    finally:
+        if not connection.closed:
+            connection.rollback()
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,9 +82,12 @@ def require_ready(connection: Connection, lookup: Lookup | None = None) -> Row |
             # One snapshot and round trip for the guard and lookup. The marker
             # distinguishes no match from a row in which every column is NULL.
             row = connection.execute(
-                "SELECT gate.ready, hit.* FROM regimex_restore_state gate "
-                "LEFT JOIN (SELECT true, data.* FROM (" + lookup.query + ") data) hit "
-                "ON gate.ready WHERE gate.singleton",
+                f"""
+                SELECT gate.ready, hit.*
+                FROM regimex_restore_state gate
+                LEFT JOIN (SELECT true, data.* FROM ({lookup.query}) data) hit ON gate.ready
+                WHERE gate.singleton
+                """,
                 lookup.parameters,
                 binary=lookup.binary,
             ).fetchone()
@@ -118,9 +135,9 @@ def read_record(pool: Pool, lookup: Lookup) -> Row | None:
 
 
 @contextmanager
-def read_connection(pool: Pool, *, single_statement: bool) -> Iterator[Connection]:
+def read_connection(pool: Pool, *, autocommit: bool) -> Iterator[Connection]:
     with _borrow(pool) as (connection, _):
-        if single_statement:
+        if autocommit:
             yield connection
         else:
             connection.autocommit = False

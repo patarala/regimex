@@ -1,6 +1,7 @@
 """The first Analyses visit shares one owner-scoped database snapshot."""
 
 from collections.abc import Iterator
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
@@ -121,21 +122,21 @@ def test_workspace_does_not_mix_panels_across_a_publication(
     db.activate_model(admin, previous.model_version_id, expected_previous=None)
     read_snapshot = read_sessions.read_snapshot
 
+    @contextmanager
     def publish_before_followup(
         connection: read_sessions.Connection,
         *queries: read_sessions.Statement,
-    ) -> tuple[list[read_sessions.Row], ...]:
-        rows = read_snapshot(connection, *queries)
-        db.activate_model(
-            admin, current.model_version_id, expected_previous=previous.model_version_id
-        )
-        # Pending deletion details are read after the batch. They must still use its snapshot.
-        assert connection.execute("SHOW transaction_read_only").fetchone() == ("on",)
-        _, active = db.model_catalog_query(admin, limit=1, offset=0, published_only=True).fetch(
-            connection
-        )
-        assert active == previous.model_version_id
-        return rows
+    ) -> Iterator[tuple[list[read_sessions.Row], ...]]:
+        with read_snapshot(connection, *queries) as rows:
+            db.activate_model(
+                admin, current.model_version_id, expected_previous=previous.model_version_id
+            )
+            assert connection.execute("SHOW transaction_read_only").fetchone() == ("on",)
+            _, active = db.model_catalog_query(admin, limit=1, offset=0, published_only=True).fetch(
+                connection
+            )
+            assert active == previous.model_version_id
+            yield rows
 
     with patch.object(read_sessions, "read_snapshot", side_effect=publish_before_followup):
         earlier = client.get("/api/v1/workspace", headers=api.headers())

@@ -250,16 +250,15 @@ class DatabaseRepository:
 
     @contextmanager
     def read_connection(
-        self, *, single_statement: bool = False
+        self, *, autocommit: bool = False
     ) -> Iterator[psycopg.Connection[tuple[object, ...]]]:
         """Borrow a session for a short read. Writers and lock owners use connection()."""
         if self._read_pool is None:
             with self.connection() as connection:
+                connection.autocommit = autocommit
                 yield connection
             return
-        with read_sessions.read_connection(
-            self._read_pool, single_statement=single_statement
-        ) as connection:
+        with read_sessions.read_connection(self._read_pool, autocommit=autocommit) as connection:
             yield connection
 
     def _connect[Session: psycopg.Connection[tuple[object, ...]]](
@@ -588,11 +587,11 @@ class DatabaseRepository:
         return record
 
     def get_snapshot_internal(self, snapshot_id: UUID) -> SnapshotRecord:
-        with self.read_connection(single_statement=True) as connection:
+        with self.read_connection(autocommit=True) as connection:
             return snapshot_records.get_snapshot(connection, snapshot_id, principal=None)
 
     def get_snapshot(self, principal: Principal, snapshot_id: UUID) -> SnapshotRecord:
-        with self.read_connection(single_statement=True) as connection:
+        with self.read_connection(autocommit=True) as connection:
             return snapshot_records.get_snapshot(connection, snapshot_id, principal=principal)
 
     def get_snapshots(
@@ -600,14 +599,14 @@ class DatabaseRepository:
     ) -> tuple[SnapshotRecord, ...]:
         if not snapshot_ids:
             return ()
-        with self.read_connection(single_statement=True) as connection:
+        with self.read_connection(autocommit=True) as connection:
             return snapshot_records.get_snapshots(connection, principal, snapshot_ids)
 
     def list_snapshots(
         self, principal: Principal, *, limit: int = 100, offset: int = 0
     ) -> tuple[SnapshotRecord, ...]:
         self._page(limit, offset)
-        with self.read_connection(single_statement=True) as connection:
+        with self.read_connection(autocommit=True) as connection:
             return snapshot_records.list_snapshots(
                 connection, principal, limit=limit, offset=offset
             )
@@ -679,7 +678,7 @@ class DatabaseRepository:
         return existing
 
     def get_model(self, model_version_id: str) -> ModelRecord:
-        with self.read_connection(single_statement=True) as connection:
+        with self.read_connection(autocommit=True) as connection:
             return models.get_model(connection, model_version_id)
 
     def get_active_model(self) -> ModelRecord | None:
@@ -697,7 +696,7 @@ class DatabaseRepository:
         published_only: bool = False,
     ) -> tuple[ModelRecord, ...]:
         self._page(limit, offset)
-        with self.read_connection(single_statement=True) as connection:
+        with self.read_connection(autocommit=True) as connection:
             return models.list_models(
                 connection, principal, limit=limit, offset=offset, published_only=published_only
             )
@@ -705,7 +704,7 @@ class DatabaseRepository:
     def model_catalog(
         self, principal: Principal, *, limit: int, offset: int, published_only: bool
     ) -> models.CatalogPage:
-        with self.read_connection(single_statement=True) as connection:
+        with self.read_connection(autocommit=True) as connection:
             return self.model_catalog_query(
                 principal, limit=limit, offset=offset, published_only=published_only
             ).fetch(connection)
@@ -736,7 +735,7 @@ class DatabaseRepository:
         )
 
     def get_visible_model(self, principal: Principal, model_version_id: str) -> ModelRecord:
-        with self.read_connection(single_statement=True) as connection:
+        with self.read_connection(autocommit=True) as connection:
             return models.get_model(
                 connection, model_version_id, published_only=principal.role != "admin"
             )
@@ -1217,7 +1216,7 @@ class DatabaseRepository:
         predicate, values = analysis_filters(
             AnalysisHistoryFilter(q=q, state=state), snapshot_id=snapshot_id
         )
-        with self.read_connection(single_statement=True) as connection:
+        with self.read_connection(autocommit=True) as connection:
             rows = connection.execute(
                 f"""
                 SELECT {self.summary_columns()}

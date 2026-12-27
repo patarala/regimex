@@ -123,7 +123,7 @@ class StorageQuotaRepository:
         return ReadQuery(sql, (identity,), decode)
 
     def owner_usage(self, principal: Principal) -> StorageUsage:
-        with self.database.read_connection(single_statement=True) as connection:
+        with self.database.read_connection(autocommit=True) as connection:
             return self.owner_usage_query(principal).fetch(connection)
 
     def owner_usage_query(self, principal: Principal) -> ReadQuery[StorageUsage]:
@@ -150,7 +150,7 @@ class StorageQuotaRepository:
         Count both committed and pending reservations from the same database
         snapshot. Each upload still checks its exact key under the owner lock.
         """
-        with self.database.read_connection(single_statement=True) as connection:
+        with self.database.read_connection(autocommit=True) as connection:
             row = connection.execute(
                 "SELECT COALESCE(sum(size_bytes),0), "
                 "array_agg(DISTINCT sha256) FILTER (WHERE sha256=ANY(%s)) "

@@ -7,6 +7,7 @@ pytest.importorskip("psycopg", reason="install the service extra")
 import psycopg
 from test_api import PersistentAPI, persistent_api
 
+from regimex.infrastructure import read_sessions
 from regimex.infrastructure.auth_repository import AuthRepository
 from regimex.infrastructure.maintenance import service_application_name
 from regimex.service_contracts import ServiceError, Unauthorized
@@ -110,3 +111,43 @@ def test_lookup_checks_restore_before_returning_and_reconnects(
         with pytest.raises(ServiceError) as error:
             database.read_record("SELECT 1", ())
         assert error.value.code == "schema_unavailable"
+
+
+@pytest.mark.parametrize("pooled", [False, True])
+def test_panel_batch_ends_its_transaction_on_success_and_failure(
+    persistent_api: PersistentAPI, pooled: bool
+) -> None:
+    from contextlib import nullcontext
+
+    db = persistent_api.repository
+    item = read_sessions.Statement("SELECT %s::text", ("owner'; %s",))
+    invalid = read_sessions.Statement("SELECT 1 / %s", (0,))
+    with (
+        db.serve_reads(max_size=1) if pooled else nullcontext(),
+        db.read_connection(autocommit=True) as connection,
+    ):
+        with read_sessions.read_snapshot(connection, item, item) as panels:
+            assert panels == ([("owner'; %s",)], [("owner'; %s",)])
+            assert connection.execute("SHOW transaction_isolation").fetchone() == (
+                "repeatable read",
+            )
+            with (
+                pytest.raises(psycopg.ProgrammingError, match="idle"),
+                read_sessions.read_snapshot(connection, item),
+            ):
+                pytest.fail("A nested panel read must not claim its caller's transaction")
+            assert connection.execute("SELECT 1").fetchone() == (1,)
+        assert connection.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+        with (
+            pytest.raises(psycopg.errors.DivisionByZero),
+            read_sessions.read_snapshot(connection, item, invalid),
+        ):
+            pytest.fail("A failed batch must not expose partial results")
+        assert connection.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+        with (
+            pytest.raises(ValueError, match="decode failed"),
+            read_sessions.read_snapshot(connection, item),
+        ):
+            raise ValueError("decode failed")
+        assert connection.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+        assert connection.execute("SELECT 2").fetchone() == (2,)

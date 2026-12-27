@@ -79,15 +79,16 @@ class HistoryRepository:
             principal, limit=limits.models, offset=0, published_only=True
         )
         storage = quotas.owner_usage_query(principal)
-        with self.database.read_connection() as connection:
+        with self.database.read_connection(autocommit=True) as connection:
             deletions = DeletionRepository(self.database).pending_query(
                 connection, principal, limit=limits.deletions, offset=0
             )
-            experiment_rows, model_rows, usage_rows, deletion_rows = read_sessions.read_snapshot(
+            with read_sessions.read_snapshot(
                 connection, experiments, catalog, storage, deletions
-            )
-            # Pending plans can require more pages from this same transaction.
-            receipts = deletions.decode(deletion_rows)
+            ) as panels:
+                experiment_rows, model_rows, usage_rows, deletion_rows = panels
+                # A pending deletion can require more pages from this same snapshot.
+                receipts = deletions.decode(deletion_rows)
         models, active = catalog.decode(model_rows)
         return WorkspaceSummary(
             experiments=experiments.decode(experiment_rows),
@@ -106,7 +107,7 @@ class HistoryRepository:
         q: str = "",
         state: HistoryState | None = None,
     ) -> tuple[ExperimentSummary, ...]:
-        with self.database.read_connection(single_statement=True) as connection:
+        with self.database.read_connection(autocommit=True) as connection:
             return self._experiment_query(
                 principal, limit=limit, offset=offset, q=q, state=state
             ).fetch(connection)

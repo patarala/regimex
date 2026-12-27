@@ -651,7 +651,7 @@ class AdminRepository:
             return result
 
     def get_run_internal(self, run_id: UUID) -> AdminRunRecord:
-        with self.database.read_connection(single_statement=True) as connection:
+        with self.database.read_connection(autocommit=True) as connection:
             return admin_runs.get(connection, run_id, owner_id=None)
 
     def append_training_progress(
@@ -778,12 +778,12 @@ class AdminRepository:
 
     def get_run(self, principal: Principal, run_id: UUID) -> AdminRunRecord:
         self.database._admin(principal)
-        with self.database.read_connection(single_statement=True) as connection:
+        with self.database.read_connection(autocommit=True) as connection:
             return admin_runs.get(connection, run_id, owner_id=principal.owner_id)
 
     def get_training_metrics(self, principal: Principal, run_id: UUID) -> TrainingMetrics | None:
         self.database._admin(principal)
-        with self.database.read_connection(single_statement=True) as connection:
+        with self.database.read_connection(autocommit=True) as connection:
             return read_training_metrics(connection, principal.owner_id, run_id)
 
     def save_training_metrics(
@@ -925,7 +925,7 @@ class AdminRepository:
     ) -> tuple[AdminRunRecord, ...]:
         self.database._admin(principal)
         self.database._page(limit, offset)
-        with self.database.read_connection(single_statement=True) as connection:
+        with self.database.read_connection(autocommit=True) as connection:
             return admin_runs.history(
                 connection,
                 principal.owner_id,
@@ -940,7 +940,7 @@ class AdminRepository:
 
     def recent_fits(self, principal: Principal, dataset_id: str) -> tuple[AdminRunRecord, ...]:
         self.database._admin(principal)
-        with self.database.read_connection(single_statement=True) as connection:
+        with self.database.read_connection(autocommit=True) as connection:
             return admin_runs.recent_fits(connection, principal.owner_id, dataset_id)
 
     def _require_new_model(self, connection: Connection, model_version_id: str) -> None:
@@ -1461,7 +1461,7 @@ class AdminRepository:
         self, principal: Principal, training: TrainingSpec | ImportedTrainingSpec
     ) -> tuple[UUID, str] | None:
         self.database._admin(principal)
-        with self.database.read_connection(single_statement=True) as connection:
+        with self.database.read_connection(autocommit=True) as connection:
             return admin_runs.saved_validation_identity(connection, principal.owner_id, training)
 
     def _validate_pinned_model(self, connection: Connection, run: AdminRunRecord) -> ResolvedModel:
@@ -1556,7 +1556,7 @@ class AdminRepository:
         self, principal: Principal, model_version_id: str
     ) -> AdminRunRecord | None:
         self.database._admin(principal)
-        with self.database.read_connection(single_statement=True) as connection:
+        with self.database.read_connection(autocommit=True) as connection:
             return admin_runs.for_model(connection, principal.owner_id, model_version_id)
 
     def register_external_training(

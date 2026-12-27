@@ -249,13 +249,13 @@ class PreparationRepository:
 
     def get(self, principal: Principal, preparation_id: UUID) -> PreparationView:
         self.database._admin(principal)
-        with self.database.read_connection(single_statement=True) as connection:
+        with self.database.read_connection(autocommit=True) as connection:
             return self._read(connection, principal.owner_id, preparation_id).view
 
     def list(self, principal: Principal, limit: int, offset: int) -> PreparationPage:
         self.database._admin(principal)
         self.database._page(limit, offset)
-        with self.database.read_connection(single_statement=True) as connection:
+        with self.database.read_connection(autocommit=True) as connection:
             rows = connection.execute(
                 f"""
                 {_PREPARATIONS}
