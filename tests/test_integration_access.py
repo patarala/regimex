@@ -368,12 +368,29 @@ def test_integration_accounts_cannot_impersonate_local_or_delegated_owners(
     assert second_source.integration_id != access.integration_id
 
 
+def retained_terminal_receipt(database: DatabaseRepository, owner: str) -> None:
+    with database.connection() as connection:
+        connection.execute(
+            """
+            INSERT INTO regimex_terminal_activities
+                (owner_id, activity_id, title, status, started_at, finished_at, exit_code)
+            VALUES (%s, %s, 'Fit', 'succeeded', now(), now(), 0)
+            """,
+            (owner, uuid4()),
+        )
+
+
+@pytest.mark.parametrize("retained", ["snapshot", "terminal_receipt"])
 def test_retained_resource_owners_cannot_be_claimed_as_integration_accounts(
     access: AccessContext,
+    retained: str,
 ) -> None:
     from test_service_database import _snapshot
 
-    _snapshot(access.database, owner="retained-owner")
+    if retained == "snapshot":
+        _snapshot(access.database, owner="retained-owner")
+    else:
+        retained_terminal_receipt(access.database, "retained-owner")
     with pytest.raises(Conflict, match="retained resources"):
         access.repository.create(
             access.admin,
@@ -410,9 +427,10 @@ def test_new_subject_identity_skips_existing_account_names(
     access: AccessContext,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    collision, fresh = uuid4(), uuid4()
+    collision, retained, fresh = uuid4(), uuid4(), uuid4()
     access.database.create_token("external_" + collision.hex, "user")
-    candidates = iter((collision, fresh))
+    retained_terminal_receipt(access.database, "external_" + retained.hex)
+    candidates = iter((collision, retained, fresh))
     monkeypatch.setattr(identity_namespaces, "uuid4", lambda: next(candidates))
     key = access.repository.issue_key(
         access.admin, access.integration_id, IntegrationKeyCreate(name="Backend")

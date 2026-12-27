@@ -2086,6 +2086,18 @@ def test_readiness_requires_session_access_for_the_serving_role(
         connection.execute(sql.SQL("SET LOCAL ROLE {}").format(role))
         assert repository.schema_ready(connection)
         connection.execute("RESET ROLE")
+        connection.execute(
+            sql.SQL("REVOKE SELECT ON regimex_terminal_activities FROM {}").format(role)
+        )
+        connection.execute(sql.SQL("SET LOCAL ROLE {}").format(role))
+        assert not repository.schema_ready(connection)
+        connection.execute("RESET ROLE")
+        connection.execute(
+            sql.SQL("GRANT SELECT (owner_id) ON regimex_terminal_activities TO {}").format(role)
+        )
+        connection.execute(sql.SQL("SET LOCAL ROLE {}").format(role))
+        assert repository.schema_ready(connection)
+        connection.execute("RESET ROLE")
         connection.execute(sql.SQL("REVOKE SELECT ON regimex_sessions FROM {}").format(role))
         connection.execute(sql.SQL("SET LOCAL ROLE {}").format(role))
         assert repository.schema_ready(connection, require_writable=False)

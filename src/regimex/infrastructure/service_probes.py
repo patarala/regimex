@@ -61,17 +61,20 @@ def accepts_writes(connection: Connection, schema: str) -> bool:
                 ('procrastinate_jobs','INSERT'),
                 ('procrastinate_events','INSERT')
             ) AS intake(relation, privilege)
-            WHERE has_table_privilege(to_regclass(format('%%I.%%I', %s::text, relation)),
+            WHERE has_table_privilege(to_regclass(format('%%I.%%I', %(schema)s::text, relation)),
                                       privilege) IS NOT TRUE
         ) AND NOT EXISTS (
             SELECT 1 FROM (VALUES ('procrastinate_jobs'), ('procrastinate_events')) AS q(name)
             CROSS JOIN LATERAL (
-                SELECT to_regclass(format('%%I.%%I', %s::text, name)) AS relation
+                SELECT to_regclass(format('%%I.%%I', %(schema)s::text, name)) AS relation
             ) AS target
             WHERE relation IS NOT NULL AND has_sequence_privilege(
                 pg_get_serial_sequence(relation::text, 'id'), 'USAGE,UPDATE') IS NOT TRUE
-        )""",
-        (schema, schema),
+        ) AND has_column_privilege(
+            to_regclass(format('%%I.regimex_terminal_activities', %(schema)s::text)),
+            'owner_id', 'SELECT'
+        ) IS TRUE""",
+        {"schema": schema},
     ).fetchone() == (True,)
 
 

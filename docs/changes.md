@@ -41,6 +41,10 @@ traffic. Readiness now checks the full table inventory and login grants.
 If a table is missing despite a current migration stamp, recover it from a
 verified backup before accepting traffic.
 
+If you grant access per column, include `SELECT (owner_id)` on
+`regimex_terminal_activities`. When creating a connection, Regimex checks
+whether the name still belongs to the owner of a historical terminal receipt.
+
 Use a [coordinated upgrade](deployment.md#upgrade-an-existing-deployment)
 and reload open browser tabs. Upgrade readers before allowing workers to
 write reports with renderer `analysis-html/3.16`. Existing reports remain
