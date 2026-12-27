@@ -232,6 +232,7 @@ def test_run_history_shows_full_labels_and_keeps_time_together(browser: Any, wid
         expect(page.locator("#training-archived")).to_be_visible()
         if width == 320:
             created = page.locator("#training-created time")
+            expect(page.locator("#training-created")).not_to_contain_text("· Created")
             assert created.evaluate("""time => {
                 const range = document.createRange();
                 range.selectNodeContents(time);

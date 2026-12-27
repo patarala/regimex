@@ -1490,6 +1490,9 @@ iframe {
   margin: 0;
 }
 #training-created {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
   overflow-wrap: anywhere;
 }
 #training-created time {

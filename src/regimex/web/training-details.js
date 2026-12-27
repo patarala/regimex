@@ -31,7 +31,7 @@ export function showRunTitle(run) {
   const title = run.display_name || context;
   setText($("training-detail-title"), title);
   const caption = $("training-created");
-  const prefix = run.display_name ? context + " · " : "";
+  const prefix = run.display_name ? context + " " : "";
   const date = (isImported(run) ? "Imported " : "Created ") + shortDate(run.job.created_at);
   if (caption.lastElementChild?.dateTime !== run.job.created_at || caption.textContent !== prefix + date) {
     const created = element("time", date);
