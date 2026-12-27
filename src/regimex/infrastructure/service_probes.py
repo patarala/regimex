@@ -11,7 +11,7 @@ from pydantic import SecretStr
 
 from regimex.diagnostic_contracts import QueueName
 from regimex.infrastructure.maintenance import Connection
-from regimex.infrastructure.postgres_schema import SCHEMA_REVISION, has_revision
+from regimex.infrastructure.postgres_schema import SCHEMA_REVISION
 
 if TYPE_CHECKING:
     from regimex.infrastructure.database import DatabaseRepository
@@ -102,21 +102,21 @@ def schema_ready(
     *,
     require_writable: bool,
 ) -> bool:
-    if not has_revision(connection, SCHEMA_REVISION):
-        return False
-    row = connection.execute(
+    # A second row means Alembic has multiple heads. No arbitrary head is current.
+    rows = connection.execute(
         """
-        SELECT schema_sha256
-        FROM regimex_queue_schema
+        SELECT version_num, schema_sha256
+        FROM alembic_version CROSS JOIN regimex_queue_schema
         WHERE singleton AND NOT EXISTS (
             SELECT 1
             FROM unnest(%s::text[]) AS required(name)
             WHERE to_regclass(required.name) IS NULL
         )
+        LIMIT 2
         """,
         (list(_REQUIRED_TABLES),),
-    ).fetchone()
-    return row == (queue_schema_sha256,) and (
+    ).fetchall()
+    return rows == [(SCHEMA_REVISION, queue_schema_sha256)] and (
         not require_writable or accepts_writes(connection, schema)
     )
 
