@@ -7,8 +7,9 @@ Only offline maintenance with a complete inventory can release absent objects.
 
 from collections.abc import Callable, Mapping
 from datetime import datetime
+from decimal import Decimal
 from itertools import batched
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, NamedTuple, cast
 from uuid import UUID, uuid4
 
 from regimex.infrastructure.object_store import ObjectInfo
@@ -16,61 +17,73 @@ from regimex.service_contracts import Conflict, NotFound, Principal
 from regimex.storage_contracts import StorageQuotaExceeded, StorageUsage
 
 if TYPE_CHECKING:
-    import psycopg
-
     from regimex.infrastructure.database import DatabaseRepository
-    from regimex.infrastructure.read_sessions import ReadQuery, Row
+    from regimex.infrastructure.read_sessions import Connection, ReadQuery, Row
 
 
-def integration_for_owner(
-    connection: psycopg.Connection[tuple[object, ...]], owner_id: str, source_id: str
-) -> UUID | None:
-    row = connection.execute(
-        "SELECT i.integration_id FROM regimex_integrations i "
-        "WHERE i.source_namespace=%s AND (i.owner_id=%s OR EXISTS ("
-        "SELECT 1 FROM regimex_integration_subjects s "
-        "WHERE s.integration_owner_id=i.owner_id AND s.source_namespace=i.source_namespace "
-        "AND s.effective_owner_id=%s))",
-        (source_id, owner_id, owner_id),
-    ).fetchone()
-    return None if row is None else cast(UUID, row[0])
+class _Reservation(NamedTuple):
+    object_key: str
+    owner_id: str
+    source_id: str
+    integration_id: UUID | None
+    sha256: str
+    size_bytes: int
+
+    @classmethod
+    def for_object(
+        cls, connection: Connection, owner_id: str, source_id: str, info: ObjectInfo
+    ) -> _Reservation:
+        row = connection.execute(
+            """
+            SELECT i.integration_id
+            FROM regimex_integrations i
+            WHERE i.source_namespace = %(source)s
+              AND (i.owner_id = %(owner)s OR EXISTS (
+                  SELECT 1 FROM regimex_integration_subjects s
+                  WHERE s.integration_owner_id = i.owner_id
+                    AND s.source_namespace = i.source_namespace
+                    AND s.effective_owner_id = %(owner)s
+              ))
+            """,
+            {"source": source_id, "owner": owner_id},
+        ).fetchone()
+        integration = None if row is None else cast(UUID, row[0])
+        return cls(info.key, owner_id, source_id, integration, info.sha256, info.size_bytes)
+
+    def stored(self, connection: Connection) -> Row | None:
+        return connection.execute(
+            """
+            SELECT object_key, owner_id, source_id, integration_id, sha256, size_bytes
+            FROM regimex_storage_reservations
+            WHERE object_key = %s
+            """,
+            (self.object_key,),
+        ).fetchone()
+
+    def verify(self, row: Row | None) -> None:
+        if row != self:
+            raise Conflict("The object key already has a different storage reservation.")
+
+    def record(self, connection: Connection) -> None:
+        row = connection.execute(
+            """
+            INSERT INTO regimex_storage_reservations
+                (object_key, owner_id, source_id, integration_id, sha256, size_bytes)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (object_key) DO NOTHING
+            RETURNING object_key, owner_id, source_id, integration_id, sha256, size_bytes
+            """,
+            self,
+        ).fetchone()
+        # A concurrent insert can commit after this statement took its snapshot.
+        self.verify(self.stored(connection) if row is None else row)
 
 
 def record_owned_object(
-    connection: psycopg.Connection[tuple[object, ...]],
-    owner_id: str,
-    source_id: str,
-    info: ObjectInfo,
+    connection: Connection, owner_id: str, source_id: str, info: ObjectInfo
 ) -> None:
-    """Record a verified resource's charge in its visibility transaction.
-
-    Application writers reserve first. This also accounts for trusted repository
-    imports and fixtures, whose callers already control admission.
-    """
-    integration_id = integration_for_owner(connection, owner_id, source_id)
-    connection.execute(
-        "INSERT INTO regimex_storage_reservations "
-        "(object_key,owner_id,source_id,integration_id,sha256,size_bytes) "
-        "VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT(object_key) DO NOTHING",
-        (info.key, owner_id, source_id, integration_id, info.sha256, info.size_bytes),
-    )
-    _verify_reservation(connection, owner_id, source_id, integration_id, info)
-
-
-def _verify_reservation(
-    connection: psycopg.Connection[tuple[object, ...]],
-    owner_id: str,
-    source_id: str,
-    integration_id: UUID | None,
-    info: ObjectInfo,
-) -> None:
-    row = connection.execute(
-        "SELECT owner_id,source_id,integration_id,sha256,size_bytes "
-        "FROM regimex_storage_reservations WHERE object_key=%s",
-        (info.key,),
-    ).fetchone()
-    if row != (owner_id, source_id, integration_id, info.sha256, info.size_bytes):
-        raise Conflict("The object key already has a different storage reservation.")
+    """Verify an earlier charge or register a trusted import in the visibility transaction."""
+    _Reservation.for_object(connection, owner_id, source_id, info).record(connection)
 
 
 class StorageQuotaRepository:
@@ -113,7 +126,7 @@ class StorageQuotaRepository:
 
         def decode(rows: list[Row]) -> StorageUsage:
             (row,) = rows
-            used, reserved = int(cast(int, row[0])), int(cast(int, row[1]))
+            used, reserved = int(cast(Decimal, row[0])), int(cast(Decimal, row[1]))
             return StorageUsage(
                 used_bytes=used,
                 reserved_bytes=reserved,
@@ -159,7 +172,7 @@ class StorageQuotaRepository:
                 (list(sizes_by_sha256), owner_id),
             ).fetchone()
         assert row is not None
-        available = max(0, self.max_owner_storage_bytes - int(cast(int, row[0])))
+        available = max(0, self.max_owner_storage_bytes - int(cast(Decimal, row[0])))
         covered = set(cast(list[str] | None, row[1]) or ())
         required = sum(size for sha, size in sizes_by_sha256.items() if sha not in covered)
         if required > available:
@@ -172,14 +185,15 @@ class StorageQuotaRepository:
         info: ObjectInfo,
         *,
         principal: Principal | None = None,
-        upload_session: psycopg.Connection[tuple[object, ...]] | None = None,
+        upload_session: Connection | None = None,
     ) -> None:
         """Commit a durable charge before the storage provider receives any bytes."""
         with self.database.upload_transaction(upload_session) as connection:
             from regimex.infrastructure.resource_lifecycle import require_object_key
 
             require_object_key(connection, info.key)
-            integration_id = integration_for_owner(connection, owner_id, source_id)
+            reservation = _Reservation.for_object(connection, owner_id, source_id, info)
+            integration_id = reservation.integration_id
             if principal is not None and principal.role == "integration":
                 from regimex.infrastructure.integration_limits import lock_integration
                 from regimex.infrastructure.integration_repository import require_integration
@@ -192,30 +206,40 @@ class StorageQuotaRepository:
                 self.database._lock(connection, f"storage-integration:{integration_id}")
             self.database._lock(connection, f"storage-owner:{owner_id}")
             self.database._lock(connection, f"storage-object:{info.key}")
-            if (
-                connection.execute(
-                    "SELECT 1 FROM regimex_storage_reservations WHERE object_key=%s", (info.key,)
-                ).fetchone()
-                is not None
-            ):
-                _verify_reservation(connection, owner_id, source_id, integration_id, info)
+            existing = reservation.stored(connection)
+            if existing is not None:
+                reservation.verify(existing)
                 return
-            owner = self._usage_query(owner_id, self.max_owner_storage_bytes).fetch(connection)
-            if info.size_bytes > owner.available_bytes:
-                raise StorageQuotaExceeded()
-            if integration_id is not None:
-                integration = self._usage_query(
-                    integration_id, self.max_integration_storage_bytes, integration=True
-                ).fetch(connection)
-                if info.size_bytes > integration.available_bytes:
-                    raise StorageQuotaExceeded(integration=True)
+            self._require_capacity(connection, reservation)
             # A provider upload can outlive a database crash immediately after this commit.
             connection.execute("SET LOCAL synchronous_commit=on")
-            record_owned_object(connection, owner_id, source_id, info)
+            reservation.record(connection)
+
+    def _require_capacity(self, connection: Connection, reservation: _Reservation) -> None:
+        # Both registered and pending objects count. Only the usage display needs
+        # to join the object ledger to distinguish them.
+        row = connection.execute(
+            """
+            SELECT
+              (SELECT COALESCE(sum(size_bytes), 0)
+               FROM regimex_storage_reservations WHERE owner_id = %s),
+              (SELECT COALESCE(sum(size_bytes), 0)
+               FROM regimex_storage_reservations WHERE integration_id = %s)
+            """,
+            (reservation.owner_id, reservation.integration_id),
+        ).fetchone()
+        assert row is not None
+        owner_bytes, integration_bytes = cast(tuple[Decimal, Decimal], row)
+        if reservation.size_bytes > max(0, self.max_owner_storage_bytes - int(owner_bytes)):
+            raise StorageQuotaExceeded()
+        if reservation.size_bytes > max(
+            0, self.max_integration_storage_bytes - int(integration_bytes)
+        ):
+            raise StorageQuotaExceeded(integration=True)
 
 
 def release_absent_reservations(
-    connection: psycopg.Connection[tuple[object, ...]],
+    connection: Connection,
     existing_keys: frozenset[str],
     *,
     created_before: datetime,

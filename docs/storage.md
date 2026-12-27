@@ -31,6 +31,11 @@ after proving that its unregistered object is absent.
 An unresolved S3 write keeps the key and its owner reservation protected
 until reconciliation settles the write.
 
+If restoration blocks writes while a snapshot is uploading, the API returns
+`503 restore_incomplete` before it registers the snapshot. The reservation
+remains in place. Once the service is ready, retry with the same snapshot
+and, for simulator submissions, the same idempotency key.
+
 Open the workspace to see the current owner's usage. Administrators can see a
 connection's total in **Connections**. A quota refusal during a direct upload
 returns `storage_quota_exceeded`. A queued generation reports `capacity_limit`

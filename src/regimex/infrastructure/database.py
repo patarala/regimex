@@ -157,7 +157,7 @@ _ANALYSIS_COLUMNS = (
 )
 
 
-_OBJECT_COLUMNS = "o.document,o.object_key,o.sha256,o.size_bytes,o.version_id"
+_OBJECT_COLUMNS = "o.document, o.object_key, o.sha256, o.size_bytes, o.version_id"
 
 
 def _object_record(row: tuple[object, ...]) -> ObjectInfo:
@@ -482,9 +482,13 @@ class DatabaseRepository:
         from regimex.infrastructure.resource_lifecycle import require_object_key
 
         require_object_key(connection, value.key)
-        connection.execute(
-            "INSERT INTO regimex_objects (object_key,sha256,size_bytes,version_id,document) "
-            "VALUES (%s,%s,%s,%s,%s) ON CONFLICT (object_key) DO NOTHING",
+        row = connection.execute(
+            """
+            INSERT INTO regimex_objects (object_key, sha256, size_bytes, version_id, document)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (object_key) DO NOTHING
+            RETURNING document, object_key, sha256, size_bytes, version_id
+            """,
             (
                 value.key,
                 value.sha256,
@@ -492,10 +496,15 @@ class DatabaseRepository:
                 value.version_id,
                 Jsonb(value.model_dump()),
             ),
-        )
-        row = connection.execute(
-            f"SELECT {_OBJECT_COLUMNS} FROM regimex_objects o WHERE o.object_key=%s", (value.key,)
         ).fetchone()
+        if row is None:
+            row = connection.execute(
+                """
+                SELECT document, object_key, sha256, size_bytes, version_id
+                FROM regimex_objects WHERE object_key = %s
+                """,
+                (value.key,),
+            ).fetchone()
         if row is None or _object_record(row) != value:
             raise Conflict(
                 "The immutable object key already identifies different bytes or a version."

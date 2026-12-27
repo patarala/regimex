@@ -156,6 +156,24 @@ def test_generation_projection_counts_only_the_owners_unreserved_bytes(
         reduced.check_generated_snapshots("alice", {**covered, "e" * 64: 1})
 
 
+def test_admission_counts_registered_and_pending_bytes_with_integer_precision(
+    database: DatabaseRepository,
+) -> None:
+    from decimal import localcontext
+
+    repository = quotas(database, owner=46, integration=90)
+    register(database, "alice", object_info("snapshots/visible", 12))
+    repository.reserve("alice", "simulator", object_info("snapshots/pending", 8))
+    # PostgreSQL returns numeric for sum(bigint). A caller's decimal context
+    # must not round the remaining 26 bytes up to 30.
+    with localcontext(prec=1):
+        with pytest.raises(StorageQuotaExceeded):
+            repository.reserve("alice", "simulator", object_info("snapshots/over", 27))
+        repository.reserve("alice", "simulator", object_info("snapshots/fit", 26))
+    usage = repository.owner_usage(principal())
+    assert (usage.used_bytes, usage.reserved_bytes, usage.available_bytes) == (12, 34, 0)
+
+
 def test_reduced_limit_preserves_old_objects_and_allows_exact_replays(
     database: DatabaseRepository,
 ) -> None:
