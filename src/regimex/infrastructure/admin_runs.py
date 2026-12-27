@@ -16,6 +16,7 @@ from regimex.admin_contracts import (
     AdminSpec,
     EvaluationSpec,
     ImportedTrainingSpec,
+    PublicationSpec,
     TrainingArchiveFilter,
     TrainingSpec,
 )
@@ -39,12 +40,15 @@ _RUNS = """
            t.display_name, COALESCE(t.name_revision, 0) AS name_revision, t.archived_at,
            t.external_evaluations::text, t.external_latency::text, m.weights_deletion_id,
            e.model_version_id AS evaluation_model_version_id,
-           e.dataset_id AS evaluation_dataset_id, e.reference_set_id AS evaluation_reference_set_id
+           e.dataset_id AS evaluation_dataset_id, e.reference_set_id AS evaluation_reference_set_id,
+           p.model_version_id AS publication_model_version_id,
+           p.evaluation_run_id, p.imported_training_run_id
     FROM regimex_admin_runs r
     JOIN regimex_operations o ON o.operation_id = r.operation_id
     LEFT JOIN regimex_training_runs t ON t.operation_id = r.operation_id
     LEFT JOIN regimex_models m ON m.model_version_id = t.committed_model_version_id
     LEFT JOIN regimex_evaluation_requests e ON e.operation_id = r.operation_id
+    LEFT JOIN regimex_publication_requests p ON p.operation_id = r.operation_id
 """
 
 
@@ -74,6 +78,9 @@ class _Run:
     evaluation_model_version_id: str | None
     evaluation_dataset_id: str | None
     evaluation_reference_set_id: str | None
+    publication_model_version_id: str | None
+    evaluation_run_id: UUID | None
+    imported_training_run_id: UUID | None
 
     def _verify_reservation(self, spec: AdminSpec | ImportedTrainingSpec) -> None:
         expected_evaluation = (
@@ -87,6 +94,17 @@ class _Run:
             self.evaluation_reference_set_id,
         ) != expected_evaluation:
             raise Conflict("The registered evaluation request differs from the saved run.")
+        expected_publication = (
+            (spec.model_version_id, spec.evaluation_run_id, spec.imported_training_run_id)
+            if isinstance(spec, PublicationSpec)
+            else (None, None, None)
+        )
+        if (
+            self.publication_model_version_id,
+            self.evaluation_run_id,
+            self.imported_training_run_id,
+        ) != expected_publication:
+            raise Conflict("The registered publication request differs from the saved run.")
         if not isinstance(spec, TrainingSpec | ImportedTrainingSpec):
             if self.model_version_id is not None:
                 raise Conflict("Only training operations may own a training reservation.")
@@ -287,10 +305,7 @@ def _training_actions(
     inputs, parameters = _validation_inputs(training)
     parameters["version"] = training.model_version_id
     actions = [
-        """(r.kind = 'publication' AND r.operation_id IN (
-            SELECT operation_id FROM regimex_publication_requests
-            WHERE model_version_id = %(version)s
-        ))""",
+        "(r.kind = 'publication' AND p.model_version_id = %(version)s)",
         f"""(r.kind = 'evaluation' AND r.request->>'benchmark_id' IS NULL
             AND COALESCE(r.request->>'partition', 'validation') = 'validation'
             AND e.model_version_id = %(version)s AND {inputs})""",

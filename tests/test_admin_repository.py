@@ -2576,6 +2576,44 @@ def test_publication_rechecks_evaluation_before_switching_deployment(
     assert repository.database.get_active_model() is None
 
 
+@pytest.mark.parametrize("change", ["model", "approval", "missing"])
+def test_publication_reads_require_the_original_approval(
+    repository: AdminRepository, change: str
+) -> None:
+    owner = principal()
+    dataset, model = trained(repository)
+    publication = request_publication(repository, evaluated(repository, dataset, model))
+    (training,) = repository.list_runs(owner, kind="training")
+    assert isinstance(training.spec, TrainingSpec)
+    with repository.database.connection() as connection:
+        if change == "missing":
+            connection.execute(
+                "DELETE FROM regimex_publication_requests WHERE operation_id = %s",
+                (publication,),
+            )
+        else:
+            fields = (
+                {"model_version_id": "different"}
+                if change == "model"
+                else {"evaluation_run_id": str(uuid4())}
+            )
+            connection.execute(
+                """
+                UPDATE regimex_admin_runs
+                SET request = (request::jsonb || %s::jsonb)::json
+                WHERE operation_id = %s
+                """,
+                (json.dumps(fields), publication),
+            )
+    with pytest.raises(Conflict, match="publication request"):
+        repository.get_run(owner, publication)
+    with pytest.raises(Conflict, match="publication request"):
+        repository.get_run_internal(publication)
+    if change != "missing":
+        with pytest.raises(Conflict, match="publication request"):
+            repository.list_runs(owner, training=training.spec)
+
+
 def test_publication_cannot_substitute_another_successful_evaluation(
     repository: AdminRepository,
 ) -> None:
