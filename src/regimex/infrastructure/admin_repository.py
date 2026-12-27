@@ -49,11 +49,10 @@ from regimex.directions import SAVED_DIRECTION_POLICIES
 from regimex.external_evaluations import ExternalEvaluation
 from regimex.external_latency import ExternalLatencyEvidence
 from regimex.history_contracts import DisplayNameUpdate, validate_display_name
-from regimex.infrastructure import model_catalog
+from regimex.infrastructure import admin_runs, model_catalog
 from regimex.infrastructure.database import (
     _SNAPSHOT_COLUMNS,
     DatabaseRepository,
-    _checked_operation,
     _snapshot_record,
     stream_rows,
 )
@@ -65,8 +64,6 @@ from regimex.infrastructure.evaluation_records import (
     read_report_object,
 )
 from regimex.infrastructure.history_search import (
-    matching_architectures,
-    search_query,
     search_text,
     training_identifiers,
 )
@@ -94,20 +91,9 @@ from regimex.storage import json_bytes
 from regimex.training_groups import MAX_TRAINING_GROUP_SIZE, TrainingGroupMember
 from regimex.training_statistics import TrainingFitStatistics
 
-_RECORDED_SPEC = RootModel[AdminSpec | ImportedTrainingSpec]
-_EXTERNAL_EVALUATIONS = TypeAdapter(tuple[ExternalEvaluation, ...])
 _POINT = RootModel[ProgressPoint]
 _JSON = TypeAdapter(dict[str, JsonValue])
 Connection = psycopg.Connection[tuple[object, ...]]
-_RUN_SELECT = (
-    "SELECT r.operation_id,r.request,r.output,o.document,t.display_name,"
-    "COALESCE(t.name_revision,0),m.weights_deletion_id,t.archived_at,t.external_evaluations,"
-    "t.external_latency,r.kind,o.operation_id,o.owner_id,o.kind,o.state,o.heartbeat_at "
-    "FROM regimex_admin_runs r "
-    "JOIN regimex_operations o ON r.operation_id=o.operation_id "
-    "LEFT JOIN regimex_training_runs t ON t.operation_id=r.operation_id "
-    "LEFT JOIN regimex_models m ON m.model_version_id=t.committed_model_version_id"
-)
 
 
 def _group_key(group_id: UUID, position: int) -> str:
@@ -117,48 +103,6 @@ def _group_key(group_id: UUID, position: int) -> str:
 class CatalogSnapshot(NamedTuple):
     snapshot: SnapshotRecord
     binding: CatalogBinding | None
-
-
-def _read_run(row: tuple[object, ...]) -> AdminRunRecord:
-    (
-        run_id,
-        request,
-        output,
-        document,
-        display_name,
-        name_revision,
-        weights_deletion_id,
-        archived_at,
-        external_evaluations,
-        external_latency,
-        kind,
-        *operation_columns,
-    ) = row
-    operation = _checked_operation((document, *operation_columns))
-    if kind != operation.kind or operation.resource_id != str(run_id):
-        raise Conflict("The administrative operation differs from its registered run.")
-    result = AdminRunRecord(
-        run_id=cast(UUID, run_id),
-        operation=operation,
-        spec=_RECORDED_SPEC.model_validate_json(json_bytes(request)).root,
-        output=None if output is None else _JSON.validate_python(output, strict=True),
-        display_name=cast(str | None, display_name),
-        name_revision=cast(int, name_revision),
-        weights_deletion_id=cast(UUID | None, weights_deletion_id),
-        archived_at=cast(datetime | None, archived_at),
-        external_evaluations=_EXTERNAL_EVALUATIONS.validate_json(json_bytes(external_evaluations))
-        if external_evaluations
-        else (),
-        external_latency=ExternalLatencyEvidence.model_validate_json(json_bytes(external_latency))
-        if external_latency is not None
-        else None,
-    )
-    if (
-        result.output is not None
-        and hashlib.sha256(json_bytes(result.output)).hexdigest() != operation.result_sha256
-    ):
-        raise Conflict("Administrative output differs from its committed digest.")
-    return result
 
 
 _DATASET_COLUMNS = (
@@ -699,24 +643,9 @@ class AdminRepository:
                 )
             return result
 
-    def _run(
-        self, connection: Connection, run_id: UUID, *, principal: Principal | None = None
-    ) -> AdminRunRecord:
-        # Read the state and output in the same snapshot if the worker finishes during polling.
-        query = _RUN_SELECT + " WHERE r.operation_id=%s"
-        values: list[object] = [run_id]
-        if principal is not None:
-            self.database._admin(principal)
-            query += " AND o.owner_id=%s"
-            values.append(principal.owner_id)
-        row = connection.execute(query, values).fetchone()
-        if row is None:
-            raise NotFound()
-        return _read_run(row)
-
     def get_run_internal(self, run_id: UUID) -> AdminRunRecord:
-        with self.database.connection() as connection:
-            return self._run(connection, run_id)
+        with self.database.read_connection(single_statement=True) as connection:
+            return admin_runs.get(connection, run_id, owner_id=None)
 
     def append_training_progress(
         self, run_id: UUID, token: UUID, first_cursor: int, rows: list[dict[str, JsonValue]]
@@ -842,21 +771,20 @@ class AdminRepository:
 
     def get_run(self, principal: Principal, run_id: UUID) -> AdminRunRecord:
         self.database._admin(principal)
-        with self.database.connection() as connection:
-            record = self._run(connection, run_id, principal=principal)
-        self._owner(principal, record.operation.owner_id)
-        return record
+        with self.database.read_connection(single_statement=True) as connection:
+            return admin_runs.get(connection, run_id, owner_id=principal.owner_id)
 
     def get_training_metrics(self, principal: Principal, run_id: UUID) -> TrainingMetrics | None:
         self.database._admin(principal)
-        with self.database.connection() as connection:
+        with self.database.read_connection(single_statement=True) as connection:
             return read_training_metrics(connection, principal.owner_id, run_id)
 
     def save_training_metrics(
         self, principal: Principal, run_id: UUID, *, bundle_sha256: str, metrics: TrainingMetrics
     ) -> TrainingMetrics:
+        self.database._admin(principal)
         with self.database.connection() as connection:
-            run = self._run(connection, run_id, principal=principal)
+            run = admin_runs.get(connection, run_id, owner_id=principal.owner_id)
             if not isinstance(run.spec, (TrainingSpec, ImportedTrainingSpec)):
                 raise NotFound()
             if (
@@ -944,49 +872,31 @@ class AdminRepository:
     def _find_replay(
         self, connection: Connection, principal: Principal, kind: AdminKind, request: IntakeRequest
     ) -> AdminRunRecord | None:
-        query = (
-            "SELECT operation_id,request_sha256 FROM regimex_operations "
-            "WHERE owner_id=%s AND kind=%s AND idempotency_key=%s"
-        )
-        args = [principal.owner_id, kind, request.idempotency_key]
-        if kind == "evaluation":
-            query += (
-                " UNION ALL SELECT operation_id,request_sha256 FROM regimex_evaluation_keys "
-                "WHERE owner_id=%s AND idempotency_key=%s"
-            )
-            args.extend([principal.owner_id, request.idempotency_key])
-        row = connection.execute(query, args).fetchone()
+        row = connection.execute(
+            """
+            SELECT operation_id, request_sha256
+            FROM regimex_operations
+            WHERE owner_id = %(owner)s AND kind = %(kind)s AND idempotency_key = %(key)s
+            UNION ALL
+            SELECT operation_id, request_sha256
+            FROM regimex_evaluation_keys
+            WHERE %(kind)s = 'evaluation' AND owner_id = %(owner)s AND idempotency_key = %(key)s
+            """,
+            {"owner": principal.owner_id, "kind": kind, "key": request.idempotency_key},
+        ).fetchone()
         if row is None:
             return None
         request.require_match(row[1])
-        return self._run(connection, cast(UUID, row[0]), principal=principal)
+        return admin_runs.get(connection, cast(UUID, row[0]), owner_id=principal.owner_id)
 
     @staticmethod
     def _reuse_validation(
         connection: Connection, owner_id: str, spec: EvaluationSpec, request: IntakeRequest
     ) -> AdminRunRecord | None:
         # The owner intake lock serializes choosing a run and binding the new key.
-        # Existing installations can have multiple successful runs for these inputs.
-        row = connection.execute(
-            _RUN_SELECT + " JOIN regimex_evaluation_requests e ON e.operation_id=r.operation_id "
-            "WHERE o.owner_id=%s AND e.model_version_id=%s AND e.dataset_id=%s "
-            "AND e.reference_set_id=%s "
-            """AND ('{"partition":"validation","benchmark_id":null}'::jsonb """
-            "|| r.request::jsonb)=%s "
-            "AND o.state IN ('succeeded','queued','running','cancel_requested') "
-            "ORDER BY (o.state='succeeded') DESC, (o.document->>'created_at')::timestamptz, "
-            "o.operation_id LIMIT 1",
-            (
-                owner_id,
-                spec.model_version_id,
-                spec.dataset_id,
-                spec.reference_set_id,
-                Jsonb(spec.model_dump(mode="json")),
-            ),
-        ).fetchone()
-        if row is None:
+        run = admin_runs.reusable_validation(connection, owner_id, spec)
+        if run is None:
             return None
-        run = _read_run(row)
         connection.execute(
             "INSERT INTO regimex_evaluation_keys "
             "(owner_id,idempotency_key,request_sha256,operation_id) VALUES (%s,%s,%s,%s)",
@@ -1008,90 +918,23 @@ class AdminRepository:
     ) -> tuple[AdminRunRecord, ...]:
         self.database._admin(principal)
         self.database._page(limit, offset)
-        search = search_query(q)
-        if search and kind != "training":
-            raise ValueError("Only training runs support history search.")
-        with self.database.connection() as connection:
-            query = _RUN_SELECT + " WHERE o.owner_id=%s"
-            values: list[object] = [principal.owner_id]
-            if kind is not None:
-                query += " AND r.kind=%s"
-                values.append(kind)
-            if archive == "active":
-                query += " AND t.archived_at IS NULL"
-            elif archive == "archived":
-                query += " AND t.archived_at IS NOT NULL"
-            if search:
-                match = (
-                    "strpos(concat_ws(' ',t.display_name_search,t.identifiers_search,"
-                    "t.operation_id::text),%s)>0"
-                )
-                values.append(search)
-                if architectures := matching_architectures(search):
-                    match += " OR r.request->>'architecture_id'=ANY(%s)"
-                    values.append(architectures)
-                query += " AND (" + match + ")"
-            if training is not None:
-                query += (
-                    " AND r.operation_id IN (SELECT operation_id FROM regimex_evaluation_requests "
-                    "WHERE model_version_id=%s UNION ALL SELECT operation_id "
-                    "FROM regimex_publication_requests WHERE model_version_id=%s) "
-                    "AND (r.kind='publication' OR "
-                    "(r.kind='evaluation' AND r.request->>'benchmark_id' IS NULL "
-                    "AND COALESCE(r.request->>'partition','validation')='validation'"
-                )
-                values.extend((training.model_version_id, training.model_version_id))
-                if isinstance(training, TrainingSpec):
-                    query += (
-                        " AND r.request->>'dataset_id'=%s AND r.request->>'reference_set_id'=%s"
-                    )
-                    values.extend((training.dataset_id, training.validation_reference_set_id))
-                else:
-                    query += (
-                        " AND EXISTS (SELECT 1 FROM regimex_evaluation_requests ev "
-                        "JOIN regimex_datasets d ON d.dataset_id=ev.dataset_id "
-                        "JOIN regimex_reference_sets rs ON rs.reference_set_id=ev.reference_set_id "
-                        "WHERE ev.operation_id=r.operation_id AND d.owner_id=o.owner_id "
-                        "AND rs.owner_id=d.owner_id AND rs.dataset_id=d.dataset_id "
-                        "AND rs.partition='validation' AND d.content_sha256=%s "
-                        "AND rs.content_sha256=%s)"
-                    )
-                    values.extend(
-                        (
-                            training.evidence.validation_population_sha256,
-                            training.evidence.validation_references.content_sha256,
-                        )
-                    )
-                query += ")"
-                if (
-                    include_final
-                    and isinstance(training, TrainingSpec)
-                    and training.benchmark_selection_id
-                ):
-                    query += (
-                        " OR (r.kind='evaluation' AND r.request->>'partition'='test' "
-                        "AND r.request->>'benchmark_id'=%s)"
-                    )
-                    values.append(training.benchmark_selection_id)
-                query += ")"
-            rows = connection.execute(
-                query + " ORDER BY (o.document->>'created_at')::timestamptz DESC, "
-                "r.operation_id DESC LIMIT %s OFFSET %s",
-                [*values, limit, offset],
-            ).fetchall()
-            return tuple(_read_run(row) for row in rows)
+        with self.database.read_connection(single_statement=True) as connection:
+            return admin_runs.history(
+                connection,
+                principal.owner_id,
+                kind=kind,
+                training=training,
+                include_final=include_final,
+                archive=archive,
+                q=q,
+                limit=limit,
+                offset=offset,
+            )
 
     def recent_fits(self, principal: Principal, dataset_id: str) -> tuple[AdminRunRecord, ...]:
         self.database._admin(principal)
-        with self.database.connection() as connection:
-            rows = connection.execute(
-                _RUN_SELECT + " WHERE o.owner_id=%s AND o.kind='training' "
-                "AND o.state='succeeded' AND t.dataset_id=%s "
-                "ORDER BY (o.document->>'created_at')::timestamptz DESC, r.operation_id DESC "
-                "LIMIT 100",
-                (principal.owner_id, dataset_id),
-            ).fetchall()
-            return tuple(_read_run(row) for row in rows)
+        with self.database.read_connection(single_statement=True) as connection:
+            return admin_runs.recent_fits(connection, principal.owner_id, dataset_id)
 
     def _require_new_model(self, connection: Connection, model_version_id: str) -> None:
         self.database.lock_catalog_identity(connection, "model", model_version_id)
@@ -1260,15 +1103,9 @@ class AdminRepository:
         # A bounded lookup on the unique owner/kind/key index also finds the
         # original runs when the caller retries with a different group size.
         keys = [_group_key(group_id, i + 1) for i in range(MAX_TRAINING_GROUP_SIZE)]
-        rows = connection.execute(
-            _RUN_SELECT + " WHERE o.owner_id=%s AND o.kind='training' "
-            "AND o.idempotency_key=ANY(%s) ORDER BY o.idempotency_key",
-            (owner_id, keys),
-        ).fetchall()
         members: list[AdminRunRecord] = []
         size = None
-        for row in rows:
-            run = _read_run(row)
+        for run in admin_runs.group_members(connection, owner_id, keys):
             group = run.spec.group if isinstance(run.spec, TrainingSpec) else None
             if group is None:
                 if expected_hash is not None and size is None:
@@ -1461,7 +1298,7 @@ class AdminRepository:
         self, run_id: UUID, token: UUID, kind: AdminKind
     ) -> Iterator[tuple[Connection, AdminRunRecord]]:
         with self.database.completion_transaction(run_id, token, kind) as (connection, _):
-            yield connection, self._run(connection, run_id)
+            yield connection, admin_runs.get(connection, run_id, owner_id=None)
 
     def _finish(
         self, connection: Connection, run: AdminRunRecord, token: UUID, output: dict[str, JsonValue]
@@ -1617,35 +1454,8 @@ class AdminRepository:
         self, principal: Principal, training: TrainingSpec | ImportedTrainingSpec
     ) -> tuple[UUID, str] | None:
         self.database._admin(principal)
-        query = (
-            "SELECT e.run_id,obj.sha256 FROM regimex_evaluation_records e "
-            "JOIN regimex_objects obj ON obj.object_key=e.report_key "
-            "JOIN regimex_operations o ON o.operation_id=e.run_id "
-            "JOIN regimex_reference_sets r ON r.reference_set_id=e.reference_set_id "
-            "JOIN regimex_datasets d ON d.dataset_id=e.dataset_id "
-            "WHERE e.owner_id=%s AND e.model_version_id=%s AND r.partition='validation' "
-            "AND o.owner_id=e.owner_id AND o.kind='evaluation' AND o.state='succeeded' "
-            "AND r.owner_id=e.owner_id AND d.owner_id=e.owner_id AND r.dataset_id=e.dataset_id "
-        )
-        parameters: list[object] = [principal.owner_id, training.model_version_id]
-        if isinstance(training, ImportedTrainingSpec):
-            evidence = training.evidence
-            query += "AND d.content_sha256=%s AND r.content_sha256=%s "
-            parameters.extend(
-                (
-                    evidence.validation_population_sha256,
-                    evidence.validation_references.content_sha256,
-                )
-            )
-        else:
-            query += "AND e.dataset_id=%s AND e.reference_set_id=%s "
-            parameters.extend((training.dataset_id, training.validation_reference_set_id))
-        with self.database.connection() as connection:
-            row = connection.execute(
-                query + "ORDER BY (o.document->>'created_at')::timestamptz,e.run_id LIMIT 1",
-                parameters,
-            ).fetchone()
-        return None if row is None else (cast(UUID, row[0]), cast(str, row[1]))
+        with self.database.read_connection(single_statement=True) as connection:
+            return admin_runs.saved_validation_identity(connection, principal.owner_id, training)
 
     def _validate_pinned_model(self, connection: Connection, run: AdminRunRecord) -> ResolvedModel:
         assert isinstance(run.spec, EvaluationSpec | PublicationSpec)
@@ -1739,13 +1549,8 @@ class AdminRepository:
         self, principal: Principal, model_version_id: str
     ) -> AdminRunRecord | None:
         self.database._admin(principal)
-        with self.database.connection() as connection:
-            row = connection.execute(
-                "SELECT r.operation_id FROM regimex_training_runs r JOIN regimex_operations o "
-                "ON r.operation_id=o.operation_id WHERE r.model_version_id=%s AND o.owner_id=%s",
-                (model_version_id, principal.owner_id),
-            ).fetchone()
-            return None if row is None else self._run(connection, cast(UUID, row[0]))
+        with self.database.read_connection(single_statement=True) as connection:
+            return admin_runs.for_model(connection, principal.owner_id, model_version_id)
 
     def register_external_training(
         self,
@@ -1812,7 +1617,7 @@ class AdminRepository:
                     launch_source,
                 )
             else:
-                run = self._run(connection, cast(UUID, row[0]), principal=principal)
+                run = admin_runs.get(connection, cast(UUID, row[0]), owner_id=principal.owner_id)
                 if isinstance(run.spec, TrainingSpec):
                     if spec.evidence.run_id != str(run.run_id):
                         raise Conflict("The bundle does not identify its training run.")

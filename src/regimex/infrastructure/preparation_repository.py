@@ -14,6 +14,7 @@ from regimex.admin_contracts import (
     admin_request_hash,
 )
 from regimex.contracts import Identifier
+from regimex.infrastructure import admin_runs
 from regimex.infrastructure.admin_repository import AdminRepository, Connection
 from regimex.infrastructure.database import _checked_operation, _log_invalid_operation
 from regimex.infrastructure.intake_repository import IntakeRequest
@@ -392,7 +393,7 @@ class PreparationRepository:
                     except CapacityExceeded:
                         continue
                 try:
-                    run = self.admin._run(connection, operation_id)
+                    run = admin_runs.get(connection, operation_id, owner_id=owner)
                     change = _next_stage(row, run)
                 except Conflict, ValidationError:
                     _log_invalid_operation(operation_id)

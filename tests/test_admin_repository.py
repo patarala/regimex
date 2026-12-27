@@ -1585,6 +1585,40 @@ def test_training_search_matches_architecture_picker_and_compact_run_names(
     assert not repository.list_runs(principal("other"), kind="training", q="forest")
 
 
+def test_training_reads_verify_the_model_and_reference_reservations(
+    repository: AdminRepository,
+) -> None:
+    owner = principal()
+    _, spec = ready_training(repository)
+    run = repository.submit(owner, spec, idempotency_key="reserved-model")
+    assert repository.get_training_run_for_model(principal("other"), spec.model_version_id) is None
+    with repository.database.connection() as connection:
+        connection.execute(
+            "UPDATE regimex_training_runs SET model_version_id = %s WHERE operation_id = %s",
+            ("wrong-model", run.run_id),
+        )
+    with pytest.raises(Conflict, match="training reservation"):
+        repository.get_training_run_for_model(owner, "wrong-model")
+    with pytest.raises(Conflict, match="training reservation"):
+        repository.get_run_internal(run.run_id)
+
+    with repository.database.connection() as connection:
+        connection.execute(
+            """
+            UPDATE regimex_training_runs
+            SET model_version_id = %s,
+                labels_reference_set_id = validation_reference_set_id,
+                validation_reference_set_id = labels_reference_set_id
+            WHERE operation_id = %s
+            """,
+            (spec.model_version_id, run.run_id),
+        )
+    with pytest.raises(Conflict, match="training reservation"):
+        repository.list_runs(owner, kind="training")
+    with pytest.raises(Conflict, match="training reservation"):
+        repository.get_run(owner, run.run_id)
+
+
 def test_training_search_filters_owner_and_archive_before_pagination(
     repository: AdminRepository,
 ) -> None:
