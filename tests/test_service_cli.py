@@ -19,17 +19,22 @@ from regimex.cli import app
 
 
 def test_service_help_keeps_optional_runtime_unloaded() -> None:
+    script = """
+import sys
+from typer.testing import CliRunner
+
+from regimex.cli import app
+
+result = CliRunner().invoke(app, ["service", "--help"])
+assert result.exit_code == 0, result.output
+for command in ("register-model", "worker", "doctor"):
+    assert command in result.output, command
+for module in ("fastapi", "psycopg", "procrastinate", "sqlalchemy", "alembic",
+               "numpy", "sklearn", "torch", "plotly"):
+    assert module not in sys.modules, module
+"""
     subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys; from typer.testing import CliRunner; from regimex.cli import app; "
-            "r=CliRunner().invoke(app,['service','--help']); "
-            "assert r.exit_code == 0, r.output; "
-            "assert all(name in r.output for name in ('register-model','worker','doctor')); "
-            "assert not {'fastapi','procrastinate','psycopg','numpy','sklearn','torch'} "
-            "& sys.modules.keys()",
-        ],
+        [sys.executable, "-c", script],
         check=True,
         env={**os.environ, "NO_COLOR": "1"},
     )
@@ -58,7 +63,7 @@ for component, options in (("ready", []), ("worker", ["--queue", "analysis"])):
         [sys.executable, "-c", script],
         check=True,
         env={
-            **{name: value for name, value in os.environ.items() if not name.startswith("REGIMEX_")},
+            **{key: value for key, value in os.environ.items() if not key.startswith("REGIMEX_")},
             "REGIMEX_DATABASE_DSN": "dbname=offline_test",
             "REGIMEX_WORK_ROOT": str(tmp_path / "work"),
             "REGIMEX_OBJECT_ROOT": str(tmp_path / "objects"),
