@@ -249,6 +249,15 @@ class DatabaseRepository:
         with read_sessions.read_connection(self._read_pool, autocommit=autocommit) as connection:
             yield connection
 
+    @contextmanager
+    def read_snapshot(self) -> Iterator[read_sessions.Connection]:
+        """Run related lookups at one repeatable, read-only snapshot."""
+        with (
+            self.read_connection(autocommit=True) as connection,
+            read_sessions.read_snapshot(connection),
+        ):
+            yield connection
+
     def _connect[Session: psycopg.Connection[tuple[object, ...]]](
         self, connect: Callable[..., Session]
     ) -> Session:

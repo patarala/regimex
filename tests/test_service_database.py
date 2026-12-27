@@ -1992,9 +1992,13 @@ def test_readiness_reuses_the_packaged_queue_schema(
 
 
 def test_interrupted_result_stream_releases_the_connection(repository: DatabaseRepository) -> None:
-    from regimex.infrastructure.database import stream_rows
+    from psycopg.rows import dict_row
+
+    from regimex.infrastructure.read_sessions import stream_rows
 
     with repository.connection() as connection:
-        with stream_rows(connection, "SELECT i FROM generate_series(1,10) AS i", ()) as rows:
-            assert next(rows) == (1,)
+        with stream_rows(
+            connection, "SELECT i FROM generate_series(1,10) AS i", (), row_factory=dict_row
+        ) as rows:
+            assert next(rows) == {"i": 1}
         assert connection.execute("SELECT 42").fetchone() == (42,)

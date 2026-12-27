@@ -6,6 +6,7 @@ from typing import Literal, cast
 
 import psycopg
 from psycopg.rows import class_row
+from psycopg.types.json import Jsonb
 
 from regimex.admin_contracts import DatasetRecord, EvaluationSpec, ReferenceSetRecord, TrainingSpec
 from regimex.benchmark_contracts import (
@@ -108,8 +109,7 @@ class BenchmarkRepository:
 
     def get_registry(self, principal: Principal) -> RegistryState:
         principal.require_admin()
-        with self.database.connection() as connection:
-            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        with self.database.read_snapshot() as connection:
             return self.load(connection)
 
     def change(self, principal: Principal, transition: Transition) -> RegistryState:
@@ -118,6 +118,23 @@ class BenchmarkRepository:
             self.lock(connection)
             state = self.load(connection)
             return self.append(connection, state, transition(connection, state))
+
+    @staticmethod
+    def save_binding(connection: Connection, binding: BenchmarkBinding) -> None:
+        connection.execute(
+            """
+            INSERT INTO regimex_benchmark_bindings
+                (benchmark_id, owner_id, dataset_id, reference_set_id, document)
+            VALUES (%s, %s, %s, %s, %s)
+            """,
+            (
+                binding.benchmark_id,
+                binding.owner_id,
+                binding.dataset_id,
+                binding.reference_set_id,
+                Jsonb(binding.model_dump()),
+            ),
+        )
 
     @staticmethod
     def binding(connection: Connection, owner_id: str, benchmark_id: str) -> BenchmarkBinding:
@@ -139,6 +156,31 @@ class BenchmarkRepository:
                 "The benchmark binding differs from its registered dataset or references."
             )
         return binding
+
+    @staticmethod
+    def require_idle_selection(connection: Connection, benchmark_id: str) -> None:
+        active = connection.execute(
+            """
+            SELECT 1
+            FROM regimex_admin_runs a JOIN regimex_operations o USING (operation_id)
+            WHERE a.kind = 'training' AND a.request->>'benchmark_selection_id' = %s
+              AND o.state IN ('queued', 'running', 'cancel_requested')
+            LIMIT 1
+            """,
+            (benchmark_id,),
+        ).fetchone()
+        if active is not None:
+            raise Conflict("Choices cannot freeze while selection training is pending or running.")
+
+    @staticmethod
+    def save_choice(connection: Connection, choice: FrozenChoice) -> None:
+        connection.execute(
+            """
+            INSERT INTO regimex_benchmark_choices (benchmark_id, model_version_id, document)
+            VALUES (%s, %s, %s)
+            """,
+            (choice.benchmark_id, choice.model_version_id, Jsonb(choice.model_dump())),
+        )
 
     @staticmethod
     def choice(connection: Connection, benchmark_id: str) -> FrozenChoice | None:
@@ -189,8 +231,7 @@ class BenchmarkRepository:
 
     def get_benchmark(self, principal: Principal, benchmark_id: str) -> BenchmarkView:
         principal.require_admin()
-        with self.database.connection() as connection:
-            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        with self.database.read_snapshot() as connection:
             return self.view(connection, self.load(connection), principal.owner_id, benchmark_id)
 
     @staticmethod
@@ -237,35 +278,49 @@ class BenchmarkRepository:
         )
 
     @staticmethod
-    def _has_development_history(
+    def has_development_history(
         connection: Connection, state: RegistryState, owner_id: str, dataset: DatasetRecord
     ) -> bool:
+        if dataset.owner_id != owner_id:
+            raise Forbidden()
         row = connection.execute(
-            "SELECT dataset_sha256 FROM regimex_benchmark_history_datasets "
-            "WHERE dataset_id=%s AND owner_id=%s",
+            """
+            SELECT dataset_sha256 FROM regimex_benchmark_history_datasets
+            WHERE dataset_id = %s AND owner_id = %s
+            """,
             (dataset.dataset_id, owner_id),
         ).fetchone()
-        return (
-            dataset.owner_id == owner_id
-            and row == (dataset.manifest.content_sha256,)
-            and any(
-                (item.dataset_id, item.dataset_sha256)
-                == (dataset.dataset_id, dataset.manifest.content_sha256)
-                for item in state.registry.history
-            )
+        if row is None:
+            return False
+        digest = dataset.manifest.content_sha256
+        if row != (digest,) or not any(
+            (item.dataset_id, item.dataset_sha256) == (dataset.dataset_id, digest)
+            for item in state.registry.history
+        ):
+            raise Conflict("The development history differs from its catalog binding.")
+        return True
+
+    @staticmethod
+    def bind_history(connection: Connection, dataset: DatasetRecord, revision: int) -> None:
+        connection.execute(
+            """
+            INSERT INTO regimex_benchmark_history_datasets
+                (dataset_id, owner_id, dataset_sha256, registered_revision)
+            VALUES (%s, %s, %s, %s)
+            """,
+            (dataset.dataset_id, dataset.owner_id, dataset.manifest.content_sha256, revision),
         )
 
     def selection_benchmarks(
         self, principal: Principal, dataset_id: str, analysis_profile_id: TrainingProfileId
     ) -> tuple[str, ...]:
         principal.require_admin()
-        with self.database.connection() as connection:
+        with self.database.read_snapshot() as connection:
             # A consistent snapshot keeps browsing from blocking a freeze. Submission
             # checks the same reservation again under the registry lock.
-            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             dataset = get_dataset(connection, principal.owner_id, dataset_id)
             state = self.load(connection)
-            if not dataset.manifest.has_modeling_groups or not self._has_development_history(
+            if not dataset.manifest.has_modeling_groups or not self.has_development_history(
                 connection, state, principal.owner_id, dataset
             ):
                 return ()
@@ -329,7 +384,7 @@ class BenchmarkRepository:
             or (training_semantics is not None and training_semantics != expected)
         ):
             raise Conflict("The reserved benchmark uses incompatible direction semantics.")
-        if spec.dataset_id != dataset.dataset_id or not cls._has_development_history(
+        if spec.dataset_id != dataset.dataset_id or not cls.has_development_history(
             connection, state, owner_id, dataset
         ):
             raise Forbidden(

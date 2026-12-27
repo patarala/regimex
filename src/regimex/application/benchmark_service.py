@@ -7,8 +7,6 @@ files outside it. Inventory and review independence remain scoped attestations.
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from psycopg.types.json import Jsonb
-
 from regimex.admin_contracts import DatasetRecord, EvaluationSpec, ReferenceSetRecord, TrainingSpec
 from regimex.application.model_storage import inspect_bundle
 from regimex.benchmark_contracts import (
@@ -127,18 +125,7 @@ class BenchmarkService:
         dataset: DatasetRecord,
     ) -> RegistryState:
         dataset_id = dataset.dataset_id
-        existing = connection.execute(
-            "SELECT dataset_sha256 FROM regimex_benchmark_history_datasets "
-            "WHERE dataset_id=%s AND owner_id=%s",
-            (dataset_id, principal.owner_id),
-        ).fetchone()
-        if existing is not None:
-            if existing != (dataset.manifest.content_sha256,) or not any(
-                (entry.dataset_id, entry.dataset_sha256)
-                == (dataset.dataset_id, dataset.manifest.content_sha256)
-                for entry in state.registry.history
-            ):
-                raise Conflict("The development history differs from its catalog binding.")
+        if self.repository.has_development_history(connection, state, principal.owner_id, dataset):
             return state
         keys = dataset_identity_keys(dataset.manifest.members)
         if self.repository.overlaps_registered_datasets(connection, keys, "reserved"):
@@ -176,11 +163,7 @@ class BenchmarkService:
         # Bind the local source runs to a revision containing the exposure event.
         # An exposure already imported from outside needs no new journal event.
         updated = self.repository.append(connection, state, registry)
-        connection.execute(
-            "INSERT INTO regimex_benchmark_history_datasets "
-            "(dataset_id,owner_id,dataset_sha256,registered_revision) VALUES (%s,%s,%s,%s)",
-            (dataset_id, principal.owner_id, dataset.manifest.content_sha256, updated.revision),
-        )
+        self.repository.bind_history(connection, dataset, updated.revision)
         return updated
 
     def register_dataset_history(self, principal: Principal, dataset_id: str) -> RegistryState:
@@ -286,18 +269,7 @@ class BenchmarkService:
             reference_set_id=reference_set_id,
             reference_sha256=references.references.content_sha256,
         )
-        connection.execute(
-            "INSERT INTO regimex_benchmark_bindings "
-            "(benchmark_id,owner_id,dataset_id,reference_set_id,document) "
-            "VALUES (%s,%s,%s,%s,%s)",
-            (
-                benchmark_id,
-                principal.owner_id,
-                dataset_id,
-                reference_set_id,
-                Jsonb(binding.model_dump()),
-            ),
-        )
+        self.repository.save_binding(connection, binding)
         return registry
 
     def reserve(
@@ -343,8 +315,7 @@ class BenchmarkService:
         self, principal: Principal, dataset_id: str, final_dataset_id: str
     ) -> TrainingInventorySummary:
         principal.require_admin()
-        with self.database.connection() as connection:
-            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        with self.database.read_snapshot() as connection:
             state = self.repository.load(connection)
             development = catalog_records.get_dataset(connection, principal.owner_id, dataset_id)
             final = catalog_records.get_dataset(connection, principal.owner_id, final_dataset_id)
@@ -467,17 +438,7 @@ class BenchmarkService:
             view = self.repository.view(connection, state, principal.owner_id, benchmark_id)
             self.repository.require_inventory_scope(state, view)
             self.repository.require_reserved_seed_groups(connection, view)
-            active = connection.execute(
-                "SELECT 1 FROM regimex_admin_runs a JOIN regimex_operations o "
-                "ON a.operation_id=o.operation_id WHERE a.kind='training' "
-                "AND a.request->>'benchmark_selection_id'=%s "
-                "AND o.state IN ('queued','running','cancel_requested') LIMIT 1",
-                (benchmark_id,),
-            ).fetchone()
-            if active is not None:
-                raise Conflict(
-                    "Choices cannot freeze while selection training is pending or running."
-                )
+            self.repository.require_idle_selection(connection, benchmark_id)
             model = model_catalog.get_model(connection, model_version_id, lock=True)
             semantics = DirectionSemantics(
                 profile_sha256=manifest.analysis_profile_sha256,
@@ -536,11 +497,7 @@ class BenchmarkService:
                 inference_policy_sha256=model.inference_policy_sha256,
                 choices_sha256=choices_sha256,
             )
-            connection.execute(
-                "INSERT INTO regimex_benchmark_choices (benchmark_id,model_version_id,document) "
-                "VALUES (%s,%s,%s)",
-                (benchmark_id, model_version_id, Jsonb(frozen.model_dump())),
-            )
+            self.repository.save_choice(connection, frozen)
             return registry
 
         self._change(principal, transition)

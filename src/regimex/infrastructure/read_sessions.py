@@ -53,12 +53,12 @@ def stream_rows[T](
 def read_snapshot(
     connection: Connection, *statements: Statement
 ) -> Iterator[tuple[list[Row], ...]]:
-    """Read panels in one exchange and hold their snapshot for any follow-up details."""
+    """Open a read snapshot and optionally fetch the first queries in the same exchange."""
     if (
         not connection.autocommit
         or connection.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
     ):
-        raise psycopg.ProgrammingError("A workspace snapshot requires an idle autocommit session")
+        raise psycopg.ProgrammingError("A read snapshot requires an idle autocommit session")
     # Send BEGIN with the reads. Only application SQL is joined, and ClientCursor
     # binds all values, including search terms and owners, before sending the batch.
     begin = "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY"

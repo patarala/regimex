@@ -127,6 +127,8 @@ class RetentionRepository:
 
     @staticmethod
     def fence(connection: Connection, plan: OrphanPlan) -> None:
+        # The following object deletion can outlive a database crash.
+        connection.execute("SET LOCAL synchronous_commit=on")
         if not plan.objects:
             return
         objects = tuple(item.object for item in plan.objects)

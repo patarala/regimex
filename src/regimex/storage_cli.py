@@ -122,8 +122,7 @@ def install_storage_commands(
 
             settings = ServiceSettings.from_env()
             database = create_database(settings)
-            with database.connection() as connection:
-                connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            with database.read_snapshot() as connection:
                 state = audit_registry(connection)
             typer.echo(json.dumps({"revision": state.revision, "sha256": state.sha256}))
 

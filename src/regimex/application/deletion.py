@@ -72,8 +72,6 @@ class DeletionService:
         with owner_payload_lock(self.repository.database, principal.owner_id) as connection:
             try:
                 with connection.transaction():
-                    # The tombstone must reach durable storage before removing the payload.
-                    connection.execute("SET LOCAL synchronous_commit=on")
                     plan, first_apply = self.repository.apply_metadata(
                         connection,
                         principal,

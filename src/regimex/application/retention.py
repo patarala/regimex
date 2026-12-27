@@ -230,8 +230,6 @@ class RetentionService:
             with self.repository.quiescent_transaction(
                 connection, maximum_idle_seconds=self.limits.max_wall_seconds
             ):
-                # Deletion can start as soon as the fence transaction acknowledges its commit.
-                connection.execute("SET LOCAL synchronous_commit=on")
                 plan = self.repository.plan(connection, principal, plan_id)
                 if expected_sha256 != plan.sha256:
                     raise Conflict("The supplied review digest does not identify this orphan plan.")
@@ -375,7 +373,6 @@ class RetentionService:
         self, principal: Principal, plan_id: UUID, *, after_event_id: int = 0, limit: int = 1000
     ) -> CleanupReceipt:
         principal.require_admin()
-        with self.repository.database.connection() as connection:
-            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        with self.repository.database.read_snapshot() as connection:
             plan = self.repository.plan(connection, principal, plan_id)
             return self._receipt(connection, plan, after_event_id=after_event_id, limit=limit)

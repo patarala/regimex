@@ -456,6 +456,8 @@ class DeletionRepository:
         archive_run: bool = False,
     ) -> tuple[StoredDeletionPlan, bool]:
         """Return the reviewed plan and whether its tombstones were just created."""
+        # The following object deletion can outlive a database crash.
+        connection.execute("SET LOCAL synchronous_commit=on")
         self.authorize(connection, principal)
         self.database._lock(connection, f"owner:{principal.owner_id}")
         review = self._read_plan(connection, principal, plan_id, lock=True)

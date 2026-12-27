@@ -151,3 +151,27 @@ def test_panel_batch_ends_its_transaction_on_success_and_failure(
             raise ValueError("decode failed")
         assert connection.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
         assert connection.execute("SELECT 2").fetchone() == (2,)
+
+
+@pytest.mark.parametrize("pooled", [False, True])
+def test_read_snapshot_is_read_only_consistent_and_released_after_errors(
+    persistent_api: PersistentAPI, pooled: bool
+) -> None:
+    from contextlib import nullcontext
+
+    db = persistent_api.repository
+    with db.connection() as writer:
+        writer.execute("CREATE TABLE sample_revisions (revision integer)")
+        writer.execute("INSERT INTO sample_revisions VALUES (1)")
+
+    query = "SELECT revision FROM sample_revisions"
+    with db.serve_reads(max_size=1) if pooled else nullcontext():
+        with db.read_snapshot() as reader:
+            assert reader.execute(query).fetchone() == (1,)
+            with db.connection() as writer:
+                writer.execute("UPDATE sample_revisions SET revision = 2")
+            assert reader.execute(query).fetchone() == (1,)
+            with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
+                reader.execute("DELETE FROM sample_revisions")
+        with db.read_snapshot() as reader:
+            assert reader.execute(query).fetchone() == (2,)

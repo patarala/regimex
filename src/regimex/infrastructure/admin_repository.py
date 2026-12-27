@@ -602,8 +602,7 @@ class AdminRepository:
 
     def training_attempts(self, principal: Principal, run_id: UUID) -> tuple[TrainingAttempt, ...]:
         principal.require_admin()
-        with self.database.connection() as connection:
-            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        with self.database.read_snapshot() as connection:
             run = self.database._operation(connection, run_id, principal=principal)
             if run.kind != "training":
                 raise NotFound()

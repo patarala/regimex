@@ -487,6 +487,29 @@ def test_current_attestation_and_exact_registered_development_identity_are_requi
     )
 
 
+def test_development_binding_without_journal_evidence_is_not_an_empty_selection(
+    service: BenchmarkService, tmp_path: Path
+) -> None:
+    reserved(service, tmp_path)
+    owner = principal()
+    extra = dataset(service, tmp_path, "unrecorded", 30)
+    assert service.selection_benchmarks(owner, extra.dataset_id) == ()
+    revision = service.get_registry(owner).revision
+    with service.database.connection() as connection:
+        connection.execute(
+            """
+            INSERT INTO regimex_benchmark_history_datasets
+                (dataset_id, owner_id, dataset_sha256, registered_revision)
+            VALUES (%s, %s, %s, %s)
+            """,
+            (extra.dataset_id, owner.owner_id, extra.manifest.content_sha256, revision),
+        )
+    with pytest.raises(Conflict, match="history"):
+        service.selection_benchmarks(owner, extra.dataset_id)
+    with pytest.raises(Conflict, match="history"):
+        service.register_dataset_history(owner, extra.dataset_id)
+
+
 def test_selection_options_are_owner_scoped_and_development_filter_precedes_pagination(
     service: BenchmarkService, tmp_path: Path
 ) -> None:
