@@ -571,6 +571,9 @@ def check(value):
         for item in value: check(item)
 check(schema)
 assert not {'numpy','sklearn','torch','matplotlib','plotly'} & sys.modules.keys()
+for name in ('computation_worker', 'application.admin_worker', 'application.admin_results',
+             'application.training_checkpoint', 'application.training_progress'):
+    assert 'regimex.' + name not in sys.modules, name
 """
     subprocess.run(
         [sys.executable, "-c", code],

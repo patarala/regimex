@@ -2,15 +2,12 @@
 
 import tempfile
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, suppress
-from dataclasses import dataclass
 from datetime import UTC, datetime
-from functools import lru_cache, partial
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 from uuid import UUID
 
-import psycopg
 from pydantic import JsonValue, ValidationError
 
 from regimex.admin_contracts import (
@@ -43,27 +40,15 @@ from regimex.admin_contracts import (
     admin_request_hash,
     checked_admin_spec,
 )
-from regimex.application.admin_results import AdminResultCommitter
-from regimex.application.attempt_supervision import AttemptSupervisor
 from regimex.application.model_storage import (
     inspect_bundle,
-    materialize_bundle,
     read_bundle_manifest,
-    validate_registered_model,
 )
 from regimex.application.service import AnalysisService
-from regimex.application.training_checkpoint import CheckpointRelay
 from regimex.application.training_estimates import TrainingEstimates, estimate_fits
 from regimex.application.training_metrics import build_training_metrics
-from regimex.application.training_progress import relay_training_progress
 from regimex.benchmark_contracts import FinalEvaluationGrant, require_selection_dataset
 from regimex.benchmarks import DirectionSemantics
-from regimex.computation_worker import (
-    ChildLimits,
-    ComputationFailure,
-    resource_failure,
-    supervise_child,
-)
 from regimex.contracts import MAX_INPUT_BYTES, StrictModel
 from regimex.data_catalog import (
     ReferencePayload,
@@ -108,19 +93,19 @@ from regimex.model_bundles import BundleMember, ModelBundle
 from regimex.model_registry import (
     LEGACY_SEGMENT_MOE_ID,
     SEGMENT_MOE_ID,
+    ArchitectureDescriptor,
     FixedUpdatePolicy,
     RegistryError,
     TrainingPolicy,
     require_training_architecture,
 )
-from regimex.operations import LaunchSource, OperationFailure, ResolvedModel
+from regimex.operations import LaunchSource, ResolvedModel
 from regimex.paired_scores import PairedValidationScore, compare_interval_scores
 from regimex.preparation import PreparationPage, PreparationRequest, PreparationView
 from regimex.report_contracts import MAX_REPORT_BYTES
 from regimex.resource_limits import (
     MIN_WORKER_MEMORY_BYTES,
     WORKER_MEMORY_REQUIREMENT,
-    require_thread_budget,
 )
 from regimex.service_contracts import (
     CapacityExceeded,
@@ -131,25 +116,16 @@ from regimex.service_contracts import (
     Principal,
     ServiceError,
     SnapshotRecord,
-    StaleAttempt,
 )
 from regimex.service_settings import ServiceSettings
 from regimex.storage import json_bytes
 from regimex.training_groups import MAX_TRAINING_GROUP_SIZE
-from regimex.training_recovery import MAX_CHECKPOINT_BYTES
 
 if TYPE_CHECKING:
     from regimex.infrastructure.admin_repository import AdminRepository
 
 SelectionAuthorization = Callable[[Principal, TrainingSpec, DatasetRecord], None]
 FinalAuthorization = Callable[[Principal, str, str], FinalEvaluationGrant]
-
-
-@dataclass(frozen=True, slots=True)
-class _InputPlan:
-    context: dict[str, JsonValue]
-    copies: tuple[tuple[ObjectInfo, Path], ...]
-    model: ModelRecord | None
 
 
 def _mixed_reference_sources(dataset: DatasetRecord, references: ReferenceSetRecord) -> set[str]:
@@ -310,32 +286,34 @@ class AdminService:
         return MIXED_SELECTION_PROTOCOL if len(sources) == 2 else None
 
     def _check_training_configuration(self, spec: TrainingSpec) -> None:
-        architecture = _validate_request(require_training_architecture, spec.architecture_id)
-        descriptor = _validate_request(self.analysis_service.registry.get, architecture)
+        _validate_request(require_training_architecture, spec.architecture_id)
+        self.training_descriptor(spec)
+
+    def training_descriptor(self, spec: TrainingSpec) -> ArchitectureDescriptor:
+        """Check the local backend and budgets at submission and again on the worker."""
+        descriptor = _validate_request(self.analysis_service.registry.get, spec.architecture_id)
         if spec.measure_warm_inference and not descriptor.is_builtin:
             raise ServiceError(
                 "unsupported_configuration", "Warm inference timing requires a built-in model.", 422
             )
-        _validate_request(lambda: descriptor.validate_parameters(spec.parameters))
-        _validate_request(lambda: descriptor.validate_training_policy(spec.policy))
+        _validate_request(descriptor.validate_parameters, spec.parameters)
+        _validate_request(descriptor.validate_training_policy, spec.policy)
         if spec.training_runtime.memory_budget_bytes < MIN_WORKER_MEMORY_BYTES:
             raise ServiceError("unsupported_configuration", WORKER_MEMORY_REQUIREMENT, 422)
-        self._training_budget(spec, trains_by_epoch=descriptor.trains_by_epoch)
-
-    def _training_budget(self, spec: TrainingSpec, *, trains_by_epoch: bool) -> None:
+        policy = spec.policy
+        over_budget = False
+        if isinstance(policy, FixedUpdatePolicy):
+            over_budget = policy.updates > self.settings.max_training_updates
+        elif isinstance(policy, TrainingPolicy) and descriptor.trains_by_epoch:
+            over_budget = policy.epochs > self.settings.max_training_epochs
         if (
-            spec.training_runtime.time_budget_seconds > self.settings.admin_time_budget_seconds
+            over_budget
+            or spec.training_runtime.time_budget_seconds > self.settings.admin_time_budget_seconds
             or spec.training_runtime.memory_budget_bytes > self.settings.admin_memory_budget_bytes
-            or len(spec.policy.seeds) > self.settings.max_training_seeds
-            or (
-                spec.policy.updates > self.settings.max_training_updates
-                if isinstance(spec.policy, FixedUpdatePolicy)
-                else isinstance(spec.policy, TrainingPolicy)
-                and trains_by_epoch
-                and spec.policy.epochs > self.settings.max_training_epochs
-            )
+            or len(policy.seeds) > self.settings.max_training_seeds
         ):
             raise CapacityExceeded("Training exceeds the allowed computation budget.")
+        return descriptor
 
     def _check_evaluation(
         self,
@@ -1206,311 +1184,7 @@ class AdminService:
             except ValueError as exc:
                 raise ObjectIntegrityError("Stored evaluation report is invalid.") from exc
 
-    def _inputs(
-        self, principal: Principal, spec: AdminSpec, root: Path, beat: Callable[[], None]
-    ) -> _InputPlan:
-        (root / "input").mkdir()
-        if isinstance(spec, GenerationSpec):
-            return _InputPlan({}, (), None)
-        context: dict[str, JsonValue] = {}
-        copies: list[tuple[ObjectInfo, Path]] = []
-        model = None
-        final_grant = None
-        if isinstance(spec, EvaluationSpec) and spec.partition == "test":
-            if self.authorize_final_evaluation is None or spec.benchmark_id is None:
-                raise Forbidden(
-                    "Final evaluation requires a current frozen benchmark authorization."
-                )
-            final_grant = self.authorize_final_evaluation(
-                principal, spec.benchmark_id, spec.model_version_id
-            )
-            if (final_grant.dataset_id, final_grant.reference_set_id) != (
-                spec.dataset_id,
-                spec.reference_set_id,
-            ):
-                raise Forbidden("The queued evaluation differs from its frozen benchmark grant.")
-            context["final_grant"] = final_grant.model_dump(mode="json")
-        if isinstance(spec, (TrainingSpec, EvaluationSpec, ReferenceGenerationSpec)):
-            dataset = self.get_dataset(principal, spec.dataset_id)
-            context["dataset"] = dataset.model_dump(mode="json")
-            partitions = (
-                {spec.partition} if not isinstance(spec, TrainingSpec) else {"train", "validation"}
-            )
-            snapshots: list[JsonValue] = []
-            selected = [
-                (index, member)
-                for index, member in enumerate(dataset.manifest.members)
-                if member.partition in partitions
-            ]
-            records = self.analysis_service.repository.get_snapshots(
-                principal, tuple(dataset.snapshot_ids[index] for index, _ in selected)
-            )
-            for (index, member), snapshot in zip(selected, records, strict=True):
-                if (
-                    snapshot.snapshot_id != dataset.snapshot_ids[index]
-                    or (
-                        snapshot.source_id,
-                        snapshot.run_id,
-                        snapshot.source_snapshot_id,
-                        snapshot.content_sha256,
-                    )
-                    != (member.source_id, member.run_id, member.snapshot_id, member.export_sha256)
-                    or (
-                        snapshot.instrument_ids
-                        and (snapshot.instrument_ids, snapshot.step_count)
-                        != (member.instrument_ids, member.step_count)
-                    )
-                ):
-                    raise ObjectIntegrityError(
-                        "Stored snapshot differs from its dataset membership."
-                    )
-                binding = CatalogBinding(
-                    snapshot_id=snapshot.snapshot_id,
-                    source_namespace=member.source_namespace,
-                    split_group=member.split_group,
-                )
-                path = f"input/snapshot-{index}.json"
-                copies.append((snapshot.object, root / path))
-                snapshots.append({"binding": binding.model_dump(mode="json"), "path": path})
-                beat()
-            context["snapshots"] = snapshots
-            if isinstance(spec, (TrainingSpec, EvaluationSpec)):
-                reference_ids = (
-                    (spec.labels_reference_set_id, spec.validation_reference_set_id)
-                    if isinstance(spec, TrainingSpec)
-                    else (spec.reference_set_id,)
-                )
-                sets = [
-                    self.repository.get_reference_set(
-                        principal, identity, allow_test=final_grant is not None
-                    )
-                    for identity in reference_ids
-                ]
-                context["reference_sets"] = [item.model_dump(mode="json") for item in sets]
-                annotations: list[JsonValue] = []
-                for references in sets:
-                    if references.dataset_id != dataset.dataset_id:
-                        raise ObjectIntegrityError("Stored references belong to another dataset.")
-                    validate_reference_membership(dataset.manifest, references.references)
-                    if (
-                        references.references.partition not in {"train", "validation"}
-                        and final_grant is None
-                    ):
-                        raise Forbidden(
-                            "Training and ordinary evaluation cannot materialize final references."
-                        )
-                    for item in references.annotations:
-                        path = f"input/annotation-{len(annotations)}.json"
-                        copies.append((item.object, root / path))
-                        annotations.append(
-                            {
-                                "source_namespace": item.source_namespace,
-                                "snapshot_id": item.snapshot_id,
-                                "path": path,
-                            }
-                        )
-                        beat()
-                context["annotations"] = annotations
-        if isinstance(spec, (EvaluationSpec, PublicationSpec)):
-            model = self.analysis_service.repository.get_model(spec.model_version_id)
-            context["model"] = model.model_dump(mode="json")
-            beat()
-        return _InputPlan(context, tuple(copies), model)
-
-    def _materialize_inputs(
-        self, plan: _InputPlan, payload: dict[str, JsonValue], root: Path, beat: Callable[[], None]
-    ) -> int:
-        model_objects = (
-            () if plan.model is None else (plan.model.manifest, *plan.model.members.values())
-        )
-        if any(info.size_bytes > MAX_INPUT_BYTES for info, _ in plan.copies):
-            raise ObjectIntegrityError(
-                "A stored snapshot or annotation exceeds the input size limit."
-            )
-        used = len(json_bytes(payload))
-        total = (
-            used
-            + sum(info.size_bytes for info, _ in plan.copies)
-            + sum(info.size_bytes for info in model_objects)
-        )
-        if total > self.settings.admin_scratch_budget_bytes:
-            raise CapacityExceeded(
-                "Materialized inputs and request metadata exceed the scratch budget."
-            )
-
-        def before_copy(info: ObjectInfo) -> None:
-            nonlocal used
-            beat()
-            if used + info.size_bytes > self.settings.admin_scratch_budget_bytes:
-                raise CapacityExceeded("Input materialization exceeds the scratch budget.")
-            used += info.size_bytes
-
-        for info, path in plan.copies:
-            before_copy(info)
-            materialize_object(self.analysis_service.store, info, path, checkpoint=beat)
-            beat()
-        if plan.model is not None:
-            materialize_bundle(
-                self.analysis_service.store,
-                plan.model,
-                root / "input/model",
-                before_copy=before_copy,
-                checkpoint=beat,
-            )
-            beat()
-        return self.settings.admin_scratch_budget_bytes - total
-
     def run_admin(self, operation_id: UUID) -> AdminRunRecord | None:
-        operation = self.analysis_service.repository.claim_operation(operation_id, queue="admin")
-        if operation is None:
-            return None
-        token = operation.attempt_token
-        assert token is not None
-        try:
-            with (
-                AttemptSupervisor(
-                    lambda stage: self.analysis_service.repository.heartbeat_operation(
-                        operation_id, token, stage
-                    ),
-                    heartbeat_seconds=self.settings.heartbeat_seconds,
-                    time_budget_seconds=self.settings.admin_time_budget_seconds,
-                ) as heartbeat,
-                tempfile.TemporaryDirectory(
-                    prefix=f"admin-{operation_id}-", dir=self.analysis_service.work_root
-                ) as temporary,
-                ExitStack() as observers,
-            ):
-                run = self.repository.get_run_internal(operation_id)
-                if isinstance(run.spec, ImportedTrainingSpec):
-                    raise Conflict("An imported training result cannot be executed by a worker.")
-                principal = Principal(
-                    owner_id=operation.owner_id, role="admin", token_id=UUID(int=0)
-                )
-                memory = self.settings.admin_memory_budget_bytes
-                threads = 1
-                initial_threads = None
-                recovery_budget = 0
-                if isinstance(run.spec, TrainingSpec):
-                    runtime = run.spec.training_runtime
-                    descriptor = _validate_request(
-                        self.analysis_service.registry.get, run.spec.architecture_id
-                    )
-                    self._training_budget(run.spec, trains_by_epoch=descriptor.trains_by_epoch)
-                    if descriptor.trains_by_epoch:
-                        recovery_budget = MAX_CHECKPOINT_BYTES
-                    heartbeat.limit_time_budget(runtime.time_budget_seconds)
-                    memory = runtime.memory_budget_bytes
-                    initial_threads = runtime.threads
-                    threads = max(runtime.threads, run.spec.inference_runtime.threads)
-                root = Path(temporary)
-                beat = heartbeat.poll
-                inputs = self._inputs(principal, run.spec, root, beat)
-                if inputs.model is not None:
-                    if operation.model != ResolvedModel.from_record(inputs.model):
-                        raise ObjectIntegrityError("The administrative job's pinned model changed.")
-                    validate_registered_model(inputs.model)
-                    threads = inputs.model.inference_runtime.threads
-                require_thread_budget(threads)
-                payload: dict[str, JsonValue] = {
-                    "spec": run.spec.model_dump(mode="json"),
-                    "run_id": str(run.run_id),
-                    "owner_id": principal.owner_id,
-                    "inputs": inputs.context,
-                }
-                if isinstance(run.spec, TrainingSpec) and run.spec.measure_warm_inference:
-                    # The isolated child shares the supervisor's monotonic clock.
-                    payload["training_deadline"] = heartbeat.deadline
-                if recovery_budget:
-                    payload["recovery_bytes"] = recovery_budget
-                remaining_space = self._materialize_inputs(inputs, payload, root, beat)
-                beat()
-                heartbeat.check("administrative-computation")
-                if isinstance(run.spec, TrainingSpec):
-                    checkpoints = self.repository.checkpoints
-                    relay = CheckpointRelay(root, partial(checkpoints.save, operation_id, token))
-                    if recovery_budget:
-                        # Allow for the incoming checkpoint, the current one and its
-                        # atomic replacement. Keep at least half the space for outputs.
-                        recovery_budget = min(recovery_budget, remaining_space // 6)
-                        payload["recovery_bytes"] = recovery_budget
-                    if operation.attempt > 1 and recovery_budget:
-                        saved = checkpoints.load(operation_id, token)
-                        if saved and len(saved) <= recovery_budget:
-                            relay.stage(saved)
-                        del saved
-                        beat()
-                    observers.enter_context(
-                        relay_training_progress(
-                            root,
-                            operation_id,
-                            partial(self.repository.append_training_progress, operation_id, token),
-                            checkpoint=relay.flush if recovery_budget else None,
-                        )
-                    )
-                remaining = heartbeat.remaining_seconds
-                result = supervise_child(
-                    payload,
-                    root,
-                    limits=ChildLimits(
-                        remaining,
-                        memory,
-                        self.settings.admin_scratch_budget_bytes,
-                        threads,
-                        initial_threads=initial_threads,
-                    ),
-                    heartbeat=beat,
-                )
-                heartbeat.check("committing")
-                return AdminResultCommitter(
-                    analysis_service=self.analysis_service,
-                    repository=self.repository,
-                    run=run,
-                    principal=principal,
-                    root=root,
-                    input_files=inputs.copies,
-                    heartbeat=beat,
-                ).commit(result)
-        except StaleAttempt:
-            return self.repository.get_run_internal(operation_id)
-        except Exception as exc:
-            if isinstance(exc, ComputationFailure):
-                failure = exc.failure
-            elif isinstance(exc, CapacityExceeded):
-                failure = OperationFailure(code="capacity_limit", message=exc.message[:1024])
-            elif (resource_error := resource_failure(exc)) is not None:
-                failure = resource_error
-            elif isinstance(exc, ObjectIntegrityError):
-                failure = OperationFailure(
-                    code="incompatible_artifact",
-                    message="A stored object failed integrity verification.",
-                )
-            elif isinstance(exc, ServiceError):
-                failure = OperationFailure(
-                    code="unsupported_configuration"
-                    if exc.code in {"unsupported_configuration", "forbidden"}
-                    else "invalid_data",
-                    message=exc.message[:1024],
-                )
-            elif isinstance(exc, ValueError):
-                failure = OperationFailure(
-                    code="invalid_data",
-                    message="Administrative data or artifact validation failed.",
-                )
-            else:
-                failure = OperationFailure(
-                    code="infrastructure_failure",
-                    message="The administrative worker could not complete its attempt.",
-                    retryable=isinstance(
-                        exc,
-                        (
-                            OSError,
-                            psycopg.OperationalError,
-                            psycopg.InterfaceError,
-                            psycopg.errors.SerializationFailure,
-                            psycopg.errors.DeadlockDetected,
-                        ),
-                    ),
-                )
-            with suppress(StaleAttempt):
-                self.analysis_service.repository.fail_operation(operation_id, token, failure)
-            return self.repository.get_run_internal(operation_id)
+        from regimex.application.admin_worker import run_admin
+
+        return run_admin(self, operation_id)

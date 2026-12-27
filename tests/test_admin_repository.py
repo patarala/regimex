@@ -2154,7 +2154,7 @@ def test_changed_admin_model_pin_stops_before_materializing_inputs(
     def unexpected_copy(*args: object, **kwargs: object) -> Never:
         pytest.fail("A changed model pin reached the object store.")
 
-    monkeypatch.setattr(service, "_materialize_inputs", unexpected_copy)
+    monkeypatch.setattr("regimex.application.admin_worker.materialize_inputs", unexpected_copy)
     failed = service.run_admin(run.run_id)
     assert failed is not None and failed.operation.state == "failed"
     failure = failed.operation.failure

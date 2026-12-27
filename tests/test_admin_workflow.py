@@ -276,7 +276,7 @@ def test_training_rejects_a_valid_fit_for_different_parameters_before_upload(
         returned = True
         return result
 
-    with patch("regimex.application.admin_service.supervise_child", side_effect=incorrect_child):
+    with patch("regimex.application.admin_worker.supervise_child", side_effect=incorrect_child):
         finished = service.run_admin(run.run_id)
     assert returned
     assert finished is not None and finished.operation.state == "failed"
@@ -305,7 +305,7 @@ def test_training_retries_on_another_worker_after_an_epoch(
         save(files, data)
         raise OSError("Temporary worker loss")
 
-    with patch("regimex.application.admin_service.supervise_child", side_effect=local_child):
+    with patch("regimex.application.admin_worker.supervise_child", side_effect=local_child):
         dataset, references = prepared_references(service, owner)
         run = service.submit_training(
             owner,
@@ -347,7 +347,7 @@ def test_training_retries_on_another_worker_after_an_epoch(
 
 
 @pytest.mark.parametrize("architecture", ["baseline", "tcn"])
-@patch("regimex.application.admin_service.supervise_child", wraps=supervise_child)
+@patch("regimex.application.admin_worker.supervise_child", wraps=supervise_child)
 def test_generic_candidate_evaluate_publish_and_saved_analysis(
     child: MagicMock,
     admin: tuple[AdminService, Principal],
@@ -551,7 +551,7 @@ def test_evaluation_checks_child_provenance_before_upload(
 ) -> None:
     from test_baseline_backend import fit, provenance
 
-    from regimex.application import admin_computation, admin_service
+    from regimex.application import admin_computation, admin_worker
     from regimex.storage import digest, write_json
 
     service, principal = admin
@@ -665,7 +665,7 @@ def test_evaluation_checks_child_provenance_before_upload(
         return {"report_path": "output/evaluation.json", "report_sha256": digest(path)}
 
     with monkeypatch.context() as patch:
-        patch.setattr(admin_service, "supervise_child", incorrect_child)
+        patch.setattr(admin_worker, "supervise_child", incorrect_child)
         for field in substitutions:
             run = service.submit_evaluation(principal, request, idempotency_key=field)
             finished = service.run_admin(run.run_id)
@@ -684,7 +684,7 @@ def test_evaluation_checks_child_provenance_before_upload(
 def test_oversized_snapshot_rejects_the_batch_before_reserving_storage(
     admin: tuple[AdminService, Principal], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from regimex.application import admin_computation, admin_service
+    from regimex.application import admin_computation, admin_worker
 
     service, principal = admin
     store = service.analysis_service.store
@@ -703,7 +703,7 @@ def test_oversized_snapshot_rejects_the_batch_before_reserving_storage(
         monkeypatch.setattr(store, "max_object_bytes", second - 1)
         return files
 
-    monkeypatch.setattr(admin_service, "supervise_child", run_child)
+    monkeypatch.setattr(admin_worker, "supervise_child", run_child)
     result = service.run_admin(run.run_id)
     assert result is not None and result.operation.state == "failed"
     failure = result.operation.failure
@@ -751,7 +751,7 @@ def test_generation_cannot_bypass_snapshot_storage_admission(
 def test_generation_only_stores_the_verified_output_bytes(
     admin: tuple[AdminService, Principal], monkeypatch: pytest.MonkeyPatch, damage: str
 ) -> None:
-    from regimex.application import admin_computation, admin_results, admin_service
+    from regimex.application import admin_computation, admin_results, admin_worker
     from regimex.storage import read_file
 
     service, principal = admin
@@ -791,7 +791,7 @@ def test_generation_only_stores_the_verified_output_bytes(
             altered = True
         return data
 
-    monkeypatch.setattr(admin_service, "supervise_child", run_child)
+    monkeypatch.setattr(admin_worker, "supervise_child", run_child)
     monkeypatch.setattr(admin_results, "read_file", read_then_replace)
     finished = service.run_admin(run.run_id)
     assert altered
@@ -846,7 +846,7 @@ def test_generation_only_stores_the_verified_output_bytes(
 def test_generation_rejects_inconsistent_provenance_before_reserving_storage(
     admin: tuple[AdminService, Principal], monkeypatch: pytest.MonkeyPatch, damage: str
 ) -> None:
-    from regimex.application import admin_computation, admin_service
+    from regimex.application import admin_computation, admin_worker
     from regimex.storage import write_json
 
     service, principal = admin
@@ -1002,7 +1002,7 @@ def test_generation_rejects_inconsistent_provenance_before_reserving_storage(
         altered = True
         return files
 
-    monkeypatch.setattr(admin_service, "supervise_child", incorrect_child)
+    monkeypatch.setattr(admin_worker, "supervise_child", incorrect_child)
     finished = service.run_admin(run.run_id)
     assert altered
     assert finished is not None and finished.operation.state == "failed"
@@ -1274,7 +1274,7 @@ def test_wall_budget_kills_generation_before_any_dataset_is_committed(
 def test_generated_references_reject_inconsistent_child_output_before_upload(
     admin: tuple[AdminService, Principal], monkeypatch: pytest.MonkeyPatch, damage: str
 ) -> None:
-    from regimex.application import admin_computation, admin_service
+    from regimex.application import admin_computation, admin_worker
     from regimex.storage import digest, write_json
 
     service, principal = admin
@@ -1317,7 +1317,7 @@ def test_generated_references_reject_inconsistent_child_output_before_upload(
         returned = True
         return result
 
-    monkeypatch.setattr(admin_service, "supervise_child", incorrect_child)
+    monkeypatch.setattr(admin_worker, "supervise_child", incorrect_child)
     finished = service.run_admin(run.run_id)
     assert returned
     assert finished is not None and finished.operation.state == "failed"
@@ -1392,7 +1392,7 @@ def test_capacity_failure_preserves_public_reason_and_sanitizes_provider_errors(
     def fail(*_args: object, **_kwargs: object) -> None:
         raise error
 
-    monkeypatch.setattr(service, "_materialize_inputs", fail)
+    monkeypatch.setattr("regimex.application.admin_worker.materialize_inputs", fail)
     result = service.run_admin(run.run_id)
     assert result is not None and result.operation.state == "failed"
     failure = result.operation.failure
@@ -1712,10 +1712,19 @@ def test_long_input_and_output_transfers_keep_the_administrative_lease(
     assert result.operation.attempt == 1
 
 
-@pytest.mark.parametrize("limited_resource", ["epochs", "verification_threads"])
-def test_queued_training_obeys_reduced_worker_computation_limit(
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ("epochs", "capacity_limit"),
+        ("verification_threads", "capacity_limit"),
+        ("optimizer", "unsupported_configuration"),
+        ("validation_labels", "invalid_data"),
+    ],
+)
+def test_queued_training_rechecks_limits_and_inputs_before_materialization(
     admin: tuple[AdminService, Principal],
-    limited_resource: str,
+    change: str,
+    code: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service, owner = admin
@@ -1738,16 +1747,25 @@ def test_queued_training_obeys_reduced_worker_computation_limit(
         ),
         idempotency_key="queued-limit",
     )
-    if limited_resource == "epochs":
+    if change == "epochs":
         service.settings = service.settings.model_copy(update={"max_training_epochs": 1})
-    else:
+    elif change == "verification_threads":
         monkeypatch.setenv("OMP_THREAD_LIMIT", "1")
-    with patch.object(service, "_materialize_inputs", autospec=True) as materialize:
+    elif change == "optimizer":
+        registry = service.analysis_service.registry
+        updated = registry.get("tcn").model_copy(update={"supported_optimizers": ("lbfgs",)})
+        monkeypatch.setattr(registry, "get", lambda _: updated)
+    else:
+        train = service.repository.get_reference_set(owner, "fixture-labels")
+        monkeypatch.setattr(service.repository, "get_reference_set", lambda *args, **kwargs: train)
+    with patch("regimex.application.admin_worker.materialize_inputs", autospec=True) as materialize:
         finished = service.run_admin(run.run_id)
         materialize.assert_not_called()
     assert finished is not None and finished.operation.failure is not None
-    assert finished.operation.failure.code == "capacity_limit"
-    if limited_resource == "verification_threads":
+    assert finished.operation.failure.code == code
+    if change == "optimizer":
+        assert "optimizer" in finished.operation.failure.message
+    if change == "verification_threads":
         assert "thread count" in finished.operation.failure.message
     assert finished.operation.state == "failed"
     with pytest.raises(NotFound):
@@ -1772,6 +1790,7 @@ def test_private_computation_file_checks_every_directory_component(tmp_path: Pat
 def test_training_inputs_bind_snapshot_identity_before_copy(
     admin: tuple[AdminService, Principal], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from regimex.application.admin_staging import plan_inputs
     from regimex.infrastructure.object_store import ObjectIntegrityError
 
     service, owner = admin
@@ -1787,4 +1806,4 @@ def test_training_inputs_bind_snapshot_identity_before_copy(
 
     monkeypatch.setattr(service.analysis_service.repository, "get_snapshots", unexpected)
     with pytest.raises(ObjectIntegrityError, match="membership"):
-        service._inputs(owner, spec, tmp_path, lambda: None)
+        plan_inputs(service, owner, spec, tmp_path, lambda: None)

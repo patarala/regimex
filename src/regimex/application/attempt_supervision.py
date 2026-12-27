@@ -7,7 +7,7 @@ from collections.abc import Callable
 from types import TracebackType
 
 from regimex.computation_worker import ComputationCancelled
-from regimex.operations import Operation
+from regimex.operations import Operation, OperationFailure
 from regimex.resource_limits import TimeBudgetExceeded
 
 
@@ -99,3 +99,19 @@ class AttemptSupervisor:
         # in-flight call before releasing this attempt; do not leave one daemon
         # heartbeat behind for every subsequently processed job.
         self._thread.join()
+
+
+def infrastructure_failure(error: Exception, message: str) -> OperationFailure:
+    """Persist a public message. Database and provider errors can include credentials."""
+    import psycopg
+
+    transient = (
+        OSError,
+        psycopg.OperationalError,
+        psycopg.InterfaceError,
+        psycopg.errors.SerializationFailure,
+        psycopg.errors.DeadlockDetected,
+    )
+    return OperationFailure(
+        code="infrastructure_failure", message=message, retryable=isinstance(error, transient)
+    )

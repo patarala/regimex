@@ -13,10 +13,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Self
 from uuid import UUID
 
-import psycopg
 from pydantic import Field, JsonValue, model_validator
 
-from regimex.application.attempt_supervision import AttemptSupervisor
+from regimex.application.attempt_supervision import AttemptSupervisor, infrastructure_failure
 from regimex.application.model_cache import CachedBundleIntegrityError, pinned_bundle
 from regimex.application.model_storage import validate_registered_model
 from regimex.application.service import AnalysisService
@@ -303,19 +302,8 @@ def run_analysis(
                 message="The saved experiment or model failed integrity and compatibility checks.",
             )
         else:
-            failure = OperationFailure(
-                code="infrastructure_failure",
-                message="The analysis stopped because of a service error.",
-                retryable=isinstance(
-                    exc,
-                    (
-                        OSError,
-                        psycopg.OperationalError,
-                        psycopg.InterfaceError,
-                        psycopg.errors.SerializationFailure,
-                        psycopg.errors.DeadlockDetected,
-                    ),
-                ),
+            failure = infrastructure_failure(
+                exc, "The analysis stopped because of a service error."
             )
         try:
             return service.repository.fail_operation(operation_id, token, failure)
