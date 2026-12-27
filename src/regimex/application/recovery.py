@@ -37,6 +37,7 @@ from regimex.infrastructure.maintenance import (
     quiescent_transaction,
 )
 from regimex.infrastructure.object_store import LocalObjectStore, ObjectInfo, ObjectStore
+from regimex.infrastructure.postgres_schema import archive_schema, has_revision
 from regimex.infrastructure.s3_object_store import S3ObjectStore
 from regimex.json_input import parse_record
 from regimex.process_lifetime import child_exit_waiter, child_finished, stop_child_group
@@ -55,7 +56,6 @@ from regimex.service_contracts import Conflict, ModelRecord, SnapshotRecord
 from regimex.storage import json_bytes, write_new_file
 
 _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
-_IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]{0,62}\Z")
 _VERSION_FIELDS: dict[str, tuple[str, type[StrictModel]]] = {
     "regimex_snapshots": ("snapshot_id", SnapshotRecord),
     "regimex_models": ("model_version_id", ModelRecord),
@@ -289,24 +289,12 @@ def _run_tool(
         within_output_limit()
 
 
-def _schema(value: str) -> str:
-    if _IDENTIFIER.fullmatch(value) is None:
-        raise ValueError("Recovery requires a bounded lowercase PostgreSQL schema identifier.")
-    return value
-
-
 def _tables(connection: Connection, schema: str) -> tuple[str, ...]:
     return tuple(
         _text(row[0])
         for row in connection.execute(
             "SELECT tablename FROM pg_tables WHERE schemaname=%s ORDER BY tablename", (schema,)
         )
-    )
-
-
-def _set_path(connection: Connection, schema: str) -> None:
-    connection.execute(
-        sql.SQL("SET LOCAL search_path TO {}").format(sql.Identifier(_schema(schema)))
     )
 
 
@@ -365,8 +353,7 @@ def _table_evidence(
         for key, value in old.items()
     }
     evidence = {}
-    revision = _first(connection, "SELECT version_num FROM alembic_version")
-    if revision != expected_revision:
+    if not has_revision(connection, expected_revision):
         raise ValueError("Database archive revision differs from its recovery manifest.")
     if connection.execute(
         "SELECT 1 FROM regimex_deletion_plans "
@@ -475,7 +462,7 @@ def backup_service(
     attestation: ServicesStoppedAttestation,
     limits: RecoveryLimits = _DEFAULT_LIMITS,
 ) -> BackupResult:
-    schema = _schema(schema)
+    schema = archive_schema(schema)
     deadline = time.monotonic() + limits.timeout_seconds
     attestation = _attestation(attestation)
     if isinstance(
@@ -495,8 +482,7 @@ def backup_service(
     ) as connection:
         maintenance_lock(connection, schema)
         with quiescent_transaction(connection, schema=schema, maximum_idle_seconds=0):
-            revision = _text(_first(connection, "SELECT version_num FROM alembic_version"))
-            if revision != RECOVERY_REVISION:
+            if not has_revision(connection, RECOVERY_REVISION):
                 raise ValueError("Offline recovery requires the current database schema revision.")
             rows = connection.execute(
                 "SELECT document FROM regimex_objects ORDER BY object_key LIMIT %s",
@@ -523,7 +509,7 @@ def backup_service(
                 raise ValueError("The source database has no completed restore guard.")
             audit_registry(
                 connection,
-                verify_checkpoint=revision >= "0020_benchmark_checkpoint",
+                verify_checkpoint=RECOVERY_REVISION >= "0020_benchmark_checkpoint",
                 progress=lambda: check_deadline(deadline),
             )
             source_identity = MaintenanceIdentity.model_validate_json(
@@ -692,7 +678,7 @@ def restore_service(
     if hashlib.sha256(data).hexdigest() != expected_manifest_sha256:
         raise ValueError("The backup manifest differs from the trusted external digest.")
     manifest = parse_record(data, BackupManifest)
-    schema = _schema(manifest.schema_name)
+    schema = archive_schema(manifest.schema_name)
     if any(table.rows > limits.max_rows_per_table for table in manifest.tables.values()):
         raise ValueError("A database table exceeds its recovery row limit.")
     if (

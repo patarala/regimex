@@ -7,7 +7,6 @@ can make their result visible. The repository never deletes stored objects.
 
 import hashlib
 import logging
-import re
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -34,6 +33,7 @@ from regimex.infrastructure.history_repository import analysis_filters, analysis
 from regimex.infrastructure.history_search import search_text
 from regimex.infrastructure.maintenance import guard_migration, service_application_name
 from regimex.infrastructure.object_store import ObjectInfo
+from regimex.infrastructure.postgres_schema import SCHEMA_REVISION, has_revision, service_schema
 from regimex.infrastructure.snapshot_records import (
     SNAPSHOT_COLUMNS,
     decode_snapshot,
@@ -75,7 +75,6 @@ from regimex.service_contracts import (
 from regimex.storage import json_bytes
 
 _RESULT = TypeAdapter(dict[str, JsonValue])
-_REVISION = "0022_training_recovery"
 
 
 def _read_operation(document: object) -> Operation:
@@ -166,17 +165,11 @@ def _object_record(row: tuple[object, ...]) -> ObjectInfo:
     return info
 
 
-def _schema_name(schema: str) -> str:
-    if re.fullmatch(r"[a-z][a-z0-9_]{0,62}", schema) is None:
-        raise ValueError("database schema must be a lowercase PostgreSQL identifier")
-    return schema
-
-
 def create_queue_app(dsn: str, *, schema: str = "public") -> procrastinate.App:
     return procrastinate.App(
         connector=procrastinate.SyncPsycopgConnector(
             conninfo=dsn,
-            kwargs={"options": _connection_options(_schema_name(schema)), "connect_timeout": 5},
+            kwargs={"options": _connection_options(service_schema(schema)), "connect_timeout": 5},
         )
     )
 
@@ -197,7 +190,7 @@ class DatabaseRepository:
         queue_app: procrastinate.App | None = None,
     ) -> None:
         self._dsn = dsn
-        self.schema = _schema_name(schema)
+        self.schema = service_schema(schema)
         self.queue_app = queue_app or create_queue_app(dsn, schema=schema)
         self._read_pool: read_sessions.Pool | None = None
 
@@ -386,11 +379,12 @@ class DatabaseRepository:
                     return False
                 if require_writable and not self.accepts_writes(connection):
                     return False
-                revision = connection.execute("SELECT version_num FROM alembic_version").fetchone()
+                if not has_revision(connection, SCHEMA_REVISION):
+                    return False
                 queue_schema = connection.execute(
                     "SELECT schema_sha256 FROM regimex_queue_schema WHERE singleton"
                 ).fetchone()
-                if revision != (_REVISION,) or queue_schema != (self._queue_schema_sha256,):
+                if queue_schema != (self._queue_schema_sha256,):
                     return False
                 if require_model:
                     models.get_model(connection, "active")

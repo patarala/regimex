@@ -6,7 +6,6 @@ retention caller must commit durable version fences before external deletion.
 """
 
 import hashlib
-import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -17,10 +16,10 @@ from psycopg import sql
 from pydantic import AwareDatetime, Field, field_validator
 
 from regimex.contracts import StrictModel
+from regimex.infrastructure.postgres_schema import archive_schema
 from regimex.service_contracts import Conflict
 
 Connection = psycopg.Connection[tuple[object, ...]]
-_SCHEMA = re.compile(r"[a-z_][a-z0-9_]{0,62}\Z")
 
 
 class ServicesStoppedAttestation(StrictModel):
@@ -77,14 +76,8 @@ class QuiescenceLimits:
 DEFAULT_QUIESCENCE_LIMITS = QuiescenceLimits()
 
 
-def _schema(schema: str) -> str:
-    if _SCHEMA.fullmatch(schema) is None:
-        raise ValueError("Maintenance requires a bounded lowercase PostgreSQL schema identifier.")
-    return schema
-
-
 def service_application_name(schema: str) -> str:
-    name = "regimex:" + _schema(schema)
+    name = "regimex:" + archive_schema(schema)
     # PostgreSQL truncates application_name to 63 bytes.
     return name if len(name) <= 63 else "regimex:" + hashlib.sha256(name.encode()).hexdigest()[:32]
 
@@ -92,7 +85,7 @@ def service_application_name(schema: str) -> str:
 def guard_migration(connection: Connection, schema: str) -> None:
     result = connection.execute(
         "SELECT pg_try_advisory_xact_lock_shared(hashtextextended(%s,0))",
-        (_schema(schema) + ":regimex-offline-maintenance",),
+        (archive_schema(schema) + ":regimex-offline-maintenance",),
     ).fetchone()
     if result != (True,):
         raise Conflict("Complete offline maintenance before applying database migrations.")
@@ -102,7 +95,7 @@ def maintenance_lock(connection: Connection, schema: str) -> None:
     """Hold a session lock until connection close or explicit maintenance_unlock."""
     result = connection.execute(
         "SELECT pg_try_advisory_lock(hashtextextended(%s,0))",
-        (_schema(schema) + ":regimex-offline-maintenance",),
+        (archive_schema(schema) + ":regimex-offline-maintenance",),
     ).fetchone()
     if result != (True,):
         raise Conflict("Another recovery or garbage-collection process owns maintenance.")
@@ -111,7 +104,7 @@ def maintenance_lock(connection: Connection, schema: str) -> None:
 def maintenance_unlock(connection: Connection, schema: str) -> None:
     connection.execute(
         "SELECT pg_advisory_unlock(hashtextextended(%s,0))",
-        (_schema(schema) + ":regimex-offline-maintenance",),
+        (archive_schema(schema) + ":regimex-offline-maintenance",),
     )
 
 
@@ -138,7 +131,7 @@ def quiescent_transaction(
         if row is None or row[0] is None:
             raise Conflict("The maintenance schema is unavailable.")
         schema = cast(str, row[0])
-    schema = _schema(schema)
+    schema = archive_schema(schema)
     # Table discovery happens outside the snapshot. PostgreSQL requires LOCK
     # before the first SELECT at repeatable read to see commits it waited for.
     tables = connection.execute(

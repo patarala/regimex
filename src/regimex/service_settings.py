@@ -9,6 +9,7 @@ from pydantic import ConfigDict, Field, SecretStr, ValidationError, model_valida
 
 from regimex.auth_contracts import AuthPolicy
 from regimex.contracts import StrictModel
+from regimex.infrastructure.postgres_schema import ServiceSchema
 from regimex.infrastructure.s3_config import S3Config
 from regimex.resource_limits import MIN_WORKER_MEMORY_BYTES
 from regimex.storage import open_binary_input
@@ -22,7 +23,7 @@ DEFAULT_HTTP_BODY_TIMEOUT_SECONDS = 30
 class ServiceSettings(StrictModel):
     model_config = ConfigDict(hide_input_in_errors=True)
     database_dsn: SecretStr
-    database_schema: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,62}$")] = "public"
+    database_schema: ServiceSchema = "public"
     database_read_pool_size: Annotated[int, Field(ge=1)] = 8
     api_processes: Annotated[int, Field(ge=1)] = 1
     object_root: Path = Path("var/objects")

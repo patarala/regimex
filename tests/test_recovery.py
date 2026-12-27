@@ -681,6 +681,18 @@ def test_backup_evidence_distinguishes_signed_zero_and_float_integer_types(
     assert len(set(proofs)) == len(payloads)
 
 
+def test_multiple_migration_heads_block_readiness_and_backup(
+    minimal: RecoverySource, tools: PostgresTools, tmp_path: Path
+) -> None:
+    with minimal.source.connection() as connection:
+        connection.execute("INSERT INTO alembic_version(version_num) VALUES ('unknown-head')")
+    directory = tmp_path / "ambiguous-schema"
+    assert not minimal.source.readiness()
+    with pytest.raises(ValueError, match="current database schema revision"):
+        minimal.archive(directory, tools)
+    assert not (directory / "manifest.json").exists()
+
+
 def test_unrecognized_database_revision_blocks_backup_and_cannot_be_stamped_current(
     minimal: RecoverySource, tools: PostgresTools, tmp_path: Path
 ) -> None:

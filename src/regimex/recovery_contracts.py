@@ -12,6 +12,7 @@ from pydantic import AwareDatetime, Field, model_validator
 from regimex.contracts import StrictModel
 from regimex.infrastructure.maintenance import ServicesStoppedAttestation
 from regimex.infrastructure.object_store import ObjectInfo
+from regimex.infrastructure.postgres_schema import SCHEMA_REVISION, ArchiveSchema
 
 RecoveryRevision = Literal[
     "0007_resource_deletion",
@@ -31,7 +32,7 @@ RecoveryRevision = Literal[
     "0021_workspace_search",
     "0022_training_recovery",
 ]
-RECOVERY_REVISION: RecoveryRevision = "0022_training_recovery"
+RECOVERY_REVISION: RecoveryRevision = SCHEMA_REVISION
 Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
@@ -68,7 +69,7 @@ class MaintenanceIdentity(StrictModel):
 class BackupManifest(StrictModel):
     version: Literal["offline-backup/1.0"] = "offline-backup/1.0"
     backup_id: UUID
-    schema_name: Annotated[str, Field(pattern=r"^[a-z_][a-z0-9_]{0,62}$")]
+    schema_name: ArchiveSchema
     migration_revision: RecoveryRevision
     created_at: AwareDatetime
     attestation: ServicesStoppedAttestation
