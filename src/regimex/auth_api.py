@@ -19,7 +19,7 @@ from regimex.http_errors import error_response
 from regimex.http_json import has_json_content_type
 from regimex.infrastructure.auth_repository import SessionRead
 from regimex.json_input import DuplicateJSONField, parse_record
-from regimex.service_contracts import ServiceError, Unauthorized
+from regimex.service_contracts import ServiceError
 
 _PRIVATE = {"Cache-Control": "private, no-store", "Pragma": "no-cache"}
 
@@ -153,13 +153,8 @@ def install_session_routes(
         )
         return response
 
-    def session_error(request: Request, error: ServiceError) -> Response:
-        response = _error(error)
-        # A late anonymous response must not erase a login completed in another tab.
-        if isinstance(error, Unauthorized) and service.cookie_name in request.cookies:
-            _clear(response, service)
-        return response
-
+    # Only a successful login or logout can change the browser cookie. A failed
+    # check from another tab may finish after the user has signed back in.
     @app.get("/api/v1/session", response_model=SessionView | SessionWithWorkspace)
     def session(request: Request, include: Literal["workspace"] | None = None) -> Response:
         """Restore the current cookie session and optionally its first Analyses page."""
@@ -168,7 +163,7 @@ def install_session_routes(
                 if include == "workspace" and workspace is not None:
                     view = _with_workspace(view, active, workspace)
         except ServiceError as error:
-            return session_error(request, error)
+            return _error(error)
         return _session_response(view)
 
     @app.delete("/api/v1/session", status_code=204)
@@ -176,7 +171,7 @@ def install_session_routes(
         try:
             service.logout(request_auth(request))
         except ServiceError as error:
-            return session_error(request, error)
+            return _error(error)
         response = Response(status_code=204, headers=_PRIVATE)
         _clear(response, service)
         return response

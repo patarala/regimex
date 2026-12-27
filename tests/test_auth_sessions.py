@@ -106,6 +106,89 @@ def test_anonymous_responses_cannot_clear_a_concurrent_login(context: AuthContex
             assert "set-cookie" not in result.headers
 
 
+@pytest.mark.parametrize("method", ["GET", "DELETE"])
+def test_failed_old_session_request_does_not_remove_a_new_login(
+    context: AuthContext, method: str
+) -> None:
+    _, replacement = context.database.issue_token("replacement-owner", "user")
+    origin = {"Origin": ORIGIN}
+    path = "/api/v1/session"
+    with TestClient(app(context), base_url=ORIGIN) as client:
+        login = client.post(path, json={"token": context.token}, headers=origin)
+        name = context.service.cookie_name
+        stale = {
+            **origin,
+            "Cookie": f"{name}={client.cookies[name]}",
+            "X-CSRF-Token": login.json()["csrf_token"],
+        }
+        context.database.revoke_token(context.principal.token_id)
+        assert client.post(path, json={"token": replacement}, headers=origin).status_code == 200
+        current = client.cookies[name]
+
+        # A request from a different tab carries the old cookie but completes last.
+        response = client.request(method, path, headers=stale)
+        assert response.status_code == 401
+        assert "set-cookie" not in response.headers
+        assert client.cookies[name] == current
+        assert client.get("/protected").json()["owner_id"] == "replacement-owner"
+
+
+def test_only_one_simultaneous_logout_can_end_a_session(
+    context: AuthContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from threading import Barrier
+
+    login = context.service.login(context.token, request(origin=ORIGIN))
+    logout = request(
+        "DELETE",
+        origin=ORIGIN,
+        cookie=f"{context.service.cookie_name}={login.cookie_value.get_secret_value()}",
+        x_csrf_token=login.view.csrf_token,
+    )
+    revoke = context.repository.revoke_session
+    barrier = Barrier(2, timeout=15)
+
+    def synchronized_revoke(raw_session: str) -> None:
+        barrier.wait()
+        revoke(raw_session)
+
+    def attempt() -> int:
+        try:
+            context.service.logout(logout)
+        except Unauthorized:
+            return 401
+        return 204
+
+    monkeypatch.setattr(context.repository, "revoke_session", synchronized_revoke)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [pool.submit(attempt) for _ in range(2)]
+        assert sorted(result.result() for result in results) == [204, 401]
+
+
+def test_replacing_a_damaged_session_requires_an_explicit_valid_login(
+    context: AuthContext,
+) -> None:
+    from regimex.access_contracts import new_access_token
+
+    path = "/api/v1/session"
+    name = context.service.cookie_name
+    stale = {"Origin": ORIGIN, "Cookie": f"{name}=damaged"}
+    with TestClient(app(context), base_url=ORIGIN) as client:
+        response = client.get(path, headers=stale)
+        assert response.status_code == 401
+        assert "set-cookie" not in response.headers
+        failed = client.post(path, json={"token": new_access_token()}, headers=stale)
+        assert failed.status_code == 401 and "set-cookie" not in failed.headers
+        for cookie in (f"{name}=damaged; {name}=other", "regimex_session=unexpected"):
+            result = client.post(
+                path, json={"token": context.token}, headers={**stale, "Cookie": cookie}
+            )
+            assert result.status_code == 400 and "set-cookie" not in result.headers
+
+        assert client.post(path, json={"token": context.token}, headers=stale).status_code == 200
+        assert client.get("/protected").json()["owner_id"] == context.principal.owner_id
+
+
 def test_secure_cookie_exchange_reload_csrf_logout_and_parent_revocation(
     context: AuthContext,
 ) -> None:
@@ -170,8 +253,8 @@ def test_secure_cookie_exchange_reload_csrf_logout_and_parent_revocation(
         context.database.revoke_token(context.principal.token_id)
         assert client.get("/protected").status_code == 401
         invalid = client.get("/api/v1/session")
-        assert invalid.status_code == 401 and "Max-Age=0" in invalid.headers["set-cookie"]
-        assert client.cookies.get(context.service.cookie_name) is None
+        assert invalid.status_code == 401 and "set-cookie" not in invalid.headers
+        assert client.get("/protected").status_code == 401
 
 
 @pytest.mark.parametrize(

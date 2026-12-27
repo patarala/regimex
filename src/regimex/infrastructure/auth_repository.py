@@ -31,6 +31,16 @@ from regimex.storage import content_hash
 SESSION = re.compile(r"rgxs_[A-Za-z0-9_-]{43}\Z")
 _EXTERNAL = TypeAdapter(ExternalIdentifier)
 
+_ACTIVE_SESSION = """
+SELECT s.session_id, s.created_at, LEAST(s.expires_at, t.expires_at) AS expires_at,
+       t.token_id, t.owner_id, t.role
+FROM regimex_sessions s JOIN regimex_tokens t ON t.token_id = s.token_id
+WHERE s.session_sha256 = %s AND s.expires_at > clock_timestamp()
+  AND t.revoked_at IS NULL
+  AND (t.expires_at IS NULL OR t.expires_at > clock_timestamp())
+  AND t.role IN ('user', 'admin') AND t.source_namespace IS NULL
+"""
+
 
 def session_hash(raw_session: str) -> str:
     if SESSION.fullmatch(raw_session) is None:
@@ -114,18 +124,7 @@ class AuthRepository:
     @contextmanager
     def open_session(self, raw_session: str) -> Iterator[SessionRead]:
         checksum = session_hash(raw_session)
-        with self.database.open_lookup(
-            """
-            SELECT s.session_id, s.created_at, LEAST(s.expires_at, t.expires_at),
-                   t.token_id, t.owner_id, t.role
-            FROM regimex_sessions s JOIN regimex_tokens t ON t.token_id = s.token_id
-            WHERE s.session_sha256 = %s AND s.expires_at > clock_timestamp()
-              AND t.revoked_at IS NULL
-              AND (t.expires_at IS NULL OR t.expires_at > clock_timestamp())
-              AND t.role IN ('user', 'admin') AND t.source_namespace IS NULL
-            """,
-            (checksum,),
-        ) as (connection, row):
+        with self.database.open_lookup(_ACTIVE_SESSION, (checksum,)) as (connection, row):
             yield SessionRead(self._record(row), self.database, connection)
 
     @staticmethod
@@ -143,10 +142,19 @@ class AuthRepository:
         )
 
     def revoke_session(self, raw_session: str) -> None:
+        checksum = session_hash(raw_session)
         with self.database.connection() as connection:
-            connection.execute(
-                "DELETE FROM regimex_sessions WHERE session_sha256=%s", (session_hash(raw_session),)
-            )
+            row = connection.execute(
+                f"""
+                DELETE FROM regimex_sessions AS target
+                USING ({_ACTIVE_SESSION}) AS active
+                WHERE target.session_id = active.session_id
+                RETURNING active.*
+                """,
+                (checksum,),
+            ).fetchone()
+            # Only the request that deleted a valid session may clear its cookie.
+            self._record(row)
 
     def bind_subject(
         self,

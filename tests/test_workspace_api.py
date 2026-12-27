@@ -210,7 +210,8 @@ def test_restoring_a_session_checks_the_cookie_once_for_all_panels(
         with patch.object(api.service, "workspace") as read:
             revoked = browser.get(combined)
             assert revoked.status_code == 401 and "workspace" not in revoked.json()
-            assert auth.cookie_name not in browser.cookies
+            assert "set-cookie" not in revoked.headers
+            assert browser.get(combined).status_code == 401
             read.assert_not_called()
 
 

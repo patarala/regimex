@@ -198,14 +198,14 @@ class AuthService:
         self._assertion_free(request)
         cookie = self._cookie(request)
         if request.values("authorization") or (
-            cookie is not None
-            and (cookie[0] != self.cookie_name or not SESSION.fullmatch(cookie[1]))
+            cookie is not None and cookie[0] != self.cookie_name
         ):
             raise ServiceError(
                 "invalid_request", "Login accepts exactly one token from its JSON body.", 400
             )
-        if cookie is not None:
-            # Revoking a parent token ends its sessions before their browser cookies expire.
+        # A damaged or expired cookie cannot authenticate. A successful exchange
+        # can replace it, while switching away from a live session requires logout.
+        if cookie is not None and SESSION.fullmatch(cookie[1]):
             try:
                 self.repository.authenticate_session(cookie[1])
             except Unauthorized:
@@ -242,7 +242,6 @@ class AuthService:
         if request.method.upper() != "DELETE":
             raise ServiceError("invalid_request", "Session logout requires DELETE.", 405)
         raw_session = self._require_cookie(request)
-        self.repository.authenticate_session(raw_session)
         self.repository.revoke_session(raw_session)
 
     def resolve(
