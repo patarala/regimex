@@ -1,6 +1,8 @@
 import {$, element, isPlainLinkClick} from "./ui.js";
 import {setText} from "./elements.js";
 import {displayName} from "./display-name.js";
+import {renderEvent, renderKey, showRecords} from "./connection-records.js";
+import {createKeyHandoff} from "./key-handoff.js";
 import {setNameSaving} from "./name-editor.js";
 import {clearStorage, renderStorage, storageError} from "./storage.js";
 import {createListSearch} from "./list-search.js";
@@ -9,12 +11,10 @@ import {markStale, syncRows, validPage} from "./list-page.js";
 const ROOT = "/api/v1/admin/integrations";
 const PAGE_SIZE = 20;
 const scopes = ["read", "upload", "analyze", "delete"];
-const eventNames = {
-  "integration.created": "Connection added",
-  "integration.updated": "Connection updated",
-  "key.created": "Service key created",
-  "key.revoked": "Service key revoked",
-};
+
+function uncertainWrite(error) {
+  return !error.status || error.status === 408 || error.status >= 500;
+}
 
 function showConnectionState(node, enabled) {
   const state = enabled ? "active" : "paused";
@@ -28,12 +28,6 @@ function accessName(input, kind) {
   return name;
 }
 
-function date(value, fallback = "Never") {
-  if (!value) return fallback;
-  const parsed = new Date(value);
-  return Number.isFinite(parsed.getTime()) ? parsed.toLocaleString() : "Unknown date";
-}
-
 export function createIntegrations({session, navigate}) {
   let opened = false;
   let selectedId = null;
@@ -45,8 +39,9 @@ export function createIntegrations({session, navigate}) {
   let detailLoading = false;
   let returnRead = null;
   let returnError = false;
-  let issuedKeyId = null;
+  const handoff = createKeyHandoff(() => selection?.enabled);
   let connectionList = new Map();
+  const revoked = new Set();
   const rename = $("connection-rename"), nameForm = $("connection-edit"), nameInput = $("connection-name");
   const search = createListSearch("connections", () => {
     pages.connections.offset = 0;
@@ -60,7 +55,8 @@ export function createIntegrations({session, navigate}) {
     },
     keys: {
       prefix: "connection-keys", list: "connection-keys", label: "service keys", empty: "No service keys.",
-      url: () => `${ROOT}/${selection.integration_id}/keys`, render: renderKey, id: "token_id",
+      url: () => `${ROOT}/${selection.integration_id}/keys`, id: "token_id",
+      render: key => renderKey(key, {enabled: selection.enabled, revoked: isRevoked(key), revoke: revokeKey}),
     },
     events: {
       prefix: "connection-events", list: "connection-events", label: "access changes", empty: "No access changes.",
@@ -80,17 +76,6 @@ export function createIntegrations({session, navigate}) {
     $("connection-edit-status").textContent = text;
     $("connection-edit-status").hidden = !text;
     $("connection-use-saved-name").hidden = !text || nameInput.value === selection?.display_name;
-  }
-
-  function clearSecret() {
-    issuedKeyId = null;
-    $("connection-secret-value").value = "";
-    $("connection-secret-value").type = "password";
-    $("connection-secret-reveal").textContent = "Show key";
-    $("connection-secret-label").textContent = "New service key";
-    $("connection-issued-id").textContent = "";
-    $("connection-copy-status").textContent = "";
-    $("connection-secret").hidden = true;
   }
 
   function mark() {
@@ -124,11 +109,13 @@ export function createIntegrations({session, navigate}) {
     connectionList.get(selectedId)?.link.removeAttribute("aria-current");
     selectedId = null;
     selection = null;
+    revoked.clear();
+    pages.keys.items = [];
     generation++;
     mutation++;
     returnRead = null;
     busy = detailLoading = false;
-    clearSecret();
+    handoff.clear();
     clearStorage("connection-storage");
     message();
     closeNameEditor();
@@ -181,7 +168,7 @@ export function createIntegrations({session, navigate}) {
     const action = selection.enabled ? "Pause" : "Resume";
     setText($("connection-toggle"), action);
     $("connection-toggle").setAttribute("aria-label", action + " connection");
-    $("connection-key-details").hidden = !selection.enabled;
+    handoff.sync();
     $("connection-paused").hidden = selection.enabled;
   }
 
@@ -213,27 +200,15 @@ export function createIntegrations({session, navigate}) {
       if (name !== "connections" && data.items.some(item => item.integration_id !== selectedId))
         throw new Error("The service returned records for a different connection. Refresh to try again.");
       const items = data.items.slice(0, PAGE_SIZE);
-      if (name === "keys" && items.some(key => key.token_id === issuedKeyId && key.revoked_at)) clearSecret();
-      const focusedKey = name === "keys" && document.activeElement?.dataset?.revokeKey;
       if (name === "connections") {
         renderConnections(list, items);
         search.showPage(offset, items.length, data.items.length > PAGE_SIZE);
-      } else {
-        const previous = new Map(Array.from(list.children, row => [row.dataset.id, row]));
-        syncRows(list, items.map(item => {
-          const row = page.render(item);
-          row.dataset.id = item[page.id];
-          const saved = previous.get(row.dataset.id);
-          return saved?.isEqualNode(row) ? saved : row;
-        }));
-      }
+      } else if (name === "keys") {
+        page.items = items;
+        showKeys();
+      } else showRecords(list, page, items);
       markStale(list, false);
       page.query = filter;
-      if (focusedKey) {
-        const replacement = [...list.querySelectorAll("button")]
-          .find(button => button.dataset.revokeKey === focusedKey);
-        (replacement || $("connection-refresh")).focus({preventScroll: true});
-      }
       page.loaded = true;
       page.offset = offset;
       page.hasMore = data.items.length > PAGE_SIZE;
@@ -241,6 +216,7 @@ export function createIntegrations({session, navigate}) {
       status.textContent = offset ? `No ${page.label} on this page.`
         : filter ? "No matching connections." : page.empty;
       status.hidden = items.length !== 0;
+      return items;
     } catch (error) {
       if (!active()) return;
       page.loaded = false;
@@ -312,43 +288,37 @@ export function createIntegrations({session, navigate}) {
     return row;
   }
 
-  function renderKey(key) {
-    const row = element("li", "");
-    let state = selection.enabled ? "Active" : "Paused";
-    if (key.revoked_at) state = "Revoked";
-    else if (key.expires_at && Date.parse(key.expires_at) <= Date.now()) state = "Expired";
-    row.append(element("strong", key.name), element("p", `${state} · ${key.scopes.join(", ")}`));
-    row.append(element("p", `Created: ${date(key.created_at, "Unknown")} · Expires: ${date(key.expires_at, "No expiry")} · Last used: ${date(key.last_used_at)}`, "hint"));
-    row.append(element("p", `Key ID ${key.token_id}`, "identity"));
-    if (!key.revoked_at) {
-      const button = element("button", "Revoke", "quiet");
-      button.type = "button";
-      button.dataset.revokeKey = key.token_id;
-      button.setAttribute("aria-label", `Revoke ${key.name} (${key.token_id})`);
-      button.addEventListener("click", () => {
-        if (!window.confirm(`Revoke “${key.name}” (${key.token_id})? Requests using this key will be rejected.`)) return;
-        void write(async (stamp) => {
-          const id = selection.integration_id;
-          await session.request(`${ROOT}/${id}/keys/${key.token_id}/revoke`, {method: "POST"});
-          if (!current(stamp)) return;
-          if (issuedKeyId === key.token_id) clearSecret();
-          await Promise.all([loadPage("keys"), loadPage("events", 0)]);
-          if (current(stamp)) message("Service key revoked.");
-        });
-      });
-      row.append(button);
-    }
-    return row;
+  function isRevoked(key) {
+    // A confirmed revocation cannot be undone by a failed or stale list read.
+    return Boolean(key.revoked_at) || revoked.has(key.token_id);
   }
 
-  function renderEvent(event) {
-    const row = element("li", "");
-    row.append(element("strong", eventNames[event.action] || event.action));
-    if (event.action.startsWith("integration."))
-      row.append(element("p", `${event.display_name} · ${event.enabled ? "Active" : "Paused"}`));
-    row.append(element("p", `${date(event.created_at, "Unknown date")} · ${event.actor_owner_id || "System"}`, "hint"));
-    if (event.target_token_id) row.append(element("p", event.target_token_id, "identity"));
-    return row;
+  function showKeys() {
+    const keys = pages.keys.items;
+    if (keys.some(key => key.token_id === handoff.tokenId && isRevoked(key))) handoff.clear();
+    showRecords($("connection-keys"), pages.keys, keys);
+  }
+
+  function revokeKey(tokenId) {
+    void write(async stamp => {
+      const url = `${ROOT}/${selection.integration_id}/keys/${encodeURIComponent(tokenId)}/revoke`;
+      try {
+        const response = await session.request(url, {method: "POST"});
+        if (!current(stamp)) return;
+        if (response.status === 204) {
+          revoked.add(tokenId);
+          if (handoff.tokenId === tokenId) handoff.clear();
+          showKeys();
+        }
+      } catch (error) {
+        if (!current(stamp) || !uncertainWrite(error)) throw error;
+      }
+      const [keys] = await Promise.all([loadPage("keys"), loadPage("events", 0)]);
+      if (!current(stamp)) return;
+      if (revoked.has(tokenId) || keys?.some(key => key.token_id === tokenId && key.revoked_at))
+        message("Service key revoked.");
+      else message("Revocation could not be confirmed. Refresh the keys to check access.", true);
+    });
   }
 
   async function loadDetails(id, focus) {
@@ -377,6 +347,8 @@ export function createIntegrations({session, navigate}) {
   function detailError(error) {
     if (error.status === 403 || error.status === 404) {
       selection = null;
+      pages.keys.items = [];
+      revoked.clear();
       closeNameEditor();
       storageRequest++;
       for (const page of [pages.keys, pages.events]) {
@@ -384,7 +356,7 @@ export function createIntegrations({session, navigate}) {
         page.loaded = page.loading = false;
         $(page.list).replaceChildren();
       }
-      clearSecret();
+      handoff.clear();
       clearStorage("connection-storage");
       $("connection-detail").hidden = true;
       document.title = "Connections · Regimex";
@@ -481,14 +453,12 @@ export function createIntegrations({session, navigate}) {
   }
 
   $("connections-refresh").addEventListener("click", () => {
-    clearSecret();
     void loadPage("connections");
     if (selectedId && !selection) void loadDetails(selectedId, false);
   });
   $("connection-refresh").addEventListener("click", () => {
     if (!selection || busy || detailLoading) return;
     storageRequest++;
-    clearSecret();
     clearStorage("connection-storage");
     message();
     void Promise.all([loadPage("connections"), loadDetails(selection.integration_id, false)]);
@@ -508,7 +478,7 @@ export function createIntegrations({session, navigate}) {
         if (!result?.integration_id || Object.entries(body).some(([field, value]) => result[field] !== value))
           throw new Error("The new connection was not confirmed.");
       } catch (error) {
-        if (error.status && error.status < 500 && error.status !== 408) throw error;
+        if (!uncertainWrite(error)) throw error;
         if (!current(stamp)) return;
         message("Connection creation could not be confirmed. Check the latest connections before submitting again.", true);
         await loadPage("connections", 0);
@@ -534,7 +504,7 @@ export function createIntegrations({session, navigate}) {
       });
     } catch (error) {
       if (!current(stamp) || error.status !== 409) throw error;
-      clearSecret();
+      handoff.clear();
       try {
         if (!await readSelection(id, () => current(stamp))) return;
       } catch (readError) {
@@ -558,7 +528,7 @@ export function createIntegrations({session, navigate}) {
     if (result.integration_id !== id || ![revision, revision + 1].includes(result.revision) ||
         Object.entries(fields).some(([field, value]) => result[field] !== value))
       throw new Error("The service did not confirm these settings. Refresh the connection to check them.");
-    if (fields.enabled === false) clearSecret();
+    if (fields.enabled === false) handoff.clear();
     editStatus();
     renderSelection(result, {nameSaved: fields.display_name !== undefined});
     await Promise.all([loadPage("connections"), fields.enabled !== undefined && loadPage("keys"), loadPage("events", 0)]);
@@ -613,7 +583,7 @@ export function createIntegrations({session, navigate}) {
 
   $("connection-key-create").addEventListener("submit", (event) => {
     event.preventDefault();
-    if (!selection?.enabled) return;
+    if (!selection?.enabled || handoff.tokenId) return;
     const selectedScopes = scopes.filter((scope) => $(`connection-scope-${scope}`).checked);
     if (!selectedScopes.length) {
       message("Choose at least one permission.", true);
@@ -621,7 +591,6 @@ export function createIntegrations({session, navigate}) {
     }
     void write(async (stamp) => {
       const name = accessName($("connection-key-name"), "key");
-      clearSecret();
       let issued;
       const id = selection.integration_id;
       try {
@@ -629,13 +598,14 @@ export function createIntegrations({session, navigate}) {
           method: "POST", body: {name,
             lifetime_days: Number($("connection-key-days").value), scopes: selectedScopes},
         });
-        if (!issued?.key?.token_id || issued.key.integration_id !== id || issued.key.name !== name ||
+        if (typeof issued?.key?.token_id !== "string" || !issued.key.token_id || issued.key.revoked_at ||
+            issued.key.integration_id !== id || issued.key.name !== name ||
             !Array.isArray(issued.key.scopes) || issued.key.scopes.length !== selectedScopes.length ||
             !selectedScopes.every(scope => issued.key.scopes.includes(scope)) ||
             typeof issued.token !== "string" || !issued.token)
           throw new Error("Missing key receipt.");
       } catch (error) {
-        if (error.status && error.status < 500 && error.status !== 408) throw error;
+        if (!uncertainWrite(error)) throw error;
         if (!current(stamp)) return;
         // A gateway timeout can arrive after the key was issued. Its secret is shown only once.
         message("Key creation could not be confirmed. Check the latest keys and revoke any new key you could not save before creating another.", true);
@@ -643,53 +613,11 @@ export function createIntegrations({session, navigate}) {
         return;
       }
       if (!current(stamp)) return;
-      issuedKeyId = issued.key.token_id;
-      $("connection-secret-label").textContent = `New service key · ${issued.key.name}`;
-      $("connection-issued-id").textContent = `Key ID ${issued.key.token_id}`;
-      $("connection-secret-value").value = issued.token;
-      $("connection-secret").hidden = false;
-      $("connection-key-details").open = false;
+      handoff.show(issued);
       $("connection-key-name").value = "";
       $("connection-scope-delete").checked = false;
-      $("connection-secret-copy").focus();
       await Promise.all([loadPage("keys", 0), loadPage("events", 0)]);
     });
-  });
-  $("connection-secret-clear").addEventListener("click", () => {
-    clearSecret();
-    (selection?.enabled ? $("connection-key-summary") : $("connection-toggle")).focus();
-  });
-  $("connection-secret-reveal").addEventListener("click", () => {
-    const input = $("connection-secret-value");
-    const show = input.type === "password";
-    input.type = show ? "text" : "password";
-    $("connection-secret-reveal").textContent = show ? "Hide key" : "Show key";
-    $("connection-copy-status").textContent = "";
-    if (show) {
-      input.focus();
-      input.select();
-    }
-  });
-  $("connection-secret-copy").addEventListener("click", async () => {
-    const stamp = mark();
-    const token = $("connection-secret-value").value;
-    if (!token) return;
-    try {
-      await navigator.clipboard.writeText(token);
-      if (current(stamp) && $("connection-secret-value").value === token)
-        $("connection-copy-status").textContent = "Key copied.";
-    } catch {
-      if (current(stamp) && $("connection-secret-value").value === token) {
-        const input = $("connection-secret-value");
-        if (input.type === "text") {
-          input.focus();
-          input.select();
-        }
-        $("connection-copy-status").textContent = input.type === "password"
-          ? "Clipboard unavailable. Choose Show key, then copy the selected text."
-          : "Clipboard unavailable. Copy the selected text.";
-      }
-    }
   });
 
   for (const [name, page] of Object.entries(pages)) {
@@ -703,7 +631,7 @@ export function createIntegrations({session, navigate}) {
   }
   window.addEventListener("pagehide", () => {
     generation++;
-    clearSecret();
+    handoff.clear();
   });
   return {reset, close: () => reset({keepQuery: true}), show, refreshAfterReturn};
 }

@@ -307,6 +307,7 @@ def test_keyboard_key_handoff_and_backend_setup(
         page.get_by_role("button", name="Create key", exact=True).press("Enter")
         copy = page.get_by_role("button", name="Copy key")
         expect(copy).to_be_focused()
+        expect(summary).to_be_hidden()
         secret = page.get_by_label("New service key · Overnight backend")
         expect(secret).to_have_attribute("type", "password")
         expect(page.locator("#connection-issued-id")).to_contain_text(key_id)
@@ -322,9 +323,11 @@ def test_keyboard_key_handoff_and_backend_setup(
         if width == 320:
             connection.update(enabled=False, revision=1)
             page.evaluate("window.dispatchEvent(new Event('focus'))")
+            resume = page.get_by_role("button", name="Resume connection")
+            expect(resume).to_be_visible()
             expect(summary).to_be_hidden()
             done.press("Enter")
-            expect(page.get_by_role("button", name="Resume connection")).to_be_focused()
+            expect(resume).to_be_focused()
         else:
             done.press("Enter")
             expect(summary).to_be_focused()
@@ -348,6 +351,7 @@ def test_keyboard_key_handoff_and_backend_setup(
         page.once("dialog", confirm)
         revoke.press("Enter")
         expect(page.locator("#connection-keys")).to_contain_text("Revoked")
+        expect(page.locator("#connection-keys li")).to_be_focused()
         assert len(dialogs) == 1 and key_id in dialogs[0]
         page.go_back()
         expect(link).to_be_focused()

@@ -60,7 +60,7 @@ async function workspace(role = "admin") {
   const events = new Map();
   const state = {
     connections: [connection("one"), connection("two")], delayList: false, delayDetail: false, delayIssue: false,
-    delayStorage: false, denyCopy: false, events: [],
+    delayStorage: false, denyCopy: false, events: [], keys: [],
   };
   const session = {
     epoch: 1, value: {principal: {role}},
@@ -75,7 +75,7 @@ async function workspace(role = "admin") {
           const query = new URL(url, "https://regimex.test").searchParams;
           const offset = Number(query.get("offset"));
           resolve({items: state.events.slice(offset, offset + Number(query.get("limit")))});
-        } else if (url.includes("/keys?")) resolve({items: []});
+        } else if (url.includes("/keys?")) resolve({items: state.keys});
         else if (url.endsWith("/storage")) {
           if (!state.delayStorage) resolve({used_bytes: 1024, reserved_bytes: 0,
             limit_bytes: 2 * 1024 ** 3, available_bytes: 2 * 1024 ** 3 - 1024});
@@ -292,6 +292,29 @@ test("duplicate connection names have distinct identities and public backend set
   assert.equal(page.calls.some(call => call.options.method === "POST"), false);
 });
 
+test("a second issue cannot replace a key the administrator has not saved", async () => {
+  const page = await workspace();
+  await page.open();
+  page.issue();
+  await flush();
+  assert.equal(page.get("connection-key-details").hidden, true);
+  await page.controller.refreshAfterReturn();
+  page.get("connection-refresh").fire("click");
+  await flush();
+  page.get("connections-refresh").fire("click");
+  await flush();
+  assert.equal(page.get("connection-key-details").hidden, true);
+  page.issue();
+  await flush();
+  assert.equal(page.calls.filter(call => call.options.method === "POST").length, 1);
+  assert.equal(page.get("connection-secret-value").value, "rgx_once-only-secret");
+  page.get("connection-secret-clear").fire("click");
+  assert.equal(page.get("connection-key-details").hidden, false);
+  page.issue();
+  await flush();
+  assert.equal(page.calls.filter(call => call.options.method === "POST").length, 2);
+});
+
 test("clipboard denial keeps the key masked until explicit reveal, and Done clears it", async () => {
   const page = await workspace();
   await page.open();
@@ -354,6 +377,7 @@ test("delete permission is opt-in and resets after key creation and sign-out", a
   await flush();
   const first = page.calls.find((call) => call.options.method === "POST");
   assert.deepEqual(Array.from(first.options.body.scopes), ["read", "upload", "analyze"]);
+  page.get("connection-secret-clear").fire("click");
   page.get("connection-scope-delete").checked = true;
   page.issue();
   await flush();
@@ -363,6 +387,54 @@ test("delete permission is opt-in and resets after key creation and sign-out", a
   page.get("connection-scope-delete").checked = true;
   page.controller.reset();
   assert.equal(page.get("connection-scope-delete").checked, false);
+});
+
+test("a lost revoke response rechecks the key without sending another revocation", async () => {
+  for (const result of [new Error("Timeout"), {status: 200}]) {
+    const page = await workspace();
+    const key = {token_id: "key-1", integration_id: "one", name: "Backend", scopes: ["read"]};
+    page.state.keys = [key];
+    await page.open();
+    const requests = [];
+    page.session.request = async (url, options) => {
+      requests.push([url, options.method]);
+      page.state.keys = [{...key, revoked_at: "2026-02-01T10:00:00Z"}];
+      if (result instanceof Error) throw result;
+      return result;
+    };
+    const count = page.calls.length;
+    const keys = page.get("connection-keys");
+    keys.firstElementChild.lastElementChild.fire("click");
+    await flush();
+    assert.deepEqual(requests, [["/api/v1/admin/integrations/one/keys/key-1/revoke", "POST"]]);
+    assert.match(keys.firstElementChild.children[1].textContent, /Revoked/);
+    assert.ok(page.calls.slice(count).some(call => call.url.includes("/events?")));
+    assert.equal(page.get("connection-notice").textContent, "Service key revoked.");
+  }
+});
+
+test("the confirmed status survives a stale key list, but a missing response needs a recheck", async () => {
+  for (const status of [204, 202]) {
+    const page = await workspace();
+    const key = {token_id: "key-1", integration_id: "one", name: "Backend", scopes: ["read"]};
+    page.state.keys = [key];
+    await page.open();
+    page.issue();
+    await flush();
+    page.session.request = async () => ({status});
+    const keys = page.get("connection-keys");
+    keys.firstElementChild.lastElementChild.fire("click");
+    await flush();
+    const notice = page.get("connection-notice").textContent;
+    if (status === 204) {
+      assert.equal(notice, "Service key revoked.");
+      assert.match(keys.firstElementChild.children[1].textContent, /Revoked/);
+      assert.equal(page.get("connection-secret-value").value, "");
+    } else {
+      assert.match(notice, /Revocation could not be confirmed/);
+      assert.equal(page.get("connection-secret-value").value, "rgx_once-only-secret");
+    }
+  }
 });
 
 test("a key response from a previous connection never appears in the current connection", async () => {

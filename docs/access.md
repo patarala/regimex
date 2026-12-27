@@ -31,8 +31,8 @@ in the search field to clear the filter.
    capabilities and lifetime the backend needs.
 3. Copy the secret while it is displayed and store it in the simulator backend's
    private credential configuration. If clipboard access is unavailable, **Show
-   key** selects the text for manual copying. **Done** clears it. You can
-   retrieve the secret only during this handoff.
+   key** selects the text for manual copying. Choose **Done** to clear the
+   secret and enable the next key. Leaving the connection also clears it.
 4. Inspect the key's expiry, last authentication and revocation in the key list.
    The access history records connection and key changes.
 
