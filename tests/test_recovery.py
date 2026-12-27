@@ -61,8 +61,8 @@ from regimex.recovery_contracts import (
     PostgresTools,
     RecoveryLimits,
     RestoreReceipt,
-    check_deadline,
 )
+from regimex.recovery_deadline import check_deadline
 from regimex.service_contracts import Conflict, ServiceError
 from regimex.storage import digest, json_bytes
 

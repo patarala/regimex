@@ -2,7 +2,6 @@
 
 import os
 import shutil
-import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal
@@ -35,14 +34,6 @@ RecoveryRevision = Literal[
 ]
 RECOVERY_REVISION: RecoveryRevision = SCHEMA_REVISION
 Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
-
-
-RECOVERY_TIMEOUT = "Offline recovery exceeded its wall-time budget."
-
-
-def check_deadline(deadline: float) -> None:
-    if time.monotonic() >= deadline:
-        raise TimeoutError(RECOVERY_TIMEOUT)
 
 
 class RecoveryLimits(StrictModel):

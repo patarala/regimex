@@ -20,8 +20,8 @@ from regimex.recovery_contracts import (
     BackupManifest,
     PostgresTools,
     RecoveryLimits,
-    check_deadline,
 )
+from regimex.recovery_deadline import check_deadline
 from regimex.storage import write_new_file
 
 

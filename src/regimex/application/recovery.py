@@ -30,8 +30,8 @@ from regimex.recovery_contracts import (
     PostgresTools,
     RecoveryLimits,
     RestoreReceipt,
-    check_deadline,
 )
+from regimex.recovery_deadline import check_deadline
 from regimex.storage import json_bytes, write_new_file
 
 _DEFAULT_LIMITS = RecoveryLimits()

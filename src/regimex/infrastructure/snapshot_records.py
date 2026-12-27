@@ -1,12 +1,14 @@
 """Filter snapshot rows by account, integration source and run before decoding metadata."""
 
-from typing import cast
+from typing import TYPE_CHECKING, cast
 from uuid import UUID
 
 from pydantic import ValidationError
 
-from regimex.infrastructure.read_sessions import Connection, Row
 from regimex.service_contracts import Conflict, NotFound, Principal, SnapshotRecord
+
+if TYPE_CHECKING:
+    from regimex.infrastructure.read_sessions import Connection, Row
 
 SNAPSHOT_COLUMNS = """
     s.document::text, s.snapshot_id, s.owner_id, s.source_id, s.run_id,

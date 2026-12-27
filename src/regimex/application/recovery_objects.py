@@ -28,7 +28,7 @@ from regimex.infrastructure.s3_config import S3Config
 from regimex.infrastructure.s3_object_store import S3ObjectStore
 from regimex.infrastructure.s3_recovery import RecoveryS3Transfer
 from regimex.infrastructure.s3_transfer import StagingIdentity
-from regimex.recovery_contracts import RECOVERY_TIMEOUT, check_deadline
+from regimex.recovery_deadline import RECOVERY_TIMEOUT, check_deadline
 
 Transfer = Literal["backup", "check_empty", "restore"]
 _VERSIONS = TypeAdapter(tuple[Annotated[str, Field(min_length=1, max_length=256)], ...])

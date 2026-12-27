@@ -31,8 +31,8 @@ from regimex.recovery_contracts import (
     RecoveryLimits,
     RestoreReceipt,
     TableEvidence,
-    check_deadline,
 )
+from regimex.recovery_deadline import check_deadline
 from regimex.storage import json_bytes
 
 

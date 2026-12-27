@@ -19,7 +19,8 @@ from regimex.infrastructure.maintenance import Connection
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.infrastructure.postgres_schema import SCHEMA_REVISION, SCHEMA_TABLES, has_revision
 from regimex.json_input import decode_json
-from regimex.recovery_contracts import RecoveryLimits, TableEvidence, check_deadline
+from regimex.recovery_contracts import RecoveryLimits, TableEvidence
+from regimex.recovery_deadline import check_deadline
 from regimex.report_contracts import AnalysisReportRecord
 from regimex.service_contracts import Conflict, ModelRecord, SnapshotRecord
 from regimex.storage import json_bytes

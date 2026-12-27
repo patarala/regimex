@@ -1,6 +1,6 @@
 """Read the same snapshot and job identities for history, results and offline recovery."""
 
-from typing import cast
+from typing import TYPE_CHECKING, cast
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -13,7 +13,6 @@ from regimex.infrastructure.job_records import (
     split_analysis_report,
 )
 from regimex.infrastructure.object_store import ObjectIntegrityError
-from regimex.infrastructure.read_sessions import Row
 from regimex.infrastructure.snapshot_records import (
     SNAPSHOT_COLUMNS,
     decode_snapshot,
@@ -29,6 +28,9 @@ from regimex.service_contracts import (
     Principal,
     SnapshotRecord,
 )
+
+if TYPE_CHECKING:
+    from regimex.infrastructure.read_sessions import Row
 
 # Summary and result readers check report availability without loading report metadata.
 _ANALYSIS_METADATA = f"""
