@@ -102,9 +102,10 @@ export function createTrainingHistory({archive, runPath, chooseFromHistory}) {
     link.dataset.workspaceLink = "";
     link.dataset.runId = id;
     link.addEventListener("click", event => {
-      if (link.getAttribute("aria-current") !== "page" || !isPlainLinkClick(event)) return;
+      if (!isPlainLinkClick(event)) return;
       event.preventDefault();
-      chooseFromHistory(id);
+      // An access error can clear the highlight while the URL still points to this run.
+      return chooseFromHistory(id);
     });
     const time = element("time"), state = element("span");
     const meta = element("span", "", "training-run-meta");

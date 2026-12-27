@@ -639,12 +639,13 @@ export function createTraining({session, navigate, deletion, onPublication}) {
     }
     if (id === "compare") return comparison.show(comparedIds);
     if (id.startsWith("groups/")) return group.show(id.slice(7));
-    runHistory.markCurrent(id);
     return loadRun(id, selection, {cached: listed.get(id), focus: !filterFocused});
   }
 
   async function loadRun(id, stamp, {cached, focus = false, recheck = true} = {}) {
-    if (document.hidden || !selected(stamp)) return;
+    if (!selected(stamp)) return;
+    runHistory.markCurrent(id);
+    if (document.hidden) return;
     clearTimeout(timer);
     const opening = {stamp, previousFocus: focus ? document.activeElement : null};
     if (!cached) {

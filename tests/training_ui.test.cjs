@@ -279,6 +279,25 @@ test("training links round-trip without leaking a preparation into comparisons",
   assert.equal(reportQuery(old.bookmark), "analysis=" + first);
 });
 
+test("a retained history link can retry a run after an access error clears its selection", async () => {
+  const list = new Element(), chosen = [];
+  const document = {getElementById: () => list, createElement: () => Object.assign(new Element(), {
+    prepend(node) { this.children.unshift(node); }, remove() {},
+  })};
+  const {createTrainingHistory} = await loadWorkspace({document, clearTimeout}, "training-history.js");
+  const history = createTrainingHistory({
+    archive: {checkbox: () => ({node: document.createElement()})},
+    runPath: key => "/training/" + key, chooseFromHistory: key => chosen.push(key),
+  });
+  const run = {run_id: id(1), job: {state: "queued"}, training: {architecture_id: "tcn", dataset_id: "prices"}};
+  history.render(new Map([[run.run_id, run]]), "active", run.run_id);
+  const link = list.children[0].children[0];
+  history.markCurrent(null);
+  await link.emit("click", {ctrlKey: true, preventDefault: assert.fail});
+  await link.click();
+  assert.deepEqual(chosen, [run.run_id]);
+});
+
 test("incomplete progress pages preserve the cursor and retry without appending partial series", async () => {
   const node = new Element(), pages = [], shown = [];
   const {createTrainingProgress} = await loadWorkspace({document: {getElementById: () => node},
