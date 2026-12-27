@@ -9,11 +9,20 @@ from uuid import UUID
 
 import procrastinate
 import psycopg
+from procrastinate.connector import BaseConnector
 from procrastinate.jobs import Job
+from procrastinate.manager import JobManager
 
 from regimex.diagnostic_contracts import QueueName
+from regimex.infrastructure import service_probes
 from regimex.infrastructure.database import DatabaseRepository, connection_options
 from regimex.infrastructure.maintenance import service_application_name
+from regimex.service_health import (
+    read_worker_identity,
+    worker_health_lease,
+    worker_identity_path,
+    write_worker_identity,
+)
 from regimex.service_settings import ServiceSettings
 
 if TYPE_CHECKING:
@@ -53,7 +62,6 @@ def worker_application(
     settings: ServiceSettings, queue: QueueName, *, fresh_process: bool
 ) -> Iterator[procrastinate.App]:
     from regimex.service_bootstrap import create_administration, create_database, create_service
-    from regimex.service_health import worker_health_lease
 
     database = create_database(settings)
     if not database.readiness():
@@ -76,11 +84,51 @@ def worker_application(
                 yield create_analysis_worker(settings, service, process=process)
 
 
+class _TrackedJobManager(JobManager):
+    """Bind the documented queue manager registration to our local health identity."""
+
+    def __init__(
+        self,
+        *,
+        connector: BaseConnector,
+        settings: ServiceSettings,
+        queue: QueueName,
+        slots: int = 1,
+    ) -> None:
+        super().__init__(connector=connector)
+        self.settings = settings
+        self.queue = queue
+        if type(slots) is not int or slots < 1:
+            raise ValueError("worker slots must be a positive integer")
+        self.slots = slots
+
+    async def register_worker(self) -> int:
+        worker_id = await super().register_worker()
+        try:
+            await service_probes.register_queue(self.connector, worker_id, self.queue, self.slots)
+            write_worker_identity(self.settings, self.queue, worker_id)
+        except BaseException as error:
+            try:
+                await super().unregister_worker(worker_id)
+            except Exception as cleanup:
+                error.add_note(f"Worker registration cleanup failed ({type(cleanup).__name__}).")
+            raise
+        return worker_id
+
+    async def unregister_worker(self, worker_id: int) -> None:
+        await super().unregister_worker(worker_id)
+        target = worker_identity_path(self.settings, self.queue)
+        try:
+            identity = read_worker_identity(self.settings, self.queue)
+        except OSError, ValueError:
+            return
+        if identity.worker_id == worker_id:
+            target.unlink(missing_ok=True)
+
+
 def _queue_app(
     settings: ServiceSettings, database: DatabaseRepository, queue: QueueName
 ) -> procrastinate.App:
-    from regimex.service_health import TrackedJobManager
-
     dsn = settings.database_dsn.get_secret_value()
     connector = procrastinate.PsycopgConnector(
         conninfo=dsn,
@@ -94,7 +142,7 @@ def _queue_app(
         timeout=5,
     )
     app = procrastinate.App(connector=connector)
-    app.job_manager = TrackedJobManager(connector=connector, settings=settings, queue=queue)
+    app.job_manager = _TrackedJobManager(connector=connector, settings=settings, queue=queue)
 
     # Each worker can schedule the tick. PostgreSQL deduplicates it, and only
     # a worker listening to the maintenance queue performs the repair.

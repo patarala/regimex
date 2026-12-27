@@ -12,23 +12,21 @@ from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from http.client import HTTPException, HTTPResponse
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-import psycopg
-from procrastinate.connector import BaseConnector
-from procrastinate.manager import JobManager
 from pydantic import AwareDatetime, Field
 
 from regimex.contracts import StrictModel
 from regimex.diagnostic_contracts import QueueName, QueueStatus
-from regimex.infrastructure import service_probes
-from regimex.infrastructure.database import DatabaseRepository
 from regimex.json_input import decode_json, parse_record
 from regimex.service_bootstrap import create_database
 from regimex.service_settings import ServiceSettings
 from regimex.storage import json_bytes, open_binary_input
+
+if TYPE_CHECKING:
+    from regimex.infrastructure.database import DatabaseRepository
 
 PROBE_TIMEOUT_SECONDS = 5
 
@@ -110,8 +108,12 @@ def worker_healthy(settings: ServiceSettings, queue: QueueName) -> bool:
     This deliberately does not claim installed models can execute. Model metadata
     readiness and actual saved-model analysis remain separate checks.
     """
+    import psycopg
+
     try:
         identity = read_worker_identity(settings, queue)
+        from regimex.infrastructure import service_probes
+
         repository = create_database(settings)
         with repository.connection() as connection:
             return repository.schema_ready(connection) and service_probes.recent_worker(
@@ -148,52 +150,14 @@ def worker_health_lease(settings: ServiceSettings, queue: QueueName) -> Iterator
         os.close(descriptor)
 
 
-class TrackedJobManager(JobManager):
-    """Bind the documented queue manager registration to our local health identity."""
-
-    def __init__(
-        self,
-        *,
-        connector: BaseConnector,
-        settings: ServiceSettings,
-        queue: QueueName,
-        slots: int = 1,
-    ) -> None:
-        super().__init__(connector=connector)
-        self.settings = settings
-        self.queue = queue
-        if type(slots) is not int or slots < 1:
-            raise ValueError("worker slots must be a positive integer")
-        self.slots = slots
-
-    async def register_worker(self) -> int:
-        worker_id = await super().register_worker()
-        try:
-            await service_probes.register_queue(self.connector, worker_id, self.queue, self.slots)
-            write_worker_identity(self.settings, self.queue, worker_id)
-        except BaseException as error:
-            try:
-                await super().unregister_worker(worker_id)
-            except Exception as cleanup:
-                error.add_note(f"Worker registration cleanup failed ({type(cleanup).__name__}).")
-            raise
-        return worker_id
-
-    async def unregister_worker(self, worker_id: int) -> None:
-        await super().unregister_worker(worker_id)
-        target = worker_identity_path(self.settings, self.queue)
-        try:
-            identity = read_worker_identity(self.settings, self.queue)
-        except OSError, ValueError:
-            return
-        if identity.worker_id == worker_id:
-            target.unlink(missing_ok=True)
-
-
 def queue_status(
     repository: DatabaseRepository, queue: QueueName, *, stale_seconds: int
 ) -> QueueStatus:
     """Use queue-specific heartbeats and delivery occupancy, without exposing other owners."""
+    import psycopg
+
+    from regimex.infrastructure import service_probes
+
     if type(stale_seconds) is not int or stale_seconds < 1:
         raise ValueError("heartbeat freshness must be a positive number of seconds")
     try:

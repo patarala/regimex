@@ -35,6 +35,37 @@ def test_service_help_keeps_optional_runtime_unloaded() -> None:
     )
 
 
+def test_health_commands_defer_queue_and_migration_imports(tmp_path: Path) -> None:
+    pytest.importorskip("psycopg")
+    script = """
+import json
+import sys
+from unittest.mock import patch
+
+from typer.testing import CliRunner
+
+from regimex.cli import app
+
+for component, options in (("ready", []), ("worker", ["--queue", "analysis"])):
+    with patch("socket.create_connection", side_effect=OSError):
+        result = CliRunner().invoke(app, ["service", "health", "--component", component, *options])
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stdout)["status"] == "unhealthy"
+    for module in ("sqlalchemy", "alembic", "procrastinate", "regimex.infrastructure.database"):
+        assert module not in sys.modules, module
+"""
+    subprocess.run(
+        [sys.executable, "-c", script],
+        check=True,
+        env={
+            **{name: value for name, value in os.environ.items() if not name.startswith("REGIMEX_")},
+            "REGIMEX_DATABASE_DSN": "dbname=offline_test",
+            "REGIMEX_WORK_ROOT": str(tmp_path / "work"),
+            "REGIMEX_OBJECT_ROOT": str(tmp_path / "objects"),
+        },
+    )
+
+
 def test_service_needs_explicit_database_configuration() -> None:
     result = CliRunner().invoke(app, ["service", "migrate"], env={"REGIMEX_DATABASE_DSN": ""})
     assert result.exit_code == 1
