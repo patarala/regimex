@@ -43,26 +43,22 @@ class AuthService:
     def __init__(self, repository: AuthRepository, policy: AuthPolicy) -> None:
         self.repository = repository
         self.policy = AuthPolicy.checked_copy(policy)
+        self._public_origin = self.policy.origin
+        self.cookie_name = self.policy.cookie_name
+        self.cookie_secure = self.policy.secure
         self.integration_limits = IntegrationLimitsRepository(
             repository.database,
             requests_per_minute=self.policy.integration_requests_per_minute,
             subject_requests_per_minute=self.policy.integration_subject_requests_per_minute,
         )
 
-    @property
-    def cookie_name(self) -> str:
-        return self.policy.cookie_name
-
-    @property
-    def cookie_secure(self) -> bool:
-        return self.policy.secure
-
-    def _transport(self, request: RequestAuth, *, browser: bool) -> None:
+    def _transport(self, request: RequestAuth) -> str:
         if len(request.headers) > 100 or sum(len(k) + len(v) for k, v in request.headers) > 8192:
             raise ServiceError(
                 "capacity_limit", "Authentication headers exceed their size bound.", 431
             )
         for header in (
+            "host",
             "authorization",
             "origin",
             "x-csrf-token",
@@ -70,33 +66,38 @@ class AuthService:
             *_ASSERTION_HEADERS,
         ):
             request.one(header)
-        try:
-            origin = canonical_origin(request.scheme + "://" + request.authority)
-        except ValueError as exc:
-            raise Forbidden("Authentication requires an approved HTTPS origin.") from exc
+        origin = request.scheme + "://" + request.authority
+        if origin != self._public_origin:
+            try:
+                origin = canonical_origin(origin)
+            except ValueError as exc:
+                raise Forbidden("Authentication requires an approved HTTPS origin.") from exc
         if request.scheme != "https" and not (
-            self.policy.allow_loopback_http and origin == self.policy.origin
+            self.policy.allow_loopback_http and origin == self._public_origin
         ):
             raise Forbidden("HTTPS is required outside explicitly enabled loopback development.")
-        if browser and origin != self.policy.origin:
-            raise Forbidden("Browser sessions are bound to the configured public origin.")
         for header in _UNTRUSTED_OWNER_HEADERS:
             if request.values(header):
                 raise Forbidden(
                     "External ownership assertions require the dedicated integration API."
                 )
+        return origin
+
+    def _require_public_origin(self, origin: str) -> None:
+        if origin != self._public_origin:
+            raise Forbidden("Browser sessions are bound to the configured public origin.")
 
     def _origin(self, request: RequestAuth, *, required: bool) -> None:
         supplied = request.one("origin")
         if supplied is None:
             if required:
                 raise Forbidden("Cookie mutations require the configured Origin header.")
-        else:
+        elif supplied != self._public_origin:
             try:
                 actual = canonical_origin(supplied)
             except ValueError as exc:
                 raise Forbidden("The request origin is not allowed.") from exc
-            if actual != self.policy.origin:
+            if actual != self._public_origin:
                 raise Forbidden("The request origin is not allowed.")
         fetch_site = request.one("sec-fetch-site")
         if fetch_site is not None and fetch_site not in {"same-origin", "none"}:
@@ -147,13 +148,17 @@ class AuthService:
             raise Forbidden("Subject and run assertions require the dedicated integration API.")
 
     def _cookie_session(self, request: RequestAuth) -> tuple[str, SessionRecord]:
-        self._transport(request, browser=True)
+        self._require_public_origin(self._transport(request))
         self._assertion_free(request)
         raw_token, raw_session = self._credentials(request)
         if raw_token is not None or raw_session is None:
             raise Unauthorized()
-        self._origin(request, required=request.method.upper() not in _SAFE_METHODS)
-        if request.method.upper() not in _SAFE_METHODS:
+        return raw_session, self._authenticate_cookie(request, raw_session)
+
+    def _authenticate_cookie(self, request: RequestAuth, raw_session: str) -> SessionRecord:
+        mutation = request.method.upper() not in _SAFE_METHODS
+        self._origin(request, required=mutation)
+        if mutation:
             supplied = request.one("x-csrf-token")
             expected = csrf_token(raw_session)
             if (
@@ -163,7 +168,7 @@ class AuthService:
                 or not hmac.compare_digest(supplied, expected)
             ):
                 raise Forbidden("A matching session CSRF token is required.")
-        return raw_session, self.repository.authenticate_session(raw_session)
+        return self.repository.authenticate_session(raw_session)
 
     @staticmethod
     def _view(raw_session: str, record: SessionRecord) -> SessionView:
@@ -181,7 +186,7 @@ class AuthService:
     def login(self, raw_token: str, request: RequestAuth) -> BrowserSession:
         if request.method.upper() != "POST":
             raise ServiceError("invalid_request", "Session exchange requires POST.", 405)
-        self._transport(request, browser=True)
+        self._require_public_origin(self._transport(request))
         self._origin(request, required=True)
         self._assertion_free(request)
         cookie = self._cookie(request)
@@ -236,7 +241,7 @@ class AuthService:
         delegated: bool = False,
         integration_scopes: tuple[IntegrationScope, ...] = (),
     ) -> Principal:
-        self._transport(request, browser=False)
+        origin = self._transport(request)
         raw_token, raw_session = self._credentials(request)
         if delegated:
             if raw_session is not None or raw_token is None:
@@ -264,7 +269,8 @@ class AuthService:
                 ) from exc
         self._assertion_free(request)
         if raw_session is not None:
-            return self._cookie_session(request)[1].principal
+            self._require_public_origin(origin)
+            return self._authenticate_cookie(request, raw_session).principal
         assert raw_token is not None
         self._origin(request, required=False)
         return self.repository.database.authenticate(raw_token)

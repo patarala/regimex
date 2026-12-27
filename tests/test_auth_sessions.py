@@ -3,7 +3,7 @@
 import hashlib
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import pytest
 from support.postgres import Postgres
@@ -293,6 +293,27 @@ def test_bearer_cookie_duplicate_credentials_and_exchange_ambiguity_are_rejected
             ).status_code
             == 200
         )
+
+
+def test_cookie_reads_recheck_the_host_and_the_live_session(context: AuthContext) -> None:
+    service = context.service
+    issued = service.login(context.token, request(origin=ORIGIN))
+    raw = issued.cookie_value.get_secret_value()
+    inquiry = request("GET", cookie=f"{service.cookie_name}={raw}", host="regimex.example")
+    assert service.resolve(inquiry) == context.principal
+    with pytest.raises(Forbidden):
+        service.resolve(replace(inquiry, authority="elsewhere.example"))
+    with pytest.raises(ServiceError) as oversized:
+        service.resolve(replace(inquiry, headers=(*inquiry.headers, (b"Extra", b"a" * 8192))))
+    assert oversized.value.status_code == 431
+
+    duplicate = replace(inquiry, headers=(*inquiry.headers, (b"HoSt", b"elsewhere.example")))
+    with pytest.raises(ServiceError) as error:
+        service.resolve(duplicate)
+    assert error.value.status_code == 400
+    context.repository.revoke_session(raw)
+    with pytest.raises(Unauthorized):
+        service.resolve(inquiry)
 
 
 def test_csrf_cannot_be_reused_across_sessions_and_unicode_header_fails_cleanly(

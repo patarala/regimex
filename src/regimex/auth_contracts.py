@@ -2,6 +2,7 @@
 
 import ipaddress
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -102,18 +103,24 @@ class BrowserSession:
     max_age: int
 
 
-@dataclass(frozen=True, slots=True, repr=False)
+@dataclass(frozen=True, repr=False)
 class RequestAuth:
     method: str
     scheme: str
     authority: str
     headers: tuple[tuple[bytes, bytes], ...] = ()
 
+    @cached_property
+    def _by_name(self) -> dict[bytes, tuple[str, ...]]:
+        # Group only after the size check. Keep duplicates visible to one() and
+        # preserve the order of cookies split across several header lines.
+        result: dict[bytes, list[str]] = {}
+        for name, value in self.headers:
+            result.setdefault(name.lower(), []).append(value.decode("latin-1"))
+        return {key: tuple(values) for key, values in result.items()}
+
     def values(self, name: str) -> tuple[str, ...]:
-        key = name.lower().encode("ascii")
-        return tuple(
-            value.decode("latin-1") for header, value in self.headers if header.lower() == key
-        )
+        return self._by_name.get(name.lower().encode("ascii"), ())
 
     def one(self, name: str) -> str | None:
         from regimex.service_contracts import ServiceError
