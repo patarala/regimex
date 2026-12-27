@@ -1,5 +1,6 @@
 """Private loopback installation shared by the k6 drivers."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -25,6 +26,7 @@ from regimex import __version__
 from regimex.data_catalog import content_hash
 from regimex.model_bundles import MAX_BUNDLE_MANIFEST_BYTES, ModelBundle
 from regimex.model_registry import InferenceRuntime, read_inference_runtime
+from regimex.service_settings import DEFAULT_HTTP_CONCURRENCY_LIMIT
 from regimex.storage import read_file, write_json
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,6 +66,21 @@ def publish_text(path: Path, text: str) -> None:
 
 def save(path: Path, data: object) -> None:
     publish_text(path, json.dumps(data, indent=2, allow_nan=False) + "\n")
+
+
+def add_http_concurrency_limit(parser: argparse.ArgumentParser) -> None:
+    def parse(value: str) -> int:
+        limit = int(value)
+        if limit < 2:
+            raise argparse.ArgumentTypeError("must be at least 2")
+        return limit
+
+    parser.add_argument(
+        "--http-concurrency-limit",
+        type=parse,
+        default=DEFAULT_HTTP_CONCURRENCY_LIMIT,
+        help="maximum concurrent requests per API process (default: %(default)s)",
+    )
 
 
 def clean_env() -> Environment:

@@ -74,10 +74,14 @@ this requires at least 1,500 visits, 10 new results and 110 verified previews.
 `summary.json` records latency distributions and counts. `console.log` records
 each user index, visit count and any new analysis and operation IDs. The runner
 checks those records against the summary and the prepared IDs. `run.json`
-records versions, bundle, CPU affinity, worker count, API process count and duration.
-To compare API capacity on the same host, run the same command with
-`--api-processes 1` and `--api-processes 2` in different output directories.
-Keep `--workers` fixed so analysis capacity stays the same. The runner
+records versions, bundle, CPU affinity, worker count, API processes, the request
+limit per process and duration. Compare `--api-processes 1` with `--api-processes 2`
+on the same host in separate output directories. Keep `--workers` fixed to hold
+analysis capacity constant. To measure contention within each API process,
+fix both counts and vary `--http-concurrency-limit`. It defaults to the service
+setting and accepts values of at least two.
+
+The runner
 checks that every configured API process restored a session during the run and
 writes counts by process ID to `api-processes.json`. An unplanned restart or a
 missing response invalidates the run. If k6 reports a latency threshold

@@ -1074,6 +1074,44 @@ def test_workspace_rejects_an_invalid_api_process_count(
     assert error.value.code == 2 and "Use 1-8 API processes" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("configured", [None, 4])
+def test_workspace_records_and_applies_the_request_limit_per_api_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, configured: int | None
+) -> None:
+    from regimex import plotly_assets
+    from regimex.service_settings import DEFAULT_HTTP_CONCURRENCY_LIMIT
+
+    scripts = Path(__file__).parents[1] / "scripts"
+    main = runpy.run_path(str(scripts / "load_workspace.py"))["main"]
+    out = tmp_path / "measurement"
+    argv = ["load_workspace.py", "--output", str(out), "--api-processes", "2"]
+    if configured is not None:
+        argv.extend(["--http-concurrency-limit", str(configured)])
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(plotly_assets, "plot_runtime", Mock(return_value=object()))
+    monkeypatch.setitem(main.__globals__, "installation_config", Mock(return_value={}))
+    monkeypatch.setitem(main.__globals__, "versions", Mock(return_value={}))
+    start = Mock(side_effect=RuntimeError("test installation boundary"))
+    monkeypatch.setitem(main.__globals__, "disposable_services", start)
+    with pytest.raises(RuntimeError, match="test installation boundary"):
+        main()
+    expected = DEFAULT_HTTP_CONCURRENCY_LIMIT if configured is None else configured
+    assert start.call_args.kwargs["http_concurrency_limit"] == expected
+    assert json.loads((out / "run.json").read_text())["http_concurrency_limit"] == expected
+
+
+@pytest.mark.parametrize("script", ["load_stand.py", "load_workspace.py"])
+def test_load_runners_reject_a_single_http_slot(
+    script: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scripts = Path(__file__).parents[1] / "scripts"
+    main = runpy.run_path(str(scripts / script))["main"]
+    monkeypatch.setattr(sys, "argv", [script, "--http-concurrency-limit", "1"])
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 2 and "at least 2" in capsys.readouterr().err
+
+
 def test_workspace_keeps_verified_counts_on_threshold_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

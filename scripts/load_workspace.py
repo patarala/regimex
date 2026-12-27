@@ -19,6 +19,7 @@ from load_environment import (
     ROOT,
     Environment,
     Installation,
+    add_http_concurrency_limit,
     clean_env,
     disposable_services,
     finish_with,
@@ -35,6 +36,7 @@ class WorkspacePlan(Installation):
     users: int
     workers: int
     api_processes: int
+    http_concurrency_limit: int
     reload_api: bool
     bundle_web: bool
     duration_seconds: int
@@ -329,6 +331,7 @@ def run_visits(
         out,
         config["workers"],
         api_processes=config["api_processes"],
+        http_concurrency_limit=config["http_concurrency_limit"],
         service_source=source,
     ) as (env, _, api):
         sessions = prepare_users(users, env, scratch, out)
@@ -412,6 +415,7 @@ def main() -> None:
     parser.add_argument("--users", type=int, default=100)
     parser.add_argument("--duration-seconds", type=int, default=120)
     parser.add_argument("--workers", type=int, default=2)
+    add_http_concurrency_limit(parser)
     parser.add_argument("--api-processes", type=int, default=1, help="API processes on one port")
     parser.add_argument(
         "--bundle-web", action="store_true", help="build and serve the container browser modules"
@@ -450,6 +454,7 @@ def main() -> None:
         "duration_seconds": args.duration_seconds,
         "workers": args.workers,
         "api_processes": args.api_processes,
+        "http_concurrency_limit": args.http_concurrency_limit,
         "reload_api": args.reload_api,
         "bundle_web": args.bundle_web,
         "cpu_ids": sorted(os.sched_getaffinity(0)),

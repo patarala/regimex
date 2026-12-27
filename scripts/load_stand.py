@@ -20,6 +20,7 @@ from load_environment import (
     ROOT,
     Environment,
     Installation,
+    add_http_concurrency_limit,
     clean_env,
     disposable_services,
     finish_with,
@@ -406,9 +407,7 @@ def main() -> None:
     parser.add_argument("--bundle", type=Path, default=ROOT / "release/models/tcn")
     parser.add_argument("--runtime-file", type=Path, help="inference runtime JSON for all cells")
     parser.add_argument("--output", type=Path, help="new directory (default var/load-test/run-*)")
-    parser.add_argument(
-        "--http-concurrency-limit", type=int, default=8, help="maximum active API requests"
-    )
+    add_http_concurrency_limit(parser)
     parser.add_argument(
         "--cgroup-parent",
         default=os.environ.get("REGIMEX_LOAD_CGROUP_PARENT"),
@@ -435,8 +434,6 @@ def main() -> None:
     )
     parser.add_argument("--burst-per-owner", type=int, choices=range(2, 13), default=4)
     options = parser.parse_args()
-    if options.http_concurrency_limit < 2:
-        parser.error("--http-concurrency-limit must be at least 2")
     if min(options.cpus, options.memory_mib) < 1:
         parser.error("CPU and memory limits must be positive")
     sustained_workers: list[int] = []
