@@ -2,7 +2,6 @@
 
 import tempfile
 import time
-from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -12,6 +11,7 @@ import psycopg
 from regimex.computation_worker import ChildLimits, ComputationFailure, supervise_child
 from regimex.diagnostic_contracts import DiagnosticCheck, DiagnosticReport, QueueName
 from regimex.infrastructure.object_store import ObjectCapacityError, ObjectStore
+from regimex.infrastructure.service_probes import inspect_login
 from regimex.model_registry import RegistryError, canonical_architecture_id
 from regimex.resource_limits import TimeBudgetExceeded
 from regimex.service_contracts import ModelRecord
@@ -70,54 +70,40 @@ def diagnose(settings: ServiceSettings) -> DiagnosticReport:
         checks.append(DiagnosticCheck(name=name, status=status, message=message))
 
     repository = create_database(settings)
-    connected = False
-    writable = False
-    grants: bool | None = None
-    try:
-        with psycopg.connect(
-            settings.database_dsn.get_secret_value(), connect_timeout=5
-        ) as connection:
-            connected = True
-            # Keep role and transaction settings supplied by the operator's DSN.
-            connection.execute("SET LOCAL statement_timeout = '10s'")
-            connection.execute("SET LOCAL lock_timeout = '5s'")
-            writable = connection.execute("SHOW transaction_read_only").fetchone() == ("off",)
-            if writable:
-                # The target schema may be incomplete while PostgreSQL is reachable.
-                with suppress(psycopg.Error):
-                    grants = repository.accepts_writes(connection)
+    login = inspect_login(settings.database_dsn, settings.database_schema)
+    if login.writable is not None:
         record(
             "database",
-            "passed" if writable else "failed",
+            "passed" if login.writable else "failed",
             "PostgreSQL accepts writable transactions."
-            if writable
+            if login.writable
             else "PostgreSQL is read-only. Check the primary and session settings.",
         )
-    except psycopg.Error, OSError:
+    else:
         record(
             "database",
             "failed",
             "PostgreSQL is reachable, but its transaction mode could not be verified."
-            if connected
+            if login.connected
             else "PostgreSQL is unavailable. Check the database service and credentials.",
         )
-    current_schema = connected and repository.readiness(require_writable=False)
+    current_schema = login.connected and repository.readiness(require_writable=False)
     record(
         "schema",
-        "passed" if current_schema else "failed" if connected else "skipped",
+        "passed" if current_schema else "failed" if login.connected else "skipped",
         "Migrations, queue schema and restore guard are current."
         if current_schema
         else "Apply service migrations and complete any offline restoration before serving."
-        if connected
+        if login.connected
         else "Database connectivity is required to check the schema.",
     )
-    if not current_schema or not writable:
+    if not current_schema or not login.writable:
         record(
             "intake_permissions", "skipped", "A writable database and current schema are required."
         )
-    elif grants is True:
+    elif login.intake_permissions is True:
         record("intake_permissions", "passed", "The service role can write intake records.")
-    elif grants is False:
+    elif login.intake_permissions is False:
         record(
             "intake_permissions", "failed", "Check the service role's table and sequence grants."
         )

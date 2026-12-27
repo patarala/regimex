@@ -29,6 +29,10 @@ The actions are `selection-start`, `freeze`, `open` and `evaluations`. Keep the
 same bodies and idempotency keys. Encode each identifier once. Follow the
 returned `Location` and `manifest_url` links when available.
 
+Check the role and read-only settings in the database DSN and `PGOPTIONS`.
+All service processes now preserve these [session settings](deployment.md#configuration-and-capacity).
+Run `regimex service doctor` with the intended service login before switching traffic.
+
 Use a [coordinated upgrade](deployment.md#upgrade-an-existing-deployment)
 and reload open browser tabs. Upgrade readers before allowing workers to
 write reports with renderer `analysis-html/3.16`. Existing reports remain

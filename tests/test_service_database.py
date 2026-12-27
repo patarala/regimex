@@ -1842,13 +1842,28 @@ def test_success_requires_a_matching_report_in_the_same_commit(
     assert repository.get_analysis_report(_principal(), operation_id) == report
 
 
-def test_missing_snapshot_table_fails_schema_readiness_on_a_writable_database(
-    repository: DatabaseRepository, tmp_path: Path
+@pytest.mark.parametrize(
+    "table",
+    [
+        "regimex_snapshots",
+        "regimex_tokens",
+        "regimex_sessions",
+        "regimex_worker_queues",
+        "procrastinate_workers",
+        "regimex_deployment",
+    ],
+)
+def test_missing_service_table_fails_schema_readiness_on_a_writable_database(
+    repository: DatabaseRepository, tmp_path: Path, table: str
 ) -> None:
+    from psycopg import sql
+
     from regimex.service_diagnostics import diagnose
 
     with repository.connection() as connection:
-        connection.execute("ALTER TABLE regimex_snapshots RENAME TO displaced_snapshots")
+        connection.execute(
+            sql.SQL("ALTER TABLE {} RENAME TO displaced").format(sql.Identifier(table))
+        )
     assert not repository.readiness()
     assert not repository.readiness(require_writable=False)
     checks = diagnose(
@@ -2021,6 +2036,8 @@ def test_internal_analysis_checks_pinned_model(repository: DatabaseRepository) -
 def test_readiness_checks_queue_writer_privileges(repository: DatabaseRepository) -> None:
     from psycopg import sql
 
+    from regimex.infrastructure.service_probes import accepts_writes
+
     role = sql.Identifier("readiness_" + uuid4().hex)
     with repository.connection() as connection, connection.transaction(force_rollback=True):
         connection.execute(sql.SQL("CREATE ROLE {}").format(role))
@@ -2035,7 +2052,7 @@ def test_readiness_checks_queue_writer_privileges(repository: DatabaseRepository
             ).format(role)
         )
         connection.execute(sql.SQL("SET LOCAL ROLE {}").format(role))
-        assert not repository.accepts_writes(connection)
+        assert not accepts_writes(connection, repository.schema)
 
 
 def test_readiness_reuses_the_packaged_queue_schema(

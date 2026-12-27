@@ -12,7 +12,7 @@ from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from http.client import HTTPException, HTTPResponse
 from pathlib import Path
-from typing import Annotated, Literal, cast
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -23,6 +23,7 @@ from pydantic import AwareDatetime, Field
 
 from regimex.contracts import StrictModel
 from regimex.diagnostic_contracts import QueueName, QueueStatus
+from regimex.infrastructure import service_probes
 from regimex.infrastructure.database import DatabaseRepository
 from regimex.json_input import decode_json, parse_record
 from regimex.service_bootstrap import create_database
@@ -112,16 +113,10 @@ def worker_healthy(settings: ServiceSettings, queue: QueueName) -> bool:
     try:
         identity = read_worker_identity(settings, queue)
         repository = create_database(settings)
-        if not repository.readiness():
-            return False
         with repository.connection() as connection:
-            row = connection.execute(
-                "SELECT w.last_heartbeat BETWEEN now() - %s * interval '1 second' AND now() "
-                "FROM procrastinate_workers w JOIN regimex_worker_queues q ON q.worker_id=w.id "
-                "WHERE w.id=%s AND q.queue_name=%s",
-                (settings.stale_seconds, identity.worker_id, queue),
-            ).fetchone()
-        return row is not None and row[0] is True
+            return repository.schema_ready(connection) and service_probes.recent_worker(
+                connection, queue, identity.worker_id, stale_seconds=settings.stale_seconds
+            )
     except OSError, ValueError, psycopg.Error:
         return False
 
@@ -174,13 +169,7 @@ class TrackedJobManager(JobManager):
     async def register_worker(self) -> int:
         worker_id = await super().register_worker()
         try:
-            await self.connector.execute_query_async(
-                "INSERT INTO regimex_worker_queues (worker_id,queue_name,slots) "
-                "VALUES (%(worker_id)s,%(queue)s,%(slots)s)",
-                worker_id=worker_id,
-                queue=self.queue,
-                slots=self.slots,
-            )
+            await service_probes.register_queue(self.connector, worker_id, self.queue, self.slots)
             write_worker_identity(self.settings, self.queue, worker_id)
         except BaseException as error:
             try:
@@ -207,42 +196,30 @@ def queue_status(
     """Use queue-specific heartbeats and delivery occupancy, without exposing other owners."""
     if type(stale_seconds) is not int or stale_seconds < 1:
         raise ValueError("heartbeat freshness must be a positive number of seconds")
-    checked_at = datetime.now(UTC)
     try:
-        with repository.read_connection() as connection:
-            row = connection.execute(
-                "SELECT count(*), count(*) FILTER (WHERE q.slots > "
-                "(SELECT count(*) FROM procrastinate_jobs j "
-                "WHERE j.worker_id=w.id AND j.status='doing')), now() "
-                "FROM regimex_worker_queues q JOIN procrastinate_workers w "
-                "ON q.worker_id=w.id WHERE q.queue_name=%s "
-                "AND w.last_heartbeat BETWEEN now() - %s * interval '1 second' AND now()",
-                (queue, stale_seconds),
-            ).fetchone()
-        assert row is not None
-        checked_at = cast(datetime, row[2])
-        if row[0] == 0:
+        capacity = service_probes.queue_capacity(repository, queue, stale_seconds=stale_seconds)
+        if capacity.workers == 0:
             return QueueStatus(
                 state="unavailable",
-                checked_at=checked_at,
+                checked_at=capacity.checked_at,
                 message="No worker has a recent heartbeat. "
                 "Ask an administrator to check the worker.",
             )
-        if row[1] == 0:
+        if capacity.available == 0:
             return QueueStatus(
                 state="busy",
-                checked_at=checked_at,
+                checked_at=capacity.checked_at,
                 message="All workers are busy. Queued tasks start when a worker is free.",
             )
         return QueueStatus(
             state="available",
-            checked_at=checked_at,
+            checked_at=capacity.checked_at,
             message="A worker has a recent heartbeat and a free slot.",
         )
     except OSError, ValueError, psycopg.Error:
         return QueueStatus(
             state="unknown",
-            checked_at=checked_at,
+            checked_at=datetime.now(UTC),
             message="Worker availability could not be checked. "
             "Try again or contact an administrator.",
         )

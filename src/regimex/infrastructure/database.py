@@ -27,7 +27,7 @@ from pydantic import JsonValue, TypeAdapter, ValidationError
 from regimex.access_contracts import new_access_token
 from regimex.contracts import MAX_INPUT_BYTES
 from regimex.infrastructure import model_catalog as models
-from regimex.infrastructure import read_sessions, snapshot_records
+from regimex.infrastructure import read_sessions, service_probes, snapshot_records
 from regimex.infrastructure.attempt_history import retire_progress
 from regimex.infrastructure.computed_result import ComputedResultDocument
 from regimex.infrastructure.heartbeat_connection import HeartbeatConnection
@@ -35,7 +35,7 @@ from regimex.infrastructure.history_repository import analysis_filters, analysis
 from regimex.infrastructure.history_search import search_text
 from regimex.infrastructure.maintenance import guard_migration, service_application_name
 from regimex.infrastructure.object_store import ObjectInfo
-from regimex.infrastructure.postgres_schema import SCHEMA_REVISION, has_revision, service_schema
+from regimex.infrastructure.postgres_schema import service_schema
 from regimex.infrastructure.snapshot_records import (
     SNAPSHOT_COLUMNS,
     decode_snapshot,
@@ -353,54 +353,17 @@ class DatabaseRepository:
         finally:
             engine.dispose()
 
-    def accepts_writes(self, connection: psycopg.Connection[tuple[object, ...]]) -> bool:
-        # A primary can accept writable transactions while this service login is read-only.
-        return connection.execute(
-            """SELECT current_setting('transaction_read_only')='off' AND NOT EXISTS (
-                SELECT 1 FROM (VALUES
-                    ('regimex_objects','INSERT'), ('regimex_snapshots','INSERT'),
-                    ('regimex_analyses','INSERT'), ('regimex_analyses','UPDATE'),
-                    ('regimex_operations','INSERT'), ('regimex_operations','UPDATE'),
-                    ('regimex_deliveries','INSERT'),
-                    ('regimex_storage_reservations','INSERT'),
-                    ('regimex_storage_reservations','UPDATE'),
-                    ('regimex_object_version_claims','INSERT'),
-                    ('regimex_object_version_claims','UPDATE'),
-                    ('procrastinate_jobs','INSERT'),
-                    ('procrastinate_events','INSERT')
-                ) AS intake(relation, privilege)
-                WHERE has_table_privilege(to_regclass(format('%%I.%%I', %s::text, relation)),
-                                          privilege) IS NOT TRUE
-            ) AND NOT EXISTS (
-                SELECT 1 FROM (VALUES ('procrastinate_jobs'), ('procrastinate_events')) AS q(name)
-                CROSS JOIN LATERAL (
-                    SELECT to_regclass(format('%%I.%%I', %s::text, name)) AS relation
-                ) AS target
-                WHERE relation IS NOT NULL AND has_sequence_privilege(
-                    pg_get_serial_sequence(relation::text, 'id'), 'USAGE,UPDATE') IS NOT TRUE
-            )""",
-            (self.schema, self.schema),
-        ).fetchone() == (True,)
+    def schema_ready(
+        self, connection: read_sessions.Connection, *, require_writable: bool = True
+    ) -> bool:
+        return service_probes.schema_ready(
+            connection, self.schema, self._queue_schema_sha256, require_writable=require_writable
+        )
 
     def readiness(self, *, require_model: bool = False, require_writable: bool = True) -> bool:
         try:
             with self.connection() as connection:
-                row = connection.execute(
-                    "SELECT to_regclass('alembic_version'), to_regclass('regimex_objects'), "
-                    "to_regclass('regimex_snapshots'), to_regclass('regimex_analyses'), "
-                    "to_regclass('regimex_operations'), to_regclass('regimex_deliveries'), "
-                    "to_regclass('procrastinate_jobs'), to_regclass('procrastinate_events')"
-                ).fetchone()
-                if row is None or any(value is None for value in row):
-                    return False
-                if require_writable and not self.accepts_writes(connection):
-                    return False
-                if not has_revision(connection, SCHEMA_REVISION):
-                    return False
-                queue_schema = connection.execute(
-                    "SELECT schema_sha256 FROM regimex_queue_schema WHERE singleton"
-                ).fetchone()
-                if queue_schema != (self._queue_schema_sha256,):
+                if not self.schema_ready(connection, require_writable=require_writable):
                     return False
                 if require_model:
                     models.get_model(connection, "active")
