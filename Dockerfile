@@ -5,8 +5,8 @@ USER node
 WORKDIR /home/node
 COPY --chown=node:node deploy/web/package.json deploy/web/package-lock.json ./
 RUN npm ci --include=dev --omit=optional --ignore-scripts --no-audit --no-fund
-COPY deploy/web/build.mjs ./
-COPY src/regimex/web/*.js ./web/
+COPY --chown=node:node deploy/web/build.mjs ./
+COPY --chown=node:node src/regimex/web/*.js ./web/
 RUN --network=none node build.mjs web dist
 
 FROM python-base AS locked-environment

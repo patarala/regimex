@@ -154,7 +154,10 @@ jobs:
         with:
           python-version-file: .python-version
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - run: python tests/support/compose_service_smoke.py
+      - name: Build and restore with owner-only web sources
+        run: |
+          chmod 600 deploy/web/build.mjs src/regimex/web/*.js
+          python tests/support/compose_service_smoke.py
 
   proofs:
     needs: changes
