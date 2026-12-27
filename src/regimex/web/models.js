@@ -59,6 +59,11 @@ export function createModels({session, getSelection, getBusy, getUploadReady, ge
     $("classify").disabled = changingPage || getBusy() || !session.value || !getUploadReady() || !modelsReady || !$("upload-model").value;
     $("export-file").disabled = getBusy() || getBatchLocked();
     $("try-example").disabled = $("export-file").disabled;
+    const clear = $("clear-input");
+    if (clear) {
+      clear.hidden = $("file-details").hidden;
+      clear.disabled = $("export-file").disabled;
+    }
     const unavailable = getBusy() || modelsLoading || !modelsReady;
     $("upload-model").disabled = unavailable || getBatchLocked() || $("upload-model").children.length < 2;
     $("rerun-model").disabled = unavailable || $("rerun-model").children.length < 2;

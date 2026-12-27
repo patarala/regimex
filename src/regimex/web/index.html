@@ -218,11 +218,14 @@
                   aria-describedby="file-limits"
                 />
               </label>
-              <div role="status" aria-atomic="true">
-                <div id="file-details" class="file-details" hidden>
-                  <strong id="file-name" tabindex="-1" aria-describedby="file-summary"></strong>
-                  <span id="file-summary"></span>
+              <div class="upload-selection">
+                <div role="status" aria-atomic="true">
+                  <div id="file-details" class="file-details" hidden>
+                    <strong id="file-name" tabindex="-1" aria-describedby="file-summary"></strong>
+                    <span id="file-summary"></span>
+                  </div>
                 </div>
+                <button id="clear-input" class="quiet" type="button" hidden>Clear input</button>
               </div>
               <button id="retry-validation" class="quiet" type="button" hidden>Retry validation</button>
               <div class="model-picker">

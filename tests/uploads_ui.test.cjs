@@ -46,7 +46,7 @@ test("choosing a saved experiment supersedes validation and submits its existing
   oldValidation.reply({step_count: 120, instrument_ids: ["ETH/USD"]});
   await flush();
   assert.equal(ui.get("file-name").textContent, "Before analysis");
-  assert.equal(ui.get("file-summary").textContent, "Saved experiment · run-1");
+  assert.equal(ui.get("file-summary").textContent, "Saved experiment run-1");
   ui.get("upload-model").value = "baseline-1";
   void ui.get("classify").click();
   const admission = ui.pending("/api/v1/analyses");
@@ -106,6 +106,28 @@ test("validation errors identify the rejected field with bounded readable detail
   assert.equal(ui.get("classify").disabled, true);
 });
 
+test("clearing an input cancels validation and ignores a late success", async () => {
+  const ui = await workspace();
+  await flush();
+  const picker = ui.get("export-file");
+  picker.value = "input.json";
+  void picker.emit("change", {target: {files: [batchFile("input.json")]}});
+  await flush();
+  const pending = ui.pending("/api/v1/validate");
+  await ui.get("clear-input").click();
+  assert.equal(pending.options.signal.aborted, true);
+  assert.equal(picker.value, "");
+  pending.reply({step_count: 12, instrument_ids: ["EUR/USD"]});
+  await flush();
+  assert.equal(ui.get("file-details").hidden, true);
+  assert.equal(ui.get("file-name").textContent, "");
+  assert.equal(ui.get("file-summary").textContent, "");
+  assert.equal(ui.get("clear-input").hidden, true);
+  assert.equal(ui.get("retry-validation").hidden, true);
+  assert.equal(ui.get("classify").disabled, true);
+  assert.equal(ui.calls.some(call => call.url === "/api/v1/snapshots"), false);
+});
+
 test("a validation outage can be retried with the original export", async () => {
   const ui = await workspace();
   await flush();
@@ -130,9 +152,27 @@ test("a validation outage can be retried with the original export", async () => 
   assert.equal(ui.get("file-summary").textContent, "Checking export…");
   retry.reply({run_id: "morning", step_count: 12, instrument_ids: ["EUR/USD"]});
   await flush();
-  assert.equal(ui.get("file-summary").textContent, "Ready · morning · 12 steps · EUR/USD");
+  assert.equal(ui.get("file-summary").textContent, "Ready to analyze morning\n12 steps, EUR/USD");
   assert.equal(ui.get("classify").disabled, false);
   assert.equal(ui.calls.some(call => call.url === "/api/v1/snapshots"), false);
+});
+
+test("clearing a failed upload also drops the retry that holds the file", async () => {
+  const ui = await workspace();
+  await flush();
+  void ui.get("export-file").emit("change", {target: {files: [batchFile("input.json")]}});
+  await flush();
+  ui.pending("/api/v1/validate").reply({step_count: 12, instrument_ids: ["BTC/USD"]});
+  await flush();
+  void ui.get("classify").click();
+  ui.pending("/api/v1/snapshots").reply({error: {message: "Upload interrupted."}}, 503);
+  await flush();
+  assert.equal(ui.get("retry").hidden, false);
+  await ui.get("clear-input").click();
+  assert.equal(ui.get("analysis-panel").hidden, true);
+  assert.equal(ui.get("classify").disabled, true);
+  await ui.get("retry").click();
+  assert.equal(ui.calls.filter(call => call.url === "/api/v1/snapshots").length, 1);
 });
 
 test("upload retries keep the captured model, snapshot and request identity", async () => {
@@ -147,6 +187,7 @@ test("upload retries keep the captured model, snapshot and request identity", as
   await ui.get("upload-model").emit("change");
   void ui.get("classify").click();
   assert.equal(ui.get("upload-model").disabled, true);
+  assert.equal(ui.get("clear-input").disabled, true);
   ui.get("upload-model").value = "tcn-1";
   ui.pending("/api/v1/snapshots").reply({snapshot_id: id(2000)});
   await flush();
@@ -154,6 +195,9 @@ test("upload retries keep the captured model, snapshot and request identity", as
   assert.deepEqual(JSON.parse(original.options.body), {snapshot_id: id(2000), model_version_id: "baseline-1"});
   original.reply({error: {message: "Connection lost after submission."}}, 503);
   await flush();
+  await ui.get("clear-input").click();
+  assert.equal(ui.get("analysis-panel").hidden, false);
+  assert.equal(ui.get("classify").disabled, true);
   void ui.get("retry").click();
   const repeated = ui.pending("/api/v1/analyses");
   assert.equal(repeated.options.body, original.options.body);

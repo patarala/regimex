@@ -151,6 +151,49 @@ def test_tab_order_follows_the_analysis_layout_after_resize(browser: Any) -> Non
         page.close()
 
 
+def test_drop_replaces_the_file_picker_and_clearing_releases_both(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page(viewport={"width": 320, "height": 720})
+    page.route(ORIGIN + "/**", TrainingAPI(role="user").dispatch)
+    page.route(
+        ORIGIN + "/api/v1/validate",
+        lambda route: route.fulfill(json={"step_count": 12, "instrument_ids": ["EUR/USD"]}),
+    )
+    try:
+        page.goto(ORIGIN)
+        picker = page.locator("#export-file")
+        expect(picker).to_be_enabled()
+        market = {
+            "name": "market.json",
+            "mimeType": "application/json",
+            "buffer": b'{"schema_version":"2.1"}',
+        }
+        picker.set_input_files(market)
+        expect(page.locator("#classify")).to_be_enabled()
+        assert picker.evaluate("input => input.files[0].name") == "market.json"
+        page.locator("#drop-zone").evaluate("""zone => {
+            const dataTransfer = new DataTransfer();
+            const picked = zone.querySelector("input").files[0];
+            dataTransfer.items.add(new File([picked], "W".repeat(90) + ".json"));
+            zone.dispatchEvent(new DragEvent("drop", {dataTransfer}));
+        }""")
+        expect(page.locator("#file-name")).to_have_text("W" * 90 + ".json")
+        expect(page.locator("#classify")).to_be_enabled()
+        assert picker.evaluate("input => input.files.length") == 0
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        clear = page.get_by_role("button", name="Clear input")
+        clear.click()
+        expect(picker).to_be_focused()
+        expect(page.locator("#classify")).to_be_disabled()
+        picker.set_input_files(market)
+        expect(page.locator("#file-name")).to_have_text("market.json")
+        expect(page.locator("#classify")).to_be_enabled()
+        clear.click()
+        assert picker.evaluate("input => input.files.length") == 0
+    finally:
+        page.close()
+
+
 def test_retry_validation_from_the_file_status(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     page = browser.new_page(viewport={"width": 320, "height": 720})
@@ -185,9 +228,18 @@ def test_retry_validation_from_the_file_status(browser: Any) -> None:
         checks[1].fulfill(
             json={"run_id": "morning", "step_count": 12, "instrument_ids": ["EUR/USD"]}
         )
-        expect(feedback).to_contain_text("Ready · morning")
+        expect(feedback).to_contain_text("Ready to analyze morning")
         expect(page.locator("#classify")).to_be_enabled()
         assert len(checks) == 2
+
+        clear = page.get_by_role("button", name="Clear input", exact=True)
+        expect(clear).to_be_visible()
+        clear.press("Enter")
+        expect(file).to_be_focused()
+        assert file.evaluate("picker => picker.files.length") == 0
+        expect(page.locator("#file-details")).to_be_hidden()
+        expect(page.locator("#classify")).to_be_disabled()
+        expect(clear).to_be_hidden()
     finally:
         page.close()
 
@@ -265,10 +317,16 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
         expect(chosen).to_be_focused()
         expect(chosen).to_be_in_viewport()
         expect(page.locator("#file-summary")).to_have_text(
-            "Saved experiment · morning · 12 steps · ETH/USD"
+            "Saved experiment morning\n12 steps, ETH/USD"
         )
         expect(page.locator("#upload-model option:checked")).to_have_text("Default · " + PREVIOUS)
         expect(page.locator("#upload-model")).to_have_value("active")
+        page.get_by_role("button", name="Clear input").click()
+        expect(page.locator("#classify")).to_be_disabled()
+        expect(page.locator("#upload-model")).to_have_value("active")
+        expect(chosen).to_be_hidden()
+        setup.click()
+        expect(chosen).to_be_focused()
         assert not posts
         page.get_by_role("button", name="Analyze", exact=True).click()
         title = page.get_by_role("heading", name="ETH/USD")
@@ -278,6 +336,10 @@ def test_set_up_saved_experiment_and_open_its_result(browser: Any, width: int) -
         summary = page.locator("#result-summary")
         expect(summary).to_be_visible()
         expect(summary).to_contain_text("new-default")
+        page.get_by_role("button", name="Clear input").click()
+        expect(page.locator("#classify")).to_be_disabled()
+        expect(page).to_have_url(f"{ORIGIN}/?analysis={analysis_id}")
+        expect(summary).to_be_visible()
         page.locator("#rerun-model").select_option(PREVIOUS)
         expect(summary).to_contain_text("new-default")
         expect(summary).not_to_contain_text(PREVIOUS)

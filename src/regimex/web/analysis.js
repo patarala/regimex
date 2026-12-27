@@ -118,25 +118,10 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   }
   function reset() {
     onSelectionChange();
-    clearValidation();
-    stopPolling();
-    clearReport();
-    clearCancellation();
-    clearFailure();
-    queue.reset();
-    current = snapshot = result = exportInput = retryAction = null;
-    batch.clear();
     busy = false;
-    $("export-file").value = "";
-    $("file-details").hidden = true;
-    $("analysis-panel").hidden = true;
-    $("delete-analysis").hidden = true;
-    $("result-summary").replaceChildren();
-    $("analysis-identity").textContent = "";
-    $("job-detail").textContent = "";
-    $("file-name").textContent = "";
-    $("file-summary").textContent = "";
-    models.updateActions();
+    clearInput();
+    batch.clear();
+    clearSelection();
   }
 
   function clearFailure() {
@@ -150,14 +135,21 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     $("cancel").disabled = true;
   }
 
-  function clearValidation() {
+  function clearInput(nextFiles = null) {
     validation?.abort();
     validation = null;
     validationRetry = null;
     $("retry-validation").hidden = true;
+    exportInput = snapshot = null;
+    const picker = $("export-file");
+    if (picker.files !== nextFiles) picker.value = "";
+    $("file-details").hidden = true;
+    $("file-name").textContent = "";
+    $("file-summary").textContent = "";
+    $("file-summary").classList.remove("error");
   }
 
-  function prepareInput() {
+  function prepareInput(nextFiles) {
     if (busy || batch.locked) {
       notice(batch.locked ? "Close the current batch before choosing another experiment."
         : "Wait for the current request to be accepted before choosing another experiment.", true);
@@ -168,18 +160,19 @@ export function createAnalysis({session, models, history, comparison, onStorageC
       clearSelection();
       showSetup();
     }
-    clearValidation();
-    exportInput = snapshot = null;
+    clearInput(nextFiles);
     batch.clear();
-    $("file-details").hidden = true;
     notice();
     return true;
   }
 
-  function showInput(name, details) {
+  function showInput(name, message, grid) {
+    const details = [];
+    if (grid?.step_count != null) details.push(`${grid.step_count.toLocaleString()} steps`);
+    if (grid) details.push(...grid.instrument_ids);
     $("file-summary").classList.remove("error");
     $("file-name").textContent = name;
-    $("file-summary").textContent = details.filter(Boolean).join(" · ");
+    $("file-summary").textContent = details.length ? message + "\n" + details.join(", ") : message;
     $("file-details").hidden = false;
     models.updateActions();
   }
@@ -187,11 +180,8 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   function chooseExperiment(experiment, snapshotLabel) {
     if (!prepareInput()) return;
     snapshot = experiment;
-    $("export-file").value = "";
-    showInput(experiment.display_name || experiment.run_id, ["Saved experiment",
-      experiment.display_name && experiment.run_id, snapshotLabel,
-      experiment.step_count != null && `${experiment.step_count.toLocaleString()} steps`,
-      experiment.instrument_ids.join(", ")]);
+    const label = ["Saved experiment", experiment.display_name && experiment.run_id, snapshotLabel];
+    showInput(experiment.display_name || experiment.run_id, label.filter(Boolean).join(" "), experiment);
     $("file-name").focus();
   }
 
@@ -199,7 +189,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     const request = new AbortController();
     validation = request;
     const {signal} = request;
-    showInput(name, ["Checking export…"]);
+    showInput(name, "Checking export…");
     let input;
     try {
       input = await readContents(signal);
@@ -210,11 +200,11 @@ export function createAnalysis({session, models, history, comparison, onStorageC
         throw new Error("The service did not confirm the export grid. Retry the check.");
       checkExportReceipt(input, validated, true);
       exportInput = input;
-      showInput(name, ["Ready", validated.run_id, `${validated.step_count.toLocaleString()} steps`,
-        validated.instrument_ids.join(", ")]);
+      const message = validated.run_id ? `Ready to analyze ${validated.run_id}` : "Ready to analyze";
+      showInput(name, message, validated);
     } catch (error) {
       if (signal.aborted) return;
-      showInput(name, [error.message]);
+      showInput(name, error.message);
       $("file-summary").classList.add("error");
       $("export-file").value = "";
       if (isTransientRequestError(error) && (input || readContents === readExample)) {
@@ -227,10 +217,12 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   }
 
   async function chooseFiles(files) {
-    if (!files.length || !prepareInput()) return;
-    const selected = Array.from(files);
-    if (selected.length > 1) batch.choose(selected);
-    else if (selected.length) await validateInput(selected[0].name, () => readExportInput(selected[0]));
+    if (!files.length || !prepareInput(files)) return;
+    if (files.length > 1) batch.choose(Array.from(files));
+    else {
+      const file = files[0];
+      await validateInput(file.name, () => readExportInput(file));
+    }
   }
 
   async function readExample(signal) {
@@ -240,7 +232,6 @@ export function createAnalysis({session, models, history, comparison, onStorageC
 
   async function chooseExample() {
     if (!prepareInput()) return;
-    $("export-file").value = "";
     await validateInput("Mixed market", readExample);
   }
 
@@ -523,6 +514,21 @@ export function createAnalysis({session, models, history, comparison, onStorageC
   $("export-file").addEventListener("change", (event) =>
     chooseFiles(event.target.files).catch((error) => notice(error.message, true)),
   );
+  $("clear-input")?.addEventListener("click", () => {
+    if (busy || batch.locked || $("file-details").hidden) return;
+    const pending = current?.submission;
+    if (pending?.exportInput) {
+      // Only a saved snapshot can be retried after the local file is gone.
+      if (pending.snapshotId) pending.exportInput = null;
+      else {
+        clearSelection();
+        rememberAnalysis(null);
+      }
+    }
+    clearInput();
+    models.updateActions();
+    $("export-file").focus();
+  });
   $("try-example").addEventListener("click", () =>
     chooseExample().catch(error => notice(error.message, true)),
   );
@@ -593,12 +599,14 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     clearCancellation();
     clearFailure();
     queue.reset();
-    current = result = retryAction = null;
+    current = result = null;
+    retry(null);
     $("analysis-panel").hidden = true;
     if (!$("workspace").hidden) document.title = "Analyses · Regimex";
     $("delete-analysis").hidden = true;
     $("result-summary").replaceChildren();
     $("analysis-identity").textContent = "";
+    $("job-detail").textContent = "";
     models.updateActions();
     history.markSelected();
   }
@@ -607,7 +615,7 @@ export function createAnalysis({session, models, history, comparison, onStorageC
     batch.forgetDeleted(target);
     if (target.kind === "experiment" && snapshot?.snapshot_id === target.id) {
       snapshot = null;
-      if (!exportInput) $("file-details").hidden = true;
+      if (!exportInput) clearInput();
       models.updateActions();
     }
     const affected = current && (target.kind === "analysis" ? current.id === target.id

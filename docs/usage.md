@@ -38,6 +38,9 @@ In **Training**, type `eval` while viewing a completed run to reach
    saves a single JSON file with the experiment, result and report metadata.
    Use the workspace's **Download JSON** for the [command line](cli.md#generate-and-analyze-an-experiment).
 
+Use **Clear input** to remove a file or experiment from the form. Your model
+choice, saved experiments and submitted analyses stay intact.
+
 The worker continues if you leave the page. Copy a result link from
 **Experiments** or open it in a separate tab. On a phone, **Experiments**
 above the upload form takes you to the history. Use **Back** to return to
