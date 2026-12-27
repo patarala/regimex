@@ -310,7 +310,7 @@ completion cannot be established.
 
 Use PostgreSQL 16 `pg_dump` and `pg_restore`, or the Compose `ops` image.
 Set `PGDUMP_BIN` and `PGRESTORE_BIN` or pass `--pg-dump` and `--pg-restore`
-to select the binaries. Backups require the schema revision supported by the
+to select the binaries. The source must have a single migration head matching the
 running release (currently `0022_training_recovery`).
 
 Allow up to 16 MiB of checkpoint payload in PostgreSQL for each unfinished
@@ -380,6 +380,10 @@ server time zones. For an archive without `evidence_timezone`, use the time
 zone of its source connection during restoration. A manifest with `evidence_documents: "stored"`
 checks the original JSON fields, including omitted optional fields. Restore only replaces the
 storage generation identifiers in those documents.
+
+Backup and restore compare each versioned document with its indexed columns,
+including ownership, resource identifiers and object keys. A mismatch stops the
+operation. Check the named table and column in the source database before retrying.
 
 For offline backup and restore, the overall time limit also covers S3 inventory
 requests, downloads, uploads and verification. On timeout the command stops the

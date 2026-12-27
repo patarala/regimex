@@ -28,10 +28,10 @@ from regimex.infrastructure.s3_config import S3Config
 from regimex.infrastructure.s3_object_store import S3ObjectStore
 from regimex.infrastructure.s3_recovery import RecoveryS3Transfer
 from regimex.infrastructure.s3_transfer import StagingIdentity
+from regimex.recovery_contracts import RECOVERY_TIMEOUT, check_deadline
 
 Transfer = Literal["backup", "check_empty", "restore"]
 _VERSIONS = TypeAdapter(tuple[Annotated[str, Field(min_length=1, max_length=256)], ...])
-_TIMEOUT = "Offline recovery exceeded its wall-time budget."
 
 
 class _TransferRequest(StrictModel):
@@ -46,11 +46,6 @@ class _TransferRequest(StrictModel):
     scratch: Path | None
     deadline: float
     parent_pid: int
-
-
-def check_deadline(deadline: float) -> None:
-    if time.monotonic() >= deadline:
-        raise TimeoutError(_TIMEOUT)
 
 
 def _copy(
@@ -152,7 +147,7 @@ def _run_s3(request: _TransferRequest) -> dict[str, ObjectInfo]:
                 payload, timeout=max(0, request.deadline - time.monotonic())
             )
         except subprocess.TimeoutExpired:
-            raise TimeoutError(_TIMEOUT) from None
+            raise TimeoutError(RECOVERY_TIMEOUT) from None
         finally:
             if process.returncode is None:
                 with suppress(ProcessLookupError):
@@ -160,7 +155,7 @@ def _run_s3(request: _TransferRequest) -> dict[str, ObjectInfo]:
                 process.wait()
     check_deadline(request.deadline)
     if process.returncode == -signal.SIGALRM:
-        raise TimeoutError(_TIMEOUT)
+        raise TimeoutError(RECOVERY_TIMEOUT)
     if process.returncode in _ERRORS:
         raise _ERRORS[process.returncode](output.decode())
     if process.returncode:

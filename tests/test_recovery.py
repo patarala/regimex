@@ -45,6 +45,7 @@ from test_object_store_contract import cleanup_owned_test_prefix, s3_configurati
 from regimex.application import recovery, recovery_objects
 from regimex.directions import DEFAULT_ANALYSIS_PROFILE
 from regimex.exports import ExportPayloadV2, ExportV2, seal_export
+from regimex.infrastructure import postgres_archive, recovery_database, recovery_evidence
 from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.maintenance import Connection
 from regimex.infrastructure.object_store import (
@@ -54,7 +55,13 @@ from regimex.infrastructure.object_store import (
     ObjectStore,
 )
 from regimex.infrastructure.s3_object_store import S3ObjectStore
-from regimex.recovery_contracts import BackupResult, PostgresTools, RecoveryLimits, RestoreReceipt
+from regimex.recovery_contracts import (
+    BackupResult,
+    PostgresTools,
+    RecoveryLimits,
+    RestoreReceipt,
+    check_deadline,
+)
 from regimex.service_contracts import Conflict, ServiceError
 from regimex.storage import digest, json_bytes
 
@@ -632,6 +639,28 @@ def test_recovery_preserves_integration_access_subjects_and_request_budgets(
         ).consume(restored_principal)
 
 
+@pytest.mark.parametrize(
+    ("field", "other"),
+    (("snapshot_id", str(UUID(int=4))), ("owner_id", "someone-else"), ("content_sha256", "0" * 64)),
+)
+def test_backup_rejects_snapshot_documents_that_disagree_with_the_index(
+    minimal: RecoverySource, tools: PostgresTools, tmp_path: Path, field: str, other: str
+) -> None:
+    with minimal.source.connection() as connection:
+        connection.execute(
+            """
+            UPDATE regimex_snapshots
+            SET document = jsonb_set(document, ARRAY[%s::text], to_jsonb(%s::text))
+            WHERE snapshot_id = %s
+            """,
+            (field, other, minimal.snapshot_id),
+        )
+    directory = tmp_path / "inconsistent"
+    with pytest.raises(ValueError, match="regimex_snapshots"):
+        minimal.archive(directory, tools)
+    assert not (directory / "manifest.json").exists()
+
+
 def test_backup_evidence_distinguishes_signed_zero_and_float_integer_types(
     minimal: RecoverySource,
     databases: DatabaseFactory,
@@ -915,7 +944,7 @@ def test_restore_waits_for_the_closed_guard_to_reach_disk_before_object_writes(
 ) -> None:
     target = databases(archive.schema)
     store = local(tmp_path / "target-objects")
-    first = recovery._first
+    first = recovery_database._first
     delayed = False
 
     def delayed_flush(connection: Connection, query: str) -> object:
@@ -927,15 +956,46 @@ def test_restore_waits_for_the_closed_guard_to_reach_disk_before_object_writes(
         return first(connection, query)
 
     def deadline(limit: float) -> None:
-        recovery_objects.check_deadline(0 if delayed else limit)
+        check_deadline(0 if delayed else limit)
 
-    monkeypatch.setattr(recovery, "_first", delayed_flush)
-    monkeypatch.setattr(recovery, "check_deadline", deadline)
+    monkeypatch.setattr(recovery_database, "_first", delayed_flush)
+    monkeypatch.setattr(recovery_database, "check_deadline", deadline)
     with pytest.raises(TimeoutError, match="wall-time"):
         restore(archive, target, store, tools)
     assert delayed
     store.assert_empty_store()
     target.migrate()
+    assert not target.readiness()
+
+
+def test_restore_never_opens_intake_after_an_incomplete_transfer_receipt(
+    archive: RecoveryArchive,
+    databases: DatabaseFactory,
+    tools: PostgresTools,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = databases(archive.schema)
+    store = local(tmp_path / "target-objects")
+
+    def missing_receipt(
+        operation: recovery_objects.Transfer,
+        store: ObjectStore,
+        objects: tuple[ObjectInfo, ...],
+        archive: Path,
+        *,
+        deadline: float,
+    ) -> dict[str, ObjectInfo]:
+        result = recovery_objects.transfer_objects(
+            operation, store, objects, archive, deadline=deadline
+        )
+        if operation == "restore":
+            result.popitem()
+        return result
+
+    monkeypatch.setattr(recovery, "transfer_objects", missing_receipt)
+    with pytest.raises(ValueError, match="inventory differs"):
+        restore(archive, target, store, tools)
     assert not target.readiness()
 
 
@@ -1036,10 +1096,9 @@ def test_object_transfer_checks_recovery_deadline_before_completion(
     transfer = getattr(adapter, stage)
     expired = False
     finished = False
-    original_deadline = recovery_objects.check_deadline
 
     def deadline(limit: float) -> None:
-        original_deadline(0 if expired else limit)
+        check_deadline(0 if expired else limit)
 
     def delayed(*args: object, **kwargs: object) -> ObjectInfo:
         nonlocal expired, finished
@@ -1079,15 +1138,13 @@ def test_mid_rebind_failure_rolls_back_and_cannot_be_served_or_reseeded(
 ) -> None:
     target = databases(archive.schema)
     store = local(tmp_path / "target-objects")
-    original = recovery._rewrite_document
+    original = recovery_evidence._rewrite_document
 
     def fail_after_ledger_change(
         table: str,
         document: dict[str, JsonValue],
         replacements: dict[str, ObjectInfo],
         old: dict[str, ObjectInfo],
-        *,
-        preserve_fields: bool = True,
     ) -> dict[str, JsonValue]:
         if table == "regimex_snapshots" and any(
             replacements[key].version_id != info.version_id
@@ -1095,9 +1152,9 @@ def test_mid_rebind_failure_rolls_back_and_cannot_be_served_or_reseeded(
             for key, info in old.items()
         ):
             raise ValueError("injected failure before resource visibility")
-        return original(table, document, replacements, old, preserve_fields=preserve_fields)
+        return original(table, document, replacements, old)
 
-    monkeypatch.setattr(recovery, "_rewrite_document", fail_after_ledger_change)
+    monkeypatch.setattr(recovery_evidence, "_rewrite_document", fail_after_ledger_change)
     with pytest.raises(ValueError, match="injected"):
         restore(archive, target, store, tools)
     assert not target.readiness()
@@ -1678,7 +1735,7 @@ def test_postgres_version_probe_honors_remaining_recovery_time(tmp_path: Path) -
     executable.write_text("#!/bin/sh\nsleep 2\necho 'pg_dump (PostgreSQL) 16.0'\n")
     executable.chmod(0o700)
     with pytest.raises(TimeoutError, match="wall-time"):
-        recovery._tool_version(executable, deadline=time.monotonic() + 0.1)
+        postgres_archive._tool_version(executable, deadline=time.monotonic() + 0.1)
 
 
 def test_failed_postgres_version_probe_reports_a_recovery_error(tmp_path: Path) -> None:
@@ -1688,7 +1745,7 @@ def test_failed_postgres_version_probe_reports_a_recovery_error(tmp_path: Path) 
     with pytest.raises(
         RuntimeError, match=r"^pg_restore exited with status 1 during offline recovery\.$"
     ):
-        recovery._tool_version(executable, deadline=time.monotonic() + 10)
+        postgres_archive._tool_version(executable, deadline=time.monotonic() + 10)
 
 
 def test_backup_cannot_write_archive_into_object_namespace(tmp_path: Path) -> None:
@@ -1824,7 +1881,7 @@ def test_recovery_tool_collects_writers_when_the_leader_exits(tmp_path: Path) ->
     launcher = (
         "import subprocess,sys; subprocess.Popen([sys.executable,'-c',sys.argv[1],sys.argv[2]])"
     )
-    recovery._run_tool(
+    postgres_archive._run_tool(
         [sys.executable, "-c", launcher, child_code, str(marker)],
         deadline=time.monotonic() + 5,
         output_limit=1024,
@@ -1842,7 +1899,7 @@ def test_restore_commands_with_database_connections_are_noninteractive(
 ) -> None:
     from typing import Any
 
-    real_run = recovery._run_tool
+    real_run = postgres_archive._run_tool
     tools_used: set[str] = set()
 
     def check_command(command: list[str], *args: Any, **kwargs: Any) -> None:
@@ -1851,7 +1908,7 @@ def test_restore_commands_with_database_connections_are_noninteractive(
             tools_used.add(Path(command[0]).name)
         real_run(command, *args, **kwargs)
 
-    monkeypatch.setattr(recovery, "_run_tool", check_command)
+    monkeypatch.setattr(postgres_archive, "_run_tool", check_command)
     target = databases(archive.schema)
     restore(archive, target, local(tmp_path / "noninteractive-target"), tools)
     assert tools_used == {tools.pg_dump.name, tools.pg_restore.name}
@@ -1877,7 +1934,7 @@ def test_generation_rotation_preserves_omitted_snapshot_metadata() -> None:
     _, (snapshot, *_), _ = dataset_records()
     original = snapshot.model_dump(mode="json", exclude={"instrument_ids", "step_count"})
     restored = snapshot.object.model_copy(update={"version_id": "restored-generation"})
-    rewritten = recovery._rewrite_document(
+    rewritten = recovery_evidence._rewrite_document(
         "regimex_snapshots", original, {restored.key: restored}, {restored.key: snapshot.object}
     )
     assert rewritten == {**original, "object": restored.model_dump(mode="json")}
