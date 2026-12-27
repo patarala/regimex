@@ -8,6 +8,7 @@ from support.workspace import (
     ORIGIN,
     RUN_ID,
     TrainingAPI,
+    browser_session,
 )
 
 
@@ -190,7 +191,7 @@ def test_sign_in_can_resume_training_before_the_old_request_finishes(browser: An
     api = TrainingAPI()
     page = browser.new_page()
     held: list[Any] = []
-    account = {"principal": {"owner_id": "operator", "role": "admin"}, "csrf_token": "test"}
+    account = browser_session()
     page.route(ORIGIN + "/**", api.dispatch)
     page.route(
         "**/api/v1/session",

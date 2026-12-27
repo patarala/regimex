@@ -5,7 +5,7 @@ from uuid import UUID
 
 import pytest
 from support.browser import browser as browser
-from support.workspace import ORIGIN, PREVIOUS, RUN_ID, TrainingAPI
+from support.workspace import ORIGIN, PREVIOUS, RUN_ID, TrainingAPI, browser_session
 
 
 def test_phone_model_choices_identify_architecture_and_reveal_the_pinned_version(
@@ -629,9 +629,7 @@ def test_reload_recovers_only_the_owners_original_analysis(browser: Any) -> None
     page.route(ORIGIN + "/**", api.dispatch)
     page.route(
         "**/api/v1/session*",
-        lambda r: r.fulfill(
-            json={"principal": {"owner_id": owner, "role": "user"}, "csrf_token": "test"}
-        ),
+        lambda r: r.fulfill(json=browser_session(owner, "user")),
     )
     page.route("**/api/v1/analyses", submit)
     for analysis_id in (previous, first, second):

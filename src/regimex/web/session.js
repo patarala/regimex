@@ -53,7 +53,7 @@ function watchSessionChanges(refresh) {
 export function createSession({onActivate, onReset, includeWorkspace = () => false}) {
   let value = null;
   let epoch = 0;
-  let restoreTimer;
+  let restoreTimer, expiryTimer;
   const client = createWorkspaceClient({
     getEpoch: () => epoch,
     getCsrf: () => value?.csrf_token,
@@ -83,6 +83,7 @@ export function createSession({onActivate, onReset, includeWorkspace = () => fal
   }
   function reset({restoring = false} = {}) {
     clearTimeout(restoreTimer);
+    clearTimeout(expiryTimer);
     client.reset();
     const wasSignedIn = Boolean(value);
     epoch++;
@@ -109,11 +110,33 @@ export function createSession({onActivate, onReset, includeWorkspace = () => fal
     if (wasSignedIn) heading.focus();
   }
 
+  function recheckSession() {
+    // Hide private content first. Another tab may already have signed in.
+    reset({restoring: true});
+    void start({expired: true});
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && value && Date.now() >= value.localDeadline) recheckSession();
+  });
+
   async function activate({workspace, workspace_retry_after_seconds: retryAfter, ...next}, signedIn = false) {
+    const receivedAt = Date.now();
+    next.localDeadline ??= Date.parse(next.expires_at);
+    const remaining = next.localDeadline - receivedAt;
+    if (!Number.isFinite(remaining) || remaining <= 0) {
+      reset();
+      notice("Your session has expired. Sign in to continue.");
+      return;
+    }
     clearTimeout(restoreTimer);
+    clearTimeout(expiryTimer);
     client.reset();
     epoch++;
     value = next;
+    // The timer also fires when the wall clock has been moved back.
+    expiryTimer = setTimeout(() => {
+      if (value === next) recheckSession();
+    }, Math.min(remaining, 2147483647));
     $("token").value = "";
     $("owner").textContent = $("owner").title = next.principal.owner_id;
     $("login-panel").hidden = true;
@@ -122,7 +145,6 @@ export function createSession({onActivate, onReset, includeWorkspace = () => fal
     $("logout").disabled = false;
     $("logout").hidden = false;
     notice();
-    const receivedAt = Date.now();
     const retryAt = Number.isSafeInteger(retryAfter) && retryAfter > 0 ? receivedAt + retryAfter * 1000 : 0;
     await onActivate(signedIn, workspace === undefined ? undefined : {workspace, receivedAt, retryAt});
   }
@@ -190,7 +212,7 @@ export function createSession({onActivate, onReset, includeWorkspace = () => fal
     window.history.replaceState(null, "", new URL("/", location.href));
     notice();
   });
-  async function start(backoff = createBackoff(1000), retriedSession = false) {
+  async function start({backoff = createBackoff(1000), retriedSession = false, expired = false} = {}) {
     clearTimeout(restoreTimer);
     const workspace = epoch;
     let next;
@@ -203,11 +225,16 @@ export function createSession({onActivate, onReset, includeWorkspace = () => fal
         notice(error.status === 503 || error.status === 429
           ? automaticRetryMessage(error) : "Reconnecting to the service…");
         const checkedInvalid = retriedSession || Boolean(error.invalidSession);
-        restoreTimer = setTimeout(() => void start(backoff, checkedInvalid), backoff.next(error));
+        restoreTimer = setTimeout(() => {
+          void start({backoff, retriedSession: checkedInvalid, expired});
+        }, backoff.next(error));
         return;
       }
       reset();
-      if (error.status === 401) notice();
+      if (error.status === 401 && expired) {
+        notice("Your session has expired. Sign in to continue.");
+        $("login-title").focus();
+      } else if (error.status === 401) notice();
       else notice(error.message, true);
       return;
     } finally {

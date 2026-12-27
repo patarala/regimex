@@ -11,6 +11,11 @@ it under **Sign in**. The operator chooses the owner and role with
 [`service token-create`](deployment.md#start-the-service). Give each person a
 distinct owner ID so their experiments and analysis histories stay separate.
 
+A browser session lasts 30 minutes by default. Activity does not extend it.
+At expiry, open tabs hide the workspace and check for a new session. Signing
+out affects all tabs sharing the cookie. Jobs already submitted keep running.
+Sign in with the same owner to see them again.
+
 When using Regimex from a simulator, sign in to the simulator. Its backend
 checks access to the run before each request and keeps the connection key.
 Regimex associates the simulator user with an internal owner on first use.

@@ -5,8 +5,48 @@ from typing import Any
 import pytest
 from support.browser import allow_late_response
 from support.browser import browser as browser
-from support.workspace import BUNDLE, ORIGIN, LiveWorkspace, TrainingAPI
+from support.workspace import BUNDLE, ORIGIN, LiveWorkspace, TrainingAPI, browser_session
 from support.workspace import live_workspace as live_workspace
+
+
+def test_idle_workspace_expires_even_if_the_browser_clock_is_wrong(browser: Any) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    page = browser.new_page()
+    api = TrainingAPI()
+    checks = 0
+
+    def session(route: Any) -> None:
+        nonlocal checks
+        checks += 1
+        if checks > 1:
+            route.fulfill(status=401, json={})
+            return
+        route.fulfill(
+            headers={"Date": "Wed, 01 Jan 2025 00:00:00 GMT"},
+            json={
+                "principal": {"owner_id": "operator", "role": "admin"},
+                "csrf_token": "test",
+                "expires_at": "2025-01-01T00:01:00Z",
+            },
+        )
+
+    page.route(ORIGIN + "/**", api.dispatch)
+    page.route("**/api/v1/session*", session)
+    try:
+        page.clock.install()
+        page.goto(ORIGIN)
+        expect(page.locator("#owner")).to_have_text("operator")
+        expect(page.locator("#workspace")).to_be_visible()
+        page.clock.fast_forward(30_000)
+        expect(page.locator("#workspace")).to_be_visible()
+        assert checks == 1
+        page.clock.fast_forward(31_000)
+        expect(page.locator("#login-panel")).to_be_visible()
+        expect(page.locator("#owner")).to_have_text("")
+        expect(page.locator("#workspace")).to_be_hidden()
+        assert checks == 2
+    finally:
+        page.close()
 
 
 def test_navigating_empty_sections_keeps_filters_on_their_own_pages(browser: Any) -> None:
@@ -47,9 +87,7 @@ def test_workspace_navigation_identifies_the_current_page(
     owner = "desk-" + "a" * 123
     page.route(
         "**/api/v1/session",
-        lambda route: route.fulfill(
-            json={"principal": {"owner_id": owner, "role": "admin"}, "csrf_token": "test"}
-        ),
+        lambda route: route.fulfill(json=browser_session(owner)),
     )
     nav = page.get_by_role("navigation", name="Workspace")
 
@@ -347,9 +385,7 @@ def test_switching_sections_remembers_the_open_training_run_and_clears_it_on_log
         lambda r: (
             r.fulfill(status=204)
             if r.request.method == "DELETE"
-            else r.fulfill(
-                json={"principal": {"owner_id": "operator", "role": "admin"}, "csrf_token": "test"}
-            )
+            else r.fulfill(json=browser_session())
         ),
     )
     try:
@@ -392,9 +428,7 @@ def test_missing_session_confirmation_rechecks_without_repeating_the_change(
                 route.abort()
             return
         if signed_in:
-            route.fulfill(
-                json={"principal": {"owner_id": "operator", "role": "user"}, "csrf_token": "test"}
-            )
+            route.fulfill(json=browser_session(role="user"))
         else:
             route.fulfill(status=401, json={})
 
@@ -434,9 +468,7 @@ def test_session_changes_reach_another_tab_when_storage_is_full(browser: Any) ->
             signed_in = False
             route.fulfill(status=204)
         elif signed_in:
-            route.fulfill(
-                json={"principal": {"owner_id": "operator", "role": "user"}, "csrf_token": "test"}
-            )
+            route.fulfill(json=browser_session(role="user"))
         else:
             route.fulfill(status=401, json={})
 
@@ -473,9 +505,7 @@ def test_session_check_hides_both_the_previous_account_and_sign_in(browser: Any)
         expect(page.locator("#workspace")).to_be_hidden()
         expect(page.locator("#owner")).to_have_text("")
         expect(page.locator("#login-panel")).to_be_hidden()
-        pending[0].fulfill(
-            json={"principal": {"owner_id": "new-owner", "role": "user"}, "csrf_token": "new"}
-        )
+        pending[0].fulfill(json=browser_session("new-owner", "user", csrf_token="new"))
         expect(page.locator("#owner")).to_have_text("new-owner")
         expect(page.locator("#workspace")).to_be_visible()
     finally:
@@ -569,9 +599,7 @@ def test_sign_in_again_while_the_previous_workspace_is_still_opening(browser: An
             route.fulfill(status=401, json={})
 
     def accept(route: Any, owner: str) -> None:
-        route.fulfill(
-            json={"principal": {"owner_id": owner, "role": "admin"}, "csrf_token": "test"}
-        )
+        route.fulfill(json=browser_session(owner))
 
     page.route("**/api/v1/session", session)
     page.route("**/api/v1/admin/integrations?*", lambda route: connection_reads.append(route))

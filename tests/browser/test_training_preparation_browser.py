@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 from support.browser import browser as browser
 from support.tcp_server import tcp_server
-from support.workspace import ORIGIN, TrainingAPI
+from support.workspace import ORIGIN, TrainingAPI, browser_session
 from test_admin_api import AdministrativeAPI
 from test_admin_api import administrative_api as administrative_api
 
@@ -630,7 +630,6 @@ def test_saved_preparations_clear_between_admin_sessions(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     page = browser.new_page()
     principal = {"owner_id": "first", "role": "admin"}
-    account = {"principal": principal, "csrf_token": "test"}
     held: list[Any] = []
     saved = {
         "workspace_url": f"/training/new?preparation={UUID(int=7)}",
@@ -641,7 +640,9 @@ def test_saved_preparations_clear_between_admin_sessions(browser: Any) -> None:
     page.route(
         "**/api/v1/session",
         lambda r: (
-            r.fulfill(status=204) if r.request.method == "DELETE" else r.fulfill(json=account)
+            r.fulfill(status=204)
+            if r.request.method == "DELETE"
+            else r.fulfill(json=browser_session(principal["owner_id"]))
         ),
     )
     page.route(

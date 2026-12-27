@@ -141,6 +141,12 @@ into the workspace sign-in form.
 )
 ```
 
+Configure browser access on the API with `REGIMEX_SESSION_TTL_SECONDS`
+(default `1800`, range `60`–`28800`) and `REGIMEX_MAX_SESSIONS_PER_TOKEN`
+(default `8`, range `1`–`32`). A session ends no later than its parent
+token. At the session limit, sign out in another browser or wait for a
+session to expire.
+
 The installation starts with an empty model registry. An administrator can
 [train and publish a model](training.md) in the workspace or
 [register a verified local bundle](cli.md#choose-where-training-runs). For an

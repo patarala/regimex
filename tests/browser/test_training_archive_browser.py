@@ -7,7 +7,7 @@ from uuid import UUID
 import pytest
 from support.browser import allow_late_response
 from support.browser import browser as browser
-from support.workspace import ORIGIN, RUN_ID, TrainingAPI, completed_run
+from support.workspace import ORIGIN, RUN_ID, TrainingAPI, browser_session, completed_run
 
 
 def test_archive_and_restore_a_published_run_without_losing_its_details(browser: Any) -> None:
@@ -102,13 +102,7 @@ def test_new_session_can_archive_while_previous_session_awaits_confirmation(brow
     page.route(
         "**/api/v1/session",
         lambda route: route.fulfill(
-            json={
-                "principal": {
-                    "owner_id": "second" if route.request.method == "POST" else "first",
-                    "role": "admin",
-                },
-                "csrf_token": "test",
-            }
+            json=browser_session("second" if route.request.method == "POST" else "first")
         ),
     )
     patches: list[Any] = []

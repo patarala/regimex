@@ -134,6 +134,89 @@ test("a busy or expired session never triggers a parallel fallback", async () =>
   }
 });
 
+test("an idle tab clears private data before checking for a replacement session", async () => {
+  const ui = await workspace(1, {holdSession: true});
+  ui.pending(initialSession).reply({...session, workspace: ui.firstPage()});
+  await flush();
+  ui.assertOnlySessionDeadline();
+  assert.equal(ui.get("owner").textContent, "test-owner");
+  ui.document.hidden = true;
+  await ui.document.emit("visibilitychange");
+  ui.state.now = Date.parse(session.expires_at) + 1;
+  ui.document.hidden = false;
+  await ui.document.emit("visibilitychange");
+  assert.equal(ui.get("owner").textContent, "");
+  assert.equal(ui.get("workspace").hidden, true);
+  assert.equal(ui.get("login-panel").hidden, true);
+  assert.deepEqual(ui.rows(), []);
+  assert.equal(ui.timers.size, 0);
+  ui.pending(initialSession).reply({}, 401);
+  await flush();
+  assert.equal(ui.get("login-panel").hidden, false);
+  assert.match(ui.get("notice").textContent, /session has expired/);
+  assert.ok(ui.calls.every(call => call.options.method === "GET"));
+});
+
+test("moving the device clock back cannot extend an idle session", async () => {
+  const ui = await workspace(1, {holdSession: true});
+  ui.pending(initialSession).reply({...session, workspace: ui.firstPage()});
+  await flush();
+  const [expires] = ui.timers.values();
+  ui.state.now -= 8 * 60 * 60 * 1000;
+  expires();
+  assert.equal(ui.get("workspace").hidden, true);
+  assert.equal(ui.get("owner").textContent, "");
+  const renewal = ui.pending(initialSession);
+  renewal.reply({...session, principal: {owner_id: "new", role: "user"}, workspace: ui.firstPage()});
+  await flush();
+  assert.equal(ui.get("owner").textContent, "new");
+});
+
+test("a superseded expiry timer cannot remove the next account or its timer", async () => {
+  const ui = await workspace(1, {holdSession: true});
+  ui.pending(initialSession).reply({...session, workspace: ui.firstPage(),
+    expires_at: "2026-01-01T00:01:30Z"});
+  await flush();
+  const [first] = ui.timers.values();
+  assert.equal(first.delay, 60000);
+  await ui.window.emit("storage", {key: "regimex.session-change"});
+  ui.pending(initialSession).reply({...session, principal: {owner_id: "new", role: "user"},
+    workspace: ui.firstPage()});
+  await flush();
+  ui.state.now += first.delay;
+  first();
+  assert.equal(ui.get("owner").textContent, "new");
+  ui.assertOnlySessionDeadline();
+  assert.equal(ui.calls.length, 2);
+});
+
+test("an invalid expiry never opens the workspace, even if the rest of the session is valid", async () => {
+  for (const expires_at of [undefined, "unknown", "2026-01-01T00:00:00Z"]) {
+    const ui = await workspace(1, {holdSession: true});
+    ui.pending(initialSession).reply({...session, expires_at, workspace: ui.firstPage()});
+    await flush();
+    assert.equal(ui.get("workspace").hidden, true);
+    assert.equal(ui.get("owner").textContent, "");
+    assert.equal(ui.calls.length, 1);
+    assert.equal(ui.timers.size, 1);
+    assert.equal(ui.timers.values().next().value.delay, 1000);
+  }
+});
+
+test("an HTTP-date retry uses the service clock, including on a skewed device", async () => {
+  const ui = await workspace(1, {holdSession: true});
+  ui.pending(initialSession).reply({}, 503, {
+    date: "Wed, 01 Jan 2025 00:00:00 GMT",
+    "retry-after": "Wed, 01 Jan 2025 00:00:19 GMT",
+  });
+  await flush();
+  const [retry] = ui.timers.values();
+  assert.equal(retry.delay, 19000);
+  ui.state.now += retry.delay;
+  retry();
+  assert.equal(ui.calls.length, 2);
+});
+
 test("a late session response cannot replace another tab's account or history", async () => {
   const ui = await workspace(1, {holdSession: true});
   const old = ui.pending(initialSession);

@@ -6,6 +6,25 @@ const readTimeout = 60_000;
 const writeTimeout = 120_000;
 const isSession = path => path === "/api/v1/session" || path.startsWith("/api/v1/session?");
 
+function serverNow(response) {
+  const sent = Date.parse(response.headers?.get("date"));
+  return Number.isFinite(sent) ? sent : Date.now();
+}
+
+function sessionView(value, response) {
+  const expires = typeof value?.expires_at === "string" ? Date.parse(value.expires_at) : NaN;
+  const remaining = expires - serverNow(response);
+  if (typeof value?.principal?.owner_id !== "string" || !value.principal.owner_id.trim() ||
+      !["admin", "user"].includes(value.principal.role) ||
+      typeof value.csrf_token !== "string" || !value.csrf_token.trim() ||
+      !Number.isFinite(remaining) || remaining <= 0) {
+    const error = new Error("The service returned an incomplete session. Sign in again.");
+    error.invalidSession = true;
+    throw error;
+  }
+  return {...value, localDeadline: Date.now() + remaining};
+}
+
 function timeoutError(method = "GET") {
   return new Error(["GET", "HEAD"].includes(method)
     ? "The service took too long to respond. Try again."
@@ -97,7 +116,7 @@ export function createWorkspaceClient({getEpoch, getCsrf, expire}) {
       if (response.status === 503 || response.status === 429) {
         const after = response.headers?.get("retry-after")?.trim();
         if (after) {
-          const wait = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
+          const wait = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - serverNow(response);
           if (Number.isFinite(wait) && wait > 0) {
             if (method === "GET") throw delayRead(path, error, wait);
             throw retryError(error, Math.min(wait, 2147483647));
@@ -136,14 +155,7 @@ export function createWorkspaceClient({getEpoch, getCsrf, expire}) {
       if (path === "/api/v1/analyses" && !uuid.test(value?.analysis_id))
         throw new Error("The service did not confirm the analysis.");
     }
-    if (isSession(path) && (typeof value?.principal?.owner_id !== "string" ||
-        !value.principal.owner_id.trim() || !["admin", "user"].includes(value.principal.role) ||
-        typeof value.csrf_token !== "string" || !value.csrf_token.trim())) {
-      const error = new Error("The service returned an incomplete session. Sign in again.");
-      error.invalidSession = true;
-      throw error;
-    }
-    return value;
+    return isSession(path) ? sessionView(value, response) : value;
   }
 
   return {request, json, delayRead, reset: () => delayedReads.clear()};

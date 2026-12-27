@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 from support.browser import browser as browser
-from support.workspace import ORIGIN, RUN_ID, TrainingAPI
+from support.workspace import ORIGIN, RUN_ID, TrainingAPI, browser_session
 
 
 def luminance(rgb: list[int]) -> float:
@@ -90,9 +90,7 @@ def test_theme_follows_os_or_saved_choice_across_sessions(browser: Any, width: i
             signed_in = False
             route.fulfill(status=204)
         elif signed_in:
-            route.fulfill(
-                json={"principal": {"owner_id": "operator", "role": "admin"}, "csrf_token": "test"}
-            )
+            route.fulfill(json=browser_session())
         else:
             route.fulfill(status=401, json={})
 

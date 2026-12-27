@@ -9,7 +9,11 @@ const vm = require("node:vm");
 const root = path.resolve(__dirname, "../..");
 const markup = fs.readFileSync(path.join(root, "src/regimex/web/index.html"), "utf8");
 const initialSession = "/api/v1/session?include=workspace";
-const session = {principal: {owner_id: "test-owner", role: "user"}, csrf_token: "test-csrf"};
+const session = {
+  principal: {owner_id: "test-owner", role: "user"},
+  csrf_token: "test-csrf",
+  expires_at: "2026-01-01T04:00:30Z",
+};
 const id = (number) => `00000000-0000-0000-0000-${String(number).padStart(12, "0")}`;
 const flush = async () => { for (let i = 0; i < 4; i++) await new Promise(setImmediate); };
 
@@ -166,7 +170,15 @@ async function workspace(count = 45, {href = "http://localhost/", holdWorkspace 
     window: Object.assign(window, {history, sessionStorage}), location, URL, URLSearchParams, AbortController, AbortSignal: abortSignal, TextDecoder, console,
     Date: class extends Date { static now() { return state.now; } },
     crypto: require("node:crypto"),
-    setTimeout: (callback, delay) => { callback.delay = delay; timers.set(++timerId, callback); return timerId; },
+    setTimeout: (callback, delay) => {
+      const id = ++timerId;
+      const run = () => {
+        timers.delete(id);
+        return callback();
+      };
+      timers.set(id, Object.assign(run, {delay, at: state.now + delay}));
+      return id;
+    },
     clearTimeout: (number) => timers.delete(number),
     fetch: (url, options) => {
       let resolve;
@@ -207,7 +219,13 @@ async function workspace(count = 45, {href = "http://localhost/", holdWorkspace 
   };
   await loadWorkspace(context);
   return {
-    get, calls, state, location, window, document: context.document, timers, items, models, groups, firstPage,
+    get, calls, state, location, window, document: context.document, items, models, groups, firstPage,
+    get timers() {
+      return new Map([...timers].sort((a, b) => a[1].at - b[1].at));
+    },
+    assertOnlySessionDeadline() {
+      assert.deepEqual([...timers.values()].map(callback => callback.at), [Date.parse(session.expires_at)]);
+    },
     select: (index) => get("history-list").children[index].children[0].click(),
     pending: (url) => {
       const call = calls.find((item) => item.url === url && !item.settled);

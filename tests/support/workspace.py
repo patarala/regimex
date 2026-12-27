@@ -46,6 +46,16 @@ SPEC = {
 }
 
 
+def browser_session(
+    owner_id: str = "operator", role: str = "admin", *, csrf_token: str = "test"
+) -> dict[str, object]:
+    return {
+        "principal": {"owner_id": owner_id, "role": role},
+        "csrf_token": csrf_token,
+        "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+    }
+
+
 def pause_workspace_clock(page: Any) -> None:
     """Freeze browser timers before navigation so HTTP and assertions can finish between polls."""
     page.clock.install()
@@ -184,10 +194,7 @@ class TrainingAPI:
 
     def read(self, path: str, query: str) -> object:
         if path == "session":
-            session: dict[str, object] = {
-                "principal": {"owner_id": "operator", "role": self.role},
-                "csrf_token": "test",
-            }
+            session = browser_session(role=self.role)
             if parse_qs(query).get("include") == ["workspace"]:
                 session["workspace"] = self.read("workspace", "")
             return session

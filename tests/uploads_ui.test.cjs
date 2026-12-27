@@ -374,7 +374,7 @@ test("unknown batch statuses keep their slots and allow a read-only retry", asyn
     assert.doesNotMatch(row.children[1].textContent, /automatically/);
   }
   assert.match(ui.get("batch-status").textContent, /0 of 3 finished/);
-  assert.equal(ui.timers.size, 0);
+  ui.assertOnlySessionDeadline();
   void first.children[3].click();
   await flush();
   assert.equal(ui.calls.filter(call => call.url === "/api/v1/analyses").length, 2);
@@ -416,7 +416,7 @@ test("a batch recovers from failed status reads and submits remaining work while
   void ui.timers.values().next().value();
   await flush();
   await acceptBatchFile(ui, 3);
-  assert.equal(ui.timers.size, 0);
+  ui.assertOnlySessionDeadline();
   assert.equal(ui.calls.some(call => !call.settled && call.url === path(3)), false);
   ui.document.hidden = false;
   await ui.document.emit("visibilitychange");
@@ -478,7 +478,7 @@ test("batch resumes an ambiguous admission with its original key, then waits for
   const first = ui.pending("/api/v1/analyses");
   first.reply({error: {message: "Unavailable"}}, 503);
   await flush();
-  assert.equal(ui.timers.size, 0);
+  ui.assertOnlySessionDeadline();
   assert.equal(ui.get("batch-resume").hidden, false);
   void ui.get("batch-resume").click();
   const retried = ui.pending("/api/v1/analyses");

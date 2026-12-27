@@ -60,7 +60,7 @@ test("status reads back off until the next successful response and stop on a per
   void recovery();
   ui.pending(path).reply({error: {message: "Analysis not found"}}, 404);
   await flush();
-  assert.equal(ui.timers.size, 0);
+  ui.assertOnlySessionDeadline();
   assert.equal(ui.get("analysis-panel").hidden, true);
   assert.equal(ui.get("cancel").hidden, true);
   assert.equal(ui.get("rerun-controls").hidden, true);
@@ -88,8 +88,9 @@ test("hiding the document suspends status reads and ignores an earlier response 
   assert.equal(ui.get("job-state").textContent, "Cancelled");
   const historyReads = () => ui.calls.filter(call => call.url.startsWith("/api/v1/experiments?")).length;
   const before = historyReads();
-  assert.equal(ui.timers.size, 1);
+  assert.equal(ui.timers.size, 2);
   ui.timers.values().next().value();
+  ui.assertOnlySessionDeadline();
   await flush();
   assert.equal(historyReads(), before + 1);
   assert.equal(ui.calls.filter(call => call.url === path).length, 2);
@@ -326,7 +327,7 @@ test("failed analyses show a reason and next action without offering an exhauste
   assert.match(ui.get("analysis-identity").textContent, /infrastructure_failure.*3\/3/);
   assert.equal(ui.get("retry").hidden, true);
   assert.equal(ui.get("cancel").hidden, true);
-  assert.equal(ui.timers.size, 0);
+  ui.assertOnlySessionDeadline();
   void ui.select(1);
   assert.equal(ui.get("job-guidance").hidden, true);
   assert.equal(ui.get("job-guidance").textContent, "");

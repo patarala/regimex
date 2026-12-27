@@ -14,6 +14,7 @@ from support.workspace import (
     RUN_ID,
     TRAINING_POLL_MS,
     TrainingAPI,
+    browser_session,
     completed_run,
     pause_workspace_clock,
 )
@@ -149,10 +150,7 @@ def test_slow_training_metrics_cannot_follow_a_change_of_run_or_account(
                 page.route(
                     "**/api/v1/session*",
                     lambda route: route.fulfill(
-                        json={
-                            "principal": {"owner_id": "new-owner", "role": "admin"},
-                            "csrf_token": "new",
-                        }
+                        json=browser_session("new-owner", csrf_token="new")
                     ),
                 )
                 page.evaluate("""window.dispatchEvent(new StorageEvent("storage", {
