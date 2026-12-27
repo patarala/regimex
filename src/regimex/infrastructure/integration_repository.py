@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, cast
 from uuid import UUID, uuid4
 
 import psycopg
+from psycopg.rows import class_row, kwargs_row
 from pydantic import SecretStr
 
 from regimex.access_contracts import (
@@ -30,7 +31,6 @@ from regimex.service_contracts import (
     Forbidden,
     NotFound,
     Principal,
-    Role,
     Unauthorized,
 )
 
@@ -38,55 +38,48 @@ if TYPE_CHECKING:
     from regimex.infrastructure.database import DatabaseRepository
 
 Connection = psycopg.Connection[tuple[object, ...]]
-_INTEGRATION_FIELDS = (
-    "integration_id,owner_id,source_namespace,display_name,enabled,revision,created_at,updated_at"
-)
-_KEY_FIELDS = "token_id,integration_id,name,scopes,created_at,expires_at,last_used_at,revoked_at"
-_EVENT_FIELDS = (
-    "event_id,integration_id,created_at,actor_owner_id,actor_token_id,action,target_token_id,"
-    "enabled,display_name"
-)
+_INTEGRATION_FIELDS = """
+    integration_id, owner_id, source_namespace, display_name,
+    enabled, revision, created_at, updated_at
+"""
+_KEY_FIELDS = """
+    token_id, integration_id, name, scopes, created_at, expires_at, last_used_at, revoked_at
+"""
 MAX_ACTIVE_KEYS = 32
 MAX_ACCESS_EVENTS = 10_000
 
 
-def _integration(row: tuple[object, ...]) -> IntegrationView:
-    return IntegrationView.model_validate(
-        dict(zip(_INTEGRATION_FIELDS.split(","), row, strict=True))
-    )
+def _key(*, scopes: list[IntegrationScope], **fields: object) -> IntegrationKeyView:
+    return IntegrationKeyView.model_validate({**fields, "scopes": tuple(scopes)})
 
 
-def _key(row: tuple[object, ...]) -> IntegrationKeyView:
-    values = dict(zip(_KEY_FIELDS.split(","), row, strict=True))
-    values["scopes"] = tuple(cast(list[str], values["scopes"]))
-    return IntegrationKeyView.model_validate(values)
+def _principal(*, scopes: list[IntegrationScope], **fields: object) -> Principal:
+    return Principal.model_validate({**fields, "integration_scopes": tuple(scopes)})
 
 
 def _active_token(
-    connection: Connection, clause: str, value: str | UUID, *, lock: bool = False
+    connection: Connection, token_id_or_digest: UUID | str, *, lock: bool = False
 ) -> Principal:
-    # Callers select one of the two fixed predicates; no caller-supplied SQL enters here.
-    if clause not in {"t.token_sha256=%s", "t.token_id=%s"}:
-        raise ValueError("Unsupported credential lookup.")
-    row = connection.execute(
-        "SELECT t.token_id,t.owner_id,t.role,t.source_namespace,t.integration_id,t.scopes "
-        "FROM regimex_tokens t LEFT JOIN regimex_integrations i "
-        "ON t.integration_id=i.integration_id WHERE " + clause + " AND t.revoked_at IS NULL "
-        "AND (t.expires_at IS NULL OR t.expires_at>clock_timestamp()) "
-        "AND (t.role<>'integration' OR (i.enabled AND i.owner_id=t.owner_id "
-        "AND i.source_namespace=t.source_namespace))" + (" FOR SHARE OF t" if lock else ""),
-        (value,),
-    ).fetchone()
-    if row is None:
+    identity = "t.token_id" if isinstance(token_id_or_digest, UUID) else "t.token_sha256"
+    lock_clause = "FOR SHARE OF t" if lock else ""
+    with connection.cursor(row_factory=kwargs_row(_principal)) as cursor:
+        principal = cursor.execute(
+            f"""
+            SELECT t.token_id, t.owner_id, t.role, t.source_namespace, t.integration_id, t.scopes
+            FROM regimex_tokens t
+            LEFT JOIN regimex_integrations i ON t.integration_id = i.integration_id
+            WHERE {identity} = %s AND t.revoked_at IS NULL
+              AND (t.expires_at IS NULL OR t.expires_at > clock_timestamp())
+              AND (t.role <> 'integration' OR (
+                  i.enabled AND i.owner_id = t.owner_id AND i.source_namespace = t.source_namespace
+              ))
+            {lock_clause}
+            """,
+            (token_id_or_digest,),
+        ).fetchone()
+    if principal is None:
         raise Unauthorized()
-    return Principal(
-        token_id=cast(UUID, row[0]),
-        owner_id=cast(str, row[1]),
-        role=cast(Role, row[2]),
-        source_namespace=cast(str | None, row[3]),
-        integration_id=cast(UUID | None, row[4]),
-        integration_scopes=tuple(cast(list[IntegrationScope], row[5])),
-    )
+    return principal
 
 
 def authenticate_token(
@@ -95,9 +88,7 @@ def authenticate_token(
     """Resolve the current token and integration state in the caller's transaction."""
     if not valid_access_token_format(raw_token):
         raise Unauthorized()
-    principal = _active_token(
-        connection, "t.token_sha256=%s", hashlib.sha256(raw_token.encode("ascii")).hexdigest()
-    )
+    principal = _active_token(connection, hashlib.sha256(raw_token.encode("ascii")).hexdigest())
     if principal.role == "integration" and (touch or lock):
         connection.execute(
             "SELECT integration_id FROM regimex_integrations WHERE integration_id=%s FOR SHARE",
@@ -113,15 +104,19 @@ def authenticate_token(
         )
     if lock or (principal.role == "integration" and touch):
         # Session issuance must serialize the parent token's session-count check.
+        lock_clause = "FOR UPDATE" if lock else "FOR SHARE"
         row = connection.execute(
-            "SELECT token_id FROM regimex_tokens WHERE token_id=%s "
-            "AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>clock_timestamp()) "
-            + ("FOR UPDATE" if lock else "FOR SHARE"),
+            f"""
+            SELECT token_id FROM regimex_tokens
+            WHERE token_id = %s AND revoked_at IS NULL
+              AND (expires_at IS NULL OR expires_at > clock_timestamp())
+            {lock_clause}
+            """,
             (principal.token_id,),
         ).fetchone()
         if row is None:
             raise Unauthorized()
-        principal = _active_token(connection, "t.token_id=%s", principal.token_id)
+        principal = _active_token(connection, principal.token_id)
     return principal
 
 
@@ -129,7 +124,7 @@ def require_integration(
     connection: Connection, principal: Principal, scopes: tuple[IntegrationScope, ...] = ()
 ) -> None:
     """Recheck delegated permissions while intake holds its integration lock."""
-    current = _active_token(connection, "t.token_id=%s", principal.token_id)
+    current = _active_token(connection, principal.token_id)
     if (
         principal.role != "integration"
         or current.role != "integration"
@@ -157,22 +152,26 @@ def require_integration(
 def _admin(connection: Connection, actor: Principal, *, lock: bool = False) -> None:
     if actor.role != "admin":
         raise Forbidden()
-    current = _active_token(connection, "t.token_id=%s", actor.token_id, lock=lock)
+    current = _active_token(connection, actor.token_id, lock=lock)
     if current.role != "admin" or current.owner_id != actor.owner_id:
         raise Forbidden()
 
 
 def _get(connection: Connection, integration_id: UUID, *, lock: bool = False) -> IntegrationView:
-    row = connection.execute(
-        "SELECT "
-        + _INTEGRATION_FIELDS
-        + " FROM regimex_integrations WHERE integration_id=%s"
-        + (" FOR UPDATE" if lock else ""),
-        (integration_id,),
-    ).fetchone()
-    if row is None:
+    lock_clause = "FOR UPDATE" if lock else ""
+    with connection.cursor(row_factory=class_row(IntegrationView)) as cursor:
+        integration = cursor.execute(
+            f"""
+            SELECT {_INTEGRATION_FIELDS}
+            FROM regimex_integrations
+            WHERE integration_id = %s
+            {lock_clause}
+            """,
+            (integration_id,),
+        ).fetchone()
+    if integration is None:
         raise NotFound("Integration was not found.")
-    return _integration(row)
+    return integration
 
 
 def _event(
@@ -228,47 +227,56 @@ def _issue_key(
     now = cast(datetime, now_row[0])
     token_id = uuid4()
     raw_token = new_access_token()
-    row = connection.execute(
-        "INSERT INTO regimex_tokens "
-        "(token_id,token_sha256,owner_id,role,source_namespace,created_at,"
-        "integration_id,name,expires_at,scopes) "
-        "VALUES (%s,%s,%s,'integration',%s,%s,%s,%s,%s,%s) RETURNING " + _KEY_FIELDS,
-        (
-            token_id,
-            hashlib.sha256(raw_token.encode("ascii")).hexdigest(),
-            integration.owner_id,
-            integration.source_namespace,
-            now,
-            integration.integration_id,
-            request.name,
-            now + timedelta(days=request.lifetime_days),
-            list(request.scopes),
-        ),
-    ).fetchone()
-    assert row is not None
+    with connection.cursor(row_factory=kwargs_row(_key)) as cursor:
+        key = cursor.execute(
+            f"""
+            INSERT INTO regimex_tokens (
+                token_id, token_sha256, owner_id, role, source_namespace, created_at,
+                integration_id, name, expires_at, scopes
+            )
+            VALUES (%s, %s, %s, 'integration', %s, %s, %s, %s, %s, %s)
+            RETURNING {_KEY_FIELDS}
+            """,
+            (
+                token_id,
+                hashlib.sha256(raw_token.encode("ascii")).hexdigest(),
+                integration.owner_id,
+                integration.source_namespace,
+                now,
+                integration.integration_id,
+                request.name,
+                now + timedelta(days=request.lifetime_days),
+                list(request.scopes),
+            ),
+        ).fetchone()
+    assert key is not None
     _event(connection, integration.integration_id, "key.created", actor, token_id=token_id)
-    return IssuedIntegrationKey(key=_key(row), token=SecretStr(raw_token))
+    return IssuedIntegrationKey(key=key, token=SecretStr(raw_token))
 
 
 def _insert_connection(
     connection: Connection, request: IntegrationCreate, actor: Principal | None
 ) -> IntegrationView | None:
-    row = connection.execute(
-        "INSERT INTO regimex_integrations "
-        "(integration_id,owner_id,source_namespace,display_name,metadata_search) "
-        "VALUES (%s,%s,%s,%s,%s) ON CONFLICT (owner_id,source_namespace) DO NOTHING RETURNING "
-        + _INTEGRATION_FIELDS,
-        (
-            uuid4(),
-            request.owner_id,
-            request.source_namespace,
-            request.display_name,
-            search_text(request.display_name, request.owner_id, request.source_namespace),
-        ),
-    ).fetchone()
-    if row is None:
+    with connection.cursor(row_factory=class_row(IntegrationView)) as cursor:
+        result = cursor.execute(
+            f"""
+            INSERT INTO regimex_integrations (
+                integration_id, owner_id, source_namespace, display_name, metadata_search
+            )
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (owner_id, source_namespace) DO NOTHING
+            RETURNING {_INTEGRATION_FIELDS}
+            """,
+            (
+                uuid4(),
+                request.owner_id,
+                request.source_namespace,
+                request.display_name,
+                search_text(request.display_name, request.owner_id, request.source_namespace),
+            ),
+        ).fetchone()
+    if result is None:
         return None
-    result = _integration(row)
     _event(connection, result.integration_id, "integration.created", actor)
     return result
 
@@ -284,13 +292,17 @@ def provision_integration_token(
     database._lock(connection, "integration-provision:" + owner_id + ":" + source_namespace)
     integration = _insert_connection(connection, request, None)
     if integration is None:
-        row = connection.execute(
-            "SELECT " + _INTEGRATION_FIELDS + " FROM regimex_integrations WHERE owner_id=%s "
-            "AND source_namespace=%s FOR UPDATE",
-            (owner_id, source_namespace),
-        ).fetchone()
-        assert row is not None
-        integration = _integration(row)
+        with connection.cursor(row_factory=class_row(IntegrationView)) as cursor:
+            integration = cursor.execute(
+                f"""
+                SELECT {_INTEGRATION_FIELDS}
+                FROM regimex_integrations
+                WHERE owner_id = %s AND source_namespace = %s
+                FOR UPDATE
+                """,
+                (owner_id, source_namespace),
+            ).fetchone()
+        assert integration is not None
     issued = _issue_key(
         connection,
         integration,
@@ -339,18 +351,24 @@ class IntegrationRepository:
         self, actor: Principal, *, limit: int = 50, offset: int = 0, q: str = ""
     ) -> tuple[IntegrationView, ...]:
         self.database._page(limit, offset)
-        with self.database.connection() as connection:
+        with (
+            self.database.connection() as connection,
+            connection.cursor(row_factory=class_row(IntegrationView)) as cursor,
+        ):
             _admin(connection, actor)
-            query = "SELECT " + _INTEGRATION_FIELDS + " FROM regimex_integrations "
-            values: list[object] = []
-            if search := search_query(q):
-                query += "WHERE strpos(concat_ws(' ',metadata_search,integration_id::text),%s)>0 "
-                values.append(search)
-            rows = connection.execute(
-                query + "ORDER BY created_at DESC,integration_id DESC LIMIT %s OFFSET %s",
-                [*values, limit, offset],
-            ).fetchall()
-            return tuple(_integration(row) for row in rows)
+            search = search_query(q)
+            cursor.execute(
+                f"""
+                SELECT {_INTEGRATION_FIELDS}
+                FROM regimex_integrations
+                WHERE %s = ''
+                   OR strpos(concat_ws(' ', metadata_search, integration_id::text), %s) > 0
+                ORDER BY created_at DESC, integration_id DESC
+                LIMIT %s OFFSET %s
+                """,
+                (search, search, limit, offset),
+            )
+            return tuple(cursor)
 
     def get(self, actor: Principal, integration_id: UUID) -> IntegrationView:
         with self.database.connection() as connection:
@@ -369,21 +387,25 @@ class IntegrationRepository:
             enabled = current.enabled if request.enabled is None else request.enabled
             if (name, enabled) == (current.display_name, current.enabled):
                 return current
-            row = connection.execute(
-                "UPDATE regimex_integrations SET display_name=%s,metadata_search=%s,"
-                "enabled=%s,revision=revision+1,"
-                "updated_at=clock_timestamp() WHERE integration_id=%s RETURNING "
-                + _INTEGRATION_FIELDS,
-                (
-                    name,
-                    search_text(name, current.owner_id, current.source_namespace),
-                    enabled,
-                    integration_id,
-                ),
-            ).fetchone()
-            assert row is not None
+            with connection.cursor(row_factory=class_row(IntegrationView)) as cursor:
+                updated = cursor.execute(
+                    f"""
+                    UPDATE regimex_integrations
+                    SET display_name = %s, metadata_search = %s, enabled = %s,
+                        revision = revision + 1, updated_at = clock_timestamp()
+                    WHERE integration_id = %s
+                    RETURNING {_INTEGRATION_FIELDS}
+                    """,
+                    (
+                        name,
+                        search_text(name, current.owner_id, current.source_namespace),
+                        enabled,
+                        integration_id,
+                    ),
+                ).fetchone()
+            assert updated is not None
             _event(connection, integration_id, "integration.updated", actor)
-            return _integration(row)
+            return updated
 
     def issue_key(
         self,
@@ -408,12 +430,18 @@ class IntegrationRepository:
         with self.database.connection() as connection:
             _admin(connection, actor)
             _get(connection, integration_id)
-            rows = connection.execute(
-                "SELECT " + _KEY_FIELDS + " FROM regimex_tokens WHERE integration_id=%s "
-                "ORDER BY created_at DESC,token_id DESC LIMIT %s OFFSET %s",
-                (integration_id, limit, offset),
-            ).fetchall()
-            return tuple(_key(row) for row in rows)
+            with connection.cursor(row_factory=kwargs_row(_key)) as cursor:
+                cursor.execute(
+                    f"""
+                    SELECT {_KEY_FIELDS}
+                    FROM regimex_tokens
+                    WHERE integration_id = %s
+                    ORDER BY created_at DESC, token_id DESC
+                    LIMIT %s OFFSET %s
+                    """,
+                    (integration_id, limit, offset),
+                )
+                return tuple(cursor)
 
     def revoke_key(self, actor: Principal, integration_id: UUID, token_id: UUID) -> None:
         with self.database.connection() as connection:
@@ -440,14 +468,16 @@ class IntegrationRepository:
         with self.database.connection() as connection:
             _admin(connection, actor)
             _get(connection, integration_id)
-            rows = connection.execute(
-                "SELECT " + _EVENT_FIELDS + " FROM regimex_access_events WHERE integration_id=%s "
-                "ORDER BY created_at DESC,event_id DESC LIMIT %s OFFSET %s",
-                (integration_id, limit, offset),
-            ).fetchall()
-            return tuple(
-                AccessEventView.model_validate(
-                    dict(zip(_EVENT_FIELDS.split(","), row, strict=True))
+            with connection.cursor(row_factory=class_row(AccessEventView)) as cursor:
+                cursor.execute(
+                    """
+                    SELECT event_id, integration_id, created_at, actor_owner_id, actor_token_id,
+                           action, target_token_id, enabled, display_name
+                    FROM regimex_access_events
+                    WHERE integration_id = %s
+                    ORDER BY created_at DESC, event_id DESC
+                    LIMIT %s OFFSET %s
+                    """,
+                    (integration_id, limit, offset),
                 )
-                for row in rows
-            )
+                return tuple(cursor)
