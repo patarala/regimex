@@ -771,7 +771,17 @@ def test_deletion_review_uses_database_clock_on_different_hosts(
 
 @pytest.mark.parametrize(
     "disagreement",
-    ["snapshot", "operation", "report", "object", "malformed_operation", "malformed_report"],
+    [
+        "snapshot",
+        "operation",
+        "report",
+        "object",
+        "malformed_operation",
+        "malformed_report",
+        "job_digest",
+        "report_index",
+        "missing_result",
+    ],
 )
 def test_deletion_review_checks_the_registered_generations_before_tombstoning(
     database: DatabaseRepository, tmp_path: Path, disagreement: str
@@ -794,6 +804,26 @@ def test_deletion_review_checks_the_registered_generations_before_tombstoning(
                 "UPDATE regimex_operations SET document=jsonb_set(document,'{resource_id}',%s) "
                 "WHERE operation_id=%s",
                 (Jsonb(str(uuid4())), analysis),
+            )
+        elif disagreement == "job_digest":
+            connection.execute(
+                """
+                UPDATE regimex_operations
+                SET document=jsonb_set(document,'{result_sha256}',to_jsonb(repeat('0',64)))
+                WHERE operation_id=%s
+                """,
+                (analysis,),
+            )
+        elif disagreement == "report_index":
+            connection.execute("ALTER TABLE regimex_analysis_reports DISABLE TRIGGER USER")
+            connection.execute(
+                "UPDATE regimex_analysis_reports SET result_sha256=repeat('0',64) "
+                "WHERE analysis_id=%s",
+                (analysis,),
+            )
+        elif disagreement == "missing_result":
+            connection.execute(
+                "UPDATE regimex_analyses SET result=NULL WHERE analysis_id=%s", (analysis,)
             )
         elif disagreement == "malformed_operation":
             connection.execute(

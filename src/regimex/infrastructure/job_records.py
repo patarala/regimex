@@ -1,6 +1,8 @@
 """Validate persisted operations and analysis reports before using their metadata."""
 
+import json
 import logging
+from typing import cast
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -31,16 +33,44 @@ def decode_operation(row: tuple[object, ...]) -> Operation:
     return operation
 
 
-def decode_analysis_report(document: object) -> AnalysisReportRecord:
-    if (
-        isinstance(document, dict)
-        and document.get("renderer_version") not in SAVED_REPORT_RENDERERS
-    ):
-        raise UnsupportedContract()
+REPORT_METADATA = """
+    r.document::text, r.analysis_id, r.snapshot_id, r.owner_id,
+    r.model_version_id, r.result_sha256, r.object_key
+"""
+
+
+def split_analysis_report(
+    row: tuple[object, ...],
+) -> tuple[AnalysisReportRecord | None, tuple[object, ...]]:
+    """Check REPORT_METADATA and leave the remaining columns to the caller."""
+    document, analysis_id, snapshot_id, owner, model_version, digest, key, *remaining = row
+    if analysis_id is None:
+        return None, tuple(remaining)
+    raw = cast(str, document)
     try:
-        return AnalysisReportRecord.model_validate_json(json_bytes(document))
+        report = AnalysisReportRecord.model_validate_json(raw)
     except ValidationError as exc:
+        # Distinguish an unsupported renderer from corrupt metadata without
+        # decoding every successful read a second time.
+        fields = json.loads(raw)
+        if (
+            isinstance(fields, dict)
+            and fields.get("renderer_version") not in SAVED_REPORT_RENDERERS
+        ):
+            raise UnsupportedContract() from None
         raise ObjectIntegrityError("Invalid saved analysis report metadata.") from exc
+    if "renderer_version" not in report.model_fields_set:
+        raise UnsupportedContract()
+    if (
+        report.analysis_id,
+        report.snapshot_id,
+        report.owner_id,
+        report.model.model_version_id,
+        report.result_sha256,
+        report.object.key,
+    ) != (analysis_id, snapshot_id, owner, model_version, digest, key):
+        raise Conflict("The analysis report differs from its stored identity.")
+    return report, tuple(remaining)
 
 
 def log_invalid_operation(operation_id: UUID) -> None:

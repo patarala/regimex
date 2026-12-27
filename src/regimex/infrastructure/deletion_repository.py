@@ -18,14 +18,19 @@ from regimex.deletion_contracts import (
     DeletionPreview,
     DeletionReceipt,
 )
+from regimex.infrastructure.analysis_records import summarize
 from regimex.infrastructure.candidate_deletion import detach_candidate_weights, review_candidate
 from regimex.infrastructure.database import DatabaseRepository
-from regimex.infrastructure.job_records import decode_analysis_report, decode_operation
+from regimex.infrastructure.job_records import (
+    REPORT_METADATA,
+    decode_operation,
+    split_analysis_report,
+)
 from regimex.infrastructure.object_ledger import decode_object, registered_object
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.infrastructure.read_sessions import ReadQuery
 from regimex.infrastructure.snapshot_records import get_snapshot
-from regimex.operations import Sha256
+from regimex.operations import Operation, Sha256
 from regimex.service_contracts import (
     CapacityExceeded,
     Conflict,
@@ -150,6 +155,56 @@ def _plan_batches(rows: Sequence[_Row]) -> Iterator[list[UUID]]:
         yield batch
 
 
+def _report_objects(
+    connection: Connection,
+    snapshot: SnapshotRecord,
+    operations: dict[UUID, Operation],
+) -> dict[str, ObjectInfo]:
+    """Read results and reports after locking the jobs that can publish them."""
+    if not operations:
+        return {}
+    rows = connection.execute(
+        f"""
+        SELECT {REPORT_METADATA},
+               a.analysis_id, a.operation_id, a.model_version_id, a.result IS NOT NULL,
+               o.document, o.object_key, o.sha256, o.size_bytes, o.version_id
+        FROM regimex_analyses a
+        LEFT JOIN regimex_analysis_reports r ON r.analysis_id = a.analysis_id
+        LEFT JOIN regimex_objects o ON o.object_key = r.object_key
+        WHERE a.snapshot_id = %s AND a.analysis_id = ANY(%s)
+        """,
+        (snapshot.snapshot_id, list(operations)),
+    )
+    if rows.rowcount != len(operations):
+        raise Conflict("The selected analyses changed during deletion review.")
+    objects = {}
+    for row in rows:
+        report, metadata = split_analysis_report(row)
+        analysis_id, operation_id, version, has_result, *stored = metadata
+        identity = cast(UUID, analysis_id)
+        operation = operations[identity]
+        if (
+            operation.operation_id != operation_id
+            or operation.model is None
+            or operation.model.model_version_id != version
+        ):
+            raise Conflict("The selected analysis differs from its pinned job or model.")
+        summary = summarize(
+            identity,
+            snapshot,
+            operation,
+            result_available=cast(bool, has_result),
+            report_available=report is not None,
+        )
+        if report is None:
+            continue
+        info = decode_object(tuple(stored))
+        if not report.matches_analysis(summary) or report.object != info:
+            raise Conflict("A report differs from the analysis selected for deletion.")
+        objects[info.key] = info
+    return objects
+
+
 class DeletionRepository:
     def __init__(self, database: DatabaseRepository) -> None:
         self.database = database
@@ -212,39 +267,12 @@ class DeletionRepository:
         # Worker commits lock the operation before acquiring foreign-key locks
         # on snapshots/reports. Use that same order to avoid a preview deadlock.
         snapshot = get_snapshot(connection, snapshot_id, principal=principal, lock=True)
-        checked_analyses = []
-        for analysis_id, *job in rows:
-            operation = decode_operation(tuple(job))
-            if (operation.owner_id, operation.kind, operation.resource_id) != (
-                snapshot.owner_id,
-                "analysis",
-                str(analysis_id),
-            ):
-                raise Conflict("The deletion includes an unrelated analysis operation.")
-            checked_analyses.append((cast(UUID, analysis_id), operation.state))
-        analyses = tuple(checked_analyses)
-        analysis_ids = [identity for identity, _ in analyses]
-        object_rows = connection.execute(
-            """
-            SELECT o.document, o.object_key, o.sha256, o.size_bytes, o.version_id,
-                   r.document, r.analysis_id, r.snapshot_id, r.owner_id
-            FROM regimex_analysis_reports r
-            JOIN regimex_objects o ON o.object_key = r.object_key
-            WHERE r.analysis_id = ANY(%s)
-            """,
-            (analysis_ids,),
-        )
-        objects = {}
-        for row in object_rows:
-            info = decode_object(row[:5])
-            report = decode_analysis_report(row[5])
-            if (report.analysis_id, report.snapshot_id, report.owner_id) != row[6:] or (
-                report.object,
-                report.snapshot_id,
-                report.owner_id,
-            ) != (info, snapshot_id, snapshot.owner_id):
-                raise Conflict("A report differs from the generation selected for deletion.")
-            objects[info.key] = info
+        operations = {
+            cast(UUID, analysis_id): decode_operation(tuple(job)) for analysis_id, *job in rows
+        }
+        objects = _report_objects(connection, snapshot, operations)
+        analyses = tuple((identity, job.state) for identity, job in operations.items())
+        analysis_ids = list(operations)
         if kind == "experiment":
             if registered_object(connection, snapshot.object.key) != snapshot.object:
                 raise Conflict("The snapshot differs from the generation selected for deletion.")

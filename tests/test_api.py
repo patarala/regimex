@@ -1106,8 +1106,16 @@ def test_committed_result_survives_application_recreation_and_download_is_privat
         assert inconsistent.json()["error"]["code"] == "incompatible_artifact"
 
 
+@pytest.mark.parametrize(
+    ("damage", "error"),
+    [
+        ("object_version", "incompatible_artifact"),
+        ("null_document", "incompatible_artifact"),
+        ("result_index", "conflict"),
+    ],
+)
 def test_invalid_report_metadata_is_private_and_leaves_result_available(
-    persistent_api: PersistentAPI, tmp_path: Path
+    persistent_api: PersistentAPI, tmp_path: Path, damage: str, error: str
 ) -> None:
     api = persistent_api
     snapshot_id = upload(api)
@@ -1133,20 +1141,37 @@ def test_invalid_report_metadata_is_private_and_leaves_result_available(
         result=payload,
     )
     api.repository.complete_analysis(operation_id, claimed.attempt_token, payload, report=report)
-    # A restore can update the object generation without changing the report's renderer.
     with api.repository.connection() as connection:
-        connection.execute(
-            "UPDATE regimex_analysis_reports SET document = document #- '{object,version_id}' "
-            "WHERE analysis_id = %s",
-            (accepted.analysis_id,),
-        )
+        if damage == "object_version":
+            # A restore can rotate the generation without changing the renderer.
+            connection.execute(
+                "UPDATE regimex_analysis_reports SET document = document #- '{object,version_id}' "
+                "WHERE analysis_id = %s",
+                (accepted.analysis_id,),
+            )
+        else:
+            # Exercise persisted damage that normal updates cannot create.
+            connection.execute("ALTER TABLE regimex_analysis_reports DISABLE TRIGGER USER")
+            if damage == "null_document":
+                connection.execute(
+                    "UPDATE regimex_analysis_reports SET document='null'::jsonb "
+                    "WHERE analysis_id=%s",
+                    (accepted.analysis_id,),
+                )
+            else:
+                connection.execute(
+                    "UPDATE regimex_analysis_reports SET result_sha256=repeat('0',64) "
+                    "WHERE analysis_id=%s",
+                    (accepted.analysis_id,),
+                )
+            connection.execute("ALTER TABLE regimex_analysis_reports ENABLE TRIGGER USER")
     base = f"/api/v1/analyses/{accepted.analysis_id}"
     with patch.object(api.service.store, "read_bytes") as read:
         for path in (base + "/report", base + "/report/preview"):
             assert api.client.get(path, headers=api.headers("bob")).status_code == 404
             response = api.client.get(path, headers=api.headers())
             assert response.status_code == 409
-            assert response.json()["error"]["code"] == "incompatible_artifact"
+            assert response.json()["error"]["code"] == error
             assert response.headers["Cache-Control"] == "private, no-store"
             assert report.object.key not in response.text
         read.assert_not_called()

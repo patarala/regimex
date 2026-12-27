@@ -27,13 +27,23 @@ from regimex.access_contracts import new_access_token
 from regimex.contracts import MAX_INPUT_BYTES
 from regimex.infrastructure import model_catalog as models
 from regimex.infrastructure import read_sessions, service_probes, snapshot_records
+from regimex.infrastructure.analysis_records import (
+    RECORD_COLUMNS,
+    REPORT_COLUMNS,
+    SUMMARY_COLUMNS,
+    analysis_and_snapshot,
+    analysis_scope,
+    decode_report,
+    decode_summary,
+    summarize,
+    summary_query,
+)
 from regimex.infrastructure.attempt_history import retire_progress
 from regimex.infrastructure.computed_result import ComputedResultDocument
 from regimex.infrastructure.heartbeat_connection import HeartbeatConnection
-from regimex.infrastructure.history_repository import analysis_filters, analysis_scope
+from regimex.infrastructure.history_repository import analysis_filters
 from regimex.infrastructure.history_search import search_text
 from regimex.infrastructure.job_records import (
-    decode_analysis_report,
     decode_operation,
     log_invalid_operation,
 )
@@ -61,7 +71,7 @@ from regimex.operations import (
     start_attempt,
     succeed,
 )
-from regimex.report_contracts import MAX_REPORT_BYTES, AnalysisReportRecord
+from regimex.report_contracts import AnalysisReportRecord
 from regimex.service_contracts import (
     AnalysisHistoryFilter,
     AnalysisRecord,
@@ -125,12 +135,6 @@ def _recovery_batch(
                 except Conflict:
                     log_invalid_operation(cast(UUID, row[1]))
     return operations
-
-
-_ANALYSIS_COLUMNS = (
-    "a.analysis_id,a.snapshot_id,o.document,a.result,a.model_version_id,"
-    "s.owner_id,o.operation_id,o.owner_id,o.kind,o.state,o.heartbeat_at"
-)
 
 
 def connection_options(dsn: str, schema: str, *, idle_transaction_seconds: int = 10) -> str:
@@ -993,72 +997,43 @@ class DatabaseRepository:
 
     @staticmethod
     def _analysis(
-        connection: psycopg.Connection[tuple[object, ...]], operation_id: UUID
-    ) -> AnalysisRecord:
+        connection: read_sessions.Connection, operation_id: UUID
+    ) -> tuple[AnalysisRecord, SnapshotRecord]:
         row = connection.execute(
-            f"SELECT {_ANALYSIS_COLUMNS} "
-            "FROM regimex_analyses a JOIN regimex_snapshots s ON s.snapshot_id=a.snapshot_id "
-            "JOIN regimex_operations o ON a.operation_id=o.operation_id WHERE o.operation_id=%s",
+            f"""
+            SELECT {RECORD_COLUMNS}
+            FROM regimex_analyses a
+            JOIN regimex_snapshots s ON s.snapshot_id = a.snapshot_id
+            JOIN regimex_operations o ON o.operation_id = a.operation_id
+            WHERE o.operation_id = %s
+            """,
             (operation_id,),
         ).fetchone()
-        if row is None:
-            raise NotFound()
-        return DatabaseRepository._analysis_record(row)
-
-    @staticmethod
-    def _analysis_record(row: tuple[object, ...]) -> AnalysisRecord:
-        record = AnalysisRecord(
-            analysis_id=cast(UUID, row[0]),
-            snapshot_id=cast(UUID, row[1]),
-            operation=decode_operation((row[2], *row[6:])),
-            result=None if row[3] is None else _RESULT.validate_python(row[3], strict=True),
-        )
-        if (
-            record.operation.kind != "analysis"
-            or record.operation.resource_id != str(record.analysis_id)
-            or record.operation.owner_id != row[5]
-            or record.operation.model is None
-            or record.operation.model.model_version_id != row[4]
-        ):
-            raise Conflict("The analysis differs from its owned snapshot, model or job.")
-        if (record.operation.state == "succeeded") != (record.result is not None) or (
-            record.result is not None
-            and hashlib.sha256(json_bytes(record.result)).hexdigest()
-            != record.operation.result_sha256
-        ):
-            raise Conflict("The persisted analysis result does not match its committed digest.")
-        return record
+        return analysis_and_snapshot(row)
 
     def get_analysis_internal(self, operation_id: UUID) -> AnalysisRecord:
         with self.connection() as connection:
-            return self._analysis(connection, operation_id)
+            analysis, _ = self._analysis(connection, operation_id)
+            return analysis
 
     def analysis_inputs(
         self, operation_id: UUID
     ) -> tuple[AnalysisRecord, SnapshotRecord, ModelRecord]:
         """Read a worker's input records before it starts accessing object storage."""
         with self.connection() as connection:
-            analysis = self._analysis(connection, operation_id)
-            snapshot = snapshot_records.get_snapshot(
-                connection, analysis.snapshot_id, principal=None
-            )
-            # _analysis checks the resolved model against the intake row.
+            analysis, snapshot = self._analysis(connection, operation_id)
             assert analysis.operation.model is not None
             model = models.get_model(connection, analysis.operation.model.model_version_id)
         return analysis, snapshot, model
 
     def get_analysis(self, principal: Principal, analysis_id: UUID) -> AnalysisRecord:
-        return self.analysis_with_summary(principal, analysis_id)[0]
-
-    def analysis_with_summary(
-        self, principal: Principal, analysis_id: UUID
-    ) -> tuple[AnalysisRecord, AnalysisSummary]:
-        with self.connection() as connection:
-            summary = self._summary(connection, principal, analysis_id)
-            record = self._analysis(connection, summary.operation.operation_id)
-            if record.analysis_id != analysis_id or record.snapshot_id != summary.snapshot_id:
-                raise Conflict("The stored job does not belong to the requested analysis.")
-            return record, summary
+        scope, parameters = analysis_scope(principal)
+        row = self.read_record(
+            f"SELECT {RECORD_COLUMNS} {scope} AND a.analysis_id = %s",
+            [*parameters, analysis_id],
+        )
+        analysis, _ = analysis_and_snapshot(row)
+        return analysis
 
     def result_document(
         self, principal: Principal, analysis_id: UUID
@@ -1066,7 +1041,7 @@ class DatabaseRepository:
         scope, parameters = analysis_scope(principal)
         row = self.read_record(
             f"""
-            SELECT {self.summary_columns()}, convert_to(a.result::text, 'UTF8')
+            SELECT {SUMMARY_COLUMNS}, convert_to(a.result::text, 'UTF8')
             {scope} AND a.analysis_id = %s
             """,
             [*parameters, analysis_id],
@@ -1074,7 +1049,7 @@ class DatabaseRepository:
         )
         if row is None:
             raise NotFound()
-        summary = self._summary_row(row[:-1])
+        summary = decode_summary(row[:-1])
         if not summary.result_available:
             raise Conflict("The analysis has no committed successful result.")
         payload = cast(bytes, row[-1])
@@ -1093,94 +1068,16 @@ class DatabaseRepository:
         return summary, payload
 
     @staticmethod
-    def snapshot_and_latest_analysis(
-        row: tuple[object, ...],
-    ) -> tuple[SnapshotRecord, AnalysisSummary | None]:
-        (
-            analysis_id,
-            has_result,
-            has_report,
-            job,
-            job_id,
-            owner,
-            kind,
-            state,
-            heartbeat,
-            model_version_id,
-            *metadata,
-        ) = row
-        snapshot = decode_snapshot(tuple(metadata))
-        if analysis_id is None:
-            return snapshot, None
-        summary = AnalysisSummary(
-            analysis_id=cast(UUID, analysis_id),
-            snapshot_id=snapshot.snapshot_id,
-            snapshot_sha256=snapshot.content_sha256,
-            source_id=snapshot.source_id,
-            run_id=snapshot.run_id,
-            source_snapshot_id=snapshot.source_snapshot_id,
-            instrument_ids=snapshot.instrument_ids,
-            step_count=snapshot.step_count,
-            operation=decode_operation((job, job_id, owner, kind, state, heartbeat)),
-            result_available=cast(bool, has_result),
-            report_available=cast(bool, has_report),
-        )
-        if (
-            summary.operation.kind != "analysis"
-            or summary.operation.resource_id != str(summary.analysis_id)
-            or summary.operation.owner_id != snapshot.owner_id
-            or summary.operation.model is None
-            or summary.operation.model.model_version_id != model_version_id
-        ):
-            raise Conflict("The stored job does not belong to this analysis and snapshot.")
-        if summary.report_available and not summary.result_available:
-            raise Conflict("The report is visible without a committed result.")
-        if (summary.operation.state == "succeeded") != summary.result_available:
-            raise Conflict("The analysis result visibility differs from its committed state.")
-        return snapshot, summary
-
-    @classmethod
-    def _summary_row(cls, row: tuple[object, ...] | None) -> AnalysisSummary:
-        if row is None:
-            raise NotFound()
-        _, summary = cls.snapshot_and_latest_analysis(row)
-        assert summary is not None
-        return summary
-
-    @staticmethod
-    def summary_columns(*, include_report: bool = False) -> str:
-        reports = "FROM regimex_analysis_reports r WHERE r.analysis_id=a.analysis_id"
-        report = (
-            f"(SELECT r.document {reports})" if include_report else f"EXISTS(SELECT 1 {reports})"
-        )
-        return (
-            f"a.analysis_id,a.result IS NOT NULL,{report},o.document,o.operation_id,"
-            f"o.owner_id,o.kind,o.state,o.heartbeat_at,a.model_version_id,{SNAPSHOT_COLUMNS}"
-        )
-
-    @classmethod
-    def _summary_query(
-        cls, principal: Principal, analysis_id: UUID, *, include_report: bool = False
-    ) -> tuple[str, list[object]]:
-        scope, parameters = analysis_scope(principal)
-        query = f"""
-            SELECT {cls.summary_columns(include_report=include_report)}
-            {scope} AND a.analysis_id = %s
-        """
-        return query, [*parameters, analysis_id]
-
-    @classmethod
     def _summary(
-        cls,
-        connection: psycopg.Connection[tuple[object, ...]],
+        connection: read_sessions.Connection,
         principal: Principal,
         analysis_id: UUID,
     ) -> AnalysisSummary:
-        query, parameters = cls._summary_query(principal, analysis_id)
-        return cls._summary_row(connection.execute(query, parameters).fetchone())
+        query, parameters = summary_query(principal, analysis_id)
+        return decode_summary(connection.execute(query, parameters).fetchone())
 
     def get_analysis_summary(self, principal: Principal, analysis_id: UUID) -> AnalysisSummary:
-        return self._summary_row(self.read_record(*self._summary_query(principal, analysis_id)))
+        return decode_summary(self.read_record(*summary_query(principal, analysis_id)))
 
     def list_analysis_summaries(
         self,
@@ -1200,14 +1097,14 @@ class DatabaseRepository:
         with self.read_connection(autocommit=True) as connection:
             rows = connection.execute(
                 f"""
-                SELECT {self.summary_columns()}
+                SELECT {SUMMARY_COLUMNS}
                 {scope} AND {predicate}
                 ORDER BY (o.document->>'created_at')::timestamptz DESC, a.analysis_id DESC
                 LIMIT %s OFFSET %s
                 """,
                 [*parameters, *values, limit, offset],
             ).fetchall()
-        return tuple(self._summary_row(row) for row in rows)
+        return tuple(decode_summary(row) for row in rows)
 
     def list_analyses(
         self, principal: Principal, *, limit: int = 100, offset: int = 0
@@ -1218,13 +1115,16 @@ class DatabaseRepository:
             # A result can occupy 16 MiB. Keep only one raw document beside the decoded page.
             with read_sessions.stream_rows(
                 connection,
-                f"SELECT {_ANALYSIS_COLUMNS} {scope} "
-                "ORDER BY (o.document->>'created_at')::timestamptz DESC,"
-                "a.analysis_id DESC LIMIT %s OFFSET %s",
+                f"""
+                SELECT {RECORD_COLUMNS}
+                {scope}
+                ORDER BY (o.document->>'created_at')::timestamptz DESC, a.analysis_id DESC
+                LIMIT %s OFFSET %s
+                """,
                 [*parameters, limit, offset],
                 row_factory=tuple_row,
             ) as rows:
-                return tuple(self._analysis_record(row) for row in rows)
+                return tuple(analysis_and_snapshot(row)[0] for row in rows)
 
     @staticmethod
     def _page(limit: int, offset: int) -> None:
@@ -1412,15 +1312,12 @@ class DatabaseRepository:
     def report_with_summary(
         self, principal: Principal, analysis_id: UUID
     ) -> tuple[AnalysisSummary, AnalysisReportRecord | None]:
-        query, parameters = self._summary_query(principal, analysis_id, include_report=True)
-        row = self.read_record(query, parameters)
-        if row is None:
-            raise NotFound()
-        document = row[2]
-        summary = self._summary_row((*row[:2], document is not None, *row[3:]))
-        if document is None:
-            return summary, None
-        return summary, decode_analysis_report(document)
+        scope, parameters = analysis_scope(principal, include_report=True)
+        row = self.read_record(
+            f"SELECT {REPORT_COLUMNS} {scope} AND a.analysis_id = %s",
+            [*parameters, analysis_id],
+        )
+        return decode_report(row)
 
     @contextmanager
     def completion_transaction(
@@ -1467,26 +1364,15 @@ class DatabaseRepository:
         ):
             completed = succeed(operation, token, digest, self._now(connection, operation))
             report = AnalysisReportRecord.checked_copy(report)
-            analysis = self._analysis(connection, operation_id)
-            snapshot = snapshot_records.get_snapshot(
-                connection, analysis.snapshot_id, principal=None
+            analysis, snapshot = self._analysis(connection, operation_id)
+            summary = summarize(
+                analysis.analysis_id,
+                snapshot,
+                completed,
+                result_available=True,
+                report_available=True,
             )
-            if (
-                report.analysis_id != analysis.analysis_id
-                or report.owner_id != operation.owner_id
-                or report.snapshot_id != snapshot.snapshot_id
-                or report.snapshot_sha256 != snapshot.content_sha256
-                or report.result_sha256 != digest
-                or report.model != operation.model
-                or (report.source.source_id, report.source.run_id, report.source.snapshot_id)
-                != (snapshot.source_id, snapshot.run_id, snapshot.source_snapshot_id)
-                or checked.get("analysis_id") != str(report.analysis_id)
-                or checked.get("snapshot_id") != str(report.snapshot_id)
-                or checked.get("snapshot_sha256") != report.snapshot_sha256
-                or checked.get("source") != report.source.model_dump(mode="json")
-                or checked.get("model") != report.model.model_dump(mode="json")
-                or report.object.size_bytes > MAX_REPORT_BYTES
-            ):
+            if not report.matches_analysis(summary) or not report.matches_result(checked):
                 raise Conflict("The report identity differs from the fenced analysis result.")
             from regimex.infrastructure.storage_quotas import record_owned_object
 

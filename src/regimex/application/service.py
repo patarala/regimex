@@ -713,20 +713,7 @@ class AnalysisService:
         self, principal: Principal, analysis_id: UUID
     ) -> tuple[AnalysisSummary, AnalysisReportRecord | None]:
         summary, report = self.repository.report_with_summary(principal, analysis_id)
-        if report is None:
-            return summary, None
-        if (
-            summary.operation.state != "succeeded"
-            or report.analysis_id != analysis_id
-            or report.owner_id != principal.owner_id
-            or report.snapshot_id != summary.snapshot_id
-            or report.snapshot_sha256 != summary.snapshot_sha256
-            or report.result_sha256 != summary.operation.result_sha256
-            or report.model != summary.operation.model
-            or (report.source.source_id, report.source.run_id, report.source.snapshot_id)
-            != (summary.source_id, summary.run_id, summary.source_snapshot_id)
-            or report.object.size_bytes > MAX_REPORT_BYTES
-        ):
+        if summary.analysis_id != analysis_id or summary.operation.owner_id != principal.owner_id:
             raise ObjectIntegrityError("report identity differs from its committed analysis")
         return summary, report
 

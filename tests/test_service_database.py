@@ -2026,6 +2026,26 @@ def test_wrong_queue_delivery_cannot_block_repair(repository: DatabaseRepository
     assert not repository.recover_queued_deliveries()
 
 
+@pytest.mark.parametrize("view", ["history", "worker"])
+def test_full_analysis_reads_check_the_indexed_snapshot(
+    repository: DatabaseRepository, view: str
+) -> None:
+    operation_id = _submit(repository)
+    with repository.connection() as connection:
+        connection.execute(
+            """
+            UPDATE regimex_snapshots
+            SET document = jsonb_set(document::jsonb, '{run_id}', to_jsonb('changed'::text))
+            """
+        )
+    assert repository.list_analyses(_principal("bob")) == ()
+    with pytest.raises(Conflict, match="snapshot identity"):
+        if view == "history":
+            repository.list_analyses(_principal())
+        else:
+            repository.get_analysis_internal(operation_id)
+
+
 def test_internal_analysis_checks_pinned_model(repository: DatabaseRepository) -> None:
     operation_id = _submit(repository)
     analysis, snapshot, model = repository.analysis_inputs(operation_id)

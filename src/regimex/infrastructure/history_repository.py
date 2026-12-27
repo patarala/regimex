@@ -11,6 +11,7 @@ from regimex.history_contracts import (
     WorkspaceLimits,
     WorkspaceSummary,
 )
+from regimex.infrastructure.analysis_records import SUMMARY_COLUMNS, snapshot_and_latest_analysis
 from regimex.infrastructure.history_search import (
     search_text as search_text,  # Used by migration 0008
 )
@@ -27,17 +28,6 @@ if TYPE_CHECKING:
     from regimex.infrastructure.database import DatabaseRepository
     from regimex.infrastructure.read_sessions import Connection, ReadQuery, Row
     from regimex.infrastructure.storage_quotas import StorageQuotaRepository
-
-
-def analysis_scope(principal: Principal) -> tuple[str, list[object]]:
-    scope, values = snapshot_scope(principal)
-    query = f"""
-        FROM regimex_analyses a
-        JOIN regimex_operations o ON o.operation_id = a.operation_id
-        JOIN regimex_snapshots s ON s.snapshot_id = a.snapshot_id AND s.owner_id = o.owner_id
-        WHERE {scope}
-    """
-    return query, values
 
 
 def analysis_filters(
@@ -169,7 +159,7 @@ class HistoryRepository:
                 LIMIT %s OFFSET %s
             )
             SELECT s.display_name, s.name_revision, p.analysis_count, p.successful_count,
-                   p.matching_count, {self.database.summary_columns()}
+                   p.matching_count, {SUMMARY_COLUMNS}
             FROM page p JOIN regimex_snapshots s ON s.snapshot_id=p.snapshot_id
             LEFT JOIN regimex_analyses a ON a.analysis_id=p.analysis_id
             LEFT JOIN regimex_operations o ON o.operation_id=a.operation_id
@@ -178,11 +168,12 @@ class HistoryRepository:
         parameters = [*filter_parameters, *scope_parameters, limit, offset]
         return ReadQuery(query, parameters, self._summaries)
 
-    def _summaries(self, rows: list[Row]) -> tuple[ExperimentSummary, ...]:
+    @staticmethod
+    def _summaries(rows: list[Row]) -> tuple[ExperimentSummary, ...]:
         summaries = []
         for row in rows:
             name, revision, count, successful, matching, *summary_row = row
-            snapshot, latest = self.database.snapshot_and_latest_analysis(tuple(summary_row))
+            snapshot, latest = snapshot_and_latest_analysis(tuple(summary_row))
             summaries.append(
                 ExperimentSummary(
                     snapshot_id=snapshot.snapshot_id,
