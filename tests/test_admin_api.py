@@ -452,6 +452,8 @@ def test_openapi_matches_intake_modes_and_delegated_operations(
     monkeypatch.setenv("REGIMEX_WORK_ROOT", str(tmp_path / "work"))
     schema = configured_app().openapi()
     paths = schema["paths"]
+    scopes = schema["components"]["schemas"]["IntegrationKeyCreate"]["properties"]["scopes"]
+    assert scopes["minItems"] == 1 and scopes["maxItems"] == len(scopes["items"]["enum"])
     group = paths["/api/v1/training-groups/{group_id}"]
     assert set(group) == {"put", "get"}
     for endpoint, model, minimum in (

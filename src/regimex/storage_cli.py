@@ -48,7 +48,7 @@ def _retention(settings: ServiceSettings, token_file: Path) -> tuple[RetentionSe
     token = decode_token(_read_regular(token_file, 4096))
     database = create_database(settings)
     principal = database.authenticate(token)
-    database._admin(principal)
+    principal.require_admin()
     return (
         RetentionService(
             RetentionRepository(database), create_object_store(settings, database=database)

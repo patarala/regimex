@@ -106,7 +106,7 @@ class AdminRepository:
 
     @staticmethod
     def _owner(principal: Principal, owner_id: str) -> None:
-        DatabaseRepository._admin(principal)
+        principal.require_admin()
         if principal.owner_id != owner_id:
             raise NotFound()
 
@@ -167,7 +167,7 @@ class AdminRepository:
     def catalog_inputs(
         self, principal: Principal, snapshot_ids: tuple[UUID, ...]
     ) -> tuple[CatalogSnapshot, ...]:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.connection() as connection:
             return self._catalog_inputs(connection, principal.owner_id, snapshot_ids)
 
@@ -204,12 +204,12 @@ class AdminRepository:
         return existing
 
     def add_binding(self, principal: Principal, binding: CatalogBinding) -> CatalogBinding:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.connection() as connection:
             return self._add_binding(connection, principal.owner_id, binding)
 
     def get_dataset(self, principal: Principal, dataset_id: str) -> DatasetRecord:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.read_connection() as connection:
             return catalog_records.get_dataset(connection, principal.owner_id, dataset_id)
 
@@ -235,7 +235,7 @@ class AdminRepository:
         limit: int = 100,
         offset: int = 0,
     ) -> Iterator[DatasetRecord]:
-        self.database._admin(principal)
+        principal.require_admin()
         self.database._page(limit, offset)
         with self.database.connection() as connection:
             yield from catalog_records.iter_datasets(
@@ -339,7 +339,7 @@ class AdminRepository:
     def find_dataset_replay(
         self, principal: Principal, request: IntakeRequest | None
     ) -> DatasetRecord | None:
-        self.database._admin(principal)
+        principal.require_admin()
         if request is None:
             return None
         with self.database.connection() as connection:
@@ -355,7 +355,7 @@ class AdminRepository:
     def get_reference_set(
         self, principal: Principal, reference_set_id: str, *, allow_test: bool = False
     ) -> ReferenceSetRecord:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.read_connection() as connection:
             return catalog_records.get_reference(
                 connection, principal.owner_id, reference_set_id, allow_test=allow_test
@@ -385,7 +385,7 @@ class AdminRepository:
         offset: int = 0,
         allow_test: bool = False,
     ) -> Iterator[ReferenceSetRecord]:
-        self.database._admin(principal)
+        principal.require_admin()
         self.database._page(limit, offset)
         with self.database.connection() as connection:
             yield from catalog_records.iter_references(
@@ -486,7 +486,7 @@ class AdminRepository:
     def find_reference_replay(
         self, principal: Principal, request: IntakeRequest | None, *, final: bool = False
     ) -> ReferenceSetRecord | None:
-        self.database._admin(principal)
+        principal.require_admin()
         if request is None:
             return None
         with self.database.connection() as connection:
@@ -505,7 +505,7 @@ class AdminRepository:
             )
 
     def check_final_reference_import(self, principal: Principal, dataset_id: str) -> None:
-        self.database._admin(principal)
+        principal.require_admin()
         from regimex.infrastructure.benchmark_repository import BenchmarkRepository
 
         with self.database.connection() as connection:
@@ -601,7 +601,7 @@ class AdminRepository:
                 )
 
     def training_attempts(self, principal: Principal, run_id: UUID) -> tuple[TrainingAttempt, ...]:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.connection() as connection:
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             run = self.database._operation(connection, run_id, principal=principal)
@@ -640,7 +640,7 @@ class AdminRepository:
     def training_progress(
         self, principal: Principal, run_id: UUID, *, attempt: int | None, after: int
     ) -> TrainingProgress:
-        self.database._admin(principal)
+        principal.require_admin()
         if (
             type(after) is not int
             or not 0 <= after <= MAX_PROGRESS_POINTS
@@ -681,19 +681,19 @@ class AdminRepository:
         )
 
     def get_run(self, principal: Principal, run_id: UUID) -> AdminRunRecord:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.read_connection(autocommit=True) as connection:
             return admin_runs.get(connection, run_id, owner_id=principal.owner_id)
 
     def get_training_metrics(self, principal: Principal, run_id: UUID) -> TrainingMetrics | None:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.read_connection(autocommit=True) as connection:
             return read_training_metrics(connection, principal.owner_id, run_id)
 
     def save_training_metrics(
         self, principal: Principal, run_id: UUID, *, bundle_sha256: str, metrics: TrainingMetrics
     ) -> TrainingMetrics:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.connection() as connection:
             run = admin_runs.get(connection, run_id, owner_id=principal.owner_id)
             if not isinstance(run.spec, (TrainingSpec, ImportedTrainingSpec)):
@@ -709,7 +709,7 @@ class AdminRepository:
     def rename_training_run(
         self, principal: Principal, run_id: UUID, update: DisplayNameUpdate
     ) -> TrainingRunName:
-        self.database._admin(principal)
+        principal.require_admin()
         update = DisplayNameUpdate.checked_copy(update)
         with self.database.connection() as connection:
             row = connection.execute(
@@ -743,7 +743,7 @@ class AdminRepository:
     def set_training_archive(
         self, principal: Principal, run_ids: tuple[UUID, ...], *, archived: bool
     ) -> None:
-        self.database._admin(principal)
+        principal.require_admin()
         if not 1 <= len(run_ids) <= MAX_ARCHIVE_SELECTION or len(set(run_ids)) != len(run_ids):
             raise ValueError(
                 f"Select between 1 and {MAX_ARCHIVE_SELECTION} distinct training runs."
@@ -775,7 +775,7 @@ class AdminRepository:
         idempotency_key: str,
         request_sha256: RequestDigest,
     ) -> AdminRunRecord | None:
-        self.database._admin(principal)
+        principal.require_admin()
         request = IntakeRequest(idempotency_key=idempotency_key, request_sha256=request_sha256)
         with self.database.connection() as connection:
             return self._find_replay(connection, principal, kind, request)
@@ -827,7 +827,7 @@ class AdminRepository:
         limit: int = 100,
         offset: int = 0,
     ) -> tuple[AdminRunRecord, ...]:
-        self.database._admin(principal)
+        principal.require_admin()
         self.database._page(limit, offset)
         with self.database.read_connection(autocommit=True) as connection:
             return admin_runs.history(
@@ -843,7 +843,7 @@ class AdminRepository:
             )
 
     def recent_fits(self, principal: Principal, dataset_id: str) -> tuple[AdminRunRecord, ...]:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.read_connection(autocommit=True) as connection:
             return admin_runs.recent_fits(connection, principal.owner_id, dataset_id)
 
@@ -962,7 +962,7 @@ class AdminRepository:
         max_pending: int = 8,
         display_name: str | None = None,
     ) -> AdminRunRecord:
-        self.database._admin(principal)
+        principal.require_admin()
         display_name = validate_display_name(display_name)
         if display_name is not None and not isinstance(spec, TrainingSpec):
             raise ValueError("Only training runs can be named.")
@@ -1046,7 +1046,7 @@ class AdminRepository:
     def find_training_group(
         self, principal: Principal, group_id: UUID, *, expected_hash: str | None = None
     ) -> tuple[AdminRunRecord, ...]:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.connection() as connection:
             return self._training_group(connection, principal.owner_id, group_id, expected_hash)
 
@@ -1058,7 +1058,7 @@ class AdminRepository:
         launch_source: LaunchSource | None,
         max_pending: int,
     ) -> tuple[AdminRunRecord, ...]:
-        self.database._admin(principal)
+        principal.require_admin()
         plan = TrainingGroupPlan.checked_copy(plan)
         owner_id = principal.owner_id
         checksum = plan.request_hash()
@@ -1348,13 +1348,13 @@ class AdminRepository:
     def get_evaluation(
         self, principal: Principal, run_id: UUID, *, read_report: ReportReader | None = None
     ) -> EvaluationRecord:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.connection() as connection:
             receipt = read_evaluation(connection, principal.owner_id, run_id)
         return receipt.verified(read_report)
 
     def evaluation_report_object(self, principal: Principal, run_id: UUID) -> ObjectInfo:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.connection() as connection:
             return read_report_object(connection, principal.owner_id, run_id)
 
@@ -1368,7 +1368,7 @@ class AdminRepository:
     def saved_validation_identity(
         self, principal: Principal, training: TrainingSpec | ImportedTrainingSpec
     ) -> tuple[UUID, str] | None:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.read_connection(autocommit=True) as connection:
             return admin_runs.saved_validation_identity(connection, principal.owner_id, training)
 
@@ -1465,7 +1465,7 @@ class AdminRepository:
     def get_training_run_for_model(
         self, principal: Principal, model_version_id: str
     ) -> AdminRunRecord | None:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.read_connection(autocommit=True) as connection:
             return admin_runs.for_model(connection, principal.owner_id, model_version_id)
 
@@ -1482,7 +1482,7 @@ class AdminRepository:
         latency: ExternalLatencyEvidence | None,
         launch_source: LaunchSource | None = None,
     ) -> ModelRecord:
-        self.database._admin(principal)
+        principal.require_admin()
         display_name = validate_display_name(display_name)
         if (
             spec.model_version_id != model.model_version_id

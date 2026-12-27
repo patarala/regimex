@@ -81,7 +81,7 @@ def _administrator(context: typer.Context) -> tuple[IntegrationRepository, Princ
     settings = ServiceSettings.from_env()
     database = create_database(settings)
     principal = database.authenticate(token)
-    database._admin(principal)
+    principal.require_admin()
     return IntegrationRepository(database), principal
 
 

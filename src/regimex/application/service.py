@@ -739,8 +739,7 @@ class AnalysisService:
     def activate_model(
         self, principal: Principal, model_version_id: str, *, expected_previous: str | None
     ) -> ModelRecord:
-        if principal.role != "admin":
-            raise Forbidden()
+        principal.require_admin()
         if model_version_id == "active":
             raise Conflict("Activation requires an immutable model version.")
         model = self.repository.get_model(model_version_id)
@@ -757,8 +756,7 @@ class AnalysisService:
         )
 
     def list_architectures(self, principal: Principal) -> tuple[ArchitectureInfo, ...]:
-        if principal.role != "admin":
-            raise Forbidden()
+        principal.require_admin()
         return tuple(
             descriptor.describe(
                 max_training_seeds=self.max_training_seeds,
@@ -791,8 +789,7 @@ class AnalysisService:
         This operational path does not turn validation evidence into independent
         quality evidence. Full candidate/evaluation publication is separate.
         """
-        if principal.role != "admin":
-            raise Forbidden()
+        principal.require_admin()
         display_name = validate_display_name(display_name)
         if not record_training and (
             display_name

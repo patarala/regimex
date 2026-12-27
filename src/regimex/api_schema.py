@@ -10,7 +10,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, TypeAdapter
 
 from regimex import __version__
-from regimex.auth_contracts import ExternalIdentifier
+from regimex.access_contracts import ExternalIdentifier
 from regimex.http_errors import APIErrorResponse
 from regimex.http_json import JSONBody
 

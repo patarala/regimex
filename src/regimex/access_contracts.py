@@ -7,6 +7,7 @@ from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
     BeforeValidator,
     Field,
@@ -34,10 +35,20 @@ def valid_access_token_format(token: str) -> bool:
     )
 
 
+ExternalIdentifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9._:@-]{1,128}$")]
 IntegrationScope = Literal["read", "upload", "analyze", "delete"]
 INTEGRATION_SCOPES: tuple[IntegrationScope, ...] = ("read", "upload", "analyze", "delete")
 DEFAULT_INTEGRATION_SCOPES: tuple[IntegrationScope, ...] = ("read", "upload", "analyze")
 AccessAction = Literal["integration.created", "integration.updated", "key.created", "key.revoked"]
+
+
+def _ordered_scopes(value: tuple[IntegrationScope, ...]) -> tuple[IntegrationScope, ...]:
+    if len(set(value)) != len(value):
+        raise ValueError("Integration scopes must not be repeated.")
+    return tuple(scope for scope in INTEGRATION_SCOPES if scope in value)
+
+
+IntegrationScopes = Annotated[tuple[IntegrationScope, ...], AfterValidator(_ordered_scopes)]
 
 
 def _name(value: object) -> str:
@@ -94,29 +105,24 @@ class IntegrationConnectionView(StrictModel):
 
     analysis_protocol: Literal["regimex-analysis/1"] = "regimex-analysis/1"
     source_namespace: Identifier
-    scopes: tuple[IntegrationScope, ...]
+    scopes: IntegrationScopes
 
 
 class IntegrationKeyCreate(StrictModel):
     name: InputName
     lifetime_days: Annotated[int, Field(ge=1, le=365)] = 30
-    scopes: Annotated[tuple[IntegrationScope, ...], Field(min_length=1, max_length=4)] = (
-        DEFAULT_INTEGRATION_SCOPES
-    )
-
-    @field_validator("scopes")
-    @classmethod
-    def distinct_scopes(cls, value: tuple[IntegrationScope, ...]) -> tuple[IntegrationScope, ...]:
-        if len(set(value)) != len(value):
-            raise ValueError("Integration scopes must not be repeated.")
-        return tuple(scope for scope in INTEGRATION_SCOPES if scope in value)
+    scopes: Annotated[
+        tuple[IntegrationScope, ...],
+        Field(min_length=1, max_length=len(INTEGRATION_SCOPES)),
+        AfterValidator(_ordered_scopes),
+    ] = DEFAULT_INTEGRATION_SCOPES
 
 
 class IntegrationKeyView(StrictModel):
     token_id: UUID
     integration_id: UUID
     name: AccessName
-    scopes: tuple[IntegrationScope, ...]
+    scopes: IntegrationScopes
     created_at: AwareDatetime
     expires_at: AwareDatetime | None
     last_used_at: AwareDatetime | None

@@ -149,9 +149,8 @@ def require_integration(
         raise Forbidden()
 
 
-def _admin(connection: Connection, actor: Principal, *, lock: bool = False) -> None:
-    if actor.role != "admin":
-        raise Forbidden()
+def _require_active_admin(connection: Connection, actor: Principal, *, lock: bool = False) -> None:
+    actor.require_admin()
     current = _active_token(connection, actor.token_id, lock=lock)
     if current.role != "admin" or current.owner_id != actor.owner_id:
         raise Forbidden()
@@ -340,7 +339,7 @@ class IntegrationRepository:
 
     def create(self, actor: Principal, request: IntegrationCreate) -> IntegrationView:
         with self.database.connection() as connection:
-            _admin(connection, actor, lock=True)
+            _require_active_admin(connection, actor, lock=True)
             reserve_integration_owner(connection, request.owner_id)
             result = _insert_connection(connection, request, actor)
             if result is None:
@@ -355,7 +354,7 @@ class IntegrationRepository:
             self.database.connection() as connection,
             connection.cursor(row_factory=class_row(IntegrationView)) as cursor,
         ):
-            _admin(connection, actor)
+            _require_active_admin(connection, actor)
             search = search_query(q)
             cursor.execute(
                 f"""
@@ -372,14 +371,14 @@ class IntegrationRepository:
 
     def get(self, actor: Principal, integration_id: UUID) -> IntegrationView:
         with self.database.connection() as connection:
-            _admin(connection, actor)
+            _require_active_admin(connection, actor)
             return _get(connection, integration_id)
 
     def update(
         self, actor: Principal, integration_id: UUID, request: IntegrationUpdate
     ) -> IntegrationView:
         with self.database.connection() as connection:
-            _admin(connection, actor, lock=True)
+            _require_active_admin(connection, actor, lock=True)
             current = _get(connection, integration_id, lock=True)
             if current.revision != request.expected_revision:
                 raise Conflict("The integration changed. Reload it before editing.")
@@ -416,7 +415,7 @@ class IntegrationRepository:
         save: Callable[[str], None] | None = None,
     ) -> IssuedIntegrationKey:
         with self.database.connection() as connection:
-            _admin(connection, actor, lock=True)
+            _require_active_admin(connection, actor, lock=True)
             integration = _get(connection, integration_id, lock=True)
             issued = _issue_key(connection, integration, request, actor)
             if save is not None:
@@ -428,7 +427,7 @@ class IntegrationRepository:
     ) -> tuple[IntegrationKeyView, ...]:
         self.database._page(limit, offset)
         with self.database.connection() as connection:
-            _admin(connection, actor)
+            _require_active_admin(connection, actor)
             _get(connection, integration_id)
             with connection.cursor(row_factory=kwargs_row(_key)) as cursor:
                 cursor.execute(
@@ -445,7 +444,7 @@ class IntegrationRepository:
 
     def revoke_key(self, actor: Principal, integration_id: UUID, token_id: UUID) -> None:
         with self.database.connection() as connection:
-            _admin(connection, actor, lock=True)
+            _require_active_admin(connection, actor, lock=True)
             _get(connection, integration_id, lock=True)
             row = connection.execute(
                 "SELECT revoked_at FROM regimex_tokens WHERE integration_id=%s "
@@ -466,7 +465,7 @@ class IntegrationRepository:
     ) -> tuple[AccessEventView, ...]:
         self.database._page(limit, offset)
         with self.database.connection() as connection:
-            _admin(connection, actor)
+            _require_active_admin(connection, actor)
             _get(connection, integration_id)
             with connection.cursor(row_factory=class_row(AccessEventView)) as cursor:
                 cursor.execute(

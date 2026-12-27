@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, Field, JsonValue, model_validator
 
-from regimex.access_contracts import IntegrationScope
+from regimex.access_contracts import ExternalIdentifier, IntegrationScopes
 from regimex.contracts import MAX_STEPS, Identifier, StrictModel
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.model_registry import InferenceRuntime
@@ -28,23 +28,28 @@ class Principal(StrictModel):
     role: Role
     token_id: UUID
     source_namespace: Identifier | None = None
-    run_scope: Annotated[str, Field(pattern=r"^[A-Za-z0-9._:@-]{1,128}$")] | None = None
+    run_scope: ExternalIdentifier | None = None
     integration_id: UUID | None = None
-    integration_scopes: tuple[IntegrationScope, ...] = ()
+    integration_scopes: IntegrationScopes = ()
 
     @model_validator(mode="after")
-    def trusted_run_scope(self) -> Self:
-        if self.role != "integration" and (self.integration_id or self.integration_scopes):
-            raise ValueError("Only integration principals can carry integration permissions.")
-        if self.integration_id is not None and (
-            self.source_namespace is None or not self.integration_scopes
-        ):
-            raise ValueError("Managed integrations require a source and explicit permissions.")
-        if self.run_scope is not None and (
-            self.role != "integration" or self.source_namespace is None
-        ):
-            raise ValueError("Only a source-bound integration principal can carry a run scope.")
+    def consistent_permissions(self) -> Self:
+        if (self.role == "integration") != (self.source_namespace is not None):
+            raise ValueError("Only integration credentials require a bound source namespace.")
+        if self.role != "integration":
+            if (
+                self.integration_id is not None
+                or self.integration_scopes
+                or self.run_scope is not None
+            ):
+                raise ValueError("Only integrations can carry permissions or a run scope.")
+        elif (self.integration_id is not None) != bool(self.integration_scopes):
+            raise ValueError("An integration ID and its permissions must be supplied together.")
         return self
+
+    def require_admin(self) -> None:
+        if self.role != "admin":
+            raise Forbidden()
 
 
 class SnapshotRecord(StrictModel):

@@ -107,13 +107,13 @@ class BenchmarkRepository:
         return False
 
     def get_registry(self, principal: Principal) -> RegistryState:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.connection() as connection:
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             return self.load(connection)
 
     def change(self, principal: Principal, transition: Transition) -> RegistryState:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.connection() as connection:
             self.lock(connection)
             state = self.load(connection)
@@ -188,7 +188,7 @@ class BenchmarkRepository:
         raise Conflict("The benchmark binding is absent from its immutable journal.")
 
     def get_benchmark(self, principal: Principal, benchmark_id: str) -> BenchmarkView:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.connection() as connection:
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             return self.view(connection, self.load(connection), principal.owner_id, benchmark_id)
@@ -258,7 +258,7 @@ class BenchmarkRepository:
     def selection_benchmarks(
         self, principal: Principal, dataset_id: str, analysis_profile_id: TrainingProfileId
     ) -> tuple[str, ...]:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.connection() as connection:
             # A consistent snapshot keeps browsing from blocking a freeze. Submission
             # checks the same reservation again under the registry lock.

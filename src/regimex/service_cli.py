@@ -254,7 +254,7 @@ def register_model(
         settings = ServiceSettings.from_env()
         service = create_service(settings)
         principal = service.authenticate(read_token(token_file))
-        service.repository._admin(principal)
+        principal.require_admin()
         evaluations = read_external_evaluations(
             manifest_sha256,
             selection_file=selection_file,

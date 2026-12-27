@@ -13,7 +13,6 @@ from regimex.contracts import Identifier, StrictModel
 from regimex.http_origin import parse_http_origin
 from regimex.service_contracts import Principal
 
-ExternalIdentifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9._:@-]{1,128}$")]
 MAX_LOGIN_BYTES = 1024
 
 

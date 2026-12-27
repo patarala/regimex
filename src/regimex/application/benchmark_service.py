@@ -184,7 +184,7 @@ class BenchmarkService:
         return updated
 
     def register_dataset_history(self, principal: Principal, dataset_id: str) -> RegistryState:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.connection() as connection:
             self.repository.lock(connection)
             state = self.repository.load(connection)
@@ -342,7 +342,7 @@ class BenchmarkService:
     def preparation_inventory(
         self, principal: Principal, dataset_id: str, final_dataset_id: str
     ) -> TrainingInventorySummary:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.connection() as connection:
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             state = self.repository.load(connection)
@@ -358,7 +358,7 @@ class BenchmarkService:
         self, principal: Principal, request: TrainingPreparation
     ) -> BenchmarkView:
         """Expose development data and reserve final data as one confirmed transition."""
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.connection() as connection:
             self.repository.lock(connection)
             state = self.repository.load(connection)
@@ -458,7 +458,7 @@ class BenchmarkService:
     def freeze(
         self, principal: Principal, benchmark_id: str, model_version_id: str
     ) -> BenchmarkView:
-        self.database._admin(principal)
+        principal.require_admin()
         # Materialize only the bounded manifest. Weights and annotation objects
         # are not needed to bind choices already verified during registration.
         manifest = self._manifest(model_version_id)
@@ -559,14 +559,14 @@ class BenchmarkService:
     def authorize_selection(
         self, principal: Principal, spec: TrainingSpec, dataset: DatasetRecord
     ) -> None:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.connection() as connection:
             self.repository.validate_selection(connection, principal.owner_id, spec, dataset)
 
     def authorize_final_evaluation(
         self, principal: Principal, benchmark_id: str, model_version_id: str
     ) -> FinalEvaluationGrant:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.connection() as connection:
             self.repository.lock(connection)
             binding = self.repository.binding(connection, principal.owner_id, benchmark_id)

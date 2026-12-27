@@ -31,7 +31,7 @@ class RetentionRepository:
     def maintenance(
         self, principal: Principal, attestation: ServicesStoppedAttestation
     ) -> Iterator[Connection]:
-        self.database._admin(principal)
+        principal.require_admin()
         attestation = ServicesStoppedAttestation.checked_copy(attestation)
         if attestation.stopped_at > datetime.now(UTC):
             raise Conflict("A stopped-services assertion cannot come from the future.")
@@ -108,7 +108,7 @@ class RetentionRepository:
 
     @staticmethod
     def plan(connection: Connection, principal: Principal, plan_id: UUID) -> OrphanPlan:
-        DatabaseRepository._admin(principal)
+        principal.require_admin()
         row = connection.execute(
             "SELECT document,sha256,installation_id,store_scope_id FROM regimex_orphan_plans "
             "WHERE plan_id=%s AND owner_id=%s",

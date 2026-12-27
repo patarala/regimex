@@ -220,6 +220,26 @@ def submit(context: IntegrationContext, snapshot_id: UUID, run: str = "run-1") -
     return UUID(response.json()["analysis_id"])
 
 
+@pytest.mark.parametrize(
+    "identity",
+    [
+        {"role": "user", "source_namespace": "sim"},
+        {"role": "admin", "source_namespace": "sim"},
+        {"role": "integration"},
+        {"role": "integration", "source_namespace": "sim", "integration_scopes": ("read",)},
+        {
+            "role": "integration",
+            "source_namespace": "sim",
+            "integration_id": UUID(int=1),
+            "integration_scopes": ("read", "read"),
+        },
+    ],
+)
+def test_principal_rejects_inconsistent_source_and_permissions(identity: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        Principal.model_validate({"token_id": uuid4(), "owner_id": "operator", **identity})
+
+
 def test_delegation_mapping_is_stable_private_and_partitioned_by_integration_source(
     context: IntegrationContext,
 ) -> None:

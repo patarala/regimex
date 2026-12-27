@@ -175,7 +175,7 @@ class DeletionRepository:
         weight: ObjectInfo | None = None,
     ) -> _Selection:
         if kind == "model_weights":
-            self.database._admin(principal)
+            principal.require_admin()
             if weight is None:
                 raise Conflict("Review the weight member from the verified training manifest.")
             model_id, model_blockers = review_candidate(

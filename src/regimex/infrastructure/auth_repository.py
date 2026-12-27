@@ -5,13 +5,12 @@ import re
 import secrets
 from datetime import datetime, timedelta
 from typing import cast
-from uuid import UUID, uuid4
+from uuid import uuid4
 
-import psycopg
 from pydantic import SecretStr, TypeAdapter
 
-from regimex.access_contracts import IntegrationScope
-from regimex.auth_contracts import ExternalIdentifier, IssuedSession, SessionRecord
+from regimex.access_contracts import ExternalIdentifier, IntegrationScope
+from regimex.auth_contracts import IssuedSession, SessionRecord
 from regimex.infrastructure.database import DatabaseRepository
 from regimex.infrastructure.identity_namespaces import new_subject_owner
 from regimex.infrastructure.integration_limits import IntegrationLimitsRepository, lock_integration
@@ -25,7 +24,6 @@ from regimex.service_contracts import (
 )
 from regimex.storage import content_hash
 
-Connection = psycopg.Connection[tuple[object, ...]]
 SESSION = re.compile(r"rgxs_[A-Za-z0-9_-]{43}\Z")
 _EXTERNAL = TypeAdapter(ExternalIdentifier)
 
@@ -40,16 +38,6 @@ class AuthRepository:
     def __init__(self, database: DatabaseRepository) -> None:
         self.database = database
 
-    @staticmethod
-    def _principal(row: tuple[object, ...]) -> Principal:
-        return Principal.model_validate(
-            dict(zip(("token_id", "owner_id", "role", "source_namespace"), row, strict=True))
-        )
-
-    @staticmethod
-    def _parent(connection: Connection, raw_token: str, *, lock: bool) -> Principal:
-        return authenticate_token(connection, raw_token, lock=lock)
-
     def issue_session(
         self, raw_token: str, *, ttl_seconds: int = 1800, maximum_sessions: int = 8
     ) -> IssuedSession:
@@ -59,7 +47,7 @@ class AuthRepository:
             raise ValueError("The active session limit must be between one and 32.")
         raw_session = "rgxs_" + secrets.token_urlsafe(32)
         with self.database.connection() as connection:
-            principal = self._parent(connection, raw_token, lock=True)
+            principal = authenticate_token(connection, raw_token, lock=True)
             if principal.role == "integration":
                 raise Forbidden("Integration credentials cannot create browser sessions.")
             now_row = connection.execute(
@@ -109,24 +97,27 @@ class AuthRepository:
     def authenticate_session(self, raw_session: str) -> SessionRecord:
         checksum = session_hash(raw_session)
         row = self.database.read_record(
-            "SELECT s.session_id,s.created_at,LEAST(s.expires_at,t.expires_at),"
-            "t.token_id,t.owner_id,t.role,t.source_namespace "
-            "FROM regimex_sessions s JOIN regimex_tokens t ON s.token_id=t.token_id "
-            "WHERE s.session_sha256=%s AND s.expires_at>clock_timestamp() "
-            "AND t.revoked_at IS NULL "
-            "AND (t.expires_at IS NULL OR t.expires_at>clock_timestamp())",
+            """
+            SELECT s.session_id, s.created_at, LEAST(s.expires_at, t.expires_at),
+                   t.token_id, t.owner_id, t.role
+            FROM regimex_sessions s JOIN regimex_tokens t ON t.token_id = s.token_id
+            WHERE s.session_sha256 = %s AND s.expires_at > clock_timestamp()
+              AND t.revoked_at IS NULL
+              AND (t.expires_at IS NULL OR t.expires_at > clock_timestamp())
+              AND t.role IN ('user', 'admin') AND t.source_namespace IS NULL
+            """,
             (checksum,),
         )
         if row is None:
             raise Unauthorized()
-        principal = self._principal(row[3:])
-        if principal.role == "integration":
-            raise Unauthorized()
-        return SessionRecord(
-            session_id=cast(UUID, row[0]),
-            principal=principal,
-            created_at=cast(datetime, row[1]),
-            expires_at=cast(datetime, row[2]),
+        session_id, created, expires, token_id, owner_id, role = row
+        return SessionRecord.model_validate(
+            {
+                "session_id": session_id,
+                "created_at": created,
+                "expires_at": expires,
+                "principal": {"token_id": token_id, "owner_id": owner_id, "role": role},
+            }
         )
 
     def revoke_session(self, raw_session: str) -> None:

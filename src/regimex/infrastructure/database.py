@@ -62,7 +62,6 @@ from regimex.service_contracts import (
     AnalysisSummary,
     CapacityExceeded,
     Conflict,
-    Forbidden,
     HistoryState,
     ModelRecord,
     NotFound,
@@ -394,11 +393,6 @@ class DatabaseRepository:
     def _queue_schema_sha256(self) -> str:
         return hashlib.sha256(self.queue_app.schema_manager.get_schema().encode()).hexdigest()
 
-    @staticmethod
-    def _admin(principal: Principal) -> None:
-        if principal.role != "admin":
-            raise Forbidden()
-
     def create_token(
         self, owner_id: str, role: Role, *, source_namespace: str | None = None
     ) -> str:
@@ -420,8 +414,6 @@ class DatabaseRepository:
             token_id=token_id,
             source_namespace=source_namespace,
         )
-        if (role == "integration") != (source_namespace is not None):
-            raise ValueError("only integration credentials require a bound source namespace")
         if role == "integration":
             from regimex.infrastructure.integration_repository import provision_integration_token
 
@@ -601,7 +593,7 @@ class DatabaseRepository:
             )
 
     def register_model(self, principal: Principal, record: ModelRecord) -> ModelRecord:
-        self._admin(principal)
+        principal.require_admin()
         with self.connection() as connection:
             self.lock_catalog_identity(connection, "model", record.model_version_id)
             self._require_unreserved_version(connection, record.model_version_id)
@@ -625,7 +617,7 @@ class DatabaseRepository:
     def existing_registration(
         self, principal: Principal, model_version_id: str
     ) -> ModelRecord | None:
-        self._admin(principal)
+        principal.require_admin()
         with self.connection() as connection:
             try:
                 return models.get_model(connection, model_version_id)
@@ -732,7 +724,7 @@ class DatabaseRepository:
     def activate_model(
         self, principal: Principal, model_version_id: str, *, expected_previous: str | None
     ) -> ModelRecord:
-        self._admin(principal)
+        principal.require_admin()
         if model_version_id == "active":
             raise Conflict("Activation requires an immutable model version.")
         with self.connection() as connection:

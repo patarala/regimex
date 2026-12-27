@@ -248,12 +248,12 @@ class PreparationRepository:
         return record
 
     def get(self, principal: Principal, preparation_id: UUID) -> PreparationView:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.read_connection(autocommit=True) as connection:
             return self._read(connection, principal.owner_id, preparation_id).view
 
     def list(self, principal: Principal, limit: int, offset: int) -> PreparationPage:
-        self.database._admin(principal)
+        principal.require_admin()
         self.database._page(limit, offset)
         with self.database.read_connection(autocommit=True) as connection:
             rows = connection.execute(
@@ -292,7 +292,7 @@ class PreparationRepository:
         max_experiments: int,
         max_pending: int,
     ) -> PreparationView:
-        self.database._admin(principal)
+        principal.require_admin()
         owner = principal.owner_id
         with self.database.connection() as connection:
             self.database._lock(connection, f"owner:{owner}")
@@ -407,7 +407,7 @@ class PreparationRepository:
     def retry(
         self, principal: Principal, preparation_id: UUID, failed_operation: UUID, max_pending: int
     ) -> PreparationView:
-        self.database._admin(principal)
+        principal.require_admin()
         owner = principal.owner_id
         with self.database.connection() as connection:
             self.database._lock(connection, f"owner:{owner}")

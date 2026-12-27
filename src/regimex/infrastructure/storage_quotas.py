@@ -131,7 +131,7 @@ class StorageQuotaRepository:
         return self._usage_query(principal.owner_id, self.max_owner_storage_bytes)
 
     def integration_usage(self, principal: Principal, integration_id: UUID) -> StorageUsage:
-        self.database._admin(principal)
+        principal.require_admin()
         with self.database.read_connection() as connection:
             if (
                 connection.execute(

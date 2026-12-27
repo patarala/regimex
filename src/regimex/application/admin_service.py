@@ -170,11 +170,6 @@ class AdminService:
         self._paired_evaluations = lru_cache(maxsize=64)(self._compare_saved_evaluations)
 
     @staticmethod
-    def _admin(principal: Principal) -> None:
-        if principal.role != "admin":
-            raise Forbidden()
-
-    @staticmethod
     def _profile(analysis: AnalysisConfig, profile_id: str) -> None:
         if TRAINING_PROFILES.get(profile_id) != analysis:
             raise ServiceError(
@@ -194,7 +189,7 @@ class AdminService:
         display_name: str | None = None,
         _final_grant: FinalEvaluationGrant | None = None,
     ) -> AdminRunRecord:
-        self._admin(principal)
+        principal.require_admin()
         spec = _validate_request(checked_admin_spec, spec)
         checksum = request_sha256 or admin_request_hash(spec, display_name)
         previous = self.repository.find_replay(principal, spec.kind, idempotency_key, checksum)
@@ -500,7 +495,7 @@ class AdminService:
     def estimate_training(
         self, principal: Principal, requests: tuple[TrainingSpec, ...]
     ) -> TrainingEstimates:
-        self._admin(principal)
+        principal.require_admin()
         if (
             not 1 <= len(requests) <= MAX_TRAINING_GROUP_SIZE
             or len({spec.selection_inputs() for spec in requests}) != 1
@@ -515,7 +510,7 @@ class AdminService:
     def get_training_group(
         self, principal: Principal, group_id: UUID
     ) -> tuple[AdminRunRecord, ...]:
-        self._admin(principal)
+        principal.require_admin()
         records = self.repository.find_training_group(principal, group_id)
         if not records:
             raise NotFound()
@@ -529,7 +524,7 @@ class AdminService:
         *,
         launch_source: LaunchSource | None = None,
     ) -> tuple[AdminRunRecord, ...]:
-        self._admin(principal)
+        principal.require_admin()
         plan = _validate_request(TrainingGroupPlan, group_id=group_id, runs=runs)
         checksum = plan.request_hash()
         previous = self.repository.find_training_group(principal, group_id, expected_hash=checksum)
@@ -593,7 +588,7 @@ class AdminService:
         launch_source: LaunchSource | None = None,
         request_sha256: str | None = None,
     ) -> AdminRunRecord:
-        self._admin(principal)
+        principal.require_admin()
         checksum = request_sha256 or content_hash(
             {"benchmark_id": benchmark_id, "model_version_id": model_version_id}
         )
@@ -714,7 +709,7 @@ class AdminService:
             return self._save_existing_metrics(principal, run_id, spec, model, manifest, root)
 
     def preview_weight_deletion(self, principal: Principal, run_id: UUID) -> DeletionPreview:
-        self._admin(principal)
+        principal.require_admin()
         with tempfile.TemporaryDirectory(dir=self.analysis_service.work_root) as tmp:
             root = Path(tmp)
             spec, model, manifest = self._training_bundle(principal, run_id, root)
@@ -921,7 +916,7 @@ class AdminService:
         idempotency_key: str | None = None,
         request_sha256: str | None = None,
     ) -> DatasetRecord:
-        self._admin(principal)
+        principal.require_admin()
         spec = _validate_request(DatasetSpec.checked_copy, spec)
         request = self._sync_request(spec, idempotency_key, request_sha256)
         previous = self.repository.find_dataset_replay(principal, request)
@@ -962,7 +957,7 @@ class AdminService:
         idempotency_key: str | None = None,
         request_sha256: RequestDigest | None = None,
     ) -> ReferenceSetRecord:
-        self._admin(principal)
+        principal.require_admin()
         if spec.partition not in {"train", "validation"}:
             raise ServiceError(
                 "invalid_data", "Ordinary reference imports require train or validation.", 422
@@ -994,7 +989,7 @@ class AdminService:
         request_sha256: RequestDigest | None = None,
     ) -> ReferenceSetRecord:
         """Seal independently supplied final annotations before reservation or exposure."""
-        self._admin(principal)
+        principal.require_admin()
         if spec.partition != "test":
             raise ServiceError(
                 "invalid_data", "Final reference imports require the test partition.", 422

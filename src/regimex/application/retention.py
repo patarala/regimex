@@ -205,7 +205,7 @@ class RetentionService:
             return plan
 
     def get_plan(self, principal: Principal, plan_id: UUID) -> OrphanPlan:
-        self.repository.database._admin(principal)
+        principal.require_admin()
         with self.repository.database.connection() as connection:
             return self.repository.plan(connection, principal, plan_id)
 
@@ -374,7 +374,7 @@ class RetentionService:
     def get_receipt(
         self, principal: Principal, plan_id: UUID, *, after_event_id: int = 0, limit: int = 1000
     ) -> CleanupReceipt:
-        self.repository.database._admin(principal)
+        principal.require_admin()
         with self.repository.database.connection() as connection:
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             plan = self.repository.plan(connection, principal, plan_id)
