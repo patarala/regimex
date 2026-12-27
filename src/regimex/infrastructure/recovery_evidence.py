@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from copy import deepcopy
 from dataclasses import dataclass, field
 from itertools import batched
+from typing import cast
 from uuid import uuid4
 
 from psycopg import sql
@@ -12,10 +13,12 @@ from psycopg.types.json import Json, Jsonb
 from pydantic import JsonValue, TypeAdapter
 
 from regimex.admin_contracts import DatasetRecord, EvaluationRecord, ReferenceSetRecord
-from regimex.contracts import StrictModel
+from regimex.contracts import MAX_INPUT_BYTES, StrictModel
+from regimex.infrastructure.analysis_records import REPORT_COLUMNS, decode_report
 from regimex.infrastructure.maintenance import Connection
 from regimex.infrastructure.object_store import ObjectInfo
 from regimex.infrastructure.postgres_schema import SCHEMA_REVISION, SCHEMA_TABLES, has_revision
+from regimex.json_input import decode_json
 from regimex.recovery_contracts import RecoveryLimits, TableEvidence, check_deadline
 from regimex.report_contracts import AnalysisReportRecord
 from regimex.service_contracts import Conflict, ModelRecord, SnapshotRecord
@@ -270,6 +273,45 @@ def _verify_accounting(connection: Connection) -> None:
         raise ValueError("Storage accounting differs from its integration owner binding.")
 
 
+def _archive_query(schema: str, table: str) -> sql.Composed:
+    if table != "regimex_analyses":
+        return sql.SQL("SELECT row_to_json(t) FROM {}.{} t").format(
+            sql.Identifier(schema), sql.Identifier(table)
+        )
+    # Keep the original JSON numbers and keys. Only the analysis row contributes
+    # to the portable hash. The joins verify its bindings in the same scan.
+    return sql.SQL(
+        """
+        SELECT convert_to(row_to_json(a)::text, 'UTF8'),
+               m.bundle_sha256, m.document->>'inference_policy_sha256', {report}
+        FROM {schema}.regimex_analyses a
+        LEFT JOIN {schema}.regimex_operations o ON o.operation_id = a.operation_id
+        LEFT JOIN {schema}.regimex_snapshots s ON s.snapshot_id = a.snapshot_id
+        LEFT JOIN {schema}.regimex_models m ON m.model_version_id = a.model_version_id
+        LEFT JOIN {schema}.regimex_analysis_reports r ON r.analysis_id = a.analysis_id
+        """
+    ).format(schema=sql.Identifier(schema), report=sql.SQL(REPORT_COLUMNS))
+
+
+def _verified_analysis(record: tuple[object, ...]) -> dict[str, JsonValue]:
+    raw, bundle, policy, *metadata = record
+    summary, report = decode_report(tuple(metadata))
+    model = summary.operation.model
+    if model is None or (model.bundle_sha256, model.inference_policy_sha256) != (bundle, policy):
+        raise ValueError("The pinned analysis model differs from its registry entry.")
+    row = _json_object(decode_json(cast(bytes, raw)))
+    if row["result"] is not None:
+        result = _object(row["result"])
+        payload = json_bytes(result)
+        if (
+            len(payload) > MAX_INPUT_BYTES
+            or hashlib.sha256(payload).hexdigest() != summary.operation.result_sha256
+            or (report is not None and not report.matches_result(result))
+        ):
+            raise ValueError("The saved analysis result differs from its job or report.")
+    return row
+
+
 def _portable_row(
     table: str,
     row: dict[str, JsonValue],
@@ -357,14 +399,14 @@ def table_evidence(
             # A saved analysis can be 16 MiB. The default 100-row fetch would
             # otherwise defeat bounded backup memory on a populated service.
             cursor.itersize = 1
-            cursor.execute(
-                sql.SQL("SELECT row_to_json(t) FROM {}.{} t").format(
-                    sql.Identifier(schema), sql.Identifier(table)
-                )
-            )
-            for (raw,) in cursor:
+            cursor.execute(_archive_query(schema, table))
+            for record in cursor:
                 check_deadline(deadline)
-                row = _json_object(raw)
+                row = (
+                    _verified_analysis(record)
+                    if table == "regimex_analyses"
+                    else _json_object(record[0])
+                )
                 if (
                     table == "regimex_object_version_claims"
                     and (_text(row["object_key"]), _text(row["version_id"])) in added_claims

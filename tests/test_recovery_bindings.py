@@ -96,3 +96,61 @@ def test_recovery_rejects_members_that_disagree_with_catalog_documents(
         assert connection.execute(change).rowcount > 0
         with pytest.raises(ValueError, match=table):
             _evidence(connection, catalog.schema)
+
+
+@pytest.fixture(scope="module")
+def analyses(postgres: Postgres) -> Iterator[DatabaseRepository]:
+    from test_service_database import _result, _snapshot, _submit
+
+    with postgres.database("analysis_bindings_") as database:
+        operation_id = _submit(database)
+        operation = database.claim_operation(operation_id)
+        assert operation is not None and operation.attempt_token is not None
+        result, report = _result(
+            database, operation_id, {"prices": [-0.0, 0, 0.125, 1.0, 1e-7, 5e-324, 1e308, 10**20]}
+        )
+        database.complete_analysis(operation_id, operation.attempt_token, result, report=report)
+        _snapshot(database, owner="other")
+        yield database
+
+
+def test_recovery_accepts_the_original_analysis(analyses: DatabaseRepository) -> None:
+    with analyses.connection() as connection:
+        evidence = _evidence(connection, analyses.schema)
+    assert evidence["regimex_analyses"].rows == 1
+    assert evidence["regimex_analysis_reports"].rows == 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        """UPDATE regimex_analyses SET result='{"prices":[1,2,3]}'""",
+        "UPDATE regimex_analyses SET result=NULL",
+        """UPDATE regimex_operations SET document=jsonb_set(
+             document,'{result_sha256}',to_jsonb(repeat('0',64))) WHERE kind='analysis'""",
+        """UPDATE regimex_analyses SET snapshot_id=(
+             SELECT snapshot_id FROM regimex_snapshots WHERE owner_id='other')""",
+    ],
+    ids=["altered-result", "missing-result", "job-digest", "other-owner"],
+)
+def test_recovery_rejects_inconsistent_analysis(
+    analyses: DatabaseRepository, change: LiteralString
+) -> None:
+    with analyses.connection() as connection, connection.transaction(force_rollback=True):
+        assert connection.execute(change).rowcount == 1
+        with pytest.raises(ValueError, match="analysis"):
+            _evidence(connection, analyses.schema)
+
+
+def test_recovery_rejects_duplicate_result_keys_even_if_the_last_value_matches(
+    analyses: DatabaseRepository,
+) -> None:
+    with analyses.connection() as connection, connection.transaction(force_rollback=True):
+        connection.execute(
+            """
+            UPDATE regimex_analyses
+            SET result = ('{"prices":[],' || substr(result::text, 2))::json
+            """
+        )
+        with pytest.raises(ValueError, match="Duplicate JSON field"):
+            _evidence(connection, analyses.schema)

@@ -387,8 +387,10 @@ checks the original JSON fields, including omitted optional fields. Restore only
 storage generation identifiers in those documents.
 
 Backup and restore compare each versioned document with its indexed columns,
-including ownership, resource identifiers and object keys. A mismatch stops the
-operation. Check the named table and column in the source database before retrying.
+including ownership, resource identifiers and object keys. They also check
+each analysis against its job, snapshot and pinned model. A saved result must
+match the job's digest and the identity in its report, if present. A mismatch
+stops the operation. Check the source database before retrying.
 
 For offline backup and restore, the overall time limit also covers S3 inventory
 requests, downloads, uploads and verification. On timeout the command stops the
