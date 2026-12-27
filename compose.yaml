@@ -4,7 +4,6 @@ x-database-environment: &database-environment
 
 x-queue-environment: &queue-environment
   <<: *database-environment
-  REGIMEX_WORK_ROOT: /work
   REGIMEX_HEARTBEAT_SECONDS:
   REGIMEX_STALE_SECONDS:
   REGIMEX_MAX_ADMIN_PENDING_PER_OWNER:
@@ -14,6 +13,7 @@ x-service-environment: &service-environment
   REGIMEX_PUBLIC_ORIGIN: ${REGIMEX_PUBLIC_ORIGIN:-https://localhost:${REGIMEX_HTTPS_PORT:-8443}}
   REGIMEX_OBJECT_BACKEND: local
   REGIMEX_OBJECT_ROOT: /data/objects
+  REGIMEX_WORK_ROOT: /work
   # Unset values use the same validated application defaults as the CLI.
   REGIMEX_MAX_OBJECT_BYTES:
   REGIMEX_MAX_STORE_BYTES:
@@ -38,7 +38,7 @@ x-service-environment: &service-environment
 
 x-service-healthcheck: &service-healthcheck
   interval: 10s
-  timeout: 8s
+  timeout: 20s
   retries: 3
   start_period: 30s
 
@@ -194,7 +194,6 @@ services:
     healthcheck:
       <<: *service-healthcheck
       test: [CMD, regimex, service, health, --component, worker, --queue, maintenance]
-      timeout: 20s
 
   ops:
     <<: *object-client

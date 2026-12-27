@@ -7,8 +7,11 @@ import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
+
+from regimex.service_settings import ServiceSettings
 
 ROOT = Path(__file__).resolve().parents[1]
 STORE_CLIENTS = (
@@ -32,7 +35,9 @@ def compose() -> list[str]:
 
 
 @pytest.mark.parametrize("s3", [False, True], ids=["local", "s3"])
-def test_effective_compose_storage(compose: list[str], s3: bool) -> None:
+def test_effective_compose_storage(
+    compose: list[str], s3: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     files = ["-f", "compose.yaml"]
     if s3:
         files.extend(["-f", "compose.s3.yaml"])
@@ -137,7 +142,6 @@ def test_effective_compose_storage(compose: list[str], s3: bool) -> None:
 
     maintenance = services["maintenance-worker"]
     assert maintenance["environment"]["REGIMEX_DATABASE_SCHEMA"] == "lab"
-    assert maintenance["environment"]["REGIMEX_WORK_ROOT"] == "/work"
     assert maintenance["environment"]["REGIMEX_HEARTBEAT_SECONDS"] == "9"
     assert maintenance["environment"]["REGIMEX_STALE_SECONDS"] == "48"
     assert maintenance["environment"]["REGIMEX_MAX_ADMIN_PENDING_PER_OWNER"] == "27"
@@ -145,6 +149,19 @@ def test_effective_compose_storage(compose: list[str], s3: bool) -> None:
     assert not maintenance.get("volumes")
     assert set(maintenance["networks"]) == {"backend"}
     assert "REGIMEX_OBJECT_BACKEND" not in maintenance["environment"]
+    assert "REGIMEX_OBJECT_ROOT" not in maintenance["environment"]
+
+    # Resolve relative defaults from the image's WORKDIR, inside the writable tmpfs.
+    worker_env = {k: v for k, v in maintenance["environment"].items() if v is not None}
+    del worker_env["REGIMEX_DATABASE_DSN_FILE"]
+    worker_env["REGIMEX_DATABASE_DSN"] = "postgresql://localhost/regimex"
+    if "REGIMEX_WORK_ROOT" in worker_env:
+        work = Path(worker_env["REGIMEX_WORK_ROOT"])
+        if work.is_absolute():
+            worker_env["REGIMEX_WORK_ROOT"] = str(tmp_path / work.relative_to("/work"))
+    with monkeypatch.context() as context, patch.dict(os.environ, worker_env, clear=True):
+        context.chdir(tmp_path)
+        assert ServiceSettings.from_env().work_root.resolve().is_relative_to(tmp_path)
 
     for name in STORE_CLIENTS:
         service = services[name]
