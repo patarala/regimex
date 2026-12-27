@@ -92,8 +92,10 @@ async function workspace(role = "admin") {
     },
     async request() { throw new Error("Unexpected mutation"); },
   };
+  const document = {body: new Element(), getElementById: get, createElement: () => new Element()};
+  for (const node of nodes.values()) node.focus = () => { document.activeElement = node; };
   const {createIntegrations} = await loadWorkspace({
-    document: {getElementById: get, createElement: () => new Element()},
+    document,
     window: {addEventListener: (name, callback) => events.set(name, callback), confirm: () => true},
     location: {origin: "https://regimex.test"},
     navigator: {clipboard: {writeText: async (value) => {
@@ -124,7 +126,7 @@ async function workspace(role = "admin") {
     get("connection-key-days").value = "30";
     get("connection-key-create").fire("submit");
   }
-  return {get, calls, copied, controller, session, open, follow, issue, state, events, routes};
+  return {get, calls, copied, controller, session, open, follow, issue, state, events, routes, document};
 }
 
 test("ordinary users cannot open connection administration or send management requests", async () => {
@@ -648,6 +650,24 @@ test("connections fall back after a directory page disappears", async () => {
   page.get("connections-refresh").fire("click");
   await flush();
   assert.equal(page.get("connections-range").textContent, "1–20");
+});
+
+test("losing access restores lost detail focus without interrupting a connection search", async () => {
+  for (const focused of ["connections-search", "connection-title", "body"]) {
+    const page = await workspace();
+    await page.open();
+    const detail = page.get("connection-detail");
+    detail.append(page.get("connection-title"));
+    page.state.delayDetail = true;
+    const refresh = page.controller.refreshAfterReturn();
+    // Disabling the focused Refresh button can move focus to the document body.
+    page.document.activeElement = focused === "body" ? page.document.body : page.get(focused);
+    page.calls.at(-1).reject(Object.assign(new Error("Unavailable"), {status: 403}));
+    await refresh;
+    assert.equal(detail.hidden, true);
+    const expected = focused === "connections-search" ? focused : "connections-title";
+    assert.equal(page.document.activeElement, page.get(expected));
+  }
 });
 
 test("a removed connection clears its details and outstanding secret when returning", async () => {

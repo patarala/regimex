@@ -352,6 +352,8 @@ export function createIntegrations({session, navigate}) {
 
   function detailError(error) {
     if (error.status === 403 || error.status === 404) {
+      const detail = $("connection-detail");
+      const restoreFocus = document.activeElement === document.body || detail.contains(document.activeElement);
       selection = null;
       pages.keys.items = [];
       revoked.clear();
@@ -364,9 +366,9 @@ export function createIntegrations({session, navigate}) {
       }
       handoff.clear();
       clearStorage("connection-storage");
-      $("connection-detail").hidden = true;
+      detail.hidden = true;
       document.title = "Connections · Regimex";
-      $("connections-title").focus();
+      if (restoreFocus) $("connections-title").focus();
     }
     message(`Could not load this connection. ${error.message} Use Refresh to try again.`, true);
     controls();

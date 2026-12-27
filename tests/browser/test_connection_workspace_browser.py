@@ -21,6 +21,75 @@ def market_connection(connection_id: str) -> dict[str, Any]:
     }
 
 
+@pytest.mark.parametrize("width", [320, 1280])
+def test_jump_to_connection_list_controls_from_details(browser: Any, width: int) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    connection_id = str(UUID(int=85))
+    connection = market_connection(connection_id)
+    api = ORIGIN + "/api/v1/admin/integrations"
+    detail = f"{api}/{connection_id}"
+    catalog = ORIGIN + "/connections"
+    bookmark = f"{catalog}/{connection_id}"
+    page = browser.new_page(viewport={"width": width, "height": 720})
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    page.route(api + "?*", lambda route: route.fulfill(json={"items": [connection]}))
+    page.route(detail, lambda route: route.fulfill(json=connection))
+    page.route(detail + "/*?*", lambda route: route.fulfill(json={"items": []}))
+    usage = {"used_bytes": 0, "reserved_bytes": 0, "limit_bytes": 1024, "available_bytes": 1024}
+    page.route(detail + "/storage", lambda route: route.fulfill(json=usage))
+    try:
+        page.goto(bookmark)
+        title = page.get_by_role("heading", name="Morning market")
+        menu = page.get_by_role("dialog", name="Go to")
+        for label, target in [
+            ("Add connection", page.locator("#connection-create-details-label")),
+            ("Search connections", page.get_by_role("searchbox", name="Search connections")),
+        ]:
+            expect(title).to_be_focused()
+            page.keyboard.press("Control+k")
+            search = menu.get_by_role("searchbox")
+            search.fill(label)
+            expect(menu.get_by_role("button", name=label)).to_be_visible()
+            search.press("Enter")
+            expect(target).to_be_focused()
+            expect(page).to_have_url(catalog if width == 320 else bookmark)
+            if label == "Add connection":
+                expect(page.locator("#connection-create-details")).to_have_attribute("open", "")
+            if width == 320:
+                page.go_back()
+                expect(page).to_have_url(bookmark)
+            else:
+                title.focus()
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_unavailable_connection_keeps_focus_in_search(browser: Any, width: int) -> None:
+    expect = pytest.importorskip("playwright.sync_api").expect
+    connection_id = str(UUID(int=86))
+    api = ORIGIN + "/api/v1/admin/integrations"
+    detail = f"{api}/{connection_id}"
+    pending: list[Any] = []
+    page = browser.new_page(viewport={"width": width, "height": 720})
+    page.route(ORIGIN + "/**", TrainingAPI().dispatch)
+    page.route(api + "?*", lambda route: route.fulfill(json={"items": []}))
+    page.route(detail, lambda route: pending.append(route))
+    try:
+        with page.expect_request(detail):
+            page.goto(f"{ORIGIN}/connections/{connection_id}")
+        search = page.get_by_role("searchbox", name="Search connections")
+        search.fill("Morning")
+        search.press("Enter")
+        pending.pop().fulfill(status=404, json={"error": {"message": "Connection unavailable."}})
+        expect(page.locator("#connection-notice")).to_contain_text("Connection unavailable.")
+        expect(search).to_be_focused()
+        page.keyboard.type(" market")
+        expect(search).to_have_value("Morning market")
+    finally:
+        page.close()
+
+
 def test_refresh_during_pointer_click_keeps_the_same_connection_link(browser: Any) -> None:
     expect = pytest.importorskip("playwright.sync_api").expect
     connection_id = str(UUID(int=80))

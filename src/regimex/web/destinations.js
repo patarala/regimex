@@ -33,7 +33,13 @@ function entryPage(target) {
   const section = target.dataset.entry;
   if (!section || target.matches("[aria-disabled=true]")) return;
   const tab = $("open-" + section);
-  if (!tab || tab.hasAttribute("aria-current") || !available(tab)) return;
+  if (!tab || !available(tab)) return;
+  if (tab.hasAttribute("aria-current")) {
+    // On narrow screens the detail view replaces the connection list.
+    if (section === "connections" && !$("connection-detail").hidden && !visible(target))
+      return "/connections";
+    return;
+  }
   if (section === "analyses") return "/";
   const path = target.matches("a[href]") ? new URL(target.href).pathname : "/" + section;
   // Carry the history filter, never the ID of an open run or preparation.
